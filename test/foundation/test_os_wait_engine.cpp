@@ -6,13 +6,19 @@
 // ends the spin once the spin ticks pass, and a step above the gap ends it
 // at that read.  A budget with no sign reads no gap.  A park that gave up
 // ends the wait with gave_up only when the predicate still does not hold.
-// The back-off doubles its turns after each read that fails, up to its cap.
-// The counter of the test fakes each time, so no test reads a clock.
+// The back-off doubles its turns after each read that fails, up to the cap
+// of its type.  A gap of a back-off counts one sign for its site, and a
+// predicate that holds at once reads no counter.  The counter of the test
+// fakes each time, so no test reads a clock.
 
 #include <foundation/os/WaitEngine.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/core/Backoff.h>
+#include <foundation/core/IoTag.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/WaitBudget.h>
 
 #include <cstdint>
@@ -156,6 +162,7 @@ void test_a_park_that_gives_up(TestRunnerCtx const& test) {
 // predicate that holds at its fifth call doubles the turns four times, from
 // 1 to 16.  A predicate that holds at its tenth call brings the turns to the
 // cap of 128, and the cap holds.  The state carries over to the next spin.
+// The budget reads no sign, so no back-off reads the counter.
 void test_the_back_off_doubles_to_its_cap(TestRunnerCtx const& test) {
     std::uint64_t calls = 0;
     std::uint64_t holds_at = 1;
@@ -163,19 +170,106 @@ void test_the_back_off_doubles_to_its_cap(TestRunnerCtx const& test) {
         ++calls;
         return calls == holds_at;
     };
+    TestCounter counter{10, 0, 0};
+    os::WaitBudget const no_sign = budget_with_gap(0);
     os::BackOffTurns backoff = os::BackOffTurns::first();
-    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
+                                                holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 1 && backoff.count().raw() == 1);
 
     calls = 0;
     holds_at = 5;
-    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
+                                                holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 5 && backoff.count().raw() == 16);
 
     calls = 0;
     holds_at = 10;
-    os::WaitEngine::back_off_until(backoff, holds_at_its_call);
+    os::WaitEngine::back_off_until_with_counter(counter, no_sign, os::SpinSite::locked_claim, backoff,
+                                                holds_at_its_call);
     CRUCIBLE_TEST_ASSERT(test, calls == 10 && backoff.count().raw() == os::kMostBackOffTurns);
+    CRUCIBLE_TEST_ASSERT(test, counter.reads() == 0);
+}
+
+// A back-off of a type with a cap of its own doubles up to that cap.
+void test_a_back_off_keeps_the_cap_of_its_type(TestRunnerCtx const& test) {
+    using WideTurns = ::foundation::core::Backoff<::foundation::core::unit::Count<os::BackOffTurnDomain>, 1, 1024>;
+    std::uint64_t calls = 0;
+    auto const holds_at_the_twelfth_call = [&calls]() noexcept { return ++calls == 12; };
+    TestCounter counter{10, 0, 0};
+    WideTurns backoff = WideTurns::first();
+    os::WaitEngine::back_off_until_with_counter(counter, budget_with_gap(0), os::SpinSite::fork_sweep, backoff,
+                                                holds_at_the_twelfth_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 12 && backoff.count().raw() == 1024);
+}
+
+// The sign of a back-off.  A predicate that holds at its first call reads no
+// counter and counts no sign.  A predicate that holds at its fifth call runs
+// 1 + 2 + 4 + 8 turns, so the back-off reads the counter at its start and
+// after the eighth turn.  A step of the counter above the gap at that second
+// read counts one sign for the site, and steps below the gap count none.
+void test_a_gap_of_a_back_off_counts_one_sign(TestRunnerCtx const& test) {
+    ::foundation::core::Nondet const nondet =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(test);
+    os::SpinSigns const before = os::spin_signs_of(nondet, os::SpinSite::snapshot_read);
+    os::SpinSigns const before_other = os::spin_signs_of(nondet, os::SpinSite::once_wait);
+
+    std::uint64_t calls = 0;
+    auto const holds_at_once = [&calls]() noexcept { return ++calls == 1; };
+    TestCounter untouched{10, 0, 0};
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until_with_counter(untouched, budget_with_gap(500), os::SpinSite::snapshot_read, backoff,
+                                                holds_at_once);
+    CRUCIBLE_TEST_ASSERT(test, untouched.reads() == 0);
+
+    calls = 0;
+    auto const holds_at_the_fifth_call = [&calls]() noexcept { return ++calls == 5; };
+    TestCounter jumps{10, 2, 5000};
+    backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until_with_counter(jumps, budget_with_gap(500), os::SpinSite::snapshot_read, backoff,
+                                                holds_at_the_fifth_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 5 && jumps.reads() == 2);
+
+    calls = 0;
+    TestCounter steps{10, 0, 0};
+    backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until_with_counter(steps, budget_with_gap(500), os::SpinSite::once_wait, backoff,
+                                                holds_at_the_fifth_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 5 && steps.reads() == 2);
+
+    CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::snapshot_read).raw() == before.raw() + 1);
+    CRUCIBLE_TEST_ASSERT(test, os::spin_signs_of(nondet, os::SpinSite::once_wait).raw() == before_other.raw());
+}
+
+// A claim that takes the lock at once reads is_free never.  A claim that
+// fails twice backs off on is_free between two claims, and ends at the third
+// claim.
+void test_a_claim_with_a_back_off(TestRunnerCtx const& test) {
+    std::uint64_t claims = 0;
+    std::uint64_t reads = 0;
+    std::uint64_t takes_at = 1;
+    auto const try_claim = [&claims, &takes_at]() noexcept { return ++claims >= takes_at; };
+    auto const is_free = [&reads]() noexcept {
+        ++reads;
+        return true;
+    };
+    os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
+    CRUCIBLE_TEST_ASSERT(test, claims == 1 && reads == 0);
+
+    claims = 0;
+    takes_at = 3;
+    os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
+    CRUCIBLE_TEST_ASSERT(test, claims == 3 && reads == 2);
+}
+
+// The back-off with the counter of the core and the budget of the process
+// returns at a predicate that holds.
+void test_the_core_counter_back_off(TestRunnerCtx const& test) {
+    std::uint64_t calls = 0;
+    auto const holds_at_the_ninth_call = [&calls]() noexcept { return ++calls == 9; };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until(os::SpinSite::locked_claim, backoff, holds_at_the_ninth_call);
+    CRUCIBLE_TEST_ASSERT(test, calls == 9 && backoff.count().raw() == os::kMostBackOffTurns);
 }
 
 // The wait with the counter of the core ends with held at a predicate that
@@ -247,6 +341,10 @@ int main() {
     test_a_predicate_ends_the_spin_between_two_reads(test);
     test_a_park_that_gives_up(test);
     test_the_back_off_doubles_to_its_cap(test);
+    test_a_back_off_keeps_the_cap_of_its_type(test);
+    test_a_gap_of_a_back_off_counts_one_sign(test);
+    test_the_core_counter_back_off(test);
+    test_a_claim_with_a_back_off(test);
     test_the_core_counter_wait(test);
     test_the_lent_wait(test);
     ::fixy::check::pass(test, "test_os_wait_engine: all PASSED\n");

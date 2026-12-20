@@ -46,8 +46,9 @@
 //   budget is the cost of a park and a wake, and a high steal share shortens
 //   it: spin = wake * (1000 - steal) / 1000, with the steal in thousandths.
 //   A wait in a context with no park, such as the spin of a lock of a Div
-//   context, reads no budget: it backs off with back_off_until of
-//   foundation/os/WaitEngine.h.
+//   context, does not spin by a budget: it backs off with back_off_until of
+//   foundation/os/WaitEngine.h, which reads only the gap and the check of
+//   the budget of the process for the count of the sign.
 //
 // Wake weight
 //   The bound of two holds for the cost of the waiter, and the waiter pays

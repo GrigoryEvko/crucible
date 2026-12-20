@@ -2,6 +2,9 @@
 
 #include <foundation/os/WaitEngine.h>
 
+#include <foundation/reflect/EnumName.h>
+
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -34,5 +37,15 @@ static_assert(WaitPark<decltype(wakes)> && !WaitPark<decltype(is_true)>);
 
 // No object of the engine or of its counter exists.
 static_assert(!std::is_default_constructible_v<WaitEngine> && !std::is_default_constructible_v<EngineCounter>);
+
+// The counts of the signs: a shard is one cache line of eight counts of 8
+// bytes, so SpinSite holds at most eight kinds, and each kind is a cell of
+// the shard.  The kinds of a dense enum hold the values 0 to N - 1, each one
+// time, so a value past the count or a value of two kinds fails here.  A
+// ninth kind fails here too, and does not spill into the line of the next
+// shard.
+static_assert(::foundation::reflect::DenseEnum<SpinSite>);
+static_assert(::foundation::reflect::enum_count<SpinSite> == kSpinSiteCount);
+static_assert(kSpinSiteCount <= 8 && kSpinSiteCount * sizeof(std::uint64_t) <= 64);
 
 }  // namespace foundation::os::detail::wait_engine_checks

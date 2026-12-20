@@ -219,11 +219,9 @@ private:
     // again.  Work that can lose its core in the section takes the
     // blocking lock.
     void lock(key_type /*key*/) noexcept {
-        ::foundation::os::BackOffTurns backoff = ::foundation::os::BackOffTurns::first();
+        auto const try_claim = [this]() noexcept { return !is_held_.exchange_acq_rel(true); };
         auto const is_free = [this]() noexcept { return !is_held_.load_acquire(); };
-        while (is_held_.exchange_acq_rel(true)) {
-            ::foundation::os::WaitEngine::back_off_until(backoff, is_free);
-        }
+        ::foundation::os::WaitEngine::claim_with_back_off(::foundation::os::SpinSite::spin_gate, try_claim, is_free);
     }
 
     [[nodiscard]] bool try_lock() noexcept { return !is_held_.exchange_acq_rel(true); }

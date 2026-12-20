@@ -189,11 +189,9 @@ class Locked final : Pinned<Locked<T>> {
     // caller with a bound on the latency of a handoff takes the lock through
     // with_turns, which reads the claim after each pause.
     void claim_with_no_bound_() noexcept {
-        os::BackOffTurns backoff = os::BackOffTurns::first();
+        auto const try_claim = [this]() noexcept { return holder_.try_claim_by_caller(); };
         auto const is_free = [this]() noexcept { return holder_.load_acquire() == core::ThreadIdentity::no_thread; };
-        while (!holder_.try_claim_by_caller()) {
-            os::WaitEngine::back_off_until(backoff, is_free);
-        }
+        os::WaitEngine::claim_with_back_off(os::SpinSite::locked_claim, try_claim, is_free);
     }
 
 public:
