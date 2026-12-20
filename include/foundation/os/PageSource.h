@@ -72,7 +72,8 @@
 //                          move_pages with no target node: the census of the
 //                          node of the first page
 //   grow(bytes)            mremap of the whole reservation to more bytes
-//   current_node()         getcpu: the node of the CPU of the calling thread
+//   current_node()         the node of the CPU of the calling thread, through
+//                          the getcpu of the vDSO door (foundation/os/Vdso.h)
 //
 // Spans
 //   A span is a reservation of whole 2 MiB units at the alignment of a unit,
@@ -970,9 +971,11 @@ using Nanoseconds = ::foundation::core::Quantity<::foundation::core::unit::Nanos
 }
 
 // The time of CLOCK_MONOTONIC, for the age of a released span of
-// foundation/alloc/SpanCache.h.  The read is a raw call of the kernel, with
-// no page of the vDSO, so it costs a system call: a read for the cold path
-// only.  A kernel that refuses the read gives the stamp zero.
+// foundation/alloc/SpanCache.h.  The read goes through the vDSO door
+// (read_kernel_clock of foundation/os/Vdso.h), which costs no system call.
+// Before the start-up hook of the vDSO, and in a process with no vDSO clock,
+// the door asks the kernel through the system call.  A kernel that refuses
+// the read gives the stamp zero.
 [[nodiscard]] MonotonicStamp monotonic_nanoseconds() noexcept;
 
 }  // namespace foundation::os

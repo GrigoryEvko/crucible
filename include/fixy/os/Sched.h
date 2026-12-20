@@ -537,8 +537,10 @@ concept CtxFitsCurrentCpuRead = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, e
 template <eff::IsCtx Ctx>
     requires CtxFitsCurrentCpuRead<Ctx>
 [[nodiscard]] ::foundation::core::Option<CpuIndex> read_current_cpu(Ctx const&) noexcept {
-    return ::foundation::os::read_current_cpu_number().match(
-        [](std::uint32_t cpu) noexcept { return ::foundation::core::Option<CpuIndex>::some(CpuIndex{cpu}); },
+    return ::foundation::os::read_current_cpu_place().match(
+        [](::foundation::os::CpuPlace place) noexcept {
+            return ::foundation::core::Option<CpuIndex>::some(CpuIndex{place.cpu});
+        },
         [](::foundation::os::Errno) noexcept {
             return ::foundation::core::Option<CpuIndex>{::foundation::core::none};
         });

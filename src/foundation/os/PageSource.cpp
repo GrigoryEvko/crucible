@@ -17,6 +17,7 @@
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/ProcessPath.h>
 #include <foundation/os/Syscall.h>
+#include <foundation/os/Vdso.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -197,24 +198,22 @@ core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment align
 }
 
 core::Result<NumaNodeId, Errno> current_node() noexcept {
-    unsigned cpu = 0;
-    unsigned node = 0;
-    CRUCIBLE_TRY(taken, result_of(raw_syscall(key_of<Syscall::getcpu>(), static_cast<void const*>(&cpu),
-                                              static_cast<void const*>(&node), Word{})));
-    static_cast<void>(taken);
-    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(node), core::err(Errno::eoverflow));
+    CRUCIBLE_TRY(place, read_current_cpu_place());
+    CRUCIBLE_LET_ELSE(found, NumaNodeId::check(place.node), core::err(Errno::eoverflow));
     return found;
 }
 
 MonotonicStamp monotonic_nanoseconds() noexcept {
-    KernelTimespec now{};
-    if (result_of(raw_syscall(key_of<Syscall::clock_gettime>(), Word{kClockMonotonic}, static_cast<void const*>(&now)))
-            .is_err()) {
-        return MonotonicStamp{};
-    }
-    // The monotonic clock counts from the boot, so the sum fits and is not
-    // negative.  The clamp keeps a zero for a value that breaks that rule.
-    return MonotonicStamp{core::saturating_narrow<std::uint64_t>(now.seconds * 1000000000LL + now.nanoseconds)};
+    return read_kernel_clock(core::bit_cast<std::int32_t>(kClockMonotonic))
+        .match(
+            [](KernelTimespec now) noexcept {
+                // The monotonic clock counts from the boot, so the sum fits and
+                // is not negative.  The clamp keeps a zero for a value that
+                // breaks that rule.
+                return MonotonicStamp{
+                    core::saturating_narrow<std::uint64_t>(now.seconds * 1000000000LL + now.nanoseconds)};
+            },
+            [](Errno) noexcept { return MonotonicStamp{}; });
 }
 
 Reservation::~Reservation() {

@@ -20,14 +20,18 @@ namespace foundation::os {
 
 namespace detail {
 
-// The source of the key of getcpu of this file (SyscallKey of
-// foundation/os/Syscall.h).  The door reads the CPU with no context.  The
-// class is defined only in this file, so only this file makes its key.  No
-// object of the class exists.
+// The source of the keys of getcpu and clock_gettime of this file (SyscallKey
+// of foundation/os/Syscall.h).  The door reads the CPU and the clock with no
+// context.  The class is defined only in this file, so only this file makes
+// its keys.  No object of the class exists.
 class VdsoDoorKey final : ::foundation::NoObject<VdsoDoorKey> {
 public:
     [[nodiscard]] static constexpr SyscallKey<Syscall::getcpu> getcpu_() noexcept {
         return SyscallKey<Syscall::getcpu>{};
+    }
+
+    [[nodiscard]] static constexpr SyscallKey<Syscall::clock_gettime> clock_gettime_() noexcept {
+        return SyscallKey<Syscall::clock_gettime>{};
     }
 };
 
@@ -348,6 +352,18 @@ core::Option<core::Result<KernelTimespec, Errno>> read_vdso_clock(std::int32_t c
         result_of(word).map([&reading](std::uint64_t) noexcept { return reading; }));
 }
 
+core::Result<KernelTimespec, Errno> read_kernel_clock(std::int32_t clock) noexcept {
+    return read_vdso_clock(clock).match([](core::Result<KernelTimespec, Errno> reading) noexcept { return reading; },
+                                        [clock] noexcept { return read_clock_by_system_call(clock); });
+}
+
+core::Result<KernelTimespec, Errno> read_clock_by_system_call(std::int32_t clock) noexcept {
+    KernelTimespec reading{};
+    long const word =
+        raw_syscall(detail::VdsoDoorKey::clock_gettime_(), Word{clock}, static_cast<void const*>(&reading));
+    return result_of(word).map([&reading](std::uint64_t) noexcept { return reading; });
+}
+
 core::Option<VdsoClockFunction> plant_vdso_clock(VdsoClockPlantKey /*key*/,
                                                  core::Option<VdsoClockFunction> function) noexcept {
     std::uintptr_t const planted =
@@ -358,12 +374,13 @@ core::Option<VdsoClockFunction> plant_vdso_clock(VdsoClockPlantKey /*key*/,
     return core::Option<VdsoClockFunction>::some(__builtin_bit_cast(VdsoClockFunction, before));
 }
 
-core::Result<std::uint32_t, Errno> read_current_cpu_number() noexcept {
+core::Result<CpuPlace, Errno> read_current_cpu_place() noexcept {
     std::uintptr_t const address = detail::vdso_at_load_.getcpu.load_acquire();
     if (address == 0) return read_cpu_by_system_call();
     unsigned cpu = 0;
-    long const word = __builtin_bit_cast(CpuFunction, address)(&cpu, nullptr, nullptr);
-    return result_of(word).map([&cpu](std::uint64_t) noexcept { return std::uint32_t{cpu}; });
+    unsigned node = 0;
+    long const word = __builtin_bit_cast(CpuFunction, address)(&cpu, &node, nullptr);
+    return result_of(word).map([&cpu, &node](std::uint64_t) noexcept { return CpuPlace{.cpu = cpu, .node = node}; });
 }
 
 core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) noexcept {
@@ -408,10 +425,12 @@ core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> imag
     return core::none;
 }
 
-core::Result<std::uint32_t, Errno> read_cpu_by_system_call() noexcept {
+core::Result<CpuPlace, Errno> read_cpu_by_system_call() noexcept {
     unsigned cpu = 0;
-    long const word = raw_syscall(detail::VdsoDoorKey::getcpu_(), static_cast<void const*>(&cpu), Word{}, Word{});
-    return result_of(word).map([&cpu](std::uint64_t) noexcept { return std::uint32_t{cpu}; });
+    unsigned node = 0;
+    long const word = raw_syscall(detail::VdsoDoorKey::getcpu_(), static_cast<void const*>(&cpu),
+                                  static_cast<void const*>(&node), Word{});
+    return result_of(word).map([&cpu, &node](std::uint64_t) noexcept { return CpuPlace{.cpu = cpu, .node = node}; });
 }
 
 }  // namespace foundation::os

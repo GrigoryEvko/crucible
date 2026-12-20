@@ -17,13 +17,15 @@
 // each library that links the door.
 //
 // read_vdso_clock reads a clock through the vDSO, or gives no value when the
-// vDSO gives no clock_gettime, and the clock door of fixy/os/MonotonicClock.h
-// then asks the kernel with the key of its caller.  read_current_cpu_number
-// gives the CPU of the calling thread through the getcpu of the vDSO, and
-// through the getcpu system call when the vDSO gives none.  Neither function
-// takes a context, because the start-up hooks of the base read the clock
-// before main.  A read before the hook of the vDSO takes the path of the
-// system call.  The door calls no function of the C library.
+// vDSO gives no clock_gettime.  The clock door of fixy/os/MonotonicClock.h
+// then asks the kernel with the key of its caller.  read_kernel_clock asks
+// the kernel itself, for the page source of foundation/os/PageSource.h, which
+// runs below each context.  read_current_cpu_place gives the CPU and the node
+// of the calling thread through the getcpu of the vDSO, and through the getcpu
+// system call when the vDSO gives none.  No function takes a context, because
+// the start-up hooks of the base read the clock before main.  A read before
+// the hook of the vDSO takes the path of the system call.  The door calls no
+// function of the C library.  Each read through the vDSO costs no system call.
 //
 // The parse
 //   read_vdso_extent and find_vdso_function read an ELF64 shared object of the
@@ -65,13 +67,27 @@ namespace foundation::os {
 // gives no clock_gettime.  CLOCK is the clock id of the kernel.
 [[nodiscard]] core::Option<core::Result<KernelTimespec, Errno>> read_vdso_clock(std::int32_t clock) noexcept;
 
-// The CPU of the calling thread, from zero: through the getcpu of the vDSO
+// The reading of the clock CLOCK: through the clock_gettime of the vDSO, or
+// through the clock_gettime system call when the vDSO gives no clock, as
+// before the start-up hook of the vDSO and in a process with no vDSO.
+[[nodiscard]] core::Result<KernelTimespec, Errno> read_kernel_clock(std::int32_t clock) noexcept;
+
+// The reading of the clock CLOCK through the clock_gettime system call.
+[[nodiscard]] core::Result<KernelTimespec, Errno> read_clock_by_system_call(std::int32_t clock) noexcept;
+
+// The CPU and the NUMA node of a thread at one read, each from zero.
+struct CpuPlace {
+    std::uint32_t cpu = 0;
+    std::uint32_t node = 0;
+};
+
+// The CPU and the node of the calling thread: through the getcpu of the vDSO
 // when the vDSO gives one, and through the getcpu system call otherwise.  The
 // thread can run on another CPU right after the read.
-[[nodiscard]] core::Result<std::uint32_t, Errno> read_current_cpu_number() noexcept;
+[[nodiscard]] core::Result<CpuPlace, Errno> read_current_cpu_place() noexcept;
 
-// The CPU of the calling thread through the getcpu system call, from zero.
-[[nodiscard]] core::Result<std::uint32_t, Errno> read_cpu_by_system_call() noexcept;
+// The CPU and the node of the calling thread through the getcpu system call.
+[[nodiscard]] core::Result<CpuPlace, Errno> read_cpu_by_system_call() noexcept;
 
 // The bytes of an ELF64 image from its first byte to the end of the bytes of
 // its last loaded segment, read from the ELF header and the program headers

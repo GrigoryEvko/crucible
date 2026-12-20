@@ -7,11 +7,13 @@
 // of the C library.  The loaded segment of a built image has an address that
 // is not zero, so each lookup also proves the translation from an address to
 // an offset.  The clock read of the vDSO lies between two reads through the
-// system call.  Four threads read the door beside a fifth thread that plants
-// the clock, and the tsan preset finds no race.  The CPU read of a pinned
-// thread names the CPU of the pin through the vDSO and through the system
-// call.  A host with no vDSO prints one skip line for each part that needs the
-// vDSO.  test/test_clock_failed_read.cpp does the test of a planted clock.
+// system call.  So does the read of the kernel clock and of the page source,
+// through the vDSO and with no vDSO clock.  Four threads read the door beside
+// a fifth thread that plants the clock, and the tsan preset finds no race.
+// The CPU read of a pinned thread names the CPU and the node of the pin
+// through the vDSO, through the system call and through the page source.  A
+// host with no vDSO prints one skip line for each part that needs the vDSO.
+// test/test_clock_failed_read.cpp does the test of a planted clock.
 
 #include <foundation/os/Vdso.h>
 
@@ -316,42 +318,78 @@ void test_parses_the_vdso_of_the_process() {
 #endif
 }
 
+// The clock id of CLOCK_MONOTONIC, and a clock id that the kernel does not
+// know.
+constexpr std::int32_t kClockMonotonic = 1;
+constexpr std::int32_t kUnknownClock = 99;
+
 // The nanoseconds since the boot of a reading of CLOCK_MONOTONIC.
 [[nodiscard]] std::uint64_t nanoseconds_of(os::KernelTimespec const& reading) noexcept {
     return core::wrapping_narrow<std::uint64_t>(reading.seconds) * 1000000000U
          + core::wrapping_narrow<std::uint64_t>(reading.nanoseconds);
 }
 
+// The nanoseconds of a read of CLOCK_MONOTONIC, or zero for a refused read.
+[[nodiscard]] std::uint64_t nanoseconds_of_read(core::Result<os::KernelTimespec, os::Errno> read) noexcept {
+    return std::move(read).match([](os::KernelTimespec time) noexcept { return nanoseconds_of(time); },
+                                 [](os::Errno) noexcept { return std::uint64_t{0}; });
+}
+
+// The nanoseconds of CLOCK_MONOTONIC through the system call.
+[[nodiscard]] std::uint64_t nanoseconds_by_system_call() noexcept {
+    return nanoseconds_of_read(os::read_clock_by_system_call(kClockMonotonic));
+}
+
+// Whether a read gave the error einval.
+[[nodiscard]] bool is_einval(core::Result<os::KernelTimespec, os::Errno> read) noexcept {
+    return std::move(read).match([](os::KernelTimespec) noexcept { return false; },
+                                 [](os::Errno error) noexcept { return error == os::Errno::einval; });
+}
+
 // A read of CLOCK_MONOTONIC through the vDSO lies between two reads through
 // the system call, and a clock id that the kernel does not know gives einval.
 void test_reads_the_clock_of_the_vdso() {
-    constexpr std::int32_t kClockMonotonic = 1;
-    constexpr std::int32_t kUnknownClock = 99;
     bool const has_vdso = os::read_auxiliary(os::AuxiliaryEntry::vdso_image).is_some();
-    std::uint64_t const before = os::monotonic_nanoseconds().word();
+    std::uint64_t const before = nanoseconds_by_system_call();
     core::Option<core::Result<os::KernelTimespec, os::Errno>> reading = os::read_vdso_clock(kClockMonotonic);
-    std::uint64_t const after = os::monotonic_nanoseconds().word();
+    std::uint64_t const after = nanoseconds_by_system_call();
     if (!has_vdso) {
         CRUCIBLE_FATAL_INVARIANT(reading.is_none());
         core::report(core::Sink::Out, "[skipped] the process has no vDSO clock\n");
         return;
     }
     std::uint64_t const between = std::move(reading).match(
-        [](core::Result<os::KernelTimespec, os::Errno> read) noexcept {
-            return std::move(read).match([](os::KernelTimespec time) noexcept { return nanoseconds_of(time); },
-                                         [](os::Errno) noexcept { return std::uint64_t{0}; });
-        },
+        [](core::Result<os::KernelTimespec, os::Errno> read) noexcept { return nanoseconds_of_read(std::move(read)); },
         [] noexcept { return std::uint64_t{0}; });
     CRUCIBLE_FATAL_INVARIANT(before <= between && between <= after);
     bool const is_refused =
         os::read_vdso_clock(kUnknownClock)
-            .match(
-                [](core::Result<os::KernelTimespec, os::Errno> read) noexcept {
-                    return std::move(read).match([](os::KernelTimespec) noexcept { return false; },
-                                                 [](os::Errno error) noexcept { return error == os::Errno::einval; });
-                },
-                [] noexcept { return false; });
+            .match([](core::Result<os::KernelTimespec, os::Errno> read) noexcept { return is_einval(std::move(read)); },
+                   [] noexcept { return false; });
     CRUCIBLE_FATAL_INVARIANT(is_refused);
+}
+
+// A read of CLOCK_MONOTONIC through read_kernel_clock and through the page
+// source lies between two reads through the system call.  It holds through
+// the vDSO and with no vDSO clock, as before the start-up hook of the vDSO,
+// when the door asks the kernel.  A clock id that the kernel does not know
+// gives einval on each path.
+void expect_kernel_clock_between_system_calls() {
+    std::uint64_t const before = nanoseconds_by_system_call();
+    std::uint64_t const between = nanoseconds_of_read(os::read_kernel_clock(kClockMonotonic));
+    std::uint64_t const stamp = os::monotonic_nanoseconds().word();
+    std::uint64_t const after = nanoseconds_by_system_call();
+    CRUCIBLE_FATAL_INVARIANT(before <= between && between <= stamp && stamp <= after);
+    CRUCIBLE_FATAL_INVARIANT(is_einval(os::read_kernel_clock(kUnknownClock)));
+}
+
+void test_reads_the_kernel_clock() {
+    expect_kernel_clock_between_system_calls();
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    core::Option<os::VdsoClockFunction> const vdso_clock = ::fixy::time::plant_clock(test, core::none);
+    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_clock(kClockMonotonic).is_none());
+    expect_kernel_clock_between_system_calls();
+    CRUCIBLE_FATAL_INVARIANT(::fixy::time::plant_clock(test, vdso_clock).is_none());
 }
 
 // The reads of each reader thread, and the pairs of plants of the planter
@@ -370,11 +408,11 @@ constexpr int kPlantPairs = 1024;
 // the door, and gives whether each read gave no error.
 [[nodiscard]] auto make_reader() noexcept {
     return [] noexcept {
-        constexpr std::int32_t kClockMonotonic = 1;
         bool is_each_read_sound = true;
         for (int read = 0; read < kReadsBesidePlants; ++read) {
             if (!is_reading_or_none(os::read_vdso_clock(kClockMonotonic))) is_each_read_sound = false;
-            if (os::read_current_cpu_number().is_err()) is_each_read_sound = false;
+            if (os::read_kernel_clock(kClockMonotonic).is_err()) is_each_read_sound = false;
+            if (os::read_current_cpu_place().is_err()) is_each_read_sound = false;
         }
         return is_each_read_sound;
     };
@@ -410,7 +448,6 @@ void test_reads_beside_a_plant() {
     CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<0>()) && values.at(::fixy::index<1>()));
     CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<2>()) && values.at(::fixy::index<3>()));
     CRUCIBLE_FATAL_INVARIANT(values.at(::fixy::index<4>()));
-    constexpr std::int32_t kClockMonotonic = 1;
     bool const has_vdso = os::read_auxiliary(os::AuxiliaryEntry::vdso_image).is_some();
     CRUCIBLE_FATAL_INVARIANT(os::read_vdso_clock(kClockMonotonic).is_some() == has_vdso);
 }
@@ -418,21 +455,27 @@ void test_reads_beside_a_plant() {
 // The CPU of a thread that a pin holds to one CPU, through the vDSO where it
 // gives getcpu and through the system call.
 void test_reads_the_cpu_of_a_pinned_thread() {
-    core::Result<std::uint32_t, os::Errno> const started = os::read_current_cpu_number();
+    core::Result<os::CpuPlace, os::Errno> const started = os::read_cpu_by_system_call();
     CRUCIBLE_FATAL_INVARIANT(started.is_ok());
-    std::uint32_t const cpu = started.match([](std::uint32_t number) noexcept { return number; },
-                                            [](os::Errno) noexcept { return std::uint32_t{0}; });
+    os::CpuPlace const first = started.match([](os::CpuPlace place) noexcept { return place; },
+                                             [](os::Errno) noexcept { return os::CpuPlace{}; });
     ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
     auto pinned = ::fixy::sched::apply_affinity_to_cpu(
         background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
-        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, ::fixy::CpuIndex{cpu});
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, ::fixy::CpuIndex{first.cpu});
     CRUCIBLE_FATAL_INVARIANT(pinned.is_ok());
     ::fixy::sched::PriorAffinity prior = std::move(pinned).expect("the test above found the pin");
+    auto const is_first_place = [first](os::CpuPlace place) noexcept {
+        return place.cpu == first.cpu && place.node == first.node;
+    };
     for (int read = 0; read < 64; ++read) {
-        CRUCIBLE_FATAL_INVARIANT(os::read_current_cpu_number().match(
-            [cpu](std::uint32_t number) noexcept { return number == cpu; }, [](os::Errno) noexcept { return false; }));
-        CRUCIBLE_FATAL_INVARIANT(os::read_cpu_by_system_call().match(
-            [cpu](std::uint32_t number) noexcept { return number == cpu; }, [](os::Errno) noexcept { return false; }));
+        CRUCIBLE_FATAL_INVARIANT(
+            os::read_current_cpu_place().match(is_first_place, [](os::Errno) noexcept { return false; }));
+        CRUCIBLE_FATAL_INVARIANT(
+            os::read_cpu_by_system_call().match(is_first_place, [](os::Errno) noexcept { return false; }));
+        CRUCIBLE_FATAL_INVARIANT(
+            os::current_node().match([first](os::NumaNodeId node) noexcept { return node.raw() == first.node; },
+                                     [](os::Errno) noexcept { return false; }));
     }
     CRUCIBLE_FATAL_INVARIANT(std::move(prior).restore().is_ok());
 }
@@ -444,6 +487,7 @@ int main() {
     test_refuses_a_broken_image();
     test_parses_the_vdso_of_the_process();
     test_reads_the_clock_of_the_vdso();
+    test_reads_the_kernel_clock();
     test_reads_beside_a_plant();
     test_reads_the_cpu_of_a_pinned_thread();
     return 0;
