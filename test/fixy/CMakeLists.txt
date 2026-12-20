@@ -5920,6 +5920,21 @@ fixy_neg_compile_test(neg_spsc_ends_ref_alias
 fixy_neg_compile_test(neg_spsc_ends_body_gives_its_end_out
   "use of deleted function .void fixy::concurrent::with_producer\\(SpscSplit<Owner, Brand>&, ProducerToken<Owner, Brand>&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
+# Each other frame door of a split refuses a body whose result holds a
+# borrow: HoldsNoBorrow of foundation/core/Choice.h refuses a Ref of an end or
+# of the owner in the result.
+fixy_neg_compile_test(neg_spsc_ends_consumer_body_gives_its_end_out
+  "use of deleted function .void fixy::concurrent::with_consumer\\(SpscSplit<Owner, Brand>&, ConsumerToken<Owner, Brand>&, Body&&\\)"
+  "the result of a frame door leaves the frame, so it holds no reference and no address, and it names no brand of the frame")
+fixy_neg_compile_test(neg_spsc_ends_ends_body_gives_an_end_out
+  "no matching function for call to .with_ends\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body&&, [A-Za-z]+&, [A-Za-z]+&> >.")
+fixy_neg_compile_test(neg_spsc_ends_owner_body_gives_the_owner_out
+  "no matching function for call to .with_owner\\(fixy::concurrent::SpscSplit<.anonymous.::Owner, "
+  "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body&&, const [A-Za-z]+&> >.")
+fixy_neg_compile_test(neg_spsc_ends_held_ends_body_gives_an_end_out
+  "no matching function for call to .with_held_ends\\(fixy::concurrent::SpscHeldSplit<.anonymous.::Owner, .anonymous.::HeldBrand>::producer_side_type&, "
+  "required for the satisfaction of .SpscFrameValue<foundation::linear::lent_result_t<Body&&, [A-Za-z]+&, [A-Za-z]+&> >.")
 # A side token does not copy, only the door of the mint builds one, the
 # token of one side opens no other side, the token of one split opens no
 # other split, the member door of an end takes the key of the frame doors,
