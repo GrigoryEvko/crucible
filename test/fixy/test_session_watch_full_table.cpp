@@ -257,11 +257,7 @@ void inherited_key_changes_no_record_of_the_child(::fixy::TestRunnerCtx const& t
             {
                 watch::wait_scope const wait{inherited};
                 std::uint64_t const self = watch::detail::owner_token();
-                if (watch::detail::with_thread_(watch::detail::index_of(self),
-                                                [](watch::detail::thread_record const& thread) noexcept {
-                                                    return thread.blocked_on.load_acquire();
-                                                })
-                    != 0) {
+                if (watch::detail::read_blocked_on_(watch::detail::index_of(self)) != 0) {
                     ::fixy::fatal("a wait of an inherited key waits on a record of the child");
                 }
             }

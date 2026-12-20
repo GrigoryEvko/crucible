@@ -162,9 +162,11 @@
 // .bss and cost no page until a session touches them.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/ThreadSlot.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Generation.h>
 #include <foundation/core/Ref.h>
@@ -178,6 +180,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace fixy::session::watch {
@@ -390,25 +393,30 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = f
 // Lends the record at the one-based index to body for the time of the call,
 // and gives the result of body.  Each field of a record is an Atomic, which
 // two threads can write at the same time, so the table lends the record in
-// place.  An index outside [1, endpoint_capacity] ends the process in each
-// build.
+// place.  The body runs through the lent door call_lent of
+// foundation/Linear.h, which refuses a body that holds a linear value, and
+// its result borrows no part of the record, so no reference to the record
+// leaves the call.  An index outside [1, endpoint_capacity] ends the process
+// in each build.
 template <class Body>
+    requires ::foundation::core::BorrowsNoPart<std::invoke_result_t<Body&&, endpoint_record&>, endpoint_record>
 inline auto with_record_(std::uint32_t one_based, Body&& body) noexcept {
     const ::foundation::core::Index<endpoint_capacity> index =
         ::foundation::core::Index<endpoint_capacity>::check(one_based - 1U)
             .expect("an index of a record of the watch lies inside its table");
-    return static_cast<Body&&>(body)(g_registry.endpoints[index.raw()]);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), g_registry.endpoints[index.raw()]);
 }
 
 // Lends the thread record at the one-based slot to body, as with_record_
 // lends an endpoint record.  A slot outside [1, thread_capacity] ends the
 // process in each build.
 template <class Body>
+    requires ::foundation::core::BorrowsNoPart<std::invoke_result_t<Body&&, thread_record&>, thread_record>
 inline auto with_thread_(std::uint32_t one_based, Body&& body) noexcept {
     const ::foundation::core::Index<thread_capacity> index =
         ::foundation::core::Index<thread_capacity>::check(one_based - 1U)
             .expect("a slot of a thread record of the watch lies inside its table");
-    return static_cast<Body&&>(body)(g_registry.threads[index.raw()]);
+    return ::foundation::linear::call_lent(static_cast<Body&&>(body), g_registry.threads[index.raw()]);
 }
 
 // The state word of the record at the one-based index.  One load.
@@ -433,6 +441,38 @@ inline auto with_thread_(std::uint32_t one_based, Body&& body) noexcept {
 [[nodiscard]] inline std::uint32_t read_priority_(std::uint32_t one_based) noexcept {
     return with_record_(one_based,
                         [](endpoint_record const& record) noexcept { return record.priority.load_acquire(); });
+}
+
+// Names the thread of the owner token `owner` the holder of the record at
+// the one-based index, or no thread for zero.  One store.
+inline void store_owner_(std::uint32_t one_based, std::uint64_t owner) noexcept {
+    with_record_(one_based, [owner](endpoint_record& record) noexcept { record.owner.store_release(owner); });
+}
+
+// The word of the key of the endpoint that the thread of the one-based slot
+// waits on, or zero.  One load.
+[[nodiscard]] inline std::uint64_t read_blocked_on_(std::uint32_t one_based) noexcept {
+    return with_thread_(one_based,
+                        [](thread_record const& thread) noexcept { return thread.blocked_on.load_acquire(); });
+}
+
+// Publishes that the thread of the one-based slot waits on the key word
+// `word`, or on nothing for zero.  One store.
+inline void store_blocked_on_(std::uint32_t one_based, std::uint64_t word) noexcept {
+    with_thread_(one_based, [word](thread_record& thread) noexcept { thread.blocked_on.store_release(word); });
+}
+
+// The count of the waits of the thread of the one-based slot.  One load.
+[[nodiscard]] inline std::uint64_t read_wait_epoch_(std::uint32_t one_based) noexcept {
+    return with_thread_(one_based,
+                        [](thread_record const& thread) noexcept { return thread.wait_epoch.load_acquire(); });
+}
+
+// Gives the thread of the one-based slot the count of waits `epoch`, as a
+// test of the detector writes a wait of a thread that no thread runs.  One
+// store.
+inline void store_wait_epoch_(std::uint32_t one_based, std::uint64_t epoch) noexcept {
+    with_thread_(one_based, [epoch](thread_record& thread) noexcept { thread.wait_epoch.store_release(epoch); });
 }
 
 // True when the record of `key` holds the session of the key: the state of
@@ -494,7 +534,7 @@ public:
     /// and the holder stamp, so a later use on the thread claims again.
     ~slot_releaser() {
         if (slot_ == 0) return;
-        with_thread_(slot_, [](thread_record& thread) noexcept { thread.blocked_on.store_release(0); });
+        store_blocked_on_(slot_, 0);
         tls_owner_token = 0;
         tls_holder_stamp = 0;
     }
@@ -639,16 +679,13 @@ struct wait_chain {
             .endpoint_generation = generation_word(current),
             .peer = record_index(peer),
             .holder = holder,
-            .holder_epoch =
-                with_thread_(index_of(holder),
-                             [](thread_record const& thread) noexcept { return thread.wait_epoch.load_acquire(); }),
+            .holder_epoch = read_wait_epoch_(index_of(holder)),
         };
         if (holder == self) {
             chain.is_cycle = true;
             return chain;
         }
-        const endpoint_id next = id_of_own_word(with_thread_(
-            index_of(holder), [](thread_record const& thread) noexcept { return thread.blocked_on.load_acquire(); }));
+        const endpoint_id next = id_of_own_word(read_blocked_on_(index_of(holder)));
         if (!names_a_record(next)) return chain;
         for (std::size_t seen = 0; seen + 1 < chain.count; ++seen) {
             // A cycle that does not pass through the caller belongs to the
@@ -1008,8 +1045,7 @@ struct session_ref {
 [[gnu::cold, gnu::noinline]] inline thread_slot note_holder(endpoint_id endpoint) noexcept {
     const std::uint64_t token = detail::owner_token();
     if (detail::is_current(endpoint)) {
-        detail::with_record_(record_index(endpoint),
-                             [token](detail::endpoint_record& record) noexcept { record.owner.store_release(token); });
+        detail::store_owner_(record_index(endpoint), token);
         detail::remember_held(token, endpoint);
     }
     return current_thread_slot();
@@ -1030,9 +1066,13 @@ struct record_site {
 /// holds no session of it gives no file.
 [[nodiscard]] inline record_site site_of(endpoint_id endpoint) noexcept {
     if (!detail::is_current(endpoint)) return {};
-    return detail::with_record_(record_index(endpoint), [](detail::endpoint_record const& record) noexcept {
-        return record_site{record.site_file.load_acquire(), record.site_line.load_acquire()};
+    // The file is a static text, which names no part of the record.  The
+    // body copies the two fields into the result.
+    record_site site{};
+    detail::with_record_(record_index(endpoint), [&site](detail::endpoint_record const& record) noexcept {
+        site = record_site{record.site_file.load_acquire(), record.site_line.load_acquire()};
     });
+    return site;
 }
 
 /// The number of records live now, for tests.  Complexity: linear in the
@@ -1140,8 +1180,7 @@ public:
     /// Publishes that the thread waits no more.
     ~wait_scope() {
         if (!names_a_record(endpoint_)) return;
-        detail::with_thread_(detail::index_of(self_),
-                             [](detail::thread_record& me) noexcept { me.blocked_on.store_release(0); });
+        detail::store_blocked_on_(detail::index_of(self_), 0);
     }
 
     /// Pauses once.  Each polls_per_trace_point-th poll of a tracked scope is
