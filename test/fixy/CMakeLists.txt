@@ -6677,6 +6677,12 @@ target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CR
 fixy_test(test_range_call)
 set_tests_properties(test_range_call PROPERTIES PROCESSORS 4)
 
+# test_concurrent_loop_bits runs the parallel sum, scan, pointwise walk and
+# reduce on a host of 224 seats for 1 to 224 ranges, and 100 drawn reduces
+# under drawn spins: each result has the bits of its form of one thread.
+fixy_test(test_concurrent_loop_bits)
+set_tests_properties(test_concurrent_loop_bits PROPERTIES PROCESSORS 8)
+
 # test_pool_host runs the long-lived pool: runs from the main thread, eight
 # callers on four caller slots, joins on the worker of a grain, nested runs on
 # hosts of four slots and of one slot, a reduce with the bits of the scoped
