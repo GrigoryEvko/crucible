@@ -3,8 +3,8 @@
 // The open of a store of a test at the path of its root.  A plan of a set of
 // the test holds the root as a made root (add_made of fixy/os/Fs.h), so the
 // mint of the set makes each missing part of it, and the store opens the
-// number of the root.  The store holds a duplicate of that number, so the set
-// ends at the end of the open.
+// number of the root.  The store holds a duplicate of that number and of the
+// number of the proc root, so the set ends at the end of the open.
 
 #include <crucible/Cipher.h>
 #include <fixy/os/Fs.h>

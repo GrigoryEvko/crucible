@@ -49,6 +49,22 @@ using Keep = fs::atomicity::RenameAt2NoReplace;
 // The context of each door of the test.
 constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 
+// The duplicate of the proc root of a set of the host roots of the test.  The
+// commit of a replace links its file beneath it when the kernel refuses the
+// descriptor of the file.
+[[nodiscard]] fs::ProcRoot open_test_proc_root() {
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
+}
+
+// The durable replace of the file name under dir with the content content and
+// the commit Commit.
+template <class Commit, class Dir, class Content>
+[[nodiscard]] auto replace_in(Dir dir, fixy::CText name, Content content) {
+    fs::ProcRoot const proc = open_test_proc_root();
+    return fs::replace_file_at<Commit>(kCtx, proc.ref(), dir, name, content);
+}
+
 // The bytes of one file of the test.
 using Contents = ::fixy::FixedList<std::byte, 128>;
 
@@ -129,9 +145,9 @@ template <::fixy::os::RightSet Rights>
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
     Contents const new_bytes = contents_of(kNewText);
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 1;
+    if (replace_in<Rename>(dir.ref(), "file", old_bytes.view()).is_err()) return 1;
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 2;
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", new_bytes.view()).is_err()) return 3;
+    if (replace_in<Rename>(dir.ref(), "file", new_bytes.view()).is_err()) return 3;
     if (!holds_bytes(dir.ref(), "file", new_bytes.view())) return 4;
     ::foundation::os::PathText<64> const first = temporary_name(0);
     if (holds_entry(dir.ref(), first.c_text())) return 5;
@@ -145,9 +161,10 @@ template <::fixy::os::RightSet Rights>
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
     Contents const new_bytes = contents_of(kNewText);
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 11;
-    Placed const replaced =
-        fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", [&new_bytes](auto file) -> Written<Rename> {
+    if (replace_in<Rename>(dir.ref(), "file", old_bytes.view()).is_err()) return 11;
+    fs::ProcRoot const proc = open_test_proc_root();
+    Placed const replaced = fs::detail::replace_file_steps_<Rename>(
+        kCtx, proc.ref(), dir.ref(), "file", [&new_bytes](auto file) -> Written<Rename> {
             return fs::write_full(kCtx, std::move(file), half_of(new_bytes))
                 .and_then([](fs::DurableFile<fs::durable_state::Written, Rename> written) -> Written<Rename> {
                     fs::abandon(kCtx, std::move(written));
@@ -169,13 +186,14 @@ template <::fixy::os::RightSet Rights>
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
     Contents const new_bytes = contents_of(kNewText);
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 21;
+    if (replace_in<Rename>(dir.ref(), "file", old_bytes.view()).is_err()) return 21;
+    fs::ProcRoot const proc = open_test_proc_root();
     fixy::check::expect_dies(
         kCtx,
-        [&dir, &new_bytes] {
+        [&dir, &proc, &new_bytes] {
             static_cast<void>(
                 fs::detail::replace_file_steps_<Rename>(
-                    kCtx, dir.ref(), "file",
+                    kCtx, proc.ref(), dir.ref(), "file",
                     [&new_bytes](auto file) -> Written<Rename> {
                         return fs::write_full(kCtx, std::move(file), half_of(new_bytes))
                             .and_then([](fs::DurableFile<fs::durable_state::Written, Rename>) -> Written<Rename> {
@@ -189,7 +207,7 @@ template <::fixy::os::RightSet Rights>
     ::foundation::os::PathText<64> const first = temporary_name(0);
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 22;
     if (holds_entry(dir.ref(), first.c_text())) return 23;
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", new_bytes.view()).is_err()) return 24;
+    if (replace_in<Rename>(dir.ref(), "file", new_bytes.view()).is_err()) return 24;
     if (!holds_bytes(dir.ref(), "file", new_bytes.view())) return 25;
     if (holds_entry(dir.ref(), first.c_text())) return 26;
     return 0;
@@ -214,7 +232,7 @@ template <::fixy::os::RightSet Rights>
     fixy::FixedArray<fixy::CText, 5> const names{fixy::CText{""}, fixy::CText{"inner/file"}, fixy::CText{"."},
                                                  fixy::CText{".."}, too_long.c_text()};
     for (fixy::CText const name : names) {
-        if (!fs::replace_file_at<Rename>(kCtx, dir.ref(), name, bytes.view()).is_err_and([](Errno const& error) {
+        if (!replace_in<Rename>(dir.ref(), name, bytes.view()).is_err_and([](Errno const& error) {
                 return error == Errno::einval;
             })) {
             return 32;
@@ -229,7 +247,7 @@ template <::fixy::os::RightSet Rights>
 [[nodiscard]] int check_each_name_in_use_gives_eexist() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 41;
+    if (replace_in<Rename>(dir.ref(), "file", old_bytes.view()).is_err()) return 41;
     for (std::uint64_t attempt = 0; attempt < fs::kReplaceTries; ++attempt) {
         ::foundation::os::PathText<64> const name = temporary_name(attempt);
         bool const is_made = fs::mint_file_at<Exclusive>(kCtx, dir.ref(), name.c_text())
@@ -242,7 +260,7 @@ template <::fixy::os::RightSet Rights>
         if (!is_made) return 42;
     }
     Contents const new_bytes = contents_of(kNewText);
-    if (!fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", new_bytes.view()).is_err_and([](Errno const& error) {
+    if (!replace_in<Rename>(dir.ref(), "file", new_bytes.view()).is_err_and([](Errno const& error) {
             return error == Errno::eexist;
         })) {
         return 43;
@@ -258,13 +276,13 @@ template <::fixy::os::RightSet Rights>
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
     Contents const new_bytes = contents_of(kNewText);
-    if (!fs::replace_file_at<Keep>(kCtx, dir.ref(), "file", old_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
+    if (!replace_in<Keep>(dir.ref(), "file", old_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
             return placed == fs::ReplaceOutcome::written;
         })) {
         return 61;
     }
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 62;
-    if (!fs::replace_file_at<Keep>(kCtx, dir.ref(), "file", new_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
+    if (!replace_in<Keep>(dir.ref(), "file", new_bytes.view()).is_ok_and([](fs::ReplaceOutcome placed) {
             return placed == fs::ReplaceOutcome::kept_entry;
         })) {
         return 63;
@@ -281,16 +299,18 @@ template <::fixy::os::RightSet Rights>
 [[nodiscard]] int check_write_error_is_no_kept_entry() {
     fs::TemporaryDirectory const dir = make_owner();
     Contents const old_bytes = contents_of(kOldText);
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", old_bytes.view()).is_err()) return 81;
+    if (replace_in<Rename>(dir.ref(), "file", old_bytes.view()).is_err()) return 81;
     auto const fail_the_write = [](auto file) {
         using Commit = typename decltype(file)::commit_type;
         fs::abandon(kCtx, std::move(file));
         return Written<Commit>{fixy::err(write_fault(Errno::eexist))};
     };
     auto const is_eexist = [](Errno const& error) { return error == Errno::eexist; };
-    Placed const replaced = fs::detail::replace_file_steps_<Rename>(kCtx, dir.ref(), "file", fail_the_write);
+    fs::ProcRoot const proc = open_test_proc_root();
+    Placed const replaced =
+        fs::detail::replace_file_steps_<Rename>(kCtx, proc.ref(), dir.ref(), "file", fail_the_write);
     if (!replaced.is_err_and(is_eexist)) return 82;
-    Placed const kept = fs::detail::replace_file_steps_<Keep>(kCtx, dir.ref(), "file", fail_the_write);
+    Placed const kept = fs::detail::replace_file_steps_<Keep>(kCtx, proc.ref(), dir.ref(), "file", fail_the_write);
     if (!kept.is_err_and(is_eexist)) return 83;
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 84;
     ::foundation::os::PathText<64> const first = temporary_name(0);
@@ -301,7 +321,7 @@ template <::fixy::os::RightSet Rights>
 // The door takes the characters of a TextView as it takes a View of bytes.
 [[nodiscard]] int check_replace_of_a_text() {
     fs::TemporaryDirectory const dir = make_owner();
-    if (fs::replace_file_at<Rename>(kCtx, dir.ref(), "file", kOldText).is_err()) return 71;
+    if (replace_in<Rename>(dir.ref(), "file", kOldText).is_err()) return 71;
     Contents const old_bytes = contents_of(kOldText);
     if (!holds_bytes(dir.ref(), "file", old_bytes.view())) return 72;
     return 0;
@@ -313,7 +333,7 @@ template <::fixy::os::RightSet Rights>
     using Replaced = fixy::Result<fixy::Unit, Errno>;
     return fs::split_final_path(sanitized(text)).and_then([bytes](fs::FinalPath split) noexcept -> Replaced {
         CRUCIBLE_TRY(directory, fs::open_root_directory<fs::durable_directory_rights>(kCtx, split.parent));
-        return fs::replace_file_at<Rename>(kCtx, directory.ref(), split.name.c_text(), bytes);
+        return replace_in<Rename>(directory.ref(), split.name.c_text(), bytes);
     });
 }
 

@@ -18,7 +18,9 @@ fs::DirectoryHandle const& fixture_directory() noexcept;
 
 int main() {
     fixy::TestRunnerCtx const test{eff::testing::test()};
+    foundation::os::RootSet const roots = fs::mint_test_root_set(test, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(test, roots.ref()).expect("the set holds the proc root");
     [[maybe_unused]] auto const replaced = fs::replace_file_at<fs::atomicity::None>(
-        test, fixture_directory().ref(), "file", foundation::core::TextView{"bytes"});
+        test, proc.ref(), fixture_directory().ref(), "file", foundation::core::TextView{"bytes"});
     return 0;
 }

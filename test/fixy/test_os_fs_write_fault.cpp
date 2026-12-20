@@ -71,6 +71,10 @@ constexpr ::fixy::TextView kText{"twelve bytes"};
 template <class Commit, class CtxT>
 [[nodiscard]] ::fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
 commit_text(CtxT const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText name) {
+    // The proc root comes from the context of the test, because ctx can be the
+    // context of a background thread, which mints no set of a test.
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kTest, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
     return fs::mint_durable_file_at<Commit>(ctx, dir.ref())
         .and_then([&ctx](fs::DurableFile<fs::durable_state::Open, Commit> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), kText);
@@ -78,8 +82,8 @@ commit_text(CtxT const& ctx, fs::TemporaryDirectory const& dir, ::fixy::CText na
         .and_then([&ctx](fs::DurableFile<fs::durable_state::Written, Commit> written) noexcept {
             return fs::sync(ctx, std::move(written));
         })
-        .and_then([&ctx, name](fs::DurableFile<fs::durable_state::Synced, Commit> synced) noexcept {
-            return fs::commit_at(ctx, std::move(synced), name);
+        .and_then([&ctx, &proc, name](fs::DurableFile<fs::durable_state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(ctx, proc.ref(), std::move(synced), name);
         });
 }
 

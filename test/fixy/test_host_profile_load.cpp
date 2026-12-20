@@ -72,11 +72,14 @@ enum class WakeLine : std::uint8_t {
     ::fixy::FixedText<32> const name = ft::profile_file_name(identity);
     ::foundation::os::PathText<64> leaf{};
     leaf.append(name.view()).expect("a name fits 64 characters");
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    ::fixy::fs::ProcRoot const proc =
+        ::fixy::fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
     return ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(kTest, root)
         .match(
-            [&leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
-                return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(kTest, handle.ref(), leaf.c_text(),
-                                                                                  text)
+            [&proc, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
+                return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(kTest, proc.ref(), handle.ref(),
+                                                                                  leaf.c_text(), text)
                     .is_ok();
             },
             [](::foundation::os::Errno) noexcept { return false; });

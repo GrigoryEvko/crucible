@@ -74,6 +74,8 @@ template <class Commit>
 write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::DurableFault> minted, Payload const& pattern,
                  ::fixy::CText name) {
     IoBlockCtx ctx{eff::testing::test()};
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(ctx, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(ctx, roots.ref()).expect("the set of the test holds the proc root");
     return std::move(minted)
         .and_then([&ctx, &pattern](fs::DurableFile<state::Open, Commit> opened) noexcept {
             return fs::write_full(ctx, std::move(opened), pattern.view());
@@ -81,8 +83,8 @@ write_and_commit(::fixy::Result<fs::DurableFile<state::Open, Commit>, fs::Durabl
         .and_then([&ctx](fs::DurableFile<state::Written, Commit> written) noexcept {
             return fs::sync(ctx, std::move(written));
         })
-        .and_then([&ctx, name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
-            return fs::commit_at(ctx, std::move(synced), name);
+        .and_then([&ctx, &proc, name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(ctx, proc.ref(), std::move(synced), name);
         });
 }
 

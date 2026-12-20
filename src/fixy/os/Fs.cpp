@@ -222,8 +222,10 @@ UnitResult link_beneath_(LinkKeys keys, os::OpenNumber number, int directory, os
     if (!linked.is_err_and([](os::Errno const& error) noexcept { return error == os::Errno::enoent; })) {
         return linked;
     }
-    return os::OpenNumber::admit(directory).and_then([&keys, number, name](os::OpenNumber at) noexcept {
-        return os::link_through_proc(keys.io, keys.block, number, at, name);
+    // The borrow of the proc root gives ebadf when its ProcRoot ended.
+    CRUCIBLE_TRY(proc, ::fixy::os::detail::HandleDoor::number_of(keys.proc.directory()));
+    return os::OpenNumber::admit(directory).and_then([&keys, proc, number, name](os::OpenNumber at) noexcept {
+        return os::link_through_proc(keys.io, keys.block, proc, number, at, name);
     });
 }
 

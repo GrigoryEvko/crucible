@@ -658,9 +658,16 @@ void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::f
     ::fixy::FixedText<32> const name = profile_file_name(identity);
     os::PathText<64> leaf{};
     leaf.append(name.view()).expect("a name fits 64 characters");
+    // The commit links the profile beneath the proc root of a set of the host
+    // roots when the kernel refuses the descriptor of its file.
+    os::RootSet const roots =
+        ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{eff::testing::init()}, ::fixy::fs::RootPlan{});
+    ::fixy::fs::ProcRoot const proc =
+        ::fixy::fs::open_proc_root(ctx, roots.ref()).expect("the set of the host roots holds the proc root");
     bool const is_written = ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(ctx, root).match(
-        [&ctx, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
-            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, handle.ref(), leaf.c_text(), text)
+        [&ctx, &proc, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
+            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc.ref(), handle.ref(),
+                                                                              leaf.c_text(), text)
                 .is_ok();
         },
         [](os::Errno) noexcept { return false; });

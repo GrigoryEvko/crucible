@@ -102,14 +102,16 @@ template <::fixy::os::RightSet Rights>
 template <class Commit>
 [[nodiscard]] fixy::Result<fs::DurableCommitted<Commit>, fs::DurableFault>
 write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<std::byte const> bytes) {
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
     return fs::mint_durable_file_at<Commit>(kCtx, owner.ref())
         .and_then([bytes](fs::DurableFile<state::Open, Commit> opened) noexcept {
             return fs::write_full(kCtx, std::move(opened), bytes);
         })
         .and_then(
             [](fs::DurableFile<state::Written, Commit> written) noexcept { return fs::sync(kCtx, std::move(written)); })
-        .and_then([name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
-            return fs::commit_at(kCtx, std::move(synced), name);
+        .and_then([&proc, name](fs::DurableFile<state::Synced, Commit> synced) noexcept {
+            return fs::commit_at(kCtx, proc.ref(), std::move(synced), name);
         });
 }
 
@@ -239,11 +241,14 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
 }
 
 // The fallback of the link of a file with no name: the link through the
-// magic link of its descriptor (link_through_proc of
+// magic link of its descriptor beneath the duplicate of the proc root of a set
+// (open_proc_root of fixy/os/Fs.h, link_through_proc of
 // foundation/os/ProcessPath.h) puts the file at a name, and a second link to
 // that name gives eexist and leaves the one entry.
 [[nodiscard]] int check_links_through_the_descriptor() {
     namespace os = ::foundation::os;
+    os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
     fs::TemporaryDirectory const dir = make_owner();
     fs::TemporaryFile const file =
         fs::mint_temporary_file_at(kCtx, dir.ref())
@@ -253,14 +258,12 @@ write_whole(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<st
     os::EntryName const name = os::EntryName::try_from("linked").expect("linked is one final name");
     eff::IO const io = eff::extract_bare_from_ctx<eff::Effect::IO>(kCtx);
     eff::Block const block = eff::extract_bare_from_ctx<eff::Effect::Block>(kCtx);
-    auto const link = [&file, &dir, name, io, block] {
-        return os::OpenNumber::admit(file.ref().abi_descriptor())
-            .and_then([&dir, name, io, block](os::OpenNumber from) {
-                return os::OpenNumber::admit(dir.ref().abi_descriptor())
-                    .and_then([from, name, io, block](os::OpenNumber at) {
-                        return os::link_through_proc(io, block, from, at, name);
-                    });
-            });
+    os::OpenNumber const proc_number =
+        os::OpenNumber::admit(proc.ref().directory().abi_descriptor()).expect("the proc root is open");
+    os::OpenNumber const from = os::OpenNumber::admit(file.ref().abi_descriptor()).expect("the file is open");
+    os::OpenNumber const at = os::OpenNumber::admit(dir.ref().abi_descriptor()).expect("the directory is open");
+    auto const link = [proc_number, from, at, name, io, block] {
+        return os::link_through_proc(io, block, proc_number, from, at, name);
     };
     if (link().is_err()) return 72;
     if (!holds_bytes(dir.ref(), "linked", fixy::View<std::byte const>{})) return 73;

@@ -1023,10 +1023,11 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the 
     // root when the caller names one.  It locates the directory part beneath
     // a root of the set, opens it beneath the number of that root, writes a
     // temporary file beside the target, syncs it, renames it onto the target
-    // and syncs the directory (the durable replace of fixy/os/Fs.h).  So a
-    // crash or a full disk leaves the old trace whole, and each error of a
-    // step gives 0.  A directory beneath no root gives a report that names
-    // CRUCIBLE_VESSEL_ROOT.
+    // and syncs the directory (the durable replace of fixy/os/Fs.h).  The
+    // commit links a file with no name beneath the proc root of the set when
+    // the kernel refuses its descriptor.  So a crash or a full disk leaves
+    // the old trace whole, and each error of a step gives 0.  A directory
+    // beneath no root gives a report that names CRUCIBLE_VESSEL_ROOT.
     const ::foundation::os::RootSet roots = ::fixy::fs::mint_root_set(io, plan);
     const ::fixy::View<std::byte const> file_image = written.view();
     using Durable = ::fixy::fs::RootedPath<::fixy::fs::durable_directory_rights>;
@@ -1034,12 +1035,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[export-trace]: a C entry takes and gives the 
         [&io, &roots, file_image](const Sanitized& checked) noexcept {
             return ::fixy::fs::locate<::fixy::fs::durable_directory_rights>(roots.ref(), checked.parent)
                 .match(
-                    [&io, &checked, file_image](Durable rooted) noexcept {
+                    [&io, &roots, &checked, file_image](Durable rooted) noexcept {
                         return ::fixy::fs::open_directory_at(io, rooted)
-                            .and_then([&io, &checked, file_image](::fixy::fs::DurableDirectory directory) noexcept {
-                                return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
-                                    io, directory.ref(), checked.name.c_text(), file_image);
-                            })
+                            .and_then(
+                                [&io, &roots, &checked, file_image](::fixy::fs::DurableDirectory directory) noexcept
+                                    -> ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> {
+                                    CRUCIBLE_TRY(proc, ::fixy::fs::open_proc_root(io, roots.ref()));
+                                    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(
+                                        io, proc.ref(), directory.ref(), checked.name.c_text(), file_image);
+                                })
                             .is_ok();
                     },
                     [](::foundation::os::RootRefusal refusal) noexcept {

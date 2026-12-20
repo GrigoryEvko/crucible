@@ -2441,8 +2441,11 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::FileIdentity, kPayload},
     {^^::fixy::fs::CheckedRegularOpen, kDescriptor},
     {^^::fixy::fs::LinkKeys,
-     "the key of the link of a file with no name and the tags of its fallback, each one from a context: it holds no "
-     "value, and it is never a template argument of a kernel signature"},
+     "the key of the link of a file with no name, the tags of its fallback from a context, and the borrow of the "
+     "proc root that the fallback links beneath: the commit of a durable file reads it once, and it is never a "
+     "template argument of a kernel signature"},
+    {^^::fixy::fs::ProcRoot, kDescriptor},
+    {^^::fixy::fs::ProcRootRef, kDescriptor},
     {^^::fixy::fs::RootDoor, kDescriptorDoor},
     {^^::fixy::fs::RootKey,
      "the key of one root of one plan: the slot and the plan of the root, which a door of the set reads, and it is "

@@ -14,10 +14,12 @@ namespace {
 using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::Alloc, eff::Effect::IO>>;
 }  // namespace
 
-int main() {
+// Takes the proc root as a parameter, so nothing here opens it.
+[[maybe_unused]] static void attempt(fs::ProcRootRef proc) {
     IoOnlyCtx ctx{eff::testing::init()};
     fs::DirectoryHandle const dir{};
-    [[maybe_unused]] auto r = fs::replace_file_at<fs::atomicity::Rename>(ctx, dir.ref(), "fixy-neg-replace",
+    [[maybe_unused]] auto r = fs::replace_file_at<fs::atomicity::Rename>(ctx, proc, dir.ref(), "fixy-neg-replace",
                                                                          foundation::core::View<std::byte const>{});
-    return 0;
 }
+
+int main() { return 0; }

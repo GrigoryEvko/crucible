@@ -163,7 +163,10 @@ void set_size(fs::TemporaryDirectory const& owner, fixy::CText name, std::int64_
 
 // Puts bytes in place of the file name under owner.
 void put_bytes(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View<std::byte const> bytes) {
-    CRUCIBLE_TEST_ASSERT(kCtx, fs::replace_file_at<fs::atomicity::Rename>(kCtx, owner.ref(), name, bytes).is_ok());
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    fs::ProcRoot const proc = fs::open_proc_root(kCtx, roots.ref()).expect("the set of the test holds the proc root");
+    CRUCIBLE_TEST_ASSERT(
+        kCtx, fs::replace_file_at<fs::atomicity::Rename>(kCtx, proc.ref(), owner.ref(), name, bytes).is_ok());
 }
 
 // True when the mint of the framed log name under owner gives a fault of step.

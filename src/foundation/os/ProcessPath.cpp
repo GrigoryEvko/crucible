@@ -1,11 +1,12 @@
 // The door of the named files of the process and of each call that resolves a
 // path from the root of the process (foundation/os/ProcessPath.h).  A named
-// open is an openat relative to the number of a host root.  The opens of a
-// caller path, openat and openat2, and the link through /proc, linkat, are
-// the only calls of the base that take the current directory as their
-// directory.  Each one gives the kernel an absolute path, so the kernel never
-// reads that directory.  The calls go through the raw primitive of
-// foundation/os/Syscall.h, so this file includes no system header.
+// open is a call relative to the number of a host root, and the link through
+// proc is a call relative to the number of a proc root.  The opens of a
+// caller path, openat and openat2, are the only calls of the base that take
+// the current directory as their directory.  Each one gives the kernel an
+// absolute path, so the kernel never reads that directory.  The calls go
+// through the raw primitive of foundation/os/Syscall.h, so this file includes
+// no system header.
 
 #include <foundation/os/ProcessPath.h>
 
@@ -104,20 +105,22 @@ core::Result<OpenNumber, Errno> open_ptp_device(core::IO, core::Block, RootSetRe
     return open_part(roots, HostRoot::dev, part.c_text());
 }
 
-core::Result<core::Unit, Errno> link_through_proc(core::IO, core::Block, OpenNumber file, OpenNumber directory,
-                                                  EntryName name) noexcept {
+core::Result<core::Unit, Errno> link_through_proc(core::IO, core::Block, OpenNumber proc, OpenNumber file,
+                                                  OpenNumber directory, EntryName name) noexcept {
     // The magic link of the descriptor names its file with no name.
-    AbsolutePathText<32> source{"/proc/self/fd/"};
+    PathText<24> source{};
     bool const is_named =
-        core::narrow<std::uint64_t>(file.raw()).is_some_and([&source](std::uint64_t const& open_number) {
-            return source.append_decimal(open_number).is_ok();
-        });
+        source.append(core::TextView{"self/fd/"}).is_ok()
+        && core::narrow<std::uint64_t>(file.raw()).is_some_and([&source](std::uint64_t const& open_number) {
+               return source.append_decimal(open_number).is_ok();
+           });
     if (!is_named) return core::err(Errno::enametoolong);
-    char const* const path = core::detail::c_text_first_(source.c_text().c_text());
+    char const* const path = core::detail::c_text_first_(source.c_text());
     char const* const entry = core::detail::c_text_first_(name.c_text());
+    int const from = proc.raw();
     int const at = directory.raw();
-    return unit_of(result_of_restarted([path, at, entry] {
-        return raw_syscall(detail::ProcessPathDoorKey::make_<Syscall::linkat>(), kAtCurrentDirectory, path, at, entry,
+    return unit_of(result_of_restarted([from, path, at, entry] {
+        return raw_syscall(detail::ProcessPathDoorKey::make_<Syscall::linkat>(), from, path, at, entry,
                            kAtSymlinkFollow);
     }));
 }

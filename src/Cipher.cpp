@@ -95,12 +95,13 @@ template <class Call>
 // durable replace, and of a second one after einval.
 template <class Ctx, class Bytes>
 [[nodiscard]] ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>
-place_entry_at_(Ctx const& ctx, ::fixy::fs::DirectoryHandle const& dir, ::fixy::CText name, Bytes bytes) noexcept {
+place_entry_at_(Ctx const& ctx, ::fixy::fs::ProcRootRef proc, ::fixy::fs::DirectoryHandle const& dir,
+                ::fixy::CText name, Bytes bytes) noexcept {
     using ::foundation::os::Errno;
     ::fixy::Result<::fixy::fs::ReplaceOutcome, Errno> placed =
-        ::fixy::fs::replace_file_at<::fixy::fs::atomicity::RenameAt2NoReplace>(ctx, dir.ref(), name, bytes);
+        ::fixy::fs::replace_file_at<::fixy::fs::atomicity::RenameAt2NoReplace>(ctx, proc, dir.ref(), name, bytes);
     if (!placed.is_err_and([](Errno const& error) noexcept { return error == Errno::einval; })) return placed;
-    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, dir.ref(), name, bytes)
+    return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc, dir.ref(), name, bytes)
         .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; });
 }
 
@@ -477,14 +478,14 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>;
     const auto replace_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, shard_dir.ref(), leaf.c_text(),
-                                                                              written)
+            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc_root_.ref(), shard_dir.ref(),
+                                                                              leaf.c_text(), written)
                 .map([](::fixy::Unit) noexcept { return ::fixy::fs::ReplaceOutcome::written; });
         });
     };
     const auto place_object = [&]() -> Placed {
         return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Placed {
-            return place_entry_at_(ctx, shard_dir, leaf.c_text(), written);
+            return place_entry_at_(ctx, proc_root_.ref(), shard_dir, leaf.c_text(), written);
         });
     };
     const Placed placed = is_present ? replace_object() : place_object();
@@ -740,8 +741,8 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
             CRUCIBLE_TRY(_, check_stored_batch());
         } else {
             using Placed = ::fixy::Result<::fixy::fs::ReplaceOutcome, ::foundation::os::Errno>;
-            const Placed placed =
-                place_entry_at_(ctx, session_dir, batch.c_text(), ::fixy::View<std::byte const>{encoded.view()});
+            const Placed placed = place_entry_at_(ctx, proc_root_.ref(), session_dir, batch.c_text(),
+                                                  ::fixy::View<std::byte const>{encoded.view()});
             if (placed.is_err()) return ::fixy::err(PersistRefusal::batch_write_failed);
             const bool is_kept = placed.is_ok_and([](::fixy::fs::ReplaceOutcome const& place) noexcept {
                 return place == ::fixy::fs::ReplaceOutcome::kept_entry;
@@ -1196,8 +1197,8 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
     // commit, and the open takes the head from the log.
     const ::fixy::FixedText<17> head_line = ::fixy::join_text<17>(hash_digits, ::fixy::TextLiteral{"\n"});
     const bool is_head_written = with_file_ctx_(file_ctx, [&](auto ctx) {
-        return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, root_directory_.ref(), "HEAD",
-                                                                          head_line.view())
+        return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc_root_.ref(), root_directory_.ref(),
+                                                                          "HEAD", head_line.view())
             .is_ok();
     });
 
@@ -1294,6 +1295,9 @@ Cipher::CommitResult Cipher::advance_head(FileCtx const& file_ctx, OpenView cons
         case OpenError::log_poisoned:
             return ::fixy::TextView{"a sync of the log failed in this process, so its records are not sure to be "
                                     "on the disk"};
+        case OpenError::no_proc_root:
+            return ::fixy::TextView{"the proc root of the set did not open, so the store has no proc root for the "
+                                    "link of a durable file"};
         default:
             ::fixy::unreachable();
     }
@@ -1332,6 +1336,17 @@ Cipher::open_root_directory_(FileCtx const& file_ctx, ::foundation::os::RootSetR
     using Opened = ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>;
     return with_file_ctx_(file_ctx, [&](auto const& ctx) -> Opened {
         return ::fixy::fs::open_root<::fixy::fs::directory_rights>(ctx, roots, key).map_err(open_error_of_);
+    });
+}
+
+::fixy::Result<::fixy::fs::ProcRoot, Cipher::OpenError>
+Cipher::open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots) {
+    // The duplicate keeps the proc root after the end of the set.
+    using Opened = ::fixy::Result<::fixy::fs::ProcRoot, OpenError>;
+    return with_file_ctx_(file_ctx, [&roots](auto const& ctx) -> Opened {
+        return ::fixy::fs::open_proc_root(ctx, roots).map_err([](::foundation::os::Errno) noexcept {
+            return OpenError::no_proc_root;
+        });
     });
 }
 

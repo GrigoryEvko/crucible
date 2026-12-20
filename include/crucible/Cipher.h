@@ -245,6 +245,10 @@ public:
         // marks the pages of a failed writeback clean, so the open could
         // read a record as whole while its bytes are not on the disk.
         log_poisoned,
+        // The proc root of the set did not open, so the store has no proc
+        // root for the link of a durable file that the kernel refuses by its
+        // descriptor.
+        no_proc_root,
     };
 
     // The text of a reason, for a report to a person.
@@ -291,10 +295,13 @@ public:
     // add_made of fixy/os/Fs.h.  So the mint of the set makes each missing
     // part of the root from /, and opens each part with O_NOFOLLOW: no part
     // of the path of the root is a link, and a link gives not_a_directory.
-    // The open takes a duplicate of the number of the root, so the store
-    // holds no borrow of the set.  Each door under the root, which
-    // src/Cipher.cpp calls, resolves its path beneath the root, and each open
-    // of a leaf folds in O_NOFOLLOW.
+    // The open takes a duplicate of the number of the root, and a duplicate
+    // of the proc root of the set (ProcRoot of fixy/os/Fs.h), beneath which
+    // the commit of each durable file of the store links a file with no name
+    // when the kernel refuses its descriptor.  So the store holds no borrow
+    // of the set, and a proc root that did not open gives no_proc_root.
+    // Each door under the root, which src/Cipher.cpp calls, resolves its path
+    // beneath the root, and each open of a leaf folds in O_NOFOLLOW.
     //
     // The return type is CipherOpenResult, below the class.  A Result checks
     // its payload type when a declaration names it, and the class is not
@@ -307,7 +314,8 @@ public:
         return open_root_directory_(file_ctx_(ctx), roots, key)
             .match(
                 [&](::fixy::fs::DirectoryHandle directory) -> Opened {
-                    Cipher c{allocation, roots.path_of(key.slot()), std::move(directory)};
+                    CRUCIBLE_TRY(proc_root, open_proc_root_(file_ctx_(ctx), roots));
+                    Cipher c{allocation, roots.path_of(key.slot()), std::move(directory), std::move(proc_root)};
                     CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
                     return c;
                 },
@@ -695,6 +703,10 @@ private:
     // outside the threat model: whoever owns this dirfd also owns the
     // root's permissions.
     ::fixy::fs::DirectoryHandle root_directory_{};
+    // The duplicate of the proc root of the set of the root.  The commit of
+    // each durable file of the store links a file with no name through its
+    // magic link beneath it when the kernel refuses the descriptor.
+    ::fixy::fs::ProcRoot proc_root_;
     ContentHash head_{};
 
     ::fixy::OrderedAppendOnly<LogEntry, ::fixy::session::StepIdKeyFn, ::fixy::session::StepIdLess> log_ =
@@ -774,19 +786,26 @@ private:
     void remember_cached_bytes(ContentHash hash, ::fixy::View<const std::byte> bytes) const;
 
     // The store on a root directory that opened, at the canonical path root
-    // of its set.  Only open calls it, so each Cipher has a root.  A root of
-    // a set holds at most kRootPathBytes characters, which RootPath holds.
+    // of its set, with the duplicate proc_root of the proc root of the set.
+    // Only open calls it, so each Cipher has a root.  A root of a set holds
+    // at most kRootPathBytes characters, which RootPath holds.
     Cipher(::foundation::effects::Alloc allocation, ::foundation::os::AbsoluteCText root,
-           ::fixy::fs::DirectoryHandle&& root_directory) noexcept
+           ::fixy::fs::DirectoryHandle&& root_directory, ::fixy::fs::ProcRoot&& proc_root) noexcept
         : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(
               RootPath::copy_of(root).expect("a root of a set fits the bound of the root of a store"))},
           root_directory_{std::move(root_directory)},
+          proc_root_{std::move(proc_root)},
           allocation_{allocation} {}
 
     // The duplicate of the number of the root of key in roots, with each
     // right of a directory, or the reason of the error of its slot.
     [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>
     open_root_directory_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots, RootKey key);
+
+    // The duplicate of the proc root of roots, or no_proc_root when the proc
+    // root of the set did not open.
+    [[nodiscard]] static ::fixy::Result<::fixy::fs::ProcRoot, OpenError>
+    open_proc_root_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots);
 
     // Makes the object directory under the root, and reads the log and HEAD.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> read_root_state_(FileCtx const& file_ctx,

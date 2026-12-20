@@ -265,4 +265,31 @@ struct GivesTheView final {
 static_assert(FrameReadBody<GivesTheCount> && FrameReadBody<GivesTheCount&>);
 static_assert(!FrameReadBody<GivesTheView> && !FrameReadBody<GivesTheView&>);
 
+// A ProcRoot is a duplicate of the proc root of a set, with the lookup right
+// alone.  No directory stands in for it: no construction and no conversion
+// gives a ProcRoot of a directory handle or a ProcRootRef of a directory
+// borrow, so a commit door links beneath the proc root of a set and beneath
+// no other directory.  It has one owner of its descriptor.
+static_assert(proc_root_rights == RightSet::lookup);
+static_assert(!std::is_constructible_v<ProcRoot, RootHandle<proc_root_rights>&&>
+                  && !std::is_convertible_v<RootHandle<proc_root_rights>&&, ProcRoot>,
+              "only open_proc_root makes a proc root.");
+static_assert(!std::is_constructible_v<ProcRootRef, ProcRootDirectoryRef>
+                  && !std::is_convertible_v<ProcRootDirectoryRef, ProcRootRef>
+                  && !std::is_convertible_v<DirectoryRef<directory_rights>, ProcRootRef>,
+              "only a proc root gives the borrow of a proc root.");
+static_assert(!std::is_copy_constructible_v<ProcRoot> && std::is_nothrow_move_constructible_v<ProcRoot>);
+
+// The row of ProcRoot in the lend table of the base.
+//   gives out                      ref
+//   doors that end, move or free   none (only the move assignment and the end
+//                                  close the descriptor)
+//   mark                           none
+//   step                           flow_kind
+//   rule                           agrees
+static_assert(::foundation::core::holds_row<ProcRoot>(::foundation::core::LendClass::gives_out,
+                                                      ::foundation::core::StorageMark::bare,
+                                                      ::foundation::core::LendStep::flow_kind,
+                                                      ::foundation::core::LendRule::agrees));
+
 }  // namespace fixy::fs::detail::fs_surface_invariants

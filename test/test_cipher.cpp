@@ -629,9 +629,12 @@ static void test_commit_after_a_writer_that_ends(::fixy::TextView root) {
 
 // Replaces the log under the root dir of a store with bytes.
 static void replace_log(::fixy::fs::DirectoryHandle const& dir, ::fixy::View<std::byte const> bytes) {
-    CRUCIBLE_TEST_ASSERT(
-        kTest,
-        ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(store_ctx(), dir.ref(), "log", bytes).is_ok());
+    const ::foundation::os::RootSet roots = ::fixy::fs::mint_test_root_set(store_ctx(), ::fixy::fs::RootPlan{});
+    const ::fixy::fs::ProcRoot proc =
+        ::fixy::fs::open_proc_root(store_ctx(), roots.ref()).expect("the set of the test holds the proc root");
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(store_ctx(), proc.ref(),
+                                                                                           dir.ref(), "log", bytes)
+                                    .is_ok());
 }
 
 // True when the open of the store at the directory name under root refuses

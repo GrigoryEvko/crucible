@@ -4,8 +4,8 @@
 // a root set (foundation/os/RootSet.h), and of each call that resolves a path
 // from the root of the process.  No named open names the current directory:
 // each one opens a part beneath the number of a root.  The opens of a caller
-// path and the link through /proc take an absolute path, and only this door
-// names the current directory for them (kAtCurrentDirectory is a constant of
+// path take an absolute path, and only this door names the current directory
+// for them (kAtCurrentDirectory is a constant of
 // src/foundation/os/ProcessPath.cpp only).  The door reads no status of a
 // file: the kernel record of a status is a type of <asm/stat.h>, whose one
 // door is src/fixy/os/Fs.cpp, so a status reads an opened descriptor there.
@@ -14,10 +14,11 @@
 //   open_ptp_device(io, block, roots, number)
 //                                        the open of ptpN beneath the dev
 //                                        root for a read
-//   link_through_proc(io, block, file, directory, name)
+//   link_through_proc(io, block, proc, file, directory, name)
 //                                        the link of a file with no name to
 //                                        name under directory, through the
-//                                        link /proc/self/fd/N of file
+//                                        link self/fd/N of file beneath a
+//                                        proc root
 //   detail::open_absolute_(key, path, flags)
 //   detail::open_absolute_how_(key, path, how)
 //                                        the opens of a path of a caller,
@@ -128,11 +129,14 @@ class ProcessPathKey final {
                                                               PtpDeviceNumber number) noexcept;
 
 // Links the file with no name of file to name under directory, through the
-// absolute link /proc/self/fd/N of file, with AT_SYMLINK_FOLLOW.  An entry at
-// name gives eexist, so a link never replaces an entry.  name is one final
-// name by its type.
-[[nodiscard]] core::Result<core::Unit, Errno> link_through_proc(core::IO io, core::Block block, OpenNumber file,
-                                                                OpenNumber directory, EntryName name) noexcept;
+// link self/fd/N of file beneath proc, with AT_SYMLINK_FOLLOW.  proc is the
+// number of a proc root, such as a duplicate of the proc root of a set, and
+// the caller holds it open for the call.  The part is a literal of the base
+// and a number, so it does not leave proc.  An entry at name gives eexist, so
+// a link never replaces an entry.  name is one final name by its type.
+[[nodiscard]] core::Result<core::Unit, Errno> link_through_proc(core::IO io, core::Block block, OpenNumber proc,
+                                                                OpenNumber file, OpenNumber directory,
+                                                                EntryName name) noexcept;
 
 namespace detail {
 

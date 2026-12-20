@@ -9275,8 +9275,8 @@ fixy_neg_compile_test(neg_os_durable_file_mint_lacks_create
   "no matching function for call to .mint_durable_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoBlockCtx&"
   "required for the satisfaction of .HoldsRights<Held, Needed>. \\[with Held = fixy::os::RightSet::sync; Needed = fixy::os::RightSet::create\\]")
 fixy_neg_compile_test(neg_os_durable_file_commit_of_written
-  "no matching function for call to .commit_at\\(\\{anonymous\\}::IoBlockCtx&, std::remove_reference<fixy::fs::DurableFile<fixy::fs::durable_state::Written, fixy::fs::atomicity::Rename>&>::type"
-  "fixy::fs::commit_at\\(const Ctx&, DurableFile<durable_state::Synced, Commit>&&")
+  "no matching function for call to .commit_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::fs::ProcRootRef, std::remove_reference<fixy::fs::DurableFile<fixy::fs::durable_state::Written, fixy::fs::atomicity::Rename>&>::type"
+  "fixy::fs::commit_at\\(const Ctx&, [a-z:]*ProcRootRef, DurableFile<durable_state::Synced, Commit>&&")
 fixy_neg_compile_test(neg_os_durable_file_sync_of_a_fault
   "no matching function for call to .sync\\(\\{anonymous\\}::IoBlockCtx&, const fixy::fs::DurableFault&\\)."
   "fixy::fs::sync\\(const Ctx&, DurableFile<durable_state::Written, Commit>&&\\)")
@@ -9565,7 +9565,7 @@ fixy_neg_compile_test(neg_os_fs_list_keeps_a_name
 # "/" or a ".." names no entry of the link.
 fixy_neg_compile_test(neg_os_fs_link_takes_no_text
   "could not convert .foundation::core::CText\\(\"\\.\\./escape\"\\). from .foundation::core::CText. to .foundation::os::EntryName."
-  "neg_os_fs_link_takes_no_text\\.cpp:27:")
+  "neg_os_fs_link_takes_no_text\\.cpp:30:")
 fixy_neg_compile_test(neg_os_fs_directory_takes_no_file_fsync
   "no matching function for call to .sync<fixy::fs::sync_op::Fsync>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory"
   "the expression .is_same_v<SyncOp, fixy::fs::sync_op::FsyncParentDir> \\[with SyncOp = fixy::fs::sync_op::Fsync\\]. evaluated to .false.")

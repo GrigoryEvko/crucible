@@ -336,14 +336,70 @@ using StatusReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::fstat>;
 using SizeSetKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ftruncate>;
 using LinkKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::linkat>;
 
-// The key of the link of a file with no name, and the tags of its fallback
-// through the magic link of the descriptor (link_through_proc of
+// The rights of the duplicate of the proc root of a set (ProcRoot): the
+// lookup of self/fd/N beneath it, and no other right.
+inline constexpr ::fixy::os::RightSet proc_root_rights = ::fixy::os::RightSet::lookup;
+
+// The borrow of the directory of a proc root, with the lookup right alone.
+using ProcRootDirectoryRef = ::fixy::os::HandleRef<::fixy::os::kind::Directory, proc_root_rights>;
+
+class RootDoor;
+class ProcRoot;
+
+// The borrow of a proc root (ProcRoot), which the commit doors of a durable
+// file take.  Only ProcRoot::ref makes one, so no other directory stands in
+// for the proc root.  The borrow fails closed when its ProcRoot ends, as each
+// HandleRef does.
+class ProcRootRef final {
+public:
+    // The borrow of the directory of the proc root.
+    [[nodiscard]] constexpr ProcRootDirectoryRef directory() const noexcept { return directory_; }
+
+private:
+    friend class ProcRoot;
+
+    explicit constexpr ProcRootRef(ProcRootDirectoryRef directory) noexcept : directory_{directory} {}
+
+    ProcRootDirectoryRef directory_;
+};
+
+// The duplicate of the proc root of a set, close on exec, with the lookup
+// right alone (open_proc_root).  The link of a file with no name falls back
+// to the magic link self/fd/N of its descriptor beneath it (link_through_proc
+// of foundation/os/ProcessPath.h).  An owner that commits durable files and
+// holds no set, such as the Cipher, keeps one.  Only open_proc_root makes one,
+// from the proc root of a set, so the duplicate names that root and no other
+// directory.
+class ProcRoot final {
+public:
+    ProcRoot(ProcRoot&&) noexcept = default;
+    ProcRoot& operator=(ProcRoot&&) noexcept = default;
+    ProcRoot(ProcRoot const&) = delete("a proc root owns its descriptor, so a copy would close it twice");
+    ProcRoot& operator=(ProcRoot const&) = delete("a proc root owns its descriptor, so a copy would close it twice");
+    ~ProcRoot() = default;
+
+    // The borrow of the proc root.  Complexity: one acquire load.
+    [[nodiscard]] ProcRootRef ref() const& noexcept { return ProcRootRef{directory_.ref()}; }
+    void ref() const&& = delete("the borrow of a temporary proc root dangles at the end of the full expression");
+
+private:
+    friend class RootDoor;
+
+    explicit ProcRoot(RootHandle<proc_root_rights>&& directory) noexcept : directory_{std::move(directory)} {}
+
+    RootHandle<proc_root_rights> directory_;
+};
+
+// The key of the link of a file with no name, the tags of its fallback, and
+// the borrow of the proc root that the fallback links beneath through the
+// magic link of the descriptor (link_through_proc of
 // foundation/os/ProcessPath.h).  The commit of a durable file makes them from
-// its context.
+// its context and the proc root of its caller.
 struct LinkKeys {
     LinkKey key;
     ::foundation::core::IO io;
     ::foundation::core::Block block;
+    ProcRootRef proc;
 };
 
 // The keys of the make of sealed memory: the memory file, its pages and its
@@ -616,8 +672,9 @@ take_rename_fault_() noexcept;
 // Links the file of descriptor, a file with no name, to the entry name under
 // directory (linkat with AT_EMPTY_PATH).  The kernel refuses the empty path
 // with enoent to a process with no CAP_DAC_READ_SEARCH on a kernel before
-// 6.10.  The door then links through the magic link of the descriptor
-// (link_through_proc of foundation/os/ProcessPath.h).  An entry at name gives
+// 6.10.  The door then links through the magic link of the descriptor beneath
+// the proc root of keys (link_through_proc of foundation/os/ProcessPath.h).
+// A proc root whose ProcRoot ended gives ebadf.  An entry at name gives
 // eexist, so a link never replaces an entry.  name is one final name by its
 // type, so the link makes no entry in another directory.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -1105,6 +1162,10 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 //                         a duplicate of the number of the set
 //                         (F_DUPFD_CLOEXEC).  A thread-bound owner, such as a
 //                         temporary directory, holds it
+//   open_proc_root(ctx, roots)
+//                         the ProcRoot of the set: the duplicate of its proc
+//                         root with the lookup right, which the commit doors
+//                         of a durable file take
 //   locate<Needed>(roots, path)
 //                         the RootedPath of a path of a caller: the root that
 //                         holds the most parts of the path, and the part
@@ -1345,6 +1406,17 @@ template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
     requires CtxFitsRootDuplicate<Ctx, Held, Fewer>
 [[nodiscard]] ::foundation::core::Result<RootHandle<Fewer>, ::foundation::os::Errno>
 open_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, RootKey<Held> key) noexcept;
+
+// The duplicate of the proc root of a set as a ProcRoot, with the lookup
+// right alone.
+template <typename Ctx>
+concept CtxFitsProcRootOpen =
+    CtxFitsRootDuplicate<Ctx, host_root_rights<::foundation::os::HostRoot::proc>, proc_root_rights>;
+
+template <eff::IsCtx Ctx>
+    requires CtxFitsProcRootOpen<Ctx>
+[[nodiscard]] ::foundation::core::Result<ProcRoot, ::foundation::os::Errno>
+open_proc_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept;
 
 template <::fixy::os::RightSet Needed>
     requires RootRights<Needed>
@@ -1664,6 +1736,11 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
     friend auto open_root(FriendCtx const&, ::foundation::os::RootSetRef const&, RootKey<FriendHeld>) noexcept
         -> ::foundation::core::Result<RootHandle<FriendFewer>, ::foundation::os::Errno>;
 
+    template <eff::IsCtx FriendCtx>
+        requires CtxFitsProcRootOpen<FriendCtx>
+    friend auto open_proc_root(FriendCtx const&, ::foundation::os::RootSetRef const&) noexcept
+        -> ::foundation::core::Result<ProcRoot, ::foundation::os::Errno>;
+
     template <::fixy::os::RightSet FriendNeeded>
         requires RootRights<FriendNeeded>
     friend auto locate(::foundation::os::RootSetRef const&, AbsolutePath const&) noexcept
@@ -1748,6 +1825,11 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         return FileDoor::own_<RootHandle<Fewer>>(detail::duplicate_descriptor_(key, number.raw()));
     }
 
+    // The ProcRoot of directory, a duplicate of the proc root of a set.
+    [[nodiscard]] static ProcRoot proc_root_(RootHandle<proc_root_rights>&& directory) noexcept {
+        return ProcRoot{std::move(directory)};
+    }
+
     // The RootedPath of the canonical path text and of the match found in
     // roots.
     template <::fixy::os::RightSet Needed>
@@ -1809,6 +1891,14 @@ template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
 open_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, RootKey<Held> key) noexcept {
     CRUCIBLE_TRY(number, RootDoor::number_of_key_(roots, key));
     return RootDoor::duplicate_<Fewer>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fcntl>(ctx), number);
+}
+
+template <eff::IsCtx Ctx>
+    requires CtxFitsProcRootOpen<Ctx>
+[[nodiscard]] ::foundation::core::Result<ProcRoot, ::foundation::os::Errno>
+open_proc_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
+    CRUCIBLE_TRY(directory, open_root<proc_root_rights>(ctx, roots, host_root_key<::foundation::os::HostRoot::proc>()));
+    return RootDoor::proc_root_(std::move(directory));
 }
 
 template <::fixy::os::RightSet Needed>
@@ -3234,7 +3324,7 @@ using ReplaceResult = ::foundation::core::Result<
 //     mint_durable_file_at<Commit>(ctx, dir)   DurableFile<Open, Commit>
 //     write_full(ctx, file, bytes)             DurableFile<Written, Commit>
 //     sync(ctx, file)                          DurableFile<Synced, Commit>
-//     commit_at(ctx, file, name)               DurableCommitted<Commit>
+//     commit_at(ctx, proc, file, name)         DurableCommitted<Commit>
 //
 //   Each door consumes the file, and DurableFile is linear, so each path
 //   gives the file to the next door or to abandon.  write_full takes a file
@@ -3261,7 +3351,10 @@ using ReplaceResult = ::foundation::core::Result<
 //   with linkat for the keep, and an entry at the name gives
 //   ReplaceOutcome::kept_entry.  For the replace, it links to a temporary
 //   name, the name and ".tmp-" and two hexadecimal digits, and renames that
-//   name onto the name.  A file of the fallback renames its exclusive name.
+//   name onto the name.  A link that the kernel refuses by the descriptor
+//   goes through the magic link of the descriptor beneath the proc root that
+//   the commit takes (ProcRoot).  A file of the fallback renames its
+//   exclusive name.
 //   Then the commit syncs the directory, because the link and the rename
 //   return before the entry reaches the disk.  An error of that sync comes
 //   after the entry is at the name: the new file is there, but its entry is
@@ -3503,9 +3596,11 @@ public:
     }
 
     // The commit of file at name: the entry, then the sync of the directory.
+    // The link of a file with no name falls back to its magic link beneath
+    // proc.
     template <ReplaceCommit Commit, class Ctx>
     [[nodiscard]] static ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
-    commit_(Ctx const& ctx, DurableFile<durable_state::Synced, Commit>&& file,
+    commit_(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
             ::foundation::core::CText name) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;
@@ -3516,6 +3611,7 @@ public:
             .key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::linkat>(ctx),
             .io = eff::extract_bare_from_ctx<eff::Effect::IO>(ctx),
             .block = eff::extract_bare_from_ctx<eff::Effect::Block>(ctx),
+            .proc = proc,
         };
         SyncAllKey const directory_sync_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx);
         bool const is_named = held.fallback_name_.is_some();
@@ -3793,12 +3889,14 @@ sync(Ctx const& ctx, DurableFile<durable_state::Written, Commit>&& file) noexcep
 // Puts file at name under the directory of its mint, and syncs the directory
 // (the durable file).  name is one final name (EntryName::try_from of
 // foundation/os/EntryName.h): a name that is empty, that holds more than 255
-// bytes, a slash or a zero, or that is "." or ".." gives einval.
+// bytes, a slash or a zero, or that is "." or ".." gives einval.  The link of
+// a file with no name falls back to its magic link beneath proc.
 template <ReplaceCommit Commit, eff::IsCtx Ctx>
     requires CtxFitsDurableCommit<Ctx, Commit>
 [[nodiscard]] inline ::foundation::core::Result<DurableCommitted<Commit>, DurableFault>
-commit_at(Ctx const& ctx, DurableFile<durable_state::Synced, Commit>&& file, ::foundation::core::CText name) noexcept {
-    return detail::DurableFileDoor::commit_(ctx, std::move(file), name);
+commit_at(Ctx const& ctx, ProcRootRef proc, DurableFile<durable_state::Synced, Commit>&& file,
+          ::foundation::core::CText name) noexcept {
+    return detail::DurableFileDoor::commit_(ctx, proc, std::move(file), name);
 }
 
 // Ends file with no commit (the durable file).  A writer whose source failed
@@ -4806,7 +4904,8 @@ namespace detail {
 // replace commit never gives it.
 template <ReplaceCommit Commit, class Ctx, ::fixy::os::RightSet Rights, class Write>
 [[nodiscard]] ::foundation::core::Result<ReplaceOutcome, ::foundation::os::Errno>
-replace_file_steps_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText name, Write&& write) noexcept {
+replace_file_steps_(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir, ::foundation::core::CText name,
+                    Write&& write) noexcept {
     namespace core = ::foundation::core;
     using ::foundation::os::Errno;
     // A name that is no name of one entry opens no file, and the commit checks
@@ -4819,8 +4918,8 @@ replace_file_steps_(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core
         .and_then([&ctx](DurableFile<durable_state::Written, Commit> written) noexcept {
             return DurableFileDoor::sync_(ctx, std::move(written));
         })
-        .and_then([&ctx, name](DurableFile<durable_state::Synced, Commit> synced) noexcept {
-            return DurableFileDoor::commit_(ctx, std::move(synced), name)
+        .and_then([&ctx, proc, name](DurableFile<durable_state::Synced, Commit> synced) noexcept {
+            return DurableFileDoor::commit_(ctx, proc, std::move(synced), name)
                 .map([](DurableCommitted<Commit> committed) noexcept {
                     if constexpr (std::is_same_v<Commit, atomicity::Rename>) {
                         static_cast<void>(committed);
@@ -4849,28 +4948,29 @@ replace_result_(::foundation::core::Result<ReplaceOutcome, ::foundation::os::Err
 }  // namespace detail
 
 // Puts bytes in place of the file name under dir with the commit Commit (the
-// durable replace).  Not a mint: the door writes and renames files, and it
-// gives no handle.
+// durable replace).  The link of the file falls back to its magic link
+// beneath proc.  Not a mint: the door writes and renames files, and it gives
+// no handle.
 template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
-[[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
+[[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir,
                                                            ::foundation::core::CText name,
                                                            ::foundation::core::View<std::byte const> bytes) noexcept {
     return detail::replace_result_<Commit>(detail::replace_file_steps_<Commit>(
-        ctx, dir, name, [&ctx, bytes](auto file) noexcept { return write_full(ctx, std::move(file), bytes); }));
+        ctx, proc, dir, name, [&ctx, bytes](auto file) noexcept { return write_full(ctx, std::move(file), bytes); }));
 }
 
 // Puts the characters of text in place of the file name under dir with the
-// commit Commit (the durable replace).
+// commit Commit (the durable replace), as the replace of bytes does.
 template <ReplaceCommit Commit, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDurableFileAt<Ctx, Commit, Rights> && CtxFitsDurableCommit<Ctx, Commit>
           && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::write, ::fixy::atom::syscall::SyscallId::fdatasync>
-[[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, DirectoryRef<Rights> dir,
+[[nodiscard]] inline ReplaceResult<Commit> replace_file_at(Ctx const& ctx, ProcRootRef proc, DirectoryRef<Rights> dir,
                                                            ::foundation::core::CText name,
                                                            ::foundation::core::TextView text) noexcept {
     return detail::replace_result_<Commit>(detail::replace_file_steps_<Commit>(
-        ctx, dir, name, [&ctx, text](auto file) noexcept { return write_full(ctx, std::move(file), text); }));
+        ctx, proc, dir, name, [&ctx, text](auto file) noexcept { return write_full(ctx, std::move(file), text); }));
 }
 
 // The directory part and the final name of an absolute path.  A door that
