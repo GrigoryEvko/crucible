@@ -4,14 +4,17 @@
 // context of the threads, the allocation capability, the floats of probe E4,
 // the compare of bits, and the counts of the runs.
 //
-// Each test runs a form with 1, 2, 4, 8 and 16 shards, the cap of the factor
-// of the parallelism rule.  The waiting parts (waiting_parts) give each shard
-// its own thread, so those runs use as many threads.  The independent parts
-// (independent_parts) run on the seats of a host of pool_host_rig.h and on
-// the calling thread, as many as the parallelism rule gives.  Each result
-// must have the bits of the form of one thread of foundation/core.
+// Each test runs a form with 1, 2, 4, 8 and 16 ranges, the cap of the factor
+// of the parallelism rule.  The waiting parts of a count of ranges
+// (waiting_ranges) give each range its own thread, so those runs use as many
+// threads.  The independent parts of a count of ranges (independent_ranges)
+// run one call of the ranges on the seats of a host of pool_host_rig.h and on
+// the calling thread.  Each result must have the bits of the form of one
+// thread of foundation/core.
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/concurrent/Spawn.h>
 #include <foundation/effects/Effect.h>
 
 #include "../foundation/philox_stream.h"
@@ -29,6 +32,20 @@ namespace eff = ::foundation::effects;
 using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block>>;
 
 [[nodiscard]] inline ::foundation::core::Alloc test_alloc() noexcept { return eff::testing::test().alloc; }
+
+// The waiting parts of a loop of count ranges, each range on a thread of its
+// own.
+[[nodiscard]] inline ::fixy::spawn::WaitingParts waiting_ranges(std::uint32_t count) noexcept {
+    return ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{count});
+}
+
+// The independent parts of a loop of count ranges on the seats of host, in
+// place of the count of the parallelism rule.
+template <class Host>
+[[nodiscard]] ::fixy::spawn::IndependentParts<Host> independent_ranges(Host const& host, std::uint32_t count) noexcept {
+    return ::fixy::spawn::independent_parts_of_ranges(::fixy::TestRunnerCtx{eff::testing::test()}, host,
+                                                      ::fixy::concurrent::RangeCount{count});
+}
 
 // A float with a random sign, a random mantissa and an exponent from -12 to
 // 11, as probe E4 drew them: the association of a sum changes its bits.

@@ -157,10 +157,17 @@
 //     [g * Grain, (g + 1) * Grain) of a run, and the last grain holds the
 //     rest.  The loop takes the run as a View, the slots as a ViewMut of one
 //     slot for each grain, and the outputs as a ViewMut each in cuts(), which
-//     holds one value for each unit.  It cuts the grains into Ranges ranges,
-//     as the split of mint_parallel_for cuts its slots, so the cut of the
-//     ranges is the cut of the shards of a region of the slots.  Ranges is at
-//     most the cap of the factor of the parallelism rule.
+//     holds one value for each unit.  The parts give the count W of the
+//     ranges at run time: the count of waiting parts, the count that a test
+//     states for independent parts (independent_parts_of_ranges), or else the
+//     count of the parallelism rule for the bytes of the loop, at most the cap
+//     of its factor.  Range r holds the grains [shard_start(grains, W, r),
+//     shard_start(grains, W, r + 1)).  A waiting part runs its range as one
+//     span.  Independent parts run one call of the W ranges on the host
+//     (for_each_span of fixy/concurrent/WorkerPool.h), whose members take
+//     spans of whole grains: the owner of a range from its front, each other
+//     member from its back.  Each grain writes the slot of its own index, so
+//     the member of a span changes no bit of a result.
 //
 //     The check comes first, one time for each call, on the calling thread,
 //     and an error writes nothing: a run of another count than the plan gives
@@ -171,20 +178,21 @@
 //     not the run, gives PartialOverlap.  So no careless call ends the
 //     process.
 //
-//     The runner then cuts the slots and each cut output at the grains of the
-//     ranges with split_by of foundation/core/Region.h, which clamps each
-//     cut, so the cut has no check.  It keeps the parts in its frame, and
-//     lends the parts of range r to the body of range r alone.  The body gets
-//     a GrainRange,
-//     which only the runner mints with no check (GrainRangeKeyDoor), and the
-//     part of each cut output of a Run plan beside it.  The slots and the
-//     cut outputs are ViewMuts, each the one writer of its run, so they share
-//     no byte by their types.  The run is a View, which proves nothing.  So
-//     the runner compares the bytes of the run with each output that the
-//     ranges write one time, and a share ends the process.  Each route to
-//     such a share is a deliberate cut, such as a ViewMut of slots cut from
-//     the run of the input.  The body obeys the policy of the body of
-//     mint_parallel_for, and a range of no grain gets no call.
+//     The runner then takes the run of the slots and of each cut output into
+//     the state of the loop, and it lends the part of each span to the copy
+//     of the body of that span alone: a ViewMut of the brand of its output,
+//     through the key of its frame (ParallelForFrameKeyDoor).  The words of
+//     the ranges give each grain to one span, so no two spans share an
+//     element.  The body gets a GrainRange, which only the runner mints with
+//     no check (GrainRangeKeyDoor), and the part of each cut output of a Run
+//     plan beside it.  The slots and the cut outputs are ViewMuts, each the
+//     one writer of its run, so they share no byte by their types.  The run
+//     is a View, which proves nothing.  So the runner compares the bytes of
+//     the run with each output that the spans write one time, and a share
+//     ends the process.  Each route to such a share is a deliberate cut, such
+//     as a ViewMut of slots cut from the run of the input.  The body obeys the
+//     policy of the body of mint_parallel_for, and a span of no grain gets no
+//     call.
 //
 //  8. for_each_cut is the loop of the same runner over the units of a plan
 //     of one unit in each grain, with no run and no slots: the plan holds the
@@ -504,13 +512,32 @@ public:
         return host_.run(ctx, static_cast<Body&&>(body));
     }
 
+    // The count of the ranges of a grain loop that a test states, or no value
+    // when the parallelism rule gives the count (design note 7).
+    [[nodiscard]] constexpr ::foundation::core::Option<::fixy::concurrent::RangeCount> stated_ranges() const noexcept {
+        return stated_;
+    }
+
 private:
+    template <class TestCtx, class OtherHost>
+        requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
+    friend IndependentParts<OtherHost> independent_parts_of_ranges(TestCtx const& test, OtherHost const& host,
+                                                                   ::fixy::concurrent::RangeCount ranges) noexcept;
+
+    constexpr IndependentParts(Host const& host CRUCIBLE_LIFETIMEBOUND, ::fixy::concurrent::RangeCount ranges) noexcept
+        : host_{host}, stated_{::foundation::core::Option<::fixy::concurrent::RangeCount>::some(ranges)} {}
+    IndependentParts(Host const&& host, ::fixy::concurrent::RangeCount ranges) =
+        delete("the parts borrow the host, so a temporary host ends before the loop");
+
     // The borrow of the host, as a reference member.  The rule view-escape
     // reads a reference member as a borrow at each depth of a class, so a
     // value of the parts that outlives its host is a finding.  The deleted
     // constructor from an rvalue refuses a temporary host, and no door gives
     // the reference out.
     Host const& host_;
+    ::foundation::core::Option<::fixy::concurrent::RangeCount> stated_{};
+    // The seal refuses each byte route, so only the doors build the parts.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
 // The parts of one parallel loop that can wait on each other (design note
@@ -523,15 +550,27 @@ public:
 
     [[nodiscard]] constexpr ::fixy::thread::ThreadOptions options() const noexcept { return options_; }
 
+    // The count of the ranges of a grain loop, one thread for each range.
+    [[nodiscard]] constexpr ::fixy::concurrent::RangeCount ranges() const noexcept { return ranges_; }
+
 private:
     template <class TestCtx>
         requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
     friend WaitingParts waiting_parts_with_options(TestCtx const& test,
                                                    ::fixy::thread::ThreadOptions const& options) noexcept;
+    friend constexpr WaitingParts waiting_parts(::fixy::concurrent::RangeCount ranges) noexcept;
 
     constexpr explicit WaitingParts(::fixy::thread::ThreadOptions const& options) noexcept : options_{options} {}
 
+    // The parts of a grain loop of ranges ranges, each on a thread of its own
+    // (design note 7).  A count of no range, or past the cap of the factor of
+    // the parallelism rule, ends the process.
+    constexpr explicit WaitingParts(::fixy::concurrent::RangeCount ranges) noexcept : ranges_{ranges} {
+        CRUCIBLE_PRE(ranges.raw() >= 1 && ranges.raw() <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor);
+    }
+
     ::fixy::thread::ThreadOptions options_{};
+    ::fixy::concurrent::RangeCount ranges_{1};
     // The seal refuses each byte route, so only the doors build the parts.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
@@ -547,9 +586,32 @@ template <class Host>
 void independent_parts(Host const&& host) =
     delete("the parts borrow the host, so a temporary host ends before the loop");
 
+// The independent parts of a grain loop of a stated count of ranges on the
+// workers of host, for a test (design note 7): the loop asks the pool for
+// ranges ranges in place of the count of the parallelism rule.  The test
+// context is the authority of the count.  Complexity: O(1).
+template <class TestCtx, class Host>
+    requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
+[[nodiscard]] IndependentParts<Host> independent_parts_of_ranges(TestCtx const& test,
+                                                                 Host const& host CRUCIBLE_LIFETIMEBOUND,
+                                                                 ::fixy::concurrent::RangeCount ranges) noexcept {
+    static_cast<void>(test);
+    return IndependentParts<Host>{host, ranges};
+}
+template <class TestCtx, class Host>
+void independent_parts_of_ranges(TestCtx const& test, Host const&& host, ::fixy::concurrent::RangeCount ranges) =
+    delete("the parts borrow the host, so a temporary host ends before the loop");
+
 // The waiting parts of a loop, each on a thread of its own with the default
-// options of the thread door (design note 4).  Complexity: O(1).
+// options of the thread door (design note 4).  A grain loop on them runs one
+// range.  Complexity: O(1).
 [[nodiscard]] constexpr WaitingParts waiting_parts() noexcept { return WaitingParts{}; }
+
+// The waiting parts of a grain loop of ranges ranges, each on a thread of its
+// own (design note 7).  Complexity: O(1).
+[[nodiscard]] constexpr WaitingParts waiting_parts(::fixy::concurrent::RangeCount ranges) noexcept {
+    return WaitingParts{ranges};
+}
 
 // The waiting parts of a loop with the options of their threads, for a test
 // or a bench (design note 5).  The test context is the authority of the
@@ -1222,34 +1284,31 @@ concept ScanGrainBody =
     && std::is_nothrow_invocable_v<Body&, ::foundation::core::GrainRange<::foundation::core::GrainInputs::RunAndCarries,
                                                                          Grain, T, cut_part_t<Out>>>;
 
-// The call of a grain loop (design note 7): at most the cap of the factor of
-// the parallelism rule of ranges, a context that runs the parts of the loop
-// (CtxRunsParts), and a body that takes the range of its kind by value.  A Run
-// plan takes any count of cut outputs, and a RunAndCarries plan takes one, the
-// output of the scan.  Each cut output is a ViewMut.  A plan of two runs
-// (RunPair) has no loop, because the loop takes one run.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
-          typename T, typename SlotBrand, typename Body, typename... Outs>
+// The call of a grain loop (design note 7): a context that runs the parts of
+// the loop (CtxRunsParts), and a body that takes the range of its kind by
+// value.  A Run plan takes any count of cut outputs, and a RunAndCarries plan
+// takes one, the output of the scan.  Each cut output is a ViewMut.  A plan
+// of two runs (RunPair) has no loop, because the loop takes one run.
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, typename Body, typename... Outs>
 concept GrainLoopCall =
-    (Ranges > 0) && (Ranges <= ::fixy::concurrent::parallelism_rule_detail::kMaxFactor)
-    && CtxRunsParts<Parts, Ctx> && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
+    CtxRunsParts<Parts, Ctx> && (::foundation::reflect::IsInstanceOf<Outs, ^^::foundation::core::ViewMut> && ...)
     && ((Inputs == ::foundation::core::GrainInputs::Run && RunGrainBody<Grain, T, SlotBrand, Body, Outs...>)
         || (Inputs == ::foundation::core::GrainInputs::RunAndCarries && sizeof...(Outs) == 1
             && (ScanGrainBody<Grain, T, Body, Outs> && ...)));
 
 // The gate of for_each_grain_range: the call above, and a body that holds no
-// linear value by value, because each worker calls its copy of the body for
-// each of its ranges with no consume.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
-          typename T, typename SlotBrand, typename Body, typename... Outs>
-concept CtxFitsGrainLoop =
-    GrainLoopCall<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
-    && ::foundation::linear::HoldsNoLinearValue<Body> && (Ranges == 1 || std::is_copy_constructible_v<Body>);
+// linear value by value and copies, because a member of the loop calls a copy
+// of the body for each span that it takes, with no consume.
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, typename Body, typename... Outs>
+concept CtxFitsGrainLoop = GrainLoopCall<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+                        && ::foundation::linear::HoldsNoLinearValue<Body> && std::is_copy_constructible_v<Body>;
 
 // Declared before the runner so that its friend declaration names this door.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
-          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires CtxFitsGrainLoop<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
     Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
     std::type_identity_t<::foundation::core::View<T const>> run,
@@ -1279,9 +1338,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                       ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept;
 
-    template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx,
-              typename Parts, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-        requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+              typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+        requires CtxFitsGrainLoop<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
     friend ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
         Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
         std::type_identity_t<::foundation::core::View<T const>> run,
@@ -1602,24 +1661,27 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
     };
 
-    // The state of a grain loop: the run, the count of its grains, the parts
-    // of the slots and of each cut output, and the body.  It lives in the
-    // frame of run_grains_, which waits until each worker has joined.
-    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, std::size_t Ranges, class T, class SlotParts,
-              class OutParts, class Body, class Outputs>
-    struct grain_loop_ {
-        static constexpr bool is_cut_loop = false;
-        static constexpr ::foundation::core::GrainInputs inputs = Inputs;
-        static constexpr std::size_t grain = Grain;
-        static constexpr std::size_t ranges = Ranges;
+    // The state of a grain loop (design note 7): the run, the count of its
+    // grains and of its units, the run of the slots and the run of each cut
+    // output, and the body.  It lives in the frame of run_grains_, which waits
+    // until each span ended.  The members of the loop read it through a
+    // reference to const at the same time, and through it each member writes
+    // only the slots and the outputs of the grains of the spans that it took.
+    // The words of the ranges give each grain to one take
+    // (fixy/concurrent/RangeCall.h), and a waiting part runs one range, so no
+    // two members write one element.  So the state states shareable{}
+    // (foundation/Transfer.h), as the grains of a host read it.
+    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, class T, class SlotBrand, class Body,
+              class... Outs>
+    struct[[= ::foundation::transfer::shareable{}]] span_loop_ {
         using element_type = T;
         using body_type = Body;
-        using outputs = Outputs;
 
         ::foundation::core::View<T const> run{};
         std::size_t grains = 0;
-        SlotParts* slots = nullptr;
-        OutParts* outs = nullptr;
+        std::size_t units = 0;
+        ::foundation::core::View<T> slots{};
+        ::foundation::core::Record<::foundation::core::View<typename Outs::element_type>...> outs{};
         Body const* body = nullptr;
     };
 
@@ -1628,7 +1690,6 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // the frame of run_cuts_, which waits until each worker has joined.
     template <std::size_t Ranges, class OutParts, class WindowParts, class Body, class Outputs, class Inputs>
     struct cut_loop_ {
-        static constexpr bool is_cut_loop = true;
         static constexpr std::size_t ranges = Ranges;
         using body_type = Body;
         using outputs = Outputs;
@@ -1832,29 +1893,111 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             cut_by_ranges_<Ranges, Grain>(std::move(outs.at(::foundation::core::index<Os>())), grains)...};
     }
 
-    // The range Range of a grain loop (design note 7): the body gets the range
-    // of its grains, which holds the part of the slots or of the one cut output
-    // of a scan that it writes, and the part of each cut output of a Run plan.
-    // A range of no grain gets no call.  Complexity: O(1), and the cost of
-    // body.
-    template <std::size_t Range, typename Loop, typename Body, std::size_t... Os>
-    static void run_range_(Loop const& loop, Body& body, std::index_sequence<Os...> /*outputs*/) noexcept {
+    // The elements [first, end) of a run of a loop, which the span of a member
+    // holds.  The spans of a loop lie in its runs, so the window holds.
+    // Complexity: O(1).
+    template <class U>
+    [[nodiscard]] static ::foundation::core::View<U> span_window_(::foundation::core::View<U> run, std::size_t first,
+                                                                  std::size_t end) noexcept {
+        return run.window(first, end - first).expect("a span of a loop lies in its run");
+    }
+
+    // The span of the grains [first, end) of a grain loop (design note 7): a
+    // copy of the body gets the range of the grains, which holds the part of
+    // the slots or of the one cut output of a scan that it writes, and the
+    // part of each cut output of a Run plan.  The runner lends each part as a
+    // ViewMut with the brand of its output, through the key of its frame: the
+    // words of the ranges give each grain to one span, so no two spans share
+    // an element.  A span of no grain gets no call.  Complexity: O(1), and the
+    // cost of body.
+    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, class T, class SlotBrand, class Body,
+              class... Outs, std::size_t... Os>
+    static void run_grain_span_(span_loop_<Inputs, Grain, T, SlotBrand, Body, Outs...> const& loop, std::size_t first,
+                                std::size_t end, std::index_sequence<Os...> /*outputs*/) noexcept {
         namespace core = ::foundation::core;
-        using T = typename Loop::element_type;
-        std::size_t const first = core::shard_start(loop.grains, Loop::ranges, Range);
-        if (core::shard_start(loop.grains, Loop::ranges, Range + 1) == first) return;
-        auto& slot = loop.slots->at(core::index<Range>());
-        if constexpr (Loop::inputs == core::GrainInputs::Run) {
+        if (first == end) return;
+        core::detail::FrameKey const key = core::ParallelForFrameKeyDoor::key_();
+        std::size_t const unit_first = first * Grain;
+        std::size_t const unit_end = core::min(end * Grain, loop.units);
+        core::View<T> const slots = span_window_(loop.slots, first, end);
+        Body body = *loop.body;
+        if constexpr (Inputs == core::GrainInputs::Run) {
             static_cast<void>(::foundation::linear::call_lent(
                 body,
-                core::GrainRangeKeyDoor::make_run_range_<Loop::grain>(loop.run, core::GrainId{first}, std::move(slot)),
-                std::move(loop.outs->at(core::index<Os>()).at(core::index<Range>()))...));
+                core::GrainRangeKeyDoor::make_run_range_<Grain>(loop.run, core::GrainId{first},
+                                                                core::ViewMut<T, SlotBrand>{key, slots}),
+                cut_part_t<Outs>{key, span_window_(loop.outs.at(core::index<Os>()), unit_first, unit_end)}...));
         } else {
             static_cast<void>(::foundation::linear::call_lent(
-                body, core::GrainRangeKeyDoor::make_scan_range_<Loop::grain>(
-                          loop.run, core::GrainId{first},
-                          core::side_as<core::side::Carries>(core::View<T const>{slot.view()}),
-                          std::move(loop.outs->at(core::index<0>()).at(core::index<Range>())))));
+                body,
+                core::GrainRangeKeyDoor::make_scan_range_<Grain>(
+                    loop.run, core::GrainId{first}, core::side_as<core::side::Carries>(core::View<T const>{slots}),
+                    cut_part_t<Outs>{key, span_window_(loop.outs.at(core::index<0>()), unit_first, unit_end)}...)));
+        }
+    }
+
+    // The span of the grains [first, end) of a grain loop of any outputs.
+    template <class Loop>
+    static void run_span_(Loop const& loop, std::size_t first, std::size_t end) noexcept {
+        run_grain_span_(loop, first, end, loop_outputs_(loop));
+    }
+    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, class T, class SlotBrand, class Body,
+              class... Outs>
+    [[nodiscard]] static constexpr std::index_sequence_for<Outs...>
+    loop_outputs_(span_loop_<Inputs, Grain, T, SlotBrand, Body, Outs...> const& /*loop*/) noexcept {
+        return {};
+    }
+
+    // Runs on the thread of one waiting part of a grain loop: the part runs
+    // the grains of its own range as one span (design note 7).
+    template <class Loop>
+    static void run_waiting_range_(worker_frame_<Loop> const& frame) noexcept {
+        Loop const& loop = *frame.loop;
+        run_span_(loop, ::foundation::core::shard_start(loop.grains, frame.threads, frame.worker),
+                  ::foundation::core::shard_start(loop.grains, frame.threads, frame.worker + 1));
+    }
+
+    // Runs the spans of a grain loop as one call of at most `ranges` ranges on
+    // the host of the parts (design note 7): the caller is a worker of the
+    // host, and each member of the call runs the spans that it takes.  The run
+    // returns only after each span ended, so the state of the loop outlives
+    // each span.
+    template <typename Ctx, typename Parts, typename Loop>
+    static void run_spans_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop, std::size_t ranges) noexcept {
+        using Worker = typename Parts::Worker;
+        bool const has_run = parts.run(ctx, [&loop, ranges](Worker& caller) noexcept {
+            ::fixy::concurrent::TaskScope scope{};
+            auto const each = [&loop](Worker& /*worker*/, ::fixy::concurrent::GrainSpan span) noexcept {
+                run_span_(loop, span.first().raw(), span.end().raw());
+            };
+            return caller
+                .for_each_span(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{loop.grains}},
+                               ::fixy::concurrent::RangeCount{
+                                   ::foundation::core::narrow<std::uint32_t>(ranges).expect("at most kMaxFactor")},
+                               each)
+                .is_ok();
+        });
+        CRUCIBLE_FATAL_INVARIANT(has_run);
+    }
+
+    // The count of the ranges of a grain loop of grains grains (design note
+    // 7): the count of the waiting parts, the count that a test states for
+    // independent parts, or the count of the parallelism rule for the bytes of
+    // the loop.  At most one range for each grain.
+    template <typename Parts>
+    [[nodiscard]] static std::size_t count_grain_ranges_(Parts const& parts, ::fixy::concurrent::WorkBudget budget,
+                                                         std::size_t grains) noexcept {
+        if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            static_cast<void>(budget);
+            return ::foundation::core::min(std::size_t{parts.ranges().raw()}, grains);
+        } else {
+            return parts.stated_ranges().match(
+                [grains](::fixy::concurrent::RangeCount stated) noexcept {
+                    return ::foundation::core::min(std::size_t{stated.raw()}, grains);
+                },
+                [budget, grains]() noexcept {
+                    return parallel_for_threads_on_this_host(BodyCoupling::Independent, budget, grains);
+                });
         }
     }
 
@@ -1872,19 +2015,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             loop.ins->at(core::index<Ws>()).at(core::index<Range>())...));
     }
 
-    // The range Range of a loop of either kind.
+    // The range Range of a loop of cuts, with the outputs and the windows of
+    // the loop.
     template <std::size_t Range, typename Loop, typename Body>
     static void run_loop_range_(Loop const& loop, Body& body) noexcept {
-        if constexpr (Loop::is_cut_loop) {
-            run_cut_range_<Range>(loop, body, typename Loop::outputs{}, typename Loop::windows{});
-        } else {
-            run_range_<Range>(loop, body, typename Loop::outputs{});
-        }
+        run_cut_range_<Range>(loop, body, typename Loop::outputs{}, typename Loop::windows{});
     }
 
-    // Runs on the thread of one worker of a grain loop or a loop of cuts.  The
-    // worker copies the body, and it runs each range whose index is its own
-    // modulo the thread count.
+    // Runs on the thread of one worker of a loop of cuts.  The worker copies
+    // the body, and it runs each range whose index is its own modulo the
+    // thread count.
     template <typename Loop, std::size_t... Rs>
     static void run_ranges_(worker_frame_<Loop> const& frame) noexcept {
         Loop const& loop = *frame.loop;
@@ -1904,13 +2044,27 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         (run_loop_range_<Rs>(loop, body), ...);
     }
 
+    // The run of each cut output of a grain loop, which the runner keeps in
+    // the state of the loop: the outputs move in, and only the spans write
+    // them.
+    template <class... Outs, std::size_t... Os>
+    [[nodiscard]] static ::foundation::core::Record<::foundation::core::View<typename Outs::element_type>...>
+    take_output_runs_([[maybe_unused]] ::foundation::core::Record<Outs...>& outs,
+                      std::index_sequence<Os...> /*outputs*/) noexcept {
+        return ::foundation::core::Record<::foundation::core::View<typename Outs::element_type>...>{
+            ::foundation::core::View<typename Outs::element_type>{
+                ::foundation::core::detail::take_run_(outs.at(::foundation::core::index<Os>()))}...};
+    }
+
     // The body of for_each_grain_range (design note 7).  The check of the call
-    // comes first, and an error writes nothing.  Then the runner cuts the
-    // slots and each cut output at the grains of the ranges, keeps the parts
-    // in this frame, and lends the parts of range r to the body of range r
-    // alone.  The parts give the workers.
-    template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx,
-              typename Parts, typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    // comes first, and an error writes nothing.  Then the runner takes the run
+    // of the slots and of each cut output into the state of the loop, and the
+    // parts and the budget give the count of the ranges.  One range runs on
+    // the calling thread as one span.  Waiting parts run each range on a
+    // thread of its own.  Independent parts run one call of the ranges on the
+    // host, whose members take spans of whole grains.
+    template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+              typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError>
     run_grains_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                 ::foundation::core::GrainPlan<Grain> plan, ::foundation::core::View<T const> run,
@@ -1924,19 +2078,25 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         }
         check_run_apart_<Inputs>(run, slots, outputs.outs_, std::index_sequence_for<Outs...>{});
         std::size_t const grains = plan.grain_count();
-        auto slot_parts = cut_by_ranges_<Ranges, 1>(std::move(slots), grains);
-        auto out_parts =
-            cut_outputs_<Ranges, Grain>(std::move(outputs.outs_), grains, std::index_sequence_for<Outs...>{});
-        using Loop = grain_loop_<Inputs, Grain, Ranges, T, decltype(slot_parts), decltype(out_parts), Body,
-                                 std::index_sequence_for<Outs...>>;
-        Loop const loop{run, grains, &slot_parts, &out_parts, &body};
-        bool const have_workers_run =
-            run_on_workers_<Ranges, choose_range_work_<Loop>(std::make_index_sequence<Ranges>{})>(
-                ctx, parts, budget, loop,
-                "for_each_grain_range: no worker of the ranges started.  The ranges wait on each other, so they "
-                "cannot run one after another on the calling thread");
-        if (!have_workers_run) {
-            run_ranges_inline_<Loop, Body>(loop, body, std::make_index_sequence<Ranges>{});
+        using Loop = span_loop_<Inputs, Grain, T, SlotBrand, Body, Outs...>;
+        Loop const loop{
+            .run = run,
+            .grains = grains,
+            .units = plan.units().raw(),
+            .slots = ::foundation::core::View<T>{::foundation::core::detail::take_run_(slots)},
+            .outs = take_output_runs_(outputs.outs_, std::index_sequence_for<Outs...>{}),
+            .body = &body,
+        };
+        std::size_t const ranges = count_grain_ranges_(parts, budget, grains);
+        if (ranges <= 1) {
+            run_span_(loop, 0, grains);
+        } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+            run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
+                ctx, loop, ranges, parts.options())
+                .expect("for_each_grain_range: no thread of the ranges started.  The ranges wait on each other, so "
+                        "they cannot run one after another on the calling thread");
+        } else {
+            run_spans_on_host_(ctx, parts, loop, ranges);
         }
         return ::foundation::core::Unit{};
     }
@@ -2004,33 +2164,34 @@ void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudg
                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
                        Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-// The loop over the grains of a plan, in Ranges ranges (design note 7).  The
-// call checks the run, the slots and each cut output one time, on the calling
-// thread, and gives a GrainError with no write.  Then range r holds the grains
-// [shard_start(grains, Ranges, r), shard_start(grains, Ranges, r + 1)), and the
-// body of range r gets the GrainRange of these grains.  A Run plan writes one
-// slot for each grain, and the body also gets the part of each cut output.  A
-// RunAndCarries plan reads the slots as the carries of the grains and writes
-// its one cut output.  The parts and the budget give the workers, as for
-// mint_parallel_for (design note 4).  The call returns once each range has
-// run its body.  Complexity: O(Ranges) on the calling thread, and the cost
-// of each body.
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
-          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires CtxFitsGrainLoop<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+// The loop over the grains of a plan (design note 7).  The call checks the
+// run, the slots and each cut output one time, on the calling thread, and
+// gives a GrainError with no write.  Then the parts and the budget give the
+// count W of the ranges: range r holds the grains [shard_start(grains, W, r),
+// shard_start(grains, W, r + 1)), and the members of the loop take spans of
+// whole grains from the ranges.  The body of a span gets the GrainRange of
+// its grains.  A Run plan writes one slot for each grain, and the body also
+// gets the part of each cut output.  A RunAndCarries plan reads the slots as
+// the carries of the grains and writes its one cut output.  The call returns
+// once each span has run its body.  Complexity: O(W) on the calling thread,
+// and the cost of each body.
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires CtxFitsGrainLoop<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::GrainError> for_each_grain_range(
     Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget, ::foundation::core::GrainPlan<Grain> plan,
     std::type_identity_t<::foundation::core::View<T const>> run,
     ::foundation::core::ViewMut<T, SlotBrand, SlotExtent> slots, Cuts<Outs...> outputs, Body body) noexcept {
-    return ParallelForRunner::run_grains_<Ranges, Inputs>(ctx, parts, budget, plan, run, std::move(slots),
-                                                          std::move(outputs), body);
+    ::foundation::linear::lend_kept(body);
+    return ParallelForRunner::run_grains_<Inputs>(ctx, parts, budget, plan, run, std::move(slots), std::move(outputs),
+                                                  body);
 }
 
 // A body that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
-template <std::size_t Ranges, ::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts,
-          typename T, typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
-    requires GrainLoopCall<Ranges, Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
+template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
+          typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
+    requires GrainLoopCall<Inputs, Grain, Ctx, Parts, T, SlotBrand, Body, Outs...>
               && ::foundation::core::LinearBody<Body>
 void for_each_grain_range(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                           ::foundation::core::GrainPlan<Grain> plan,

@@ -62,8 +62,8 @@ void sum_into_elements() {
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
         static_cast<void>(rest);
         static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, elements](auto partials) noexcept {
-            auto parts = ::fixy::concurrent::sum_by_tree_in_parallel<3>(ctx, spawn::waiting_parts(), elements,
-                                                                        std::move(partials));
+            auto parts = ::fixy::concurrent::sum_by_tree_in_parallel(ctx, tree::waiting_ranges(3), elements,
+                                                                     std::move(partials));
             return std::move(parts.partials);
         }));
     });
@@ -79,8 +79,8 @@ void reduce_into_elements() {
         auto [slots, rest] = ::foundation::core::split_at(std::move(out), 3).expect("the cut fits the run");
         static_cast<void>(rest);
         static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, elements](auto partials) noexcept {
-            auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel<3>(
-                ctx, spawn::waiting_parts(), elements, std::move(partials),
+            auto parts = ::fixy::concurrent::reduce_by_tree_in_parallel(
+                ctx, tree::waiting_ranges(3), elements, std::move(partials),
                 [](std::uint64_t const& left, std::uint64_t const& right) noexcept -> std::uint64_t {
                     return left ^ right;
                 });
@@ -105,14 +105,14 @@ void scan_carries_in_input() {
             View<float const> const input{run.view()};
             auto [slots, rest] = ::foundation::core::split_at(std::move(run), 3).expect("the cut fits the run");
             static_cast<void>(rest);
-            static_cast<void>(::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, &out,
-                                                                                  input](auto carries) noexcept {
-                auto parts = ::fixy::concurrent::scan_sums_in_parallel<3>(ctx, spawn::waiting_parts(),
-                                                                          ::foundation::core::ScanKind::Inclusive,
-                                                                          input, std::move(out), std::move(carries));
-                CRUCIBLE_TEST_ASSERT(kTest, parts.result.is_ok());
-                return std::move(parts.carries);
-            }));
+            static_cast<void>(
+                ::fixy::with_region<SharedSlots>(std::move(slots), [&ctx, &out, input](auto carries) noexcept {
+                    auto parts = ::fixy::concurrent::scan_sums_in_parallel(ctx, tree::waiting_ranges(3),
+                                                                           ::foundation::core::ScanKind::Inclusive,
+                                                                           input, std::move(out), std::move(carries));
+                    CRUCIBLE_TEST_ASSERT(kTest, parts.result.is_ok());
+                    return std::move(parts.carries);
+                }));
         });
     });
 }

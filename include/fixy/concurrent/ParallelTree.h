@@ -4,19 +4,20 @@
 // Each one gives the bits of the form of one thread, for each count of
 // shards, each count of threads and each schedule.
 //
-//   sum_by_tree_in_parallel<Shards>(ctx, parts, elements, partials)
-//   sum_by_tree_in_parallel<Shards>(ctx, parts, alloc, elements)
-//   reduce_by_tree_in_parallel<Shards>(ctx, parts, elements, partials, combine)
-//   reduce_by_tree_in_parallel<Shards>(ctx, parts, alloc, elements, combine)
-//   scan_sums_in_parallel<Shards>(ctx, parts, kind, input, out, carries)
-//   scan_sums_in_parallel<Shards>(ctx, parts, alloc, kind, input, out)
+//   sum_by_tree_in_parallel(ctx, parts, elements, partials)
+//   sum_by_tree_in_parallel(ctx, parts, alloc, elements)
+//   reduce_by_tree_in_parallel(ctx, parts, elements, partials, combine)
+//   reduce_by_tree_in_parallel(ctx, parts, alloc, elements, combine)
+//   scan_sums_in_parallel(ctx, parts, kind, input, out, carries)
+//   scan_sums_in_parallel(ctx, parts, alloc, kind, input, out)
 //   sum_segments_by_tree_in_parallel<Shards>(ctx, parts, input, offsets, sums)
 //
 // A form with a region takes its slots from the caller, for a caller that
 // keeps one region for many calls.  A form with the allocation capability
 // takes its slots from a HeapArray of its own, so the allocation shows at
 // the call.  parts are the parts of the loops of fixy/concurrent/Spawn.h:
-// independent_parts(host) or waiting_parts().
+// independent_parts(host), or waiting_parts(ranges) for a stated count of
+// threads.
 //
 // Errors
 //   Each form gives the error of its serial form of foundation/core for the
@@ -32,18 +33,19 @@
 //   The run divides into grains of parallel_tree_grain elements, and the
 //   last grain holds the rest.  The caller gives a region of one slot for
 //   each grain (count_parallel_tree_partials).  for_each_grain_range of
-//   fixy/concurrent/Spawn.h cuts the grains into Shards ranges, at most the
-//   cap of the factor of the parallelism rule, and the body of each range
-//   computes the grains of its range into their slots.  A grain is a node of
-//   the tree (the order of foundation/core/Reduce.h), so the cut of the
-//   ranges and the thread of each range change no operand.  The calling
-//   thread then combines the slots by the tree of the same rule, and the
-//   result has the bits of sum_by_tree or reduce_by_tree of the run.
+//   fixy/concurrent/Spawn.h cuts the grains into ranges, and the body of each
+//   span of whole grains that a member of the loop takes computes the grains
+//   of the span into their slots.  A grain is a node of the tree (the order
+//   of foundation/core/Reduce.h), and each grain writes the slot of its own
+//   index, so the cut of the ranges and the member of each span change no
+//   operand.  The calling thread then combines the slots in grain order by
+//   the tree of the same rule, and the result has the bits of sum_by_tree or
+//   reduce_by_tree of the run.
 //
-//   The parts and the count of shards pass to the loop.  Independent ranges
-//   run on the workers of the host of the parts, as many as the parallelism
-//   rule gives for the size of the run.  Waiting parts give each range its
-//   own thread, and a test uses them to run a stated count of threads.
+//   The parts pass to the loop.  Independent ranges run on the workers of the
+//   host of the parts, as many as the parallelism rule gives for the size of
+//   the run.  Waiting parts give each range its own thread, and a test uses
+//   them to run a stated count of threads.
 //
 // Writes of a scan
 //   A scan takes three phases: the tree sum of each grain into its slot, the
@@ -175,8 +177,8 @@ namespace detail {
 
 namespace eff = ::foundation::effects;
 
-// A count of the shards of a form on for_each_grain_range: at least one, and
-// at most the cap of the factor of the parallelism rule.
+// A count of the shards of the segmented sum on for_each_cut: at least one,
+// and at most the cap of the factor of the parallelism rule.
 template <std::size_t Shards>
 concept TreeShards = (Shards > 0) && (Shards <= parallelism_rule_detail::kMaxFactor);
 
@@ -238,16 +240,16 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // foundation::core::sum_by_tree.  An empty run gives +0.  A region of another
 // count of slots gives OutputCountMismatch before a range starts.  Elements
 // that share a byte with the partials end the process before a range starts
-// (the inputs of the shards).  Complexity: O(n), in Shards ranges, then
-// O(slots) on the calling thread.
-template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Whole, typename Brand>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
+// (the inputs of the shards).  Complexity: O(n), in the spans of the loop,
+// then O(slots) on the calling thread.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
 [[nodiscard]] TreeSumParts<T, Whole, Brand>
 sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                         ::fixy::OwnedRegion<T, Whole, Brand>&& partials) noexcept {
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
     auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements](auto slots) noexcept {
-        return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+        return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
             ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
             [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
     });
@@ -264,11 +266,10 @@ sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T 
 // the ranges takes a copy of the combine.  A region of another count of slots
 // gives OutputCountMismatch before a range starts.  Elements that share a
 // byte with the partials end the process before a range starts (the inputs of
-// the shards).  Complexity: O(n) combines, in Shards ranges, then O(slots) on
-// the calling thread.
-template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
-          typename Combine>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
+// the shards).  Complexity: O(n) combines, in the spans of the loop, then
+// O(slots) on the calling thread.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Combine>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
 [[nodiscard]] TreeReduceParts<T, Whole, Brand>
@@ -278,7 +279,7 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
     auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements,
                                                                   combine](auto slots) noexcept {
-        return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+        return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
             ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
             [combine](auto range) noexcept { ::foundation::core::reduce_grains_by_tree(std::move(range), combine); });
     });
@@ -300,11 +301,10 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // Each error comes before a range starts, with no write of out, and the
 // region of the carries comes back in each case.  An input that shares a byte
 // with the carries ends the process before a range starts.  Complexity: O(n)
-// in Shards ranges, two times, and O(slots) on the calling thread.
-template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename OutBrand,
-          std::size_t OutExtent, typename Whole, typename Brand>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
-          && detail::TreeInput<In, T>
+// in the spans of the loop, two times, and O(slots) on the calling thread.
+template <typename Ctx, typename Parts, typename In, typename T, typename OutBrand, std::size_t OutExtent,
+          typename Whole, typename Brand>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] TreeScanParts<T, Whole, Brand>
 scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind kind, In const& input,
                       ::foundation::core::ViewMut<T, OutBrand, OutExtent> out,
@@ -333,7 +333,7 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind 
     // The tree sum of each grain into its slot.
     auto [summed_result, summed] =
         ::fixy::with_mut(std::move(carries), [&ctx, &parts, budget, plan, in](auto slots) noexcept {
-            return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::Run>(
+            return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
                 ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(),
                 [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
         });
@@ -350,7 +350,7 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind 
     auto [scan_result, back] =
         ::fixy::with_mut(std::move(scanned),
                          [&ctx, &parts, budget, plan, in, kind, written = std::move(out)](auto slots) mutable noexcept {
-                             return spawn::for_each_grain_range<Shards, ::foundation::core::GrainInputs::RunAndCarries>(
+                             return spawn::for_each_grain_range<::foundation::core::GrainInputs::RunAndCarries>(
                                  ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
                                  [kind](auto range) noexcept {
                                      if (kind == ::foundation::core::ScanKind::Inclusive) {
@@ -384,8 +384,8 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // allocation capability of the caller gives.  The bits are the bits of
 // foundation::core::sum_by_tree.  Complexity: as the form with a region, and one
 // allocation of count_parallel_tree_partials(n) slots.
-template <std::size_t Shards, typename Ctx, typename Parts, typename T>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
+template <typename Ctx, typename Parts, typename T>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
 [[nodiscard]] T sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc,
                                         ::foundation::core::View<T const> elements) noexcept {
     // The slots live in the frame of a region scope door, which gives the
@@ -394,7 +394,7 @@ template <std::size_t Shards, typename Ctx, typename Parts, typename T>
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, T{}),
         [&ctx, &parts, elements](auto slots) noexcept {
-            auto summed = sum_by_tree_in_parallel<Shards>(ctx, parts, elements, std::move(slots));
+            auto summed = sum_by_tree_in_parallel(ctx, parts, elements, std::move(slots));
             return ::foundation::core::Record{std::move(summed.sum), std::move(summed.partials)};
         });
     static_cast<void>(storage);
@@ -412,8 +412,8 @@ template <std::size_t Shards, typename Ctx, typename Parts, typename T>
 // a HeapArray that the allocation capability gives.  An empty run gives no
 // value.  The slot type is T, so it needs a value to fill the slots: the
 // first element of the run.
-template <std::size_t Shards, typename Ctx, typename Parts, typename T, typename Combine>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
+template <typename Ctx, typename Parts, typename T, typename Combine>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeValue<T>
           && ::foundation::core::TreeCombine<Combine, T> && std::is_nothrow_copy_assignable_v<T>
           && std::is_nothrow_copy_constructible_v<Combine>
 [[nodiscard]] ::foundation::core::Option<T>
@@ -426,7 +426,7 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Allo
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, fill),
         [&ctx, &parts, elements, combine](auto slots) noexcept {
-            auto reduced = reduce_by_tree_in_parallel<Shards>(ctx, parts, elements, std::move(slots), combine);
+            auto reduced = reduce_by_tree_in_parallel(ctx, parts, elements, std::move(slots), combine);
             return ::foundation::core::Record{std::move(reduced.value), std::move(reduced.partials)};
         });
     static_cast<void>(storage);
@@ -440,10 +440,8 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // The sum scan of input into out, with the carries in a HeapArray that the
 // allocation capability gives.  The bits and the result are the bits and the
 // result of scan_inclusive_sums or scan_exclusive_sums.
-template <std::size_t Shards, typename Ctx, typename Parts, typename In, typename T, typename OutBrand,
-          std::size_t OutExtent>
-    requires detail::TreeShards<Shards> && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T>
-          && detail::TreeInput<In, T>
+template <typename Ctx, typename Parts, typename In, typename T, typename OutBrand, std::size_t OutExtent>
+    requires spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::TreeSumElement<T> && detail::TreeInput<In, T>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ScanError>
 scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc alloc, ::foundation::core::ScanKind kind,
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
@@ -451,7 +449,7 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc all
         ::foundation::core::mint_heap_array(
             alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(input.size())}, T{}),
         [&ctx, &parts, kind, &input, &out](auto carries) noexcept {
-            auto scanned = scan_sums_in_parallel<Shards>(ctx, parts, kind, input, std::move(out), std::move(carries));
+            auto scanned = scan_sums_in_parallel(ctx, parts, kind, input, std::move(out), std::move(carries));
             return ::foundation::core::Record{std::move(scanned.result), std::move(scanned.carries)};
         });
     static_cast<void>(storage);

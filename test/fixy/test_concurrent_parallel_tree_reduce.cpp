@@ -78,32 +78,31 @@ struct RecordingMix {
 }
 
 // The parallel tree reduce with the recording combine gives the value of
-// reduce_by_tree, and the combine ran on Shards threads and on the calling
-// thread.  One shard runs on the calling thread alone.
-template <std::size_t Shards>
-void check_reduce_on_stated_threads(View<std::uint64_t const> all) noexcept {
+// reduce_by_tree, and the combine ran on one thread for each range and on the
+// calling thread.  One range runs on the calling thread alone.
+void check_reduce_on_stated_threads(std::uint32_t ranges, View<std::uint64_t const> all) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    // One grain for each shard and a short last grain, so each shard holds at
+    // One grain for each range and a short last grain, so each range holds at
     // least one grain of combines.
     View<std::uint64_t const> const run =
-        all.window(0, Shards * ::fixy::concurrent::parallel_tree_grain + 7).expect("the run fits");
+        all.window(0, ranges * ::fixy::concurrent::parallel_tree_grain + 7).expect("the run fits");
     HeapArray<::fixy::Atomic<std::uint32_t>> table =
         ::foundation::core::mint_heap_array_with<::fixy::Atomic<std::uint32_t>>(
             tree::test_alloc(), ::foundation::core::ElementCount{256},
             [](std::size_t) noexcept { return ::fixy::Atomic<std::uint32_t>{0}; });
     // The combine keeps a View of the table, so each call of the combine runs
     // in the frame of the table.
-    table = ::fixy::with_mut(std::move(table), [&ctx, run](auto slots) noexcept {
+    table = ::fixy::with_mut(std::move(table), [&ctx, ranges, run](auto slots) noexcept {
         RecordingMix const mix{::foundation::core::share_atomic_cells(slots), ++next_generation};
-        auto const parallel = ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(ctx, spawn::waiting_parts(),
-                                                                                     tree::test_alloc(), run, mix);
+        auto const parallel = ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, tree::waiting_ranges(ranges),
+                                                                             tree::test_alloc(), run, mix);
         std::size_t const threads = threads_in(slots.view());
         std::uint64_t const single = ::foundation::core::reduce_by_tree(run, mix).expect("the run has elements");
         CRUCIBLE_TEST_ASSERT(kTest, parallel.is_some());
         for (std::uint64_t const value : parallel) {
             CRUCIBLE_TEST_ASSERT(kTest, value == single);
         }
-        CRUCIBLE_TEST_ASSERT(kTest, threads == (Shards == 1 ? 1 : Shards + 1));
+        CRUCIBLE_TEST_ASSERT(kTest, threads == (ranges == 1 ? 1 : std::size_t{ranges} + 1));
     });
 }
 
@@ -115,12 +114,12 @@ void test_reduce_on_stated_threads() {
         tree::test_alloc(), ::foundation::core::ElementCount{tree::kLongest},
         [&stream](std::size_t) noexcept { return stream.next_wide(); });
     View<std::uint64_t const> const all{run.view()};
-    check_reduce_on_stated_threads<1>(all);
-    check_reduce_on_stated_threads<2>(all);
-    check_reduce_on_stated_threads<4>(all);
-    check_reduce_on_stated_threads<8>(all);
+    check_reduce_on_stated_threads(1, all);
+    check_reduce_on_stated_threads(2, all);
+    check_reduce_on_stated_threads(4, all);
+    check_reduce_on_stated_threads(8, all);
     for (int repeat = 0; repeat < 2; ++repeat) {
-        check_reduce_on_stated_threads<16>(all);
+        check_reduce_on_stated_threads(16, all);
     }
 }
 

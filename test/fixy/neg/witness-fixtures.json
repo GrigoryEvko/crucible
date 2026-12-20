@@ -2502,6 +2502,11 @@
       "constructor": "(?<!~)\\bSoleWriterProof\\("
     },
     {
+      "name": "neg_witness_spawn_independentparts_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bIndependentParts\\("
+    },
+    {
       "name": "neg_witness_spawn_parallelforrunner_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bParallelForRunner\\("
@@ -4632,6 +4637,10 @@
     {
       "type": "fixy::concurrent::SwmrStage<&fixy::concurrent::detail::stage_witness::stage_swmr_publish, fixy::HotFgCtx>",
       "header": "fixy/concurrent/Stage.h"
+    },
+    {
+      "type": "fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>>",
+      "header": "fixy/concurrent/Spawn.h"
     },
     {
       "type": "fixy::channels::Endpoint<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 64, fixy::channels::endpoint_witness::UserTag, fixy::channels::endpoint_witness::UserBrand>, fixy::channels::Direction::Producer, fixy::channels::endpoint_witness::FgCtx, fixy::concurrent::ProducerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, int, 64, fixy::channels::endpoint_witness::UserTag, fixy::channels::endpoint_witness::UserBrand>, forge::brand>>",

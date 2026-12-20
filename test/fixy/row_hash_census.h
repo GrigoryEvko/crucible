@@ -2681,6 +2681,7 @@ inline constexpr StatedZero kZeros[] = {
      "the worker and the range that a member gives the job of a call, a borrow for one call, never a value"},
     {^^::fixy::concurrent::CallOpener, "the role of the proof of the opener of a call: it holds no value"},
     {^^::fixy::concurrent::RangeSlot, "the slot of the call of one depth of one member of a pool, never a value"},
+    {^^::fixy::concurrent::RangeCountTag, "the tag of the count of the ranges of a call: it holds no value"},
     {^^::fixy::concurrent::PoolWorker,
      "the worker of one thread of a pool, which a body borrows for one call, never a kernel signature argument"},
     {^^::fixy::concurrent::WorkerPool,

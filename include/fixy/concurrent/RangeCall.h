@@ -76,6 +76,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Reduce.h>
@@ -105,6 +106,12 @@ private:
 // The most grains of one call: the front and the back of a range are 32-bit
 // fields of one word.
 inline constexpr std::size_t kMostCallGrains = std::size_t{0xFFFFFFFF};
+
+// A count of the ranges of a call: the most ranges that a caller asks for.
+// The pool gives a call at most one range for each member that can take one,
+// and at most one for each grain.
+struct RangeCountTag final {};
+using RangeCount = ::foundation::core::Id<RangeCountTag, std::uint32_t>;
 
 // The fields of the word of a range.
 struct RangeFront final {};

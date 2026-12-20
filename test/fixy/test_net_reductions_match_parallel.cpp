@@ -64,13 +64,13 @@ inline constexpr ::fixy::FixedArray<std::size_t, 3> kCounts{kGrain + 1, 3 * kGra
 inline constexpr std::size_t kLongest = 8 * kGrain + 7;
 
 // Gives true when body gives true for each kind of parts and count of shards
-// of the test: the waiting parts with 1, 3 and 8 shards, and the independent
-// parts on the host with 8 shards.
+// of the test: the waiting parts with 1, 3 and 8 shards and ranges, and the
+// independent parts on the host with 8 shards and ranges.
 template <class Body>
 [[nodiscard]] bool is_on_each_parts(pool_host_rig::Host const& host, Body const& body) noexcept {
-    return body.template operator()<1>(spawn::waiting_parts()) && body.template operator()<3>(spawn::waiting_parts())
-        && body.template operator()<8>(spawn::waiting_parts())
-        && body.template operator()<8>(spawn::independent_parts(host));
+    return body.template operator()<1>(tree::waiting_ranges(1)) && body.template operator()<3>(tree::waiting_ranges(3))
+        && body.template operator()<8>(tree::waiting_ranges(8))
+        && body.template operator()<8>(tree::independent_ranges(host, 8));
 }
 
 template <class T, std::size_t Count>
@@ -233,9 +233,8 @@ struct PlanCombine {
                                           View<Atomic<std::uint32_t> const>{step_of_left.view()},
                                           ::foundation::core::share_atomic_cells(fired_counts),
                                           ::foundation::core::share_atomic_cells(stray_counts), leaves};
-                result =
-                    ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), run, combine)
-                        .expect("the run has leaves");
+                result = ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, parts, tree::test_alloc(), run, combine)
+                             .expect("the run has leaves");
             });
         });
         bool is_each_fired =
@@ -274,7 +273,7 @@ template <class T>
     T const from_plan = sum_by_plan(run);
     return is_on_each_parts(host, [&]<std::size_t Shards, class Parts>(Parts const& parts) noexcept {
         tree::BgCtx const ctx{tree::eff::testing::bg()};
-        return has_same_bits(::fixy::concurrent::sum_by_tree_in_parallel<Shards>(ctx, parts, tree::test_alloc(), run),
+        return has_same_bits(::fixy::concurrent::sum_by_tree_in_parallel(ctx, parts, tree::test_alloc(), run),
                              from_plan);
     });
 }
@@ -289,8 +288,8 @@ template <class T>
         tree::BgCtx const ctx{tree::eff::testing::bg()};
         HeapArray<T> scanned = ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{run.size()}, T{});
         scanned = ::fixy::with_mut(std::move(scanned), [&ctx, &parts, kind, run](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Shards>(
-                                             ctx, parts, tree::test_alloc(), kind, run, std::move(out))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel(ctx, parts, tree::test_alloc(), kind,
+                                                                                   run, std::move(out))
                                              .is_ok()));
         });
         return has_same_run_bits(View<T const>{scanned.view()}, View<T const>{from_plan.view()});
@@ -396,10 +395,10 @@ template <std::size_t Shards, class Parts>
     std::uint64_t reduces = kFnvOffset;
     for (std::size_t const count : kGoldenCounts) {
         sums =
-            fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel<Shards>(
+            fold_output(sums, ::fixy::concurrent::sum_by_tree_in_parallel(
                                   ctx, parts, tree::test_alloc(), float_view.window(0, count).expect("the run fits")));
         reduces =
-            fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel<Shards>(
+            fold_output(reduces, ::fixy::concurrent::reduce_by_tree_in_parallel(
                                      ctx, parts, tree::test_alloc(), word_view.window(0, count).expect("the run fits"),
                                      ::crucible::test::golden::Mix{})
                                      .expect("the run has elements"));
@@ -412,8 +411,8 @@ template <std::size_t Shards, class Parts>
         HeapArray<float> scanned =
             ::fixy::mint_heap_array(tree::test_alloc(), ::fixy::ElementCount{scan_run.size()}, 0.0f);
         scanned = ::fixy::with_mut(std::move(scanned), [&](auto out) noexcept {
-            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel<Shards>(
-                                             ctx, parts, tree::test_alloc(), kind, scan_run, std::move(out))
+            CRUCIBLE_TEST_ASSERT(kTest, (::fixy::concurrent::scan_sums_in_parallel(ctx, parts, tree::test_alloc(), kind,
+                                                                                   scan_run, std::move(out))
                                              .is_ok()));
         });
         scans = fold_outputs(scans, View<float const>{scanned.view()});

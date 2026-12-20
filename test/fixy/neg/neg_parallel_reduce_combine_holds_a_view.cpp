@@ -27,10 +27,9 @@ int main() {
     ::fixy::HeapArray<rig::Word> slots =
         ::fixy::mint_heap_array(rig::eff::testing::test().alloc, ::fixy::ElementCount{1}, rig::Word{0});
     slots = ::fixy::with_region<rig::Written>(std::move(slots), [&ctx, elements](auto region) noexcept {
-        ::fixy::spawn::WaitingParts const parts = ::fixy::spawn::waiting_parts();
+        ::fixy::spawn::WaitingParts const parts = ::fixy::spawn::waiting_parts(::fixy::concurrent::RangeCount{2});
         AddsTheFirstPartial const combine{::fixy::mint_borrowed(region)};
-        auto reduced = ::fixy::concurrent::reduce_by_tree_in_parallel<rig::kShards>(ctx, parts, elements,
-                                                                                    std::move(region), combine);
+        auto reduced = ::fixy::concurrent::reduce_by_tree_in_parallel(ctx, parts, elements, std::move(region), combine);
         static_cast<void>(reduced.value);
         return std::move(reduced.partials);
     });

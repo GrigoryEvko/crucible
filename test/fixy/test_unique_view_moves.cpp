@@ -155,8 +155,9 @@ struct ParallelScanKernel {
     template <class Out, class In>
     void operator()(Out out, In in) const noexcept {
         BgCtx const ctx{eff::testing::bg()};
-        ::fixy::concurrent::scan_sums_in_parallel<4>(ctx, waiting_parts(), eff::testing::test().alloc,
-                                                     core::ScanKind::Inclusive, in, std::move(out))
+        ::fixy::concurrent::scan_sums_in_parallel(ctx, waiting_parts(::fixy::concurrent::RangeCount{4}),
+                                                  eff::testing::test().alloc, core::ScanKind::Inclusive, in,
+                                                  std::move(out))
             .expect("one count");
     }
 };
@@ -307,8 +308,9 @@ void test_given_up_run_ends_the_process(::fixy::TestRunnerCtx const& test) {
                 ::fixy::HeapArray<float> sums =
                     ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{kFixed}, 0.0f);
                 sums = ::fixy::with_mut(std::move(sums), [&ctx, &old_name](auto out) noexcept {
-                    ::fixy::concurrent::scan_sums_in_parallel<2>(ctx, waiting_parts(), eff::testing::test().alloc,
-                                                                 core::ScanKind::Inclusive, old_name, std::move(out))
+                    ::fixy::concurrent::scan_sums_in_parallel(ctx, waiting_parts(::fixy::concurrent::RangeCount{2}),
+                                                              eff::testing::test().alloc, core::ScanKind::Inclusive,
+                                                              old_name, std::move(out))
                         .expect("one count");
                 });
             });

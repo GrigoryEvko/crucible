@@ -372,6 +372,39 @@ void test_nested_loops_run_each_cell_one_time() {
                         kCells);
 }
 
+// The spans of a call of at most three ranges tile the grains: each grain
+// runs in one span, and no span is empty.
+void test_the_spans_of_a_call_tile_its_grains() {
+    constexpr std::size_t kGrains = 3000;
+    ::fixy::FixedArray<Atomic<bool>, kGrains> marks{};
+    Atomic<std::uint64_t> duplicates{0};
+    Atomic<std::uint64_t> empty_spans{0};
+    bool const is_complete = run_pool(8, [&marks, &duplicates, &empty_spans](Worker& caller) noexcept {
+        cc::TaskScope scope{};
+        auto const mark = [&marks, &duplicates, &empty_spans](Worker& /*worker*/, cc::GrainSpan span) noexcept {
+            if (span.grain_count() == 0) static_cast<void>(empty_spans.fetch_add_acq_rel(1));
+            for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
+                bool const was_marked =
+                    marks.with_element(::fixy::Index<kGrains>::check(grain).expect("a grain of the plan"),
+                                       [](Atomic<bool>& seen) noexcept { return seen.exchange_acq_rel(true); });
+                if (was_marked) static_cast<void>(duplicates.fetch_add_acq_rel(1));
+            }
+        };
+        return caller
+            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, cc::RangeCount{3},
+                           mark)
+            .is_ok();
+    });
+    std::size_t missing = 0;
+    for (::fixy::Index<kGrains> const at : ::foundation::core::IndexRange<kGrains>{}) {
+        if (!marks.at(at).load_acquire()) ++missing;
+    }
+    CRUCIBLE_FATAL_INVARIANT(is_complete && missing == 0 && duplicates.load_acquire() == 0
+                             && empty_spans.load_acquire() == 0);
+    ::fixy::check::pass(kTestRunner, "  the spans of a call of three ranges tile each of {} grains one time\n",
+                        kGrains);
+}
+
 void test_a_pool_of_the_caller_alone() {
     Atomic<std::uint64_t> leaves{0};
     bool const has_counted = run_pool(1, [&leaves](Worker& caller) noexcept {
@@ -399,6 +432,7 @@ int main() {
     test_joins_deeper_than_the_deque_end();
     test_a_busy_owner_blocks_no_range();
     test_nested_loops_run_each_cell_one_time();
+    test_the_spans_of_a_call_tile_its_grains();
     ::fixy::check::pass(kTestRunner, "test_worker_pool: ALL PASSED\n");
     return 0;
 }

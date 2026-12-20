@@ -20,6 +20,11 @@
 //                       grain runs its own joins and loops on that worker
 //   worker.reduce_grains<MaxGrains>(scope, plan, map, combine)
 //                       the tree of map(grain) over the grains in grain order
+//   worker.for_each_span(scope, plan, most_ranges, body)
+//                       runs body(worker, span) one time for each span of the
+//                       grains of the plan that a member of one call of at
+//                       most most_ranges ranges takes: the door of a loop that
+//                       cuts its outputs at the spans of its grains
 //
 // Join
 //   Child stealing, as rayon does.  Each worker holds a stack of kDepth frame
@@ -433,6 +438,16 @@ template <class Body, class Worker>
 concept GrainBody = std::is_nothrow_invocable_v<Body const&, Worker&, ::foundation::core::GrainId>
                  && std::is_void_v<std::invoke_result_t<Body const&, Worker&, ::foundation::core::GrainId>>;
 
+// A body of a span: it takes the worker that runs the span and the GrainSpan
+// of fixy/concurrent/RangeCall.h, and it gives no value, as a body of a grain.
+template <class Body, class Worker>
+concept SpanBody = std::is_nothrow_invocable_v<Body const&, Worker&, GrainSpan>
+                && std::is_void_v<std::invoke_result_t<Body const&, Worker&, GrainSpan>>;
+
+// The most ranges of a call that asks for no fewer: one for each member that
+// can take one.
+inline constexpr RangeCount kEachMember{0xFFFFFFFF};
+
 // A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
 // whose bits cross threads in an Atomic of the base.
 template <class Value>
@@ -497,7 +512,25 @@ public:
         auto const each = [&scope, &body](PoolWorker& worker, GrainSpan span) noexcept {
             worker.run_span_(scope, span, body);
         };
-        run_call_(plan.grain_count(), each);
+        run_call_(plan.grain_count(), kEachMember, each);
+        if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
+        return ::foundation::core::Unit{};
+    }
+
+    // Runs body(worker, span) one time for each span of the grains of the
+    // plan that a member of one call of at most most_ranges ranges takes (the
+    // grains).  The spans of the call tile the grains of the plan.  The body
+    // reads the scope itself, and the loop gives Cancelled when the scope was
+    // cancelled at its end.
+    template <std::size_t Grain, SpanBody<PoolWorker> Body>
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
+    for_each_span(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, RangeCount most_ranges,
+                  Body const& body) noexcept {
+        ::foundation::linear::lend_kept(body);
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_span");
+        static_assert(verdict.is_admitted(), verdict);
+        run_call_(plan.grain_count(), most_ranges, body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
@@ -535,7 +568,7 @@ public:
         auto const each = [&scope, &write](PoolWorker& worker, GrainSpan span) noexcept {
             worker.run_span_(scope, span, write);
         };
-        run_call_(grains, each);
+        run_call_(grains, kEachMember, each);
         if (scope.is_cancelled(nondet_)) return Answer{::foundation::core::err(Cancelled::by_scope)};
         ::foundation::core::FixedArray<Value, MaxGrains> values{};
         for (::foundation::core::Index<MaxGrains> const at : ::foundation::core::IndexRange<MaxGrains>{}) {
@@ -589,15 +622,15 @@ private:
         --depth_;
     }
 
-    // The grains [0, grains) as one call of ranges (the grains): body(worker,
-    // span) runs one time for each span that a member of the call takes.  A
-    // call of one range, and a call of a worker at the depth of its deque,
-    // runs the whole span inline.
-    template <class SpanBody>
-    void run_call_(std::size_t grains, SpanBody const& body) noexcept {
+    // The grains [0, grains) as one call of at most most_ranges ranges (the
+    // grains): body(worker, span) runs one time for each span that a member
+    // of the call takes.  A call of one range, and a call of a worker at the
+    // depth of its deque, runs the whole span inline.
+    template <class Body>
+    void run_call_(std::size_t grains, RangeCount most_ranges, Body const& body) noexcept {
         if (grains == 0) return;
         CRUCIBLE_PRE(grains <= kMostCallGrains);
-        std::uint32_t const ranges = pool_.count_call_ranges(*this, grains);
+        std::uint32_t const ranges = ::foundation::core::min(pool_.count_call_ranges(*this, grains), most_ranges.raw());
         if (ranges < 2 || FrameDepth::check(depth_).is_none()) {
             ::foundation::linear::call_lent(
                 body, *this, GrainSpan{::foundation::core::GrainId{0}, ::foundation::core::GrainId{grains}});
