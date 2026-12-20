@@ -108,6 +108,10 @@ void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noex
 
 void heap_release_(void* storage, ::foundation::alloc::Layout /*layout*/) noexcept { __builtin_free(storage); }
 
+// The free of the C library finds the size of the storage in its own record
+// of the block.
+void heap_release_storage_(void* storage) noexcept { __builtin_free(storage); }
+
 #if defined(__SANITIZE_ADDRESS__)
 
 // The bodies of the door of the spare storage of Heap.h, in a build with

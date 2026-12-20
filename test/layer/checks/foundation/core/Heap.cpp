@@ -44,6 +44,10 @@ static_assert(noexcept(heap_allocate_(::foundation::alloc::Layout::of<int>())));
 static_assert(std::is_same_v<decltype(heap_allocate_zeroed_(::foundation::alloc::Layout::of<int>())), void*>);
 static_assert(std::is_same_v<decltype(heap_release_(nullptr, ::foundation::alloc::Layout::of<int>())), void>);
 static_assert(noexcept(heap_release_(nullptr, ::foundation::alloc::Layout::of<int>())));
+
+// The release door of an owner that holds no layout takes the storage alone.
+static_assert(std::is_same_v<decltype(heap_release_storage_(nullptr)), void>);
+static_assert(noexcept(heap_release_storage_(nullptr)));
 static_assert(!std::is_invocable_v<decltype(&heap_allocate_), std::size_t>);
 static_assert(!std::is_invocable_v<decltype(&heap_allocate_zeroed_), std::size_t>);
 

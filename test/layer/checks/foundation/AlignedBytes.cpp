@@ -120,11 +120,11 @@ static_assert(std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Block>
               && std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Unwritten>, Unwritten>);
 
 // 3. The release takes only the state, and it gives the storage to
-//    heap_release_ of foundation/core/Heap.h, the free of the C library,
-//    which takes a block from each thread.  No parameter names a thread.
+//    heap_release_storage_ of foundation/core/Heap.h, the free of the C
+//    library, which takes a block from each thread.  No parameter names a
+//    thread, and no parameter is a layout.
 static_assert(std::is_same_v<decltype(&BlockState::release), void (*)(BlockState const&) noexcept>);
-static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_),
-                             void (*)(void*, ::foundation::alloc::Layout) noexcept>);
+static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_storage_), void (*)(void*) noexcept>);
 
 // The mark gives the two blocks and an Option of a block Send, as the
 // statement by_arguments gives a HeapArray of the same bytes.

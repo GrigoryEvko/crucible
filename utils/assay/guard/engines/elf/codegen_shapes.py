@@ -955,17 +955,15 @@ PROBES: tuple[Probe, ...] = (
     Probe(
         "aligned_bytes_mint_two",
         "two mints of a block and their ends are the round ups of the raw form, a call of the allocation door in "
-        "place of each malloc, and the test of the storage, the check of the layout and a call of the release door "
-        "in place of each free.  The raw form gives each address to a function that the compiler cannot see, so it "
-        "keeps its two malloc and free pairs.  The mint, the constructor of the block and the take of its storage "
-        "are always inline, so a caller that keeps a function of two calls out of line, as the -O1 build does, "
-        "makes no other call",
-        checks=("fatal",),
+        "place of each malloc, and the test of the storage and a call of the release door with no layout in place "
+        "of each free.  The count of a block holds the facts of a layout, so no mint and no end checks it.  The raw "
+        "form gives each address to a function that the compiler cannot see, so it keeps its two malloc and free "
+        "pairs.  The mint, the constructor of the block and the take of its storage are always inline, so a caller "
+        "that keeps a function of two calls out of line, as the -O1 build does, makes no other call",
         branches=True,
         calls=(
             "foundation::core::detail::heap_take_words_",
-            "foundation::detail::stored_block_layout",
-            "foundation::core::detail::heap_release_",
+            "foundation::core::detail::heap_release_storage_",
         ),
     ),
     Probe(
@@ -982,7 +980,7 @@ PROBES: tuple[Probe, ...] = (
         "into a trap",
         checks=("fatal", "stack"),
         branches=True,
-        calls=("foundation::core::detail::heap_release_",),
+        calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
         "aligned_bytes_two_windows_static",
@@ -996,7 +994,7 @@ PROBES: tuple[Probe, ...] = (
         "unit with -fharden-compares, the compares of the door that give a value take a second test into a trap",
         checks=("fatal",),
         branches=True,
-        calls=("foundation::core::detail::heap_release_",),
+        calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
         "box_read",

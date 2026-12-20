@@ -46,6 +46,14 @@ namespace detail {
 // a call as the pointer of an operator delete, and no view of bytes.
 [[= ::foundation::core::free_door{}]] void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept;
 
+// Gives back the storage that heap_allocate_ or heap_allocate_zeroed_ gave,
+// for an owner whose state holds no layout, such as a block of bytes whose
+// count holds the facts of a layout only in its type.  The allocator finds the
+// size of the storage itself, so the owner builds no layout at its release.
+// storage must not be null.  The door carries the mark free_door, as
+// heap_release_ does.
+[[= ::foundation::core::free_door{}]] void heap_release_storage_(void* storage) noexcept;
+
 // Gives back the storage of objects of T, as heap_release_ does.  When T
 // holds a secret (HoldsSecret of foundation/core/Zeroize.h), each byte of the
 // block first takes the kept clear of zeroize_storage_, so no byte of a
@@ -68,22 +76,26 @@ CRUCIBLE_INLINE void heap_release_of_(T* first, ::foundation::alloc::Layout layo
 // name parameters of an integer type.  With them GCC and _FORTIFY_SOURCE know
 // the size and the alignment of each block that the door gives.  Only the two
 // doors that take a Layout call them, so each request still comes from a
-// Layout.  The bodies are in src/foundation/os/Heap.cpp.
-[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::returns_nonnull, gnu::alloc_size(1),
-  gnu::alloc_align(2)]] void*
+// Layout.  The bodies are in src/foundation/os/Heap.cpp.  Each body names the
+// two release doors as its deallocators, so GCC accepts each of them for the
+// storage of each door.
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::returns_nonnull,
+  gnu::alloc_size(1), gnu::alloc_align(2)]] void*
 heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
-[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::returns_nonnull, gnu::alloc_size(1),
-  gnu::alloc_align(2)]] void*
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::returns_nonnull,
+  gnu::alloc_size(1), gnu::alloc_align(2)]] void*
 heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
 // The words of a layout of the two doors that can fail: the same requests,
 // and a null pointer when the allocator refuses one.  Only the two doors that
 // take a Layout call them.
-[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::alloc_size(1), gnu::alloc_align(2)]] void*
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::alloc_size(1),
+  gnu::alloc_align(2)]] void*
 heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
-[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::alloc_size(1), gnu::alloc_align(2)]] void*
+[[nodiscard, gnu::malloc, gnu::malloc(heap_release_, 1), gnu::malloc(heap_release_storage_, 1), gnu::alloc_size(1),
+  gnu::alloc_align(2)]] void*
 heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
 // Gives the storage of the layout.  The bytes hold no value until the caller

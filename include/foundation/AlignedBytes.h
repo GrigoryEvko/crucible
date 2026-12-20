@@ -52,7 +52,10 @@
 //   unaligned storage of the layout of its count.  Its first byte is the
 //   first address at the alignment in that storage.  So the two mints share
 //   one release, and the zeroed door needs no aligned form.  The state holds
-//   the storage and the count, and the type gives the alignment.
+//   the storage and the count, and the type gives the alignment.  The release
+//   gives the storage to heap_release_storage_ of foundation/core/Heap.h,
+//   which takes no layout, so the release of a block builds no layout from
+//   the count of its state and tests nothing but the storage.
 //
 // A block owns its bytes alone.  A move gives them to the target and leaves
 // the source empty, and the destructor gives them back to the allocation
@@ -213,20 +216,6 @@ struct AlignedBytesDoor {
 template <std::size_t Align>
 concept BlockAlignment = ::foundation::alloc::SlotLayoutShape<std::uint8_t, Align>;
 
-// The layout of the storage of a block from the count of its state (the
-// storage): the unaligned storage of the layout of the block, as the two
-// doors of a block take it.  The count came from a BlockBytes, so the check
-// of the layout holds.  The count is a plain word, because the state of an
-// owner is trivially copyable and a sealed count is not.  The function is
-// always inline, as the release that calls it is.  Complexity: O(1).
-template <std::size_t Align>
-    requires BlockAlignment<Align>
-[[nodiscard]] CRUCIBLE_INLINE constexpr ::foundation::alloc::Layout stored_block_layout(std::size_t bytes) noexcept {
-    return ::foundation::alloc::mint_layout(core::ByteCount{bytes}, ::foundation::alloc::Alignment{Align})
-        .expect("the count of a block comes from a BlockBytes")
-        .unaligned_storage();
-}
-
 // The door of the allocation door that gives the storage of a block: the
 // door whose bytes hold no value, or the door whose bytes read zero.
 enum class BlockStorage : std::uint8_t {
@@ -276,11 +265,12 @@ struct AlignedBytesState {
         return AlignedBytesState{static_cast<std::uint8_t*>(taken), bytes.raw()};
     }
 
-    // Gives the storage back to the allocation door with the layout of the
-    // storage, as the two doors of a block take it.
+    // Gives the storage back to the release door that takes no layout (the
+    // storage), so the release builds no layout and tests no count.  The
+    // emptied state holds no storage, and its release gives nothing back.
     CRUCIBLE_INLINE static constexpr void release(AlignedBytesState const& state) noexcept {
         if (state.storage != nullptr) {
-            heap_release_(state.storage, ::foundation::detail::stored_block_layout<Align>(state.bytes));
+            heap_release_storage_(state.storage);
         }
     }
 };
