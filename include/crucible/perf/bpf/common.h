@@ -155,4 +155,27 @@ static __always_inline bool is_target(void) {
 
 static __always_inline __u32 get_tid(void) { return (__u32)bpf_get_current_pid_tgid(); }
 
+/*
+ * The state that the sched_switch tracepoint gives for an outgoing task when
+ * __schedule runs in its preempt mode: TASK_REPORT_MAX of the kernel, which
+ * is TASK_REPORT_IDLE << 1, that is 0x80 << 1 = 0x100.
+ * __trace_sched_switch_state of include/trace/events/sched.h gives it for each
+ * such switch, whatever the state of the task.  __schedule runs in that mode
+ * when a tick or a wakeup preempts a task in kernel mode.  A task that stays
+ * runnable gives 0 for each other switch: a yield, or the schedule on the
+ * return to user mode after a tick asked for one.  A task that waits gives one
+ * bit of its sleep state, below 0x100.  So a test of 0 alone misses each
+ * preemption in kernel mode.
+ */
+#define SCHED_SWITCH_PREEMPTED 0x100L
+
+/*
+ * True when the outgoing task can still run: the switch is involuntary.  The
+ * kernel counts the same switches in nivcsw of the task, and each other
+ * switch in nvcsw.
+ */
+static __always_inline bool is_involuntary_switch(long prev_state) {
+    return prev_state == 0 || prev_state == SCHED_SWITCH_PREEMPTED;
+}
+
 #endif /* __CRUCIBLE_PERF_BPF_COMMON_H */
