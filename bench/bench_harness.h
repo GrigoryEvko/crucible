@@ -2000,30 +2000,37 @@ struct PauseFiles {
     ::fixy::Option<PlantedSteal> steal_plant{};
 };
 
-// Opens the file of procfs at the absolute path for a read, under the root
-// directory of its directory part, or gives an empty handle when the path or
-// an open fails.  The directory part keeps the slash after it, so a link such
-// as /proc/thread-self opens as its target.
-[[nodiscard]] inline ProcFile open_proc_file(::fixy::AbsolutePath const& path) noexcept {
+// Opens the file of procfs at the absolute path for a read, beneath the proc
+// root of roots, or gives an empty handle when no root of roots holds the
+// path or the open fails.  A link such as /proc/thread-self resolves beneath
+// the root, so the file opens through the link.
+[[nodiscard]] inline ProcFile open_proc_file(::foundation::os::RootSetRef const& roots,
+                                             ::fixy::AbsolutePath const& path) noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     using Minted = ::fixy::Result<::fixy::Linear<ProcFile>, ::foundation::os::Errno>;
-    return ::fixy::fs::split_final_path(path)
-        .and_then([&startup](::fixy::fs::FinalPath split) noexcept -> Minted {
-            CRUCIBLE_TRY(directory,
-                         ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(startup, split.parent));
-            return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(startup, directory.ref(), split.name.c_text());
-        })
+    using Rooted = ::fixy::fs::RootedPath<::fixy::fs::read_root_rights>;
+    return ::fixy::fs::locate<::fixy::fs::read_root_rights>(roots, path)
+        .match(
+            [&startup](Rooted rooted) noexcept -> Minted {
+                return ::fixy::fs::mint_file_at<::fixy::fs::read_only>(startup, rooted);
+            },
+            [](::foundation::os::RootRefusal refusal) noexcept -> Minted {
+                return ::fixy::err(::foundation::os::error_of(refusal));
+            })
         .match([](::fixy::Linear<ProcFile> opened) noexcept -> ProcFile { return std::move(opened).consume(); },
                [](::foundation::os::Errno) noexcept -> ProcFile { return ProcFile{}; });
 }
 
 // Opens the status and the schedstat of the calling thread for the readings
 // of the pause check.  The calling thread is the measuring thread, because
-// /proc/thread-self names the thread that opens it.
+// /proc/thread-self names the thread that opens it.  The files open beneath
+// the proc root of a set of the host roots, which ends with the opens.
 [[nodiscard, gnu::noinline]] inline PauseFiles open_pause_files() noexcept {
-    return PauseFiles{.status = open_proc_file(::fixy::absolute_path("/proc/thread-self/status")),
-                      .schedstat = open_proc_file(::fixy::absolute_path("/proc/thread-self/schedstat")),
-                      .stat = open_proc_file(::fixy::absolute_path("/proc/stat")),
+    ::foundation::os::RootSet const roots =
+        ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, ::fixy::fs::RootPlan{});
+    return PauseFiles{.status = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/thread-self/status")),
+                      .schedstat = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/thread-self/schedstat")),
+                      .stat = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/stat")),
                       .cores = read_core_order()};
 }
 

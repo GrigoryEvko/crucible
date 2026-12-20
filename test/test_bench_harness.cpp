@@ -1677,7 +1677,11 @@ void test_core_steals_read_the_real_stat() {
         return bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup)).first();
     }();
     CRUCIBLE_LET_ELSE(first_cpu, ::fixy::Option<::fixy::CpuIndex>{first}, );
-    bench::detail::PauseFiles files{.stat = bench::detail::open_proc_file(::fixy::absolute_path("/proc/stat"))};
+    // The file opens beneath the proc root of a set of the host roots.
+    ::foundation::os::RootSet const roots =
+        ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, ::fixy::fs::RootPlan{});
+    bench::detail::PauseFiles files{
+        .stat = bench::detail::open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/stat"))};
     ::fixy::FixedList<bench::CoreSteal, bench::kStealCores> unclaimed{};
     bench::detail::read_core_steals(files, unclaimed);
     CHECK(unclaimed.size() == 0u);

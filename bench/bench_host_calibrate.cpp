@@ -645,7 +645,9 @@ constexpr std::size_t kCoRunRepeats = 3;
 }
 
 // Writes the text into the file of the identity under the directory of the
-// argument, or reports why it writes nothing.
+// argument, or reports why it writes nothing.  The directory is a made root of
+// a set of the host roots, so the mint of the set makes each missing part of
+// its path from / with no follow of a link.
 void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::fixy::TextView text) noexcept {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
     ::fixy::Result<::fixy::AbsolutePath, ::fixy::PathTraversalError> path =
@@ -658,49 +660,29 @@ void write_profile(::fixy::TextView directory, HostIdentity const& identity, ::f
     ::fixy::FixedText<32> const name = profile_file_name(identity);
     os::PathText<64> leaf{};
     leaf.append(name.view()).expect("a name fits 64 characters");
-    // The commit links the profile beneath the proc root of a set of the host
-    // roots when the kernel refuses the descriptor of its file.
-    os::RootSet const roots =
-        ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{eff::testing::init()}, ::fixy::fs::RootPlan{});
+    using DurableRootKey = ::fixy::fs::RootKey<::fixy::fs::durable_directory_rights>;
+    ::fixy::fs::RootPlan plan{};
+    ::fixy::Result<DurableRootKey, os::Errno> planned = plan.add_made<::fixy::fs::durable_directory_rights>(root);
+    if (planned.is_err()) {
+        bench::print("  the directory does not fit the plan of a root set, so the run writes no profile\n");
+        return;
+    }
+    DurableRootKey const key = std::move(planned).expect("the test above found a key");
+    // The commit links the profile beneath the proc root of the set when the
+    // kernel refuses the descriptor of its file.
+    os::RootSet const roots = ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{eff::testing::init()}, plan);
     ::fixy::fs::ProcRoot const proc =
         ::fixy::fs::open_proc_root(ctx, roots.ref()).expect("the set of the host roots holds the proc root");
-    bool const is_written = ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(ctx, root).match(
-        [&ctx, &proc, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
-            return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc.ref(), handle.ref(),
-                                                                              leaf.c_text(), text)
-                .is_ok();
-        },
-        [](os::Errno) noexcept { return false; });
+    using DurableRoot = ::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights>;
+    auto const write_beneath = [&ctx, &proc, &leaf, text](DurableRoot handle) noexcept {
+        return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(ctx, proc.ref(), handle.ref(), leaf.c_text(),
+                                                                          text)
+            .is_ok();
+    };
+    bool const is_written = ::fixy::fs::open_root<::fixy::fs::durable_directory_rights>(ctx, roots.ref(), key)
+                                .match(write_beneath, [](os::Errno) noexcept { return false; });
     bench::print("  the profile {} {}\n", name.view(),
                  is_written ? ::fixy::TextView{"is written"} : ::fixy::TextView{"is not written"});
-}
-
-// Makes each directory of the absolute path directory that is missing, from
-// the root down.  A directory that exists stays, and a make that fails for
-// another reason leaves the write after it to report the failure.
-// Complexity: one make for each part of the path.
-void make_directories(::fixy::TextView directory) noexcept {
-    ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    ::fixy::AbsolutePath const root =
-        ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(::fixy::TextView{"/"}))
-            .expect("the root is an absolute path");
-    ::fixy::fs::open_root_directory<::fixy::os::RightSet::create>(ctx, root).match(
-        [&ctx, directory](::fixy::fs::RootHandle<::fixy::os::RightSet::create> handle) noexcept {
-            auto const make_up_to = [&ctx, &handle, directory](std::size_t end) noexcept {
-                os::PathText<::fixy::kPathBytes> part{};
-                part.append(directory.prefix_up_to(end).suffix_after(1)).expect("a part of a path fits a path");
-                if (part.size() == 0) return;
-                static_cast<void>(
-                    ::fixy::fs::make_directory_at(ctx, handle.ref(), part.c_text(), ::fixy::fs::FileMode::owner_all));
-            };
-            std::size_t position = 0;
-            for (char const character : directory) {
-                if (character == '/' && position > 0) make_up_to(position);
-                ++position;
-            }
-            make_up_to(directory.size());
-        },
-        [](os::Errno) noexcept {});
 }
 
 // Prints the load of the host at a moment of the run, as /proc/loadavg gives
@@ -845,7 +827,6 @@ int main() {
     bench::print("{}", text.view());
     directory.match(
         [&identity, &text](ProfileDirectory const& kept) noexcept {
-            make_directories(kept.c_text().view());
             write_profile(kept.c_text().view(), identity, text.view());
         },
         []() noexcept { bench::print("  the run has no directory of the profiles, so it writes no profile\n"); });
