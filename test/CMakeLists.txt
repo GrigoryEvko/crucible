@@ -163,6 +163,27 @@ crucible_script_test(NAME harness_output
           $<TARGET_FILE:harness_probe_report> $<TARGET_FILE:harness_probe_diag> ${_harness_emulator}
   COMMAND_EXPAND_LISTS)
 
+# ── The lowering probe of the base ───────────────────────────────────
+#
+# The builds of the gate compile at x86-64-v3 and at the level of the host.
+# test/lowering/check_lowering.py compiles the probes of test/lowering, which
+# call the doors of the base headers, at x86-64, x86-64-v2, x86-64-v3 and
+# x86-64-v4 and with the cross compiler of aarch64.  It refuses each call of a
+# probe that no row @probe/TARGET/UNIT of utils/ledgers/artifact-symbols.txt
+# holds, such as __popcountdi2 at x86-64.  A host with no cross compiler of
+# aarch64 fails, and the message names the setup command.  A cross build has
+# no compiler of the host levels, so it gives no test.
+if(NOT CMAKE_CROSSCOMPILING)
+  crucible_script_test(NAME lowering_probe
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lowering/check_lowering.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+  set_tests_properties(lowering_probe PROPERTIES TIMEOUT 600)
+  # The self-test of the probe: the count of bits at x86-64 calls
+  # __popcountdi2, and the probe refuses that call with no row.
+  crucible_script_test(NAME lowering_probe_self_test
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lowering/check_lowering.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}
+            --self-test)
+endif()
+
 # ── The timed windows of the bench harness ───────────────────────────
 #
 # The harness times a loop of calls of the body of a row.  A body that reads

@@ -167,6 +167,17 @@ Calls of the compiler
     call, not the source, so a row can hold in the builds of some levels
     only.  The set holds the largest count of each key over the builds.  The
     import comes from the runtime (the providers).
+
+Lowering probe
+    The builds of the gate compile at x86-64-v3 and at the level of the
+    host, so no build of the gate shows a call that a door takes only at
+    another level, such as __popcountdi2 at x86-64 or an outline atomic of
+    aarch64.  The test lowering_probe compiles the probes of test/lowering
+    at x86-64, x86-64-v2, x86-64-v3 and x86-64-v4 and for aarch64, and it
+    refuses each call that no row of the path @probe/TARGET/UNIT holds
+    (test/lowering/check_lowering.py).  Such a row has a count mark and the
+    count 1.  The driver writes those rows, and the reduce keeps each of
+    them (kept_rows()).
     The rule c-library-call of the quarantine plugin judges a call of one of
     the four functions of the C library that the source spells.
 
@@ -345,6 +356,8 @@ from assay.readers import sections as plugin_sections
 
 RULE = "artifact-symbols"
 LIBRARY_PREFIX = "@build/"
+# The path of a row of the lowering probe of test/lowering/check_lowering.py: @probe/TARGET/UNIT (the lowering probe).
+PROBE_PREFIX = "@probe/"
 # The libraries that the root must make.  Without them, the rule cannot read the correct set of archives.
 REQUIRED_LIBRARIES = ("foundation", "crucible")
 # The libraries that reference the runtime in each build.  An archive of one of them with no undefined reference is an
@@ -768,12 +781,14 @@ def is_linker_name(symbol: str) -> bool:
 def is_row(key: rule_ledger.Key, entry: rule_ledger.Entry) -> bool:
     """Return True for a row with a shape of the ledger: an import, a throw helper, or a row throw or vtable.
 
-    A row door-ratchet has a reason.
+    A row door-ratchet has a reason.  A row of the lowering probe has a count mark (the lowering probe).
     """
     is_symbol = (key.kind in MARKS or key.kind == HELPER_THROW) and entry.value != rule_ledger.ADMIT_VALUE
     is_admit = key.kind in ADMITTED_KINDS and entry.value == rule_ledger.ADMIT_VALUE
     has_reason = key.kind != DOOR_RATCHET or bool(entry.reason)
-    return key.path.startswith(LIBRARY_PREFIX) and bool(key.entity) and (is_symbol or is_admit) and has_reason
+    is_probe = key.path.startswith(PROBE_PREFIX) and key.kind in COUNT_MARKS and entry.value != rule_ledger.ADMIT_VALUE
+    is_shaped = key.path.startswith(LIBRARY_PREFIX) and (is_symbol or is_admit) and has_reason
+    return bool(key.entity) and (is_shaped or is_probe)
 
 
 def is_member_count(mark: str, symbol: str) -> bool:
@@ -1260,24 +1275,22 @@ def made_libraries(root: Path, build: Path) -> frozenset[str]:
 
 
 def kept_rows(request: runner.WriteRequest) -> Callable[[rule_ledger.Key], bool] | None:
-    """Return the test of a row of a shared library that a known build makes and no build of a reduce makes, or None.
+    """Return the test of a row that no build of a reduce gives: a row of the probe or of an unread shared library.
 
-    Only the vessel build makes the vessel library, the dispatch library and the module of the replay, and the reduce
-    of the landing gate reads no vessel build.  A reduce keeps such a row at its value (WritePolicy.kept_rows of
-    assay.guard.engines.elf.one_set).  A person removes such a row with a write from a vessel build.
+    An unread shared library is one that a known build makes and no build of the reduce makes.  No build gives a row
+    of the lowering probe, and its driver writes those rows (the lowering probe).  Only the vessel build makes the
+    vessel library, the dispatch library and the module of the replay, and the reduce of the landing gate reads no
+    vessel build.  A reduce keeps each such row at its value (WritePolicy.kept_rows of assay.guard.engines.elf.one_set).
+    A person removes a row of a shared library with a write from a vessel build.
 
     Raises:
         runner.BuildError: If the code model or the inputs of all of a build cannot be read
     """
     read = {build.resolve() for build in request.builds}
     unknown = [build for build in request.known_builds if build.resolve() not in read]
-    if not unknown:
-        return None
     made = frozenset().union(*(made_libraries(request.root, build) for build in request.builds))
     kept = frozenset().union(*(made_libraries(request.root, build) for build in unknown)) - made
-    if not kept:
-        return None
-    return lambda row: row.path in kept
+    return lambda row: row.path.startswith(PROBE_PREFIX) or row.path in kept
 
 
 def shared_mark(symbol: str, family: str, support: frozenset[str]) -> str:

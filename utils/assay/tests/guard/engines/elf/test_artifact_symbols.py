@@ -515,6 +515,7 @@ def ledger_cases(expect: testing.Expect) -> None:
         ("a row downcast with the value admit", "@build/lib.a | downcast | admit | __dynamic_cast | a reason\n"),
         ("a count row with the value admit", "@build/lib.a | compiler-ratchet | admit | memcpy | a reason\n"),
         ("a presence row of memcpy with the count 2", "@build/lib.a | compiler-ratchet | 2 | memcpy | -\n"),
+        ("a row of the lowering probe with a mark of no count", "@probe/x86-64/bits | libc-ratchet | 1 | strlen | -\n"),
     ):
         expect(f"the ledger refuses {name}", is_refused(body))
     good = (
@@ -523,6 +524,7 @@ def ledger_cases(expect: testing.Expect) -> None:
         "@build/lib.a | compiler-ratchet | 1 | memcpy | the base memory routines replace it\n"
         "@build/lib.a | compiler-ratchet | 3 | __tls_get_addr | -\n"
         "@build/lib.a | support-ratchet | 2 | __udivti3 | -\n"
+        "@probe/x86-64/bits | support-ratchet | 1 | __popcountdi2 | a popcount of the base for each level\n"
         "@build/lib.a | helper-throw | 3 | _ZSt20__throw_length_errorPKc | -\n"
         "@build/lib.a | throw | admit | entry | a reason\n@build/lib.a | vtable | admit | Class | a reason\n"
     )
