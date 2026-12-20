@@ -85,9 +85,11 @@ template <::foundation::effects::IsCtx Ctx>
 // The structural rule reasons about the working set alone and cannot
 // see the live machine.  A host already saturating its scheduler makes
 // parallel workers strictly worse, because every worker then fights
-// the same scheduler.  This filter reads the kernel counters between
-// calls and demotes a parallel recommendation to sequential when they
-// say the machine is under stress.  It never promotes.
+// the same scheduler.  This filter reads two kernel counters between
+// calls: the futex waits and the voluntary switches, each a block of a
+// thread.  It demotes a parallel recommendation to sequential when
+// either count passes its threshold.  A preemption is an involuntary
+// switch, and the filter does not read that count.  It never promotes.
 //
 // The profiler holds no Senses.  Each recommendation borrows the Senses
 // of its caller for one call, so the profiler can move and live in each
