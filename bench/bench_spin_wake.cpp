@@ -65,6 +65,7 @@
 #include <foundation/core/Sort.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -602,7 +603,7 @@ void report_notify_rows(::fixy::BgLoadCtx const& ctx) noexcept {
 void report_rate(::fixy::BgLoadCtx const& ctx) noexcept {
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     std::uint64_t const of_budget =
-        spin::ticks_of(spin::tick_rate_of_process(nondet), spin::SpinBudget{1000000000U}).raw();
+        spin::ticks_of(::foundation::os::tick_rate_of_process(nondet), spin::SpinBudget{1000000000U}).raw();
     auto const of_harness = static_cast<std::uint64_t>(bench::Timer::tsc_freq_hz() + 0.5);
     std::uint64_t const difference = of_budget > of_harness ? of_budget - of_harness : of_harness - of_budget;
     std::uint64_t const parts = of_harness == 0 ? 0 : difference * 1000000U / of_harness;

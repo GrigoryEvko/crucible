@@ -1,7 +1,7 @@
 // The load of the host profile of the process (load_host_topology of
 // fixy/concurrent/ParallelismRule.h): the trust of the host in the cell of
 // the rule, and the wake cost of the process (the wait facts of
-// fixy/os/SpinBudget.h).  Before the load, the trust is the SMT declaration
+// foundation/os/WaitBudget.h).  Before the load, the trust is the SMT declaration
 // and no source wrote the wake cost.  After it, the trust is the measure of
 // the kept profile, and the wake cost is the measured futex wake of that
 // profile.
@@ -90,7 +90,7 @@ void test_the_load_keeps_the_profile(WakeLine line) {
     namespace cc = ::fixy::concurrent;
     CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::host_trust()
                                     == ft::HostTrust::of_declaration(ft::SmtDeclaration::trusted));
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::time::wait_facts_of_process(nondet()).wake.is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, os::wait_facts_of_process(nondet()).wake.is_none());
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     ft::Topology const topology = ft::Topology::load(startup);
     ::fixy::FixedText<64> const kernel = ft::read_kernel_release(kTest.cap().io, kTest.cap().block);
@@ -115,7 +115,7 @@ void test_the_load_keeps_the_profile(WakeLine line) {
     CRUCIBLE_TEST_ASSERT(kTest, core.confidence(ft::TopologyLevel::sibling) == ft::LevelConfidence::contradicted);
     CRUCIBLE_TEST_ASSERT(kTest, core.is_trusted(ft::TopologyLevel::l3_group));
 
-    ::fixy::Option<os::WaitNanoseconds> const wake = ::fixy::time::wait_facts_of_process(nondet()).wake;
+    ::fixy::Option<os::WaitNanoseconds> const wake = os::wait_facts_of_process(nondet()).wake;
     if (is_planted) {
         CRUCIBLE_TEST_ASSERT(kTest, wake.is_some_and([](os::WaitNanoseconds measure) noexcept {
             return measure.raw() == kPlantedWakeNanos;

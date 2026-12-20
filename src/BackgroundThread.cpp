@@ -184,9 +184,9 @@ inline constexpr ::foundation::os::WakeWeight kRecordPathWakeWeight{std::uint32_
     return fixed.match([](::foundation::os::WaitBudget const& budget) noexcept { return budget; },
                        [can_spin, nondet]() noexcept {
                            if (!can_spin) return ::foundation::os::WaitBudget::zero();
-                           return ::fixy::time::wait_budget_of(
+                           return ::foundation::os::wait_budget_of(
                                ::foundation::os::weighted_by(::foundation::os::WaitFacts{}, kRecordPathWakeWeight),
-                               ::fixy::time::tick_rate_of_process(nondet));
+                               ::foundation::os::tick_rate_of_process(nondet));
                        });
 }
 

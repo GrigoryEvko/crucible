@@ -1,7 +1,9 @@
-// The spin budget of fixy/os/SpinBudget.h: the rate of a counter from fixed
-// counts, the conversion of a budget to ticks, the wait budget of a rate, the
-// rate and the wait budget of the process, the opaque deadline, the two spin
-// forms, the gate of Nondet, and the rule of Determinism.
+// The spin budget of fixy/os/SpinBudget.h: the conversion of a budget to
+// ticks, the cap of a wait budget, the rate and the wait budget of the
+// process that the start-up hook gave, the opaque deadline, the two spin
+// forms, the gate of Nondet, and the rule of Determinism.  The checks of the
+// rate of a counter from fixed counts, and of the wait budget of a rate, are
+// in test/layer/checks/foundation/os/WaitBudget.cpp.
 //
 // The determinism test receives one stream of values with a budget of zero,
 // which takes the slower wait after each empty poll, and with the largest
@@ -18,6 +20,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
 #include <foundation/permissions/Permission.h>
 
 #include "../foundation/philox_stream.h"
@@ -36,7 +39,7 @@ using spin::CounterTicks;
 using spin::SpanNanos;
 using spin::SpinBudget;
 using spin::SpinDeadline;
-using spin::TickRate;
+using ::foundation::os::TickRate;
 
 constexpr std::uint64_t kNanosecondsPerSecond = 1000000000U;
 constexpr SpanNanos kOneSecond{kNanosecondsPerSecond};
@@ -50,55 +53,37 @@ static_assert(eff::CtxOwnsCapability<::fixy::TestRunnerCtx, eff::Effect::Nondet>
 static_assert(!eff::CtxOwnsCapability<::fixy::HotFgCtx, eff::Effect::Nondet>);
 static_assert(!eff::CtxOwnsCapability<::fixy::BgDrainCtx, eff::Effect::Nondet>);
 
-// The rate of a counter of 1 GHz, 2.4 GHz and 25 MHz, with the largest shift
-// that keeps the multiplier below 2^32, and the ticks of a budget at each
-// rate.
-void test_the_rate_of_fixed_counts() {
-    constexpr TickRate one_ghz = spin::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, kOneSecond);
-    static_assert(one_ghz == TickRate{.multiplier = std::uint32_t{1} << 31, .shift = 31});
+// The ticks of a budget at a rate of 1 GHz, 2.4 GHz and 25 MHz.  A counter of
+// 5 GHz converts the largest budget with no overflow, and the rate of zero
+// gives zero ticks.
+void test_the_ticks_of_a_budget() {
+    constexpr TickRate one_ghz = os::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, kOneSecond);
     static_assert(spin::ticks_of(one_ghz, SpinBudget{1000}) == CounterTicks{1000});
 
-    constexpr TickRate tsc = spin::tick_rate_of(CounterTicks{2400000000U}, kOneSecond);
-    static_assert(tsc == TickRate{.multiplier = 2576980378U, .shift = 30});
+    constexpr TickRate tsc = os::tick_rate_of(CounterTicks{2400000000U}, kOneSecond);
     static_assert(spin::ticks_of(tsc, SpinBudget{1000000}) == CounterTicks{2400000});
 
-    constexpr TickRate generic_timer = spin::tick_rate_of(CounterTicks{25000000U}, kOneSecond);
-    static_assert(generic_timer == TickRate{.multiplier = 3435973837U, .shift = 37});
+    constexpr TickRate generic_timer = os::tick_rate_of(CounterTicks{25000000U}, kOneSecond);
     static_assert(spin::ticks_of(generic_timer, SpinBudget{1000000}) == CounterTicks{25000});
 
-    // A counter of 5 GHz converts the largest budget with no overflow.
-    constexpr TickRate fast = spin::tick_rate_of(CounterTicks{5000000000U}, kOneSecond);
-    static_assert(fast.shift == 29);
+    constexpr TickRate fast = os::tick_rate_of(CounterTicks{5000000000U}, kOneSecond);
     static_assert(spin::ticks_of(fast, kLargestBudget) == CounterTicks{21474836475U});
 
-    static_assert(spin::tick_rate_of(CounterTicks{0}, kOneSecond) == TickRate{});
-    static_assert(spin::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, SpanNanos{0}) == TickRate{});
-    static_assert(spin::tick_rate_of(CounterTicks{~std::uint64_t{0}}, SpanNanos{1}) == TickRate{});
     static_assert(spin::ticks_of(TickRate{}, kLargestBudget) == CounterTicks{0});
 }
 
-// The wait budget of a host that measured nothing, at 1 GHz: the default
-// wake cost of 3 us in ticks, 25 pauses of 40 ns between two reads, and the
-// least gap of 20 us.  The rate of zero gives no spin and no sign, so the
-// waiter parks at once.  A time of 2^32 ns or more counts as the largest
-// budget.
-void test_the_wait_budget_of_the_rate() {
-    namespace fos = ::foundation::os;
-    constexpr TickRate one_ghz = spin::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, kOneSecond);
-    constexpr fos::WaitBudget measured_nothing = spin::wait_budget_of(fos::WaitFacts{}, one_ghz);
-    static_assert(measured_nothing.spin_ticks().raw() == fos::kDefaultWakeNanos.raw());
-    static_assert(measured_nothing.check_pauses().raw() == 25);
-    static_assert(measured_nothing.gap_ticks().raw() == fos::kLeastGapNanos.raw() && measured_nothing.has_sign());
+// The cap of the wait budget of a host that measured nothing, at 1 GHz.  A
+// time of 2^32 ns or more of a fact gives the ticks of the largest budget.
+void test_the_cap_of_a_wait_budget() {
+    constexpr TickRate one_ghz = os::tick_rate_of(CounterTicks{kNanosecondsPerSecond}, kOneSecond);
+    constexpr os::WaitBudget measured_nothing = os::wait_budget_of(os::WaitFacts{}, one_ghz);
 
-    constexpr fos::WaitBudget before_the_hook = spin::wait_budget_of(fos::WaitFacts{}, TickRate{});
-    static_assert(before_the_hook.spin_ticks().raw() == 0 && !before_the_hook.has_sign());
-
-    static_assert(spin::ticks_of(one_ghz, fos::WaitNanoseconds{~std::uint64_t{0}}).raw()
+    static_assert(os::ticks_of(one_ghz, os::WaitNanoseconds{~std::uint64_t{0}}).raw()
                   == spin::ticks_of(one_ghz, kLargestBudget).raw());
 
     // A cap below the spin bounds it, a cap above it leaves it, and a cap of
     // zero parks at once.  The check and the gap stay the ones of the budget.
-    constexpr fos::WaitBudget capped = spin::capped_spin_of(measured_nothing, CounterTicks{1000});
+    constexpr os::WaitBudget capped = spin::capped_spin_of(measured_nothing, CounterTicks{1000});
     static_assert(capped.spin_ticks().raw() == 1000 && capped.gap_ticks() == measured_nothing.gap_ticks()
                   && capped.check_pauses() == measured_nothing.check_pauses());
     static_assert(spin::capped_spin_of(measured_nothing, CounterTicks{~std::uint64_t{0}}).spin_ticks()
@@ -110,8 +95,7 @@ void test_the_wait_budget_of_the_rate() {
 void test_the_process_has_a_rate(::fixy::BgLoadCtx const& ctx) {
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
     std::uint64_t const ticks_of_a_second =
-        spin::ticks_of(spin::tick_rate_of_process(nondet),
-                       SpinBudget{static_cast<std::uint32_t>(kNanosecondsPerSecond)})
+        spin::ticks_of(os::tick_rate_of_process(nondet), SpinBudget{static_cast<std::uint32_t>(kNanosecondsPerSecond)})
             .raw();
     CRUCIBLE_FATAL_INVARIANT(ticks_of_a_second >= 1000000U);
     CRUCIBLE_FATAL_INVARIANT(ticks_of_a_second <= 10000000000U);
@@ -121,16 +105,16 @@ void test_the_process_has_a_rate(::fixy::BgLoadCtx const& ctx) {
 // its rate: a spin, and a sign.
 void test_the_process_has_a_wait_budget(::fixy::BgLoadCtx const& ctx) {
     eff::cap::Nondet const nondet = eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);
-    ::foundation::os::WaitBudget const budget = spin::wait_budget_of_process(nondet);
+    ::foundation::os::WaitBudget const budget = os::wait_budget_of_process(nondet);
     CRUCIBLE_FATAL_INVARIANT(
-        budget == spin::wait_budget_of(spin::wait_facts_of_process(nondet), spin::tick_rate_of_process(nondet)));
+        budget == os::wait_budget_of(os::wait_facts_of_process(nondet), os::tick_rate_of_process(nondet)));
     CRUCIBLE_FATAL_INVARIANT(budget.spin_ticks().raw() > 0 && budget.has_sign());
 
     // The capped budget of the process spins at most its cap, and a cap of
     // zero gives no spin.
     ::foundation::os::WaitBudget const capped = spin::wait_budget_capped_at(nondet, SpinBudget{100});
     CRUCIBLE_FATAL_INVARIANT(capped.spin_ticks().raw()
-                             <= spin::ticks_of(spin::tick_rate_of_process(nondet), SpinBudget{100}).raw());
+                             <= spin::ticks_of(os::tick_rate_of_process(nondet), SpinBudget{100}).raw());
     CRUCIBLE_FATAL_INVARIANT(capped.gap_ticks() == budget.gap_ticks());
     CRUCIBLE_FATAL_INVARIANT(spin::wait_budget_capped_at(nondet, SpinBudget{0}).spin_ticks().raw() == 0);
 }
@@ -292,8 +276,8 @@ void test_the_budget_does_not_change_the_result(::fixy::BgLoadCtx const& ctx) {
 
 int main() {
     ::fixy::BgLoadCtx const ctx{eff::testing::bg()};
-    test_the_rate_of_fixed_counts();
-    test_the_wait_budget_of_the_rate();
+    test_the_ticks_of_a_budget();
+    test_the_cap_of_a_wait_budget();
     test_the_process_has_a_rate(ctx);
     test_the_process_has_a_wait_budget(ctx);
     test_a_deadline_after_a_budget(ctx);

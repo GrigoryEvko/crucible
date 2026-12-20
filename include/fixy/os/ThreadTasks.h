@@ -73,7 +73,7 @@
 //
 // Wait at a start gate
 //     A new thread spins at its gate by the wait budget of the process
-//     (fixy/os/SpinBudget.h), one wake cost, so a gate that opens at once
+//     (foundation/os/WaitBudget.h), one wake cost, so a gate that opens at once
 //     costs no call of the kernel.  Then it sleeps on the word of the gate
 //     with a futex wait (fixy/os/Futex.h).  A start can take long while the
 //     door starts the other threads of the call, such as under

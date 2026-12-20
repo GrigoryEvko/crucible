@@ -3909,6 +3909,13 @@ target_link_libraries(test_alloc_chunk_source PRIVATE fixy)
 # fork takes the claim over the mark of its parent.
 foundation_test(test_alloc_extent_claim)
 target_link_libraries(test_alloc_extent_claim PRIVATE fixy)
+# The rate cell and the facts of the process of foundation/os/WaitBudget.h: a
+# new cell holds no rate, the first write fixes the rate, a held rate skips
+# the calibration, a lost swap takes the rate of the winner, two hooks that
+# race end with one rate, and the process holds a rate through the link of
+# the start-up hook of fixy.
+foundation_test(test_os_wait_budget)
+target_link_libraries(test_os_wait_budget PRIVATE fixy)
 # The word waits of foundation/os/WakeWord.h: a wait on another value returns,
 # and a wake ends the wait of each waiter of a word.
 foundation_test(test_os_word_wait)

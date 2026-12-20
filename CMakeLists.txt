@@ -472,6 +472,7 @@ add_library(foundation STATIC
   src/foundation/os/SpinHint.cpp
   src/foundation/os/Syscall.cpp
   src/foundation/os/ThreadExit.cpp
+  src/foundation/os/WaitBudget.cpp
   src/foundation/os/WakeWord.cpp
   src/foundation/os/WideAtomic.cpp
 )
@@ -545,6 +546,15 @@ add_library(fixy STATIC
 )
 target_include_directories(fixy PUBLIC include/)
 target_link_libraries(fixy PUBLIC foundation)
+# Each link of fixy takes the start-up hook of the wait facts of the process,
+# fixy::time::detail::settle_wait_facts_at_start_ of
+# src/fixy/os/SpinBudget.cpp.  A link takes a member of an archive only for a
+# name that some object needs, and a wait reads the facts through
+# foundation/os/WaitBudget.h, which names no symbol of that member.  The
+# option makes the name of the hook a need of each link, so the member comes
+# in from libfixy.a, and the hook runs in each program and in each shared
+# library that links fixy.  A rename of the hook fails the link.
+target_link_options(fixy INTERFACE "LINKER:--require-defined=_ZN4fixy4time6detail27settle_wait_facts_at_start_Ev")
 
 # The crucible headers call the topology probe of fixy, so crucible links
 # fixy, and libfixy.a follows libcrucible.a on a consumer's link line.

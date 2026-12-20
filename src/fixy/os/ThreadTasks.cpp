@@ -13,7 +13,6 @@
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
-#include <fixy/os/SpinBudget.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/core/Id.h>
@@ -21,6 +20,7 @@
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -152,8 +152,8 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
                    });
         return ::foundation::os::ParkOutcome::woke;
     };
-    static_cast<void>(
-        ::foundation::os::WaitEngine::spin_then_park(::fixy::time::detail::read_wait_budget_(), is_decided, park));
+    static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
+        ::foundation::os::detail::process_wait_facts.read_budget(), is_decided, park));
     return read_start_gate(task);
 }
 

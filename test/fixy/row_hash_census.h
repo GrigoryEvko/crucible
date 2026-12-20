@@ -2580,7 +2580,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::time::TscReader, kFactory},
     {^^::fixy::time::PtpClockReader, kFactory},
     {^^::fixy::time::BoundedSleeper, kFactory},
-    {^^::fixy::time::TickRate, kPayload},
     {^^::fixy::time::SpinDeadline,
      "the end of one spin as a value of the counter: it gives only has_passed(), it makes no claim, and it is never a "
      "template argument of a kernel signature"},

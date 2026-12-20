@@ -86,7 +86,7 @@ constexpr ::fixy::time::SpinBudget kAwakeSpin{uint32_t{4000000000U}};
 // core: the drain stays awake for the whole steady loop.
 [[nodiscard]] os::WaitBudget awake_budget() noexcept {
     return os::WaitBudget::of(
-        os::SpinCounterTicks{::fixy::time::ticks_of(::fixy::time::tick_rate_of_process(nondet()), kAwakeSpin).raw()},
+        os::SpinCounterTicks{::fixy::time::ticks_of(os::tick_rate_of_process(nondet()), kAwakeSpin).raw()},
         os::SpinPauses{uint32_t{64}}, os::SpinCounterTicks{uint64_t{0}});
 }
 

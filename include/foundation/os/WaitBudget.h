@@ -27,6 +27,18 @@
 //   weighted_by(facts, weight)
 //                          the facts of such a waiter: the wake cost times
 //                          the weight
+//   TickRate               the rate of the counter of the core (rate)
+//   tick_rate_of(ticks, span), ticks_of(rate, time), nanoseconds_of(rate, ticks)
+//                          the rate of a count of ticks in a span, and the
+//                          two conversions at a rate
+//   wait_budget_of(facts, rate)
+//                          the budget of the facts at a rate
+//   RateCell               a rate that its first writer fixes
+//   ProcessWaitFacts       the rate and the facts of the process, in one
+//                          object for each process (facts of the process)
+//   tick_rate_of_process(nondet), wait_facts_of_process(nondet),
+//   wait_budget_of_process(nondet)
+//                          the reads of that object, with the tag of Nondet
 //
 // Rule
 //   A wait spins while it has cost less than one park and its wake, and then
@@ -63,21 +75,68 @@
 //   cost kDefaultWakeNanos and the pause cost kDefaultPauseNanos, and no
 //   steal.  So a spin never passes the default wake cost on a host that
 //   measured nothing.  A budget in ticks needs the rate of the counter, which
-//   only the start-up hook knows, so a budget made before the hook is
-//   WaitBudget::zero(), and its wait parks at once by design.  The
-//   conversion to ticks is in fixy/os/SpinBudget.h, beside the rate.
+//   only the start-up hook knows, so a budget made before the hook has no
+//   spin and no sign, and its wait parks at once by design.
+//
+// Rate
+//   A budget converts a time in nanoseconds to ticks of the counter at the
+//   rate of the counter, one time, when the waiter is built:
+//
+//     ticks = (nanoseconds * multiplier) >> shift
+//
+//   The multiplier is less than 2^32, and a time of a budget counts as at
+//   most 2^32 - 1 nanoseconds, so the product fits in 64 bits, and the
+//   conversion has no division.  A rate of zero is the rate before the
+//   start-up hook, or the rate of a failed calibration.  It gives zero ticks,
+//   so a spin ends at its first check and its waiter parks at once.  The
+//   start-up hook of src/fixy/os/SpinBudget.cpp measures the rate of the
+//   process (fixy/os/SpinBudget.h).
+//
+// Facts of the process
+//   One object, ProcessWaitFacts, holds the rate and the three facts of the
+//   process, and each budget of the process reads them there.  It is one for
+//   each process (CRUCIBLE_PROCESS_WIDE), so each library reads the same
+//   facts.  Each fact is an atomic word, so a write after the start of other
+//   threads is safe, and a wait reads the facts at its start.
+//
+//   The first writer of the rate, of the pause and of the steal fixes it
+//   with a compare-and-swap from zero, and a later writer keeps the value of
+//   the first.  So no value changes after a reader read it.  The start-up
+//   hook of a library reads the rate first, and it calibrates only when the
+//   object holds no rate (RateCell::settle).  Two hooks that run at the same
+//   time can both calibrate, and the one that loses the swap takes the rate
+//   of the winner.  A wake cost of a higher rank replaces one of a lower rank
+//   (WakeSource).
+//
+//   This layer names no type of fixy, so the door of the writes,
+//   WaitFactsDoor, has no definition here.  Its one definition is in
+//   src/fixy/os/SpinBudget.cpp, so only the code of that file writes the
+//   object: the start-up hook, the probe of the wake cost and the load of the
+//   host profile.  A read takes the bare tag of Nondet, because the facts
+//   change from host to host.  A wait of the base that holds no tag, such as
+//   the start gate of a thread, reads the object with no gate, and it gives
+//   the budget only to the engine of foundation/os/WaitEngine.h.
 //
 // A budget changes only the time of a wait, and each wait ends at the same
 // event with the same value, so no result depends on a budget.
 //
-// This header is in the layer F0_doors of utils/rule-table.txt.
+// This header is in the layer F0_doors of utils/rule-table.txt.  Its door
+// file src/foundation/os/WaitBudget.cpp holds the reads and the writes of
+// the facts of the process.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Arithmetic.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace foundation::os {
 
@@ -184,6 +243,82 @@ using WakeWeight = ::foundation::core::CountOf<WakeWeightDomain, std::uint32_t>;
     return WaitNanoseconds{rounds < kLeastGapNanos.raw() ? kLeastGapNanos.raw() : rounds};
 }
 
+// The rate of the counter of the core (rate): ticks = (nanoseconds *
+// multiplier) >> shift.  The rate of zero has the multiplier zero.
+struct TickRate {
+    std::uint32_t multiplier = 0;
+    std::uint32_t shift = 0;
+
+    [[nodiscard]] constexpr bool operator==(TickRate const& other) const noexcept = default;
+};
+
+namespace detail {
+
+// The product of a count of ticks and a power of two of the shift.
+__extension__ using WideTicks = unsigned __int128;
+
+// The high half and the low half of a product.
+[[nodiscard]] constexpr std::uint64_t high_of_(WideTicks product) noexcept {
+    return static_cast<std::uint64_t>((product >> 64) & ~std::uint64_t{0});
+}
+[[nodiscard]] constexpr std::uint64_t low_of_(WideTicks product) noexcept {
+    return static_cast<std::uint64_t>(product & ~std::uint64_t{0});
+}
+
+}  // namespace detail
+
+// The rate of a counter that counted ticks in span.  The shift is the
+// largest one, at most 63, that keeps the multiplier below 2^32, and the
+// multiplier is rounded to the nearest integer.  Zero ticks, a span of zero,
+// or a rate of 2^32 ticks or more in each nanosecond give the rate of zero.
+// Each quotient is one divide_wide of foundation/core/Arithmetic.h.  A
+// dividend whose high half is at or past the span has a quotient of 2^64 or
+// more, past the limit, so the shift after it follows with no division.
+// Complexity: at most 64 divisions.
+[[nodiscard]] constexpr TickRate tick_rate_of(SpinCounterTicks ticks, WaitNanoseconds span) noexcept {
+    std::uint64_t const count = ticks.raw();
+    std::uint64_t const nanoseconds = span.raw();
+    if (count == 0 || nanoseconds == 0) return TickRate{};
+    constexpr std::uint64_t kMultiplierLimit = std::uint64_t{1} << 32;
+    for (std::uint32_t shift = 63;; --shift) {
+        detail::WideTicks const dividend = (detail::WideTicks{count} << shift) + nanoseconds / 2;
+        std::uint64_t const high = detail::high_of_(dividend);
+        if (high < nanoseconds) {
+            std::uint64_t const multiplier =
+                ::foundation::core::divide_wide(high, detail::low_of_(dividend), nanoseconds);
+            if (multiplier < kMultiplierLimit) {
+                return TickRate{.multiplier = static_cast<std::uint32_t>(multiplier & ~std::uint32_t{0}),
+                                .shift = shift};
+            }
+        }
+        if (shift == 0) return TickRate{};
+    }
+}
+
+// The ticks of a time at rate.  A time of 2^32 nanoseconds or more, about
+// 4.3 seconds, counts as 2^32 - 1 nanoseconds, so the product fits in 64
+// bits.
+[[nodiscard]] constexpr SpinCounterTicks ticks_of(TickRate rate, WaitNanoseconds time) noexcept {
+    std::uint64_t const nanoseconds = time.raw() < (std::uint64_t{1} << 32) ? time.raw() : ~std::uint32_t{0};
+    return SpinCounterTicks{(nanoseconds * rate.multiplier) >> rate.shift};
+}
+
+// The nanoseconds of ticks at rate, the inverse of ticks_of: ticks times
+// 2^shift over the multiplier, or no value at the rate of zero.  The
+// quotient is one divide_wide of foundation/core/Arithmetic.h.  A dividend
+// whose high half is at or past the multiplier has a time past the largest
+// value, and it counts as that value.  Complexity: one division.
+[[nodiscard]] constexpr ::foundation::core::Option<WaitNanoseconds> nanoseconds_of(TickRate rate,
+                                                                                   SpinCounterTicks ticks) noexcept {
+    using Time = ::foundation::core::Option<WaitNanoseconds>;
+    if (rate.multiplier == 0) return Time{};
+    detail::WideTicks const dividend = detail::WideTicks{ticks.raw()} << rate.shift;
+    std::uint64_t const high = detail::high_of_(dividend);
+    if (high >= rate.multiplier) return Time::some(WaitNanoseconds{~std::uint64_t{0}});
+    return Time::some(
+        WaitNanoseconds{::foundation::core::divide_wide(high, detail::low_of_(dividend), rate.multiplier)});
+}
+
 // The budget of one waiter (the rule): the ticks of its spin, the pauses
 // between two reads of the counter, and the ticks of the gap of the sign, or
 // zero for no sign.  It is fixed when the waiter is built, and a wait reads
@@ -231,5 +366,149 @@ private:
     // of(), and its pauses between two reads lie in their range.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
+
+// The budget of a waiter from the facts of the host at rate (the rule): the
+// spin and the gap in ticks, and the pauses between two reads.  The rate of
+// zero, before the start-up hook or after a failed calibration, gives no spin
+// and no sign, so the waiter parks at once.
+[[nodiscard]] constexpr WaitBudget wait_budget_of(WaitFacts const& facts, TickRate rate) noexcept {
+    return WaitBudget::of(ticks_of(rate, spin_nanoseconds_of(facts)), check_pauses_of(facts),
+                          ticks_of(rate, gap_nanoseconds_of(facts)));
+}
+
+// A rate that its first writer fixes (facts of the process).  The cell holds
+// the rate of zero until the first write of a rate that is not zero, and
+// then that rate for its life.  It does not copy or move, because each
+// writer and each reader names the one cell.
+class RateCell final : ::foundation::Pinned<RateCell> {
+public:
+    constexpr RateCell() noexcept = default;
+
+    // The rate of the cell, with acquire order, or the rate of zero before
+    // the first write.
+    [[nodiscard]] TickRate read() const noexcept { return word_.load_acquire(); }
+
+    // Writes rate with a compare-and-swap from the rate of zero, and gives
+    // the rate that the cell holds after: rate, or the rate of the writer
+    // that came first.  A rate of zero writes nothing.
+    [[nodiscard]] TickRate fix_first(TickRate rate) noexcept {
+        if (rate.multiplier == 0) return read();
+        return word_.cas_acq_rel(TickRate{}, rate)
+            .match([rate](::foundation::core::Unit) noexcept { return rate; },
+                   [](::foundation::core::CasRefusal<TickRate> refusal) noexcept { return refusal.observed; });
+    }
+
+    // The rate of the cell: the rate that it holds, or else the rate of
+    // calibrate, which fix_first writes.  Calibrate runs only when the read
+    // finds the rate of zero.  Two callers that both find it both run their
+    // calibration, and both give the rate of the first write.  Complexity:
+    // one read, and one call of calibrate and one compare-and-swap when the
+    // cell holds no rate.  The cell calls calibrate through call_lent of
+    // foundation/Linear.h, so calibrate holds no linear value by value.
+    template <class Calibrate>
+        requires std::is_nothrow_invocable_r_v<TickRate, Calibrate&>
+    [[nodiscard]] TickRate settle(Calibrate&& calibrate) noexcept {
+        TickRate const held = read();
+        if (held.multiplier != 0) return held;
+        return fix_first(::foundation::linear::call_lent(calibrate));
+    }
+
+private:
+    ::foundation::core::Atomic<TickRate> word_{TickRate{}};
+};
+
+// The source of the wake cost of the process, by rank (facts of the
+// process): a source of a higher rank replaces one of a lower rank.
+enum class WakeSource : std::uint32_t {
+    none = 0,
+    probe = 1,
+    profile = 2,
+};
+
+// The door of the writes of the facts of the process.  This layer names no
+// type of fixy, so the class has no definition here.  Its one definition is
+// in src/fixy/os/SpinBudget.cpp (facts of the process).
+class WaitFactsDoor;
+
+// The rate and the facts of the process (facts of the process).  The reads
+// are open, and each write is private to the door.  The process holds one
+// object, detail::process_wait_facts, and a local object takes no write.
+// Zero is no fact in each word of a fact:
+//   pause_    the pause in nanoseconds plus one
+//   steal_    the steal share in thousandths plus one
+//   wake_     the rank of the source of the wake cost in the high 32 bits,
+//             and the nanoseconds, up to 2^32 - 1, in the low 32 bits
+//   is_wake_probe_claimed_
+//             true after the first claim of the probe of the wake cost
+class ProcessWaitFacts final : ::foundation::Pinned<ProcessWaitFacts> {
+public:
+    constexpr ProcessWaitFacts() noexcept = default;
+
+    // The rate, with acquire order, or the rate of zero before the first
+    // write.
+    [[nodiscard]] TickRate read_rate() const noexcept { return rate_.read(); }
+
+    // The facts: each fact that a source wrote, or none.
+    [[nodiscard]] WaitFacts read_facts() const noexcept;
+
+    // The budget of the facts at the rate.  It comes from the facts and the
+    // rate at each read, so it needs no word of its own.
+    [[nodiscard]] WaitBudget read_budget() const noexcept;
+
+private:
+    friend class WaitFactsDoor;
+
+    // Writes the pause, or the steal share, when the object holds none.
+    // True when the write took.  A value of 2^32 - 1 or more counts as
+    // 2^32 - 2.
+    [[nodiscard]] bool fix_pause_(WaitNanoseconds pause) noexcept;
+    [[nodiscard]] bool fix_steal_(StealShare steal) noexcept;
+
+    // Writes the wake cost from source.  True when the write took: no
+    // source of the same or a higher rank wrote first.
+    [[nodiscard]] bool fix_wake_(WakeSource source, WaitNanoseconds wake) noexcept;
+
+    // True for the one caller that may probe the wake cost: the first
+    // caller, while no source wrote the wake cost.
+    [[nodiscard]] bool claim_wake_probe_() noexcept;
+
+    RateCell rate_{};
+    ::foundation::core::Atomic<std::uint32_t> pause_{0};
+    ::foundation::core::Atomic<std::uint32_t> steal_{0};
+    ::foundation::core::Atomic<std::uint64_t> wake_{0};
+    ::foundation::core::Atomic<bool> is_wake_probe_claimed_{false};
+};
+
+namespace detail {
+
+// The facts of the process.  It is one object for the process
+// (CRUCIBLE_PROCESS_WIDE), also when two shared libraries include this
+// header.  A wait of the base that holds no tag of Nondet reads it here, and
+// it gives the budget only to the engine of foundation/os/WaitEngine.h.
+CRUCIBLE_PROCESS_WIDE inline constinit ProcessWaitFacts process_wait_facts{};
+
+}  // namespace detail
+
+// The rate of the process (facts of the process).  The rate is a fact of
+// the host, so the read takes the bare tag of Nondet.
+[[nodiscard]] inline TickRate tick_rate_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
+    return detail::process_wait_facts.read_rate();
+}
+
+// The wait facts of the process (facts of the process): each fact that a
+// source measured, or none.  The facts are facts of the host, so the read
+// takes the bare tag of Nondet.
+[[nodiscard]] inline WaitFacts wait_facts_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
+    return detail::process_wait_facts.read_facts();
+}
+
+// The wait budget of the process: the wait facts of the process at the rate
+// of the process.  Before the start-up hook, and after a failed
+// calibration, the rate is zero and the budget has no spin and no sign, so a
+// wait then parks at once by design.  The budget is a fact of the host, so
+// the read takes the bare tag of Nondet.
+[[nodiscard]] inline WaitBudget wait_budget_of_process(::foundation::core::Nondet /*nondet*/) noexcept {
+    return detail::process_wait_facts.read_budget();
+}
 
 }  // namespace foundation::os

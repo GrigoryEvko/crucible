@@ -1,7 +1,7 @@
 #pragma once
 
 // The probe of the wake cost of the process, the second source of the wait
-// facts of the process of fixy/os/SpinBudget.h.  The first source is the
+// facts of the process of foundation/os/WaitBudget.h.  The first source is the
 // measured futex wake of the host profile of the process
 // (fix_wake_cost_from_profile of fixy/os/SpinBudget.h).
 //
@@ -69,7 +69,7 @@ template <class Ctx>
     requires ::fixy::thread::CtxStartsThreads<Ctx> && ::fixy::futex::CtxMayUseFutex<Ctx>
 void probe_wake_cost_once(Ctx const& ctx) noexcept {
     if (!detail::claim_wake_probe_()) return;
-    TickRate const rate = detail::read_tick_rate_();
+    ::foundation::os::TickRate const rate = ::foundation::os::detail::process_wait_facts.read_rate();
     if (rate.multiplier == 0) return;
     ::fixy::futex::FutexWord turn{0};
     // The responder takes the odd value of each round, and gives back the
@@ -107,10 +107,10 @@ void probe_wake_cost_once(Ctx const& ctx) noexcept {
         ::fixy::thread::run_beside(ctx, ::fixy::thread::ThreadOptions{}, std::move(responder), std::move(starter))
             .is_ok();
     if (!has_run) return;
-    nanoseconds_of(rate, CounterTicks{median_of_trips(trips) / 2})
+    ::foundation::os::nanoseconds_of(rate, CounterTicks{median_of_trips(trips) / 2})
         .match(
             [](::foundation::os::WaitNanoseconds wake) noexcept {
-                static_cast<void>(detail::fix_wake_cost_(WakeSource::probe, wake));
+                static_cast<void>(detail::fix_wake_cost_(::foundation::os::WakeSource::probe, wake));
             },
             []() noexcept {});
 }

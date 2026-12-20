@@ -116,6 +116,7 @@
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Members.h>
@@ -328,8 +329,8 @@ private:
             return is_taken || seen == kContended;
         };
         auto const ends_the_spin = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
-        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(::fixy::time::detail::read_wait_budget_(),
-                                                                       takes_a_free_lock, ends_the_spin));
+        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
+            ::foundation::os::detail::process_wait_facts.read_budget(), takes_a_free_lock, ends_the_spin));
         if (is_taken) return;
         before_sleep();
         std::uint32_t observed = state_.exchange_acq_rel(kContended);
