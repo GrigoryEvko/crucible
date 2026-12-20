@@ -1,13 +1,22 @@
 #include <crucible/perf/SenseHub.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+#include "door_keys.h"
 #include "perf_capabilities.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/OwnedThread.h>
+#include <fixy/os/Sched.h>
+#include <fixy/os/Time.h>
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/File.h>
+#include <foundation/os/PageSource.h>
 
 namespace {
 
@@ -15,6 +24,303 @@ namespace {
 constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 }  // namespace
+
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+namespace {
+
+// The switches of the loading thread, the one thread that the load puts in
+// our_tids of the hub.  The hub counts them in SCHED_CTX_VOL and
+// SCHED_CTX_INVOL.  The kernel counts the same switches of the thread in
+// nvcsw and nivcsw by the same rule: a switch in the preempt mode of
+// __schedule, or a switch of a thread that stays runnable, is involuntary,
+// and each other switch is voluntary.  The status file of the thread in
+// procfs gives the two counts of the kernel, so they are the oracle of the
+// hub.
+struct SwitchCounts {
+    std::uint64_t voluntary = 0;
+    std::uint64_t involuntary = 0;
+};
+
+// One read of the kernel counts between two reads of the hub.  Each switch of
+// the thread falls between two of its own instructions, so it is before or
+// after each read.  Over a window from one such read to a later one, the hub
+// counts no more switches of a class between the inner reads than the kernel
+// counts, and no fewer between the outer reads.  These bounds hold on any
+// load of the host.
+struct BracketedRead {
+    SwitchCounts hub_before{};
+    SwitchCounts kernel{};
+    SwitchCounts hub_after{};
+};
+
+// The involuntary switches that the kernel counts in a busy phase before the
+// phase ends.
+inline constexpr std::uint64_t kPreemptions = 16;
+
+// The loads of one round of the user phase: work in user mode with no system
+// call.  A round takes some tenths of a millisecond in Release and some
+// milliseconds in Debug.
+inline constexpr std::uint32_t kSpinLoads = std::uint32_t{1} << 18;
+
+// The bounds of the rounds of the two busy phases.  A thread that shares its
+// CPU with a busy thread loses the CPU at the end of each slice of some
+// milliseconds, so each phase ends far below its bound.
+inline constexpr std::uint32_t kMaxUserRounds = std::uint32_t{1} << 13;
+inline constexpr std::uint32_t kMaxKernelRounds = std::uint32_t{1} << 10;
+
+// The bytes that one round of the kernel phase faults in with
+// MADV_POPULATE_WRITE and then gives back: 8192 pages of 4 KiB, which keep
+// the thread in kernel mode for some milliseconds.
+inline constexpr std::size_t kPopulateBytes = std::size_t{32} << 20;
+
+// The sleeps of the sleep phase, each of 1 ms.
+inline constexpr std::uint64_t kSleeps = 64;
+inline constexpr std::uint64_t kSleepNs = 1000000;
+
+// The busy thread reads this cell, and the loading thread sets it after the
+// busy phases.
+constinit ::foundation::core::Atomic<bool> may_competitor_stop{false};
+
+// The two counts of the hub.
+[[nodiscard]] SwitchCounts read_hub_switches(crucible::perf::SenseHub const& hub) noexcept {
+    crucible::perf::Snapshot const snapshot = hub.read(::foundation::effects::testing::test().nondet);
+    return SwitchCounts{.voluntary = snapshot[crucible::perf::SCHED_CTX_VOL],
+                        .involuntary = snapshot[crucible::perf::SCHED_CTX_INVOL]};
+}
+
+// The decimal number after key on its line of the status text, or none when
+// no line starts with key or the rest of the line is no number.
+[[nodiscard]] ::fixy::Option<std::uint64_t> read_count_of_line(::fixy::TextView status, ::fixy::TextView key) noexcept {
+    return crucible::test::perf_capabilities_detail::value_of_line(status, key)
+        .match(
+            [](::fixy::TextView digits) noexcept {
+                return ::fixy::parse<std::uint64_t>(digits).match(
+                    [](std::uint64_t value) noexcept -> ::fixy::Option<std::uint64_t> { return ::fixy::some(value); },
+                    [](::fixy::ParseError) noexcept -> ::fixy::Option<std::uint64_t> { return ::fixy::none; });
+            },
+            [] noexcept -> ::fixy::Option<std::uint64_t> { return ::fixy::none; });
+}
+
+// The two counts of the kernel for the calling thread, or none when its
+// status file cannot be read.  Complexity: one read of the file and one pass
+// over each of two lines.
+[[nodiscard]] ::fixy::Option<SwitchCounts> read_kernel_switches() noexcept {
+    ::foundation::effects::Test const test = ::foundation::effects::testing::test();
+    ::fixy::FixedText<8192> status{};
+    if (::foundation::os::read_file(test.io, test.block, "/proc/thread-self/status", status).is_err()) {
+        return ::fixy::none;
+    }
+    ::fixy::Option<std::uint64_t> voluntary = read_count_of_line(status.view(), "voluntary_ctxt_switches:\t");
+    ::fixy::Option<std::uint64_t> involuntary = read_count_of_line(status.view(), "nonvoluntary_ctxt_switches:\t");
+    if (voluntary.is_none() || involuntary.is_none()) return ::fixy::none;
+    return ::fixy::some(
+        SwitchCounts{.voluntary = std::move(voluntary).value_or(0), .involuntary = std::move(involuntary).value_or(0)});
+}
+
+// The kernel counts between two reads of the hub, or none when the status
+// file cannot be read.
+[[nodiscard]] ::fixy::Option<BracketedRead> read_bracketed(crucible::perf::SenseHub const& hub) noexcept {
+    SwitchCounts const before = read_hub_switches(hub);
+    ::fixy::Option<SwitchCounts> kernel = read_kernel_switches();
+    SwitchCounts const after = read_hub_switches(hub);
+    if (kernel.is_none()) return ::fixy::none;
+    return ::fixy::some(
+        BracketedRead{.hub_before = before, .kernel = std::move(kernel).value_or(SwitchCounts{}), .hub_after = after});
+}
+
+// Reports the failure of a step of the test, and gives the verdict 1.
+[[nodiscard]] int report_failure(::fixy::TextView what) noexcept {
+    ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: {}\n", what);
+    return 1;
+}
+
+// Reports a status file that cannot be read, and gives the verdict 1.
+[[nodiscard]] int report_unread_status(::fixy::TextView phase) noexcept {
+    ::fixy::report(::fixy::Sink::Err, "perf::SenseHub {}: /proc/thread-self/status gave no switch counts\n", phase);
+    return 1;
+}
+
+// True when the kernel count of one class of switch lies between the inner and
+// the outer count of the hub over a window.  Otherwise reports the counts.
+[[nodiscard]] bool does_class_agree(::fixy::TextView phase, ::fixy::TextView kind, std::uint64_t hub_inner,
+                                    std::uint64_t kernel, std::uint64_t hub_outer) noexcept {
+    if (hub_inner <= kernel && kernel <= hub_outer) return true;
+    ::fixy::report(::fixy::Sink::Err,
+                   "perf::SenseHub {}: the hub counted from {} to {} {} switches of the loading thread, and the "
+                   "kernel counted {}\n",
+                   phase, hub_inner, hub_outer, kind, kernel);
+    return false;
+}
+
+// True when both counts of the hub agree with the kernel over the window from
+// start to end.  Prints the counts of the window.
+[[nodiscard]] bool does_window_agree(::fixy::TextView phase, BracketedRead const& start,
+                                     BracketedRead const& end) noexcept {
+    SwitchCounts const kernel{.voluntary = end.kernel.voluntary - start.kernel.voluntary,
+                              .involuntary = end.kernel.involuntary - start.kernel.involuntary};
+    SwitchCounts const inner{.voluntary = end.hub_before.voluntary - start.hub_after.voluntary,
+                             .involuntary = end.hub_before.involuntary - start.hub_after.involuntary};
+    SwitchCounts const outer{.voluntary = end.hub_after.voluntary - start.hub_before.voluntary,
+                             .involuntary = end.hub_after.involuntary - start.hub_before.involuntary};
+    ::fixy::report(::fixy::Sink::Out,
+                   "perf::SenseHub {}: the kernel counted {} voluntary and {} involuntary switches, and the hub {} "
+                   "and {}\n",
+                   phase, kernel.voluntary, kernel.involuntary, inner.voluntary, inner.involuntary);
+    bool const does_voluntary_agree =
+        does_class_agree(phase, "voluntary", inner.voluntary, kernel.voluntary, outer.voluntary);
+    bool const does_involuntary_agree =
+        does_class_agree(phase, "involuntary", inner.involuntary, kernel.involuntary, outer.involuntary);
+    return does_voluntary_agree && does_involuntary_agree;
+}
+
+// Runs rounds until the kernel counts kPreemptions involuntary switches of
+// the calling thread, or until max_rounds.  A round gives false when its work
+// failed, and it reports the failure.  Gives 0 when the hub agrees with the
+// kernel over the rounds, and 1 otherwise.
+template <class Round>
+[[nodiscard]] int run_busy_phase(crucible::perf::SenseHub const& hub, ::fixy::TextView phase, std::uint32_t max_rounds,
+                                 Round const& run_round) noexcept {
+    CRUCIBLE_LET_ELSE(start, read_bracketed(hub), report_unread_status(phase));
+    std::uint64_t preemptions = 0;
+    for (std::uint32_t round = 0; round < max_rounds && preemptions < kPreemptions; ++round) {
+        if (!run_round()) return 1;
+        CRUCIBLE_LET_ELSE(now, read_kernel_switches(), report_unread_status(phase));
+        preemptions = now.involuntary - start.kernel.involuntary;
+    }
+    CRUCIBLE_LET_ELSE(end, read_bracketed(hub), report_unread_status(phase));
+    if (preemptions < kPreemptions) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "perf::SenseHub {}: the kernel counted {} involuntary switches of the loading thread in {} "
+                       "rounds beside a busy thread on its CPU, fewer than {}\n",
+                       phase, preemptions, max_rounds, kPreemptions);
+        return 1;
+    }
+    return does_window_agree(phase, start, end) ? 0 : 1;
+}
+
+// The user phase: the thread loads one cell in user mode, and makes no system
+// call apart from the read of its status after each round.  A tick that ends
+// its slice there takes it off the CPU on the return to user mode, with the
+// state 0.
+[[nodiscard]] int run_user_phase(crucible::perf::SenseHub const& hub) noexcept {
+    return run_busy_phase(hub, "user phase", kMaxUserRounds, []() noexcept {
+        for (std::uint32_t load = 0; load < kSpinLoads; ++load) {
+            static_cast<void>(may_competitor_stop.load_acquire());
+        }
+        return true;
+    });
+}
+
+// The kernel phase: each round faults in kPopulateBytes with
+// MADV_POPULATE_WRITE and gives the pages back with MADV_DONTNEED, so the
+// thread spends nearly all of its time in kernel mode.  A tick that ends its
+// slice there marks it, and the next tick preempts it in kernel mode, with
+// the state 0x100.  A kernel below 5.14 does not know the advice, and the
+// phase then prints one skip line.
+[[nodiscard]] int run_kernel_phase(crucible::perf::SenseHub const& hub) noexcept {
+    CRUCIBLE_LET_ELSE(reservation,
+                      ::foundation::os::reserve_read_write(::foundation::core::ByteCount{kPopulateBytes},
+                                                           ::foundation::os::ReserveAlignment::page),
+                      report_failure("the kernel phase could not reserve its 32 MiB"));
+    CRUCIBLE_LET_ELSE(range, reservation.commit(reservation.whole()),
+                      report_failure("the kernel phase could not commit its 32 MiB"));
+    CRUCIBLE_LET_ELSE(first_kind, reservation.populate_by_kernel(range),
+                      report_failure("the first MADV_POPULATE_WRITE of the kernel phase failed"));
+    if (first_kind != ::foundation::os::PopulateKind::kernel) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] perf::SenseHub kernel phase: the kernel does not know "
+                                          "MADV_POPULATE_WRITE\n");
+        return 0;
+    }
+    return run_busy_phase(hub, "kernel phase", kMaxKernelRounds, [&reservation, &range]() noexcept {
+        bool const is_populated = reservation.populate_by_kernel(range).is_ok();
+        bool const is_given_back = reservation.decommit(range, ::foundation::os::PurgeKind::dont_need).is_ok();
+        if (!is_populated || !is_given_back) {
+            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub kernel phase: a populate or a decommit failed\n");
+        }
+        return is_populated && is_given_back;
+    });
+}
+
+// The two busy phases.  The calling thread and a busy thread both hold the
+// CPU of the calling thread, so the scheduler preempts the calling thread at
+// the end of each of its slices.  The pin of the calling thread ends before
+// the return.
+[[nodiscard]] int run_busy_phases(crucible::perf::SenseHub const& hub) noexcept {
+    ::fixy::BgLoadCtx const background{::foundation::effects::testing::bg()};
+    CRUCIBLE_LET_ELSE(cpu, ::fixy::sched::read_current_cpu(kTest),
+                      report_failure("the kernel gave no current CPU of the loading thread"));
+    CRUCIBLE_LET_ELSE(mask, ::foundation::algebra::lattices::mask_of_cpu(cpu),
+                      report_failure("the current CPU of the loading thread has no affinity mask"));
+    auto pinned = ::fixy::sched::apply_affinity_to_cpu(
+        background, crucible::test::door_key_v<crucible::test::DoorCall::sched_getaffinity>,
+        crucible::test::door_key_v<crucible::test::DoorCall::sched_setaffinity>, cpu);
+    if (pinned.is_err()) {
+        ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: the pin to CPU {} failed with the errno {}\n", cpu.raw(),
+                       ::foundation::os::error_number_of(pinned));
+        return 1;
+    }
+    ::fixy::sched::PriorAffinity prior = std::move(pinned).expect("the test above found the pin");
+
+    may_competitor_stop.store_release(false);
+    auto started =
+        ::fixy::thread::mint_owned_thread(background, ::fixy::thread::ThreadOptions{.affinity = mask}, []() noexcept {
+            while (!may_competitor_stop.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+        });
+    if (started.is_err()) {
+        ::fixy::report(::fixy::Sink::Err, "perf::SenseHub: the start of the busy thread failed with the errno {}\n",
+                       ::foundation::os::error_number_of(started));
+        return 1;
+    }
+    ::fixy::thread::OwnedThread competitor = std::move(started).expect("the test above found the busy thread");
+
+    // Each phase runs, so a failure reports each phase that it reaches.
+    int const user_verdict = run_user_phase(hub);
+    int const kernel_verdict = run_kernel_phase(hub);
+
+    may_competitor_stop.store_release(true);
+    std::move(competitor).join();
+    if (std::move(prior).restore().is_err()) {
+        return report_failure("the restore of the affinity mask of the loading thread failed");
+    }
+    return user_verdict != 0 || kernel_verdict != 0 ? 1 : 0;
+}
+
+// The sleep phase: each sleep of the thread is a voluntary switch.  A sleep
+// makes no switch only when a preemption longer than the sleep falls between
+// the arm of its timer and its block, so a rise of half the sleeps is a bound
+// that holds on any load.
+[[nodiscard]] int run_sleep_phase(crucible::perf::SenseHub const& hub) noexcept {
+    ::fixy::TestRunnerCtx const sleep_ctx{::foundation::effects::testing::test()};
+    auto const sleeper = ::fixy::time::mint_bounded_sleep<kSleepNs>(sleep_ctx);
+    CRUCIBLE_LET_ELSE(start, read_bracketed(hub), report_unread_status("sleep phase"));
+    for (std::uint64_t sleep = 0; sleep < kSleeps; ++sleep) {
+        if (sleeper.sleep_for(kSleepNs).is_err()) {
+            ::fixy::report(::fixy::Sink::Err, "perf::SenseHub sleep phase: a sleep of the test failed\n");
+            return 1;
+        }
+    }
+    CRUCIBLE_LET_ELSE(end, read_bracketed(hub), report_unread_status("sleep phase"));
+    std::uint64_t const slept_switches = end.hub_before.voluntary - start.hub_after.voluntary;
+    if (slept_switches < kSleeps / 2) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "perf::SenseHub sleep phase: the hub counted {} voluntary switches over {} sleeps\n",
+                       slept_switches, kSleeps);
+        return 1;
+    }
+    return does_window_agree("sleep phase", start, end) ? 0 : 1;
+}
+
+// The verdict of the three phases: 0 when the hub counts each switch of the
+// loading thread in the class that the kernel gives it, and 1 otherwise.
+[[nodiscard]] int check_switch_counts(crucible::perf::SenseHub const& hub) noexcept {
+    int const busy_verdict = run_busy_phases(hub);
+    int const sleep_verdict = run_sleep_phase(hub);
+    return busy_verdict != 0 || sleep_verdict != 0 ? 1 : 0;
+}
+
+}  // namespace
+#endif
 
 namespace {
 
@@ -176,6 +482,11 @@ int main() {
                                               "present when the load gave a hub\n");
             return 1;
         }
+
+        // The hub classes each switch of the loading thread as the kernel
+        // does: a preemption in user mode, a preemption in kernel mode and a
+        // sleep.
+        if (int const verdict = check_switch_counts(hub); verdict != 0) return verdict;
 
         // Every public accessor returns a documented empty value when
         // the state pointer is null, which makes a moved-from hub safe

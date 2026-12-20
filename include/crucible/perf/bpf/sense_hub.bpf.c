@@ -1,12 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause */
-#include "vmlinux.h"
-#include <bpf/bpf_helpers.h>
-#include <bpf/bpf_tracing.h>
-#include <bpf/bpf_core_read.h>
-
-#ifndef BPF_F_MMAPABLE
-#define BPF_F_MMAPABLE (1U << 10)
-#endif
+/* target_tgid, is_target(), get_tid() and is_involuntary_switch() come from
+ * the included header. */
+#include "common.h"
 
 #define AF_INET 2
 #define AF_INET6 10
@@ -24,8 +19,6 @@
 #define FUTEX_LOCK_PI 6
 #define FUTEX_CMD_MASK 127
 
-#define TASK_RUNNING 0
-
 #define MM_FILEPAGES 0
 #define MM_ANONPAGES 1
 #define MM_SWAPENTS 2
@@ -40,21 +33,6 @@
 #define SIGKILL 9
 #define SIGSEGV 11
 #define SIGABRT 6
-
-/* Userspace rewrites this in .rodata before the program is loaded. */
-const volatile __u32 target_tgid = 0;
-
-/*
- * A target_tgid of 0 means the rewrite never happened, and every task then
- * fails this test. The reading comes back empty, which is visible. Treating 0
- * as a wildcard instead would record every tracepoint on the host.
- */
-static __always_inline bool is_target(void) {
-    __u32 tgid = bpf_get_current_pid_tgid() >> 32;
-    return target_tgid != 0 && tgid == target_tgid;
-}
-
-static __always_inline __u32 get_tid(void) { return (__u32)bpf_get_current_pid_tgid(); }
 
 static __always_inline __u32 get_tgid(void) { return bpf_get_current_pid_tgid() >> 32; }
 
@@ -987,7 +965,7 @@ int sense_sched_switch(struct trace_event_raw_sched_switch* ctx) {
 
     __u8* is_prev = bpf_map_lookup_elem(&our_tids, &prev_pid);
     if (is_prev) {
-        if (ctx->prev_state == TASK_RUNNING)
+        if (is_involuntary_switch(ctx->prev_state))
             counter_add(SCHED_CTX_INVOL, 1);
         else
             counter_add(SCHED_CTX_VOL, 1);

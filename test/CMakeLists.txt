@@ -901,9 +901,10 @@ crucible_test(test_cntp_dataplane_xdp)
 # Verifies the observability substrate compiles + links
 # through the standard `crucible` PUBLIC include path and that the
 # Idx fence-post ordinals haven't drifted.  When CRUCIBLE_HAVE_BPF=1
-# the test also calls SenseHub::load() once to confirm the loader
-# symbol is link-reachable (return value is don't-care; depends on
-# the running kernel's caps, see test docstring).
+# the test also loads the hub.  A process with the BPF capabilities
+# then compares the switch counts of the loading thread with the counts
+# of the kernel over a preemption in user mode, a preemption in kernel
+# mode and a sleep.  A process without them prints one skip line.
 crucible_test(test_perf_sense_hub_smoke)
 crucible_test(test_perf_sense_hub_v2_layout)
 if(CRUCIBLE_SENSE_HUB_V2 AND CRUCIBLE_SENSE_HUB_EXTENDED)
