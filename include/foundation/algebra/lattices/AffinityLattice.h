@@ -19,6 +19,7 @@
 #include <foundation/algebra/Lattice.h>
 #include <foundation/contracts/Decide.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Text.h>
@@ -82,7 +83,7 @@ struct AffinityMask {
     [[nodiscard]] constexpr std::uint16_t popcount() const noexcept {
         std::uint16_t count = 0;
         for (auto w : words) {
-            count = static_cast<std::uint16_t>(count + __builtin_popcountll(w));
+            count = static_cast<std::uint16_t>(count + ::foundation::core::popcount(w));
         }
         return count;
     }

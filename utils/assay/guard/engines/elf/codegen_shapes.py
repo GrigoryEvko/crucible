@@ -1408,7 +1408,14 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe("scalar_narrow_saturating", "saturating_narrow is the two compares and the two selects of the raw clamp"),
     Probe("scalar_widen", "widen is the zero extension of the raw form, with no check"),
-    Probe("scalar_popcount", "popcount is the count of std::popcount"),
+    Probe(
+        "scalar_popcount",
+        "popcount is the one popcnt of std::popcount for -march=x86-64-v3 and -march=x86-64-v4.  For -march=x86-64, "
+        "which has no popcnt, std::popcount calls __popcountdi2 of the support library of GCC, and the family side "
+        "counts in line with the SWAR form of foundation/core/Bits.h: shifts, ands, adds and one multiply, with no "
+        "call, no branch and no load.  The family side then has 15 more plain instructions than the call",
+        longer=15,
+    ),
     Probe("scalar_countl_zero", "countl_zero of 0 is the width, as std::countl_zero gives it"),
     Probe("scalar_rotl", "rotl is one rol, because the rol instruction takes its count modulo 64"),
     Probe("scalar_byteswap", "byteswap is the one bswap of std::byteswap"),

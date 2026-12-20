@@ -5858,8 +5858,19 @@ foundation_neg_compile_test(neg_core_scalar_unsigned_abs_unsigned
   "the expression .is_signed_v<T> \\[with T = unsigned int\\]. evaluated to .false.")
 
 # The bit operations.  Each operation other than byteswap takes an unsigned
-# value, and the Integer gate refuses bool.
-foundation_test(test_core_scalar_bits)
+# value, and the Integer gate refuses bool.  On x86_64 the unit
+# popcount_unit_baseline.cpp compiles for x86-64, which has no POPCNT, so the
+# SWAR form of popcount runs in each build beside the unit of the test.  The
+# baseline unit comes first on the link line, so the link keeps its copy of
+# each shared body.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foundation_test(test_core_scalar_bits popcount_unit_baseline.cpp test_core_scalar_bits.cpp)
+  set_source_files_properties(popcount_unit_baseline.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64)
+  target_compile_definitions(test_core_scalar_bits PRIVATE CRUCIBLE_TEST_HAS_BASELINE_UNIT=1)
+else()
+  foundation_test(test_core_scalar_bits)
+  target_compile_definitions(test_core_scalar_bits PRIVATE CRUCIBLE_TEST_HAS_BASELINE_UNIT=0)
+endif()
 crucible_property_test(test_core_scalar_bits)
 
 foundation_neg_compile_test(neg_core_scalar_popcount_signed

@@ -21,6 +21,7 @@
 #include <foundation/core/Report.h>
 
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Bits.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -851,7 +852,7 @@ template <std::size_t Count>
 void report_strict_fault_(StrictFault fault, StrictOperands operands, char const* file, std::uint32_t line,
                           char const* function) noexcept {
     StrictFaultParts const parts = parts_of_(fault);
-    bool const is_power_of_two = __builtin_popcountg(operands.right) == 1;
+    bool const is_power_of_two = has_single_bit(operands.right);
     bool const is_wrapped = parts.operation == StrictOperation::add || parts.operation == StrictOperation::sub
                          || (parts.operation == StrictOperation::align_up && is_power_of_two);
     FmtArg const left = strict_integer_(is_wrapped ? left_of_wrapped_(parts, operands) : operands.first, parts.sign);

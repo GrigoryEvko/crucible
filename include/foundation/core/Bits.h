@@ -31,6 +31,11 @@
 //   byteswap(v)                     the bytes of an Integer in the opposite
 //                                   sequence
 //
+// popcount is the POPCNT instruction from the level x86-64-v2 on and the CNT
+// instruction on aarch64, and an inline SWAR form on each level below, with
+// the same count, so no level calls the support library of GCC.  Its body
+// reads the target, so it is in the target namespace of foundation/Platform.h.
+//
 // Each operation other than byteswap takes an UnsignedInteger, because the
 // sign bit of a signed value has no meaning in a count or a rotation.  Each
 // count is an int, as each count of the family, and no input gives an
@@ -46,6 +51,7 @@
 // too, and rotl here gives the same result for each count, also for the
 // minimum of int.
 
+#include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Number.h>
@@ -54,10 +60,42 @@
 
 namespace foundation::core {
 
+namespace detail {
+
+// The count of the one bits of a word of 64 bits with no instruction for it
+// (the popcount of a level with no POPCNT): the count of each pair of bits,
+// of each nibble and of each byte in place, and one multiply that adds the
+// eight counts of the bytes into the top byte.  It gives the count of the
+// instruction for each word, so each level gives the same bits.
+[[nodiscard]] constexpr int popcount_of_word_(std::uint64_t value) noexcept {
+    std::uint64_t const pairs = value - ((value >> 1U) & 0x5555555555555555ULL);
+    std::uint64_t const nibbles = (pairs & 0x3333333333333333ULL) + ((pairs >> 2U) & 0x3333333333333333ULL);
+    std::uint64_t const bytes = (nibbles + (nibbles >> 4U)) & 0x0F0F0F0F0F0F0F0FULL;
+    return static_cast<int>((bytes * 0x0101010101010101ULL) >> 56U);
+}
+
+}  // namespace detail
+
+// The source of popcount reads the target, so it is in the target namespace
+// of foundation/Platform.h, and a unit of each level keeps its own body.
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// The count of the one bits.  The step sse42 of the ladder of
+// foundation/Platform.h, x86-64-v2, brings the POPCNT instruction, and each
+// aarch64 target has its CNT instruction, so the builtin is one instruction
+// there.  Each level below the step, such as x86-64 and the parse build of
+// x86-64, takes the SWAR form of detail::popcount_of_word_, so no level calls
+// __popcountdi2 of the support library of GCC.
 template <UnsignedInteger T>
 [[nodiscard]] constexpr int popcount(T value) noexcept {
+#if defined(__SSE4_2__) || defined(__aarch64__)
     return __builtin_popcountg(value);
+#else
+    return detail::popcount_of_word_(static_cast<std::uint64_t>(value));
+#endif
 }
+
+}  // namespace CRUCIBLE_SIMD_TARGET
 
 template <UnsignedInteger T>
 [[nodiscard]] constexpr int countl_zero(T value) noexcept {

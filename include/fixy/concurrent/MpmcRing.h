@@ -74,6 +74,7 @@
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
@@ -104,7 +105,7 @@ public:
     using row_discipline = ::fixy::row_discipline::mpmc_ring;
     using row_payload = T;
 
-    static_assert(__builtin_popcountll(Capacity) == 1,
+    static_assert(::foundation::core::has_single_bit(Capacity),
                   "fixy::concurrent::MpmcRing<T, Capacity>: Capacity must be a power of two.  The cell of a ticket "
                   "is a bitwise AND with Capacity - 1, which is the ticket modulo Capacity only when Capacity is a "
                   "power of two.");

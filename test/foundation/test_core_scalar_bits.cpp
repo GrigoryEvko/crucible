@@ -3,14 +3,18 @@
 // 16-bit value, and the values of 32 and 64 bits of a property
 // (fixy/check/Property.h), which shrinks a failure to a small value.  A
 // rotation is compared for a set of counts that holds the negative counts,
-// the counts past the width and the limits of int.
+// the counts past the width and the limits of int.  On x86_64 a unit built
+// for x86-64 runs the SWAR form of popcount beside the unit of the build
+// (popcount_units.h).
 
 #include <foundation/core/Bits.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Property.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Array.h>
 
+#include "popcount_units.h"
 #include "property_main.h"
 
 #include <cstdint>
@@ -206,6 +210,41 @@ void test_drawn_values_of_32_and_64_bits(Test const& test, PropertyPlan const& p
     CRUCIBLE_FATAL_INVARIANT(agrees_on_counts(std::uint64_t{0}));
 }
 
+// The SWAR form of popcount, which each level below x86-64-v2 takes, gives
+// the count of the model and of the door of this unit, so each level gives
+// the same bits: each value of 16 bits, each single bit, each mask of the low
+// bits and their complements, a table of patterns, and drawn words of 64
+// bits.  The baseline unit compiles for x86-64, so the form runs in each
+// build on x86_64.
+void test_baseline_popcount(Test const& test, PropertyPlan const& plan) {
+#if CRUCIBLE_TEST_HAS_BASELINE_UNIT
+    CRUCIBLE_FATAL_INVARIANT(::crucible::test::is_baseline_unit_swar());
+    auto const agrees = [](std::uint64_t value) noexcept {
+        int const swar = ::crucible::test::popcount_of_baseline_unit(opaque(value));
+        return swar == model_popcount(value) && swar == core::popcount(opaque(value));
+    };
+    for (std::uint64_t value = 0; value < 65536; ++value) {
+        CRUCIBLE_FATAL_INVARIANT(agrees(value));
+    }
+    for (int position = 0; position < 64; ++position) {
+        std::uint64_t const bit = std::uint64_t{1} << position;
+        std::uint64_t const low = bit - 1U;
+        CRUCIBLE_FATAL_INVARIANT(agrees(bit) && agrees(low) && agrees(~bit) && agrees(~low));
+    }
+    core::FixedArray<std::uint64_t, 6> const patterns{0x5555555555555555ULL, 0xAAAAAAAAAAAAAAAAULL,
+                                                      0x0101010101010101ULL, 0xFF00FF00FF00FF00ULL,
+                                                      0x8000000000000001ULL, core::max_of<std::uint64_t>};
+    for (std::uint64_t const pattern : patterns) {
+        CRUCIBLE_FATAL_INVARIANT(agrees(pattern));
+    }
+    property(test, plan, "the SWAR popcount of 64 bits agrees with the model and with the door", RunCount{100000},
+             [&agrees](Draw& draw) noexcept { return agrees(draw.word()); });
+#else
+    static_cast<void>(test);
+    static_cast<void>(plan);
+#endif
+}
+
 void test_masks_and_signed_byteswap(Test const& test, PropertyPlan const& plan) {
     check_masks<std::uint8_t>();
     check_masks<std::uint16_t>();
@@ -230,6 +269,7 @@ void test_masks_and_signed_byteswap(Test const& test, PropertyPlan const& plan) 
 int crucible::test::run_properties(Test const& test, PropertyPlan const& plan) {
     test_each_value_of_8_and_16_bits(test, plan);
     test_drawn_values_of_32_and_64_bits(test, plan);
+    test_baseline_popcount(test, plan);
     test_masks_and_signed_byteswap(test, plan);
     return 0;
 }

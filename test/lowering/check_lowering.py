@@ -43,10 +43,12 @@ Rows
     `python3 utils/bin/guard write --rule artifact-symbols --row CALL --kind KIND --reason TEXT`.
 
 Self-test
-    --self-test compiles the unit bits at x86-64 and at x86-64-v2 against an
-    empty set of rows (self_test()).  The popcount door must call
-    __popcountdi2 of the support library at x86-64, the verdict must refuse
-    that call, and the door must make no call at x86-64-v2.
+    --self-test compiles the unit bits and a planted unit at x86-64 and at
+    x86-64-v2 against an empty set of rows (self_test()).  The planted unit
+    calls the builtin of the count of bits with no door.  That builtin must
+    call __popcountdi2 of the support library at x86-64, the verdict must
+    refuse that call, and the builtin must make no call at x86-64-v2.  The
+    bit doors of the unit bits must make no call at the two levels.
 
 Exit status: 0 when each call has a row, 1 when a call has no row, a probe does not compile or the cross compiler is
 absent, 2 on a usage error.  Complexity: one compile and one read of the symbols for each unit and each target.
@@ -83,6 +85,18 @@ SETUP_COMMAND = f"python3 utils/bin/setup gcc PREFIX --target {CROSS_TRIPLET}"
 WRITE_FLAG = "--write"
 SELF_TEST_FLAG = "--self-test"
 REASON_COMMAND = "python3 utils/bin/guard write --rule artifact-symbols --row CALL --kind KIND --reason TEXT"
+# The planted unit of the self-test: the builtin of the count of bits with no door, which calls the support library at
+# x86-64.  The self-test writes it into its scratch folder, so no probe of the tree holds it.
+RAW_POPCOUNT_UNIT = "raw_popcount"
+RAW_POPCOUNT_SOURCE = """\
+namespace lowering {
+
+int count_raw_bits(unsigned long long value) noexcept;
+
+}  // namespace lowering
+
+int lowering::count_raw_bits(unsigned long long value) noexcept { return __builtin_popcountg(value); }
+"""
 
 
 def say(text: str) -> None:
@@ -107,10 +121,15 @@ def cross_compiler() -> Path:
     return compiler
 
 
+def unit_sources(root: Path, units: Sequence[str] = UNITS) -> tuple[tuple[str, Path], ...]:
+    """Return the name and the source in test/lowering of each unit."""
+    return tuple((unit, root / "test" / "lowering" / f"{unit}.cpp") for unit in units)
+
+
 def probe_words(
-    entry_words: Sequence[str], root: Path, unit: str, target: str, level: str, compiler: str, obj: Path
+    entry_words: Sequence[str], source: Path, target: str, level: str, compiler: str, obj: Path
 ) -> list[str]:
-    """Return the words of the compile of one unit for one target, from the words of the reference command."""
+    """Return the words of the compile of one source for one target, from the words of the reference command."""
     words = [compiler]
     index = 1
     while index < len(entry_words):
@@ -123,7 +142,7 @@ def probe_words(
         elif word == "-MD":
             continue
         elif word.endswith(REFERENCE_UNIT):
-            words.append(str(root / "test" / "lowering" / f"{unit}.cpp"))
+            words.append(str(source))
         elif word.startswith(DROPPED_PREFIXES) or (target == AARCH64 and word.startswith(X86_PREFIXES)):
             continue
         else:
@@ -172,12 +191,13 @@ def calls_of(obj: Path, tree: frozenset[str]) -> list[str]:
 
 def probe_calls(
     build: Path,
-    root: Path,
     scratch: Path,
-    units: Sequence[str] = UNITS,
+    units: Sequence[tuple[str, Path]],
     targets: Sequence[tuple[str, str]] = TARGETS,
 ) -> dict[tuple[str, str, str], int]:
     """Compile each unit for each target, and return the count of each key of a call: its path, its kind and its name.
+
+    Each unit is its name in the row path and its source.
 
     Raises:
         RuntimeError: If the build holds no REFERENCE_UNIT, a compile fails, or a compiler is absent
@@ -197,9 +217,9 @@ def probe_calls(
     found: dict[tuple[str, str, str], int] = {}
     for target, level in targets:
         compiler = compilers[target]
-        for unit in units:
+        for unit, source in units:
             obj = scratch / f"{target}-{unit}.o"
-            words = probe_words(entry_words, root, unit, target, level, compiler, obj)
+            words = probe_words(entry_words, source, target, level, compiler, obj)
             done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
             if done.returncode != 0:
                 raise RuntimeError(f"the probe {unit} does not compile for {target}:\n{done.stderr[-6000:]}")
@@ -260,29 +280,38 @@ def held_rows(root: Path) -> dict[tuple[str, str, str], int]:
 
 
 def self_test(build: Path, root: Path) -> int:
-    """Hold the refusal of a call of the probe with no row: the count of bits at x86-64, and none at x86-64-v2.
+    """Hold the refusal of a call of the probe with no row, and the bit doors with no call at x86-64 and x86-64-v2.
 
-    The case compiles the unit bits at the two levels against an empty set of rows.  At x86-64 the popcount door calls
-    __popcountdi2 of the support library, and the verdict refuses that call.  At x86-64-v2 the door is the instruction
-    popcnt, and the unit makes no call.
+    The case compiles the unit bits and the planted unit RAW_POPCOUNT_SOURCE at the two levels against an empty set of
+    rows.  The planted unit calls the builtin of the count with no door.  At x86-64 that builtin calls __popcountdi2 of
+    the support library, and the verdict refuses the call.  At x86-64-v2 it is the instruction popcnt, with no call.
+    The unit bits makes no call at the two levels: the popcount door is the SWAR form at x86-64.
     """
     from assay.guard.engines.elf import artifact_symbols
 
     with tempfile.TemporaryDirectory(prefix="lowering-self-") as scratch:
+        planted = Path(scratch) / f"{RAW_POPCOUNT_UNIT}.cpp"
+        planted.write_text(RAW_POPCOUNT_SOURCE, encoding="utf-8")
+        units = (*unit_sources(root, ("bits",)), (RAW_POPCOUNT_UNIT, planted))
         try:
-            found = probe_calls(build, root, Path(scratch), ("bits",), TARGETS[:2])
+            found = probe_calls(build, Path(scratch), units, TARGETS[:2])
         except RuntimeError as problem:
             say(str(problem))
             return 1
-    popcount = (f"{PROBE_PREFIX}x86-64/bits", artifact_symbols.SUPPORT_RATCHET, "__popcountdi2")
+    raw = (f"{PROBE_PREFIX}x86-64/{RAW_POPCOUNT_UNIT}", artifact_symbols.SUPPORT_RATCHET, "__popcountdi2")
     problems, _ = verdict(found, {})
     cases = (
-        ("the popcount door calls __popcountdi2 of the support library at x86-64", popcount in found),
+        ("the raw builtin of the count calls __popcountdi2 of the support library at x86-64", raw in found),
         (
             "the verdict refuses that call with no row",
-            any("x86-64/bits: the call __popcountdi2" in item for item in problems),
+            any(f"x86-64/{RAW_POPCOUNT_UNIT}: the call __popcountdi2" in item for item in problems),
         ),
-        ("the door makes no call at x86-64-v2", not any(path.endswith("x86-64-v2/bits") for path, _, _ in found)),
+        (
+            "the raw builtin makes no call at x86-64-v2",
+            not any(path.endswith(f"x86-64-v2/{RAW_POPCOUNT_UNIT}") for path, _, _ in found),
+        ),
+        ("the bit doors make no call at x86-64", not any(path.endswith("/x86-64/bits") for path, _, _ in found)),
+        ("the bit doors make no call at x86-64-v2", not any(path.endswith("x86-64-v2/bits") for path, _, _ in found)),
     )
     for name, holds in cases:
         say(f"{'ok  ' if holds else 'FAIL'} {name}")
@@ -303,7 +332,7 @@ def main(arguments: Sequence[str]) -> int:
         return self_test(build, root)
     with tempfile.TemporaryDirectory(prefix="lowering-") as scratch:
         try:
-            found = probe_calls(build, root, Path(scratch))
+            found = probe_calls(build, Path(scratch), unit_sources(root))
         except RuntimeError as problem:
             say(str(problem))
             return 1
