@@ -531,6 +531,7 @@ home owner foundation::os::BookedSpanDoor include/foundation/alloc/Spans.h | the
 home owner foundation::os::WakeWordDoor include/fixy/concurrent/ParkWord.h | the door of the consumer half to a wake word: WakeWord befriends it, and its one definition gives the park, the futex wait and the take back of the word only to WordParker, so the protocol of one wake has one copy
 home owner foundation::os::RegularOnlyDoor include/foundation/os/File.h | the door to the open word of a regular file only: OpenHowFlags befriends it, and its one definition gives the word with OPENAT2_REGULAR only to regular_only_word, which takes the proof of the row open_regular_only
 home owner foundation::os::RootOpenDoor include/fixy/os/Fs.h | the root door to the open of a caller path: ProcessPathKey befriends it, and its one definition makes the key only for FileDoor, whose open of a root runs after the gate of open_root_directory
+home owner foundation::os::RootSetDoor include/fixy/os/Fs.h | the door to the make of a root set: RootSet befriends it, and its one definition makes a set only for RootDoor, whose make of a set runs after the gate of a mint of a set
 home owner foundation::os::DirectoryRecordDoor include/foundation/os/Directory.h | the door of a listing to the names and the entries that it makes: EntryName and DirectoryEntry befriend it, and its one definition gives them only to the walk of the records, which checks each record, and to the sorted list, which gives back the names that the walk checked
 home owner foundation::core::LineReaderTextDoor include/fixy/os/Stdio.h | the door of a reader of lines to the raw constructor of a TextView: TextView befriends it, and its one definition gives a line of the buffer of the reader only to LineReader
 home owner foundation::core::ForeignTextDoor include/foundation/core/Region.h | the door of mint_foreign_text to the raw constructor of a TextView: TextView befriends it, and its one definition gives the characters of a foreign run only to the mint, which checks the count and the null pointer first
@@ -737,6 +738,15 @@ witness <foundation/os/File.h> deleted | foundation::os::RegularOnlyDoor | found
 # root.
 witness <foundation/os/ProcessPath.h> private | foundation::os::ProcessPathKey | foundation::os::ProcessPathKey{}
 witness <fixy/os/Fs.h> deleted | foundation::os::RootOpenDoor | foundation::os::RootOpenDoor{}
+# A root set comes only from a mint after its gate, a borrow of it only from
+# the set, a key only from a plan or a host root, and a RootedPath only from a
+# locate, so no code reaches a root that no set gave it.
+witness <foundation/os/RootSet.h> private | foundation::os::RootSet | foundation::os::RootSet{forge::rvalue<foundation::os::RootPlanId>(), forge::rvalue<foundation::os::RootEntries>()}
+witness <foundation/os/RootSet.h> private | foundation::os::RootSetRef | foundation::os::RootSetRef{forge::rvalue<foundation::os::RootSet>()}
+witness <fixy/os/Fs.h> deleted | foundation::os::RootSetDoor | foundation::os::RootSetDoor{}
+witness <fixy/os/Fs.h> deleted | fixy::fs::RootDoor | fixy::fs::RootDoor{}
+witness <fixy/os/Fs.h> private | fixy::fs::RootKey<fixy::fs::read_root_rights> | fixy::fs::RootKey<fixy::fs::read_root_rights>{forge::rvalue<foundation::os::RootSlot>(), forge::rvalue<foundation::os::RootPlanId>()}
+witness <fixy/os/Fs.h> private | fixy::fs::RootedPath<fixy::fs::read_root_rights> | fixy::fs::RootedPath<fixy::fs::read_root_rights>{forge::rvalue<foundation::os::RootSetRef>(), forge::rvalue<foundation::os::RootSlot>(), forge::rvalue<foundation::os::PathText<4096>>()}
 # The bits of openat2 come into an open word only through its door, so no
 # caller builds the word with OPENAT2_REGULAR from two halves.
 witness <foundation/os/OpenFlags.h> private | foundation::os::OpenHowFlags | foundation::os::OpenHowFlags{forge::rvalue<std::uint32_t>(), forge::rvalue<std::uint32_t>()}

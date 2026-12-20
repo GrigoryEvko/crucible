@@ -13,6 +13,8 @@ namespace {
 
 using IoBlockCtx = fe::Ctx<fe::Test, fe::Row<fe::Effect::Test, fe::Effect::IO, fe::Effect::Block>>;
 
-[[maybe_unused]] bool makes(IoBlockCtx const& ctx) { return fixy::fs::mint_temporary_directory(ctx).is_ok(); }
+[[maybe_unused]] bool makes(IoBlockCtx const& ctx, foundation::os::RootSetRef const& roots) {
+    return fixy::fs::mint_temporary_directory(ctx, roots).is_ok();
+}
 
 }  // namespace

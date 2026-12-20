@@ -302,8 +302,9 @@ int main() {
     refuses_each_change_of_the_memory(owner);
     adopts_only_sealed_memory(owner);
 
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
     fs::TemporaryDirectory const directory =
-        std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+        std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
     Errno const plain = refuses_a_file_with_no_verity(directory);
     bool const is_enabled = plain == Errno::enodata && enable_verity(directory) == 0;
     if (!is_enabled) {

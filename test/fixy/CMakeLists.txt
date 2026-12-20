@@ -9282,6 +9282,36 @@ fixy_neg_compile_test(neg_os_fs_read_root_makes_a_directory
   "no matching function for call to .make_directory_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
   "the expression .* \\[with Held = \\(fixy::os::RightSet\\)2112; Needed = fixy::os::RightSet::create\\]. evaluated to .false.")
 
+# The root set: a program mints its set from an Init context that admits the
+# open of a root, and a test mints its own from a context of the Test effect.
+# A borrow of a temporary set, a key of a host root with rights that the root
+# lacks, a RootedPath of a reader that makes a file, and a copy of a plan are
+# refused.
+fixy_neg_compile_test(neg_os_root_set_mint_from_bg
+  "no matching function for call to .mint_root_set\\(const fixy::BgLoadCtx&, const fixy::fs::RootPlan&\\)."
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>.")
+fixy_neg_compile_test(neg_os_root_set_mint_without_block
+  "no matching function for call to .mint_root_set\\(const \\{anonymous\\}::InitIoCtx&, const fixy::fs::RootPlan&\\)."
+  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat>.")
+fixy_neg_compile_test(neg_os_test_root_set_mint_from_init
+  "no matching function for call to .mint_test_root_set\\(const fixy::InitLoadCtx&, const fixy::fs::RootPlan&\\)."
+  "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>.")
+fixy_neg_compile_test(neg_os_test_root_set_mint_without_block
+  "no matching function for call to .mint_test_root_set\\(const \\{anonymous\\}::TestIoCtx&, const fixy::fs::RootPlan&\\)."
+  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat>.")
+fixy_neg_compile_test(neg_os_root_set_ref_of_a_temporary
+  "use of deleted function .void foundation::os::RootSet::ref\\(this const foundation::os::RootSet&&\\)."
+  "a borrow of a temporary set ends the set while the borrow lives")
+fixy_neg_compile_test(neg_os_root_key_of_a_host_with_other_rights
+  "no matching function for call to .fixy::fs::RootKey<\\(fixy::os::RightSet\\)2528>::of_host<foundation::os::HostRoot::proc>\\(\\)."
+  "the expression .\\(host_root_rights<Root>\\) == Rights \\[with Root = foundation::os::HostRoot::proc; Rights = \\(fixy::os::RightSet\\)2528\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_rooted_path_lacks_rights
+  "no matching function for call to .mint_file_at<\\{anonymous\\}::WriteTruncate>\\(const fixy::TestRunnerCtx&, const fixy::fs::RootedPath<\\(fixy::os::RightSet\\)2112>&\\)."
+  "required for the satisfaction of .HoldsRights<Held, \\(\\(fixy::os::RightSet\\)open_at_needs<Atoms ...>\\(\\)\\)>. \\[with Held = \\(fixy::os::RightSet\\)2112")
+fixy_neg_compile_test(neg_os_root_plan_copy
+  "use of deleted function .fixy::fs::RootPlan::RootPlan\\(const fixy::fs::RootPlan&\\)."
+  "two plans of one id would give each key two roots")
+
 fixy_neg_compile_test(neg_os_fs_replace_commit_none
   "no matching function for call"
   "replace_file_at<fixy::fs::atomicity::None>")
@@ -9321,6 +9351,13 @@ fixy_neg_compile_test(neg_os_fs_rename_fault_scope_copy
 # sorted list, and a handle that holds no descriptor.
 fixy_test(test_os_directory_listing)
 
+# The root set: its host roots, the locate of a path and its refusals, nested
+# roots, a link out of a root, a RootedPath and a key that keep their set, a
+# Handle of a root, the bounds of a plan, and the end of a lent set in a
+# child.  With no TMPDIR, the tmp root is /tmp.
+fixy_test(test_os_root_set)
+set_tests_properties(test_os_root_set PROPERTIES ENVIRONMENT_MODIFICATION "TMPDIR=unset:")
+
 # The temporary directory door, with no TMPDIR and with TMPDIR set to the
 # directory of the test.
 fixy_test(test_os_temporary_directory)
@@ -9343,11 +9380,11 @@ set_tests_properties(test_os_temporary_sweep PROPERTIES FIXTURES_REQUIRED tempor
 # mint_temporary_directory makes a directory, which is IO, and it reads the id
 # of the process, which is Nondet.  One fixture for each missing effect.
 fixy_neg_compile_test(neg_temporary_directory_without_io
-  "no matching function for call to .mint_temporary_directory\\(const .anonymous.::ForegroundCtx&\\)"
+  "no matching function for call to .mint_temporary_directory\\(const .anonymous.::ForegroundCtx&, const foundation::os::RootSetRef&\\)"
   "required for the satisfaction of .CtxFitsPidNamespaceRead<Ctx>.")
 
 fixy_neg_compile_test(neg_temporary_directory_without_nondet
-  "no matching function for call to .mint_temporary_directory\\(const .anonymous.::IoBlockCtx&\\)"
+  "no matching function for call to .mint_temporary_directory\\(const .anonymous.::IoBlockCtx&, const foundation::os::RootSetRef&\\)"
   "required for the satisfaction of .CtxFitsIdentityRead<Ctx>.")
 
 # The loader door.  with_library opens and maps files, which is IO, and it

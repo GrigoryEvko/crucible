@@ -48,7 +48,8 @@ constexpr ::fixy::TextView kNewText{"the whole new file, which is longer than th
 constexpr ::fixy::TextView kEndText{"the writer ends after its sync and before its commit"};
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 [[nodiscard]] Contents contents_of(fixy::TextView text) {

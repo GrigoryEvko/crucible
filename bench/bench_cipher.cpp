@@ -82,9 +82,12 @@ int main() {
 
     const bench::JsonTail json = bench::env_json();
 
-    // Isolated tmp dir per run.  Its owner removes the tree at its end.
+    // Isolated tmp dir per run, under the tmp root of the set of the bench.
+    // Its owner removes the tree at its end.
     using ::fixy::fs::TemporaryDirectory;
-    TemporaryDirectory scratch = ::fixy::fs::mint_temporary_directory(store_ctx())
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+    TemporaryDirectory scratch = ::fixy::fs::mint_temporary_directory(store_ctx(), roots.ref())
                                      .match(
                                          [](::fixy::Linear<TemporaryDirectory> made) noexcept -> TemporaryDirectory {
                                              return std::move(made).consume();

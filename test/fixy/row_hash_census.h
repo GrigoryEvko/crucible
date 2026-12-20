@@ -2441,6 +2441,19 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::fs::LinkKeys,
      "the key of the link of a file with no name and the tags of its fallback, each one from a context: it holds no "
      "value, and it is never a template argument of a kernel signature"},
+    {^^::fixy::fs::RootDoor, kDescriptorDoor},
+    {^^::fixy::fs::RootKey,
+     "the key of one root of one plan: the slot and the plan of the root, which a door of the set reads, and it is "
+     "never a template argument of a kernel signature"},
+    {^^::fixy::fs::PlannedRoot,
+     "one root of a plan: its path and the word of its rights, which the mint of a set opens, and it is never a value "
+     "in a kernel signature"},
+    {^^::fixy::fs::RootPlan,
+     "the roots that a set holds after its host roots: the mint of a set reads it once, and it is never a value in a "
+     "kernel signature"},
+    {^^::fixy::fs::RootedPath,
+     "a path of a caller beneath one root of a set: a borrow of the set, the slot of the root and the part beneath "
+     "it, which an open reads, and it is never a template argument of a kernel signature"},
     {^^::fixy::numa::PageNodeCensus, kPayload},
     {^^::fixy::numa::NodeAllocationCounters, kPayload},
     {^^::fixy::numa::NumaQueryError, kPayload},

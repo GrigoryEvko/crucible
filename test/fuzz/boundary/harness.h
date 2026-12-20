@@ -190,9 +190,12 @@ template <class E>
 // input before.  A normal exit removes the directory.  An abort leaves it,
 // next to the crash that the fuzzer keeps.
 [[nodiscard]] inline ::fixy::fs::TemporaryDirectory const& scratch_dir() noexcept {
-    thread_local ::fixy::fs::TemporaryDirectory const directory =
-        std::move(::fixy::fs::mint_temporary_directory(kHarnessCtx).expect("the harness makes its scratch directory"))
+    thread_local ::fixy::fs::TemporaryDirectory const directory = [] noexcept {
+        ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kHarnessCtx, ::fixy::fs::RootPlan{});
+        return std::move(::fixy::fs::mint_temporary_directory(kHarnessCtx, roots.ref())
+                             .expect("the harness makes its scratch directory"))
             .consume();
+    }();
     return directory;
 }
 

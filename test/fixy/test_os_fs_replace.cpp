@@ -64,7 +64,8 @@ constexpr ::fixy::TextView kCrashText{"the write of the temporary file stops aft
 }
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 [[nodiscard]] Contents contents_of(fixy::TextView text) {

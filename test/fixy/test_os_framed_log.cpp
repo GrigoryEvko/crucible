@@ -63,7 +63,8 @@ constexpr std::uint64_t kPinnedChecksum = 15092277663773806165ULL;
 constexpr ::fixy::TextView kEndText{"the writer ends in the middle of a frame"};
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 [[nodiscard]] Contents bytes_of(::fixy::TextView text) {

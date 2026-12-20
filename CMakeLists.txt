@@ -468,6 +468,7 @@ add_library(foundation STATIC
   src/foundation/os/Poison.cpp
   src/foundation/os/ProcessPath.cpp
   src/foundation/os/ReportSink.cpp
+  src/foundation/os/RootSet.cpp
   src/foundation/os/SpinHint.cpp
   src/foundation/os/Syscall.cpp
   src/foundation/os/ThreadExit.cpp

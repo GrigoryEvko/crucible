@@ -500,8 +500,10 @@ void test_load_refuses_two_sessions_and_a_gap(::fixy::TextView root) {
 }  // namespace
 
 int main() {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(store_ctx(), ::fixy::fs::RootPlan{});
     const ::fixy::fs::TemporaryDirectory dir_owner =
-        std::move(::fixy::fs::mint_temporary_directory(store_ctx()).expect("the test makes a temporary directory"))
+        std::move(::fixy::fs::mint_temporary_directory(store_ctx(), roots.ref())
+                      .expect("the test makes a temporary directory"))
             .consume();
     const ::fixy::TextView root = dir_owner.path().view();
     test_persisted_log_round_trip(root);

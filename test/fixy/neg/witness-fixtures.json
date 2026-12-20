@@ -1687,6 +1687,21 @@
       "constructor": "(?<!~)\\bOpenedDescriptor\\("
     },
     {
+      "name": "neg_witness_fs_rootdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bRootDoor\\("
+    },
+    {
+      "name": "neg_witness_fs_rootedpath_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRootedPath\\("
+    },
+    {
+      "name": "neg_witness_fs_rootkey_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRootKey\\("
+    },
+    {
       "name": "neg_witness_fs_temporarydirectorydoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bTemporaryDirectoryDoor\\("
@@ -2025,6 +2040,21 @@
       "name": "neg_witness_os_rootopendoor_direct_construction",
       "reason": "use of deleted function",
       "constructor": "(?<!~)\\bRootOpenDoor\\("
+    },
+    {
+      "name": "neg_witness_os_rootset_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRootSet\\("
+    },
+    {
+      "name": "neg_witness_os_rootsetdoor_direct_construction",
+      "reason": "use of deleted function",
+      "constructor": "(?<!~)\\bRootSetDoor\\("
+    },
+    {
+      "name": "neg_witness_os_rootsetref_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bRootSetRef\\("
     },
     {
       "name": "neg_witness_os_spancensus_direct_construction",
@@ -2741,6 +2771,30 @@
     },
     {
       "type": "foundation::os::RootOpenDoor",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "foundation::os::RootSet",
+      "header": "foundation/os/RootSet.h"
+    },
+    {
+      "type": "foundation::os::RootSetRef",
+      "header": "foundation/os/RootSet.h"
+    },
+    {
+      "type": "foundation::os::RootSetDoor",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "fixy::fs::RootDoor",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "fixy::fs::RootKey<fixy::fs::read_root_rights>",
+      "header": "fixy/os/Fs.h"
+    },
+    {
+      "type": "fixy::fs::RootedPath<fixy::fs::read_root_rights>",
       "header": "fixy/os/Fs.h"
     },
     {

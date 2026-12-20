@@ -153,7 +153,8 @@ constexpr std::size_t kPlainEntries = 600;
 // form, and the trees of three ended processes of the namespace of the test.
 // The sweep has no bound, so it removes the three trees among them, and each
 // other entry stays.
-[[nodiscard]] int check_sweep_of_many_entries(fs::DirectoryRef<fs::directory_rights> fixture,
+[[nodiscard]] int check_sweep_of_many_entries(::foundation::os::RootSetRef const& roots,
+                                              fs::DirectoryRef<fs::directory_rights> fixture,
                                               fp::PidNamespaceId space) {
     Path last_plain{};
     for (std::size_t index = 0; index < kPlainEntries; ++index) {
@@ -171,7 +172,7 @@ constexpr std::size_t kPlainEntries = 600;
                        && fs::make_directory_at(kCtx, fixture, ended_second.c_text()).is_ok()
                        && fs::make_directory_at(kCtx, fixture, ended_third.c_text()).is_ok();
     if (!are_made) return 16;
-    fs::SweepReport const third = fs::sweep_temporary_directories(kCtx).expect("the sweep lists the fixture");
+    fs::SweepReport const third = fs::sweep_temporary_directories(kCtx, roots).expect("the sweep lists the fixture");
     if (third.removed != 3 || third.failed != 0) return 17;
     if (!lacks_entry(fixture, ended_first) || !lacks_entry(fixture, ended_second)
         || !lacks_entry(fixture, ended_third)) {
@@ -183,6 +184,9 @@ constexpr std::size_t kPlainEntries = 600;
 }
 
 [[nodiscard]] int check_sweep() {
+    // The tmp root of the set is the fixture, because CMake sets TMPDIR to it.
+    ::foundation::os::RootSet const set = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    ::foundation::os::RootSetRef const roots = set.ref();
     fp::PidNamespaceId const space = fs::read_pid_namespace(kCtx).expect("the test reads its pid namespace");
     Path const ended_tree = name_with_space(fixy::TextView{"crucible-"}, space, "-4194305-1");
     Path ended_file = ended_tree;
@@ -195,7 +199,7 @@ constexpr std::size_t kPlainEntries = 600;
     Path const child_tree = tree_name_of(space, child.id());
     if (fs::make_directory_at(kCtx, fixture.ref(), child_tree.c_text()).is_err()) return 3;
     fs::TemporaryDirectory const own =
-        std::move(fs::mint_temporary_directory(kCtx).expect("the mint makes a tree")).consume();
+        std::move(fs::mint_temporary_directory(kCtx, roots).expect("the mint makes a tree")).consume();
     Path own_path{};
     own_path.append(own.path().c_text()).expect("the path of the mint fits a path");
     // The mint names its tree with the namespace that the door reads, which is
@@ -208,7 +212,7 @@ constexpr std::size_t kPlainEntries = 600;
     if (!fixy::starts_with(own_path.c_text().view(), own_prefix.c_text().view())) return 14;
 
     // The child is not waited for, so it holds its id and its tree stays.
-    fs::SweepReport const first = fs::sweep_temporary_directories(kCtx).expect("the sweep lists the fixture");
+    fs::SweepReport const first = fs::sweep_temporary_directories(kCtx, roots).expect("the sweep lists the fixture");
     if (first.removed != 1 || first.failed != 0) return 4;
     if (holds_entry(fixture.ref(), ended_tree.c_text())) return 5;
     if (count_missing_kept(fixture.ref(), space) != 0) return 6;
@@ -218,12 +222,12 @@ constexpr std::size_t kPlainEntries = 600;
     // After the wait the id of the child is gone, so its tree goes.
     fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
     if (!report.is_exit_with(0)) return 9;
-    fs::SweepReport const second = fs::sweep_temporary_directories(kCtx).expect("the sweep lists the fixture");
+    fs::SweepReport const second = fs::sweep_temporary_directories(kCtx, roots).expect("the sweep lists the fixture");
     if (second.removed != 1 || second.failed != 0) return 10;
     if (holds_entry(fixture.ref(), child_tree.c_text())) return 11;
     if (count_missing_kept(fixture.ref(), space) != 0) return 12;
     if (!holds_path(own_path.c_text())) return 13;
-    return check_sweep_of_many_entries(fixture.ref(), space);
+    return check_sweep_of_many_entries(roots, fixture.ref(), space);
 }
 
 }  // namespace

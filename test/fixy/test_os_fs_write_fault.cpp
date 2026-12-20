@@ -44,7 +44,9 @@ using WriteFile = fs::FileOf<WriteTruncate>;
 constexpr ::fixy::TextView kText{"twelve bytes"};
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kTest).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kTest, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kTest, roots.ref()).expect("the temporary directory opens"))
+        .consume();
 }
 
 // The file name under dir, open for writes from its start.

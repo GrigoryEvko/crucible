@@ -1,10 +1,13 @@
 #pragma once
 
 // The file syscalls: open, the two syncs, the atomic commit, and the
-// directory descriptor that flushes an entry.  The removal of a tree under a
-// directory, the owner of a temporary directory that removes its tree at its
-// end, and the sweep of the temporary trees of ended processes.  The durable
-// replace of a file through a temporary file, a sync and a rename.
+// directory descriptor that flushes an entry.  The typed face of the root set
+// of foundation/os/RootSet.h: its plan, its mints, the keys of its roots and
+// the location of a path of a caller beneath one of them.  The removal of a
+// tree under a directory, the owner of a temporary directory that removes its
+// tree at its end, and the sweep of the temporary trees of ended processes.
+// The durable replace of a file through a temporary file, a sync and a
+// rename.
 //
 // An atom pack says how a file is opened — its mode, its flags, and the
 // durability and commit it is opened for — and the pack is read twice.
@@ -89,6 +92,7 @@
 #include <foundation/os/OpenFlags.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/ProcessPath.h>
+#include <foundation/os/RootSet.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -168,6 +172,24 @@ using RootHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, Rights>;
 
 // The handle of a root that a reader opens.
 using ReadRootHandle = RootHandle<read_root_rights>;
+
+// The rights of the temporary directory of the host as a root of a set: the
+// lookup and the listing of its entries, the make of a temporary directory
+// under it, and the remove of the tree of an ended process.
+inline constexpr ::fixy::os::RightSet tmp_root_rights = ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
+                                                      | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::list;
+
+// The rights of the host root Root in each set (the root set): the rights of a
+// reader for proc, dev and sys, and tmp_root_rights for tmp.
+template <::foundation::os::HostRoot Root>
+inline constexpr ::fixy::os::RightSet host_root_rights =
+    Root == ::foundation::os::HostRoot::tmp ? tmp_root_rights : read_root_rights;
+
+// The word of the rights rights in a set (RootRightsWord of
+// foundation/os/RootSet.h).
+[[nodiscard]] constexpr ::foundation::os::RootRightsWord rights_word_of(::fixy::os::RightSet rights) noexcept {
+    return ::foundation::os::RootRightsWord{std::to_underlying(rights)};
+}
 
 // The handle of a file with no name.
 using TemporaryFile = ::fixy::os::Handle<::fixy::os::kind::File, temporary_file_rights>;
@@ -1032,6 +1054,239 @@ template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
 [[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
 open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 
+// Root set
+//   The typed face of the root set of foundation/os/RootSet.h.
+//
+//   RootPlan              the roots that a set holds after its host roots:
+//                         plan.add<Rights>(path) gives the RootKey<Rights> of
+//                         the root
+//   RootKey<Rights>       the key of one root of one plan, with its rights in
+//                         its type.  host_root_key<Root>() gives the key of a
+//                         host root, which each set holds
+//   mint_root_set(ctx, plan)
+//                         the set of an Init context: the host roots and the
+//                         roots of the plan, each opened one time
+//   mint_test_root_set(ctx, plan)
+//                         the same set, for a context of the Test effect at
+//                         any time
+//   open_root<Fewer>(ctx, roots, key)
+//                         a Handle of the root of key with the rights Fewer,
+//                         a duplicate of the number of the set
+//                         (F_DUPFD_CLOEXEC).  A thread-bound owner, such as a
+//                         temporary directory, holds it
+//   locate<Needed>(roots, path)
+//                         the RootedPath of a path of a caller: the root that
+//                         holds the most parts of the path, and the part
+//                         beneath it.  mint_file_at and open_directory_at of a
+//                         RootedPath open the part beneath the number of its
+//                         root
+//
+//   The host roots are /proc, /dev and /sys with read_root_rights, and the
+//   temporary directory of the host with tmp_root_rights: the checked path of
+//   TMPDIR in the start-up record of fixy/os/Environment.h, or /tmp.  The mint
+//   opens each root with O_DIRECTORY and O_NOFOLLOW through the root door of
+//   foundation/os/ProcessPath.h.  A root whose open fails keeps the error in
+//   its slot, and each door of that root gives the error.  The mint makes each
+//   path canonical first, so a locate compares parts.
+//
+//   A key names one root of one plan.  The set keeps the id of its plan, so a
+//   key of another plan gives ebadf at a door of the set.  The key of a host
+//   root names no plan, and it works with each set.  A RootedPath holds a
+//   borrow of the set that gave it, so its open reads the number of that set
+//   and of no other.  A locate takes the borrow and gives the RootedPath a
+//   copy of it, so the set cannot end while a RootedPath lives.
+
+// The largest count of the roots of a plan.
+inline constexpr std::size_t kMaxPlannedRoots = ::foundation::os::kMaxPlannedRoots;
+
+// The key of one root of one plan, with the rights Rights (the root set).
+template <::fixy::os::RightSet Rights>
+    requires RootRights<Rights>
+class RootKey final {
+public:
+    // The key of the host root Root, whose rights are Rights.
+    template <::foundation::os::HostRoot Root>
+        requires(host_root_rights<Root> == Rights)
+    [[nodiscard]] static constexpr RootKey of_host() noexcept {
+        return RootKey{::foundation::os::slot_of(Root), ::foundation::os::RootPlanId{}};
+    }
+
+    // The slot of the root in its set.
+    [[nodiscard]] constexpr ::foundation::os::RootSlot slot() const noexcept { return slot_; }
+
+    // The plan of the root, or no plan for a host root.
+    [[nodiscard]] constexpr ::foundation::os::RootPlanId plan() const noexcept { return plan_; }
+
+private:
+    friend class RootPlan;
+
+    constexpr RootKey(::foundation::os::RootSlot slot, ::foundation::os::RootPlanId plan) noexcept
+        : slot_{slot}, plan_{plan} {}
+
+    ::foundation::os::RootSlot slot_{::foundation::core::index<0>()};
+    ::foundation::os::RootPlanId plan_{};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// The key of the host root Root.
+template <::foundation::os::HostRoot Root>
+[[nodiscard]] constexpr RootKey<host_root_rights<Root>> host_root_key() noexcept {
+    return RootKey<host_root_rights<Root>>::template of_host<Root>();
+}
+
+class RootDoor;
+
+namespace detail {
+
+// The count that the next plan takes as its id.  One count for the process,
+// whatever shared library makes the plan, so two plans of two libraries get
+// two ids.  The id zero names no plan, so the count starts at one.  Only the
+// constructor of RootPlan changes it.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Atomic<std::uint64_t> root_plan_count{1};
+
+// The canonical form of the absolute path text: one slash between two parts,
+// no part ".", and no slash at the end.  The path holds no part "..", because
+// each source of a root path checks it.  It gives enametoolong when the
+// canonical form does not fit Capacity.  Complexity: linear in the size of
+// text.
+template <std::size_t Capacity>
+[[nodiscard]] ::foundation::core::Result<::foundation::os::AbsolutePathText<Capacity>, ::foundation::os::Errno>
+canonical_path_(::foundation::core::TextView text) noexcept {
+    namespace traversal = ::fixy::sanitize::path_traversal;
+    ::foundation::os::AbsolutePathText<Capacity> canonical{};
+    bool is_first = true;
+    for (traversal::PathPart next = traversal::next_part_(text); next.part.size() != 0;
+         next = traversal::next_part_(next.rest)) {
+        if (!is_first) {
+            CRUCIBLE_TRY(_, canonical.append('/'));
+        }
+        CRUCIBLE_TRY(_, canonical.append(next.part));
+        is_first = false;
+    }
+    return canonical;
+}
+
+}  // namespace detail
+
+// One root of a plan: its canonical path and the word of its rights.
+struct PlannedRoot {
+    ::foundation::os::RootPath path{};
+    ::foundation::os::RootRightsWord rights{};
+};
+
+// The roots that a set holds after its host roots (the root set).  A plan
+// takes a new id at its make, so a key of the plan names a root of the sets
+// of this plan only.  A plan does not copy and does not move, so no two
+// plans hold one id.
+class RootPlan final {
+public:
+    // The plan of no root, with a new id.
+    RootPlan() noexcept : id_{detail::root_plan_count.fetch_add_acq_rel(std::uint64_t{1})} {}
+
+    RootPlan(RootPlan const&) = delete("two plans of one id would give each key two roots");
+    RootPlan& operator=(RootPlan const&) = delete("two plans of one id would give each key two roots");
+
+    // Adds the root at path with the rights Rights, and gives its key.  It
+    // gives enametoolong for a path whose canonical form does not fit
+    // kRootPathBytes, and enospc when the plan holds kMaxPlannedRoots roots.
+    template <::fixy::os::RightSet Rights>
+        requires RootRights<Rights>
+    [[nodiscard]] ::foundation::core::Result<RootKey<Rights>, ::foundation::os::Errno>
+    add(AbsolutePath const& path) noexcept {
+        CRUCIBLE_TRY(canonical,
+                     detail::canonical_path_<::foundation::os::kRootPathBytes>(path.value().c_text().view()));
+        CRUCIBLE_TRY(index, roots_.append(PlannedRoot{.path = canonical, .rights = rights_word_of(Rights)})
+                                .map_err([](auto) noexcept { return ::foundation::os::Errno::enospc; }));
+        return RootKey<Rights>{::foundation::os::RootSlot::check(::foundation::os::kHostRoots + index.raw())
+                                   .expect("a root of a plan has a slot after the host roots"),
+                               id_};
+    }
+
+    // The id of the plan.
+    [[nodiscard]] ::foundation::os::RootPlanId id() const noexcept { return id_; }
+
+private:
+    friend class RootDoor;
+
+    ::foundation::os::RootPlanId id_{};
+    ::foundation::core::FixedList<PlannedRoot, kMaxPlannedRoots> roots_{};
+};
+
+// A path of a caller beneath one root of a set, whose root holds the rights
+// Rights (the root set).  Only locate makes one.  It holds a borrow of its
+// set, the slot of its root, and the part beneath the root, which is "." for
+// the root itself.
+template <::fixy::os::RightSet Rights>
+    requires RootRights<Rights>
+class RootedPath final {
+public:
+    // The slot of the root in its set.
+    [[nodiscard]] ::foundation::os::RootSlot slot() const noexcept { return slot_; }
+
+    // The part beneath the root, with no slash at its start.
+    [[nodiscard]] ::foundation::core::CText part() const& noexcept { return part_.c_text(); }
+    void part() const&& = delete("the part of a temporary RootedPath dangles at the end of the full expression");
+
+private:
+    friend class RootDoor;
+
+    RootedPath(::foundation::os::RootSetRef const& roots, ::foundation::os::RootSlot slot,
+               ::foundation::os::PathText<kPathBytes> const& part) noexcept
+        : roots_{roots}, slot_{slot}, part_{part} {}
+
+    ::foundation::os::RootSetRef roots_;
+    ::foundation::os::RootSlot slot_{::foundation::core::index<0>()};
+    ::foundation::os::PathText<kPathBytes> part_{};
+};
+
+// The mint of a set of an Init context: the Init effect, and the open of each
+// root.
+template <typename Ctx>
+concept CtxFitsRootSetMint =
+    eff::CtxOwnsCapability<Ctx, eff::Effect::Init> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+
+// The mint of a set of a test: the Test effect, and the open of each root.
+template <typename Ctx>
+concept CtxFitsTestRootSetMint =
+    eff::CtxOwnsCapability<Ctx, eff::Effect::Test> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+
+// The duplicate of the number of a root with the rights Held as a Handle with
+// the rights Fewer, a part of Held.
+template <typename Ctx, ::fixy::os::RightSet Held, ::fixy::os::RightSet Fewer>
+concept CtxFitsRootDuplicate = RootRights<Fewer> && ::fixy::os::HoldsRights<Held, Fewer>
+                            && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl>;
+
+// The doors of the root set, declared here and defined below RootDoor, because
+// RootDoor names them as friends.
+template <eff::IsCtx Ctx>
+    requires CtxFitsRootSetMint<Ctx>
+[[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& ctx, RootPlan const& plan) noexcept;
+
+template <eff::IsCtx Ctx>
+    requires CtxFitsTestRootSetMint<Ctx>
+[[nodiscard]] ::foundation::os::RootSet mint_test_root_set(Ctx const& ctx, RootPlan const& plan) noexcept;
+
+template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
+    requires CtxFitsRootDuplicate<Ctx, Held, Fewer>
+[[nodiscard]] ::foundation::core::Result<RootHandle<Fewer>, ::foundation::os::Errno>
+open_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, RootKey<Held> key) noexcept;
+
+template <::fixy::os::RightSet Needed>
+    requires RootRights<Needed>
+[[nodiscard]] ::foundation::core::Result<RootedPath<Needed>, ::foundation::os::RootRefusal>
+locate(::foundation::os::RootSetRef const& roots, AbsolutePath const& path) noexcept;
+
+template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, Atoms...>
+[[nodiscard]] ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
+mint_file_at(Ctx const& ctx, RootedPath<Rights> const& path,
+             FileMode perms = FileMode::owner_read_write_others_read) noexcept;
+
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsDirectoryOpenAt<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+open_directory_at(Ctx const& ctx, RootedPath<Rights> const& path) noexcept;
+
 // The opens of a path under a directory (the calls under a directory below),
 // declared here and defined below FileDoor for the same reason.  The Atoms
 // pack precedes Ctx because every explicit template argument fills the pack
@@ -1106,9 +1361,10 @@ namespace fixy::fs {
 // exists.  Its members are private, and its friends are the gated mints that
 // open a path, open_root_directory, mint_file_at, open_directory_at,
 // mint_temporary_file_at, mint_character_device_at and mint_verity_file_at,
-// the mints of sealed and of immutable memory, and the adopt of immutable
-// memory.  A Handle befriends this class, so a handle over a path or over a
-// memory file comes only from one of those doors, after their gates.
+// the mints of sealed and of immutable memory, the adopt of immutable memory,
+// and RootDoor, the door of the root set.  A Handle befriends this class, so a
+// handle over a path or over a memory file comes only from one of those
+// doors, after their gates.
 //
 // Each member that makes a handle gives the door of the opened descriptor the
 // type of the kind of the handle (opened_type_of of fixy/os/Handle.h).  So a
@@ -1165,6 +1421,7 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
         -> ::foundation::core::Result<Linear<ImmutableMemory>, ::foundation::os::Errno>;
 
     friend class detail::DurableFileDoor;
+    friend class RootDoor;
 
     // The open flags of a file with no name: it reads and writes, and it
     // closes when a thread starts a program.
@@ -1208,9 +1465,17 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     // flushes the entry through.
     [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
     open_directory_(AbsolutePath const& root) noexcept {
-        return ::foundation::os::detail::open_absolute_(::foundation::os::RootOpenDoor::key_(), root.value().c_text(),
-                                                        directory_flags_)
-            .map([](::foundation::os::OpenNumber opened) noexcept { return opened.raw(); });
+        return open_root_path_(root.value().c_text()).map([](::foundation::os::OpenNumber opened) noexcept {
+            return opened.raw();
+        });
+    }
+
+    // Opens the directory at the absolute path root as the number of a root of
+    // a set (the root set), through the root door of
+    // foundation/os/ProcessPath.h.
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+    open_root_path_(::foundation::os::AbsoluteCText root) noexcept {
+        return ::foundation::os::detail::open_absolute_(::foundation::os::RootOpenDoor::key_(), root, directory_flags_);
     }
 
     // Opens path beneath the directory of the descriptor directory with Flags,
@@ -1274,6 +1539,224 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
             });
     }
 };
+
+}  // namespace fixy::fs
+
+// The one definition of the door to the make of a root set
+// (foundation/os/RootSet.h).  The home row of utils/rule-table.txt names this
+// header as its one home.  Its member is private, and its one friend is
+// RootDoor, whose make of a set runs after the gate of a mint of a set.  No
+// object of the class exists.
+class foundation::os::RootSetDoor final : ::foundation::NoObject<RootSetDoor> {
+    friend class ::fixy::fs::RootDoor;
+
+    [[nodiscard]] static RootSet make_(RootPlanId plan, RootEntries&& entries) noexcept {
+        return RootSet{plan, static_cast<RootEntries&&>(entries)};
+    }
+};
+
+namespace fixy::fs {
+
+namespace detail {
+
+// The temporary directory of the host in the switches: the checked path of
+// TMPDIR, or /tmp.  The text borrows the switches.
+[[nodiscard]] inline ::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const& switches) noexcept {
+    return switches.temporary_directory.match(
+        [](::fixy::env::DirectoryPath const& checked) noexcept { return checked.c_text().view(); },
+        [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
+}
+::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const&& switches) =
+    delete("the text of temporary switches dangles at the end of the full expression");
+
+}  // namespace detail
+
+// The door to the parts of a root set, a plan and a RootedPath (the root set).
+// No object of it exists.  Its members are private, and its friends are the
+// doors of the root set, so a set comes only from a mint, after its gate, and
+// a RootedPath only from locate.
+class RootDoor final : ::foundation::NoObject<RootDoor> {
+    template <eff::IsCtx FriendCtx>
+        requires CtxFitsRootSetMint<FriendCtx>
+    friend auto mint_root_set(FriendCtx const&, RootPlan const&) noexcept -> ::foundation::os::RootSet;
+
+    template <eff::IsCtx FriendCtx>
+        requires CtxFitsTestRootSetMint<FriendCtx>
+    friend auto mint_test_root_set(FriendCtx const&, RootPlan const&) noexcept -> ::foundation::os::RootSet;
+
+    template <::fixy::os::RightSet FriendFewer, ::fixy::os::RightSet FriendHeld, eff::IsCtx FriendCtx>
+        requires CtxFitsRootDuplicate<FriendCtx, FriendHeld, FriendFewer>
+    friend auto open_root(FriendCtx const&, ::foundation::os::RootSetRef const&, RootKey<FriendHeld>) noexcept
+        -> ::foundation::core::Result<RootHandle<FriendFewer>, ::foundation::os::Errno>;
+
+    template <::fixy::os::RightSet FriendNeeded>
+        requires RootRights<FriendNeeded>
+    friend auto locate(::foundation::os::RootSetRef const&, AbsolutePath const&) noexcept
+        -> ::foundation::core::Result<RootedPath<FriendNeeded>, ::foundation::os::RootRefusal>;
+
+    template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
+        requires CtxFitsFileMintAt<FriendCtx, FriendRights, FriendAtoms...>
+    friend auto mint_file_at(FriendCtx const&, RootedPath<FriendRights> const&, FileMode) noexcept
+        -> ::foundation::core::Result<Linear<FileOf<FriendAtoms...>>, ::foundation::os::Errno>;
+
+    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
+        requires CtxFitsDirectoryOpenAt<FriendCtx, FriendRights>
+    friend auto open_directory_at(FriendCtx const&, RootedPath<FriendRights> const&) noexcept
+        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
+
+    // The entry of the root at the canonical path of text with rights, with the
+    // number of its open or the error of its make or of its open.
+    [[nodiscard]] static ::foundation::os::RootEntry open_entry_(::foundation::core::TextView text,
+                                                                 ::foundation::os::RootRightsWord rights) noexcept {
+        ::foundation::os::RootEntry entry{.rights = rights};
+        detail::canonical_path_<::foundation::os::kRootPathBytes>(text).match(
+            [&entry](::foundation::os::RootPath canonical) noexcept {
+                entry.path = canonical;
+                entry.opened = FileDoor::open_root_path_(entry.path.c_text());
+            },
+            [&entry](::foundation::os::Errno error) noexcept { entry.opened = ::foundation::core::err(error); });
+        return entry;
+    }
+
+    // The set of the host roots and of the roots of plan (the root set).  An
+    // entry that does not fit cannot occur: the set has a slot for each host
+    // root and for each root of a full plan.  Complexity: one open for each
+    // root.
+    [[nodiscard]] static ::foundation::os::RootSet make_(RootPlan const& plan) noexcept {
+        using ::foundation::os::HostRoot;
+        ::foundation::os::RootEntries entries{};
+        ::fixy::env::Switches const& switches = *::fixy::env::switches();
+        auto const append = [&entries](::foundation::os::RootEntry const& entry) noexcept {
+            bool const is_kept = entries.append(entry);
+            CRUCIBLE_FATAL_INVARIANT(is_kept);
+        };
+        append(open_entry_("/proc", rights_word_of(host_root_rights<HostRoot::proc>)));
+        append(open_entry_("/dev", rights_word_of(host_root_rights<HostRoot::dev>)));
+        append(open_entry_("/sys", rights_word_of(host_root_rights<HostRoot::sys>)));
+        append(open_entry_(detail::host_temporary_text_(switches), rights_word_of(host_root_rights<HostRoot::tmp>)));
+        for (PlannedRoot const& planned : plan.roots_) {
+            ::foundation::os::RootEntry entry{.path = planned.path, .rights = planned.rights};
+            entry.opened = FileDoor::open_root_path_(entry.path.c_text());
+            append(entry);
+        }
+        return ::foundation::os::RootSetDoor::make_(plan.id(), std::move(entries));
+    }
+
+    // The number of the root of key in roots, or ebadf for a key of another
+    // plan.  A key of the plan of the set names a root with its rights.
+    template <::fixy::os::RightSet Held>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+    number_of_key_(::foundation::os::RootSetRef const& roots, RootKey<Held> key) noexcept {
+        bool const is_of_set = key.plan() == ::foundation::os::RootPlanId{} || key.plan() == roots.plan();
+        if (!is_of_set) return ::foundation::core::err(::foundation::os::Errno::ebadf);
+        CRUCIBLE_FATAL_INVARIANT(::foundation::os::holds_rights(roots.rights_of(key.slot()), rights_word_of(Held)));
+        return roots.number_of(key.slot());
+    }
+
+    // A Handle with the rights Fewer of the duplicate of number.
+    template <::fixy::os::RightSet Fewer>
+    [[nodiscard]] static ::foundation::core::Result<RootHandle<Fewer>, ::foundation::os::Errno>
+    duplicate_(DuplicateKey key, ::foundation::os::OpenNumber number) noexcept {
+        return FileDoor::own_<RootHandle<Fewer>>(detail::duplicate_descriptor_(key, number.raw()));
+    }
+
+    // The RootedPath of the canonical path text and of the match found in
+    // roots.
+    template <::fixy::os::RightSet Needed>
+    [[nodiscard]] static RootedPath<Needed> rooted_(::foundation::os::RootSetRef const& roots,
+                                                    ::foundation::os::RootMatch found,
+                                                    ::foundation::core::TextView text) noexcept {
+        ::foundation::core::TextView const beneath = text.suffix_after(found.part_offset);
+        ::foundation::os::PathText<kPathBytes> part{};
+        bool const is_copied = part.append(beneath.size() == 0 ? ::foundation::core::TextView{"."} : beneath).is_ok();
+        CRUCIBLE_FATAL_INVARIANT(is_copied);
+        return RootedPath<Needed>{roots, found.slot, part};
+    }
+
+    // The number of the root of path and the characters of its part.
+    template <::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+    number_of_path_(RootedPath<Rights> const& path) noexcept {
+        return path.roots_.number_of(path.slot_);
+    }
+
+    template <class Owned, int Flags, class Keys>
+    [[nodiscard]] static ::foundation::core::Result<Linear<Owned>, ::foundation::os::Errno>
+    open_file_(Keys keys, ::foundation::os::OpenNumber directory, ::foundation::core::CText part,
+               FileMode perms) noexcept {
+        return FileDoor::open_file_at_<Owned, Flags>(keys, directory.raw(),
+                                                     ::foundation::core::detail::c_text_first_(part), perms);
+    }
+
+    [[nodiscard]] static ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+    open_directory_(BeneathOpenKey key, ::foundation::os::OpenNumber directory,
+                    ::foundation::core::CText part) noexcept {
+        return FileDoor::own_<DirectoryHandle>(
+            FileDoor::open_directory_at_(key, directory.raw(), ::foundation::core::detail::c_text_first_(part)));
+    }
+};
+
+template <eff::IsCtx Ctx>
+    requires CtxFitsRootSetMint<Ctx>
+[[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& /*ctx*/, RootPlan const& plan) noexcept {
+    return RootDoor::make_(plan);
+}
+
+template <eff::IsCtx Ctx>
+    requires CtxFitsTestRootSetMint<Ctx>
+[[nodiscard]] ::foundation::os::RootSet mint_test_root_set(Ctx const& /*ctx*/, RootPlan const& plan) noexcept {
+    return RootDoor::make_(plan);
+}
+
+template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
+    requires CtxFitsRootDuplicate<Ctx, Held, Fewer>
+[[nodiscard]] ::foundation::core::Result<RootHandle<Fewer>, ::foundation::os::Errno>
+open_root(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, RootKey<Held> key) noexcept {
+    CRUCIBLE_TRY(number, RootDoor::number_of_key_(roots, key));
+    return RootDoor::duplicate_<Fewer>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fcntl>(ctx), number);
+}
+
+template <::fixy::os::RightSet Needed>
+    requires RootRights<Needed>
+[[nodiscard]] ::foundation::core::Result<RootedPath<Needed>, ::foundation::os::RootRefusal>
+locate(::foundation::os::RootSetRef const& roots, AbsolutePath const& path) noexcept {
+    // A canonical form is never longer than its path, so it fits.
+    ::foundation::os::AbsolutePathText<kPathBytes> const canonical =
+        detail::canonical_path_<kPathBytes>(path.value().c_text().view())
+            .expect("the canonical form of a path is no longer than the path");
+    ::foundation::core::TextView const text = canonical.c_text().view();
+    CRUCIBLE_TRY(found, roots.match(text, rights_word_of(Needed)));
+    return RootDoor::rooted_<Needed>(roots, found, text);
+}
+
+// Opens the part of path beneath the number of its root, as mint_file_at of a
+// directory does.
+template <typename... Atoms, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsFileMintAt<Ctx, Rights, Atoms...>
+[[nodiscard]] ::foundation::core::Result<Linear<FileOf<Atoms...>>, ::foundation::os::Errno>
+mint_file_at(Ctx const& ctx, RootedPath<Rights> const& path, FileMode perms) noexcept {
+    CRUCIBLE_TRY(directory, RootDoor::number_of_path_(path));
+    constexpr int flags = detail::fold_open_flags<Atoms...>() | ::foundation::os::kOpenNoFollow;
+    if constexpr (MakesItsFile<flags>) {
+        return RootDoor::open_file_<FileOf<Atoms...>, flags>(
+            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx), directory, path.part(), perms);
+    } else {
+        return RootDoor::open_file_<FileOf<Atoms...>, flags>(
+            ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::statx>(
+                ctx),
+            directory, path.part(), perms);
+    }
+}
+
+// Opens the part of path beneath the number of its root as a directory.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsDirectoryOpenAt<Ctx, Rights>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+open_directory_at(Ctx const& ctx, RootedPath<Rights> const& path) noexcept {
+    CRUCIBLE_TRY(directory, RootDoor::number_of_path_(path));
+    return RootDoor::open_directory_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx), directory,
+                                     path.part());
+}
 
 namespace detail {
 
@@ -1789,8 +2272,10 @@ list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBo
 // Temporary directory
 //   mint_temporary_directory makes a new directory under the temporary
 //   directory of the host, and gives its owner in a Linear.  The temporary
-//   directory of the host is the checked path of TMPDIR in the start-up record
-//   of fixy/os/Environment.h, or /tmp when the record holds no value.  The name
+//   directory of the host is the tmp root of a root set (the root set): the
+//   checked path of TMPDIR in the start-up record of fixy/os/Environment.h, or
+//   /tmp when the record holds no value.  The owner holds a duplicate of the
+//   number of that root, so it outlives the set that it came from.  The name
 //   of the new directory is crucible-NAMESPACE-PROCESS-COUNT: the id of the pid
 //   namespace of the process (read_pid_namespace), the id of the process in
 //   that namespace, and a count that each mint of the process takes one time.
@@ -1803,8 +2288,8 @@ list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBo
 //   process of the same id left.  The mint then takes the next count, and
 //   after kTemporaryDirectoryTries names that are in use it gives eexist.  The
 //   new directory has the permission bits owner_all, so no other user can read
-//   it.  The temporary directory of the host opens with O_NOFOLLOW, so a TMPDIR
-//   whose last part is a symbolic link gives eloop.
+//   it.  The mint of a set opens the temporary directory of the host with
+//   O_NOFOLLOW, so a TMPDIR whose last part is a symbolic link gives eloop.
 //
 //   The end of the owner removes each entry below the directory through the
 //   descriptor of the owner (the tree removal), and then the empty directory by
@@ -1909,16 +2394,6 @@ parse_temporary_name_(::foundation::core::TextView name) noexcept {
     return core::Option<TemporaryOrigin>::some(origin);
 }
 
-// The temporary directory of the host in the switches: the checked path of
-// TMPDIR, or /tmp.  The text borrows the switches.
-[[nodiscard]] inline ::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const& switches) noexcept {
-    return switches.temporary_directory.match(
-        [](::fixy::env::DirectoryPath const& checked) noexcept { return checked.c_text().view(); },
-        [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
-}
-::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const&& switches) =
-    delete("the text of temporary switches dangles at the end of the full expression");
-
 // The owner of the directory name under the directory.  The door opens
 // name beneath directory with O_PATH, O_DIRECTORY and O_NOFOLLOW, reads the
 // owner of the open directory with fstat, and closes it.  A file and a
@@ -1946,13 +2421,13 @@ concept CtxFitsPidNamespaceRead =
     && ::fixy::process::CtxFitsIdentityRead<Ctx>;
 
 // A context that can make a temporary directory and sweep the trees of
-// ended processes: the read of the namespace, the open and the listing of
-// the temporary directory of the host, the make and the open of a directory
-// under it, the read of the owner of an entry, and the removal of a tree.
+// ended processes: the read of the namespace, the duplicate and the listing
+// of the tmp root of a set, the make and the open of a directory under it,
+// the read of the owner of an entry, and the removal of a tree.
 template <typename Ctx>
 concept CtxFitsTemporaryDirectoryMint =
     CtxFitsPidNamespaceRead<Ctx>
-    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::openat2,
+    && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl, ::fixy::atom::syscall::SyscallId::openat2,
                        ::fixy::atom::syscall::SyscallId::mkdirat, ::fixy::atom::syscall::SyscallId::unlinkat,
                        ::fixy::atom::syscall::SyscallId::fstat>
     && CtxFitsEntryListing<Ctx, directory_rights>;
@@ -2056,7 +2531,7 @@ private:
 template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
-mint_temporary_directory(Ctx const& ctx) noexcept;
+mint_temporary_directory(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept;
 
 // The door to the parts of a TemporaryDirectory.  No object of it exists.  Its
 // member is private, and its friend is mint_temporary_directory, so an owner
@@ -2064,32 +2539,30 @@ mint_temporary_directory(Ctx const& ctx) noexcept;
 class TemporaryDirectoryDoor final : ::foundation::NoObject<TemporaryDirectoryDoor> {
     template <eff::IsCtx FriendCtx>
         requires CtxFitsTemporaryDirectoryMint<FriendCtx>
-    friend auto mint_temporary_directory(FriendCtx const& ctx) noexcept
+    friend auto mint_temporary_directory(FriendCtx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept
         -> ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>;
 
     // The body of the mint (the temporary directory).
     template <class Ctx>
     [[nodiscard]] static ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
-    make_(Ctx const& ctx) noexcept;
+    make_(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept;
 };
 
 template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
-mint_temporary_directory(Ctx const& ctx) noexcept {
-    return TemporaryDirectoryDoor::make_(ctx);
+mint_temporary_directory(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
+    return TemporaryDirectoryDoor::make_(ctx, roots);
 }
 
 template <class Ctx>
 ::foundation::core::Result<Linear<TemporaryDirectory>, ::foundation::os::Errno>
-TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
+TemporaryDirectoryDoor::make_(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
     using ::foundation::os::Errno;
-    ::fixy::env::Switches const& switches = *::fixy::env::switches();
-    ::foundation::core::TextView const host = detail::host_temporary_text_(switches);
-    CRUCIBLE_TRY(host_path, sanitize_absolute_path(mint_tagged<tags::source::External>(host))
-                                .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
+    constexpr auto tmp_key = host_root_key<::foundation::os::HostRoot::tmp>();
+    CRUCIBLE_TRY(host_path, ::foundation::os::AbsolutePathText<kPathBytes>::copy_of(roots.path_of(tmp_key.slot())));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(parent, open_root_directory<temporary_parent_rights>(ctx, host_path));
+    CRUCIBLE_TRY(parent, open_root<temporary_parent_rights>(ctx, roots, tmp_key));
     ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
     TemporaryDirectory owner{};
     // The state of the tries: a name is made, a name is in use, or the make
@@ -2099,7 +2572,7 @@ TemporaryDirectoryDoor::make_(Ctx const& ctx) noexcept {
     for (std::size_t tried = 0; tried < kTemporaryDirectoryTries && !is_made && failure.is_none(); ++tried) {
         std::uint64_t const count = detail::temporary_directory_count.fetch_add_acq_rel(std::uint64_t{1});
         owner.name_ = detail::make_temporary_name_(space, process, TemporaryCount{count});
-        owner.path_ = host_path.value();
+        owner.path_ = host_path;
         // The path comes before the make, so a path that does not fit makes no
         // directory.
         CRUCIBLE_TRY(_, owner.path_.append('/'));
@@ -2228,18 +2701,15 @@ template <class Ctx>
 }  // namespace detail
 
 // Removes each tree of an ended process under the temporary directory of the
-// host (the sweep).  Not a mint: the door makes nothing.
+// host, the tmp root of roots (the sweep).  Not a mint: the door makes
+// nothing.
 template <eff::IsCtx Ctx>
     requires CtxFitsTemporaryDirectoryMint<Ctx>
 [[nodiscard]] ::foundation::core::Result<SweepReport, ::foundation::os::Errno>
-sweep_temporary_directories(Ctx const& ctx) noexcept {
+sweep_temporary_directories(Ctx const& ctx, ::foundation::os::RootSetRef const& roots) noexcept {
     using ::foundation::os::Errno;
-    ::fixy::env::Switches const& switches = *::fixy::env::switches();
-    CRUCIBLE_TRY(host_path,
-                 sanitize_absolute_path(mint_tagged<tags::source::External>(detail::host_temporary_text_(switches)))
-                     .map_err([](PathTraversalError) noexcept { return Errno::einval; }));
     CRUCIBLE_TRY(space, read_pid_namespace(ctx));
-    CRUCIBLE_TRY(host, open_root_directory<sweep_root_rights>(ctx, host_path));
+    CRUCIBLE_TRY(host, open_root<sweep_root_rights>(ctx, roots, host_root_key<::foundation::os::HostRoot::tmp>()));
     detail::SweepCaller const caller{.space = space, .user = ::fixy::process::current_user(ctx)};
     int const host_number = ::fixy::os::detail::HandleDoor::owned_descriptor_of(host);
     SweepReport report{};

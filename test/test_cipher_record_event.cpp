@@ -1013,8 +1013,10 @@ static void test_head_without_logged_commit(::fixy::fs::TemporaryDirectory const
 int main() {
     // A scratch directory of this process, so the test is hermetic.  The end
     // of its owner removes it with each store below it.
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(store_ctx(), ::fixy::fs::RootPlan{});
     const ::fixy::fs::TemporaryDirectory scratch =
-        std::move(::fixy::fs::mint_temporary_directory(store_ctx()).expect("the test makes its scratch directory"))
+        std::move(::fixy::fs::mint_temporary_directory(store_ctx(), roots.ref())
+                      .expect("the test makes its scratch directory"))
             .consume();
     CRUCIBLE_TEST_ASSERT(kTest, scratch.is_open());
 

@@ -313,7 +313,9 @@ static void write_beside_object(::fixy::TextView root, crucible::ContentHash has
 // A new temporary directory of the test.  The end of the owner removes the
 // directory with each entry below it.
 [[nodiscard]] static ::fixy::fs::TemporaryDirectory make_temporary_directory() {
-    return std::move(::fixy::fs::mint_temporary_directory(store_ctx()).expect("the test makes a temporary directory"))
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(store_ctx(), ::fixy::fs::RootPlan{});
+    return std::move(::fixy::fs::mint_temporary_directory(store_ctx(), roots.ref())
+                         .expect("the test makes a temporary directory"))
         .consume();
 }
 

@@ -79,7 +79,8 @@ using KeptEntries = core::FixedList<KeptEntry, 16>;
 }
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 // Makes the empty regular file name under dir.

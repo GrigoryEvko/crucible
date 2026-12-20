@@ -33,14 +33,17 @@ using ScratchPath = ::foundation::os::AbsolutePathText<::fixy::kPathBytes>;
 
 // The scratch directory of a test (the comment at the top of this file).  The
 // sweep removes only the trees of other processes, so its error makes no
-// error of the scratch directory.
+// error of the scratch directory.  The directory comes from the tmp root of a
+// root set of the test, and the owner holds a duplicate of that root, so the
+// set ends here.
 template <::foundation::effects::IsCtx Ctx>
-    requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx>
+    requires ::fixy::fs::CtxFitsTemporaryDirectoryMint<Ctx> && ::fixy::fs::CtxFitsTestRootSetMint<Ctx>
 [[nodiscard]] ::fixy::Result<::fixy::fs::TemporaryDirectory, ::foundation::os::Errno>
 make_scratch_directory(Ctx const& ctx) noexcept {
-    static_cast<void>(::fixy::fs::sweep_temporary_directories(ctx).is_ok());
-    return ::fixy::fs::mint_temporary_directory(ctx).map(
-        [](::fixy::Linear<::fixy::fs::TemporaryDirectory> owner) noexcept { return std::move(owner).consume(); });
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(ctx, ::fixy::fs::RootPlan{});
+    static_cast<void>(::fixy::fs::sweep_temporary_directories(ctx, roots.ref()).is_ok());
+    return ::fixy::fs::mint_temporary_directory(ctx, roots.ref())
+        .map([](::fixy::Linear<::fixy::fs::TemporaryDirectory> owner) noexcept { return std::move(owner).consume(); });
 }
 
 // The path of the entry name under the scratch directory: its path, a slash

@@ -40,7 +40,8 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 }
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 // The temporary directory of the host: the path of TMPDIR, or /tmp.

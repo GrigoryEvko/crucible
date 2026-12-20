@@ -99,10 +99,11 @@ template <Lifetime_v Scope>
 // name, so a rerun on a machine that still holds the files of a previous run
 // starts clean.
 static StoreRoot tmp_root_for(::fixy::TextView tag) {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(store_ctx(), ::fixy::fs::RootPlan{});
     StoreRoot root{
-        .directory =
-            std::move(::fixy::fs::mint_temporary_directory(store_ctx()).expect("the test makes a temporary directory"))
-                .consume(),
+        .directory = std::move(::fixy::fs::mint_temporary_directory(store_ctx(), roots.ref())
+                                   .expect("the test makes a temporary directory"))
+                         .consume(),
     };
     root.path.append(root.directory.path().view()).expect("the temporary directory fits the path of the store");
     root.path.append('/').expect("the path of the store holds its slash");

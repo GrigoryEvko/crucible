@@ -34,7 +34,8 @@ constexpr ::fixy::TextView kSecond{"the second record\n"};
 constexpr ::fixy::TextView kTorn{"a torn rec"};
 
 [[nodiscard]] fs::TemporaryDirectory make_owner() {
-    return std::move(fs::mint_temporary_directory(kCtx).expect("the temporary directory opens")).consume();
+    ::foundation::os::RootSet const roots = fs::mint_test_root_set(kCtx, fs::RootPlan{});
+    return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
 // The bytes of the file name under the directory of owner, or no value when
