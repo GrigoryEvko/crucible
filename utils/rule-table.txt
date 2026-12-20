@@ -748,6 +748,10 @@ witness <fixy/os/Fs.h> deleted | foundation::os::RootSetDoor | foundation::os::R
 witness <fixy/os/Fs.h> deleted | fixy::fs::RootDoor | fixy::fs::RootDoor{}
 witness <fixy/os/Fs.h> private | fixy::fs::RootKey<fixy::fs::read_root_rights> | fixy::fs::RootKey<fixy::fs::read_root_rights>{forge::rvalue<foundation::os::RootSlot>(), forge::rvalue<foundation::os::RootPlanId>()}
 witness <fixy/os/Fs.h> private | fixy::fs::RootedPath<fixy::fs::read_root_rights> | fixy::fs::RootedPath<fixy::fs::read_root_rights>{forge::rvalue<foundation::os::RootSetRef>(), forge::rvalue<foundation::os::RootSlot>(), forge::rvalue<foundation::os::PathText<4096>>()}
+# A proc root comes only from the proc root of a set, and its borrow only from
+# a proc root, so no other directory stands in for the proc root of a link.
+witness <fixy/os/Fs.h> private | fixy::fs::ProcRoot | fixy::fs::ProcRoot{forge::rvalue<fixy::fs::RootHandle<fixy::fs::proc_root_rights>>()}
+witness <fixy/os/Fs.h> private | fixy::fs::ProcRootRef | fixy::fs::ProcRootRef{forge::rvalue<fixy::fs::ProcRootDirectoryRef>()}
 # The bits of openat2 come into an open word only through its door, so no
 # caller builds the word with OPENAT2_REGULAR from two halves.
 witness <foundation/os/OpenFlags.h> private | foundation::os::OpenHowFlags | foundation::os::OpenHowFlags{forge::rvalue<std::uint32_t>(), forge::rvalue<std::uint32_t>()}
