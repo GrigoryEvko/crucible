@@ -4,6 +4,7 @@
 
 #include <foundation/core/LendTable.h>
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
@@ -246,5 +247,22 @@ static_assert(!::foundation::core::holds_row<TemporaryDirectory>(::foundation::c
                                                                  ::foundation::core::StorageMark::owns_its_storage,
                                                                  ::foundation::core::LendStep::storage_stays,
                                                                  ::foundation::core::LendRule::agrees));
+
+// A body of a read of a framed log gives a value.  A body that gives the View
+// of the buffer of the read would name storage that ends with the read, so
+// the private read door of the framed log refuses it.
+struct GivesTheCount final {
+    [[nodiscard]] std::size_t operator()(::foundation::core::View<std::byte const> bytes) const noexcept {
+        return bytes.size();
+    }
+};
+struct GivesTheView final {
+    [[nodiscard]] ::foundation::core::View<std::byte const>
+    operator()(::foundation::core::View<std::byte const> bytes) const noexcept {
+        return bytes;
+    }
+};
+static_assert(FrameReadBody<GivesTheCount> && FrameReadBody<GivesTheCount&>);
+static_assert(!FrameReadBody<GivesTheView> && !FrameReadBody<GivesTheView&>);
 
 }  // namespace fixy::fs::detail::fs_surface_invariants

@@ -4266,6 +4266,15 @@ struct FrameScan {
     FileOffset size{0};
 };
 
+// A body of a read of a framed log: it reads a View of the bytes of a buffer
+// of the door, and its result holds no borrow (HoldsNoBorrow of
+// foundation/core/Choice.h).  The buffer ends with the read, so a View or a
+// Ref of its bytes in the result would name storage that ended.
+template <class Body>
+concept FrameReadBody = ::foundation::linear::LentCall<Body&, ::foundation::core::View<std::byte const>>
+                     && ::foundation::core::HoldsNoBorrow<
+                            ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>>;
+
 // The doors of the framed log.
 class FramedLogDoor;
 
@@ -4439,10 +4448,12 @@ private:
     // read into a buffer of Bytes bytes.  The caller keeps wanted at most
     // Bytes.  A read that gives fewer bytes than wanted gives eio, and body
     // does not run.  The buffer stays in the call, so no array of bytes moves
-    // through a Result.  The body of the read stays out of line
+    // through a Result, and the result of body holds no borrow of the buffer
+    // (FrameReadBody).  The body of the read stays out of line
     // (CRUCIBLE_NOINLINE): a copy inlined through read_frames_at gives a false
     // maybe-uninitialized warning in the ThreadSanitizer build of GCC 16.
     template <std::size_t Bytes, class Ctx, class Body>
+        requires FrameReadBody<Body>
     CRUCIBLE_NOINLINE [[nodiscard]] static ::foundation::core::Result<
         ::foundation::linear::lent_result_t<Body&, ::foundation::core::View<std::byte const>>, ::foundation::os::Errno>
     read_with_(Ctx const& ctx, FileOf<read_only> const& reader, FileOffset at, std::size_t wanted,
