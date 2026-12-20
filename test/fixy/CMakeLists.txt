@@ -9747,6 +9747,11 @@ fixy_test(test_shared_locked)
 # arm, and that a recombined region still describes the storage it started
 # with.
 fixy_test(test_concurrent_spawn)
+# test_concurrent_parallel_for_n runs the loop over a region cut into a count
+# of shards at run time, on waiting parts and on a host: each count cuts by
+# shard_start, and each shard of an element gets one call.
+fixy_test(test_concurrent_parallel_for_n)
+set_tests_properties(test_concurrent_parallel_for_n PROPERTIES PROCESSORS 8)
 # The same parallel_for and pipeline work gives the same bits on the fallback
 # facts before the load of the host facts and on the facts of this host.
 fixy_test(test_host_facts_bits)
@@ -9870,6 +9875,15 @@ fixy_neg_compile_test(neg_spawn_parallel_for_body_keeps_its_shard
 fixy_neg_compile_test(neg_spawn_grain_loop_body_keeps_its_range
   "static assertion failed: for_each_grain_range: the body captures .kept. \\(field __kept"
   "type foundation::core::Option<foundation::core::GrainRange<foundation::core::GrainInputs::Run, 64")
+# The loop over a region cut at run time: a body that keeps the run of its
+# shard does not compile, and the place of a shard of one split is no place of
+# a shard of another split.
+fixy_neg_compile_test(neg_spawn_parallel_for_n_body_keeps_its_shard
+  "static assertion failed: mint_parallel_for_n: the body captures .kept. \\(field __kept"
+  "type foundation::core::Option<foundation::core::View<long unsigned int")
+fixy_neg_compile_test(neg_spawn_parallel_for_n_spot_of_another_call
+  "conversion from .ShardSpot<fixy::spawn::"
+  "to non-scalar type .ShardSpot<.anonymous.::OtherSplit>. requested")
 # A loop is the one writer of each cut output, so a named output binds to the
 # deleted twin of cuts().
 fixy_neg_compile_test(neg_spawn_grain_loop_named_cut_output

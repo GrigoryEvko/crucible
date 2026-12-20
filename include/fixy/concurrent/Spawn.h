@@ -35,6 +35,14 @@
 //     that its body gives back.  A rebuild has to consume the thing it
 //     reissues, so no helper mints a parent Permission from nothing.
 //
+//     mint_parallel_for_n takes the count of the shards at run time.  The
+//     region keeps its permission for the call, and the runner lends the run
+//     of shard s, [shard_start(n, shards, s), shard_start(n, shards, s + 1)),
+//     to one body through the key of its frame.  The ViewMut of each shard
+//     carries the name of the split of the call as its brand, so it carries
+//     no index.  The ShardSpot of the shard gives the index and the first
+//     element.  The parts run the shards in ranges, as for a loop of grains.
+//
 //     A body keeps no run of a shard through a capture (rule 9 of
 //     foundation/Closure.h), so the caller holds no second writer after the
 //     join.  One route stays open: a generic body can keep its run in an
@@ -66,9 +74,10 @@
 //     reads the facts of a host that the test gives, so a test runs the
 //     mint under each cache size with no global state.
 //
-//     mint_parallel_for, for_each_grain_range and for_each_cut take the
-//     parts of their loop and a budget.  The parts state the coupling and
-//     give the workers.  independent_parts(host) holds a PoolHost of
+//     mint_parallel_for, mint_parallel_for_n, for_each_grain_range and
+//     for_each_cut take the parts of their loop and a budget.  The parts
+//     state the coupling and give the workers.  independent_parts(host)
+//     holds a PoolHost of
 //     fixy/concurrent/PoolHost.h, whose seats started one time, so the loop
 //     starts no thread.  waiting_parts() gives each part a thread of its
 //     own.  choose_parallel_for_threads gives the count of the workers.
@@ -1078,6 +1087,69 @@ template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whol
 mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                   ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept;
 
+// The count of the shards of a split at run time (mint_parallel_for_n): at
+// least one.
+struct ShardCountTag final {};
+using ShardCount = ::foundation::core::Id<ShardCountTag, std::uint32_t>;
+
+// The place of one shard of mint_parallel_for_n: its index among the shards of
+// the call, and the position of its first element in the region.  Only the
+// runner mints one.  Its type names the split of the call, which the scope
+// brand of the call site gives.  So the place of a shard of one call site is
+// no place of a shard of another call site.
+template <::foundation::brand::IsBrand SplitName>
+class [[nodiscard]] ShardSpot final {
+    std::size_t index_ = 0;
+    std::size_t first_ = 0;
+    // The seal refuses each byte route, so only the runner builds a place.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+
+    constexpr ShardSpot(std::size_t index, std::size_t first) noexcept : index_{index}, first_{first} {}
+
+    friend class ParallelForRunner;
+
+public:
+    [[nodiscard]] constexpr std::size_t index() const noexcept { return index_; }
+    [[nodiscard]] constexpr std::size_t first() const noexcept { return first_; }
+};
+
+namespace detail {
+
+// The name of the split that the gate of mint_parallel_for_n reads: a shard
+// of the call names a split that the call mints, which no clause out here can
+// spell, so the probe names this one, as the gate of mint_parallel_for names
+// the Unsplit name.
+struct ShardProbe final {};
+
+}  // namespace detail
+
+// The call of mint_parallel_for_n: the call of mint_parallel_for with a count
+// of shards at run time, and a body that takes the run of its shard, the
+// ShardSpot of the shard and the run of each input of reads().
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
+concept ParallelForNCall =
+    CtxRunsParts<Parts, Ctx> && perm::CtxAdmitsPermission<Whole, Ctx> && (ReadInputBeside<Inputs, Whole> && ...)
+    && std::is_nothrow_invocable_v<Body&, shard_run_t<T, detail::ShardProbe>, ShardSpot<detail::ShardProbe>,
+                                   read_run_t<Inputs> const&...>;
+
+// The gate of mint_parallel_for_n: the call above, and a body that holds no
+// linear value by value and copies, because a member of the loop calls a copy
+// of the body for each span of shards that it takes, with no consume.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename Body, typename... Inputs>
+concept CtxFitsParallelForN = ParallelForNCall<Ctx, Parts, T, Whole, Brand, Body, Inputs...>
+                           && ::foundation::linear::HoldsNoLinearValue<Body> && std::is_copy_constructible_v<Body>;
+
+// Declared before the runner so that its friend declaration names this mint.
+// The name of the split is the scope brand of the call, so the result goes
+// through scope_result_t of foundation/core/ScopeMint.h.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body,
+          ::foundation::brand::IsBrand SplitName = CRUCIBLE_SCOPE_BRAND>
+    requires CtxFitsParallelForN<Ctx, Parts, T, Whole, Brand, Body, Inputs...>
+[[nodiscard]] ::foundation::core::scope_result_t<SplitName, ::fixy::OwnedRegion<T, Whole, Brand>>
+mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                    ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
+                    Body body) noexcept;
+
 // An output that a loop cuts at the units of its ranges (design notes 7 and
 // 8): a ViewMut, the one writer of its run, a StridedViewMut of a static rank,
 // the one writer of its elements, which the loop cuts on axis 0, or the
@@ -1363,6 +1435,14 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     friend ::fixy::OwnedRegion<T, Whole, Brand>
     mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                       ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs, Body body) noexcept;
+
+    template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs,
+              typename Body, ::foundation::brand::IsBrand SplitName>
+        requires CtxFitsParallelForN<Ctx, Parts, T, Whole, Brand, Body, Inputs...>
+    friend ::foundation::core::scope_result_t<SplitName, ::fixy::OwnedRegion<T, Whole, Brand>>
+    mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
+                        Body body) noexcept;
 
     template <::foundation::core::GrainInputs Inputs, std::size_t Grain, typename Ctx, typename Parts, typename T,
               typename SlotBrand, std::size_t SlotExtent, typename... Outs, typename Body>
@@ -1670,6 +1750,93 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                     return shards;
                 });
         }
+    }
+
+    // The state of a loop of mint_parallel_for_n: the run of the region, the
+    // count of its shards, as grains of one shard each, the runs of the
+    // inputs, and the body.  It lives in the frame of run_n_, which waits
+    // until each span ended.  Shard s holds the elements [shard_start(n,
+    // shards, s), shard_start(n, shards, s + 1)), and the words of the ranges
+    // give each shard to one span, so no two members write one element.  So
+    // the state states shareable{}, as the state of a grain loop does.
+    template <class T, class SplitName, class Body, class Runs>
+    struct[[= ::foundation::transfer::shareable{}]] shard_span_loop_ {
+        ::foundation::core::View<T> run{};
+        std::size_t grains = 0;
+        Runs const* runs = nullptr;
+        Body const* body = nullptr;
+    };
+
+    // The shards [first, end) of a loop of mint_parallel_for_n: a copy of the
+    // body gets the run of each shard of the span, as a ViewMut with the name
+    // of the split as its brand, through the key of its frame, beside the
+    // ShardSpot of the shard and the run of each input.  A shard of no element
+    // gets no call.  Complexity: O(end - first), and the cost of each body.
+    template <class T, class SplitName, class Body, class Runs>
+    static void run_span_(shard_span_loop_<T, SplitName, Body, Runs> const& loop, std::size_t first,
+                          std::size_t end) noexcept {
+        namespace core = ::foundation::core;
+        if (first == end) return;
+        Body body = *loop.body;
+        auto const& [... inputs] = *loop.runs;
+        std::size_t const elements = loop.run.size();
+        for (std::size_t shard = first; shard < end; ++shard) {
+            std::size_t const begin = core::shard_start(elements, loop.grains, shard);
+            std::size_t const stop = core::shard_start(elements, loop.grains, shard + 1);
+            if (begin == stop) continue;
+            core::View<T> const part = span_window_(loop.run, begin, stop);
+            ShardSpot<SplitName> const spot{shard, begin};
+            if constexpr (std::is_const_v<T>) {
+                static_cast<void>(::foundation::linear::call_lent(body, part, spot, inputs...));
+            } else {
+                static_cast<void>(::foundation::linear::call_lent(
+                    body, core::ViewMut<T, SplitName>{core::ParallelForFrameKeyDoor::key_(), part}, spot, inputs...));
+            }
+        }
+    }
+
+    // The body of mint_parallel_for_n.  The checks of the elements, of the
+    // body and of the inputs are those of mint_parallel_for.  The region keeps
+    // its permission for the call, and the runner reads its run through the key
+    // of its frame and lends the run of each shard to one body.  The parts and
+    // the budget give the count of the ranges of the shards, as for a grain
+    // loop (design note 7), and the region comes back whole after each span
+    // ended.
+    template <typename SplitName, typename Ctx, typename Parts, typename T, typename Whole, typename Brand,
+              typename... Inputs, typename Body>
+    [[nodiscard]] static ::fixy::OwnedRegion<T, Whole, Brand>
+    run_n_(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+           ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> const& inputs,
+           Body& body) noexcept {
+        CRUCIBLE_PRE(shards.raw() >= 1);
+        check_elements_<T>();
+        constexpr ::foundation::closure::ClosureVerdict verdict =
+            ::foundation::closure::check_closure(^^Body, parallel_for_body_policy<T>, "mint_parallel_for_n");
+        static_assert(verdict.is_admitted(), verdict);
+        auto const runs = open_inputs_(inputs, std::index_sequence_for<Inputs...>{});
+        check_inputs_apart_<T, Inputs...>(runs, ::fixy::mint_borrowed(region), std::index_sequence_for<Inputs...>{});
+        using Runs = std::remove_cvref_t<decltype(runs)>;
+        if constexpr (detail::is_shard_element_(^^T) && verdict.is_admitted()) {
+            using Loop = shard_span_loop_<T, SplitName, Body, Runs>;
+            Loop const loop{
+                .run = frame_run_(::foundation::core::ParallelForFrameKeyDoor::key_(), region),
+                .grains = shards.raw(),
+                .runs = &runs,
+                .body = &body,
+            };
+            std::size_t const ranges = count_loop_ranges(parts, budget, shards.raw());
+            if (ranges <= 1) {
+                run_span_(loop, 0, shards.raw());
+            } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+                run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
+                    ctx, loop, ranges, parts.options())
+                    .expect("mint_parallel_for_n: no thread of the ranges started.  The ranges wait on each other, "
+                            "so they cannot run one after another on the calling thread");
+            } else {
+                run_spans_on_host_(ctx, parts, loop, ranges);
+            }
+        }
+        return std::move(region);
     }
 
     // The state of a grain loop (design note 7): the run, the count of its
@@ -2166,6 +2333,36 @@ template <std::size_t N, typename Ctx, typename Parts, typename T, typename Whol
 void mint_parallel_for(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
                        ::fixy::OwnedRegion<T, Whole, Brand>&& region, Reads<Inputs...> inputs,
                        Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+
+// The loop over a region cut into a count of shards at run time: shard s
+// holds the elements [shard_start(n, shards, s), shard_start(n, shards,
+// s + 1)), and its body gets the run of the shard and its ShardSpot, beside
+// the run of each input of reads().  The parts and the budget give the count
+// of the ranges of the shards, as for for_each_grain_range (design note 7):
+// waiting parts run each range on a thread of its own, and independent parts
+// run one call of the ranges on the host, with the caller as a member, whose
+// members take spans of whole shards.  The call returns the region whole once
+// each shard has run its body.  mint_parallel_for keeps a count of shards in
+// its type for a small fixed count, such as the two sides of a protocol.
+// Complexity: O(shards) on the members, and the cost of each body.
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body,
+          ::foundation::brand::IsBrand SplitName>
+    requires CtxFitsParallelForN<Ctx, Parts, T, Whole, Brand, Body, Inputs...>
+[[nodiscard]] ::foundation::core::scope_result_t<SplitName, ::fixy::OwnedRegion<T, Whole, Brand>>
+mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                    ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
+                    Body body) noexcept {
+    ::foundation::linear::lend_kept(body);
+    return ParallelForRunner::run_n_<SplitName>(ctx, parts, budget, std::move(region), shards, inputs, body);
+}
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+template <typename Ctx, typename Parts, typename T, typename Whole, typename Brand, typename... Inputs, typename Body>
+    requires ParallelForNCall<Ctx, Parts, T, Whole, Brand, Body, Inputs...> && ::foundation::core::LinearBody<Body>
+void mint_parallel_for_n(Ctx const& ctx, Parts parts, ::fixy::concurrent::WorkBudget budget,
+                         ::fixy::OwnedRegion<T, Whole, Brand>&& region, ShardCount shards, Reads<Inputs...> inputs,
+                         Body body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The loop over the grains of a plan (design note 7).  The call checks the
 // run, the slots and each cut output one time, on the calling thread, and
