@@ -1178,6 +1178,11 @@ struct BoxState {
 
     [[nodiscard]] static constexpr BoxState emptied(BoxState const& /*state*/) noexcept { return BoxState{}; }
 
+    // The emptied state, and only it, holds no object, because each mint
+    // builds the object in storage that it holds (the emptied niche of
+    // foundation/core/Owner.h).
+    [[nodiscard]] static constexpr bool is_emptied(BoxState const& state) noexcept { return state.object == nullptr; }
+
     // Ends the object and gives its storage back.  A unit where T is only
     // declared gets one error here, and no error of the size or the
     // destructor of T.
@@ -1660,6 +1665,19 @@ public:
     template <class Authority>
     [[nodiscard]] explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
         : Core{State{claimed_(std::move(word).detach_())}} {}
+
+    // The empty value of an Option of a Box: no object, with the key that
+    // only the storage of an Option builds (the emptied niche of
+    // foundation/core/Owner.h).  The Box has no public default constructor,
+    // so a caller holds an empty Box only after a move or a consume.
+    constexpr explicit Box(emptied_key<Box> const& /*key*/) noexcept {}
+
+    // True when the Box holds no object: the empty value of an Option of a
+    // Box, with the key that only the storage of an Option builds.  The test
+    // is the statement of the state on the state of this Box.
+    [[nodiscard]] constexpr bool is_emptied(emptied_key<Box> const& /*key*/) const noexcept {
+        return State::is_emptied(this->state_);
+    }
 
     // Gives the object to a word of the authority of the key, and the Box
     // then holds no object (the word of a Box).  A Box that holds no object

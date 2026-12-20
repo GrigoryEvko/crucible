@@ -1170,6 +1170,27 @@ namespace {
     fixy::Option<foundation::AlignedBytes<64>> const ended{std::move(held)};
 }
 
+// The test of an Option of a Box is the null test of the address of its
+// object.  The emptied state of the Box is the empty value of the Option (the
+// emptied niche of foundation/core/Owner.h), so the Option holds no tag.
+[[gnu::used]] bool box_option_is_some(fixy::Option<fixy::Box<Payload>> const& held) noexcept { return held.is_some(); }
+
+// The move assignment of an Option of a Box is the move assignment of the
+// Box: the address of the source, the null address in the source, the old
+// address of the target, the new address in the target, and the test of the
+// old address with a call of the release door.  The Option adds no tag.
+[[gnu::used]] void box_option_move(fixy::Option<fixy::Box<Payload>>& target,
+                                   fixy::Option<fixy::Box<Payload>>& source) noexcept {
+    target = std::move(source);
+}
+
+// The end of an Option of a Box that the caller gives is the take of the
+// address, the null address in the source, and the test of the address with
+// a call of the release door.
+[[gnu::used]] void box_option_end(fixy::Option<fixy::Box<Payload>>& held) noexcept {
+    fixy::Option<fixy::Box<Payload>> const ended{std::move(held)};
+}
+
 // ── Ref, Choice and Report ──────────────────────────────────────────────────
 
 [[gnu::used]] std::uint32_t box_read(fixy::Box<Payload>& box) noexcept { return box->value; }
@@ -1521,12 +1542,8 @@ namespace {
 
 // is_some_and of an owning Option: the borrow match counts its lend in the
 // plain lend count of the slot, with no locked instruction.
-[[gnu::used]] bool option_owning_is_some_and(fixy::Option<fixy::Box<Payload>> const& option,
-                                             std::uint32_t limit) noexcept {
-    return option.is_some_and([limit](fixy::Box<Payload> const& boxed) noexcept {
-        return foundation::core::with_view(boxed,
-                                           [limit](Payload const& payload) noexcept { return payload.value < limit; });
-    });
+[[gnu::used]] bool option_owning_is_some_and(fixy::Option<MovedWord> const& option, std::uint64_t limit) noexcept {
+    return option.is_some_and([limit](MovedWord const& word) noexcept { return word.value < limit; });
 }
 
 [[gnu::used]] bool option_is_none_or(fixy::Option<std::uint32_t> const& option, std::uint32_t limit) noexcept {
@@ -2885,9 +2902,36 @@ struct RawByteWindow final {
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }
 
-[[gnu::used]] bool option_owning_is_some_and_raw(std::optional<std::unique_ptr<Payload>> const& option,
-                                                 std::uint32_t limit) noexcept {
-    return option.has_value() && (*option)->value < limit;
+// The raw form of an Option of a Box: the address of its object, with the
+// null address for no object.
+struct RawBox final {
+    Payload* object;
+};
+
+[[gnu::used]] bool box_option_is_some_raw(RawBox const& held) noexcept { return held.object != nullptr; }
+
+// The raw move assignment of a Box: the source address, the null address in
+// the source, the old target address, the new target address, and the
+// release of the old object.  The release is a call that the compiler cannot
+// see (hold_block), so the raw form keeps its test and its call.
+[[gnu::used]] void box_option_move_raw(RawBox& target, RawBox& source) noexcept {
+    RawBox const taken = source;
+    source = RawBox{nullptr};
+    RawBox const held = target;
+    target = taken;
+    if (held.object != nullptr) hold_block(held.object);
+}
+
+// The raw end of a Box that the caller gives: the take of the address, the
+// null address in the source, and the release of the object, as above.
+[[gnu::used]] void box_option_end_raw(RawBox& held) noexcept {
+    RawBox const taken = held;
+    held = RawBox{nullptr};
+    if (taken.object != nullptr) hold_block(taken.object);
+}
+
+[[gnu::used]] bool option_owning_is_some_and_raw(std::optional<MovedWord> const& option, std::uint64_t limit) noexcept {
+    return option.has_value() && option->value < limit;
 }
 
 // The raw holder of an object of the whole process: its storage and the

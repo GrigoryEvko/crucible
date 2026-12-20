@@ -136,8 +136,11 @@
 // builds an emptied owner or tests it through the two doors.  The core names
 // no friend for the niche.  An owner that opts in gives no public default
 // constructor, so a caller holds an emptied owner only after a move.  The
-// form also asks that the owner is a bare owner whose end runs no code of a
-// caller.
+// form also asks that the owner is a bare owner.  Its move then runs no code
+// of a caller, and its end and its assignment run such code only after the
+// core writes the emptied state or the new state, by the order above.  So
+// code of an element that reaches the Option reads it as empty, or as its
+// new value.  A linear owner keeps the owning form of its Option.
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>

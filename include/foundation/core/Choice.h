@@ -62,11 +62,12 @@
 //            is the state "no value".
 //   emptied  The payload is an owner on the core of foundation/core/Owner.h
 //            whose emptied state is the empty value (the emptied niche of
-//            that header), such as a block of bytes.  The Option holds the
-//            owner alone and has its size.  Its move, its assignment and its
-//            end are those of the owner, so a move leaves the source empty,
-//            and is_some() is one test of the state, such as the null test of
-//            a storage word.
+//            that header), such as a block of bytes or a Box.  The Option
+//            holds the owner alone and has its size.  Its move, its
+//            assignment and its end are those of the owner, so a move leaves
+//            the source empty, and is_some() is one test of the state, such
+//            as the null test of a storage word.  A linear owner takes the
+//            owning form.
 //   plain    A payload with no niche whose copy, move and end are those of
 //            its bytes.  The Option holds the payload and a tag, in the
 //            layout of a plain Result.  Its copy, move and end are those of
@@ -1221,13 +1222,14 @@ concept GivesEmptiedDoors =
 
 // A payload of the emptied form (the emptied niche of foundation/core/Owner.h):
 // a bare owner whose state states is_emptied, which gives the two doors of the
-// niche, whose end runs no code of a caller, and which a holder can drop.  The
-// move of a bare owner runs no such code either.  So each event of the Option
-// is the event of the owner, and no code of a caller runs while the Option is
-// in the middle of one.
+// niche, and which a holder can drop.  Each event of the Option is the event
+// of the owner.  The move of a bare owner runs no code of a caller.  Its end
+// and its assignment run such code, such as the end of the object of a Box,
+// only after the core writes the emptied state or the new state.  So such code
+// reads the Option as empty or as its new value, and no code of a caller runs
+// while the Option is in the middle of an event.
 template <class T>
-concept EmptiedNichePayload =
-    BareOwner<T> && StatesEmptiedOwner<T> && GivesEmptiedDoors<T> && !EndRunsCode<T> && DroppablePayload<T>;
+concept EmptiedNichePayload = BareOwner<T> && StatesEmptiedOwner<T> && GivesEmptiedDoors<T> && DroppablePayload<T>;
 
 // The value of a Result of an operation that gives no value.
 struct Unit final {
@@ -2287,20 +2289,21 @@ struct AlternativeAt final {
 // not complete while its form is chosen.  An owner whose state states
 // is_emptied takes the emptied form, and the test of the statement lists no
 // member (StatesEmptiedOwner), so only such an owner pays for the walks of the
-// payload concept.  An owner that states it and fails the concept is an error,
-// and does not fall back to the owning form.
+// payload concept.  A linear owner, such as a Box of a linear payload, takes
+// the owning form, whose flag ends the process at the end of a full Option.
+// Each other owner that states it and fails the concept is an error, and does
+// not fall back to the owning form.
 template <class T>
 consteval OptionForm option_form_for() noexcept {
     if constexpr (!UndeclaredNicheOf<T>) {
         return OptionForm::niche;
     } else if constexpr (PlainPayload<T>) {
         return OptionForm::plain;
-    } else if constexpr (StatesEmptiedOwner<T>) {
+    } else if constexpr (StatesEmptiedOwner<T> && DroppablePayload<T>) {
         static_assert(EmptiedNichePayload<T>,
                       "an owner whose state states is_emptied takes the emptied form of its Option, so it is a bare "
-                      "owner whose end runs no code of a caller, a holder can drop it, and it gives the constructor "
-                      "and the test of its emptied value with an emptied_key (the emptied niche of "
-                      "foundation/core/Owner.h)");
+                      "owner, and it gives the constructor and the test of its emptied value with an emptied_key "
+                      "(the emptied niche of foundation/core/Owner.h)");
         return OptionForm::emptied;
     } else {
         return OptionForm::owning;
@@ -2441,10 +2444,11 @@ class EmptiedRead final {
 // The move, the move assignment and the end of the slot are those of the
 // owner: a move leaves the emptied state in the source, which reads as empty,
 // and the assignment releases the old state after it takes the new one, as
-// the core orders it.  The move and the end of the owner run no code of a
-// caller (EmptiedNichePayload), so no such code reaches the slot in the
-// middle of a change.  The slot counts no lend, as the owner alone counts
-// none: the arm gate of a borrow match (call_arm of
+// the core orders it.  The move of the owner runs no code of a caller, and
+// its end and its assignment run such code only after the core writes the
+// emptied state or the new state (EmptiedNichePayload), so no such code
+// reaches the slot in the middle of a change.  The slot counts no lend, as
+// the owner alone counts none: the arm gate of a borrow match (call_arm of
 // foundation/core/DoorGates.h) refuses an arm that reaches a writer of an
 // Option of this type, and a static Option is outside that gate, as a static
 // owner is.  So the emptied form has no loop and no Ref of its payload,
@@ -2586,16 +2590,45 @@ public:
     }
 };
 
+namespace detail {
+
+// An owner of the emptied form that gives a frame part: the object of a Box,
+// which the friend frame_object_ of the owner gives with the key of the frame
+// doors.  The frame door of its Option lends the part in place of the owner.
+// An arm then writes the part and cannot move or reset the owner, so the
+// state of the Option holds while the arm runs.
+template <class T>
+concept GivesFramePart =
+    option_form_of<T> == OptionForm::emptied && requires(FrameKey const& key, T& owner) { frame_object_(key, owner); };
+
+// The type that the frame door of an Option of T lends: the frame part of an
+// owner that gives one, and T for each other payload.
+template <class T>
+struct OptionFramePart {
+    using type = T;
+};
+template <GivesFramePart T>
+struct OptionFramePart<T> {
+    using type = std::remove_reference_t<decltype(frame_object_(std::declval<FrameKey const&>(), std::declval<T&>()))>;
+};
+template <class T>
+using option_frame_part_t = typename OptionFramePart<T>::type;
+
+}  // namespace detail
+
 // The callables of the frame door of an Option: on_some takes the RefMut of
-// the payload, on_none takes nothing, each with no throw, and the two give one
-// type.  A linear payload has no frame door, because an arm could move the
-// payload out through the RefMut and leave the Option full.  The door reads
-// the niche of the payload in its body (Option::with_mut).
+// the payload, or of the frame part of an emptied owner that gives one,
+// on_none takes nothing, each with no throw, and the two give one type.  A
+// linear payload has no frame door, because an arm could move the payload out
+// through the RefMut and leave the Option full.  The door reads the niche of
+// the payload in its body (Option::with_mut).
 template <class T, class OnSome, class OnNone, class Brand>
-concept OptionFrameCallables = DroppablePayload<T> && ::foundation::linear::LentNothrowCall<OnSome&&, RefMut<T, Brand>>
-                            && ::foundation::linear::LentNothrowCall<OnNone&&>
-                            && std::same_as<::foundation::linear::lent_result_t<OnSome&&, RefMut<T, Brand>>,
-                                            ::foundation::linear::lent_result_t<OnNone&&>>;
+concept OptionFrameCallables =
+    DroppablePayload<T>
+    && ::foundation::linear::LentNothrowCall<OnSome&&, RefMut<detail::option_frame_part_t<T>, Brand>>
+    && ::foundation::linear::LentNothrowCall<OnNone&&>
+    && std::same_as<::foundation::linear::lent_result_t<OnSome&&, RefMut<detail::option_frame_part_t<T>, Brand>>,
+                    ::foundation::linear::lent_result_t<OnNone&&>>;
 
 // The gates of the arms of a frame door of a sum, which read the captures of
 // each arm and no call of it: no arm holds a linear value by value
@@ -3070,8 +3103,11 @@ public:
     // RefMut bypasses the test of Option::some, so a niche payload takes the
     // door only when its niche states that no door of T builds the empty
     // value.  The body reads the niche, as the choice of a cursor did, so no
-    // constraint reads the open template niche.  The brand comes after the
-    // deduced arms and a pack, so no caller names it.  One branch.
+    // constraint reads the open template niche.  An emptied Option of an
+    // owner that gives a frame part, such as a Box, lends the part: on_some
+    // gets the RefMut of the object, so it writes the object, and it cannot
+    // move or reset the Box (detail::GivesFramePart).  The brand comes after
+    // the deduced arms and a pack, so no caller names it.  One branch.
     template <class OnSome, class OnNone, class... Refused, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires NamesNoArgument<Refused...> && OptionFrameArms<T, OnSome, OnNone, Fresh>
     [[= ::foundation::linear::borrow_match{}]] constexpr scope_result_t<Fresh,
@@ -3081,14 +3117,21 @@ public:
                       "Option::with_mut: a write through the RefMut can write the empty value of the niche of the "
                       "payload, and a full Option would then read as empty.  State is_niche_empty_never_built in the "
                       "payload, or match the Option and build a new one");
-        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied,
+        static_assert(detail::option_form_of<T> != detail::OptionForm::emptied || detail::GivesFramePart<T>,
                       "Option::with_mut: a move or a reset of the owner through the RefMut writes its emptied state, "
                       "and a full Option would then read as empty.  Take the owner with take(), change it, and fill "
                       "the Option again");
         if (!slot_.holds_()) return ::foundation::linear::call_lent(static_cast<OnNone&&>(on_none));
         [[maybe_unused]] auto const lend = slot_.lend_();
-        return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some),
-                                            RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
+        if constexpr (detail::GivesFramePart<T>) {
+            return ::foundation::core::call_arm(
+                *this, static_cast<OnSome&&>(on_some),
+                RefMut<detail::option_frame_part_t<T>, Fresh>{
+                    ChoiceFrameKeyDoor::key_(), frame_object_(ChoiceFrameKeyDoor::key_(), slot_.payload_())});
+        } else {
+            return ::foundation::core::call_arm(*this, static_cast<OnSome&&>(on_some),
+                                                RefMut<T, Fresh>{ChoiceFrameKeyDoor::key_(), slot_.payload_()});
+        }
     }
 
     // Arms that pass the gates and are no arms of the door bind to this

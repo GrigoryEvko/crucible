@@ -1016,6 +1016,25 @@ PROBES: tuple[Probe, ...] = (
         calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
+        "box_option_is_some",
+        "is_some of an Option of a Box is the null test of the address of the object of the raw Box, because the "
+        "emptied state of the Box is the empty value of the Option, so the Option holds the address alone and no tag",
+    ),
+    Probe(
+        "box_option_move",
+        "the move assignment of an Option of a Box is the raw move of an address: the address of the source, the "
+        "null address in the source, the old address of the target and the new address in the target, and the test "
+        "of the old address with a call of the release door in place of the raw release.  The Option adds no tag "
+        "and no lend count",
+        calls=("foundation::core::detail::heap_release_",),
+    ),
+    Probe(
+        "box_option_end",
+        "the end of an Option of a Box that the caller gives is the raw take of an address, the null address in the "
+        "source, and the test of the address with a call of the release door in place of the raw release",
+        calls=("foundation::core::detail::heap_release_",),
+    ),
+    Probe(
         "box_read",
         "A read through the dereference of a Box adds one test and one branch to a call of the fatal exit",
         checks=("fatal",),
@@ -1241,9 +1260,9 @@ PROBES: tuple[Probe, ...] = (
     Probe("option_is_some_and", "is_some_and of an Option is the code of the borrow match whose empty arm gives false"),
     Probe(
         "option_owning_is_some_and",
-        "is_some_and of an owning Option is the test of the tag, a plain step up of the lend count of the slot with "
-        "its test of the largest count, the test of the address of the Box, the read and a plain step down.  It has "
-        "no locked instruction, as the raw match of an optional of a unique_ptr has none",
+        "is_some_and of an owning Option of a word that only moves is the test of the tag, a plain step up of the "
+        "lend count of the slot with its test of the largest count, the read and a plain step down.  It has no locked "
+        "instruction, as the raw match of an optional of the word has none",
         checks=("fatal",),
         branches=True,
     ),

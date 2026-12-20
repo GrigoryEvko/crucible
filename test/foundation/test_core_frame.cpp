@@ -197,8 +197,9 @@ void test_fixed_list() {
 
 // The frame door of an Option runs the arm of its state in place.  A full
 // Option gives the RefMut of its payload, and an empty Option runs on_none.
-// An owning Option keeps a Box, and the arm writes the boxed object through
-// the RefMut of the Box.
+// An Option of a Box holds the Box alone (the emptied form of
+// foundation/core/Choice.h), and its frame door lends the object of the Box,
+// so the arm writes the object and cannot move or reset the Box.
 void test_option() {
     Option<int> full = ::foundation::core::some(41);
     full.with_mut([](auto value) noexcept { *value += 1; }, [] noexcept { CRUCIBLE_TEST_ASSERT(kTest, false); });
@@ -209,16 +210,15 @@ void test_option() {
     Option<::foundation::core::Box<int>> boxed =
         ::foundation::core::some(::foundation::core::mint_box<int>(allocation(), 3));
     int const read = boxed.with_mut(
-        [](auto box) noexcept {
-            auto [value, held] = ::foundation::core::with_mut(std::move(*box), [](int& number) noexcept {
-                number *= 7;
-                return number;
-            });
-            *box = std::move(held);
-            return value;
+        [](auto number) noexcept {
+            *number *= 7;
+            return *number;
         },
         [] noexcept { return -1; });
     CRUCIBLE_TEST_ASSERT(kTest, read == 21);
+    CRUCIBLE_TEST_ASSERT(kTest, boxed.is_some_and([](::foundation::core::Box<int> const& box) noexcept {
+        return ::foundation::core::with_view(box, [](int const& number) noexcept { return number == 21; });
+    }));
 }
 
 // The frame door of a Result runs the arm of its state in place, with the

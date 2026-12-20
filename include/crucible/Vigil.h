@@ -704,13 +704,14 @@ public:
         // the store of the region and the record of its event.  The active
         // region belongs to the leases of the producer thread, so the call
         // claims the thread, as load does, and the store reads the region in
-        // the body that lends it.
+        // the body that lends it.  The frame door of the Option of the store
+        // lends the store itself, the object of its Box.
         ::fixy::session::StepId const step{current_step()};
         return with_newest_region_(assert_producer_thread_(),
                                    [&ctx, &held_cipher = cipher_, step](RegionNode const& region) noexcept {
                                        return held_cipher.with_mut(
                                            [&ctx, &region, step](auto cipher) noexcept {
-                                               auto& store = **cipher;
+                                               auto& store = *cipher;
                                                auto open_view = store.mint_open_view(ctx);
                                                const ContentHash hash = store.store(
                                                    ctx, open_view, store.content_addressed(::fixy::to(region)));
@@ -750,7 +751,7 @@ public:
         ::fixy::Option<HeadPosition> head_position = cipher_.with_mut(
             [&ctx, a, &loaded_arena](auto cipher) noexcept -> ::fixy::Option<HeadPosition> {
                 LoadArena arena = ::fixy::mint_box<::fixy::BumpArena<DagArena>>(a, LOAD_BLOCK_BYTES);
-                CRUCIBLE_LET_ELSE(region, load_head_(ctx, a, **cipher, *arena), ::fixy::none);
+                CRUCIBLE_LET_ELSE(region, load_head_(ctx, a, *cipher, *arena), ::fixy::none);
                 HeadPosition const position = arena->position_of(region).expect("the arena of the load made its head");
                 loaded_arena = ::fixy::Option<LoadArena>::some(std::move(arena));
                 return ::fixy::Option<HeadPosition>::some(position);

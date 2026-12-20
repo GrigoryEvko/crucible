@@ -25,7 +25,7 @@ int main() {
     ::foundation::core::Option<::foundation::core::Box<Node>> held =
         ::foundation::core::some(::foundation::core::mint_box<Node>(::foundation::effects::testing::test().alloc));
     ::foundation::core::Option<::foundation::core::Ref<Node, NodeBrand>> kept{::foundation::core::none};
-    held.with_mut([&kept](auto box) noexcept { kept = ::foundation::core::some(::foundation::core::to(**box)); },
+    held.with_mut([&kept](auto node) noexcept { kept = ::foundation::core::some(::foundation::core::to(*node)); },
                   [] noexcept {});
     return kept.is_some() ? 0 : 1;
 }

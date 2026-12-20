@@ -216,10 +216,14 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     // narrowed to the row of a background observe context, because this runs
     // on the region-publishing thread, not the foreground, and a watchdog
     // reads a clock.  The narrowed context keeps the brand of the publish
-    // stage.  The frame door writes the watchdog in place and writes no byte
-    // of wd_, which the foreground can read.  The body captures the four
-    // atomic cells that it writes, and not the Vigil, so it writes no borrow
-    // of its frame into the Vigil.
+    // stage.  The Option wd_ holds the Box of the watchdog alone, and its
+    // frame door lends the watchdog itself, the object of the Box, in place.
+    // So this thread writes the watchdog and the four atomic cells, and no
+    // byte of wd_.  The foreground reads only the word of wd_ (watchdog_enabled),
+    // which the constructor wrote before the thread started, and the four
+    // cells with acquire loads, and it never reaches the watchdog.  The body
+    // captures the four cells, and not the Vigil, so it writes no borrow of
+    // its frame into the Vigil.
     auto const observe_ctx = ctx.in_row<::fixy::BgObserveCtx::row_type>();
     static_assert(
         ::foundation::effects::CtxOfThread<decltype(observe_ctx), ::foundation::effects::brand_of_t<MakeRegionCtx>>,
@@ -227,7 +231,7 @@ void Vigil::on_region_ready(MakeRegionCtx const& ctx, BackgroundThread::PublishS
     wd_.with_mut(
         [&observe_ctx, &last_verdict = wd_last_verdict_, &healthy_count = wd_healthy_count_,
          &downgrade_count = wd_downgrade_count_, &insufficient_count = wd_insufficient_count_](auto watchdog) noexcept {
-            const auto v = (*watchdog)->observe(observe_ctx);
+            const auto v = watchdog->observe(observe_ctx);
             last_verdict.store_release(v);
             switch (v) {
                 case ::crucible::warden::WatchdogVerdict::Healthy:

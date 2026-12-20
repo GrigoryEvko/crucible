@@ -48,6 +48,8 @@
 //   Option, plain or  cursor, as_ref(option)   none (take, fill and replace    none         flow_kind       agrees
 //   niche                                      write in place)
 //   Option, owning    nothing: match, with_mut take, fill, replace             none         run_time_guard  agrees
+//   Option, emptied   nothing: match, with_mut take, fill, replace             none         capture_gate    agrees
+//                     of the frame part
 //   Result, plain     nothing: match           none (a consumer takes an       none         flow_kind       agrees
 //                                              rvalue)
 //   Result, owning    nothing: match           none (a consumer takes an       none         run_time_guard  agrees
@@ -224,9 +226,20 @@ struct FrameScope final {};
 enum class Fault : std::uint8_t {
     broken
 };
+// A word that only moves.  An Option of it takes the owning form.
+struct MovedWord final {
+    std::uint64_t value = 0;
+
+    MovedWord() noexcept = default;
+    MovedWord(MovedWord&&) noexcept = default;
+    MovedWord& operator=(MovedWord&&) noexcept = default;
+    MovedWord(MovedWord const&) = delete("a moved word only moves, so an Option of it takes the owning form");
+    MovedWord& operator=(MovedWord const&) = delete("a moved word only moves");
+};
 using PlainOption = Option<int>;
 using NicheOption = Option<Ref<int, Family>>;
-using OwningOption = Option<Boxed>;
+using OwningOption = Option<MovedWord>;
+using EmptiedOption = Option<Boxed>;
 using PlainResult = Result<int, Fault>;
 using OwningResult = Result<Boxed, Fault>;
 using Sum = OneOf<int, long>;
@@ -434,14 +447,24 @@ static_assert(requires(Table const& table) {
 static_assert(requires(Table& table) { table.reset(); });
 static_assert(holds_row<Table>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
 
-// An Option has three forms.  A plain Option and a niche Option own nothing:
+// An Option has four forms.  A plain Option and a niche Option own nothing:
 // they give a cursor out, and they count no lend.  An owning Option gives no
-// cursor: it lends its payload to an arm and counts the lend.  The free
-// function as_ref(option) of foundation/core/Ref.h is a cell from a read: a
-// concept of this file on it would read an open template.
+// cursor: it lends its payload to an arm and counts the lend.  An emptied
+// Option, such as an Option of a Box, holds its owner alone and counts no
+// lend.  It gives no cursor, and it lends the frame part of its owner, the
+// object of the Box, to an arm.  The arm gate refuses an arm that reaches a
+// writer of the Option, and the kind loan-key-static of the plugin holds the
+// static route (the step capture_gate).  The free function as_ref(option) of
+// foundation/core/Ref.h is a cell from a read: a concept of this file on it
+// would read an open template.
 static_assert(detail::option_form_of<int> == detail::OptionForm::plain);
 static_assert(detail::option_form_of<Ref<int, Family>> == detail::OptionForm::niche);
-static_assert(detail::option_form_of<Boxed> == detail::OptionForm::owning);
+static_assert(detail::option_form_of<MovedWord> == detail::OptionForm::owning);
+static_assert(detail::option_form_of<Boxed> == detail::OptionForm::emptied);
+static_assert(!GivesBorrowOut<EmptiedOption>);
+static_assert(requires(EmptiedOption& option) { option.take(); });
+static_assert(holds_row<EmptiedOption>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
+                                       LendRule::agrees));
 static_assert(!GivesView<PlainOption> && GivesCursor<PlainOption> && !GivesElement<PlainOption>
               && !GivesMaskedElement<PlainOption>);
 static_assert(!GivesView<NicheOption> && GivesCursor<NicheOption> && !GivesElement<NicheOption>
@@ -568,8 +591,8 @@ struct LendRoster final {};
 using Roster =
     LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
                List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Line,
-               Table, PlainOption, NicheOption, OwningOption, PlainResult, OwningResult, Sum, Frame, Windows, Parcel,
-               Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
+               Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult, OwningResult, Sum, Frame,
+               Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

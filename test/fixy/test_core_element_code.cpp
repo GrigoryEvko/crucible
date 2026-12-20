@@ -553,6 +553,7 @@ void test_a_change_by_the_code_of_a_payload_ends_the_process() {
 // holder through a Ref.
 struct ArrayTag final {};
 struct BoxTag final {};
+struct OptionBoxTag final {};
 struct MapTag final {};
 struct LazyTag final {};
 struct LazyCallTag final {};
@@ -651,6 +652,68 @@ struct Holder<BoxTag> final {
     }
 };
 
+// The reads of an empty Option by the end of an object of its Box.
+constinit std::uint32_t empty_options_seen = 0;
+
+template <>
+struct Holder<OptionBoxTag> final {
+    using brand_type = HolderBrand<OptionBoxTag>;
+    using Boxed = core::Box<Ending<OptionBoxTag>>;
+    core::Option<Boxed> held{core::none};
+
+    Holder() noexcept = default;
+    Holder(Holder const&) = delete("an object of the box names its holder");
+    Holder& operator=(Holder const&) = delete("an object of the box names its holder");
+
+    // Puts a new Box of an object that names this holder into the Option.
+    void fill() noexcept { held.fill(core::mint_box<Ending<OptionBoxTag>>(allocation(), core::to(*this))); }
+
+    // Counts an empty Option, and records an object that is not live.
+    void read() const noexcept {
+        ++reads_of_an_owner;
+        if (held.is_none()) ++empty_options_seen;
+        bool const is_live = held.is_none_or([](Boxed const& boxed) noexcept {
+            return core::with_view(boxed, [](Ending<OptionBoxTag> const& end) noexcept { return end.is_live(); });
+        });
+        is_ended_element_seen = is_ended_element_seen || !is_live;
+    }
+};
+
+// Tests that the ends of the objects read their Option count times, found it
+// empty empty_count times and found live objects only, and starts the next case.
+void check_option_reads(std::uint32_t count, std::uint32_t empty_count) {
+    CRUCIBLE_TEST_ASSERT(kTest, empty_options_seen == empty_count);
+    empty_options_seen = 0;
+    check_whole_reads(count);
+}
+
+// An Option of a Box holds the Box alone, for an object whose end runs code.
+// The end of the Option and its clear empty the Box before the object ends, so
+// the end of the object reads the Option through its holder and finds it
+// empty.  An assignment puts the new Box in before the old object ends, so
+// that end finds the new object live.
+void test_the_end_of_an_object_finds_its_option_empty() {
+    using Boxed = Holder<OptionBoxTag>::Boxed;
+    static_assert(core::EndRunsCode<Boxed> && sizeof(core::Option<Boxed>) == sizeof(Boxed));
+    {
+        Holder<OptionBoxTag> holder{};
+        holder.fill();
+    }
+    check_option_reads(1, 1);
+    {
+        Holder<OptionBoxTag> holder{};
+        holder.fill();
+        holder.held = core::Option<Boxed>{core::none};
+        check_option_reads(1, 1);
+        holder.fill();
+        holder.held = core::Option<Boxed>::some(core::mint_box<Ending<OptionBoxTag>>(allocation(), core::to(holder)));
+        check_option_reads(1, 0);
+        CRUCIBLE_TEST_ASSERT(kTest, holder.held.is_some());
+    }
+    check_option_reads(1, 1);
+    ::fixy::check::pass(kTest, "  test_the_end_of_an_object_finds_its_option_empty: PASSED\n");
+}
+
 // The end of an owner empties it before it ends its elements, so the end of each
 // element finds an empty owner.
 void test_the_end_of_an_owner_empties_it_first() {
@@ -748,6 +811,7 @@ int main() {
     test_the_code_of_a_payload_finds_an_empty_option();
     test_a_change_by_the_code_of_a_payload_ends_the_process();
     test_the_end_of_an_owner_empties_it_first();
+    test_the_end_of_an_object_finds_its_option_empty();
     test_the_end_of_a_lazy_of_an_owner_ends_its_value();
     ::fixy::check::pass(kTest, "test_core_element_code: all tests passed\n");
     return 0;

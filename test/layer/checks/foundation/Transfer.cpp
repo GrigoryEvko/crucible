@@ -206,15 +206,27 @@ static_assert(Shareable<MutableAtomic>);
 // char (the lend count), and it states no property.  Two threads cannot write
 // a scalar, so that member makes an owning Option, Result and OneOf not
 // Shareable.  The payload is Shareable, so the count alone refuses.  Each sum
-// is Sendable, and none is Synchronized.  A plain sum and a niche Option hold
-// no count, so they are Shareable.
+// is Sendable, and none is Synchronized.  A plain sum, a niche Option and an
+// emptied Option, such as an Option of a Box, hold no count, so they are
+// Shareable.
 enum class SumRefusal : unsigned char {
     Small,
     Large,
 };
+// A word that only moves.  An Option of it takes the owning form.
+struct MovedWord final {
+    unsigned long value = 0;
+
+    MovedWord() noexcept = default;
+    MovedWord(MovedWord&&) noexcept = default;
+    MovedWord& operator=(MovedWord&&) noexcept = default;
+    MovedWord(MovedWord const&) = delete("a moved word only moves, so an Option of it takes the owning form");
+    MovedWord& operator=(MovedWord const&) = delete("a moved word only moves");
+};
 using OwnedInt = ::foundation::core::Box<int>;
 using CountId = ::foundation::core::Id<struct SumCountTag, unsigned>;
-using OwningOption = ::foundation::core::Option<OwnedInt>;
+using OwningOption = ::foundation::core::Option<MovedWord>;
+using EmptiedOption = ::foundation::core::Option<OwnedInt>;
 using OwningResult = ::foundation::core::Result<OwnedInt, SumRefusal>;
 using OwningOneOf = ::foundation::core::OneOf<OwnedInt, int>;
 using PlainOption = ::foundation::core::Option<int>;
@@ -244,6 +256,8 @@ static_assert(is_refused_by_a_mutable_count(^^OwningOption) && is_refused_by_a_m
               && is_refused_by_a_mutable_count(^^OwningOneOf));
 static_assert(Sendable<PlainOption> && Shareable<PlainOption> && !Synchronized<PlainOption>);
 static_assert(Sendable<NicheOption> && Shareable<NicheOption> && !Synchronized<NicheOption>);
+static_assert(Sendable<EmptiedOption> && Shareable<EmptiedOption> && !Synchronized<EmptiedOption>);
+static_assert(!is_refused_by_a_mutable_count(^^EmptiedOption));
 static_assert(Sendable<PlainResult> && Shareable<PlainResult> && !Synchronized<PlainResult>);
 static_assert(Sendable<PlainOneOf> && Shareable<PlainOneOf> && !Synchronized<PlainOneOf>);
 static_assert(!is_refused_by_a_mutable_count(^^PlainOption) && !is_refused_by_a_mutable_count(^^NicheOption));

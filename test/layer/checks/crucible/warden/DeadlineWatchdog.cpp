@@ -23,8 +23,8 @@ static_assert(!CtxFitsDeadlineWatchdog<ColdInit> && !CtxFitsDeadlineWatchdog<::f
 static_assert(!CtxFitsDeadlineWatchdog<::fixy::HotFgCtx> && !CtxFitsDeadlineWatchdog<int>);
 static_assert(!std::is_constructible_v<DeadlineWatchdog, WatchdogSource, const Policy&>,
               "The constructor is private.  A watchdog comes only from mint_deadline_watchdog.");
-static_assert(sizeof(WatchdogSource) == 2 * sizeof(void*),
-              "The source of a watchdog is the Box of its Senses and the tag of the Option.");
+static_assert(sizeof(WatchdogSource) == sizeof(void*),
+              "The source of a watchdog is the Box of its Senses alone: the empty Box is the empty Option.");
 static_assert(!std::is_convertible_v<const ::crucible::perf::Senses*, WatchdogSource>,
               "A raw pointer is no source.  A source is a Box of a Senses that the watchdog owns, or it is none.");
 static_assert(!std::is_copy_constructible_v<WatchdogSource>,

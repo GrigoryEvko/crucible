@@ -49,6 +49,30 @@ static_assert(std::is_nothrow_move_constructible_v<Box<Hole<8, 8>>>);
 static_assert(!::foundation::linear::is_linear_v<Box<int>> && !::foundation::linear::is_linear_v<Box<OverAligned>>);
 static_assert(!DroppableBoxPayload<Hole<8, 8>> && DroppableBoxPayload<int>);
 
+// An Option of a Box holds the Box alone: the emptied state, with no object,
+// is the empty value of the Option (the emptied niche of
+// foundation/core/Owner.h).  The end of the object can run code, because the
+// core empties the Box before the object ends.  An Option of a Box of a type
+// that is only declared, such as the next node of a list, has the same form.
+// A Box of a linear payload takes the owning form, whose flag ends the process
+// at the end of a full Option.
+struct EndsWithCode {
+    std::uint64_t word = 0;
+    ~EndsWithCode() { word = 0; }
+};
+struct ListNode {
+    Option<Box<ListNode>> next{none};
+};
+static_assert(EndRunsCode<Box<EndsWithCode>> && !EndRunsCode<Box<int>>);
+static_assert(detail::option_form_of<Box<int>> == detail::OptionForm::emptied);
+static_assert(detail::option_form_of<Box<EndsWithCode>> == detail::OptionForm::emptied);
+static_assert(sizeof(Option<Box<int>>) == sizeof(void*) && sizeof(Option<Box<OverAligned>>) == sizeof(void*));
+static_assert(sizeof(Option<Box<EndsWithCode>>) == sizeof(void*));
+static_assert(sizeof(ListNode) == sizeof(void*));
+static_assert(detail::option_form_of<Box<Hole<8, 8>>> == detail::OptionForm::owning);
+// Only the reader of the niche builds the key of the empty Box.
+static_assert(!std::is_default_constructible_v<emptied_key<Box<int>>>);
+
 // No pointer converts to a Box.
 static_assert(!std::is_constructible_v<Box<int>, int*>);
 static_assert(!std::is_convertible_v<int*, Box<int>>);
@@ -758,12 +782,14 @@ inline void check_read_frame_bodies(Box<int>& writer, Box<int> const& reader,
 
 // The family list of the Ref family (plan section 11.5).  Each public member
 // of a type of the family is a shared verb, a language protocol or a name of
-// this list.  Ref and Box have no empty state, so they take the dereference.
+// this list.  Ref and Box have no empty state that a caller reads, so they
+// take the dereference.  The test is_emptied of a Box takes the key that only
+// the storage of an Option builds (the emptied niche).
 inline constexpr TextView ref_names{
     "Ref to as_ref same_object downcast KindFamily KindTagged Box mint_box BumpArena make "
     "array copy_text Slot emplace clear FnRef CallRef Address address_of is_aligned "
     "AddressKey mint_address_key of_null hash lower_by Hole mint_hole BoxWord box_word_key "
-    "release_to_word claim_box is_empty borrow borrow_unchecked BoxCell seal open"};
+    "release_to_word claim_box is_empty is_emptied borrow borrow_unchecked BoxCell seal open"};
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<int const, CheckBrand>, DereferenceProtocol);
 CRUCIBLE_CLOSED_SURFACE(ref_names, Ref<Abstract, CheckBrand>, DereferenceProtocol);
