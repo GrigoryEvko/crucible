@@ -14,6 +14,7 @@
 //
 // A host that refuses ptrace gives a skip.
 
+#include "cipher_root.h"
 #include "cipher_session_log.h"
 
 #include <crucible/Cipher.h>
@@ -260,7 +261,7 @@ TraceLog g_trace_log{};
 
 [[nodiscard]] crucible::CipherOpenResult open_cipher(fixy::TextView root) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
-    return crucible::Cipher::open(ctx, ctx.cap().alloc, fixy::mint_tagged<fixy::tags::source::External>(root));
+    return crucible::test::open_cipher_at(ctx, ctx.cap().alloc, root);
 }
 
 // Opens a new store at root, stores one region, and persists one batch of

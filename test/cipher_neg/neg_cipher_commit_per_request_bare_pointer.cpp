@@ -5,15 +5,14 @@
 // scope the region lives for.  A bare pointer states no scope, so it does
 // not pass even the widest gate.
 
-#include <crucible/Cipher.h>
+#include "../cipher_root.h"
 #include <fixy/Ctx.h>
 #include <foundation/Quarantine.h>
 
 int main() {
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
-    auto cipher = ::crucible::Cipher::open(store_ctx, store_ctx.cap().alloc,
-                                           ::fixy::mint_tagged<::fixy::tags::source::External>(
-                                               ::fixy::TextView{"/tmp/crucible_neg_request_bare_pointer"}))
+    auto cipher = ::crucible::test::open_cipher_at(store_ctx, store_ctx.cap().alloc,
+                                                   ::fixy::TextView{"/tmp/crucible_neg_request_bare_pointer"})
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
 

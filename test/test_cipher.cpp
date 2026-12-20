@@ -1,4 +1,5 @@
 #include "cipher_log_text.h"
+#include "cipher_root.h"
 #include "cipher_session_log.h"
 
 #include <crucible/Cipher.h>
@@ -47,8 +48,7 @@ static auto g_test = ::foundation::effects::testing::test();
         root.append(g_test.alloc, character).expect("the text holds each character of the directory");
     }
     ::foundation::core::HeapText const root_path = ::foundation::core::freeze(std::move(root));
-    return crucible::Cipher::open(store_ctx(), g_test.alloc,
-                                  ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()))
+    return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, root_path.view())
         .expect("the test opens its store");
 }
 
@@ -238,8 +238,7 @@ static void write_object_file(::fixy::TextView root, crucible::ContentHash hash,
     path.append(root).expect("the root of the test fits its path");
     path.append('/').expect("the root of the test fits its path");
     path.append(name).expect("the root of the test fits its path");
-    return crucible::Cipher::open(store_ctx(), g_test.alloc,
-                                  ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+    return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, path.c_text().view())
         .expect("the test opens its store");
 }
 
@@ -643,8 +642,7 @@ static void replace_log(::fixy::fs::DirectoryHandle const& dir, ::fixy::View<std
     path.append(root).expect("the root of the test fits its path");
     path.append('/').expect("the root of the test fits its path");
     path.append(name).expect("the root of the test fits its path");
-    return crucible::Cipher::open(store_ctx(), g_test.alloc,
-                                  ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+    return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, path.c_text().view())
         .is_err_and([reason](crucible::Cipher::OpenError given) noexcept { return given == reason; });
 }
 
@@ -996,8 +994,7 @@ static void test_log_past_the_room_opens(::fixy::TextView root) {
     path.append(root).expect("the root of the test fits its path");
     path.append(::fixy::TextView{"/roomless_log"}).expect("the root of the test fits its path");
     require_in_read_room([&path] noexcept {
-        const auto opened = crucible::Cipher::open(
-            store_ctx(), g_test.alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()));
+        const auto opened = crucible::test::open_cipher_at(store_ctx(), g_test.alloc, path.c_text().view());
         CRUCIBLE_TEST_ASSERT(kTest, opened.is_ok_and([](crucible::Cipher const& cipher) noexcept {
             return cipher.head() == crucible::ContentHash{0x5e00000000000001ULL};
         }));

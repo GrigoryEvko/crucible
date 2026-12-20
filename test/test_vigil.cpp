@@ -63,6 +63,28 @@ using crucible::ShapeHash;
 // takes.
 constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 
+// The key of the store root at the path name under directory, which plan
+// holds as a made root, so the mint of the set makes it.  The set of the plan
+// outlives each Vigil of the store, because the Vigil holds a borrow of it.
+[[nodiscard]] static crucible::Cipher::RootKey plan_store(::fixy::fs::RootPlan& plan, ::fixy::TextView directory,
+                                                          ::fixy::TextView name) {
+    ::foundation::os::PathText<::fixy::kPathBytes> path{};
+    path.append(directory).expect("the store path fits the bound of the path");
+    path.append(name).expect("the store path fits the bound of the path");
+    return plan
+        .add_made<::fixy::fs::directory_rights>(
+            ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+                .expect("the store path is an absolute path"))
+        .expect("the plan holds the store root");
+}
+
+// The Config of a Vigil whose store is the root of key in roots.
+[[nodiscard]] static crucible::Vigil::Config config_of_store(::foundation::os::RootSetRef const& roots,
+                                                             crucible::Cipher::RootKey key) {
+    return crucible::Vigil::Config{.cipher_root =
+                                       ::fixy::some(crucible::Vigil::CipherRoot{.roots = roots, .key = key})};
+}
+
 static crucible::TraceRing::Entry make_entry(SchemaHash schema_hash) {
     crucible::TraceRing::Entry e{};
     e.schema_hash = schema_hash;
@@ -96,15 +118,14 @@ static std::filesystem::path object_path_for(const std::filesystem::path& root, 
     return root / "objects" / std::string(hex, 2) / std::string(hex + 2, 14);
 }
 
-// A store path under /dev/null, which is no directory, gives a Vigil with no
+// A store root under /dev/null, which is no directory, gives a Vigil with no
 // store.  The Vigil reports the reason, and persist gives false.
 static void test_store_that_does_not_open_gives_no_store() {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    crucible::Vigil::Config cfg;
-    for (const char character : ::fixy::TextView{"/dev/null/store"}) {
-        cfg.cipher_path.append(ctx.cap().alloc, character).expect("the store path fits the bound of the path");
-    }
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, std::move(cfg));
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, "/dev/null", "/store");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
     if (vigil.has_store() || static_cast<bool>(vigil.head_hash()) || vigil.persist(ctx)) {
         ::fixy::fatal("a store path under /dev/null gave a Vigil with a store");
     }
@@ -118,22 +139,17 @@ static void test_store_that_does_not_open_gives_no_store() {
 // and writes the report, and it starts no thread and waits for none.
 static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    crucible::Vigil::Config cfg;
-    for (const char character : directory) {
-        cfg.cipher_path.append(ctx.cap().alloc, character).expect("the store path fits the bound of the path");
-    }
-    for (const char character : ::fixy::TextView{"/refused"}) {
-        cfg.cipher_path.append(ctx.cap().alloc, character).expect("the store path fits the bound of the path");
-    }
-    cfg.cipher_path.with_view([&ctx](::fixy::TextView path) {
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, directory, "/refused");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    {
         crucible::Cipher store =
-            crucible::Cipher::open(ctx, ctx.cap().alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path))
-                .expect("the test opens its store");
+            crucible::Cipher::open(ctx, ctx.cap().alloc, set.ref(), key).expect("the test opens its store");
         const auto open_view = store.mint_open_view(ctx);
         store.record_event(ctx, open_view, crucible::ContentHash{0x0123456789ABCDEFULL}, ::fixy::session::StepId{1})
             .expect("the store commits a head that names no object");
-    });
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, std::move(cfg));
+    }
+    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
     if (!vigil.has_store()) ::fixy::fatal("the store of the test does not open");
     const ::fixy::process::ChildReport report =
         ::fixy::process::wait(::fixy::process::spawn_child(ctx,
@@ -163,17 +179,12 @@ static void test_refused_load_reports_its_reason(::fixy::TextView directory) {
 // order check of the store.
 static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView directory) {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    crucible::Vigil::Config cfg;
-    for (const char character : directory) {
-        cfg.cipher_path.append(ctx.cap().alloc, character).expect("the store path fits the bound of the path");
-    }
-    for (const char character : ::fixy::TextView{"/earlier_run"}) {
-        cfg.cipher_path.append(ctx.cap().alloc, character).expect("the store path fits the bound of the path");
-    }
-    cfg.cipher_path.with_view([&ctx](::fixy::TextView path) {
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, directory, "/earlier_run");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    {
         crucible::Cipher store =
-            crucible::Cipher::open(ctx, ctx.cap().alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path))
-                .expect("the test opens its store");
+            crucible::Cipher::open(ctx, ctx.cap().alloc, set.ref(), key).expect("the test opens its store");
         const auto open_view = store.mint_open_view(ctx);
         for (std::uint64_t step = 1; step <= 10; ++step) {
             store
@@ -181,8 +192,8 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
                               ::fixy::session::StepId{step})
                 .expect("the earlier run commits its step");
         }
-    });
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, std::move(cfg));
+    }
+    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
     if (!vigil.has_store()) ::fixy::fatal("the store of the earlier run does not open");
     divrig::feed_one_region(vigil, 0);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
@@ -229,21 +240,13 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
     ::fixy::check::pass(kTest, "  region_hashes_under_the_numerics_of_the_config: PASSED\n");
 }
 
-// The Config of a Vigil whose store is the directory numerics under directory,
-// under the numerics policy.
-[[nodiscard]] static crucible::Vigil::Config config_with_store(::fixy::TextView directory,
+// The Config of a Vigil whose store is the root of key in roots, under the
+// numerics policy.
+[[nodiscard]] static crucible::Vigil::Config config_with_store(::foundation::os::RootSetRef const& roots,
+                                                               crucible::Cipher::RootKey key,
                                                                crucible::NumericsPolicy policy) {
-    crucible::Vigil::Config cfg;
-    for (const char character : directory) {
-        cfg.cipher_path.append(::foundation::effects::testing::test().alloc, character)
-            .expect("the store path fits the bound of the path");
-    }
-    for (const char character : ::fixy::TextView{"/numerics"}) {
-        cfg.cipher_path.append(::foundation::effects::testing::test().alloc, character)
-            .expect("the store path fits the bound of the path");
-    }
-    cfg.numerics = policy;
-    return cfg;
+    return crucible::Vigil::Config{.cipher_root = ::fixy::some(crucible::Vigil::CipherRoot{.roots = roots, .key = key}),
+                                   .numerics = policy};
 }
 
 // A region replays only under the numerics that its content hash folds.  A
@@ -253,9 +256,12 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
 // the replay read no numerics, so the second Vigil replayed the region.
 static void test_region_of_other_numerics_does_not_replay(::fixy::TextView directory) {
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, directory, "/numerics");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
     {
         crucible::Vigil recorder =
-            crucible::mint_vigil(kStartup, config_with_store(directory, crucible::NumericsPolicy{}));
+            crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
         divrig::feed_one_region(recorder, 0);
         crucible::test::flush_and_wait_region_published(kTest, recorder);
         for (uint32_t i = 0; i < divrig::NUM_OPS; i++) {
@@ -268,12 +274,13 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
 
     crucible::NumericsPolicy strict{};
     strict.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-    crucible::Vigil other = crucible::mint_vigil(kStartup, config_with_store(directory, strict));
+    crucible::Vigil other = crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, strict));
     CRUCIBLE_TEST_ASSERT(kTest, other.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
     CRUCIBLE_TEST_ASSERT(kTest, !other.context().is_compiled() && "a region of other numerics must not replay");
     CRUCIBLE_TEST_ASSERT(kTest, !other.is_compiled());
 
-    crucible::Vigil same = crucible::mint_vigil(kStartup, config_with_store(directory, crucible::NumericsPolicy{}));
+    crucible::Vigil same =
+        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
     CRUCIBLE_TEST_ASSERT(kTest, same.load(ctx, ctx.cap().alloc) && "the store gives the region of its head");
     CRUCIBLE_TEST_ASSERT(kTest, same.context().is_compiled() && "the region replays under its own numerics");
     ::fixy::check::pass(kTest, "  region_of_other_numerics_does_not_replay: PASSED\n");
@@ -290,7 +297,11 @@ static void test_region_of_other_numerics_does_not_replay(::fixy::TextView direc
 static void test_repeated_loads_keep_a_bounded_heap(::fixy::TextView directory) {
     constexpr uint32_t kLoads = 2000;
     const ::fixy::TestRunnerCtx ctx{::foundation::effects::testing::test()};
-    crucible::Vigil loader = crucible::mint_vigil(kStartup, config_with_store(directory, crucible::NumericsPolicy{}));
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = plan_store(plan, directory, "/numerics");
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(ctx, plan);
+    crucible::Vigil loader =
+        crucible::mint_vigil(kStartup, config_with_store(set.ref(), key, crucible::NumericsPolicy{}));
     const crucible::VigilFgCtx fg = loader.mint_producer_context();
     for (uint32_t load = 0; load < kLoads; ++load) {
         CRUCIBLE_TEST_ASSERT(ctx, loader.load(ctx, ctx.cap().alloc));
@@ -394,19 +405,23 @@ int main() {
     char* dir = mkdtemp(tmpdir);
     CRUCIBLE_TEST_ASSERT(kTest, dir != nullptr);
 
-    // The text of the path copies each character of the directory.
-    crucible::Vigil::Config cfg;
+    // The text of the path copies each character of the directory, and the
+    // store of the Vigil below is the directory itself.
+    ::fixy::GrowText directory = ::fixy::mint_grow_text(::fixy::kPathBytes);
     for (std::size_t index = 0; dir[index] != '\0'; ++index) {
-        cfg.cipher_path.append(::foundation::effects::testing::test().alloc, dir[index])
+        directory.append(::foundation::effects::testing::test().alloc, dir[index])
             .expect("the directory fits the bound of the path");
     }
-    cfg.cipher_path.with_view([](::fixy::TextView path) {
+    ::fixy::fs::RootPlan plan{};
+    crucible::Cipher::RootKey const key = directory.with_view([&plan](::fixy::TextView path) {
         test_refused_load_reports_its_reason(path);
         test_store_of_an_earlier_run_takes_a_later_step(path);
         test_region_of_other_numerics_does_not_replay(path);
         test_repeated_loads_keep_a_bounded_heap(path);
+        return plan_store(plan, path, "");
     });
-    crucible::Vigil vigil = crucible::mint_vigil(kStartup, std::move(cfg));
+    const ::foundation::os::RootSet set = ::fixy::fs::mint_test_root_set(kTest, plan);
+    crucible::Vigil vigil = crucible::mint_vigil(kStartup, config_of_store(set.ref(), key));
 
     CRUCIBLE_TEST_ASSERT(kTest, !vigil.is_compiled());
     CRUCIBLE_TEST_ASSERT(kTest, vigil.current_step() == 0);
@@ -450,7 +465,7 @@ int main() {
     // The store writes and flushes files, so persist takes a context whose row
     // admits IO and Block.
     const bool persisted = vigil.persist(::fixy::TestRunnerCtx{::foundation::effects::testing::test()});
-    CRUCIBLE_TEST_ASSERT(kTest, persisted && "persist() must succeed with a cipher_path set");
+    CRUCIBLE_TEST_ASSERT(kTest, persisted && "persist() must succeed with a store root");
     CRUCIBLE_TEST_ASSERT(kTest, static_cast<bool>(vigil.head_hash()) && "Cipher HEAD must be non-zero after persist()");
     CRUCIBLE_TEST_ASSERT(kTest, std::filesystem::exists(object_path)
                                     && "foreground persist() must be the direct Cipher object writer");

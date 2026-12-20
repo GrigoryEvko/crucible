@@ -28,6 +28,7 @@
 // That refusal is a correct outcome.  A log of frames and of a torn last
 // frame always opens.
 
+#include "../../../cipher_root.h"
 #include "../../../cipher_session_log.h"
 #include "../harness.h"
 #include "region.h"
@@ -237,8 +238,7 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     if (root.append(scratch_dir().path().c_text()).is_err() || root.append(::fixy::TextView{"/store"}).is_err()) {
         return;
     }
-    CipherOpenResult opened = Cipher::open(kHarnessCtx, test_alloc(),
-                                           ::fixy::mint_tagged<::fixy::tags::source::External>(root.c_text().view()));
+    CipherOpenResult opened = ::crucible::test::open_cipher_at(kHarnessCtx, test_alloc(), root.c_text().view());
     if (opened.is_err()) {
         // Frames and a torn last frame always open.  Raw bytes can refuse the
         // store, and the refusal names the log.
@@ -370,8 +370,7 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     CRUCIBLE_FUZZ_CLAIM("cipher_store", !is_error(Cipher::CommitError::order_exhausted)
                                             || ::fixy::find(log_text.view(), ceiling).is_some());
     if (committed.is_ok()) {
-        const Cipher reopened = Cipher::open(kHarnessCtx, test_alloc(),
-                                             ::fixy::mint_tagged<::fixy::tags::source::External>(root.c_text().view()))
+        const Cipher reopened = ::crucible::test::open_cipher_at(kHarnessCtx, test_alloc(), root.c_text().view())
                                     .expect("the harness opens its store again");
         CRUCIBLE_FUZZ_CLAIM("cipher_store", reopened.head() == kCommitted);
         CRUCIBLE_FUZZ_CLAIM("cipher_store", reopened.last_committed_step().is_some_and(

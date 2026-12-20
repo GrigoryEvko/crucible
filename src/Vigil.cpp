@@ -18,9 +18,6 @@
 
 namespace crucible {
 
-static_assert(Vigil::Config::CIPHER_PATH_MAX == Cipher::MAX_ROOT_PATH_BYTES,
-              "the bound of Vigil::Config::cipher_path must be the bound of the root of the store");
-
 Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<warden::Policy> const& watchdog) noexcept
     : cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
@@ -48,36 +45,34 @@ Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<ward
 
 FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
                                            ::fixy::Option<warden::Policy> const& watchdog) {
-    // An empty path gives no store.  The configured path is operator-supplied,
-    // so it crosses the trust boundary here and is declared external until
-    // the store's own sanitizer promotes it.  A root that does not open gives
-    // no store, and the report tells the operator the reason.
-    // The configured path goes into an owned text with no frame, and the store
-    // opens after the copy.
-    if (cfg_.cipher_path.size() != 0) {
-        ::fixy::GrowText path_copy = ::fixy::mint_grow_text(Config::CIPHER_PATH_MAX);
-        path_copy.append(startup.cap().alloc, cfg_.cipher_path)
-            .expect("the copy of the path has the bound of the path");
-        ::fixy::HeapText const path_text = ::fixy::freeze(std::move(path_copy));
-        ::fixy::TextView const path = path_text.view();
-        Cipher::open(startup, startup.cap().alloc, ::fixy::mint_tagged<::fixy::tags::source::External>(path))
-            .match(
-                [&](Cipher opened) {
-                    // A store of an earlier run holds its steps, and each
-                    // commit of this run must come at or after them.  So
-                    // the step starts after the last commit.  The
-                    // background thread is the one writer of the step, and
-                    // bg_ starts it after this call, so this write comes first.
-                    for (const ::fixy::session::StepId last : opened.last_committed_step()) {
-                        step_.advance(last.raw() + 1);
-                    }
-                    cipher_ = ::fixy::some(::fixy::mint_box<Cipher>(startup.cap().alloc, std::move(opened)));
-                },
-                [&](Cipher::OpenError reason) {
-                    ::fixy::report(::fixy::Sink::Err, "[crucible] the Cipher store at {} does not open: {}\n", path,
-                                   Cipher::open_error_text(reason));
-                });
-    }
+    // No root gives no store.  The owner of the Vigil planned the root in its
+    // root set, so the store opens the number of that root.  A root that does
+    // not open gives no store, and the report tells the operator the reason.
+    // The body of the match captures only the parts that it writes, the step
+    // and the store, and the startup context by a const reference.
+    cfg_.cipher_root.match(
+        [&startup, &step = step_, &cipher = cipher_](CipherRoot const& root) {
+            ::fixy::TextView const path = root.roots.path_of(root.key.slot()).view();
+            Cipher::open(startup, startup.cap().alloc, root.roots, root.key)
+                .match(
+                    [&startup, &step, &cipher](Cipher opened) {
+                        // A store of an earlier run holds its steps, and each
+                        // commit of this run must come at or after them.  So
+                        // the step starts after the last commit.  The
+                        // background thread is the one writer of the step,
+                        // and bg_ starts it after this call, so this write
+                        // comes first.
+                        for (const ::fixy::session::StepId last : opened.last_committed_step()) {
+                            step.advance(last.raw() + 1);
+                        }
+                        cipher = ::fixy::some(::fixy::mint_box<Cipher>(startup.cap().alloc, std::move(opened)));
+                    },
+                    [path](Cipher::OpenError reason) {
+                        ::fixy::report(::fixy::Sink::Err, "[crucible] the Cipher store at {} does not open: {}\n", path,
+                                       Cipher::open_error_text(reason));
+                    });
+        },
+        [] noexcept {});
 
     // The watchdog is constructed before the background thread starts,
     // so on_region_ready can observe on the very first region transition

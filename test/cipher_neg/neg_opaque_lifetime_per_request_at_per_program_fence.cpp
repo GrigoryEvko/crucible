@@ -6,7 +6,7 @@
 // and be replayed as if it were new.  PER_PROGRAM sits above PER_REQUEST,
 // so the gate refuses the call.
 
-#include <crucible/Cipher.h>
+#include "../cipher_root.h"
 #include <crucible/MerkleDag.h>
 #include <fixy/Bands.h>
 #include <fixy/Ctx.h>
@@ -15,9 +15,8 @@
 
 int main() {
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
-    auto cipher = ::crucible::Cipher::open(store_ctx, store_ctx.cap().alloc,
-                                           ::fixy::mint_tagged<::fixy::tags::source::External>(
-                                               ::fixy::TextView{"/tmp/crucible_neg_request_at_program"}))
+    auto cipher = ::crucible::test::open_cipher_at(store_ctx, store_ctx.cap().alloc,
+                                                   ::fixy::TextView{"/tmp/crucible_neg_request_at_program"})
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
 

@@ -51,6 +51,7 @@
 #include <fixy/Tagged.h>
 #include <fixy/Tags.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/Fs.h>
 #include <fixy/session/VigilModeCell.h>
 #include <foundation/Platform.h>
 #include <foundation/contracts/Post.h>
@@ -127,17 +128,22 @@ public:
     using ModeCell = ::fixy::session::vigil_mode::ModeCell;
     using ModeWriter = ::fixy::session::vigil_mode::ModeWriter;
 
-    struct Config {
-        // The most characters of cipher_path.  It is the bound of the root of
-        // the store, Cipher::MAX_ROOT_PATH_BYTES, and src/Vigil.cpp checks
-        // that the two agree.
-        static constexpr size_t CIPHER_PATH_MAX = 4096;
+    // The root of the store of a Vigil: the borrow of the root set that holds
+    // it, and the key of the root in that set, with each right of a
+    // directory.  The owner of the Vigil plans the root with add_made of
+    // fixy/os/Fs.h, so the mint of the set makes it.  The Vigil holds the
+    // borrow for its life, so the set outlives the Vigil.
+    struct CipherRoot {
+        ::foundation::os::RootSetRef roots;
+        ::fixy::fs::RootKey<::fixy::fs::directory_rights> key;
+    };
 
+    struct Config {
         int32_t rank = -1;
         int32_t world_size = 0;
         uint64_t device_capability = 0;
-        // The root directory of the store.  An empty path gives no store.
-        ::fixy::GrowText cipher_path = ::fixy::mint_grow_text(CIPHER_PATH_MAX);
+        // The root of the store.  No root gives no store.
+        ::fixy::Option<CipherRoot> cipher_root{};
 
         // The numerics policy of the run, fixed for the life of the Vigil,
         // and the eager word that the front end read at the attach.  The

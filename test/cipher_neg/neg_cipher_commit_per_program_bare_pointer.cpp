@@ -4,15 +4,14 @@
 // outlives one request, so the gate demands a band that states a scope of
 // PER_PROGRAM or wider, and a bare pointer states none.
 
-#include <crucible/Cipher.h>
+#include "../cipher_root.h"
 #include <fixy/Ctx.h>
 #include <foundation/Quarantine.h>
 
 int main() {
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
-    auto cipher = ::crucible::Cipher::open(store_ctx, store_ctx.cap().alloc,
-                                           ::fixy::mint_tagged<::fixy::tags::source::External>(
-                                               ::fixy::TextView{"/tmp/crucible_neg_program_bare_pointer"}))
+    auto cipher = ::crucible::test::open_cipher_at(store_ctx, store_ctx.cap().alloc,
+                                                   ::fixy::TextView{"/tmp/crucible_neg_program_bare_pointer"})
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
 

@@ -3,6 +3,8 @@
 // return type, so a hot-path consumer that will only accept a spin-class
 // wait refuses the value at compile time instead of stalling on it.
 
+#include "cipher_root.h"
+
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Bands.h>
@@ -42,8 +44,7 @@ using crucible::Cipher;
         root.append(store_ctx().cap().alloc, dir[index]).expect("the text holds each character of the directory");
     }
     ::foundation::core::HeapText const root_path = ::foundation::core::freeze(std::move(root));
-    return Cipher::open(store_ctx(), store_ctx().cap().alloc,
-                        ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()))
+    return crucible::test::open_cipher_at(store_ctx(), store_ctx().cap().alloc, root_path.view())
         .expect("the test opens its store");
 }
 

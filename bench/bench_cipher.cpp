@@ -124,14 +124,16 @@ int main() {
         // three benches for this num_ops.  Distinct 'salt' per size
         // avoids collisions in the dedup hash space.
         const auto ctx = store_ctx();
-        // The text of the root copies the characters of the directory.
-        ::foundation::core::GrowText root = ::foundation::core::mint_grow_text(Cipher::MAX_ROOT_PATH_BYTES);
-        for (char const character : dir) {
-            root.append(A, character).expect("the text holds each character of the directory");
-        }
-        ::foundation::core::HeapText const root_path = ::foundation::core::freeze(std::move(root));
-        auto cipher = Cipher::open(ctx, A, ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()))
-                          .expect("the bench opens its store");
+        // The root of the store is the scratch directory, which the plan of a
+        // second set of the bench holds: the directory exists before the plan.
+        ::fixy::fs::RootPlan plan{};
+        Cipher::RootKey const key =
+            plan.add_made<::fixy::fs::directory_rights>(
+                    ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(dir))
+                        .expect("the scratch directory is an absolute path"))
+                .expect("the plan holds the root of the store");
+        ::foundation::os::RootSet const store_roots = ::fixy::fs::mint_root_set(startup, plan);
+        auto cipher = Cipher::open(ctx, A, store_roots.ref(), key).expect("the bench opens its store");
         auto open_view = cipher.mint_open_view(ctx);
 
         ::fixy::BumpArena<DagArena> warm_dag_arena = ::fixy::mint_bump_arena<DagArena>(kArenaBlock);

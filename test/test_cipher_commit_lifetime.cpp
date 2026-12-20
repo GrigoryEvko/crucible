@@ -13,6 +13,8 @@
 // is the defect this file exists to catch, so the accepted and the
 // rejected directions are both pinned.
 
+#include "cipher_root.h"
+
 #include <crucible/Cipher.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Bands.h>
@@ -79,8 +81,7 @@ struct StoreRoot {
         root.append(g_test.alloc, character).expect("the text holds each character of the directory");
     }
     ::foundation::core::HeapText const root_path = ::foundation::core::freeze(std::move(root));
-    return Cipher::open(store_ctx(), g_test.alloc,
-                        ::fixy::mint_tagged<::fixy::tags::source::External>(root_path.view()))
+    return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, root_path.view())
         .expect("the test opens its store");
 }
 

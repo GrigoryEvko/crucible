@@ -202,9 +202,10 @@ public:
             ContentAddressedRegionPayload::Value::some(region));
     }
 
-    // The text of a root.  The root comes from an operator, so it crosses a
-    // trust boundary, and the caller tags it External.
-    using RootText = ::fixy::Tagged<::fixy::TextView, ::fixy::tags::source::External>;
+    // The key of the root of a store in a root set: a root with each right of
+    // a directory, because the store makes, lists, renames, removes and syncs
+    // the entries beneath it.
+    using RootKey = ::fixy::fs::RootKey<::fixy::fs::directory_rights>;
 
     // The context of the file calls of the store: the context of the
     // caller, narrowed to the row of the calls.  A context that fits the
@@ -216,17 +217,15 @@ public:
                       ::foundation::effects::Ctx<::foundation::effects::Init, persist_session_events_required_row>,
                       ::foundation::effects::Ctx<::foundation::effects::Test, persist_session_events_required_row>>;
 
-    // The reason that open gives no store.  A root is configuration that an
-    // operator gives, so a wrong root can occur, and the caller reports the
-    // reason.
+    // The reason that open gives no store: the error of the slot of the root
+    // in its set.  A root is configuration that an operator gives, so a wrong
+    // root can occur, and the caller reports the reason.
     enum class OpenError : std::uint8_t {
-        // The sanitizer refuses the text: it is empty, longer than
-        // MAX_ROOT_PATH_BYTES, or it holds a zero byte or a ".." part.
-        path_refused,
-        // A part of the root does not exist, and the open cannot make it,
-        // for example a part that is a link to a path that does not exist.
+        // A part of the root does not exist, and the mint of the set did not
+        // make it: the plan holds the root with add and not with add_made.
         missing,
-        // A part of the root is no directory, or the root itself is a link.
+        // A part of the root is no directory or is a link, or the root itself
+        // is a link.
         not_a_directory,
         // The process may not make or open a part of the root.
         no_permission,
@@ -282,41 +281,37 @@ public:
     using PersistError = ::fixy::OneOf<PersistRefusal, LoadError>;
     using PersistResult = ::fixy::Result<ContentHash, PersistError>;
 
-    // The open call creates the root and its object directory and reads
-    // HEAD and the log.  Its context must admit IO and Block, and the read
-    // of the log takes the allocation capability.  A root that the open
-    // cannot make or open gives its reason.
+    // The open call opens the root of the key key of the set roots, makes
+    // its object directory, and reads HEAD and the log.  Its context must
+    // admit IO and Block, and the read of the log takes the allocation
+    // capability.  A root that the set holds no number of gives the reason
+    // of the error of its slot.
     //
-    // The root is an absolute path: a relative root reads the current
-    // directory of the process, so it gives path_refused.  The caller makes
-    // a relative root of a user absolute at its own boundary.
-    //
-    // The path check here is string-level only.  The operator trusts the
-    // links of the root path, so the open follows the link of each parent,
-    // as mkdir -p does.  The open of the root itself folds in O_NOFOLLOW, so
-    // a root that names a link gives not_a_directory.  A slash at the end of
-    // the root makes the kernel follow that link.  Symlink defense lives in
-    // the doors under the root directory, which src/Cipher.cpp calls.  Each door
-    // resolves its path beneath the root, and each open of a leaf folds in
-    // O_NOFOLLOW.
+    // The owner of the store plans its root in the plan of the set, with
+    // add_made of fixy/os/Fs.h.  So the mint of the set makes each missing
+    // part of the root from /, and opens each part with O_NOFOLLOW: no part
+    // of the path of the root is a link, and a link gives not_a_directory.
+    // The open takes a duplicate of the number of the root, so the store
+    // holds no borrow of the set.  Each door under the root, which
+    // src/Cipher.cpp calls, resolves its path beneath the root, and each open
+    // of a leaf folds in O_NOFOLLOW.
     //
     // The return type is CipherOpenResult, below the class.  A Result checks
     // its payload type when a declaration names it, and the class is not
     // complete here, so the body gives the type.
     template <typename CtxT>
         requires ::crucible::CtxFitsCipherPersistence<CtxT>
-    [[gnu::cold]] static auto open(CtxT const& ctx, ::foundation::effects::Alloc allocation, RootText root_text) {
+    [[gnu::cold]] static auto open(CtxT const& ctx, ::foundation::effects::Alloc allocation,
+                                   ::foundation::os::RootSetRef const& roots, RootKey key) {
         using Opened = ::fixy::Result<Cipher, OpenError>;
-        const ::fixy::Result<::fixy::AbsolutePath, ::fixy::PathTraversalError> root =
-            ::fixy::sanitize_absolute_path(root_text);
-        return root.match(
-            [&](::fixy::AbsolutePath const& sanitized_root) -> Opened {
-                CRUCIBLE_TRY(directory, open_root_directory_(file_ctx_(ctx), sanitized_root));
-                Cipher c{allocation, sanitized_root, std::move(directory)};
-                CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
-                return c;
-            },
-            [](::fixy::PathTraversalError const&) -> Opened { return ::fixy::err(OpenError::path_refused); });
+        return open_root_directory_(file_ctx_(ctx), roots, key)
+            .match(
+                [&](::fixy::fs::DirectoryHandle directory) -> Opened {
+                    Cipher c{allocation, roots.path_of(key.slot()), std::move(directory)};
+                    CRUCIBLE_TRY(_, c.read_root_state_(file_ctx_(ctx), allocation));
+                    return c;
+                },
+                [](OpenError reason) -> Opened { return ::fixy::err(reason); });
     }
 
     Cipher(const Cipher&) = delete("Cipher holds mutable log state; move instead");
@@ -778,20 +773,20 @@ private:
 
     void remember_cached_bytes(ContentHash hash, ::fixy::View<const std::byte> bytes) const;
 
-    // The store on a root directory that opened.  Only open calls it, so
-    // each Cipher has a root.
-    Cipher(::foundation::effects::Alloc allocation, ::fixy::AbsolutePath const& root,
+    // The store on a root directory that opened, at the canonical path root
+    // of its set.  Only open calls it, so each Cipher has a root.  A root of
+    // a set holds at most kRootPathBytes characters, which RootPath holds.
+    Cipher(::foundation::effects::Alloc allocation, ::foundation::os::AbsoluteCText root,
            ::fixy::fs::DirectoryHandle&& root_directory) noexcept
-        : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(RootPath{root.value()})},
+        : root_{::fixy::mint_tagged<::fixy::tags::source::Durable>(
+              RootPath::copy_of(root).expect("a root of a set fits the bound of the root of a store"))},
           root_directory_{std::move(root_directory)},
           allocation_{allocation} {}
 
-    // Makes the root and opens it.  The root is absolute, so the make starts
-    // at "/" and reads no current directory.  It makes one name at a time.  A
-    // root that the make cannot make, or that does not open as a directory,
-    // gives its reason.
+    // The duplicate of the number of the root of key in roots, with each
+    // right of a directory, or the reason of the error of its slot.
     [[nodiscard]] static ::fixy::Result<::fixy::fs::DirectoryHandle, OpenError>
-    open_root_directory_(FileCtx const& file_ctx, ::fixy::AbsolutePath const& root);
+    open_root_directory_(FileCtx const& file_ctx, ::foundation::os::RootSetRef const& roots, RootKey key);
 
     // Makes the object directory under the root, and reads the log and HEAD.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, OpenError> read_root_state_(FileCtx const& file_ctx,

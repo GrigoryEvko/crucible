@@ -7,7 +7,7 @@
 // version.  PER_FLEET sits above PER_PROGRAM, so the gate refuses the
 // call.
 
-#include <crucible/Cipher.h>
+#include "../cipher_root.h"
 #include <crucible/MerkleDag.h>
 #include <fixy/Bands.h>
 #include <fixy/Ctx.h>
@@ -16,9 +16,8 @@
 
 int main() {
     const ::fixy::TestRunnerCtx store_ctx{::foundation::effects::testing::test()};
-    auto cipher = ::crucible::Cipher::open(store_ctx, store_ctx.cap().alloc,
-                                           ::fixy::mint_tagged<::fixy::tags::source::External>(
-                                               ::fixy::TextView{"/tmp/crucible_neg_program_at_fleet"}))
+    auto cipher = ::crucible::test::open_cipher_at(store_ctx, store_ctx.cap().alloc,
+                                                   ::fixy::TextView{"/tmp/crucible_neg_program_at_fleet"})
                       .expect("the fixture opens its store");
     const auto view = cipher.mint_open_view(store_ctx);
 

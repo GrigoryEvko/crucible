@@ -5814,16 +5814,16 @@ crucible_neg_compile_test(neg_dispatch_result_op_index_field
     "error: .crucible::OpIndex crucible::DispatchResult::op_index_. is private within this context"
     "crucible/CrucibleContext.h:[0-9]+:[0-9]+: note: declared private here")
 
-# Cipher::open takes the root as a text tagged External, so every
-# operator-supplied path is tagged at the boundary, and open runs the
-# sanitizer itself.  It refuses a bare string and a path that a caller
-# tagged Sanitized.
-crucible_neg_compile_test(neg_cipher_open_rejects_bare_string
-    "no matching function for call to .crucible::Cipher::open.const fixy::TestRunnerCtx&, const foundation::core::Alloc&, const char .35.."
-    "to type .crucible::Cipher::RootText. .aka .fixy::Tagged<foundation::core::TextView, fixy::tags::source::External>..")
-crucible_neg_compile_test(neg_cipher_open_rejects_sanitized_input
-    "no matching function for call to .crucible::Cipher::open.const fixy::TestRunnerCtx&, const foundation::core::Alloc&, std::remove_reference<fixy::Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>&>::type."
-    "aka .fixy::Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>... to type .crucible::Cipher::RootText. .aka .fixy::Tagged<foundation::core::TextView, fixy::tags::source::External>..")
+# Cipher::open takes the key of its root in a root set, with each right of a
+# directory.  The owner of the store plans the root, so only the mint of the
+# set resolves its path from /.  The open refuses a path in place of the key,
+# and the key of a root of a reader.
+crucible_neg_compile_test(neg_cipher_open_rejects_a_path
+    "no matching function for call to .crucible::Cipher::open.const fixy::TestRunnerCtx&, const foundation::core::Alloc&, const foundation::os::RootSetRef&, fixy::AbsolutePath."
+    "to type .crucible::Cipher::RootKey. .aka .fixy::fs::RootKey<")
+crucible_neg_compile_test(neg_cipher_open_rejects_read_root_key
+    "no matching function for call to .crucible::Cipher::open.const fixy::TestRunnerCtx&, const foundation::core::Alloc&, const foundation::os::RootSetRef&, fixy::fs::RootKey<"
+    "to type .crucible::Cipher::RootKey. .aka .fixy::fs::RootKey<")
 
 # Each fixture file under test/*_neg/ has a registration above.  A file with
 # no registration never compiles, so the gate that it names has no witness.

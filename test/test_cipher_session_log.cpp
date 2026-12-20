@@ -5,6 +5,7 @@
 // break the form of a log, the digests of its images or its format.
 
 #include "cipher_log_text.h"
+#include "cipher_root.h"
 #include "cipher_session_log.h"
 
 #include <crucible/Cipher.h>
@@ -38,8 +39,7 @@ auto g_test = ::foundation::effects::testing::test();
     path.append(root).expect("the root of the test fits its path");
     path.append('/').expect("the root of the test fits its path");
     path.append(name).expect("the root of the test fits its path");
-    return crucible::Cipher::open(store_ctx(), g_test.alloc,
-                                  ::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
+    return crucible::test::open_cipher_at(store_ctx(), g_test.alloc, path.c_text().view())
         .expect("the test opens its store");
 }
 

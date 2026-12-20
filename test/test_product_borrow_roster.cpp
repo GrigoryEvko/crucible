@@ -89,7 +89,7 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 84 rows passes PaddedListFits of foundation/core/Scalar.h.
+// 86 rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 84;
+constexpr std::size_t kRosterRows = 86;
 
 using enum BorrowForm;
 
@@ -200,7 +200,13 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "pending_region_ names the record of a region of the region store of its background thread, which it "
               "holds as its last member.  The store keeps the record of the slot as the handed region, and the take "
               "copies the record out.  Its holders hold keys of its table of leases.  Its replay state, region "
-              "cache, table of leases, transaction log, loads and background thread have rows of their own."},
+              "cache, table of leases, transaction log, loads, background thread and config have rows of their "
+              "own."},
+    RosterRow{"crucible::Vigil::CipherRoot", forms_of(stage_handle),
+              "roots borrows the root set of the owner of the Vigil, which outlives the Vigil: the end of a set "
+              "while a borrow of it lives ends the process."},
+    RosterRow{"crucible::Vigil::Config", forms_of(through_rows),
+              "cipher_root holds the CipherRoot of the store of the Vigil, which has a row of its own."},
     RosterRow{"crucible::Vigil::TakenRecord", forms_of(stage_handle),
               "A copy of the record of the publication slot for the call of a take.  The region takes its lease in "
               "the first write of the leases after the take, before any other lease changes."},
