@@ -37,8 +37,9 @@
 //   into the host slot of the table and the chunk map into the sentinel,
 //   reserves the heap table and the registry of the span source
 //   (foundation/alloc/Spans.h), and publishes the word as ready with release.
-//   Each other thread spins with CRUCIBLE_SPIN_PAUSE until it reads ready
-//   with acquire.  The process holds
+//   Each other thread backs off until it reads ready with acquire, and it
+//   counts each sign of a lost core for SpinSite::root_start (back_off_until
+//   of foundation/os/WaitEngine.h).  The process holds
 //   the host window to its end: it is in an Immortal of foundation/core, so
 //   no destructor unmaps it while code at the end of the process still frees
 //   blocks.  A full window ends the process with the remedy text of the

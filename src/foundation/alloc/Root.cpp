@@ -25,6 +25,7 @@
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/ThreadExit.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -241,16 +242,18 @@ struct RootDoor {
     // the word from wiped to repairing seals each taken slot but its own heap,
     // empties the orphan stacks and counts its heap as the one held heap.  A
     // thread that reads repairing waits for live: the repairing thread is in
-    // its process.  Complexity: O(kMaxNumaNodes).
+    // its process.  The wait backs off and counts each sign of a lost core
+    // for SpinSite::root_repair (back_off_until of
+    // foundation/os/WaitEngine.h).  Complexity: O(kMaxNumaNodes).
     static void repair(AllocRoot& root) noexcept {
         core::Atomic<CanaryWord>& word = canary(root);
         if (word.load_acquire() == CanaryWord::live) [[likely]] {
             return;
         }
         if (word.cas_acq_rel(CanaryWord::wiped, CanaryWord::repairing).is_err()) {
-            while (word.load_acquire() != CanaryWord::live) {
-                CRUCIBLE_SPIN_PAUSE;
-            }
+            auto const is_live = [&word]() noexcept { return word.load_acquire() == CanaryWord::live; };
+            os::BackOffTurns backoff = os::BackOffTurns::first();
+            os::WaitEngine::back_off_until(os::SpinSite::root_repair, backoff, is_live);
             return;
         }
         HeapState& caller = current_heap();
@@ -570,14 +573,22 @@ void start_root_() noexcept {
         RootDoor::start(root);
         return;
     }
-    for (;;) {
-        RootWord const seen = RootDoor::word(root);
-        if (seen == RootWord::ready()) return;
-        os::ForkEpoch const epoch = os::current_fork_epoch();
-        if (seen.state() == RootState::starting && seen.epoch() != epoch) [[unlikely]] {
-            die_start_left_by_fork(seen.epoch(), epoch);
-        }
-        CRUCIBLE_SPIN_PAUSE;
+    // The thread that claimed the start runs in this process, or a fork left
+    // its start in the parent.  The epoch of the calling thread stays the
+    // same while it waits, because a fork of another thread makes a child in
+    // which this thread does not run.  The wait backs off and counts each
+    // sign of a lost core for SpinSite::root_start (back_off_until of
+    // foundation/os/WaitEngine.h).
+    os::ForkEpoch const epoch = os::current_fork_epoch();
+    RootWord seen{};
+    auto const has_settled = [&root, &seen, epoch]() noexcept {
+        seen = RootDoor::word(root);
+        return seen == RootWord::ready() || (seen.state() == RootState::starting && seen.epoch() != epoch);
+    };
+    os::BackOffTurns backoff = os::BackOffTurns::first();
+    os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, has_settled);
+    if (seen != RootWord::ready()) [[unlikely]] {
+        die_start_left_by_fork(seen.epoch(), epoch);
     }
 }
 
