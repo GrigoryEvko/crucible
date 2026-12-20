@@ -2924,6 +2924,11 @@ fixy_test(test_session_watch_cost)
 # traces of one wait is.
 fixy_test(test_session_watch_cycle)
 
+# The hook of the end of a thread of the watch runs before the hook of the
+# dense slot of the thread, so the watch clears its record while the slot
+# still holds the generation of the owner token.
+fixy_test(test_session_watch_thread_end)
+
 # Entry.h holds the context-bound entry points with the empty permission
 # set: mint_session, and with_session, which lends the Resource by move.
 fixy_test(test_session_entry)

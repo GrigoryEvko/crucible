@@ -174,6 +174,7 @@
 #include <foundation/core/StaticText.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/ThreadExit.h>
 #include <foundation/reflect/Mix.h>
 
 #include <array>
@@ -360,8 +361,12 @@ struct registry {
 // each library, would look like two threads to the detector.
 CRUCIBLE_PROCESS_WIDE inline constinit registry g_registry{};
 
-// The owner token of this thread, or zero before its first use.
-CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_owner_token = 0;
+// The owner token of this thread, or zero before its first use.  Each thread
+// cell of the watch takes the initial-exec model, as the thread slot of
+// foundation/ThreadSlot.h does, so a read is one load from the thread
+// pointer, and constinit, so a thread runs no code to start it.
+CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t tls_owner_token =
+    0;
 
 // The holder stamp of this thread: its one-based slot index, with the
 // low bits of the count of the owners of the slot above it.  Zero until
@@ -371,7 +376,8 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_owner_toke
 // an earlier owner of its slot until the slot has 32 more owners.  This is
 // a limit of 16 bits: no generation word of a slot of 1024 slots fits.
 inline constexpr unsigned stamp_index_bits = 11;
-CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint16_t tls_holder_stamp = 0;
+CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint16_t tls_holder_stamp =
+    0;
 
 // The records that this thread took as holder, each the word of a key.  An
 // entry is only a candidate: the order check keeps the entries whose
@@ -380,8 +386,13 @@ CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint16_t tls_holder_sta
 // a record this thread still holds, the check reads the whole table
 // instead.
 inline constexpr std::size_t held_capacity = 16;
-CRUCIBLE_PROCESS_WIDE inline constinit thread_local std::uint64_t tls_held[held_capacity]{};
-CRUCIBLE_PROCESS_WIDE inline constinit thread_local bool tls_held_overflowed = false;
+CRUCIBLE_PROCESS_WIDE
+[[gnu::tls_model("initial-exec")]] inline constinit thread_local std::uint64_t tls_held[held_capacity]{};
+CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local bool tls_held_overflowed = false;
+
+// Whether this thread registered the end of its record of the watch with the
+// door of the end of a thread (release_record_at_thread_exit below).
+CRUCIBLE_PROCESS_WIDE [[gnu::tls_model("initial-exec")]] inline constinit thread_local bool tls_has_exit_hook = false;
 
 // The stamp of a thread in the slot `slot` with the live generation
 // `generation`.  A live word is odd and the start and the end of each owner
@@ -518,43 +529,43 @@ inline void store_wait_epoch_(std::uint32_t one_based, std::uint64_t epoch) noex
 }
 
 // Clears the record and the thread storage of the watch when the thread
-// ends.  The end of the dense slot of the thread (foundation/ThreadSlot.h)
+// ends: it publishes that the thread waits on nothing, and it clears the
+// owner token and the holder stamp, so a later use on the thread claims
+// again.  The end of the dense slot of the thread (foundation/ThreadSlot.h)
 // ends its generation, so no stale owner token matches it.  The claim below
-// builds the releaser after the claim of the dense slot, so the releaser
-// runs first at the end of the thread.  Only the cold claim names it, so no
-// hot path pays for its destructor.
-class slot_releaser {
-public:
-    slot_releaser() noexcept = default;
-    slot_releaser(const slot_releaser&) = delete("one releaser owns the record of its thread");
-    slot_releaser& operator=(const slot_releaser&) = delete("one releaser owns the record of its thread");
-
-    /// Takes the one-based slot of the thread.
-    void adopt(std::uint32_t slot) noexcept { slot_ = slot; }
-
-    /// Publishes that the thread waits on nothing, and clears the owner token
-    /// and the holder stamp, so a later use on the thread claims again.
-    ~slot_releaser() {
-        if (slot_ == 0) return;
-        store_blocked_on_(slot_, 0);
-        tls_owner_token = 0;
-        tls_holder_stamp = 0;
-    }
-
-private:
-    std::uint32_t slot_ = 0;
-};
+// registers this hook after the claim of the dense slot, which registers the
+// hook of the slot, and the C library runs the hooks of a thread in the
+// reverse order of their registration.  So this hook runs first at the end
+// of the thread, while the slot still holds the generation of the token.
+inline void release_record_at_thread_exit() noexcept {
+    const std::uint64_t token = tls_owner_token;
+    if (token == 0) return;
+    store_blocked_on_(index_of(token), 0);
+    tls_owner_token = 0;
+    tls_holder_stamp = 0;
+}
 
 /// Names the dense slot of the calling thread in the thread storage of the
 /// watch, and returns its owner token: the one-based slot and the live
-/// generation of the slot.  Complexity: the claim of the dense slot, linear
-/// in the slots, once for each thread.
-CRUCIBLE_PROCESS_WIDE [[gnu::cold, gnu::noinline]] inline std::uint64_t claim_thread_slot() noexcept {
+/// generation of the slot.  The first claim on a thread registers the end of
+/// its record (release_record_at_thread_exit).  Complexity: the claim of the
+/// dense slot, linear in the slots, once for each thread.
+[[gnu::cold, gnu::noinline]] inline std::uint64_t claim_thread_slot() noexcept {
     const ::foundation::ThreadSlotKey key = ::foundation::current_thread_slot_key();
     const std::uint32_t slot = key.slot().raw() + 1;
     const live_generation started = key.generation();
-    thread_local slot_releaser releaser;
-    releaser.adopt(slot);
+    if (!tls_has_exit_hook) {
+        ::foundation::os::run_at_thread_exit(&release_record_at_thread_exit)
+            .match([](::foundation::core::Unit) noexcept {},
+                   [](::foundation::os::Errno error) noexcept {
+                       ::foundation::core::fatal(
+                           "a thread cannot register the end of its record of the session watch: the C library "
+                           "refused the hook of the end of a thread with the error {}.  The record would name the "
+                           "thread after its end.",
+                           static_cast<int>(error));
+                   });
+        tls_has_exit_hook = true;
+    }
     tls_owner_token = pack(slot, started.raw());
     tls_holder_stamp = holder_stamp_of(slot, started);
     return tls_owner_token;
