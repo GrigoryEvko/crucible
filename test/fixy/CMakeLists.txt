@@ -9329,13 +9329,13 @@ fixy_neg_compile_test(neg_os_root_set_mint_from_bg
   "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Init>.")
 fixy_neg_compile_test(neg_os_root_set_mint_without_block
   "no matching function for call to .mint_root_set\\(const \\{anonymous\\}::InitIoCtx&, const fixy::fs::RootPlan&\\)."
-  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat>.")
+  "required for the satisfaction of .CtxFitsRootSetCalls<Ctx>.")
 fixy_neg_compile_test(neg_os_test_root_set_mint_from_init
   "no matching function for call to .mint_test_root_set\\(const fixy::InitLoadCtx&, const fixy::fs::RootPlan&\\)."
   "required for the satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>.")
 fixy_neg_compile_test(neg_os_test_root_set_mint_without_block
   "no matching function for call to .mint_test_root_set\\(const \\{anonymous\\}::TestIoCtx&, const fixy::fs::RootPlan&\\)."
-  "required for the satisfaction of .CtxFitsFileCall<Ctx, fixy::atom::syscall::SyscallId::openat>.")
+  "required for the satisfaction of .CtxFitsRootSetCalls<Ctx>.")
 fixy_neg_compile_test(neg_os_root_set_ref_of_a_temporary
   "use of deleted function .void foundation::os::RootSet::ref\\(this const foundation::os::RootSet&&\\)."
   "a borrow of a temporary set ends the set while the borrow lives")

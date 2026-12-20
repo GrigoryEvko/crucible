@@ -291,6 +291,51 @@ UnitResult make_directory_beneath_(MakeDirectoryKeys keys, int directory, core::
         [make_key, mode](int parent, char const* name) { return make_directory_entry(make_key, parent, name, mode); });
 }
 
+namespace {
+
+// The flags of the open of a part of a made root before its last part: a
+// descriptor of O_PATH, the directory of the next make and of the next open.
+// The open reads no data of the part, so it needs only the search right.
+constexpr os::OpenHowFlags kMadePartFlags{os::kOpenPath | os::kOpenDirectory | os::kOpenNoFollow
+                                          | os::kOpenCloseOnExec};
+
+// The flags of the open of a made root, and of the parent of a part that the
+// make made: a read, so the descriptor takes an fsync.
+constexpr os::OpenHowFlags kMadeRootFlags{os::kOpenReadOnly | os::kOpenDirectory | os::kOpenNoFollow
+                                          | os::kOpenCloseOnExec};
+
+}  // namespace
+
+// The walk holds the number of the parent of each part, and the move of the
+// number of the next part ends the number before it.  An existing part gives
+// eexist at its make, and the walk opens it.
+core::Result<os::OpenNumber, os::Errno> make_root_beneath_(MadeRootKeys keys, os::OpenNumber top, core::TextView root,
+                                                           std::uint32_t mode) noexcept {
+    namespace traversal = ::fixy::sanitize::path_traversal;
+    ScopedNumber parent{CloseNumber{}, top.raw()};
+    auto const open_key = keys.key<sc::SyscallId::openat2>();
+    for (traversal::PathPart next = traversal::next_part_(root); next.part.size() != 0;) {
+        os::PathText<kPathBytes> part{};
+        CRUCIBLE_TRY(_, part.append(next.part));
+        char const* const name = core::detail::c_text_first_(part.c_text());
+        UnitResult const made = make_directory_entry(keys.key<sc::SyscallId::mkdirat>(), parent.number(), name, mode);
+        if (made.is_err_and([](os::Errno const& error) noexcept { return error != os::Errno::eexist; })) {
+            return core::err(made.err().value_or(os::Errno::eio));
+        }
+        if (made.is_ok()) {
+            CRUCIBLE_TRY(readable, open_beneath_(open_key, parent.number(), ".", kMadeRootFlags, 0));
+            ScopedNumber const synced{CloseNumber{}, readable};
+            CRUCIBLE_TRY(number, os::OpenNumber::admit(synced.number()));
+            CRUCIBLE_TRY(_, sync_all_(keys.key<sc::SyscallId::fsync>(), number));
+        }
+        next = traversal::next_part_(next.rest);
+        os::OpenHowFlags const flags = next.part.size() == 0 ? kMadeRootFlags : kMadePartFlags;
+        CRUCIBLE_TRY(opened, open_beneath_(open_key, parent.number(), name, flags, 0));
+        parent = ScopedNumber{CloseNumber{}, opened};
+    }
+    return os::OpenNumber::admit(parent.release());
+}
+
 core::Result<bool, os::Errno> has_entry_beneath_(BeneathOpenKey key, int directory, core::CText path) noexcept {
     constexpr os::OpenHowFlags kEntryFlags{os::kOpenPath | os::kOpenNoFollow | os::kOpenCloseOnExec};
     return open_beneath_(key, directory, core::detail::c_text_first_(path), kEntryFlags, 0)

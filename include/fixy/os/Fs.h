@@ -311,6 +311,12 @@ using UnlinkKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::unlinkat>;
 using MakeDirectoryKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::mkdirat>;
+// The keys of the make of a root of a set from / (the root set): the open of
+// each part beneath its parent, the make of a missing part, and the sync of
+// the parent of a part that the make made.
+using MadeRootKeys =
+    ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::mkdirat,
+                        ::fixy::atom::syscall::SyscallId::fsync>;
 using RenameKeys =
     ::fixy::GrantKeySet<::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::renameat>;
 using RenameNoReplaceKeys =
@@ -512,6 +518,19 @@ unlink_beneath_(UnlinkKeys keys, int directory, ::foundation::core::CText path) 
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 make_directory_beneath_(MakeDirectoryKeys keys, int directory, ::foundation::core::CText path,
                         std::uint32_t mode) noexcept;
+
+// The number of the root at the canonical path root, made part by part
+// beneath top, the number of /, which the call takes and ends (the made root
+// of the root set).  Each part opens beneath its parent with O_NOFOLLOW, so no
+// part is a link: a part in the middle opens with O_PATH, and needs only the
+// search right, and the root opens for a read.  A missing part is made with
+// the permission bits mode, and its parent is synced, so the new entry is on
+// the disk.  The first error ends the make, and the parts that it made stay.
+// Complexity: one open for each part, and one make, one open and one sync
+// more for each part that the make makes.
+[[nodiscard]] ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+make_root_beneath_(MadeRootKeys keys, ::foundation::os::OpenNumber top, ::foundation::core::TextView root,
+                   std::uint32_t mode) noexcept;
 
 // Renames from to to, the two beneath directory, and replaces a file at to
 // (renameat of the two final names).  When the two directory parts are the
@@ -1069,7 +1088,9 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 //
 //   RootPlan              the roots that a set holds after its host roots:
 //                         plan.add<Rights>(path) gives the RootKey<Rights> of
-//                         the root
+//                         an existing root, and plan.add_made<Rights>(path)
+//                         the key of a root that the mint makes when a part
+//                         of its path is missing
 //   RootKey<Rights>       the key of one root of one plan, with its rights in
 //                         its type.  host_root_key<Root>() gives the key of a
 //                         host root, which each set holds
@@ -1099,6 +1120,13 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 //   foundation/os/ProcessPath.h.  A root whose open fails keeps the error in
 //   its slot, and each door of that root gives the error.  The mint makes each
 //   path canonical first, so a locate compares parts.
+//
+//   The mint reaches a made root from / part by part (make_root_beneath_ of
+//   the detail calls).  It opens each part beneath its parent with
+//   O_NOFOLLOW, so no part of the path of a made root is a link.  It makes
+//   each missing part with the permission bits rwxr-xr-x, and syncs the
+//   parent of each part that it makes.  So only the root set resolves a path
+//   from /, and the owner of a store makes its root through its plan.
 //
 //   A key names one root of one plan.  The set keeps the id of its plan, so a
 //   key of another plan gives ebadf at a door of the set.  The key of a host
@@ -1179,10 +1207,24 @@ canonical_path_(::foundation::core::TextView text) noexcept {
 
 }  // namespace detail
 
-// One root of a plan: its canonical path and the word of its rights.
+// How the mint of a set reaches a root of a plan (the made root).  The mint
+// opens an existing root at its path, and a root that the open does not find
+// stays absent.  For a made root, the mint first makes each missing part of
+// its path from /.
+enum class RootMake : std::uint8_t {
+    open_existing,
+    make_missing,
+};
+
+// One root of a plan: its canonical path, the word of its rights, and how the
+// mint reaches it.
 struct PlannedRoot {
     ::foundation::os::RootPath path{};
     ::foundation::os::RootRightsWord rights{};
+    RootMake make{RootMake::open_existing};
+    std::uint8_t pad_after_make = 0;
+    std::uint16_t pad_before_word = 0;
+    std::uint32_t pad_to_word = 0;
 };
 
 // The roots that a set holds after its host roots (the root set).  A plan
@@ -1197,20 +1239,24 @@ public:
     RootPlan(RootPlan const&) = delete("two plans of one id would give each key two roots");
     RootPlan& operator=(RootPlan const&) = delete("two plans of one id would give each key two roots");
 
-    // Adds the root at path with the rights Rights, and gives its key.  It
-    // gives enametoolong for a path whose canonical form does not fit
+    // Adds the existing root at path with the rights Rights, and gives its
+    // key.  It gives enametoolong for a path whose canonical form does not fit
     // kRootPathBytes, and enospc when the plan holds kMaxPlannedRoots roots.
     template <::fixy::os::RightSet Rights>
         requires RootRights<Rights>
     [[nodiscard]] ::foundation::core::Result<RootKey<Rights>, ::foundation::os::Errno>
     add(AbsolutePath const& path) noexcept {
-        CRUCIBLE_TRY(canonical,
-                     detail::canonical_path_<::foundation::os::kRootPathBytes>(path.value().c_text().view()));
-        CRUCIBLE_TRY(index, roots_.append(PlannedRoot{.path = canonical, .rights = rights_word_of(Rights)})
-                                .map_err([](auto) noexcept { return ::foundation::os::Errno::enospc; }));
-        return RootKey<Rights>{::foundation::os::RootSlot::check(::foundation::os::kHostRoots + index.raw())
-                                   .expect("a root of a plan has a slot after the host roots"),
-                               id_};
+        return add_<Rights>(path, RootMake::open_existing);
+    }
+
+    // Adds the root at path with the rights Rights, which the mint of a set
+    // makes when a part of its path is missing (the made root), and gives its
+    // key.  It gives the errors of add.
+    template <::fixy::os::RightSet Rights>
+        requires RootRights<Rights>
+    [[nodiscard]] ::foundation::core::Result<RootKey<Rights>, ::foundation::os::Errno>
+    add_made(AbsolutePath const& path) noexcept {
+        return add_<Rights>(path, RootMake::make_missing);
     }
 
     // The id of the plan.
@@ -1218,6 +1264,19 @@ public:
 
 private:
     friend class RootDoor;
+
+    template <::fixy::os::RightSet Rights>
+    [[nodiscard]] ::foundation::core::Result<RootKey<Rights>, ::foundation::os::Errno> add_(AbsolutePath const& path,
+                                                                                            RootMake make) noexcept {
+        CRUCIBLE_TRY(canonical,
+                     detail::canonical_path_<::foundation::os::kRootPathBytes>(path.value().c_text().view()));
+        CRUCIBLE_TRY(index,
+                     roots_.append(PlannedRoot{.path = canonical, .rights = rights_word_of(Rights), .make = make})
+                         .map_err([](auto) noexcept { return ::foundation::os::Errno::enospc; }));
+        return RootKey<Rights>{::foundation::os::RootSlot::check(::foundation::os::kHostRoots + index.raw())
+                                   .expect("a root of a plan has a slot after the host roots"),
+                               id_};
+    }
 
     ::foundation::os::RootPlanId id_{};
     ::foundation::core::FixedList<PlannedRoot, kMaxPlannedRoots> roots_{};
@@ -1250,16 +1309,21 @@ private:
     ::foundation::os::PathText<kPathBytes> part_{};
 };
 
-// The mint of a set of an Init context: the Init effect, and the open of each
-// root.
+// The calls of a mint of a set: the open of each root, and the open, the make
+// and the sync of each part of a made root.
 template <typename Ctx>
-concept CtxFitsRootSetMint =
-    eff::CtxOwnsCapability<Ctx, eff::Effect::Init> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+concept CtxFitsRootSetCalls =
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::openat2,
+                    ::fixy::atom::syscall::SyscallId::mkdirat, ::fixy::atom::syscall::SyscallId::fsync>;
 
-// The mint of a set of a test: the Test effect, and the open of each root.
+// The mint of a set of an Init context: the Init effect, and the calls of a
+// mint.
 template <typename Ctx>
-concept CtxFitsTestRootSetMint =
-    eff::CtxOwnsCapability<Ctx, eff::Effect::Test> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+concept CtxFitsRootSetMint = eff::CtxOwnsCapability<Ctx, eff::Effect::Init> && CtxFitsRootSetCalls<Ctx>;
+
+// The mint of a set of a test: the Test effect, and the calls of a mint.
+template <typename Ctx>
+concept CtxFitsTestRootSetMint = eff::CtxOwnsCapability<Ctx, eff::Effect::Test> && CtxFitsRootSetCalls<Ctx>;
 
 // The duplicate of the number of a root with the rights Held as a Handle with
 // the rights Fewer, a part of Held.
@@ -1629,11 +1693,24 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         return entry;
     }
 
+    // The number of the root of planned: the open of its path, or for a made
+    // root the make of each missing part of its path from / and the open
+    // (make_root_beneath_).
+    [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
+    reach_planned_(MadeRootKeys keys, PlannedRoot const& planned) noexcept {
+        if (planned.make == RootMake::open_existing) return FileDoor::open_root_path_(planned.path.c_text());
+        return FileDoor::open_root_path_(::foundation::os::AbsoluteCText{"/"})
+            .and_then([keys, &planned](::foundation::os::OpenNumber top) noexcept {
+                return detail::make_root_beneath_(keys, top, planned.path.c_text().view(),
+                                                  std::to_underlying(FileMode::owner_all_others_read_execute));
+            });
+    }
+
     // The set of the host roots and of the roots of plan (the root set).  An
     // entry that does not fit cannot occur: the set has a slot for each host
     // root and for each root of a full plan.  Complexity: one open for each
-    // root.
-    [[nodiscard]] static ::foundation::os::RootSet make_(RootPlan const& plan) noexcept {
+    // root, and the walk of make_root_beneath_ for each made root.
+    [[nodiscard]] static ::foundation::os::RootSet make_(RootPlan const& plan, MadeRootKeys keys) noexcept {
         using ::foundation::os::HostRoot;
         ::foundation::os::RootEntries entries{};
         ::fixy::env::Switches const& switches = *::fixy::env::switches();
@@ -1647,7 +1724,7 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         append(open_entry_(detail::host_temporary_text_(switches), rights_word_of(host_root_rights<HostRoot::tmp>)));
         for (PlannedRoot const& planned : plan.roots_) {
             ::foundation::os::RootEntry entry{.path = planned.path, .rights = planned.rights};
-            entry.opened = FileDoor::open_root_path_(entry.path.c_text());
+            entry.opened = reach_planned_(keys, planned);
             append(entry);
         }
         return ::foundation::os::RootSetDoor::make_(plan.id(), std::move(entries));
@@ -1712,14 +1789,18 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
 
 template <eff::IsCtx Ctx>
     requires CtxFitsRootSetMint<Ctx>
-[[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& /*ctx*/, RootPlan const& plan) noexcept {
-    return RootDoor::make_(plan);
+[[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& ctx, RootPlan const& plan) noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    return RootDoor::make_(
+        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx));
 }
 
 template <eff::IsCtx Ctx>
     requires CtxFitsTestRootSetMint<Ctx>
-[[nodiscard]] ::foundation::os::RootSet mint_test_root_set(Ctx const& /*ctx*/, RootPlan const& plan) noexcept {
-    return RootDoor::make_(plan);
+[[nodiscard]] ::foundation::os::RootSet mint_test_root_set(Ctx const& ctx, RootPlan const& plan) noexcept {
+    namespace sc = ::fixy::atom::syscall;
+    return RootDoor::make_(
+        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx));
 }
 
 template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>

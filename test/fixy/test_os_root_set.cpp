@@ -6,8 +6,9 @@
 // whose open failed, take the deepest of two nested roots, refuse a link that
 // leaves a root, keep a RootedPath and a key to their own set, give a Handle
 // of a root, give the child of a full root the rights to make a directory,
-// bound the roots of a plan and their paths, and end the process at the end of
-// a set that a borrow still holds.
+// make a made root from / with no follow of a link, bound the roots of a plan
+// and their paths, and end the process at the end of a set that a borrow still
+// holds.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -285,6 +286,32 @@ template <::fixy::os::RightSet Needed>
     return 0;
 }
 
+// A made root of a plan has each missing part of its path made from /, and
+// the set opens it.  A root of the plan that its open does not find stays
+// absent, and nothing makes it.  /proc/self is a link, so the walk of a made
+// root beneath it stops there with no follow of the link.
+[[nodiscard]] int check_made_root() {
+    fs::TemporaryDirectory const owner = make_owner();
+    fs::RootPlan plan{};
+    fs::RootKey<fs::directory_rights> const made =
+        plan.add_made<fs::directory_rights>(path_under(owner, "a/b/c")).expect("the plan holds the made root");
+    fs::RootKey<fs::read_root_rights> const absent =
+        plan.add<fs::read_root_rights>(path_under(owner, "missing")).expect("the plan holds the absent root");
+    fs::RootKey<fs::read_root_rights> const linked =
+        plan.add_made<fs::read_root_rights>(sanitized("/proc/self/made-root")).expect("the plan holds the root");
+    os::RootSet const set = fs::mint_test_root_set(kCtx, plan);
+    if (!fs::has_entry_at(kCtx, owner.ref(), "a/b/c").value_or(false)) return 91;
+    if (fs::open_root<fs::directory_rights>(kCtx, set.ref(), made).is_err()) return 92;
+    bool const is_absent =
+        set.ref().number_of(absent.slot()).is_err_and([](Errno const& error) { return error == Errno::enoent; });
+    if (!is_absent) return 93;
+    if (fs::has_entry_at(kCtx, owner.ref(), "missing").value_or(true)) return 94;
+    bool const is_stopped =
+        set.ref().number_of(linked.slot()).is_err_and([](Errno const& error) { return error == Errno::enotdir; });
+    if (!is_stopped) return 95;
+    return 0;
+}
+
 // A plan holds kMaxPlannedRoots roots, and a root path fits kRootPathBytes.
 [[nodiscard]] int check_plan_bounds() {
     fs::RootPlan plan{};
@@ -337,6 +364,7 @@ int main() {
     if (failed == 0) failed = check_paths_and_keys_keep_their_set();
     if (failed == 0) failed = check_open_root();
     if (failed == 0) failed = check_child_keeps_the_rights_of_its_root();
+    if (failed == 0) failed = check_made_root();
     if (failed == 0) failed = check_plan_bounds();
     if (failed == 0) failed = check_lent_end_dies();
     if (failed != 0) {
