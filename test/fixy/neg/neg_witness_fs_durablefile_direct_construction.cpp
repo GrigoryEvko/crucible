@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DirectoryHandle>(), foundation::core::none, forge::rvalue<fixy::fs::UnlinkKeys>()};
+    [[maybe_unused]] auto forged = fixy::fs::DurableFile<fixy::fs::durable_state::Synced, fixy::fs::atomicity::Rename>{forge::rvalue<fixy::fs::TemporaryFile>(), forge::rvalue<fixy::fs::DurableDirectory>(), foundation::core::none, forge::rvalue<fixy::fs::UnlinkKeys>()};
     return 0;
 }

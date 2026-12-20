@@ -9281,6 +9281,15 @@ fixy_neg_compile_test(neg_os_fs_read_root_makes_a_file
 fixy_neg_compile_test(neg_os_fs_read_root_makes_a_directory
   "no matching function for call to .make_directory_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
   "the expression .* \\[with Held = \\(fixy::os::RightSet\\)2112; Needed = fixy::os::RightSet::create\\]. evaluated to .false.")
+# A directory that open_directory_at opens holds the rights of the root or of
+# the directory that it opens beneath, and no other right: the child of a root
+# of a reader makes no directory, in each form of the open.
+fixy_neg_compile_test(neg_os_fs_child_of_read_root_makes_a_directory
+  "no matching function for call to .make_directory_at\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
+  "the expression .* \\[with Held = \\(fixy::os::RightSet\\)2112; Needed = fixy::os::RightSet::create\\]. evaluated to .false.")
+fixy_neg_compile_test(neg_os_fs_child_of_read_rooted_path_makes_a_directory
+  "no matching function for call to .make_directory_at\\(const \\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
+  "the expression .* \\[with Held = \\(fixy::os::RightSet\\)2112; Needed = fixy::os::RightSet::create\\]. evaluated to .false.")
 
 # The root set: a program mints its set from an Init context that admits the
 # open of a root, and a test mints its own from a context of the Test effect.

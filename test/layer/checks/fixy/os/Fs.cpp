@@ -4,6 +4,9 @@
 
 #include <foundation/core/LendTable.h>
 
+#include <type_traits>
+#include <utility>
+
 namespace fixy::fs::detail::fs_surface_invariants {
 
 // The words of foundation/os/OpenFlags.h, which src/foundation/os/Syscall.cpp
@@ -116,6 +119,25 @@ static_assert(!::fixy::os::HoldsRights<read_root_rights, RightSet::create>
                   && !::fixy::os::HoldsRights<read_root_rights, RightSet::sync>,
               "a root of a reader writes nothing");
 static_assert(CtxFitsRootOpen<IoBlockCtx, read_root_rights> && !CtxFitsRootOpen<IoBlockCtx, RightSet::read>);
+
+// A directory that open_directory_at opens holds the rights of the directory
+// or of the root that it opens beneath, and no other right, in both forms.
+using ReadChildOpened = ::foundation::core::Result<DirectoryHandleOf<read_root_rights>, ::foundation::os::Errno>;
+static_assert(std::is_same_v<decltype(open_directory_at(std::declval<IoBlockCtx const&>(),
+                                                        std::declval<DirectoryRef<read_root_rights>>(), "child")),
+                             ReadChildOpened>);
+static_assert(std::is_same_v<decltype(open_directory_at(std::declval<IoBlockCtx const&>(),
+                                                        std::declval<RootedPath<read_root_rights> const&>())),
+                             ReadChildOpened>);
+static_assert(std::is_same_v<decltype(open_directory_at(std::declval<IoBlockCtx const&>(),
+                                                        std::declval<DirectoryRef<directory_rights>>(), "child")),
+                             ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>>);
+
+// The temporary directory of the host holds each right of a directory, so a
+// temporary directory and a durable file beneath it hold each right that they
+// use.
+static_assert(tmp_root_rights == directory_rights && temporary_parent_rights == directory_rights);
+static_assert(::fixy::os::HoldsRights<tmp_root_rights, durable_directory_rights>);
 
 // The rights of each open mode (the rights of fixy/os/Handle.h).  A map
 // reads its file, so the map right goes only with the read right, and an

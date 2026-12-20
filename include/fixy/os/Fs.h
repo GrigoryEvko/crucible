@@ -152,8 +152,14 @@ inline constexpr ::fixy::os::RightSet directory_rights = ::fixy::os::RightSet::l
                                                        | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::sync
                                                        | ::fixy::os::RightSet::list;
 
-// The handle of a directory.
-using DirectoryHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, directory_rights>;
+// The handle of a directory with the rights Rights.  A directory that
+// open_directory_at opens beneath a directory holds the rights of that
+// directory and no other right, so a child never holds more than its parent.
+template <::fixy::os::RightSet Rights>
+using DirectoryHandleOf = ::fixy::os::Handle<::fixy::os::kind::Directory, Rights>;
+
+// The handle of a directory with each right of a directory.
+using DirectoryHandle = DirectoryHandleOf<directory_rights>;
 
 // The rights of a root that a reader opens: a lookup of a path beneath it
 // and a listing of its entries, and no create, no remove and no sync (the
@@ -175,9 +181,13 @@ using ReadRootHandle = RootHandle<read_root_rights>;
 
 // The rights of the temporary directory of the host as a root of a set: the
 // lookup and the listing of its entries, the make of a temporary directory
-// under it, and the remove of the tree of an ended process.
+// under it, the remove of the tree of an ended process, and the sync of a
+// durable file beneath it.  A directory that a door opens beneath the root
+// holds these rights and no other, so a temporary directory under it holds
+// each right of a directory.
 inline constexpr ::fixy::os::RightSet tmp_root_rights = ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create
-                                                      | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::list;
+                                                      | ::fixy::os::RightSet::remove | ::fixy::os::RightSet::sync
+                                                      | ::fixy::os::RightSet::list;
 
 // The rights of the host root Root in each set (the root set): the rights of a
 // reader for proc, dev and sys, and tmp_root_rights for tmp.
@@ -1079,7 +1089,8 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 //                         holds the most parts of the path, and the part
 //                         beneath it.  mint_file_at and open_directory_at of a
 //                         RootedPath open the part beneath the number of its
-//                         root
+//                         root.  A directory that open_directory_at gives
+//                         holds the rights of the root and no other
 //
 //   The host roots are /proc, /dev and /sys with read_root_rights, and the
 //   temporary directory of the host with tmp_root_rights: the checked path of
@@ -1284,7 +1295,7 @@ mint_file_at(Ctx const& ctx, RootedPath<Rights> const& path,
 
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandleOf<Rights>, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, RootedPath<Rights> const& path) noexcept;
 
 // The opens of a path under a directory (the calls under a directory below),
@@ -1300,7 +1311,7 @@ mint_file_at(Ctx const&, DirectoryRef<Rights> dir, ::foundation::core::CText pat
 
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandleOf<Rights>, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept;
 
 // The open of a file with no name under a directory (the temporary file
@@ -1387,7 +1398,7 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
     template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsDirectoryOpenAt<FriendCtx, FriendRights>
     friend auto open_directory_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText) noexcept
-        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
+        -> ::foundation::core::Result<DirectoryHandleOf<FriendRights>, ::foundation::os::Errno>;
 
     template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsTemporaryMint<FriendCtx, FriendRights>
@@ -1602,7 +1613,7 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
     template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsDirectoryOpenAt<FriendCtx, FriendRights>
     friend auto open_directory_at(FriendCtx const&, RootedPath<FriendRights> const&) noexcept
-        -> ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>;
+        -> ::foundation::core::Result<DirectoryHandleOf<FriendRights>, ::foundation::os::Errno>;
 
     // The entry of the root at the canonical path of text with rights, with the
     // number of its open or the error of its make or of its open.
@@ -1688,10 +1699,13 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
                                                      ::foundation::core::detail::c_text_first_(part), perms);
     }
 
-    [[nodiscard]] static ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+    // The directory at part beneath the number of a root with the rights
+    // Rights, with those rights and no other.
+    template <::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<DirectoryHandleOf<Rights>, ::foundation::os::Errno>
     open_directory_(BeneathOpenKey key, ::foundation::os::OpenNumber directory,
                     ::foundation::core::CText part) noexcept {
-        return FileDoor::own_<DirectoryHandle>(
+        return FileDoor::own_<DirectoryHandleOf<Rights>>(
             FileDoor::open_directory_at_(key, directory.raw(), ::foundation::core::detail::c_text_first_(part)));
     }
 };
@@ -1748,14 +1762,15 @@ mint_file_at(Ctx const& ctx, RootedPath<Rights> const& path, FileMode perms) noe
     }
 }
 
-// Opens the part of path beneath the number of its root as a directory.
+// Opens the part of path beneath the number of its root as a directory, with
+// the rights of its root and no other.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandleOf<Rights>, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, RootedPath<Rights> const& path) noexcept {
     CRUCIBLE_TRY(directory, RootDoor::number_of_path_(path));
-    return RootDoor::open_directory_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx), directory,
-                                     path.part());
+    return RootDoor::open_directory_<Rights>(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx),
+                                             directory, path.part());
 }
 
 namespace detail {
@@ -1806,12 +1821,14 @@ open_root_directory(Ctx const& /*ctx*/, AbsolutePath const& root) noexcept {
 //   the directory: an open asks for lookup, and also for create when its mode
 //   makes a missing file.  A remove asks for remove, a make for create, a
 //   rename for create and remove, and a check of an entry for lookup.  The
-//   kernel reads the path relative to the directory.  Each open folds in
-//   O_NOFOLLOW and O_CLOEXEC, so a symbolic link at the last part of the
-//   path gives eloop.  A call that a signal interrupts runs again, and each
-//   other error returns in the Result.  Each call takes the context that the
-//   other calls of this header take, because each can park the caller on
-//   the disk.
+//   open of a directory gives a handle with the rights of the directory that
+//   it opens beneath, and no other right.  So a call that a directory lacks
+//   the right for stays out of reach beneath it too.  The kernel reads the
+//   path relative to the directory.  Each open folds in O_NOFOLLOW and
+//   O_CLOEXEC, so a symbolic link at the last part of the path gives eloop.
+//   A call that a signal interrupts runs again, and each other error returns
+//   in the Result.  Each call takes the context that the other calls of this
+//   header take, because each can park the caller on the disk.
 //
 //   Each call reads its path beneath the directory.  An open gives the path
 //   to detail::open_beneath_.  A remove, a make, a rename and a check of an
@@ -1855,16 +1872,16 @@ mint_file_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText
     }
 }
 
-// Opens the directory at path under dir.
+// Opens the directory at path under dir, with the rights of dir and no other.
 template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
     requires CtxFitsDirectoryOpenAt<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<DirectoryHandle, ::foundation::os::Errno>
+[[nodiscard]] ::foundation::core::Result<DirectoryHandleOf<Rights>, ::foundation::os::Errno>
 open_directory_at(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::core::CText path) noexcept {
     int const directory = ::fixy::os::detail::HandleDoor::descriptor_of(dir);
     if (directory < 0) {
         return ::foundation::core::err(::foundation::os::Errno::ebadf);
     }
-    return FileDoor::own_<DirectoryHandle>(
+    return FileDoor::own_<DirectoryHandleOf<Rights>>(
         FileDoor::open_directory_at_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx), directory,
                                      ::foundation::core::detail::c_text_first_(path)));
 }
@@ -2452,9 +2469,11 @@ class TemporaryDirectoryDoor;
 
 // The rights of the root of a temporary directory, the temporary directory of
 // the host: the lookup that opens the new directory, the create that makes
-// it, and the remove that removes it at the end of its owner.
-inline constexpr ::fixy::os::RightSet temporary_parent_rights =
-    ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove;
+// it, and the remove that removes it at the end of its owner.  The new
+// directory holds the rights of the root that opens it (open_directory_at),
+// and its owner fills, syncs and lists it, so the root holds the sync and the
+// listing too: each right of a directory.
+inline constexpr ::fixy::os::RightSet temporary_parent_rights = directory_rights;
 
 // The owner of a temporary directory (the temporary directory).
 class [[nodiscard]] TemporaryDirectory final {
@@ -3234,6 +3253,10 @@ inline constexpr ::fixy::os::RightSet durable_directory_rights =
     ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::create | ::fixy::os::RightSet::remove
     | ::fixy::os::RightSet::sync;
 
+// The second handle of the directory of a durable file, with the rights of a
+// durable directory and no other.
+using DurableDirectory = DirectoryHandleOf<durable_directory_rights>;
+
 // The gate of a durable file with the commit Commit under a directory with
 // the rights Held: the open of a file with no name under the directory, the
 // second handle of the directory, the link or the rename of the commit and
@@ -3285,7 +3308,7 @@ private:
     // The exclusive name of a file of the fallback.
     using FallbackName = ::foundation::os::PathText<kPathBytes>;
 
-    DurableFile(TemporaryFile&& file, DirectoryHandle&& directory,
+    DurableFile(TemporaryFile&& file, DurableDirectory&& directory,
                 ::foundation::core::Option<FallbackName> fallback_name, UnlinkKeys removal_keys) noexcept
         : file_{std::move(file)},
           directory_{std::move(directory)},
@@ -3303,7 +3326,7 @@ private:
           removal_keys_{previous.removal_keys_} {}
 
     TemporaryFile file_{};
-    DirectoryHandle directory_{};
+    DurableDirectory directory_{};
     // No value for a file with no name.
     ::foundation::core::Option<FallbackName> fallback_name_{};
     // The keys of the remove of the name of a file of the fallback, from the
@@ -3340,9 +3363,11 @@ public:
         BeneathOpenKey const open_key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::openat2>(ctx);
         UnlinkKeys const removal_keys = ::fixy::mint_grant_keys<::fixy::atom::syscall::SyscallId::openat2,
                                                                 ::fixy::atom::syscall::SyscallId::unlinkat>(ctx);
-        return open_directory_at(ctx, dir, ".")
+        // The second handle holds the rights of a durable directory, the part
+        // of the rights of dir that each step of the file uses.
+        return open_directory_at(ctx, dir.template restrict<durable_directory_rights>(), ".")
             .match(
-                [open_key, removal_keys, perms](DirectoryHandle directory) noexcept -> Opened {
+                [open_key, removal_keys, perms](DurableDirectory directory) noexcept -> Opened {
                     int const at = ::fixy::os::detail::HandleDoor::descriptor_of(directory.ref());
                     return FileDoor::open_file_at_<TemporaryFile, FileDoor::temporary_flags_>(open_key, at, ".", perms)
                         .match(
@@ -3496,7 +3521,7 @@ private:
     // crash holds gives eexist, and the door tries the next name.
     template <ReplaceCommit Commit>
     [[nodiscard]] static ::foundation::core::Result<DurableFile<durable_state::Open, Commit>, DurableFault>
-    open_fallback_(BeneathOpenKey open_key, UnlinkKeys removal_keys, DirectoryHandle&& directory,
+    open_fallback_(BeneathOpenKey open_key, UnlinkKeys removal_keys, DurableDirectory&& directory,
                    FileMode perms) noexcept {
         namespace core = ::foundation::core;
         using ::foundation::os::Errno;

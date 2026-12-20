@@ -5,8 +5,9 @@
 // them, refuse a path under no root, a right that a root lacks and a root
 // whose open failed, take the deepest of two nested roots, refuse a link that
 // leaves a root, keep a RootedPath and a key to their own set, give a Handle
-// of a root, bound the roots of a plan and their paths, and end the process
-// at the end of a set that a borrow still holds.
+// of a root, give the child of a full root the rights to make a directory,
+// bound the roots of a plan and their paths, and end the process at the end of
+// a set that a borrow still holds.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -256,6 +257,34 @@ template <::fixy::os::RightSet Needed>
     return 0;
 }
 
+// A directory that open_directory_at opens holds the rights of the root or of
+// the directory that it opens beneath.  The child of a root with each right
+// of a directory still makes a directory, through both forms of the open.
+[[nodiscard]] int check_child_keeps_the_rights_of_its_root() {
+    fs::TemporaryDirectory const owner = make_owner();
+    if (fs::make_directory_at(kCtx, owner.ref(), "child").is_err()) return 81;
+    fs::RootPlan plan{};
+    static_cast<void>(plan.add<fs::directory_rights>(sanitized(owner.path().view())).expect("the plan holds the root"));
+    os::RootSet const set = fs::mint_test_root_set(kCtx, plan);
+    bool const is_made_beneath_root =
+        fs::locate<fs::directory_rights>(set.ref(), path_under(owner, "child"))
+            .match(
+                [](fs::RootedPath<fs::directory_rights> rooted) {
+                    return fs::open_directory_at(kCtx, rooted).is_ok_and([](fs::DirectoryHandle const& child) {
+                        return fs::make_directory_at(kCtx, child.ref(), "made").is_ok();
+                    });
+                },
+                [](RootRefusal) { return false; });
+    if (!is_made_beneath_root) return 82;
+    bool const is_made_beneath_directory =
+        fs::open_directory_at(kCtx, owner.ref(), "child").is_ok_and([](fs::DirectoryHandle const& child) {
+            return fs::make_directory_at(kCtx, child.ref(), "made/inner").is_ok();
+        });
+    if (!is_made_beneath_directory) return 83;
+    if (!fs::has_entry_at(kCtx, owner.ref(), "child/made/inner").value_or(false)) return 84;
+    return 0;
+}
+
 // A plan holds kMaxPlannedRoots roots, and a root path fits kRootPathBytes.
 [[nodiscard]] int check_plan_bounds() {
     fs::RootPlan plan{};
@@ -307,6 +336,7 @@ int main() {
     if (failed == 0) failed = check_link_leaves_no_root();
     if (failed == 0) failed = check_paths_and_keys_keep_their_set();
     if (failed == 0) failed = check_open_root();
+    if (failed == 0) failed = check_child_keeps_the_rights_of_its_root();
     if (failed == 0) failed = check_plan_bounds();
     if (failed == 0) failed = check_lent_end_dies();
     if (failed != 0) {
