@@ -3188,7 +3188,7 @@ struct BpfField {
 inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
     // Scheduling interference.
     BpfField{"preempt", ::crucible::perf::SCHED_CTX_INVOL, BpfUnit::Count},
-    BpfField{"yield", ::crucible::perf::SCHED_CTX_VOL, BpfUnit::Count},
+    BpfField{"voluntary", ::crucible::perf::SCHED_CTX_VOL, BpfUnit::Count},
     BpfField{"migrate", ::crucible::perf::SCHED_MIGRATIONS, BpfUnit::Count},
     BpfField{"runtime", ::crucible::perf::SCHED_RUNTIME_NS, BpfUnit::Ns},
     BpfField{"wait", ::crucible::perf::SCHED_WAIT_NS, BpfUnit::Ns},
@@ -3801,7 +3801,7 @@ private:
         // SchedSwitch off-CPU top-K — appended inline (same line) as
         // the SenseHub deltas.  Dense
         // answer to "WHICH preempts cost the most during this bench
-        // window".  SenseHub already shows aggregate `preempt`/`yield`
+        // window".  SenseHub already shows aggregate `preempt`/`voluntary`
         // counts and total `wait`/`sleep` ns; the top-K shows the
         // longest individual off-CPU spikes + which CPUs we ended up
         // on.  Format:

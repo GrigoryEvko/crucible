@@ -20,7 +20,7 @@ sensory grid. Refer to **How to enable BPF** below.
 
 ```
   arena.alloc_array<u64>(100)    p50=   5.12  p90=   6.04  p99=   8.77  p99.9=  14.30  max=   42.10  μ=   5.48  σ=  0.71  cv= 3.4%  cyc=  18.3  @4.25GHz  n=100000  cpu3  [batch-avg]  [noisy]
-     └─ sched   preempt=·  yield=·  migrate=·  runtime=42.1ms  wait=·  sleep=·  iowait=·  blocked=·  softirq=·  wake_rx=·  wake_tx=·  freq_chg=·  tid_new=·  tid_end=·
+     └─ sched   preempt=·  voluntary=·  migrate=·  runtime=42.1ms  wait=·  sleep=·  iowait=·  blocked=·  softirq=·  wake_rx=·  wake_tx=·  freq_chg=·  tid_new=·  tid_end=·
      └─ mem     pgflt=17  majflt=·  mmap=·  munmap=·  brk=·  reclaim_n=·  reclaim_t=·  swap_out=·  thp_ok=·  thp_fail=·  numa=·  compact=·  extfrag=·
      └─ io      read=·  write=·  r_ops=·  w_ops=·  disk_r=·  disk_w=·  disk_t=·  disk_n=·  pg_miss=·  readahead=·  unplug=·  throttle=·  fd_open=·
      └─ net     tx=·  rx=·  retrans=·  rst=·  sk_err=·  skb_drop=·  cng_loss=·
@@ -64,7 +64,7 @@ apart from "not measured". Non-zero values auto-scale: counts use `k/M/G`, nanos
 | Label | Subsystem | Unit | Meaning | Typical fix if non-zero |
 |-------|-----------|------|---------|-------------------------|
 | `preempt` | sched | count | Involuntary context switches. Scheduler evicted our thread. | `isolcpus=` at boot + `.core(N)` on an isolated CPU. |
-| `yield` | sched | count | Voluntary context switches. Thread blocked on syscall or sleep. | Benched code is making syscalls; eliminate blocking ops. |
+| `voluntary` | sched | count | Voluntary context switches. Thread blocked on syscall or sleep. | Benched code is making syscalls; eliminate blocking ops. |
 | `migrate` | sched | count | CPU migrations. Thread ran on a different core — cache state lost. | `.core(N)` or set affinity via `taskset`. |
 | `runtime` | sched | ns | Time the scheduler accounted as on-CPU for our thread during the run. Expected to roughly track wall time on a pinned core. | Benign; a big gap vs wall time means we were preempted. |
 | `wait` | sched | ns | Runqueue wait time — scheduler wanted to run us but the CPU was busy. | Pin to a core not shared with other load; lower system utilization. |
@@ -167,7 +167,7 @@ observability code.
 
 If every `└─` line is mostly `·` with at most a small non-zero `sched.runtime` (which
 should roughly track wall time on a pinned core) and a modest `mem.pgflt` from first-touch
-faults, the ns/cycle numbers above are trustworthy. Any non-zero on `preempt`, `yield`,
+faults, the ns/cycle numbers above are trustworthy. Any non-zero on `preempt`, `voluntary`,
 `migrate`, `majflt`, `softirq`, `iowait`, `futex`, `swap_out`, or the `io`/`net` rows means
 the kernel was doing work on our behalf during the measured region, and the tail percentiles
 (p99, p99.9, max) are contaminated. Re-run on a quieter core — ideally boot with
