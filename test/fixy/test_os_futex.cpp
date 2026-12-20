@@ -1,5 +1,6 @@
 // Tests of the futex door of fixy/os/Futex.h: the end of each wait, the
-// wakes, the deadline, a signal that reaches a thread that waits, and a
+// wakes, the wake at the address of a word, also of an ended or unmapped
+// word, the deadline, a signal that reaches a thread that waits, and a
 // signal that ends a wait as interrupted.  The
 // tsan preset runs the same binary, and the signal test shows there that the
 // route of the primitive marks a futex wait as a blocking call (THE
@@ -16,6 +17,8 @@
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Capability.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/GuardedRegion.h>
+#include <foundation/os/Syscall.h>
 
 #include <cstdint>
 
@@ -202,6 +205,55 @@ void test_a_wake_ends_the_wait() {
     CRUCIBLE_FATAL_INVARIANT(is_waiter_done.load_acquire());
 }
 
+// The states of the state word of the wake at an address.
+enum class EndOfTest : std::uint32_t {
+    running,
+    ended,
+};
+
+// A waiter sleeps until the word changes and a wake at the address of the
+// word, which the waker took before its write.
+void test_a_wake_at_the_address_of_a_word_wakes_its_waiter() {
+    BlockCtx const ctx{eff::testing::bg()};
+    FutexWord word{0};
+    core::Atomic<bool> is_waiter_done{false};
+    auto waiter = [&](auto const& thread_ctx) noexcept {
+        while (word.load_acquire() == 0) {
+            static_cast<void>(futex::wait(thread_ctx, word, 0).expect("a wait on a word of the process is valid"));
+        }
+        is_waiter_done.store_release(true);
+    };
+    auto waker = [&](auto const& thread_ctx) noexcept {
+        futex::WordAddress const address = futex::address_of_word(word);
+        word.store_release(1);
+        static_cast<void>(futex::wake_all_at(thread_ctx, address).expect("a wake is valid"));
+    };
+    CRUCIBLE_FATAL_INVARIANT(
+        ::fixy::thread::run_joined(ctx, ThreadOptions{}, std::move(waiter), std::move(waker)).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(is_waiter_done.load_acquire());
+}
+
+// A wake at the address of a word that ended, also of a state word, and at
+// an address whose map ended, wakes nobody and gives no error: the kernel
+// reads no memory for a wake of a private futex.
+void test_a_wake_at_an_ended_word_wakes_nobody() {
+    BlockCtx const ctx{eff::testing::bg()};
+    futex::WordAddress ended{0};
+    {
+        futex::StateWord<EndOfTest> const word{EndOfTest::running};
+        ended = futex::address_of_word(word);
+    }
+    CRUCIBLE_FATAL_INVARIANT(futex::wake_one_at(ctx, ended).expect("a wake at an ended word is valid") == 0);
+    std::uint64_t unmapped = 0;
+    {
+        ::foundation::os::GuardedRegion region =
+            ::foundation::os::map_guarded_region(core::ByteCount{4096}).expect("the host maps one page for the test");
+        unmapped = ::foundation::os::Word{static_cast<void const*>(region.data_mut())}.bits();
+    }
+    CRUCIBLE_FATAL_INVARIANT(
+        futex::wake_all_at(ctx, futex::WordAddress{unmapped}).expect("a wake at an unmapped word is valid") == 0);
+}
+
 // A signal reaches a thread that waits with no deadline, and its handler
 // runs during the wait.  The signaling thread gives the waiter 50 ms to
 // start its wait first.  It then waits at most 10 s for the handler, and it
@@ -294,6 +346,8 @@ int main() {
     test_a_wake_with_no_waiter_wakes_none();
     test_a_deadline_ends_the_wait();
     test_a_wake_ends_the_wait();
+    test_a_wake_at_the_address_of_a_word_wakes_its_waiter();
+    test_a_wake_at_an_ended_word_wakes_nobody();
     test_a_signal_reaches_a_waiter();
     // Under qemu user mode, /proc/self/task/ID/syscall gives the number of the
     // host call of the emulator, such as 202 for the futex call of x86_64,

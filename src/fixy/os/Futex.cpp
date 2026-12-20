@@ -60,7 +60,15 @@ core::Result<WaitEnd, os::Errno> wait_on(FutexKey key, FutexWord const& word, st
 }
 
 core::Result<std::uint32_t, os::Errno> wake_waiters(FutexKey key, FutexWord const& word, std::uint32_t count) noexcept {
-    long const answer = os::raw_syscall(::fixy::granted_call(key), address_of(word), os::kFutexWakePrivate, count);
+    return wake_at(key, address_of_word(word), count);
+}
+
+// The one wake of the door.  The kernel keys a private futex by the address
+// and reads no memory for a wake, so the call names the word by its address
+// only (the wake at an address of fixy/os/Futex.h).
+core::Result<std::uint32_t, os::Errno> wake_at(FutexKey key, WordAddress address, std::uint32_t count) noexcept {
+    long const answer =
+        os::raw_syscall(::fixy::granted_call(key), os::Word{address.raw()}, os::kFutexWakePrivate, count);
     return os::result_of(answer).map([](std::uint64_t woken) noexcept { return static_cast<std::uint32_t>(woken); });
 }
 

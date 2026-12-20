@@ -27,6 +27,18 @@
 //   wake_one() wakes at most one waiter of the word, and wake_all() each
 //   waiter.  Each gives the number of the waiters that it woke.
 //
+// Wake at an address
+//   A waker whose word can end before its wake, such as the end word of a
+//   thread of fixy/os/ThreadTasks.h, takes the address of the word while the
+//   word lives (address_of_word), writes the word, and then wakes at that
+//   address (wake_one_at, wake_all_at).  The joiner can free the word as soon as
+//   it reads the write, so the wake reads no field of an object.  The kernel
+//   keys a waiter of a private futex by the address in the process, and a
+//   wake reads no memory there, so a wake at the address of an ended or
+//   unmapped word wakes nobody and gives no error.  A later word at the same
+//   address can take a wake with no cause, which each wait of the door reads
+//   as woken.
+//
 // State word
 //   A protocol whose word holds a few states, such as closed, open and
 //   parked, keeps them in a StateWord<State>: the futex word of a scoped enum
@@ -62,6 +74,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Id.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
@@ -161,6 +174,26 @@ inline constexpr std::uint32_t kAllWaiters = 0x7FFFFFFFU;
 
 }  // namespace detail
 
+struct WordAddressTag final {};
+
+// The address of a futex word in the process, which a wake can name after the
+// word ends (the wake at an address).
+using WordAddress = core::Id<WordAddressTag, std::uint64_t>;
+
+// The address of a live futex word (the wake at an address).
+[[nodiscard]] inline WordAddress address_of_word(FutexWord const& word) noexcept {
+    return WordAddress{__builtin_bit_cast(std::uint64_t, __builtin_addressof(word))};
+}
+
+namespace detail {
+
+// Wakes at most count waiters of the word at address, and gives the number
+// that it woke (the wake at an address).
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_at(FutexKey key, WordAddress address,
+                                                             std::uint32_t count) noexcept;
+
+}  // namespace detail
+
 // A state of a state word: a scoped enum whose base is the 32-bit word that
 // the kernel reads (the state word).
 template <class State>
@@ -182,6 +215,10 @@ template <FutexState State>
                                                                   std::uint32_t count) noexcept;
 
 }  // namespace detail
+
+// The address of a live state word (the wake at an address).
+template <FutexState State>
+[[nodiscard]] WordAddress address_of_word(StateWord<State> const& word) noexcept;
 
 // The futex word of the states of a protocol (the state word).  Only a State
 // reaches the word, so each read gives a State back with no check.  The word
@@ -222,6 +259,8 @@ private:
     template <FutexState Of>
     friend auto detail::wake_waiters(FutexKey key, StateWord<Of> const& word, std::uint32_t count) noexcept
         -> core::Result<std::uint32_t, os::Errno>;
+    template <FutexState Of>
+    friend auto address_of_word(StateWord<Of> const& word) noexcept -> WordAddress;
 
     FutexWord word_;
 };
@@ -241,6 +280,11 @@ template <FutexState State>
 }
 
 }  // namespace detail
+
+template <FutexState State>
+[[nodiscard]] WordAddress address_of_word(StateWord<State> const& word) noexcept {
+    return address_of_word(word.word_);
+}
 
 // Sleeps while word holds expected, until a wake, a handler of a signal or
 // deadline (the wait).
@@ -265,6 +309,23 @@ template <typename Ctx>
 [[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_all(Ctx const& ctx, FutexWord const& word) noexcept {
     return detail::wake_waiters(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), word,
                                 detail::kAllWaiters);
+}
+
+// Wakes at most one waiter of the word at address, and gives the number that
+// it woke (the wake at an address).
+template <typename Ctx>
+    requires CtxMayUseFutex<Ctx>
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_one_at(Ctx const& ctx, WordAddress address) noexcept {
+    return detail::wake_at(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), address, 1);
+}
+
+// Wakes each waiter of the word at address, and gives the number that it woke
+// (the wake at an address).
+template <typename Ctx>
+    requires CtxMayUseFutex<Ctx>
+[[nodiscard]] core::Result<std::uint32_t, os::Errno> wake_all_at(Ctx const& ctx, WordAddress address) noexcept {
+    return detail::wake_at(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), address,
+                           detail::kAllWaiters);
 }
 
 }  // namespace fixy::futex
