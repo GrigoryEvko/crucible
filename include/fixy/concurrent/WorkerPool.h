@@ -209,6 +209,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Sharded.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Outbox.h>
@@ -716,10 +717,10 @@ public:
 
     [[nodiscard]] std::uint32_t workers() const noexcept { return workers_; }
 
-    // The steals that the workers made, for a test and a bench.  The read
-    // takes the bare tag of Nondet.
-    [[nodiscard]] std::uint64_t count_steals(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
-        return steals_.load_acquire();
+    // The steals that the workers made, for a test and a bench: the sum of
+    // the shards of each thread.  The read takes the bare tag of Nondet.
+    [[nodiscard]] std::uint64_t count_steals(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return steals_.read(nondet);
     }
 
     // The life of the thread of a worker other than the caller (the workers).
@@ -1250,7 +1251,7 @@ private:
     // latch parked waits in the roster, so the thief wakes its slot (the wait
     // of a joiner).
     void run_stolen_(Worker& self, StolenJob job) const noexcept {
-        static_cast<void>(steals_.fetch_add_acq_rel(1));
+        steals_.add(1);
         ::foundation::SoleWriterProof<WorkerPool, FrameThief> const proof{};
         bool const has_parked_joiner =
             frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_);
@@ -1365,7 +1366,11 @@ private:
     ::foundation::effects::cap::Nondet const nondet_;
     ::foundation::effects::cap::Alloc const alloc_;
     std::uint32_t const workers_ = 0;
-    alignas(64) mutable ::foundation::core::Atomic<std::uint64_t> steals_{0};
+    // The steals, one shard for each thread (foundation/Sharded.h), so a
+    // steal takes no line that another thief writes.  The member needs no
+    // line of its own: it holds only the offset of the shards in the slot
+    // block of each thread, which no thread writes after the construction.
+    ::foundation::ShardedTally const steals_{};
     // 0 until the first stop, then 1 for good: the mark only moves forward,
     // so no write ends a stop.  The mark holds a cache line of its own.
     mutable ::fixy::AtomicMonotonic<std::uint64_t> stop_mark_ = ::fixy::mint_atomic_monotonic<std::uint64_t>(0);

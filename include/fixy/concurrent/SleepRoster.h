@@ -104,6 +104,7 @@
 #include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
+#include <foundation/Sharded.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
@@ -302,8 +303,8 @@ public:
 
     // The futex wakes that the roster made since its construction, for a test
     // and a bench.  The read takes the bare tag of Nondet.
-    [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
-        return wakes_.load_acquire();
+    [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return wakes_.read(nondet);
     }
 
 private:
@@ -543,13 +544,15 @@ private:
         SlotState const before = slots_.with_element(
             slot_of_(index), [](ParkSlot& slot) noexcept { return slot.word.exchange_acq_rel(SlotState::notified); });
         if (before != SlotState::sleeping) return;
-        static_cast<void>(wakes_.fetch_add_acq_rel(1));
+        wakes_.add(1);
         static_cast<void>(::fixy::futex::detail::wake_waiters(key, slots_.at(slot_of_(index)).word, 1)
                               .expect("the kernel refused the futex wake of the slot of a worker"));
     }
 
     alignas(64)::foundation::core::Atomic<std::uint64_t> state_{0};
-    alignas(64)::foundation::core::Atomic<std::uint64_t> wakes_{0};
+    // The futex wakes, one shard for each thread (foundation/Sharded.h), so a
+    // wake takes no line that another waker writes.
+    ::foundation::ShardedTally const wakes_{};
     // The sleeper map: the workers that mark their slots sleeping.
     alignas(64)::foundation::core::AtomicBitSet<MaxWorkers, RosterWorker> sleepers_{};
     alignas(64)::foundation::core::FixedArray<ParkSlot, MaxWorkers> slots_{};
