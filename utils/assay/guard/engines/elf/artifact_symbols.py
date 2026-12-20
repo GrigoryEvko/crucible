@@ -127,48 +127,48 @@ Marks
                                     a library with __cxa_atexit in its
                                     allowlist
       `host-ratchet`                host
+      `compiler-ratchet`            runtime: a call of the calls of the
+                                    compiler (COMPILER_CALLS)
+      `support-ratchet`             runtime: a function of the support
+                                    library of GCC (SUPPORT_ARCHIVES)
     A static object with a destructor gives __dso_handle to __cxa_atexit.
     An import of a sanitizer runtime gives no row, because only a build with
-    that sanitizer has it.  An import of the calls of the compiler gives no
-    row either (NO_ROW).
+    that sanitizer has it (NO_ROW).
 
 Allowlists
-    The C runtime allowlist of a library (LIBC_ALLOWLISTS) holds these
-    symbols:
-      * The calls that GCC makes itself (COMPILER_CALLS), and each function
-        of the support library of GCC (SUPPORT_ARCHIVES), such as
-        _Unwind_Resume.  A call of the calls of the compiler gets no mark, so
-        the allowlist gives the mark `libc-allow` only to __stack_chk_fail,
-        __tls_get_addr and each other function of the support library.
-      * For crucible and each other library of the root, __cxa_atexit, which
-        plan section 13.4 admits.
-    At the S4 gate, libfixy.a holds no `libc-ratchet` row.
+    The C runtime allowlist of a library (LIBC_ALLOWLISTS) holds __cxa_atexit
+    for crucible and each other library of the root, which plan section 13.4
+    admits.  The base has no allowlist symbol.  A call of the compiler and a
+    function of the support library have marks of their own, and a door call
+    has its door.  At the S4 gate, libfixy.a holds no `libc-ratchet` row.
 
 Calls of the compiler
-    GCC emits some calls itself, and the flags of a build decide them, not
-    the source.  At x86-64 and x86-64-v2, GCC emits a call of __popcountdi2
-    for a count of bits, and at x86-64-v3 it emits the instruction popcnt.
-    The inline expansion of a compare of memory changes with the level too.
-    A row of such an import then holds in the builds of some levels only.
-    The reduce of the landing gate removes a row that no build of the gate
-    gives, and a build of a different level then fails.  Thus an import of
-    this fixed list gives no row, as an import of a sanitizer runtime gives
-    none (is_emitted_call()):
-      * memcpy, memmove, memset and memcmp of the C library (EMITTED_CALLS)
-      * each function of the support library of GCC with a name that starts
-        with a family of EMITTED_HELPER_FAMILIES: the counts of bits
-        (__popcount, __clz, __ctz, __ffs, __parity), the swap of bytes
-        (__bswap), the integer arithmetic that the target has no
-        instruction for (__mul, __div, __mod, __udiv, __umod), the shifts
-        and the compares of a 128-bit integer (__ashl, __ashr, __lshr,
-        __cmp, __ucmp), the float conversions (__float, __fix, __extend,
-        __trunc), and the outline atomics of aarch64 (__aarch64_).  GCC
-        calls an outline atomic, such as __aarch64_cas8_acq, for an atomic
-        operation at a level with no LSE instruction.
-    The import comes from the runtime (the providers).  The rule
-    c-library-call of the quarantine plugin judges a call of one of the
-    four functions of the C library that the source spells.  Each other
-    function of the support library, such as _Unwind_Resume, keeps its row.
+    GCC emits some calls itself (COMPILER_CALLS): memcpy, memmove, memset
+    and memcmp of the C library for a copy, a move, a fill and a compare of
+    memory, __stack_chk_fail for the stack canary, and __tls_get_addr of
+    the dynamic loader for a read of a thread-local cell in the dynamic TLS
+    model.  GCC also calls the functions of its support library
+    (SUPPORT_ARCHIVES): the counts of bits at a level with no instruction
+    for them, such as __popcountdi2 at x86-64 and x86-64-v2, the integer
+    arithmetic and the shifts of 128 bits, the float conversions, the
+    outline atomics of aarch64, such as __aarch64_cas8_acq at a level with
+    no LSE instruction, and the unwinder, such as _Unwind_Resume.  Each such
+    import has a row of a count mark (COUNT_MARKS), and the count can only
+    fall.  For __tls_get_addr and each function of the support library, the
+    count is the count of the members of the archive that import it, because
+    each new member is a new dependency.  GCC gives nearly each unit a copy,
+    a fill or a stack canary, so for the calls of PRESENCE_CALLS (memcpy,
+    memmove, memset, memcmp and __stack_chk_fail) the count is the presence
+    of the import in the archive: 1 or 0 (is_member_count()).  A new member
+    that imports memcpy in an archive that already imports it raises
+    nothing, and a first import of memcpy in an archive with no row is
+    refused.  Such a row falls to 0 when the base defines its own copy, fill
+    and compare symbols.  The flags of a build decide such a
+    call, not the source, so a row can hold in the builds of some levels
+    only.  The set holds the largest count of each key over the builds.  The
+    import comes from the runtime (the providers).
+    The rule c-library-call of the quarantine plugin judges a call of one of
+    the four functions of the C library that the source spells.
 
 Doors
     Decision D12 of the plan keeps some calls of the C library in the base,
@@ -238,12 +238,19 @@ Ledger
     build (assay.guard.engines.elf.one_set, the set):
         @build/LIBRARY | MARK | 1 | IMPORT | -
         @build/LIBRARY | door-ratchet | 1 | IMPORT | REASON
+        @build/LIBRARY | compiler-ratchet|support-ratchet | COUNT | IMPORT | REASON
         @build/ARCHIVE | helper-throw | COUNT | HELPER | -
         @build/ARCHIVE | throw | admit | TEXT | REASON
         @build/ARCHIVE | vtable | admit | TEXT | REASON
     MARK is one of MARKS (the marks), and IMPORT is the name of the names.  A
     row door-ratchet has a reason: the code that makes the call outside its
-    door, and the slice of the plan that moves the call.  A row helper-throw
+    door, and the slice of the plan that moves the call.  A row of a count
+    mark gives the count of the members of the library that import the name,
+    or the count 1 for a call of PRESENCE_CALLS (the calls of the compiler),
+    and its reason names the family of the name
+    and the routine of the base that replaces it.  A person writes that
+    reason with `guard write --rule artifact-symbols --row NAME --kind MARK
+    --reason TEXT`, after the write of the row.  A row helper-throw
     gives the references of an archive that is not of the base to a throw
     helper (the throw helpers).  The imports change with the
     build, because the inlining, the sanitizers and the macro
@@ -282,8 +289,8 @@ Write
     from one build keeps each row (assay.guard.engines.elf.one_set, the
     write).  It gives a row to a new import with the mark `allow`,
     `libc-allow` or `crt-allow`, and it refuses a new import with a ratchet
-    mark (RATCHET_MARKS).  It
-    also refuses a count of helper-throw above its row.  --raise also writes
+    mark (RATCHET_MARKS).  It also refuses a count of a count mark or of
+    helper-throw above its row.  --raise also writes
     such an import or count.  Use it only for one of RAISE_REASONS, and give
     the reason in the commit.  The write adds no row door-ratchet, throw or
     vtable, also with --raise: a person writes it with its reason.  The reduce of the landing gate
@@ -336,6 +343,8 @@ STATIC_RATCHET = "static-ratchet"
 CRT_ALLOW = "crt-allow"
 CRT_RATCHET = "crt-ratchet"
 HOST_RATCHET = "host-ratchet"
+COMPILER_RATCHET = "compiler-ratchet"
+SUPPORT_RATCHET = "support-ratchet"
 MARKS = (
     ALLOW,
     RATCHET,
@@ -346,9 +355,13 @@ MARKS = (
     CRT_ALLOW,
     CRT_RATCHET,
     HOST_RATCHET,
+    COMPILER_RATCHET,
+    SUPPORT_RATCHET,
 )
-# The marks of an import that a write refuses with no --raise.
-RATCHET_MARKS = (RATCHET, LIBC_RATCHET, STATIC_RATCHET, CRT_RATCHET, HOST_RATCHET)
+# The marks of an import whose row holds a count of the members that import it (the calls of the compiler).
+COUNT_MARKS = (COMPILER_RATCHET, SUPPORT_RATCHET)
+# The marks of an import that a write refuses with no --raise, and of a count that a write refuses to raise.
+RATCHET_MARKS = (RATCHET, LIBC_RATCHET, STATIC_RATCHET, CRT_RATCHET, HOST_RATCHET, *COUNT_MARKS)
 # The marks of an import that a write gives a row to.
 ALLOW_MARKS = (ALLOW, LIBC_ALLOW, CRT_ALLOW)
 # The kind of an import that no provider gives (the providers).  No row admits it.
@@ -428,38 +441,14 @@ SUPPORT_ARCHIVES = ("libgcc.a", "libgcc_eh.a")
 # The registration of the destructor of a static object.  __dso_handle of the start files goes with it (the marks).
 ATEXIT = "__cxa_atexit"
 CRT_ALLOWLIST = frozenset({"__dso_handle"})
-# The calls of the C library that GCC emits itself for a copy, a move, a fill and a compare of memory.  An import of one
-# of them gives no row (the calls of the compiler).
-EMITTED_CALLS = frozenset({"memcpy", "memmove", "memset", "memcmp"})
-# The families of the helpers of the support library of GCC that GCC emits itself.  A family is the start of the name of
-# each of its helpers, such as __popcountdi2 and __udivti3.  An import of such a helper gives no row (the calls of the
-# compiler).
-EMITTED_HELPER_FAMILIES = (
-    "__popcount",
-    "__clz",
-    "__ctz",
-    "__ffs",
-    "__parity",
-    "__bswap",
-    "__mul",
-    "__div",
-    "__mod",
-    "__udiv",
-    "__umod",
-    "__ashl",
-    "__ashr",
-    "__lshr",
-    "__cmp",
-    "__ucmp",
-    "__float",
-    "__fix",
-    "__extend",
-    "__trunc",
-    "__aarch64_",
-)
-# The calls of the C library that GCC makes itself, which each library can reference (rule R5).
-COMPILER_CALLS = EMITTED_CALLS | {"__stack_chk_fail", "__tls_get_addr"}
-# The mark of an import that gives no row: an import of a sanitizer runtime, and a call of the calls of the compiler.
+# The calls of the C library and of the dynamic loader that GCC emits itself: a copy, a move, a fill and a compare of
+# memory, the stack canary, and a read of a thread-local cell (the calls of the compiler).
+COMPILER_CALLS = frozenset({"memcpy", "memmove", "memset", "memcmp", "__stack_chk_fail", "__tls_get_addr"})
+# The calls of the compiler whose row holds the presence of the import in the artifact, 1 or 0, and not the count of
+# its members: GCC gives nearly each unit such a call, so a count of members measures no choice of the author (the
+# calls of the compiler).
+PRESENCE_CALLS = frozenset({"memcpy", "memmove", "memset", "memcmp", "__stack_chk_fail"})
+# The mark of an import that gives no row: an import of a sanitizer runtime, and an import with no provider.
 NO_ROW = ""
 
 
@@ -562,12 +551,12 @@ DOOR_CALLS = (
 )
 # The door of each door call.  A call has one door.
 DOORS = {call.symbol: call for call in DOOR_CALLS}
-# The C runtime allowlist of each library, by its target name, without the support library and without the door
-# calls (the allowlists).  Each other library of the root has the allowlist of crucible.
-LIBC_ALLOWLISTS = {
-    FOUNDATION: COMPILER_CALLS,
-    FIXY: COMPILER_CALLS,
-    "crucible": COMPILER_CALLS | {ATEXIT},
+# The C runtime allowlist of each library, by its target name, without the calls of the compiler, the support
+# library and the door calls (the allowlists).  Each other library of the root has the allowlist of crucible.
+LIBC_ALLOWLISTS: dict[str, frozenset[str]] = {
+    FOUNDATION: frozenset(),
+    FIXY: frozenset(),
+    "crucible": frozenset({ATEXIT}),
 }
 TREE_ALLOWLIST = LIBC_ALLOWLISTS["crucible"]
 # The names that the compiler references itself, also from the unwind tables, with no record of the plugin (the
@@ -600,11 +589,13 @@ RAISE_REASONS = (
     "a new build kind or target",
     "a class of symbols that the rule did not read before",
 )
-# The four shapes of a row (the ledger).
+# The five shapes of a row (the ledger).
 ROW_SHAPE = (
-    f"a row is '@build/LIBRARY | {'|'.join(mark for mark in MARKS if mark != DOOR_RATCHET)} | 1 | IMPORT | -', "
-    f"'@build/LIBRARY | {DOOR_RATCHET} | 1 | IMPORT | REASON', '@build/ARCHIVE | helper-throw | COUNT | HELPER | -', "
-    "or '@build/ARCHIVE | throw|vtable | admit | TEXT | REASON'"
+    "a row is "
+    f"'@build/LIBRARY | {'|'.join(mark for mark in MARKS if mark != DOOR_RATCHET and mark not in COUNT_MARKS)} | 1 | "
+    f"IMPORT | -', '@build/LIBRARY | {DOOR_RATCHET} | 1 | IMPORT | REASON', "
+    f"'@build/LIBRARY | {'|'.join(COUNT_MARKS)} | COUNT | IMPORT | REASON', "
+    "'@build/ARCHIVE | helper-throw | COUNT | HELPER | -', or '@build/ARCHIVE | throw|vtable | admit | TEXT | REASON'"
 )
 
 
@@ -702,15 +693,6 @@ def is_door_call(library: str, symbol: str, members: frozenset[str], kind: str) 
     )
 
 
-def is_emitted_call(symbol: str, support: frozenset[str]) -> bool:
-    """Return True for a name of the calls of the compiler, which GCC emits itself.
-
-    `support` holds the functions of the support library of GCC.  A name of a family of EMITTED_HELPER_FAMILIES is such
-    a call only when the support library holds it.
-    """
-    return symbol in EMITTED_CALLS or (symbol in support and symbol.startswith(EMITTED_HELPER_FAMILIES))
-
-
 def mark_for(
     library: str,
     symbol: str,
@@ -723,18 +705,19 @@ def mark_for(
 
     `library` is the target name of the library, and `support` holds the functions of the support library of GCC.
     `members` names the members that import the symbol, and `kind` is the build kind, for the door calls (the doors).
-    The family is not sanitizer, because such an import has no row.  An import of the runtime of the calls of the
-    COMPILER gets NO_ROW.
+    The family is not sanitizer, because such an import has no row.  A call of the calls of the compiler gets the mark
+    `compiler-ratchet`, and a function of the support library the mark `support-ratchet` (the calls of the compiler).
     """
     if family == LIBSTDCXX:
         return RATCHET if library == FOUNDATION else mark_of(symbol)
     if family == RUNTIME:
-        if is_emitted_call(symbol, support):
-            return NO_ROW
+        if symbol in COMPILER_CALLS:
+            return COMPILER_RATCHET
+        if symbol in support:
+            return SUPPORT_RATCHET
         if symbol in DOORS:
             return LIBC_ALLOW if is_door_call(library, symbol, members, kind) else DOOR_RATCHET
-        allowed = symbol in libc_allowlist(library) or symbol in support
-        return LIBC_ALLOW if allowed else LIBC_RATCHET
+        return LIBC_ALLOW if symbol in libc_allowlist(library) else LIBC_RATCHET
     if family == CRT:
         return CRT_ALLOW if symbol in CRT_ALLOWLIST and ATEXIT in libc_allowlist(library) else CRT_RATCHET
     return STATIC_RATCHET if family == STATIC else HOST_RATCHET
@@ -759,12 +742,26 @@ def is_row(key: rule_ledger.Key, entry: rule_ledger.Entry) -> bool:
     return key.path.startswith(LIBRARY_PREFIX) and bool(key.entity) and (is_symbol or is_admit) and has_reason
 
 
+def is_member_count(mark: str, symbol: str) -> bool:
+    """Return True for an import whose row holds the count of the members that import it (the calls of the compiler).
+
+    A row of a count mark holds that count, apart from a call of PRESENCE_CALLS, whose row holds its presence.
+    """
+    return mark in COUNT_MARKS and symbol not in PRESENCE_CALLS
+
+
 def row_problems(ledger: rule_ledger.Ledger) -> list[check_report.Finding]:
     """Return an error for each row that does not have a shape of the ledger.
 
-    A row of an import has the count 1.
+    A row of an import has the count 1, apart from a row of the count of the members of an import (is_member_count()).
     """
-    return one_set.ledger_problems(RULE, ledger, is_row, ROW_SHAPE, lambda key: key.kind != HELPER_THROW)
+    return one_set.ledger_problems(
+        RULE,
+        ledger,
+        is_row,
+        ROW_SHAPE,
+        lambda key: key.kind != HELPER_THROW and not is_member_count(key.kind, key.entity),
+    )
 
 
 def admitting_text(rows: Sequence[rule_ledger.Key], path: str, kind: str, subject: str) -> str | None:
@@ -1260,6 +1257,17 @@ def import_message(
         )
     if mark in (LIBC_ALLOW, CRT_ALLOW):
         return f"{archive} uses {symbol} of {provider.label} in {used}, a symbol of the allowlist of {library}"
+    if mark in COUNT_MARKS:
+        source = "a call that GCC emits itself" if mark == COMPILER_RATCHET else "a function of the support library"
+        if symbol in PRESENCE_CALLS:
+            return (
+                f"{archive} imports {symbol} of {provider.label} in {used}, {source}.  The row holds the presence of "
+                f"the import in the archive, and it can only go: give the base its own {symbol}"
+            )
+        return (
+            f"{archive} imports {symbol} of {provider.label} in {used}, {source}.  The count of the members of each "
+            f"archive that import it can only fall: move the code to a routine of the base"
+        )
     if mark == DOOR_RATCHET:
         door = DOORS[symbol]
         build = f" in a build kind with the word {door.kind_word}" if door.kind_word else ""
@@ -1319,7 +1327,10 @@ def import_findings(
     """Return the findings of the imports of each library, and the findings of the imports with no provider.
 
     `imports` are the imports of imports_of(), and `targets` gives the target name of each archive.  An import of a
-    sanitizer runtime gives no finding (the marks).  Complexity: linear in the imports.
+    sanitizer runtime gives no finding (the marks).  An import whose row holds the count of its members
+    (is_member_count()) gives one finding for each member that imports it, so the ledger counts the members.  Each
+    other import gives one finding, so its row holds its presence (the calls of the compiler).  Complexity: linear in
+    the imports and their members.
     """
     write = f"Write the ledger again: `python3 utils/bin/guard write --rule {RULE} --build-dir {build_shown}`"
     found: list[check_report.Finding] = []
@@ -1336,6 +1347,19 @@ def import_findings(
             unknown.append(finding(path, UNKNOWN_PROVIDER, item.symbol, said))
             continue
         if not item.mark:
+            continue
+        if is_member_count(item.mark, item.symbol):
+            for member in sorted(item.members):
+                said = import_message(
+                    item.archive,
+                    targets[item.archive],
+                    item.symbol,
+                    item.provider,
+                    item.mark,
+                    names[item.symbol],
+                    member,
+                )
+                found.append(finding(path, item.mark, item.symbol, said))
             continue
         said = import_message(
             item.archive, targets[item.archive], item.symbol, item.provider, item.mark, names[item.symbol], used

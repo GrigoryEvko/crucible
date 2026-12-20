@@ -11,8 +11,12 @@ Cases
         of the quarantine plugin with an asm statement (HIDDEN_FIXTURES)
       * The run and the write of the rule on a planted build directory, also
         for two build kinds that one set of rows judges
-      * The calls that GCC emits itself, which give no row, and a different
-        new import of the C library, which still fails.
+      * The calls that GCC emits itself and the functions of its support
+        library, which get a row of their count: a new member of memcpy in
+        an archive that imports it, which raises nothing, a first memcpy in
+        an archive with no row and a second member of a helper of the
+        support library, which fail, and a different new import of the C
+        library, which still fails.
     The compile cases use the compiler that ASSAY_TEST_CXX names.  The
     registration of the test in test/CMakeLists.txt gives the compiler of the
     build.
@@ -165,6 +169,12 @@ UNITS = {
     "double convert_entry(unsigned __int128 value) { return static_cast<double>(value); }\n"
     "int compare_entry(const void* left, const void* right, unsigned long size) {\n"
     "    return __builtin_memcmp(left, right, size);\n}\n",
+    # A second member with a copy of memory of a size that is not constant: one more member that imports memcpy.
+    "copy_twin": "void copy_twin_entry(char* to, const char* from, unsigned long size) {\n"
+    "    __builtin_memcpy(to, from, size);\n}\n",
+    # A second member with a division of 128 bits: one more member that imports __udivti3 of the support library.
+    "divide_twin": "unsigned __int128 divide_twin_entry(unsigned __int128 dividend, unsigned __int128 divisor) {\n"
+    "    return dividend / divisor;\n}\n",
     # A call of strlen of glibc, which the list of the calls of the compiler does not hold.
     "strings": "#include <cstring>\nunsigned long length_entry(const char* text) { return std::strlen(text); }\n",
     # The definitions of the names that the other units reference.  The library planted_tree of the root holds them.
@@ -291,28 +301,28 @@ def class_cases(expect: testing.Expect) -> None:
     )
     module = artifact_symbols
     for library, symbol, family, wanted in (
-        ("foundation", "memcpy", module.RUNTIME, module.NO_ROW),
-        ("fixy", "memmove", module.RUNTIME, module.NO_ROW),
-        ("crucible", "memset", module.RUNTIME, module.NO_ROW),
-        ("crucible_vigil", "memcmp", module.RUNTIME, module.NO_ROW),
-        ("foundation", "__udivti3", module.RUNTIME, module.NO_ROW),
-        ("crucible_vigil", "__popcountdi2", module.RUNTIME, module.NO_ROW),
-        ("crucible", "__floatuntidf", module.RUNTIME, module.NO_ROW),
-        ("foundation", "__umodti3", module.RUNTIME, module.NO_ROW),
-        ("fixy", "__ashlti3", module.RUNTIME, module.NO_ROW),
-        ("fixy", "__ashrti3", module.RUNTIME, module.NO_ROW),
-        ("crucible", "__lshrti3", module.RUNTIME, module.NO_ROW),
-        ("crucible", "__cmpti2", module.RUNTIME, module.NO_ROW),
-        ("crucible_vigil", "__ucmpti2", module.RUNTIME, module.NO_ROW),
-        ("fixy", "__aarch64_cas8_acq", module.RUNTIME, module.NO_ROW),
-        ("crucible", "__aarch64_ldadd4_relax", module.RUNTIME, module.NO_ROW),
-        ("crucible", "__negti2", module.RUNTIME, module.LIBC_ALLOW),
+        ("foundation", "memcpy", module.RUNTIME, module.COMPILER_RATCHET),
+        ("fixy", "memmove", module.RUNTIME, module.COMPILER_RATCHET),
+        ("crucible", "memset", module.RUNTIME, module.COMPILER_RATCHET),
+        ("crucible_vigil", "memcmp", module.RUNTIME, module.COMPILER_RATCHET),
+        ("foundation", "__udivti3", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible_vigil", "__popcountdi2", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__floatuntidf", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("foundation", "__umodti3", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("fixy", "__ashlti3", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("fixy", "__ashrti3", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__lshrti3", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__cmpti2", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible_vigil", "__ucmpti2", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("fixy", "__aarch64_cas8_acq", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__aarch64_ldadd4_relax", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__negti2", module.RUNTIME, module.SUPPORT_RATCHET),
         ("crucible", "__umod_planted", module.RUNTIME, module.LIBC_RATCHET),
         ("crucible", "__aarch64_planted", module.RUNTIME, module.LIBC_RATCHET),
-        ("crucible", "_Unwind_Resume", module.RUNTIME, module.LIBC_ALLOW),
-        ("crucible", "__cpu_indicator_init", module.RUNTIME, module.LIBC_ALLOW),
-        ("crucible", "__stack_chk_fail", module.RUNTIME, module.LIBC_ALLOW),
-        ("crucible", "__tls_get_addr", module.RUNTIME, module.LIBC_ALLOW),
+        ("crucible", "_Unwind_Resume", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("crucible", "__cpu_indicator_init", module.RUNTIME, module.SUPPORT_RATCHET),
+        ("foundation", "__stack_chk_fail", module.RUNTIME, module.COMPILER_RATCHET),
+        ("crucible", "__tls_get_addr", module.RUNTIME, module.COMPILER_RATCHET),
         ("crucible", "__float_planted", module.RUNTIME, module.LIBC_RATCHET),
         ("crucible", "memchr", module.RUNTIME, module.LIBC_RATCHET),
         ("crucible", "memcpy", module.STATIC, module.STATIC_RATCHET),
@@ -486,11 +496,16 @@ def ledger_cases(expect: testing.Expect) -> None:
         ("a symbol row with the value admit", "@build/lib.a | ratchet | admit | _Zx | a reason\n"),
         ("a row of an unknown kind with the value admit", "@build/lib.a | catch | admit | entry | a reason\n"),
         ("a row downcast with the value admit", "@build/lib.a | downcast | admit | __dynamic_cast | a reason\n"),
+        ("a count row with the value admit", "@build/lib.a | compiler-ratchet | admit | memcpy | a reason\n"),
+        ("a presence row of memcpy with the count 2", "@build/lib.a | compiler-ratchet | 2 | memcpy | -\n"),
     ):
         expect(f"the ledger refuses {name}", is_refused(body))
     good = (
         "@build/lib.a | allow | 1 | __cxa_guard_acquire | -\n"
-        "@build/lib.a | libc-allow | 1 | memcpy | -\n@build/lib.a | libc-ratchet | 1 | getenv | -\n"
+        "@build/lib.a | libc-allow | 1 | atexit | -\n@build/lib.a | libc-ratchet | 1 | getenv | -\n"
+        "@build/lib.a | compiler-ratchet | 1 | memcpy | the base memory routines replace it\n"
+        "@build/lib.a | compiler-ratchet | 3 | __tls_get_addr | -\n"
+        "@build/lib.a | support-ratchet | 2 | __udivti3 | -\n"
         "@build/lib.a | helper-throw | 3 | _ZSt20__throw_length_errorPKc | -\n"
         "@build/lib.a | throw | admit | entry | a reason\n@build/lib.a | vtable | admit | Class | a reason\n"
     )
@@ -801,9 +816,12 @@ def first_write_cases(expect: testing.Expect, scratch: Scratch) -> None:
     )
     crucible_rows = {key.entity: key.kind for key in written.expected() if key.path == "@build/libcrucible.a"}
     expect(
-        "memcpy of glibc, a call that GCC emits itself, gets no row, and atexit of libc_nonshared.a, a door call "
-        "outside its door, gets the mark door-ratchet with no version, and the row of the person keeps its reason",
-        crucible_rows == {"atexit": artifact_symbols.DOOR_RATCHET} and DOOR_ROW in scratch.ledger_text(),
+        "memcpy of glibc, a call that GCC emits itself, gets a row compiler-ratchet with the count of its one member, "
+        "and atexit of libc_nonshared.a, a door call outside its door, gets the mark door-ratchet with no version, "
+        "and the row of the person keeps its reason",
+        crucible_rows == {"atexit": artifact_symbols.DOOR_RATCHET, "memcpy": artifact_symbols.COMPILER_RATCHET}
+        and "@build/libcrucible.a | compiler-ratchet | 1 | memcpy |" in scratch.ledger_text()
+        and DOOR_ROW in scratch.ledger_text(),
     )
     expect(
         "a reference to a name that a different library of the root defines gives no row",
@@ -846,13 +864,18 @@ def first_write_cases(expect: testing.Expect, scratch: Scratch) -> None:
         "a new allowlist symbol fails until a write, and the message names the allowlist",
         status == 1 and guard_errors != [] and all("allowlist" in message for message in guard_errors),
     )
-    status, _ = scratch.write()
+    status, text = scratch.write()
+    expect(
+        "a write refuses the first row of the unwinder of the support library without --raise",
+        status == 1 and "support-ratchet _Unwind_Resume" in text,
+    )
+    status, _ = scratch.write(rule_ledger.WriteMode.RAISE)
     guard_rows = {key.entity: key.kind for key in scratch.rows().expected() if key.path == "@build/libfixy.a"}
     expect(
-        "a write writes the allowlist symbols without --raise: the mark allow, and libc-allow for the unwinder",
+        "a write with --raise writes the allowlist symbols with the mark allow, and support-ratchet for the unwinder",
         status == 0
         and [guard_rows.get(name) for name in ("__cxa_guard_acquire", "__gxx_personality_v0", "_Unwind_Resume")]
-        == [artifact_symbols.ALLOW, artifact_symbols.ALLOW, artifact_symbols.LIBC_ALLOW],
+        == [artifact_symbols.ALLOW, artifact_symbols.ALLOW, artifact_symbols.SUPPORT_RATCHET],
     )
     expect("after a write the build with the guard passes", scratch.run()[0] == 0)
 
@@ -1057,7 +1080,12 @@ def door_cases(expect: testing.Expect, scratch: Scratch) -> None:
 
 
 def emitted_cases(expect: testing.Expect, scratch: Scratch) -> None:
-    """Hold the calls that GCC emits itself, which give no row, and a different new import, which still fails."""
+    """Hold the calls that GCC emits itself and the helpers of the support library: each gets a row of its count.
+
+    A new member that imports memcpy in an archive that already imports it raises nothing, a first import of memcpy
+    in an archive with no row fails, a second member of a helper of the support library fails, and a different new
+    import of the C library still fails.
+    """
     good = scratch.ledger_text()
     emitted = ("__udivti3", "__floatuntidf", "memcmp")
     scratch.archive("crucible", ["glibc", "base", "emitted"])
@@ -1066,13 +1094,54 @@ def emitted_cases(expect: testing.Expect, scratch: Scratch) -> None:
         "the planted unit imports the two helpers of the support library and memcmp, so the next cases see them",
         all(name in imported for name in emitted),
     )
-    status, found, _ = scratch.run()
-    expect("a call that GCC emits itself gives no finding", status == 0 and errors_of(found) == [])
-    status, _ = scratch.write()
+    context = runner.ElfContext(scratch.root, scratch.build)
+    kinds = {item.entity: item.kind for item in artifact_symbols.findings(context) if item.level == "error"}
     expect(
-        "a write gives no row to a call that GCC emits itself",
-        status == 0 and not any(f"| {name} |" in scratch.ledger_text() for name in (*emitted, "memcpy")),
+        "a planted helper of libgcc and a planted call of the compiler with no row are errors of their count marks",
+        scratch.run()[0] == 1
+        and [kinds.get(name) for name in emitted]
+        == [artifact_symbols.SUPPORT_RATCHET, artifact_symbols.SUPPORT_RATCHET, artifact_symbols.COMPILER_RATCHET],
     )
+    status, text = scratch.write()
+    expect("a write refuses a new row of a count mark without --raise", status == 1 and "not written" in text)
+    status, _ = scratch.write(rule_ledger.WriteMode.RAISE)
+    expect(
+        "a write with --raise gives each helper and memcmp a row of the count of its one member, and the build passes",
+        status == 0
+        and "@build/libcrucible.a | support-ratchet | 1 | __udivti3 |" in scratch.ledger_text()
+        and "@build/libcrucible.a | compiler-ratchet | 1 | memcmp |" in scratch.ledger_text()
+        and scratch.run()[0] == 0,
+    )
+    held = scratch.ledger_text()
+    scratch.archive("crucible", ["glibc", "base", "emitted", "copy_twin"])
+    status, found, _ = scratch.run()
+    expect(
+        "a new member that imports memcpy in an archive that already imports it raises nothing: the row holds the "
+        "presence of the import",
+        status == 0 and errors_of(found) == [],
+    )
+    scratch.archive("fixy", ["base", "guard", "copy_twin"])
+    status, found, _ = scratch.run()
+    first_errors = [message for message in errors_of(found) if "libfixy.a" in message and "memcpy" in message]
+    expect(
+        "a first import of memcpy in an archive with no row is refused",
+        status == 1 and first_errors != [] and errors_of(found) == first_errors,
+    )
+    scratch.archive("fixy", ["base", "guard"])
+    scratch.archive("crucible", ["glibc", "base", "emitted", "divide_twin"])
+    status, found, _ = scratch.run()
+    twin_errors = [message for message in errors_of(found) if "divide_twin" in message]
+    expect(
+        "a second member that imports __udivti3 of the support library raises its count above the row, and the rule "
+        "fails and names it",
+        status == 1 and twin_errors != [] and all("__udivti3" in message for message in twin_errors),
+    )
+    status, text = scratch.write()
+    expect(
+        "a write refuses the risen count of __udivti3 without --raise",
+        status == 1 and "has 2 of support-ratchet __udivti3, and the ledger holds 1" in text,
+    )
+    scratch.ledger.write_text(held, encoding="utf-8")
     scratch.archive("crucible", ["glibc", "base", "emitted", "strings"])
     status, found, _ = scratch.run()
     strlen_errors = [message for message in errors_of(found) if "strlen" in message]
