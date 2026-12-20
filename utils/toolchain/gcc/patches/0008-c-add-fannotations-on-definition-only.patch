@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 353221da34114abe2ed7a61125b0464b5a083232 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Thu, 19 Nov 2026 18:41:39 +0000
-Subject: [PATCH] c++: add -fannotations-on-definition-only
+Subject: [PATCH 08/13] c++: add -fannotations-on-definition-only
 
 An annotation on a declaration of a class or enumeration that is not its
 definition can count as an annotation of the type: a forward declaration
@@ -84,7 +84,7 @@ gcc/testsuite/ChangeLog:
  create mode 100644 gcc/testsuite/g++.dg/reflect/annotation_definition5.C
 
 diff --git a/gcc/c-family/c.opt b/gcc/c-family/c.opt
-index 3d96a73ec..9a08a0fa9 100644
+index 3d96a73ecee..9a08a0fa94f 100644
 --- a/gcc/c-family/c.opt
 +++ b/gcc/c-family/c.opt
 @@ -1741,6 +1741,10 @@ falt-external-templates
@@ -99,7 +99,7 @@ index 3d96a73ec..9a08a0fa9 100644
  C ObjC C++ ObjC++ Var(flag_no_asm, 0)
  Recognize the \"asm\" keyword.
 diff --git a/gcc/cp/cp-tree.h b/gcc/cp/cp-tree.h
-index c4e1d74a4..6ba2ec613 100644
+index 173c283bca4..54c572bdce2 100644
 --- a/gcc/cp/cp-tree.h
 +++ b/gcc/cp/cp-tree.h
 @@ -7616,6 +7616,7 @@ extern tree push_library_fn			(tree, tree, tree, int);
@@ -111,7 +111,7 @@ index c4e1d74a4..6ba2ec613 100644
  extern tree shadow_tag				(cp_decl_specifier_seq *);
  extern tree groktypename			(cp_decl_specifier_seq *, const cp_declarator *, bool);
 diff --git a/gcc/cp/decl.cc b/gcc/cp/decl.cc
-index d6164fead..032bcb27f 100644
+index 4ddc1e7579d..fbd97daf59b 100644
 --- a/gcc/cp/decl.cc
 +++ b/gcc/cp/decl.cc
 @@ -6261,6 +6261,40 @@ warn_misplaced_attr_for_class_type (location_t location,
@@ -186,7 +186,7 @@ index d6164fead..032bcb27f 100644
        && any_nonignored_attribute_p (declspecs->std_attributes))
      {
        auto_diagnostic_group d;
-@@ -18870,6 +18919,46 @@ copy_type_enum (tree dst, tree src)
+@@ -18875,6 +18924,46 @@ copy_type_enum (tree dst, tree src)
      }
  }
  
@@ -233,7 +233,7 @@ index d6164fead..032bcb27f 100644
  /* Begin compiling the definition of an enumeration type.
     NAME is its name,
  
-@@ -19014,6 +19103,16 @@ start_enum (tree name, tree enumtype, tree underlying_type,
+@@ -19019,6 +19108,16 @@ start_enum (tree name, tree enumtype, tree underlying_type,
  
    SET_SCOPED_ENUM_P (enumtype, scoped_enum_p);
  
@@ -251,7 +251,7 @@ index d6164fead..032bcb27f 100644
  
    if (underlying_type)
 diff --git a/gcc/cp/parser.cc b/gcc/cp/parser.cc
-index e793ef411..986f04d15 100644
+index 5c93f5697b2..e5d027a1798 100644
 --- a/gcc/cp/parser.cc
 +++ b/gcc/cp/parser.cc
 @@ -23763,6 +23763,13 @@ cp_parser_elaborated_type_specifier (cp_parser* parser,
@@ -302,7 +302,7 @@ index e793ef411..986f04d15 100644
       elaborated-type-specifier.  */
    if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
 diff --git a/gcc/doc/invoke.texi b/gcc/doc/invoke.texi
-index 81213fca9..d94d54781 100644
+index 3d4cda05b0f..e3c06c82708 100644
 --- a/gcc/doc/invoke.texi
 +++ b/gcc/doc/invoke.texi
 @@ -217,6 +217,7 @@ in the following sections.
@@ -347,7 +347,7 @@ index 81213fca9..d94d54781 100644
  @item -fno-assume-sane-operators-new
 diff --git a/gcc/testsuite/g++.dg/reflect/annotation_definition1.C b/gcc/testsuite/g++.dg/reflect/annotation_definition1.C
 new file mode 100644
-index 000000000..3d2edc727
+index 00000000000..3d2edc72763
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/annotation_definition1.C
 @@ -0,0 +1,83 @@
@@ -436,7 +436,7 @@ index 000000000..3d2edc727
 +}
 diff --git a/gcc/testsuite/g++.dg/reflect/annotation_definition2.C b/gcc/testsuite/g++.dg/reflect/annotation_definition2.C
 new file mode 100644
-index 000000000..3401a0156
+index 00000000000..3401a0156ad
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/annotation_definition2.C
 @@ -0,0 +1,140 @@
@@ -582,7 +582,7 @@ index 000000000..3401a0156
 +}
 diff --git a/gcc/testsuite/g++.dg/reflect/annotation_definition3.C b/gcc/testsuite/g++.dg/reflect/annotation_definition3.C
 new file mode 100644
-index 000000000..447df4e02
+index 00000000000..447df4e0251
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/annotation_definition3.C
 @@ -0,0 +1,75 @@
@@ -663,7 +663,7 @@ index 000000000..447df4e02
 +static_assert (count (^^P3) == 0);
 diff --git a/gcc/testsuite/g++.dg/reflect/annotation_definition4.C b/gcc/testsuite/g++.dg/reflect/annotation_definition4.C
 new file mode 100644
-index 000000000..1e391c44f
+index 00000000000..1e391c44f06
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/annotation_definition4.C
 @@ -0,0 +1,20 @@
@@ -689,7 +689,7 @@ index 000000000..1e391c44f
 +enum class E1 : int { a };
 diff --git a/gcc/testsuite/g++.dg/reflect/annotation_definition5.C b/gcc/testsuite/g++.dg/reflect/annotation_definition5.C
 new file mode 100644
-index 000000000..0b94a441f
+index 00000000000..0b94a441f38
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/annotation_definition5.C
 @@ -0,0 +1,27 @@
@@ -720,6 +720,3 @@ index 000000000..0b94a441f
 +struct F::N1 {};
 +struct __attribute__ ((aligned (8))) G1;
 +struct G1 { int i; };
--- 
-2.56.0
-

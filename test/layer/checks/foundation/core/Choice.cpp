@@ -2549,10 +2549,9 @@ static_assert(refused_with(5)
 // change an object of the class: a constructor, an assignment, the
 // destructor, a member function that is not const, and each member function
 // template, because the reflection does not tell if a template is const.  A
-// deleted function is no door.  The reflection of GCC 16 gives each
-// constructor template of a class template three times, as three reflections
-// that are not equal, so each pin below counts each of them.  Complexity:
-// linear in the members of the class, at compile time only.
+// deleted function is no door.  The reflection gives each constructor
+// template of a class template one time, so each pin below counts it one
+// time.  Complexity: linear in the members of the class, at compile time only.
 template <class Class>
 [[nodiscard]] consteval std::size_t door_count() {
     std::size_t count = 0;
@@ -2593,28 +2592,28 @@ static_assert(door_count<TagProbeWithWrite>() == door_count<TagProbe>() + 1);
 // can write a tag, so a change of a count needs a constant evaluation of the
 // new door below, and then the new count here.
 using ProbeCells = TaggedCells<Alternatives<int, long>, unsigned long long>;
-static_assert(doors_are_pinned<8, door_count<ProbeCells>()>, "a new door of the cells: test it, then pin the count");
-static_assert(doors_are_pinned<11, door_count<SumSlotOf<true, NoPayload, std::uint64_t>>()>,
+static_assert(doors_are_pinned<6, door_count<ProbeCells>()>, "a new door of the cells: test it, then pin the count");
+static_assert(doors_are_pinned<9, door_count<SumSlotOf<true, NoPayload, std::uint64_t>>()>,
               "a new door of the plain slot: test it below, then pin the count");
-static_assert(doors_are_pinned<10, door_count<SumSlotOf<true, NoPayload, SealedWord>>()>,
+static_assert(doors_are_pinned<8, door_count<SumSlotOf<true, NoPayload, SealedWord>>()>,
               "a new door of the plain slot of a sealed payload: test it below, then pin the count");
-static_assert(doors_are_pinned<11, door_count<SumSlotOf<false, NumberOwner, int>>()>,
+static_assert(doors_are_pinned<9, door_count<SumSlotOf<false, NumberOwner, int>>()>,
               "a new door of the owning slot: test it below, then pin the count");
-static_assert(doors_are_pinned<13, door_count<OptionSlot<std::uint64_t>>()>,
+static_assert(doors_are_pinned<11, door_count<OptionSlot<std::uint64_t>>()>,
               "a new door of the plain Option slot: test it below, then pin the count");
-static_assert(doors_are_pinned<16, door_count<OptionSlot<Owner>>()>,
+static_assert(doors_are_pinned<14, door_count<OptionSlot<Owner>>()>,
               "a new door of the owning Option slot: test it below, then pin the count");
-static_assert(doors_are_pinned<13, door_count<OptionSlot<SlotNumber>>()>,
+static_assert(doors_are_pinned<11, door_count<OptionSlot<SlotNumber>>()>,
               "a new door of the niche Option slot: test it below, then pin the count");
-static_assert(doors_are_pinned<12, door_count<ResultSlot<std::uint64_t, Code>>()>,
+static_assert(doors_are_pinned<10, door_count<ResultSlot<std::uint64_t, Code>>()>,
               "a new door of the Result slot: test it below, then pin the count");
-static_assert(doors_are_pinned<51, door_count<Option<std::uint64_t>>()>,
+static_assert(doors_are_pinned<47, door_count<Option<std::uint64_t>>()>,
               "a new door of Option: test it below, then pin the count");
-static_assert(doors_are_pinned<49, door_count<Result<std::uint64_t, Code>>()>,
+static_assert(doors_are_pinned<45, door_count<Result<std::uint64_t, Code>>()>,
               "a new door of Result: test it below, then pin the count");
-static_assert(doors_are_pinned<33, door_count<OneOf<std::uint32_t, Code>>()>,
+static_assert(doors_are_pinned<31, door_count<OneOf<std::uint32_t, Code>>()>,
               "a new door of OneOf: test it below, then pin the count");
-static_assert(doors_are_pinned<31, door_count<OneOf<NumberOwner, int>>()>,
+static_assert(doors_are_pinned<29, door_count<OneOf<NumberOwner, int>>()>,
               "a new door of an owning OneOf: test it below, then pin the count");
 
 // The constructor of the cells and of each slot takes the index of an

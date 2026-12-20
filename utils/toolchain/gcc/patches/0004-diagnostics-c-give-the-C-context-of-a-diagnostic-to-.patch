@@ -1,8 +1,8 @@
-From a5f525303df3242880ef0fb5066bf18438f691bf Mon Sep 17 00:00:00 2001
+From 6691a1e7bfdbba8d6f7d665608a4bdfa047cf206 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Thu, 8 Oct 2026 07:17:22 +0200
-Subject: [PATCH] diagnostics, c++: give the C++ context of a diagnostic to
- SARIF output
+Subject: [PATCH 04/13] diagnostics, c++: give the C++ context of a diagnostic
+ to SARIF output
 
 The C++ front end prints the context of a diagnostic only to the text
 sink: the function line, the instantiation chain, the constexpr calls,
@@ -157,10 +157,10 @@ index 8976edfe851..8e6ca6ae690 100644
    line_table->trace_includes = saved_trace_includes;
  
 diff --git a/gcc/cp/constexpr.cc b/gcc/cp/constexpr.cc
-index a038eda72b4..aa3e57246e8 100644
+index ea150625cbd..d8508ea2d87 100644
 --- a/gcc/cp/constexpr.cc
 +++ b/gcc/cp/constexpr.cc
-@@ -3109,14 +3109,20 @@ pop_cx_call_context (void)
+@@ -3128,14 +3128,20 @@ pop_cx_call_context (void)
    call_stack.pop ();
  }
  
@@ -184,7 +184,7 @@ index a038eda72b4..aa3e57246e8 100644
  }
  
 diff --git a/gcc/cp/cp-tree.h b/gcc/cp/cp-tree.h
-index 16e5317e151..6f36a12e9cb 100644
+index db602cb01f8..9418c5e4f13 100644
 --- a/gcc/cp/cp-tree.h
 +++ b/gcc/cp/cp-tree.h
 @@ -9434,7 +9434,7 @@ extern bool var_in_constexpr_fn                 (tree);
@@ -1747,6 +1747,3 @@ index 00000000000..993f92319a9
 +    # in the same instantiation holds none, as in the text output.
 +    assert context_kinds(results[0]) == ['instantiation', 'instantiation-step']
 +    assert context_kinds(results[1]) == []
--- 
-2.55.0
-

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 4b19068894e2713337db6dff4a06789f25bd3d75 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Tue, 17 Nov 2026 21:19:38 +0000
-Subject: [PATCH] c++: show the capture fields of a closure to unchecked
+Subject: [PATCH 07/13] c++: show the capture fields of a closure to unchecked
  reflection
 
 [meta.reflection.member.queries] leaves it implementation-defined whether
@@ -39,10 +39,10 @@ gcc/testsuite/ChangeLog:
  create mode 100644 gcc/testsuite/g++.dg/reflect/closure_captures1.C
 
 diff --git a/gcc/cp/reflect.cc b/gcc/cp/reflect.cc
-index 119c8db16..1f587f4aa 100644
+index 851e6bb3e57..441b35e00ae 100644
 --- a/gcc/cp/reflect.cc
 +++ b/gcc/cp/reflect.cc
-@@ -6854,6 +6854,12 @@ eval_is_accessible (location_t loc, const constexpr_ctx *ctx, tree r,
+@@ -6857,6 +6857,12 @@ eval_is_accessible (location_t loc, const constexpr_ctx *ctx, tree r,
      }
    if (scope == NULL_TREE)
      return boolean_true_node;
@@ -55,7 +55,7 @@ index 119c8db16..1f587f4aa 100644
    if (designating_class == NULL_TREE)
      designating_class = c;
    if (TREE_CODE (scope) == NAMESPACE_DECL)
-@@ -6892,7 +6898,16 @@ members_of_representable_p (tree c, tree r)
+@@ -6895,7 +6901,16 @@ members_of_representable_p (tree c, tree r)
  {
    if (TREE_CODE (r) == CONST_DECL)
      return false;
@@ -75,7 +75,7 @@ index 119c8db16..1f587f4aa 100644
      {
 diff --git a/gcc/testsuite/g++.dg/reflect/closure_captures1.C b/gcc/testsuite/g++.dg/reflect/closure_captures1.C
 new file mode 100644
-index 000000000..17c04a2c5
+index 00000000000..17c04a2c5f2
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/reflect/closure_captures1.C
 @@ -0,0 +1,121 @@
@@ -200,6 +200,3 @@ index 000000000..17c04a2c5
 +}
 +
 +static_assert (refuses_closure ());
---
-2.56.0
-

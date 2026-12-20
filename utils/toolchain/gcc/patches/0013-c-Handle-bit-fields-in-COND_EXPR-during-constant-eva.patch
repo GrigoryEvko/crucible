@@ -1,0 +1,69 @@
+From 258b95a7a7eb1109728025943fced2c5edef668c Mon Sep 17 00:00:00 2001
+From: Jakub Jelinek <jakub@redhat.com>
+Date: Sun, 13 Dec 2026 12:01:54 +0100
+Subject: [PATCH 13/13] c++: Handle bit-fields in COND_EXPR during constant
+ evaluation [PR128633]
+
+The following testcase is miscompiled, because COND_EXPR still has
+unpromoted bit-field operands (more so since my change not to do
+constant evaluation on cp_fold processed bodies) and we don't actually
+promote them when they are prvalues.
+
+2026-12-12  Jakub Jelinek  <jakub@redhat.com>
+
+	PR c++/128633
+	* constexpr.cc (cxx_eval_conditional_expression): For COND_EXPR if
+	lval is vc_prvalue and val is bit-field, convert it to COND_EXPR type.
+
+	* g++.dg/cpp0x/constexpr-128633.C: New test.
+
+Reviewed-by: Jason Merrill <jason@redhat.com>
+(cherry picked from commit 52023cd9db0b1366be894a2d465422ec604149a6)
+---
+ gcc/cp/constexpr.cc                           |  4 ++++
+ gcc/testsuite/g++.dg/cpp0x/constexpr-128633.C | 21 +++++++++++++++++++
+ 2 files changed, 25 insertions(+)
+ create mode 100644 gcc/testsuite/g++.dg/cpp0x/constexpr-128633.C
+
+diff --git a/gcc/cp/constexpr.cc b/gcc/cp/constexpr.cc
+index ab430ee7f90..a959c1ba80a 100644
+--- a/gcc/cp/constexpr.cc
++++ b/gcc/cp/constexpr.cc
+@@ -5407,6 +5407,10 @@ cxx_eval_conditional_expression (const constexpr_ctx *ctx, tree t,
+     val = TREE_OPERAND (t, 1);
+   if (TREE_CODE (t) == IF_STMT && !val)
+     val = void_node;
++  else if (TREE_CODE (t) == COND_EXPR
++	   && lval == vc_prvalue
++	   && is_bitfield_expr_with_lowered_type (val))
++    val = fold_convert_loc (EXPR_LOCATION (t), TREE_TYPE (t), val);
+ 
+   /* P2564: If we aren't in immediate function context (including a manifestly
+      constant-evaluated expression), check any uses of immediate functions in
+diff --git a/gcc/testsuite/g++.dg/cpp0x/constexpr-128633.C b/gcc/testsuite/g++.dg/cpp0x/constexpr-128633.C
+new file mode 100644
+index 00000000000..d4f6cda9f80
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/cpp0x/constexpr-128633.C
+@@ -0,0 +1,21 @@
++// PR c++/128633
++// { dg-do compile { target c++11 } }
++
++struct S { unsigned long long s : 33; };
++struct T { long long t : 34; };
++
++constexpr unsigned long long
++foo (S s)
++{
++  return (true ? s.s : s.s) * 2;
++}
++
++static_assert (foo (S { 1ULL << 32 }) == 8589934592ULL, "");
++
++constexpr long long
++bar (T t)
++{
++  return (true ? t.t : t.t) * 2;
++}
++
++static_assert (bar (T { 8589934591LL }) == 17179869182LL, "");

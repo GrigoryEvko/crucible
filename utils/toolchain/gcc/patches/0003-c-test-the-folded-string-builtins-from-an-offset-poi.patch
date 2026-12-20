@@ -1,94 +1,25 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 1607d32d21b1777cbfd91824a03c98a1299cea1e Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
-Date: Thu, 24 Sep 2026 14:02:49 +0200
-Subject: [PATCH 2/2] c++: constexpr memchr, strchr, strrchr, strstr from an
- offset pointer
+Date: Sat, 19 Dec 2026 19:29:03 +0000
+Subject: [PATCH 03/13] c++: test the folded string builtins from an offset
+ pointer
 
-cxx_eval_builtin_function_call can replace the first argument of memchr,
-strchr, strrchr and strstr with the address of the STRING_CST that is its
-value.  The result of the fold then points into that STRING_CST, so the
-function puts the original argument back as the base of the result.  It
-did so also when it had not replaced the argument.  In that case the
-folder gets the evaluated argument, for example "0,1,2,3" + 2, and
-fold_build_pointer_plus_hwi merges the offset of the argument into the
-offset of the result: ("0,1,2,3" + 2) + 1 becomes "0,1,2,3" + 3.  With the
-original argument put back as the base, the result is the argument + 3,
-and the offset 2 is counted twice.  The defect is present since
-r10-5927 (PR c++/80265).
-
-In C++26 the cast from void * is a constant expression (P2738), so
-char_traits<char>::find, std::find on bytes and std::ranges::find reach
-__builtin_memchr when the front end folds a call with constant arguments
-outside a manifest constant evaluation.  The defect then makes
-std::string_view::find give a wrong value at run time at -O1 and above.
-
-Put the original argument back only when it was replaced.
-
-gcc/cp/ChangeLog:
-
-	* constexpr.cc (cxx_eval_builtin_function_call): Rebase the result
-	of memchr, strchr, strrchr and strstr on the original first argument
-	only when that argument was replaced with the address of a
-	STRING_CST.
+These tests come from a local patch that the upstream fix of PR c++/127218
+replaces.  They cover memchr, strchr, strrchr and strstr from an offset
+pointer, in constant evaluation and at run time, so they guard the upstream
+fix too.
 
 gcc/testsuite/ChangeLog:
 
 	* g++.dg/ext/constexpr-builtin2.C: New test.
 	* g++.dg/ext/constexpr-builtin3.C: New test.
 ---
- gcc/cp/constexpr.cc                           | 19 ++++-
  gcc/testsuite/g++.dg/ext/constexpr-builtin2.C | 63 +++++++++++++++
  gcc/testsuite/g++.dg/ext/constexpr-builtin3.C | 80 +++++++++++++++++++
- 3 files changed, 158 insertions(+), 4 deletions(-)
+ 2 files changed, 143 insertions(+)
  create mode 100644 gcc/testsuite/g++.dg/ext/constexpr-builtin2.C
  create mode 100644 gcc/testsuite/g++.dg/ext/constexpr-builtin3.C
 
-diff --git a/gcc/cp/constexpr.cc b/gcc/cp/constexpr.cc
-index 699d8b94584..a038eda72b4 100644
---- a/gcc/cp/constexpr.cc
-+++ b/gcc/cp/constexpr.cc
-@@ -2608,6 +2608,9 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
- 
-   int strops = 0;
-   int strret = 0;
-+  /* The original argument STRRET-1, if it is replaced below with the
-+     address of a STRING_CST.  */
-+  tree strret_arg = NULL_TREE;
-   if (fndecl_built_in_p (fun, BUILT_IN_NORMAL))
-     switch (DECL_FUNCTION_CODE (fun))
-       {
-@@ -2700,7 +2703,11 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
- 	  if (TREE_CODE (arg) == CONSTRUCTOR)
- 	    arg = braced_lists_to_strings (TREE_TYPE (arg), arg);
- 	  if (TREE_CODE (arg) == STRING_CST)
--	    arg = build_address (arg);
-+	    {
-+	      arg = build_address (arg);
-+	      if (i == strret - 1)
-+		strret_arg = oarg;
-+	    }
- 	  else
- 	    arg = oarg;
- 	}
-@@ -2780,11 +2787,15 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
-       return t;
-     }
- 
--  if (strret)
-+  if (strret_arg)
-     {
-       /* memchr returns a pointer into the first argument, but we replaced the
--	 argument above with a STRING_CST; put it back it now.  */
--      tree op = CALL_EXPR_ARG (t, strret-1);
-+	 argument above with a STRING_CST; put it back now.  Do this only
-+	 when the argument was replaced.  Otherwise NEW_CALL is relative to
-+	 the evaluated argument, and fold may have merged an offset in that
-+	 argument into the offset of NEW_CALL, so rebasing NEW_CALL on the
-+	 original argument would count that offset twice.  */
-+      tree op = strret_arg;
-       STRIP_NOPS (new_call);
-       if (TREE_CODE (new_call) == POINTER_PLUS_EXPR)
- 	TREE_OPERAND (new_call, 0) = op;
 diff --git a/gcc/testsuite/g++.dg/ext/constexpr-builtin2.C b/gcc/testsuite/g++.dg/ext/constexpr-builtin2.C
 new file mode 100644
 index 00000000000..16f91ddb3c3

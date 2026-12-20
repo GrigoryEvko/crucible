@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 39f48e40eae81b02b3642761ea443ae2ddfd59b3 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Mon, 12 Oct 2026 10:13:03 +0200
-Subject: [PATCH] c++: plugin events for folded initializers and empty-class
- assignments
+Subject: [PATCH 06/13] c++: plugin events for folded initializers and
+ empty-class assignments
 
 A plugin that checks C++ source reads the semantic tree at
 PLUGIN_PRE_GENERICIZE.  The front end changes two kinds of tree before that
@@ -94,7 +94,7 @@ gcc/testsuite/ChangeLog:
  create mode 100644 gcc/testsuite/g++.dg/plugin/folded_initializer_plugin.cc
 
 diff --git a/gcc/cp/call.cc b/gcc/cp/call.cc
-index dbab639..d5c29a6 100644
+index dbab639a0d2..d5c29a679f5 100644
 --- a/gcc/cp/call.cc
 +++ b/gcc/cp/call.cc
 @@ -46,6 +46,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -102,9 +102,9 @@ index dbab639..d5c29a6 100644
  #include "tree-pretty-print-markup.h"
  #include "contracts.h" // maybe_contract_wrap_call
 +#include "plugin.h"
-
+ 
  /* The various kinds of conversion.  */
-
+ 
 @@ -10983,6 +10984,12 @@ build_over_call (struct z_candidate *cand, int flags, tsubst_flags_t complain)
  	  to = force_lvalue (to, complain);
  	  val = build2 (COMPOUND_EXPR, type, arg, to);
@@ -119,13 +119,13 @@ index dbab639..d5c29a6 100644
        else if (tree_int_cst_equal (TYPE_SIZE (type), TYPE_SIZE (as_base)))
  	{
 diff --git a/gcc/cp/cp-tree.h b/gcc/cp/cp-tree.h
-index fc3cfc6..c4e1d74 100644
+index d9e58394fa3..173c283bca4 100644
 --- a/gcc/cp/cp-tree.h
 +++ b/gcc/cp/cp-tree.h
 @@ -8246,6 +8246,74 @@ struct plugin_reflection_data
    location_t location;
  };
-
+ 
 +/* The kinds of the plugin event PLUGIN_FOLDED_INITIALIZER: the places
 +   where the front end replaces an initializer with its folded value.  */
 +
@@ -198,7 +198,7 @@ index fc3cfc6..c4e1d74 100644
  extern tree canonical_type_parameter		(tree);
  extern void push_access_scope			(tree);
 diff --git a/gcc/cp/init.cc b/gcc/cp/init.cc
-index 044435d..e3fc715 100644
+index 044435dbd73..e3fc715eee5 100644
 --- a/gcc/cp/init.cc
 +++ b/gcc/cp/init.cc
 @@ -35,6 +35,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -206,7 +206,7 @@ index 044435d..e3fc715 100644
  #include "stor-layout.h"
  #include "pointer-query.h"
 +#include "plugin.h"
-
+ 
  static bool begin_init_stmts (tree *, tree *);
  static tree finish_init_stmts (bool, tree, tree);
 @@ -2262,7 +2263,13 @@ expand_default_init (tree binfo, tree true_exp, tree exp, tree init, int flags,
@@ -223,7 +223,7 @@ index 044435d..e3fc715 100644
 +	    }
  	}
      }
-
+ 
 @@ -5008,6 +5015,14 @@ build_vec_init (tree base, tree maxindex, tree init,
  	      tree e = maybe_constant_init (one_init);
  	      if (reduced_constant_expression_p (e))
@@ -240,7 +240,7 @@ index 044435d..e3fc715 100644
  		  if (do_static_init)
  		    one_init = NULL_TREE;
 diff --git a/gcc/cp/typeck2.cc b/gcc/cp/typeck2.cc
-index 155c2ac..0f5ab36 100644
+index 155c2ac6b27..0f5ab3689c3 100644
 --- a/gcc/cp/typeck2.cc
 +++ b/gcc/cp/typeck2.cc
 @@ -34,6 +34,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -248,23 +248,23 @@ index 155c2ac..0f5ab36 100644
  #include "gcc-rich-location.h"
  #include "target.h"
 +#include "plugin.h"
-
+ 
  static tree
  process_init_constructor (tree type, tree init, int nested, int flags,
 @@ -967,6 +968,9 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
-
+ 
    current_ref_temp_count = 0;
    value = extend_ref_init_temps (decl, value, cleanups);
 +  /* The initializer before the folds below, for the plugin event
 +     PLUGIN_FOLDED_INITIALIZER.  */
 +  tree unfolded = value;
-
+ 
    /* In C++11 constant expression is a semantic, not syntactic, property.
       In C++98, make sure that what we thought was a constant expression at
 @@ -1038,6 +1042,15 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
        || TREE_STATIC (decl))
      value = cp_fully_fold_init (value);
-
+ 
 +  if (value != unfolded && !error_operand_p (value)
 +      && !error_operand_p (unfolded))
 +    {
@@ -276,7 +276,7 @@ index 155c2ac..0f5ab36 100644
 +
    /* Handle aggregate NSDMI in non-constant initializers, too.  */
    value = replace_placeholders (value, decl);
-
+ 
 @@ -1687,7 +1700,16 @@ massage_init_elt (tree type, tree init, int nested, int flags,
      {
        tree t = fold_non_dependent_init (init, complain);
@@ -296,7 +296,7 @@ index 155c2ac..0f5ab36 100644
      }
    return init;
 diff --git a/gcc/doc/plugins.texi b/gcc/doc/plugins.texi
-index 7ed8516..f6081ee 100644
+index 7ed8516917f..f6081ee91c9 100644
 --- a/gcc/doc/plugins.texi
 +++ b/gcc/doc/plugins.texi
 @@ -235,6 +235,12 @@ enum plugin_event
@@ -309,13 +309,13 @@ index 7ed8516..f6081ee 100644
 +  /* Called by the C++ front end when it replaces a trivial assignment of an
 +     empty class with its right operand.  */
 +  PLUGIN_EMPTY_CLASS_ASSIGNMENT,
-
+ 
    PLUGIN_EVENT_FIRST_DYNAMIC    /* Dummy event used for indexing callback
                                     array.  */
 @@ -380,6 +386,52 @@ see one reflection more than one time.  A name in the operand of a
  reflect-expression also gives the @i{PLUGIN_NAME_USE} event, so a plugin
  can tell a reflection of a name from a plain use of it.
-
+ 
 +The @i{PLUGIN_FOLDED_INITIALIZER} event is triggered by the C++ front end
 +each time that it replaces an initializer with a different tree that a fold
 +gives, also in a template and at the instantiation of a template.  When the
@@ -366,7 +366,7 @@ index 7ed8516..f6081ee 100644
  events.  They occur very often, so the front end calls their callbacks
  itself, with the facts of the event as arguments, and not through
 diff --git a/gcc/plugin.cc b/gcc/plugin.cc
-index deda05b..34949f5 100644
+index deda05bc091..34949f583b8 100644
 --- a/gcc/plugin.cc
 +++ b/gcc/plugin.cc
 @@ -582,6 +582,8 @@ register_callback (const char *plugin_name,
@@ -388,13 +388,13 @@ index deda05b..34949f5 100644
            /* Iterate over every callback registered with this event and
               call it.  */
 diff --git a/gcc/plugin.def b/gcc/plugin.def
-index c55efe6..0d078f6 100644
+index c55efe6a6f7..0d078f619fb 100644
 --- a/gcc/plugin.def
 +++ b/gcc/plugin.def
 @@ -135,6 +135,18 @@ DEFEVENT (PLUGIN_MEMBER_ACCESS)
     plugin_reflection_data, declared in cp/cp-tree.h.  */
  DEFEVENT (PLUGIN_REFLECTION)
-
+ 
 +/* Called by the C++ front end when it replaces an initializer with the
 +   tree that a fold gives, at parse time and at the instantiation of a
 +   template.  The event data is a pointer to a struct
@@ -412,7 +412,7 @@ index c55efe6..0d078f6 100644
     invoke_plugin_callbacks_full accordingly!  */
 diff --git a/gcc/testsuite/g++.dg/plugin/empty-class-assignment-plugin-test.C b/gcc/testsuite/g++.dg/plugin/empty-class-assignment-plugin-test.C
 new file mode 100644
-index 0000000..77831e0
+index 00000000000..77831e08e8d
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/plugin/empty-class-assignment-plugin-test.C
 @@ -0,0 +1,34 @@
@@ -452,7 +452,7 @@ index 0000000..77831e0
 +template void pattern<tracked_empty> (tracked_empty, tracked_empty);
 diff --git a/gcc/testsuite/g++.dg/plugin/empty_class_assignment_plugin.cc b/gcc/testsuite/g++.dg/plugin/empty_class_assignment_plugin.cc
 new file mode 100644
-index 0000000..2bae7ec
+index 00000000000..2bae7ecf224
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/plugin/empty_class_assignment_plugin.cc
 @@ -0,0 +1,36 @@
@@ -494,7 +494,7 @@ index 0000000..2bae7ec
 +}
 diff --git a/gcc/testsuite/g++.dg/plugin/folded-initializer-plugin-test.C b/gcc/testsuite/g++.dg/plugin/folded-initializer-plugin-test.C
 new file mode 100644
-index 0000000..8ac1a16
+index 00000000000..8ac1a161376
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/plugin/folded-initializer-plugin-test.C
 @@ -0,0 +1,51 @@
@@ -551,7 +551,7 @@ index 0000000..8ac1a16
 +template void pattern<tracked_token> ();
 diff --git a/gcc/testsuite/g++.dg/plugin/folded_initializer_plugin.cc b/gcc/testsuite/g++.dg/plugin/folded_initializer_plugin.cc
 new file mode 100644
-index 0000000..569143f
+index 00000000000..569143f4e11
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/plugin/folded_initializer_plugin.cc
 @@ -0,0 +1,53 @@
@@ -609,7 +609,7 @@ index 0000000..569143f
 +  return 0;
 +}
 diff --git a/gcc/testsuite/g++.dg/plugin/plugin.exp b/gcc/testsuite/g++.dg/plugin/plugin.exp
-index ecfa94e..2255982 100644
+index ecfa94e6c95..225598292b9 100644
 --- a/gcc/testsuite/g++.dg/plugin/plugin.exp
 +++ b/gcc/testsuite/g++.dg/plugin/plugin.exp
 @@ -107,6 +107,9 @@ set plugin_test_list [list \
@@ -620,8 +620,5 @@ index ecfa94e..2255982 100644
 +    { empty_class_assignment_plugin.cc \
 +	  empty-class-assignment-plugin-test.C } \
  ]
-
+ 
  foreach file [find $PLUGIN_DEFAULT_REPO *.gcm] {
---
-2.55.0
-

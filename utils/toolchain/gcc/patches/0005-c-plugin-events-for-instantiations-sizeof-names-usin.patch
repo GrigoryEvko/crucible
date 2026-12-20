@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e372a7307971d0eb5b0b9e46abfe575f1d2c9879 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Thu, 8 Oct 2026 19:28:34 +0200
-Subject: [PATCH] c++: plugin events for instantiations, sizeof, names, using
- forms, members and reflections
+Subject: [PATCH 05/13] c++: plugin events for instantiations, sizeof, names,
+ using forms, members and reflections
 
 A plugin that checks C++ source sees the semantic tree after the front end
 folds it.  Some facts are not in that tree any more.  An explicit
@@ -169,7 +169,7 @@ gcc/testsuite/ChangeLog:
  create mode 100644 gcc/testsuite/g++.dg/plugin/using_form_plugin.cc
 
 diff --git a/gcc/cp/cp-tree.h b/gcc/cp/cp-tree.h
-index 6f36a12e9cb..fc3cfc69e49 100644
+index 9418c5e4f13..d9e58394fa3 100644
 --- a/gcc/cp/cp-tree.h
 +++ b/gcc/cp/cp-tree.h
 @@ -8153,6 +8153,99 @@ extern tree attr_chainon (tree, tree);
@@ -273,7 +273,7 @@ index 6f36a12e9cb..fc3cfc69e49 100644
  extern tree canonical_type_parameter		(tree);
  extern void push_access_scope			(tree);
 diff --git a/gcc/cp/name-lookup.cc b/gcc/cp/name-lookup.cc
-index 1db4a314571..bec8db29aa2 100644
+index 15ab3d5095f..a869e0ff265 100644
 --- a/gcc/cp/name-lookup.cc
 +++ b/gcc/cp/name-lookup.cc
 @@ -6898,13 +6898,14 @@ pop_decl_namespace (void)
@@ -311,17 +311,17 @@ index 1db4a314571..bec8db29aa2 100644
  }
  
  /* Like pushdecl, only it places DECL in the current namespace,
-@@ -6994,21 +6996,22 @@ push_using_decl_bindings (tree name, tree value)
-   push_using_decl_bindings (nullptr, name, value);
- }
+@@ -6996,21 +6998,22 @@ push_using_decl_bindings (tree name, tree value)
  
--/* Process a using declaration in non-class scope.  */
-+/* Process a using declaration in non-class scope.  Return its USING_DECL,
-+   or NULL_TREE after an error.  */
+ /* Process a using declaration in non-class scope.  TYPENAME_P is true if
+    the using decl had the typename keyword; this is important to record for
+-   a block-scope using declaration with a dependent scope (using a splice).  */
++   a block-scope using declaration with a dependent scope (using a splice).
++   Return its USING_DECL, or NULL_TREE after an error.  */
  
 -void
 +tree
- finish_nonmember_using_decl (tree scope, tree name)
+ finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
  {
    gcc_checking_assert (current_binding_level->kind != sk_class);
  
@@ -336,9 +336,9 @@ index 1db4a314571..bec8db29aa2 100644
 -    return;
 +    return NULL_TREE;
  
-   /* Emit debug info.  */
-   if (!processing_template_decl)
-@@ -7114,6 +7117,7 @@ finish_nonmember_using_decl (tree scope, tree name)
+   if (typename_p)
+     USING_DECL_TYPENAME_P (using_decl) = true;
+@@ -7119,6 +7122,7 @@ finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
  	lookup.value = using_decl;
        push_using_decl_bindings (&lookup, name, NULL_TREE);
      }
@@ -347,7 +347,7 @@ index 1db4a314571..bec8db29aa2 100644
  
  /* Return the declarations that are members of the namespace NS.  */
 diff --git a/gcc/cp/name-lookup.h b/gcc/cp/name-lookup.h
-index cd0799a80de..165927ee284 100644
+index 284fbf9f160..558ddd57604 100644
 --- a/gcc/cp/name-lookup.h
 +++ b/gcc/cp/name-lookup.h
 @@ -485,7 +485,7 @@ extern tree cp_namespace_decls (tree);
@@ -363,13 +363,13 @@ index cd0799a80de..165927ee284 100644
  extern cxx_binding *outer_binding (tree, cxx_binding *, bool);
  extern void cp_emit_debug_info_for_using (tree, tree);
  
--extern void finish_nonmember_using_decl (tree scope, tree name);
-+extern tree finish_nonmember_using_decl (tree scope, tree name);
+-extern void finish_nonmember_using_decl (tree scope, tree name,
++extern tree finish_nonmember_using_decl (tree scope, tree name,
+ 					 bool typename_p = false);
  extern void finish_using_directive (tree target, tree attribs);
  void push_local_extern_decl_alias (tree decl);
- extern tree pushdecl (tree, bool hiding = false);
 diff --git a/gcc/cp/parser.cc b/gcc/cp/parser.cc
-index bf981945aa0..e793ef4111d 100644
+index 790e0296e3a..5c93f5697b2 100644
 --- a/gcc/cp/parser.cc
 +++ b/gcc/cp/parser.cc
 @@ -10293,6 +10293,12 @@ cp_parser_unary_expression (cp_parser *parser, cp_id_kind * pidk,
@@ -473,8 +473,8 @@ index bf981945aa0..e793ef4111d 100644
        finish_member_declaration (decl);
      }
    else
--    finish_nonmember_using_decl (qscope, identifier);
-+    decl = finish_nonmember_using_decl (qscope, identifier);
+-    finish_nonmember_using_decl (qscope, identifier, typename_p);
++    decl = finish_nonmember_using_decl (qscope, identifier, typename_p);
    return decl;
  }
  
@@ -548,7 +548,7 @@ index bf981945aa0..e793ef4111d 100644
  
    return cp_expr (decl, name_location);
 diff --git a/gcc/cp/reflect.cc b/gcc/cp/reflect.cc
-index 34189ffc80d..119c8db165e 100644
+index ac0172521ac..851e6bb3e57 100644
 --- a/gcc/cp/reflect.cc
 +++ b/gcc/cp/reflect.cc
 @@ -31,6 +31,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -559,7 +559,7 @@ index 34189ffc80d..119c8db165e 100644
  
  static tree eval_is_function_type (tree);
  static tree eval_is_object_type (location_t, const constexpr_ctx *, tree,
-@@ -8772,6 +8773,8 @@ splice (tree refl)
+@@ -8797,6 +8798,8 @@ splice (tree refl)
      return error_mark_node;
  
    refl = REFLECT_EXPR_HANDLE (refl);

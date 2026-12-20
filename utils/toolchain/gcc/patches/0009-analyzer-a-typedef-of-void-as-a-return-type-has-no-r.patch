@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a24207c807c3c17be8a922f798bfa37c8defbf61 Mon Sep 17 00:00:00 2001
 From: Grigory Evko <grigory@evko.io>
 Date: Thu, 3 Dec 2026 15:00:00 +0000
-Subject: [PATCH] analyzer: a typedef of void as a return type has no return
- value
+Subject: [PATCH 09/13] analyzer: a typedef of void as a return type has no
+ return value
 
 region_model::pop_frame evaluates the RESULT_DECL of the function of the
 frame when its type is not void.  The test compares the type with
@@ -30,16 +30,16 @@ gcc/testsuite/ChangeLog:
 
 	* g++.dg/analyzer/void-typedef-return.C: New test.
 ---
- gcc/analyzer/region-model.cc                       |  5 ++++-
- gcc/testsuite/g++.dg/analyzer/void-typedef-return.C | 38 +++++++++++++++++++
+ gcc/analyzer/region-model.cc                  |  5 ++-
+ .../g++.dg/analyzer/void-typedef-return.C     | 38 +++++++++++++++++++
  2 files changed, 42 insertions(+), 1 deletion(-)
  create mode 100644 gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
 
 diff --git a/gcc/analyzer/region-model.cc b/gcc/analyzer/region-model.cc
+index 4a6f5b4800c..9fe4056e2a2 100644
 --- a/gcc/analyzer/region-model.cc
 +++ b/gcc/analyzer/region-model.cc
-@@ -6530,9 +6530,12 @@ region_model::pop_frame (tree result_lvalue,
-   /* Evaluate the result, within the callee frame.  */
+@@ -6531,8 +6531,11 @@ region_model::pop_frame (tree result_lvalue,
    tree fndecl = m_current_frame->get_function ().decl;
    tree result = DECL_RESULT (fndecl);
    const svalue *retval = nullptr;
@@ -54,6 +54,7 @@ diff --git a/gcc/analyzer/region-model.cc b/gcc/analyzer/region-model.cc
        retval = get_rvalue (result, ctxt);
 diff --git a/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C b/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
 new file mode 100644
+index 00000000000..d2e65bfb1d4
 --- /dev/null
 +++ b/gcc/testsuite/g++.dg/analyzer/void-typedef-return.C
 @@ -0,0 +1,38 @@
