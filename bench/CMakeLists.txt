@@ -599,7 +599,11 @@ if(NOT _sleef_directory STREQUAL "")
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/sleef_reference/build"
     DOWNLOAD_COMMAND ""
     UPDATE_COMMAND ""
-    CMAKE_ARGS "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" -DCMAKE_BUILD_TYPE=Release
+    # Each configure starts from an empty cache.  A change of the path of the
+    # C compiler makes CMake delete the cache of the build directory and
+    # configure again with none of the options below, so the defaults of SLEEF
+    # would build its testers.
+    CMAKE_ARGS --fresh "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" -DCMAKE_BUILD_TYPE=Release
                "-DCMAKE_C_FLAGS=${_fp_reference_cfi_text}"
                "-DCMAKE_INSTALL_PREFIX=${_sleef_prefix}" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF
                -DCMAKE_POSITION_INDEPENDENT_CODE=ON
