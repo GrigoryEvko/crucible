@@ -18,7 +18,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 #include <utility>
 
 // The probe of the topology.  It runs one time for each process, so this file
@@ -138,10 +137,11 @@ struct Digits {
     bool is_too_large = false;
 };
 
-[[nodiscard]] Digits read_digits(std::string_view text, std::size_t position) noexcept {
+[[nodiscard]] Digits read_digits(base_core::TextView text, std::size_t position) noexcept {
     Digits digits{.end = position};
-    while (digits.end < text.size() && text[digits.end] >= '0' && text[digits.end] <= '9') {
-        auto const digit = static_cast<std::uint64_t>(text[digits.end] - '0');
+    for (char const character : text.suffix_after(position)) {
+        if (character < '0' || character > '9') break;
+        auto const digit = static_cast<std::uint64_t>(character - '0');
         std::uint64_t scaled = 0;
         if (__builtin_mul_overflow(digits.magnitude, std::uint64_t{10}, &scaled)
             || __builtin_add_overflow(scaled, digit, &digits.magnitude)) {
@@ -153,8 +153,8 @@ struct Digits {
     return digits;
 }
 
-[[nodiscard]] ParsedInt parse_leading_int(std::string_view text) noexcept {
-    bool const is_negative = !text.empty() && text[0] == '-';
+[[nodiscard]] ParsedInt parse_leading_int(base_core::TextView text) noexcept {
+    bool const is_negative = base_core::starts_with(text, "-");
     std::size_t const first_digit = is_negative ? 1 : 0;
     Digits const digits = read_digits(text, first_digit);
     if (digits.end == first_digit || digits.is_too_large) return ParsedInt{};
@@ -165,30 +165,44 @@ struct Digits {
     return ParsedInt{.is_number = true, .value = static_cast<int>(signed_value), .used = digits.end};
 }
 
-[[nodiscard]] ParsedSize parse_leading_size(std::string_view text) noexcept {
+[[nodiscard]] ParsedSize parse_leading_size(base_core::TextView text) noexcept {
     Digits const digits = read_digits(text, 0);
     if (digits.end == 0 || digits.is_too_large) return ParsedSize{};
     return ParsedSize{.is_number = true, .value = static_cast<std::size_t>(digits.magnitude)};
 }
 
-// The characters of text after its first count characters.  The caller
-// checked that count is at most the size of text, so the probe calls no
-// substr, which can throw.
-[[nodiscard]] std::string_view tail_of(std::string_view text, std::size_t count) noexcept {
-    text.remove_prefix(count);
-    return text;
+// The last character of text, or the zero character for an empty text.
+[[nodiscard]] char last_character_of(base_core::TextView text) noexcept {
+    char last = '\0';
+    if (text.size() == 0) return last;
+    for (char const character : text.suffix_after(text.size() - 1)) {
+        last = character;
+    }
+    return last;
 }
 
-// The characters of a TextView of the base, for the parsers above.
-[[nodiscard]] std::string_view view_of(base_core::TextView text) noexcept {
-    return {base_core::detail::text_first_(text), text.size()};
+// The count of the blanks, ' ' and '\t', at the start of text.  Complexity:
+// linear in the blanks.
+[[nodiscard]] std::size_t count_leading_blanks(base_core::TextView text) noexcept {
+    std::size_t count = 0;
+    for (char const character : text) {
+        if (character != ' ' && character != '\t') break;
+        ++count;
+    }
+    return count;
 }
 
-// The characters of a text of the parsers as a TextView of the base, for
-// the searches of the Region family, which call no function of the C
-// library.
-[[nodiscard]] base_core::TextView text_of(std::string_view text) noexcept {
-    return base_core::mint_foreign_text(text.data(), base_core::ElementCount{text.size()}).characters();
+// The count of the characters of text up to its last line break and with it,
+// or zero for a text with no line break.  Complexity: linear in the
+// characters.
+[[nodiscard]] std::size_t count_through_last_break(base_core::TextView text) noexcept {
+    std::size_t through = 0;
+    std::size_t position = 0;
+    for (char const character : text) {
+        ++position;
+        if (character == '\n') through = position;
+    }
+    return through;
 }
 
 // The core of a CPU id, or no value for an id that no AffinityMask holds.
@@ -197,14 +211,14 @@ struct Digits {
     return base_core::narrow<std::uint16_t>(id);
 }
 
-[[nodiscard]] std::size_t size_of_suffixed(std::string_view text) noexcept {
-    if (text.empty()) return 0;
+[[nodiscard]] std::size_t size_of_suffixed(base_core::TextView text) noexcept {
+    if (text.size() == 0) return 0;
     std::size_t multiplier = 1;
-    std::string_view digits = text;
-    char const suffix = static_cast<char>(text.back() | 0x20);  // the lowercase letter
+    base_core::TextView digits = text;
+    char const suffix = static_cast<char>(last_character_of(text) | 0x20);  // the lowercase letter
     if (suffix == 'k' || suffix == 'm' || suffix == 'g') {
         multiplier = suffix == 'k' ? std::size_t{1} << 10 : suffix == 'm' ? std::size_t{1} << 20 : std::size_t{1} << 30;
-        digits.remove_suffix(1);
+        digits = text.prefix_up_to(text.size() - 1);
     }
     ParsedSize const parsed = parse_leading_size(digits);
     if (!parsed.is_number) return 0;
@@ -217,7 +231,7 @@ struct Digits {
 // fixy/os/CpuList.h: the empty set for a malformed list, and the refusal
 // CpuPastCapacity for a CPU past the last core of a mask.  Complexity: linear
 // in the characters and in the cores of each range.
-[[nodiscard]] CpuListRead cpus_of_list(std::string_view text) noexcept { return parse_cpu_list(text_of(text)); }
+[[nodiscard]] CpuListRead cpus_of_list(base_core::TextView text) noexcept { return parse_cpu_list(text); }
 
 // The refusal that the lists of one probe collect: a list of the tree that
 // names a CPU past the capacity of a mask refuses the whole tree, so the
@@ -238,17 +252,15 @@ struct ListRefusal {
 
 // The distance row of a text, or no value for a malformed text, a number
 // past one byte, and more numbers than a row holds.
-[[nodiscard]] base_core::Option<NumaDistanceRow> distance_row_of(std::string_view text) noexcept {
+[[nodiscard]] base_core::Option<NumaDistanceRow> distance_row_of(base_core::TextView text) noexcept {
     NumaDistanceRow row{};
-    std::size_t position = 0;
-    while (position < text.size()) {
-        while (position < text.size() && (text[position] == ' ' || text[position] == '\t')) {
-            ++position;
-        }
-        if (position >= text.size()) break;
-        ParsedInt const parsed = parse_leading_int(tail_of(text, position));
+    base_core::TextView rest = text;
+    while (rest.size() != 0) {
+        rest = rest.suffix_after(count_leading_blanks(rest));
+        if (rest.size() == 0) break;
+        ParsedInt const parsed = parse_leading_int(rest);
         if (!parsed.is_number) return base_core::none;
-        position += parsed.used;
+        rest = rest.suffix_after(parsed.used);
         base_core::Option<std::uint8_t> distance = base_core::narrow<std::uint8_t>(parsed.value);
         if (distance.is_none()) return base_core::none;
         if (row.append(NumaDistance{std::move(distance).value_or(0)}).is_err()) return base_core::none;
@@ -258,9 +270,9 @@ struct ListRefusal {
 
 }  // namespace
 
-std::size_t parse_size_suffix_(TextView text) noexcept { return size_of_suffixed(view_of(text)); }
+std::size_t parse_size_suffix_(TextView text) noexcept { return size_of_suffixed(text); }
 
-Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept { return distance_row_of(view_of(text)); }
+Option<NumaDistanceRow> parse_distance_row_(TextView text) noexcept { return distance_row_of(text); }
 
 // The count of the CPUs of the process at load time.  Its body is below.
 [[nodiscard]] static std::size_t probe_process_cpu_count_() noexcept;
@@ -408,11 +420,9 @@ template <class Visitor>
 // Empty when the read fails.
 class Value {
 public:
-    [[nodiscard]] std::string_view text() const& noexcept {
-        return {base_core::detail::text_first_(bytes_.view()), size_};
-    }
-    std::string_view text() const&& = delete("the text of a temporary Value points into an object that the full "
-                                             "expression ends");
+    [[nodiscard]] base_core::TextView text() const& noexcept { return bytes_.view().prefix_up_to(size_); }
+    base_core::TextView text() const&& = delete("the text of a temporary Value points into an object that the full "
+                                                "expression ends");
 
     // Reads the file at the whole path file into the value, with the tags of
     // the path.  Complexity: linear in the bytes of the file.
@@ -459,10 +469,10 @@ private:
 // The id of an entry whose name is prefix and then decimal digits, as the
 // probe read it before the doors: each character after the prefix is a
 // digit, and the id is zero or more.  No value for each other name.
-[[nodiscard]] base_core::Option<int> id_of_entry(base_core::CText name, std::string_view prefix) noexcept {
-    std::string_view const text = view_of(name.view());
-    if (text.size() <= prefix.size() || !text.starts_with(prefix)) return base_core::none;
-    std::string_view const tail = tail_of(text, prefix.size());
+[[nodiscard]] base_core::Option<int> id_of_entry(base_core::CText name, base_core::TextView prefix) noexcept {
+    base_core::TextView const text = name.view();
+    if (text.size() <= prefix.size() || !base_core::starts_with(text, prefix)) return base_core::none;
+    base_core::TextView const tail = text.suffix_after(prefix.size());
     ParsedInt const parsed = parse_leading_int(tail);
     if (!parsed.is_number || parsed.used != tail.size() || parsed.value < 0) return base_core::none;
     return base_core::Option<int>::some(parsed.value);
@@ -581,7 +591,7 @@ enum class NodeListingRefusal : std::uint8_t {
     for (CpuIndex const cpu : listed) {
         Value const online =
             read_value(PathBuilder{root}.add("/devices/system/cpu/cpu").add_number(cpu.raw()).add("/online"));
-        if (online.text() == "0") continue;
+        if (online.text() == base_core::TextView{"0"}) continue;
         cpus = AffinityLattice::join(cpus, ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{}));
     }
     return base_core::Option<AffinityMask>::some(cpus);
@@ -655,11 +665,11 @@ constinit std::size_t process_cpu_count_at_load = 0;
 
 // The text of a line of /proc/cpuinfo after its colon and the space after
 // it, when the line starts with key.  No text when the line is another line.
-[[nodiscard]] std::string_view field_of(std::string_view line, std::string_view key) noexcept {
-    if (!line.starts_with(key)) return {};
-    std::size_t const colon = base_core::find(text_of(line), ':').value_or(line.size());
+[[nodiscard]] base_core::TextView field_of(base_core::TextView line, base_core::TextView key) noexcept {
+    if (!base_core::starts_with(line, key)) return {};
+    std::size_t const colon = base_core::find(line, ':').value_or(line.size());
     if (colon + 2 >= line.size()) return {};
-    return tail_of(line, colon + 2);
+    return line.suffix_after(colon + 2);
 }
 
 // The vendor and the model of the CPU.  A text longer than the capacity of
@@ -670,10 +680,10 @@ struct CpuNames {
 };
 
 // Writes field into name when name is empty and the field fits.
-void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, std::string_view field) noexcept {
-    if (name.size() != 0 || field.empty()) return;
+void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, base_core::TextView field) noexcept {
+    if (name.size() != 0 || field.size() == 0) return;
     base_core::FixedText<Topology::cpu_text_capacity> taken{};
-    if (taken.append(text_of(field)).is_ok()) name = taken;
+    if (taken.append(field).is_ok()) name = taken;
 }
 
 // Only the first entry is read.  This assumes that each CPU of the machine
@@ -683,16 +693,12 @@ void keep_field(base_core::FixedText<Topology::cpu_text_capacity>& name, std::st
     CpuNames names{};
     base_core::FixedText<kCpuInfoCapacity> info{};
     if (os_door::read_file(io, block, "/proc/cpuinfo", info).is_err()) return names;
-    std::string_view text = view_of(info.view());
-    if (info.size() == kCpuInfoCapacity) {
-        std::size_t const last_break = text.rfind('\n');
-        text =
-            last_break == std::string_view::npos ? std::string_view{} : std::string_view{text.data(), last_break + 1};
-    }
-    while (!text.empty() && (names.vendor.size() == 0 || names.model.size() == 0)) {
-        std::size_t const line_end = base_core::find(text_of(text), '\n').value_or(text.size());
-        std::string_view const line{text.data(), line_end};
-        text = line_end == text.size() ? std::string_view{} : tail_of(text, line_end + 1);
+    base_core::TextView text = info.view();
+    if (info.size() == kCpuInfoCapacity) text = text.prefix_up_to(count_through_last_break(text));
+    while (text.size() != 0 && (names.vendor.size() == 0 || names.model.size() == 0)) {
+        std::size_t const line_end = base_core::find(text, '\n').value_or(text.size());
+        base_core::TextView const line = text.prefix_up_to(line_end);
+        text = text.suffix_after(line_end + 1);
         keep_field(names.vendor, field_of(line, "vendor_id"));
         keep_field(names.model, field_of(line, "model name"));
     }
@@ -762,7 +768,7 @@ struct CacheScratch {
         Value const level_text = read_value(PathBuilder{index_dir}.add("/level"));
         Value const type_text = read_value(PathBuilder{index_dir}.add("/type"));
         ParsedInt const level = parse_leading_int(level_text.text());
-        base_core::Option<CacheKind> const kind = kind_of_type(text_of(type_text.text()));
+        base_core::Option<CacheKind> const kind = kind_of_type(type_text.text());
         if (!level.is_number || level.value < 1 || level.value > 0xFFFF || kind.is_none()) {
             return os_door::Visit::proceed;
         }
@@ -776,7 +782,7 @@ struct CacheScratch {
         if (is_known) return os_door::Visit::proceed;
         if (caches.count == caches.slots.size()) return os_door::Visit::stop;
         Value const shared_text = read_value(PathBuilder{index_dir}.add("/shared_cpu_list"));
-        AffinityMask const shared = cpus_or_refusal(text_of(shared_text.text()), refusal);
+        AffinityMask const shared = cpus_or_refusal(shared_text.text(), refusal);
         if (shared == AffinityMask{}) return os_door::Visit::proceed;
         Value const size_text = read_value(PathBuilder{index_dir}.add("/size"));
         Value const line_text = read_value(PathBuilder{index_dir}.add("/coherency_line_size"));
@@ -1055,7 +1061,7 @@ struct NumaTables {
         PathBuilder const node_dir = PathBuilder{root}.add("/devices/system/node/node").add_number(node);
         tables.node_ids.set(position, NumaNodeId::check(node).expect("a listed node lies below the count"));
         Value const cpulist_text = read_value(PathBuilder{node_dir}.add("/cpulist"));
-        AffinityMask const cpus_on_node = cpus_or_refusal(text_of(cpulist_text.text()), refusal);
+        AffinityMask const cpus_on_node = cpus_or_refusal(cpulist_text.text(), refusal);
         tables.cores_on_node.set(position, cpus_on_node);
         // The node counts one time for each package that one of its CPUs
         // names (the packages).  A CPU of no package of the table refuses the
@@ -1098,7 +1104,7 @@ struct NumaTables {
 // refusal.
 [[nodiscard]] AffinityMask cpus_of_file(PathBuilder const& file, ListRefusal& refusal) noexcept {
     Value const text = read_value(file);
-    return cpus_or_refusal(text_of(text.text()), refusal);
+    return cpus_or_refusal(text.text(), refusal);
 }
 
 // The slot of each CPU in a table that each CPU id indexes, kNoSlot for no
@@ -1270,7 +1276,7 @@ probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, Li
 [[nodiscard]] Option<::fixy::pages::ThpMode> probe_thp_mode_(PathBuilder const& root) noexcept {
     Value const contents = read_value(PathBuilder{root}.add("/kernel/mm/transparent_hugepage/enabled"));
     FixedText<::fixy::pages::kThpModeTextBytes> text{};
-    if (text.append(text_of(contents.text())).is_err()) return none;
+    if (text.append(contents.text()).is_err()) return none;
     return ::fixy::pages::parse_thp_mode(::fixy::mint_tagged<::fixy::tags::source::External>(std::move(text))).ok();
 }
 
@@ -1292,7 +1298,7 @@ probe_huge_page_sizes_(PathBuilder const& root) noexcept {
         if (!is_named) return os_door::Visit::proceed;
         base_core::TextView const digits =
             entry.suffix_after(head.size()).prefix_up_to(entry.size() - head.size() - tail.size());
-        ParsedInt const kilobytes = parse_leading_int(view_of(digits));
+        ParsedInt const kilobytes = parse_leading_int(digits);
         std::size_t const count = kilobytes.is_number && kilobytes.used == digits.size()
                                     ? base_core::narrow<std::size_t>(kilobytes.value).value_or(0)
                                     : 0;
