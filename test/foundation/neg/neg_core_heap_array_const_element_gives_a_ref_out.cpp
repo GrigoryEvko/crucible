@@ -15,11 +15,20 @@
 
 namespace core = ::foundation::core;
 
+namespace {
+struct ScoreBrand final {};
+struct Score {
+    using brand_type = ScoreBrand;
+    int points = 7;
+};
+using ScoreRef = core::Ref<Score const, ScoreBrand>;
+}  // namespace
+
 int main() {
-    core::HeapArray<int> const values =
-        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, 7);
+    core::HeapArray<Score> const values =
+        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, Score{});
     auto const kept = values.with_element(
-        0, [](int const& value) noexcept { return core::some(core::erase_brand(core::to(value))); },
-        [] noexcept { return core::Option<core::Ref<int const>>{core::none}; });
+        0, [](Score const& value) noexcept { return core::some(core::to(value)); },
+        [] noexcept { return core::Option<ScoreRef>{core::none}; });
     return kept.is_some() ? 0 : 1;
 }

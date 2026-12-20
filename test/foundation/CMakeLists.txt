@@ -7161,7 +7161,7 @@ foundation_neg_compile_test(neg_core_heap_array_element_gives_a_ref_out
   "no matching function for call to .foundation::core::HeapArray<\\{anonymous\\}::Node>::with_element\\(int, "
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+> >.")
 foundation_neg_compile_test(neg_core_heap_array_const_element_gives_a_ref_out
-  "no matching function for call to .foundation::core::HeapArray<int>::with_element\\(int, "
+  "no matching function for call to .foundation::core::HeapArray<\\{anonymous\\}::Score>::with_element\\(int, "
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<[A-Za-z]+> >.")
 foundation_neg_compile_test(neg_core_masked_array_element_gives_a_ref_out
   "no matching function for call to .foundation::core::MaskedArray<\\{anonymous\\}::Node>::with_masked\\(int, "
@@ -7172,14 +7172,14 @@ foundation_neg_compile_test(neg_core_masked_array_const_element_gives_a_ref_out
 # The rvalue doors and_then and or_else end the payload, so BorrowsNoPart of
 # foundation/core/Choice.h refuses a result that borrows a part of it.
 foundation_neg_compile_test(neg_core_option_and_then_gives_a_ref_of_its_payload
-  "no matching function for call to .foundation::core::Option<int>::and_then\\("
-  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = int\\]")
+  "no matching function for call to .foundation::core::Option<\\{anonymous\\}::Length>::and_then\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = <unnamed>::Length\\]")
 foundation_neg_compile_test(neg_core_result_and_then_gives_a_ref_of_its_value
-  "no matching function for call to .foundation::core::Result<int, Code>::and_then\\("
-  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = int\\]")
+  "no matching function for call to .foundation::core::Result<\\{anonymous\\}::Length, \\{anonymous\\}::Code>::and_then\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, T&&>, T, Fn>. \\[with Fn = main::._anon_[0-9]+; T = <unnamed>::Length\\]")
 foundation_neg_compile_test(neg_core_result_or_else_gives_a_ref_of_its_error
-  "no matching function for call to .foundation::core::Result<int, Code>::or_else\\("
-  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, E&&>, E, Fn>. \\[with Fn = main::._anon_[0-9]+; E = Code\\]")
+  "no matching function for call to .foundation::core::Result<int, \\{anonymous\\}::Fault>::or_else\\("
+  "required for the satisfaction of .BorrowsNoPart<foundation::linear::lent_result_t<Fn, E&&>, E, Fn>. \\[with Fn = main::._anon_[0-9]+; E = <unnamed>::Fault\\]")
 # A borrow match of a named sum gives a reference into its payload, and the
 # borrow check of the plugin refuses a return of such a reference of a local.
 foundation_neg_compile_test(neg_core_option_borrow_match_gives_a_ref_of_a_local
