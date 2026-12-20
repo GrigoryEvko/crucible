@@ -316,6 +316,43 @@ void test_foreign_doors() {
         ::fixy::TextView{"foundation: fatal: mint_foreign_text got a null pointer with a count"});
 }
 
+// mint_foreign_c_text reads a C text of a foreign caller with no count: the
+// characters before the zero, and past_bound when the read reaches the bound
+// with no zero.  The run with no zero is an array of four characters, so a
+// read past the bound would read past the array, and the address sanitizer of
+// the test build reports such a read.  A bound at the largest count of a
+// TextView ends the process.  The check file of foundation/core/Region.h
+// holds the null pointer and the empty text.
+void test_foreign_c_text() {
+    using ::foundation::core::ElementCount;
+    using ::foundation::core::ForeignCTextRefusal;
+    using ::foundation::core::mint_foreign_c_text;
+    FixedArray<char, 5> const named{'p', 'a', 't', 'h', '\0'};
+    FixedArray<char, 4> const unended{'p', 'a', 't', 'h'};
+    auto const holds_path = [](::foundation::core::ForeignCText const& read) noexcept {
+        return read.is_ok_and([](::foundation::core::Option<::foundation::core::ForeignText> const& text) {
+            return text.is_some_and(
+                [](::foundation::core::ForeignText const& found) { return found.characters() == TextView{"path"}; });
+        });
+    };
+    auto const is_past_bound = [](::foundation::core::ForeignCText const& read) noexcept {
+        return read.is_err_and([](ForeignCTextRefusal refusal) { return refusal == ForeignCTextRefusal::past_bound; });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, holds_path(mint_foreign_c_text(&*named.get(0).expect("5 elements"), ElementCount{64})));
+    CRUCIBLE_TEST_ASSERT(kTest, holds_path(mint_foreign_c_text(&*named.get(0).expect("5 elements"), ElementCount{4})));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_past_bound(mint_foreign_c_text(&*named.get(0).expect("5 elements"), ElementCount{3})));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_past_bound(mint_foreign_c_text(&*unended.get(0).expect("4 elements"), ElementCount{3})));
+    ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            static_cast<void>(mint_foreign_c_text("x", ElementCount{::foundation::core::max_view_count(1)}));
+        },
+        ::fixy::TextView{"foundation: fatal: mint_foreign_c_text got a bound past the largest count of a TextView"});
+}
+
 // mint_c_text gives the CText of a view whose last character is its only
 // zero, and no value for each other view.  foreign_c_str gives the address
 // of the first character, and the zero follows the last character.
@@ -374,6 +411,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_freeze();
     test_agrees_with_a_model(plan);
     test_foreign_doors();
+    test_foreign_c_text();
     test_c_text_doors();
     return 0;
 }

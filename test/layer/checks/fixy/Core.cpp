@@ -119,6 +119,11 @@ static_assert(
     std::is_same_v<decltype(::fixy::mint_foreign_text(static_cast<char const*>(nullptr), ::fixy::ElementCount{0})),
                    ::fixy::ForeignText>);
 static_assert(std::is_same_v<::fixy::ForeignText, ::foundation::core::ForeignText>);
+static_assert(
+    std::is_same_v<decltype(::fixy::mint_foreign_c_text(static_cast<char const*>(nullptr), ::fixy::ElementCount{0})),
+                   ::fixy::ForeignCText>);
+static_assert(std::is_same_v<::fixy::ForeignCText, ::foundation::core::ForeignCText>
+              && std::is_same_v<::fixy::ForeignCTextRefusal, ::foundation::core::ForeignCTextRefusal>);
 static_assert(std::is_same_v<::fixy::GrowText, ::foundation::core::GrowText>);
 static_assert(std::is_same_v<decltype(::fixy::mint_grow_text(std::size_t{4})), ::fixy::GrowText>);
 static_assert(std::is_same_v<::fixy::HeapText, ::foundation::core::HeapText>);

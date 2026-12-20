@@ -994,6 +994,30 @@ consteval bool gives_the_first_address() {
 static_assert(gives_the_first_address());
 static_assert(std::is_same_v<decltype(foreign_first(std::declval<View<int const>>())), int const*>);
 
+// mint_foreign_c_text finds the zero of a C text with a read of at most bound
+// + 1 characters: a text before the bound and a zero at the bound give the
+// text, an empty text gives an empty text, a null pointer gives none, and a
+// text with no zero up to the bound gives past_bound.
+consteval bool holds_text(ForeignCText const& read, TextView expected) {
+    return read.is_ok_and([expected](Option<ForeignText> const& text) {
+        return text.is_some_and([expected](ForeignText const& found) { return found.characters() == expected; });
+    });
+}
+consteval bool holds_no_text(ForeignCText const& read) {
+    return read.is_ok_and([](Option<ForeignText> const& text) { return text.is_none(); });
+}
+consteval bool is_past_the_bound(ForeignCText const& read) {
+    return read.is_err_and([](ForeignCTextRefusal refusal) { return refusal == ForeignCTextRefusal::past_bound; });
+}
+static_assert(holds_text(mint_foreign_c_text("path", ElementCount{8}), TextView{"path"}));
+static_assert(holds_text(mint_foreign_c_text("path", ElementCount{4}), TextView{"path"}));
+static_assert(holds_text(mint_foreign_c_text("", ElementCount{0}), TextView{}));
+static_assert(holds_no_text(mint_foreign_c_text(nullptr, ElementCount{4})));
+static_assert(is_past_the_bound(mint_foreign_c_text("path", ElementCount{3})));
+static_assert(is_past_the_bound(mint_foreign_c_text("path", ElementCount{0})));
+static_assert(std::is_same_v<decltype(mint_foreign_c_text(nullptr, ElementCount{0})),
+                             Result<Option<ForeignText>, ForeignCTextRefusal>>);
+
 // The walks of the parts of a ViewMut give the rest of the run back to the
 // caller as its one writer, so each refuses a body that can store a borrow
 // outside the walk, such as a body with a reference to an Option of a View,

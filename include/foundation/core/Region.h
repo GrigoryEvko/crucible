@@ -111,18 +111,24 @@
 //                       character for each byte.  The View proves the run,
 //                       so the mint checks nothing, and a call needs no
 //                       opt-out region
+//   mint_foreign_c_text(first, bound)   the ForeignText of a C text that a
+//                       foreign ABI gives with no count: the characters
+//                       before its zero, which the mint finds with a read of
+//                       at most bound + 1 characters.  A null pointer gives
+//                       none, and a text with no zero up to the bound gives
+//                       past_bound
 //   foreign_c_str(text)   the address of the first character of a CText,
 //                       for a foreign reader that reads up to the zero
 //   foreign_first(view)   the address of the first element of a View, for a
 //                       raw loop: a foreign reader, the measured loop of a
 //                       bench, or a probe of raw behavior
-// The two mints of a pointer check the count, the null pointer and the
-// alignment, and they cannot prove that the run lives.  A call of each door stands only at
-// the edge of a foreign ABI, in an opt-out region of the class ABI, or in the
-// measured loop of a bench, in an opt-out region of the class MEASURE.  A
-// call of foreign_first can also stand in a probe of raw behavior, in an
-// opt-out region of the class PROBE, such as a test that reads the address of
-// the first element of a run as an integer.
+// The mints of a pointer check the count or the bound, the null pointer and
+// the alignment, and they cannot prove that the run lives.  A call of each
+// door stands only at the edge of a foreign ABI, in an opt-out region of the
+// class ABI, or in the measured loop of a bench, in an opt-out region of the
+// class MEASURE.  A call of foreign_first can also stand in a probe of raw
+// behavior, in an opt-out region of the class PROBE, such as a test that
+// reads the address of the first element of a run as an integer.
 //
 // get(position) gives an Option of a Ref, so this header includes the Ref
 // family and defines the body of get itself.  A unit that includes only
@@ -2571,16 +2577,29 @@ View<T const> mint_foreign_view(T const* first, ElementCount count) noexcept {
     return View<T const>{first, elements};
 }
 
+// The refusal of a C text that a foreign ABI gives with no count
+// (mint_foreign_c_text).
+enum class ForeignCTextRefusal : std::uint8_t {
+    // The first characters of the text, up to the bound, hold no zero.
+    past_bound,
+};
+
+// The result of the read of a C text with no count: the text, none for a null
+// pointer, or the refusal.
+using ForeignCText = Result<Option<ForeignText>, ForeignCTextRefusal>;
+
 // The door of mint_foreign_text to the raw constructors of a TextView and a
 // ForeignText (the doors of a text of foundation/core/Text.h).  Its members
-// are private, and the two forms of mint_foreign_text are its friends.  The
-// invariant: the mint of the parts checks the count and the null pointer
-// before it calls the door, and the mint of the bytes of a View gives the
-// first byte and the count of a View.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
+// are private, and the two forms of mint_foreign_text and mint_foreign_c_text
+// are its friends.  The invariant: the mint of the parts checks the count and
+// the null pointer before it calls the door, the mint of a C text gives the
+// count of the characters before the zero that it found, and the mint of the
+// bytes of a View gives the first byte and the count of a View.  A home owner
+// row of utils/rule-table.txt keeps this definition in this header.
 class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
     friend ForeignText mint_foreign_text(char const* first, ElementCount count) noexcept;
     friend ForeignText mint_foreign_text(View<std::byte const> bytes) noexcept;
+    friend constexpr ForeignCText mint_foreign_c_text(char const* first, ElementCount bound) noexcept;
 
     [[nodiscard]] static constexpr ForeignText text_(char const* first, std::size_t size) noexcept {
         return ForeignText{TextView{first, size}};
@@ -2618,6 +2637,28 @@ class ForeignTextDoor final : ::foundation::NoObject<ForeignTextDoor> {
 // such characters in place, with no copy.  Complexity: constant.
 [[nodiscard]] inline ForeignText mint_foreign_text(View<std::byte const> bytes) noexcept {
     return ForeignTextDoor::text_of_bytes_(bytes);
+}
+
+// The ForeignText of the C text at first: the characters before its zero,
+// which a foreign ABI gives with no count, such as a path that a C caller
+// names.  The mint reads one character at a time, at most bound of them and
+// then one more, so a run whose caller left out the zero gives past_bound
+// after bound + 1 reads, and the mint reads no byte past them.  A zero at
+// index bound gives a text of bound characters.  A null pointer gives none,
+// the name of no text.  The mint ends the process for a bound at or past
+// __PTRDIFF_MAX__.  As for mint_foreign_text, the caller keeps the run alive,
+// and a call stands only in an opt-out region of the class ABI.  Complexity:
+// one read of each character up to the zero, at most bound + 1 reads.
+[[nodiscard]] constexpr ForeignCText mint_foreign_c_text(char const* first, ElementCount bound) noexcept {
+    std::size_t const limit = bound.raw();
+    if (limit >= max_view_count(1)) [[unlikely]] {
+        fatal("mint_foreign_c_text got a bound past the largest count of a TextView");
+    }
+    if (first == nullptr) return Option<ForeignText>{};
+    for (std::size_t index = 0; index <= limit; ++index) {
+        if (first[index] == '\0') return some(ForeignTextDoor::text_(first, index));
+    }
+    return err(ForeignCTextRefusal::past_bound);
 }
 
 // The address of the first character of text, for a reader of a foreign ABI
