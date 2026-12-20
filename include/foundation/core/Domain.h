@@ -74,6 +74,7 @@
 // each adds 3 to 6 seconds to the compile of its check file.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Record.h>
@@ -94,8 +95,8 @@ concept DomainValue = Integer<T> && sizeof(T) <= 2;
 // A predicate of a proof over the inputs: it takes the inputs, it gives a
 // bool, and it throws nothing.
 template <class Holds, class... Inputs>
-concept DomainPredicate = std::is_nothrow_invocable_v<Holds const&, Inputs...>
-                       && std::same_as<std::invoke_result_t<Holds const&, Inputs...>, bool>;
+concept DomainPredicate = ::foundation::linear::LentNothrowCall<Holds const&, Inputs...>
+                       && std::same_as<::foundation::linear::lent_result_t<Holds const&, Inputs...>, bool>;
 
 // The count of the inputs of a domain of Bits bits.
 template <int Bits>

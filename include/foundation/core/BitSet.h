@@ -727,26 +727,26 @@ public:
     // makes is a key of the live set.  Complexity of a full walk:
     // O(N / W + size()).
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<Key, Word> const&>
-              && HoldsNoBorrow<std::invoke_result_t<Body, BitKeys<Key, Word> const&>>
+        requires ::foundation::linear::LentCall<Body, BitKeys<Key, Word> const&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    constexpr std::invoke_result_t<Body, BitKeys<Key, Word> const&>
-    with_keys(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, BitKeys<Key, Word> const&>) {
+    constexpr ::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>
+    with_keys(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, BitKeys<Key, Word> const&>) {
         BitKeys<Key, Word> const keys{words_.view()};
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), keys);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // The overload tests no call, as the twin of call_lent does.
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<Key, Word> const&>
-                  && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Body>)
     void with_keys(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     // A body that can store a borrow of the walk outside the frame binds to
     // this overload, so the refusal gives its reason (StoresNoBorrowOutside of
     // foundation/core/CaptureStore.h).
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<Key, Word> const&> && ::foundation::linear::HoldsNoLinearValue<Body>
-                  && (!StoresNoBorrowOutside<Body>)
+        requires ::foundation::linear::LentCall<Body, BitKeys<Key, Word> const&>
+                  && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
     void with_keys(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
     void with_keys(Body&& body) const&& =
@@ -961,27 +961,27 @@ public:
     // writer of the set while the walk reads its storage does not compile.
     // Complexity of a full walk: O(extent() / 64 + size()).
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
-              && HoldsNoBorrow<std::invoke_result_t<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>>
+        requires ::foundation::linear::LentCall<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body,
-                                                                              BitKeys<BitId<Tag>, std::uint64_t> const&>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<
+        Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
         with_keys(Body&& body) const& noexcept(
-            std::is_nothrow_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>) {
+            ::foundation::linear::LentNothrowCall<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>) {
         BitKeys<BitId<Tag>, std::uint64_t> const ids{words_()};
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), ids);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).
+    // The overload tests no call, as the twin of call_lent does.
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
-                  && (!::foundation::linear::HoldsNoLinearValue<Body>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Body>)
     void with_keys(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     // A body that can store a borrow of the walk outside the frame binds to
     // this overload, so the refusal gives its reason (StoresNoBorrowOutside of
     // foundation/core/CaptureStore.h).
     template <class Body>
-        requires std::is_invocable_v<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
+        requires ::foundation::linear::LentCall<Body, BitKeys<BitId<Tag>, std::uint64_t> const&>
                   && ::foundation::linear::HoldsNoLinearValue<Body> && (!StoresNoBorrowOutside<Body>)
     void with_keys(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>

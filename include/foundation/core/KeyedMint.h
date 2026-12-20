@@ -83,16 +83,16 @@ namespace detail {
 
 // The holder that a maker gives for the brand and the arguments of a mint.
 template <class Make, class Brand, class... Arguments>
-using keyed_owner_t = std::invoke_result_t<Make const&, MintedBrand<Brand>, Arguments&&...>;
+using keyed_owner_t = ::foundation::linear::lent_result_t<Make const&, MintedBrand<Brand>, Arguments&&...>;
 
 // A maker of a holder of its own key for the brand and the arguments: a
 // stateless callable that holds no linear value, takes the proof of the brand
 // and the arguments with no throw, and gives a class with a data member
 // HolderKey as a prvalue.
 template <class Make, class Brand, class... Arguments>
-concept OwnHolderMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-                     && std::is_nothrow_invocable_v<Make const&, MintedBrand<Brand>, Arguments&&...>
-                     && detail::holds_own_key_(^^keyed_owner_t<Make, Brand, Arguments...>);
+concept OwnHolderMake =
+    std::is_empty_v<Make> && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Brand>, Arguments&&...>
+    && detail::holds_own_key_(^^keyed_owner_t<Make, Brand, Arguments...>);
 
 // The mint of a holder of its own key (the definition below).
 // KeyedMintFrameKeyDoor names it as a friend, so this declaration stands before

@@ -442,7 +442,7 @@ public:
     // writer stores no borrow outside the call (StoresNoBorrowOutside of
     // foundation/core/CaptureStore.h).  Complexity: the writes of the writer.
     template <class Writer>
-        requires std::is_nothrow_invocable_v<Writer&, core::WriteLease<std::uint8_t>&>
+        requires ::foundation::linear::LentNothrowCall<Writer&, core::WriteLease<std::uint8_t>&>
               && ::foundation::linear::HoldsNoLinearValue<Writer> && core::StoresNoBorrowOutside<Writer>
     [[nodiscard]] AlignedBytes write(Writer writer) && noexcept {
         State given = take_state_();
@@ -457,16 +457,16 @@ public:
     }
 
     // A writer that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does.
     template <class Writer>
-        requires std::is_invocable_v<Writer&, core::WriteLease<std::uint8_t>&>
-                  && (!::foundation::linear::HoldsNoLinearValue<Writer>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Writer>)
     void write(Writer writer) && = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // A writer that can store a borrow outside the call binds to this
     // overload, so the refusal gives its reason.
     template <class Writer>
-        requires std::is_invocable_v<Writer&, core::WriteLease<std::uint8_t>&>
+        requires ::foundation::linear::LentCall<Writer&, core::WriteLease<std::uint8_t>&>
                   && ::foundation::linear::HoldsNoLinearValue<Writer> && (!core::StoresNoBorrowOutside<Writer>)
     void write(Writer writer) && = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
@@ -595,7 +595,7 @@ using window_frame_return_t = core::Record<core::Result<core::body_value_t<Given
 
 // The result of a body of a frame of the windows of the form of a list.
 template <class Body, class T, class Fresh, std::size_t N>
-using listed_body_result_t = std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>;
+using listed_body_result_t = ::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>;
 
 // The type of the argument of a body of the static form at a position: one
 // ViewMut for each window.
@@ -607,14 +607,14 @@ using window_argument_t = View;
 // specialize a template that changes what they admit.
 template <class Body, class View, std::size_t N>
 concept WindowBody = []<std::size_t... Positions>(std::index_sequence<Positions...> /*positions*/) consteval {
-    return std::is_nothrow_invocable_v<Body, window_argument_t<View, Positions>...>;
+    return ::foundation::linear::LentNothrowCall<Body, window_argument_t<View, Positions>...>;
 }(std::make_index_sequence<N>{});
 
 // The result of a body that takes one View for each of N positions.
 template <class Body, class View, std::size_t N>
 using window_body_result_t =
     typename decltype([]<std::size_t... Positions>(std::index_sequence<Positions...> /*positions*/) consteval {
-        return std::type_identity<std::invoke_result_t<Body, window_argument_t<View, Positions>...>>{};
+        return std::type_identity<::foundation::linear::lent_result_t<Body, window_argument_t<View, Positions>...>>{};
     }(std::make_index_sequence<N>{}))::type;
 
 template <class T>
@@ -640,7 +640,7 @@ namespace detail {
 // of the door of a block, which reaches no key of the brand (the gate).
 template <class Body, class T, class Brand, class Fresh, std::size_t N>
 concept KeyedListedWindowBody =
-    std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+    ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
     && core::FrameResult<listed_body_result_t<Body, T, Fresh, N>, Fresh> && core::ReachesNoLoanKey<Body, Brand>
     && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>;
 
@@ -661,7 +661,8 @@ concept KeyedWindowElement =
 // form of a list and for a static count of windows.
 template <class Body, class T, class Brand, std::size_t N>
 using listed_window_return_t =
-    window_frame_return_t<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>, AlignedBytes>;
+    window_frame_return_t<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>,
+                          AlignedBytes>;
 template <class Body, class T, class Brand, std::size_t N>
 using fixed_window_return_t =
     window_frame_return_t<window_body_result_t<Body&&, core::ViewMut<T, Brand>, N>, AlignedBytes>;
@@ -681,8 +682,9 @@ template <class T, class... Refused, std::size_t N, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
-         && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
-         && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
@@ -746,8 +748,8 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
     template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
         requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
              && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
-             && std::is_nothrow_invocable_v<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
-             && FrameResult<std::invoke_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
+             && ::foundation::linear::LentNothrowCall<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
+             && FrameResult<::foundation::linear::lent_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
              && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
     friend auto ::foundation::with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
                                                Body&& body) noexcept
@@ -854,8 +856,9 @@ lend_listed_windows_(core::detail::FrameKey const& key, AlignedBytes& block,
 template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
          && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
-         && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
-         && core::FrameResult<std::invoke_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
 [[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N>>
 with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
@@ -870,8 +873,9 @@ with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& win
 template <class T, class... Refused, std::size_t N, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
-             && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
-             && (!core::FrameResult<std::invoke_result_t<Body &&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>)
+             && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+             && (!core::FrameResult<
+                 ::foundation::linear::lent_result_t<Body &&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>)
 void with_mut_windows(AlignedBytes&& block, core::FixedList<ByteWindow, N> const& windows,
                       Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
 
@@ -1142,8 +1146,10 @@ public:
     template <class Body>
         requires core::KeyedViewBody<Body, std::uint8_t, key_brand, run_type_> && (!core::ReachesNoErasedObject<Body>)
     void with_view(Body&& body) const& = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    // The twin of a body that reaches the key tests no call, as the twin of
+    // call_lent does.
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&&, run_type_> && (!core::ReachesNoLoanKey<Body, key_brand>)
+        requires(!core::ReachesNoLoanKey<Body, key_brand>)
     void with_view(Body&& body) const& = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
     void with_view(Body&& body) const&& = delete("a read door of a temporary KeyedBytes lends bytes that the full "
@@ -1181,18 +1187,16 @@ public:
     }
 
     // A body of a frame of windows that reaches the block binds to these
-    // overloads, so the refusal gives its reason.
+    // overloads, so the refusal gives its reason.  They test no call, as the
+    // twin of call_lent does.
     template <class T, class... Refused, std::size_t N, class Body,
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0)
-                 && std::is_nothrow_invocable_v<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
-                 && (!core::ReachesNoLoanKey<Body, key_brand>)
+        requires(sizeof...(Refused) == 0) && (!core::ReachesNoLoanKey<Body, key_brand>)
     void with_mut_windows(core::FixedList<ByteWindow, N> const& windows,
                           Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class T, class... Refused, std::size_t N, class Body,
               ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-        requires(sizeof...(Refused) == 0)
-                 && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N> && (!core::ReachesNoLoanKey<Body, key_brand>)
+        requires(sizeof...(Refused) == 0) && (!core::ReachesNoLoanKey<Body, key_brand>)
     void with_mut_windows(core::FixedArray<ByteWindow, N> const& windows,
                           Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
 

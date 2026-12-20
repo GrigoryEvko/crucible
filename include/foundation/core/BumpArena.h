@@ -285,9 +285,10 @@ using RunStart = Side<side::RunStart, ElementCount>;
 // and a call is no consume, so the door also asks that make holds no linear
 // value (the deleted twin of build_array).
 template <class T, class Marker, class Make>
-concept CanBuildArenaArray = ViewElement<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
-                          && ::foundation::linear::HoldsNoLinearValue<T> && std::is_nothrow_invocable_v<Make&, RunStart>
-                          && std::same_as<std::invoke_result_t<Make&, RunStart>, T> && AllocationCapability<Marker>;
+concept CanBuildArenaArray =
+    ViewElement<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
+    && ::foundation::linear::HoldsNoLinearValue<T> && ::foundation::linear::LentNothrowCall<Make&, RunStart>
+    && std::same_as<::foundation::linear::lent_result_t<Make&, RunStart>, T> && AllocationCapability<Marker>;
 
 // The door of a BumpArena and an Epoch to the door of a Ref (the doors of the
 // owners above foundation/core/Ref.h), and to the build key of each object.  Its
@@ -939,8 +940,8 @@ public:
     // when it returns: one compare at the end of the lease.  Complexity: the
     // writes of the writer.
     template <class T, class Marker, class Writer>
-        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
-              && ::foundation::linear::HoldsNoLinearValue<Writer> && ArenaKeeps<T, Brand>
+        requires CanFillArenaArray<T, Marker> && ::foundation::linear::LentNothrowCall<Writer&, ArenaWriteLease<T>&>
+              && ArenaKeeps<T, Brand>
     [[nodiscard]] ArenaRun<T, Brand> write_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
                                                  ElementCount count, Writer&& writer) noexcept {
         ::foundation::linear::lend_kept(writer);
@@ -950,15 +951,15 @@ public:
     // A T that holds a borrow of a different owner binds to this overload, so
     // the refusal gives its reason (objects of an arena).
     template <class T, class Marker, class Writer>
-        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+        requires CanFillArenaArray<T, Marker> && ::foundation::linear::LentNothrowCall<Writer&, ArenaWriteLease<T>&>
                   && (!ArenaKeeps<T, Brand>)
     void write_array(this Arena& self, Marker, ElementCount, Writer&&) = delete(CRUCIBLE_ARENA_KEEPS_REFUSAL);
 
     // A writer that holds a linear value by value binds to this overload, so
-    // the refusal gives its reason.
+    // the refusal gives its reason.  The overload tests no call, as the twin
+    // of call_lent does.
     template <class T, class Marker, class Writer>
-        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
-                  && (!::foundation::linear::HoldsNoLinearValue<Writer>)
+        requires CanFillArenaArray<T, Marker> && (!::foundation::linear::HoldsNoLinearValue<Writer>)
     void write_array(this Arena& self, Marker, ElementCount, Writer&&) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     template <class T, class Marker, class Writer>
@@ -1065,7 +1066,7 @@ namespace detail {
 
 // The result of the body of with_bump_arena.
 template <class Body, class Brand>
-using bump_scope_result_t = std::invoke_result_t<Body&&, BumpArena<Brand>&>;
+using bump_scope_result_t = ::foundation::linear::lent_result_t<Body&&, BumpArena<Brand>&>;
 
 }  // namespace detail
 
@@ -1081,16 +1082,18 @@ concept BumpScopeResult = std::is_void_v<Given> || (HoldsNoBorrow<Given> && Leav
 // and a call is no consume, and its result leaves the scope.  The arena ends
 // at the end of the scope, so the body stores no borrow outside the scope
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h): a View of a run
-// that a capture keeps would dangle.
+// that a capture keeps would dangle.  The gate of the body also stands alone,
+// on Body itself, so the constraints of the door contain those of its refusal
+// of the result, which states the gate alone.
 template <class Body, class Brand>
 concept BumpScopeBody =
-    std::is_nothrow_invocable_v<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    ::foundation::linear::LentNothrowCall<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
     && BumpScopeResult<detail::bump_scope_result_t<Body, Brand>, Brand> && StoresNoBorrowOutside<Body>;
 
 // A body whose result does not leave the scope of an arena of the brand.
 template <class Body, class Brand>
 concept RefusedBumpScopeBody =
-    std::is_nothrow_invocable_v<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
+    ::foundation::linear::LentNothrowCall<Body&&, BumpArena<Brand>&> && ::foundation::linear::HoldsNoLinearValue<Body>
     && (!BumpScopeResult<detail::bump_scope_result_t<Body, Brand>, Brand>);
 
 // Calls body with an arena of the scope brand of this call site, and gives
@@ -1122,11 +1125,11 @@ void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) 
            "the arena: give a plain value");
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason.  The test of the linear value comes first, so the
-// overload reads no call of a correct body.
+// refusal gives its reason.  The overload tests no call, as the twin of
+// call_lent does, so it reads no call of a correct body.
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker>
-              && (!::foundation::linear::HoldsNoLinearValue<Body>) && std::is_invocable_v<Body&&, BumpArena<Fresh>&>
+              && (!::foundation::linear::HoldsNoLinearValue<Body>)
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -1137,7 +1140,7 @@ void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) 
 template <class... Refused, class Marker, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires NamesNoArgument<Refused...> && AllocationCapability<Marker> && (!StoresNoBorrowOutside<Body>)
               && ::foundation::linear::HoldsNoLinearValue<Body>
-              && std::is_nothrow_invocable_v<Body&&, BumpArena<Fresh>&>
+              && ::foundation::linear::LentNothrowCall<Body&&, BumpArena<Fresh>&>
               && BumpScopeResult<detail::bump_scope_result_t<Body, Fresh>, Fresh>
 void with_bump_arena(Marker allocation, ArenaBlockSize block_size, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

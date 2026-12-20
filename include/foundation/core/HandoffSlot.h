@@ -146,7 +146,7 @@ public:
     // empties the slot.  No value and no call of body for a slot that is not
     // full.  body holds no linear value by value.
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&> && ::foundation::linear::HoldsNoLinearValue<Body>
+        requires ::foundation::linear::LentNothrowCall<Body&>
     [[nodiscard]] Option<T> take_held(HeldTakeKey const& /*key*/, Body&& body) noexcept {
         ::foundation::linear::lend_kept(body);
         if (state_.cas_acq_rel(HandoffState::full, HandoffState::taking).is_err()) return Option<T>{};

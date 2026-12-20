@@ -73,21 +73,23 @@ concept BytewiseOrderedElement = std::same_as<T, unsigned char> || std::same_as<
 // an element outside the scan, so the View of the scan stays the one road to
 // its elements (FrameGates of foundation/core/DoorGates.h).
 template <class Predicate, class T>
-concept ElementPredicate = std::is_nothrow_invocable_v<Predicate&, T const&>
-                        && std::same_as<std::invoke_result_t<Predicate&, T const&>, bool> && FrameGates<Predicate>;
+concept ElementPredicate =
+    ::foundation::linear::LentNothrowCall<Predicate&, T const&>
+    && std::same_as<::foundation::linear::lent_result_t<Predicate&, T const&>, bool> && FrameGates<Predicate>;
 
 // A predicate or a key function that holds a linear value by value: the
 // deleted twin of find_if and of find_lower_bound_by_key binds to it
-// (LinearBody of foundation/core/DoorGates.h).
+// (LinearBody of foundation/core/DoorGates.h).  The test reads no call, as
+// the twin of call_lent does, so it holds for each element type T.
 template <class Function, class T>
-concept LinearElementFunction = LinearBody<Function> && std::is_invocable_v<Function&, T const&>;
+concept LinearElementFunction = LinearBody<Function>;
 
 // A predicate or a key function that stores a borrow of an element outside the
 // scan: the deleted twin of find_if and of find_lower_bound_by_key binds to it
 // (StoringBody of foundation/core/DoorGates.h).  The capture facts come before
 // the call.
 template <class Function, class T>
-concept StoringElementFunction = StoringBody<Function> && std::is_invocable_v<Function&, T const&>;
+concept StoringElementFunction = StoringBody<Function> && ::foundation::linear::LentCall<Function&, T const&>;
 
 // A key of an ordered search: an integer or an enumeration, so the order of
 // the keys is total.  A floating key is refused, because a NaN is in no
@@ -99,8 +101,8 @@ concept TotalKey = (std::is_integral_v<K> && !std::same_as<K, bool>) || std::is_
 // key, does not throw, holds no linear value by value, and stores no borrow of
 // an element outside the search, for the reasons of ElementPredicate.
 template <class Key, class T>
-concept KeyOf =
-    std::is_nothrow_invocable_v<Key&, T const&> && TotalKey<std::invoke_result_t<Key&, T const&>> && FrameGates<Key>;
+concept KeyOf = ::foundation::linear::LentNothrowCall<Key&, T const&>
+             && TotalKey<::foundation::linear::lent_result_t<Key&, T const&>> && FrameGates<Key>;
 
 // The first position from 0 to count at which is_below gives false, for the
 // lower bound of an ordered search.  is_below takes a position below count,
@@ -326,7 +328,7 @@ template <class T, std::size_t Extent, class Key>
     requires detail::KeyOf<Key, std::remove_const_t<T>>
 [[nodiscard]] constexpr std::size_t
 find_lower_bound_by_key(View<T, Extent> view, Key key,
-                        std::invoke_result_t<Key&, std::remove_const_t<T> const&> probe) noexcept {
+                        ::foundation::linear::lent_result_t<Key&, std::remove_const_t<T> const&> probe) noexcept {
     std::remove_const_t<T> const* const first = first_of_(detail::BaseLayerRead{}, view);
     return detail::first_position_not_below_(view.size(), [&key, first, &probe](std::size_t position) noexcept {
         return ::foundation::linear::call_lent(key, first[position]) < probe;

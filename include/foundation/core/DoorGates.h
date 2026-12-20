@@ -207,7 +207,7 @@ template <class Receiver, class Arm, class... Arguments>
     requires ReachesNoWriterOf<std::remove_cvref_t<Arm>, std::remove_cvref_t<Receiver>>
 [[= ::foundation::linear::arm_door{}]] CRUCIBLE_INLINE constexpr decltype(auto)
     call_arm(Receiver const& /*receiver*/, Arm&& arm,
-             Arguments&&... arguments) noexcept(std::is_nothrow_invocable_v<Arm&&, Arguments&&...>) {
+             Arguments&&... arguments) noexcept(::foundation::linear::LentNothrowCall<Arm&&, Arguments&&...>) {
     return ::foundation::linear::call_lent(static_cast<Arm&&>(arm), static_cast<Arguments&&>(arguments)...);
 }
 

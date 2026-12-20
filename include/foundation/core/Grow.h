@@ -481,10 +481,10 @@ public:
     // result of body holds no borrow.  The body passes the gates of a body
     // (FrameGates of foundation/core/DoorGates.h).
     template <class Body>
-        requires std::is_invocable_v<Body, TextView> && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
-              && FrameGates<Body>
-    [[= ::foundation::linear::borrow_match{}]] constexpr std::invoke_result_t<Body, TextView>
-        with_view(Body&& body) const& noexcept(std::is_nothrow_invocable_v<Body, TextView>) {
+        requires ::foundation::linear::LentCall<Body, TextView>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>> && FrameGates<Body>
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body, TextView>
+        with_view(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, TextView>) {
         [[maybe_unused]] auto const lend = state_.lends.lend();
         return ::foundation::core::call_arm(*this, static_cast<Body&&>(body),
                                             GrowTextDoor::text_(state_.first, state_.size));
@@ -493,20 +493,21 @@ public:
     // A body that holds a linear value by value binds to the first overload,
     // and a body that stores a borrow outside the frame to the second, so each
     // refusal gives its reason (LinearBody and StoringBody of
-    // foundation/core/DoorGates.h).
+    // foundation/core/DoorGates.h).  The first overload tests no call, as the
+    // twin of call_lent does.
     template <class Body>
-        requires std::is_invocable_v<Body, TextView> && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
-                  && LinearBody<Body>
+        requires LinearBody<Body>
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires StoringBody<Body> && std::is_invocable_v<Body, TextView>
-                  && HoldsNoBorrow<std::invoke_result_t<Body, TextView>>
+        requires StoringBody<Body> && ::foundation::linear::LentCall<Body, TextView>
+                  && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>>
     void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
     // A body whose result holds a borrow binds to this overload, so the
     // refusal gives its reason.
     template <class Body>
-        requires std::is_invocable_v<Body, TextView> && (!HoldsNoBorrow<std::invoke_result_t<Body, TextView>>)
+        requires ::foundation::linear::LentCall<Body, TextView>
+                  && (!HoldsNoBorrow<::foundation::linear::lent_result_t<Body, TextView>>)
     void with_view(Body&& body) const& = delete("the result of a frame door holds no borrow: the next append can end "
                                                 "the storage of the text.  Give a value with no reference and no "
                                                 "address, or freeze the text into a HeapText");

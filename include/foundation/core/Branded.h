@@ -367,15 +367,15 @@ using BrandedEnumerateRange = detail::BrandedEnumerateRange<Element, Brand>;
 // no consume, and it stores no borrow outside the scope.
 template <class T, class Body, class Brand>
 concept CanMintBrandedScope =
-    ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, BrandedView<T, Brand>>
-    && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>
-    && LeavesScope<std::invoke_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
+    ::foundation::brand::IsBrand<Brand> && ::foundation::linear::LentNothrowCall<Body&&, BrandedView<T, Brand>>
+    && FrameGates<Body> && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>>
+    && LeavesScope<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>, Brand>;
 
 namespace detail {
 
 // The result of mint_branded_scope: the result of the body, as a value.
 template <class Body, class T, class Brand>
-using branded_scope_result_t = std::decay_t<std::invoke_result_t<Body&&, BrandedView<T, Brand>>>;
+using branded_scope_result_t = std::decay_t<::foundation::linear::lent_result_t<Body&&, BrandedView<T, Brand>>>;
 
 }  // namespace detail
 
@@ -479,10 +479,11 @@ mint_branded_scope(View<T, Extent> view, Body&& body) noexcept {
 }
 
 // A body that holds a linear value by value binds to this overload, so the
-// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
+// refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
+// overload tests no call, as the twin of call_lent does.
 template <class... Refused, class T, std::size_t Extent, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && LinearBody<Body> && std::is_invocable_v<Body&&, BrandedView<T, Fresh>>
+    requires(sizeof...(Refused) == 0) && LinearBody<Body>
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -491,7 +492,8 @@ void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_LIN
 // admitted body with its own brand.
 template <class... Refused, class T, std::size_t Extent, class Body,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0) && StoringBody<Body> && std::is_invocable_v<Body&&, BrandedView<T, Fresh>>
+    requires(sizeof...(Refused) == 0)
+             && StoringBody<Body> && ::foundation::linear::LentCall<Body&&, BrandedView<T, Fresh>>
 void mint_branded_scope(View<T, Extent> view, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 }  // namespace foundation::core

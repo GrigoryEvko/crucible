@@ -6489,7 +6489,7 @@ foundation_neg_compile_test(neg_core_bytes_of_temporary
   "the bytes of a temporary object dangle at the end of the full expression")
 foundation_neg_compile_test(neg_core_find_if_throwing_predicate
   "no matching function for call to .find_if\\(foundation::core::View<const int, 4>, has_large\\(const foundation::core::FixedArray<int, 4>&\\)::<lambda\\(int\\)>\\)."
-  "the expression .is_nothrow_invocable_v<Predicate&, const T&> \\[with Predicate = has_large::._anon_[0-9]+; T = int\\]. evaluated to .false.")
+  "the expression .__is_nothrow_invocable\\(Callee, Arguments ...\\) \\[with Callee = has_large::._anon_[0-9]+&; Arguments = \\{const int&\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_lower_bound_float_key
   "no matching function for call to .find_lower_bound_by_key\\(foundation::core::View<const float, 4>, bound_of\\(const foundation::core::FixedArray<float, 4>&\\)::<lambda\\(float\\)>, float\\)."
   "required for the satisfaction of .KeyOf<Key, typename std::remove_const<[A-Za-z_][A-Za-z0-9_]*>::type>. \\[with Key = bound_of::._anon_[0-9]+; T = const float\\]")
@@ -8457,7 +8457,7 @@ foundation_neg_compile_test(neg_core_mint_keyed_names_brand
   "the expression .sizeof \\.\\.\\. \\(Refused \\.\\.\\.\\) == 0 \\[with Refused = .<unnamed>::HeldBrand.\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_mint_keyed_maker_gives_keyed_owner
   "no matching function for call to .mint_keyed\\(.anonymous.::KeyedArrayOwner\\)."
-  "the expression .is_nothrow_invocable_v<const Make&, foundation::core::MintedBrand<foundation::core::Unkeyed>, Arguments&&...> \\[with Make = <unnamed>::KeyedArrayOwner; Arguments = \\{\\}\\]. evaluated to .false.")
+  "the expression .__is_nothrow_invocable\\(Callee, Arguments ...\\) \\[with Callee = const <unnamed>::KeyedArrayOwner&; Arguments = \\{foundation::core::MintedBrand<foundation::core::Unkeyed>\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_mint_keyed_linear_maker
   "use of deleted function .void foundation::core::mint_keyed\\(const Make&, Arguments&& ...\\) \\[with Refused = \\{\\}; Make = TokenArrayOwner; Arguments = \\{\\}\\]."
   "the body holds a linear value by value, and the door calls it with no consume")

@@ -204,8 +204,9 @@ namespace detail {
 template <class... Inits>
 inline constexpr bool gives_heap_columns_ = false;
 template <class... Inits>
-    requires(std::is_nothrow_invocable_v<Inits const&, std::size_t> && ...)
-inline constexpr bool gives_heap_columns_<Inits...> = HeapColumnSet<std::invoke_result_t<Inits const&, std::size_t>...>;
+    requires(::foundation::linear::LentNothrowCall<Inits const&, std::size_t> && ...)
+inline constexpr bool gives_heap_columns_<Inits...> =
+    HeapColumnSet<::foundation::linear::lent_result_t<Inits const&, std::size_t>...>;
 
 // The fatal exit of a row write at a position at or past the count of the
 // columns.  The text is built here, out of the line of the door.
@@ -225,7 +226,7 @@ inline constexpr bool gives_heap_columns_<Inits...> = HeapColumnSet<std::invoke_
 // The HeapColumns that mint_heap_columns gives for its inits: one column for
 // each init, of the element that the init gives.
 template <class... Inits>
-using heap_columns_t = HeapColumns<std::invoke_result_t<Inits const&, std::size_t>...>;
+using heap_columns_t = HeapColumns<::foundation::linear::lent_result_t<Inits const&, std::size_t>...>;
 
 // An init of a column that only reads: two threads could call it through a
 // reference to const at the same time (Shareable of foundation/Transfer.h).
@@ -379,15 +380,15 @@ concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg>
 // store gate reads the captures of the body alone, as the read frame of a Box
 // with arguments does.
 template <class Body, class Brand, class Rows, class... Args>
-concept ReadsRows = ::foundation::brand::IsBrand<Brand> && std::is_nothrow_invocable_v<Body&&, Rows, Args...>
-                 && FrameGates<Body> && !std::is_void_v<std::invoke_result_t<Body&&, Rows, Args...>>
-                 && LeavesScope<std::invoke_result_t<Body&&, Rows, Args...>, Brand>;
+concept ReadsRows = ::foundation::brand::IsBrand<Brand> && ::foundation::linear::LentNothrowCall<Body&&, Rows, Args...>
+                 && FrameGates<Body> && !std::is_void_v<::foundation::linear::lent_result_t<Body&&, Rows, Args...>>
+                 && LeavesScope<::foundation::linear::lent_result_t<Body&&, Rows, Args...>, Brand>;
 
 namespace detail {
 
 // The result of a scope of rows: the result of the body, as a value.
 template <class Body, class Rows, class... Args>
-using rows_result_t = std::decay_t<std::invoke_result_t<Body&&, Rows, Args...>>;
+using rows_result_t = std::decay_t<::foundation::linear::lent_result_t<Body&&, Rows, Args...>>;
 
 }  // namespace detail
 
@@ -530,8 +531,7 @@ with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) noexcept {
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-             && LinearBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+    requires(sizeof...(Refused) == 0) && LinearBody<Body>
 void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body that can store a borrow outside the scope binds to this overload, so
@@ -539,7 +539,7 @@ void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) = delete(CR
 template <class... Refused, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0)
-             && StoringBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+             && StoringBody<Body> && ::foundation::linear::LentCall<Body&&, ColumnRows<Fresh, Ts...>, Args...>
 void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A body or an argument that reaches a writer of the columns, or an erased
@@ -759,8 +759,7 @@ heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, ElementCount c
 // An init that holds a linear value by value binds to this overload, so the
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, class Marker, class... Inits>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
-             && (std::is_invocable_v<Inits&, std::size_t> && ...) && (LinearBody<Inits> || ...)
+    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker> && (LinearBody<Inits> || ...)
 void mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The reason of the twin of an init that the mint cannot call as a const
@@ -783,15 +782,15 @@ void mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) = 
 // An init with a call that is not const binds to this overload.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
-             && AllocationCapability<Marker> && (std::is_invocable_v<Inits&, std::size_t> && ...)
-             && ArmsHoldNoLinearValue<Inits...> && (!(std::is_invocable_v<Inits const&, std::size_t> && ...))
+             && AllocationCapability<Marker> && (::foundation::linear::LentCall<Inits&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(::foundation::linear::LentCall<Inits const&, std::size_t> && ...))
 void mint_heap_columns(Marker allocation, ElementCount count,
                        Inits... inits) = delete(CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL);
 
 // An init that reaches a place that it could write binds to this overload.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
-             && AllocationCapability<Marker> && (std::is_invocable_v<Inits const&, std::size_t> && ...)
+             && AllocationCapability<Marker> && (::foundation::linear::LentCall<Inits const&, std::size_t> && ...)
              && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
 void mint_heap_columns(Marker allocation, ElementCount count,
                        Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
@@ -815,19 +814,18 @@ HeapColumnsTake<Inits...> try_mint_heap_columns(Marker /*allocation*/, ElementCo
 // holds a linear value by value, an init with a call that is not const, and
 // an init that reaches a place that it could write.
 template <class... Refused, class Marker, class... Inits>
-    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker>
-             && (std::is_invocable_v<Inits&, std::size_t> && ...) && (LinearBody<Inits> || ...)
+    requires(sizeof...(Refused) == 0) && AllocationCapability<Marker> && (LinearBody<Inits> || ...)
 void try_mint_heap_columns(Marker allocation, ElementCount count,
                            Inits... inits) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
-             && AllocationCapability<Marker> && (std::is_invocable_v<Inits&, std::size_t> && ...)
-             && ArmsHoldNoLinearValue<Inits...> && (!(std::is_invocable_v<Inits const&, std::size_t> && ...))
+             && AllocationCapability<Marker> && (::foundation::linear::LentCall<Inits&, std::size_t> && ...)
+             && ArmsHoldNoLinearValue<Inits...> && (!(::foundation::linear::LentCall<Inits const&, std::size_t> && ...))
 void try_mint_heap_columns(Marker allocation, ElementCount count,
                            Inits... inits) = delete(CRUCIBLE_MUTABLE_COLUMN_INIT_REFUSAL);
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0)
-             && AllocationCapability<Marker> && (std::is_invocable_v<Inits const&, std::size_t> && ...)
+             && AllocationCapability<Marker> && (::foundation::linear::LentCall<Inits const&, std::size_t> && ...)
              && ArmsHoldNoLinearValue<Inits...> && (!(InitOnlyReads<Inits> && ...))
 void try_mint_heap_columns(Marker allocation, ElementCount count,
                            Inits... inits) = delete(CRUCIBLE_WRITING_COLUMN_INIT_REFUSAL);
@@ -861,11 +859,17 @@ class [[nodiscard]][[= loan_key_mark{}]] FixedColumns final {
 
     // The body of a fill: it takes the tail of each column with no throw, and
     // gives back a ViewMut of the element of the first column with the brand
-    // of the fill.
+    // of the fill.  The test reads the result only of a body that the lent
+    // call test admits, so a linear body gives false and binds to its twin.
     template <class Body, class Fresh>
-    static constexpr bool is_fill_body_ =
-        std::is_nothrow_invocable_v<Body&&, ViewMut<Ts, Fresh>...>
-        && std::is_same_v<std::invoke_result_t<Body&&, ViewMut<Ts, Fresh>...>, ViewMut<First, Fresh>>;
+    static constexpr bool is_fill_body_ = [] consteval {
+        if constexpr (::foundation::linear::LentNothrowCall<Body&&, ViewMut<Ts, Fresh>...>) {
+            return std::is_same_v<::foundation::linear::lent_result_t<Body&&, ViewMut<Ts, Fresh>...>,
+                                  ViewMut<First, Fresh>>;
+        } else {
+            return false;
+        }
+    }();
 
     // The View of the free tail of column I: the N - count elements from
     // count.  The count is at most N, so the window fits, and the optimizer
@@ -1033,8 +1037,7 @@ void with_rows(FixedColumns<N, Ts...> const&& columns, Body&& body, Args&&... ar
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).
 template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
-    requires(sizeof...(Refused) == 0)
-             && LinearBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+    requires(sizeof...(Refused) == 0) && LinearBody<Body>
 void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
                Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -1043,7 +1046,7 @@ void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
 template <class... Refused, std::size_t N, class... Ts, class Body, class... Args,
           ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
     requires(sizeof...(Refused) == 0)
-             && StoringBody<Body> && std::is_invocable_v<Body&&, ColumnRows<Fresh, Ts...>, Args...>
+             && StoringBody<Body> && ::foundation::linear::LentCall<Body&&, ColumnRows<Fresh, Ts...>, Args...>
 void with_rows(FixedColumns<N, Ts...> const& columns, Body&& body,
                Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 

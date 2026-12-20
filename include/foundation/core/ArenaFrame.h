@@ -513,7 +513,7 @@ inline constexpr std::size_t count_width_v_<Record<Counts...>> = sizeof...(Count
 // index of the scope Scope.
 template <class CountOf, class Scope>
 inline constexpr std::size_t count_width_of_ =
-    count_width_v_<std::remove_cvref_t<std::invoke_result_t<CountOf const&, BrandedIndex<Scope>>>>;
+    count_width_v_<std::remove_cvref_t<::foundation::linear::lent_result_t<CountOf const&, BrandedIndex<Scope>>>>;
 
 // True when Shape is a PartShape whose positions are each below Width.
 template <class Shape, std::size_t Width>
@@ -545,7 +545,7 @@ inline constexpr std::size_t shape_parts_v_<PartShape<Positions...>> = sizeof...
 // allocation capability; and a scratch arena whose array holds the plan.
 template <class CountOf, class Scope, class Marker, class Scratch, class... Shapes>
 concept CanMintPartitionPlan =
-    ::foundation::brand::IsBrand<Scope> && std::is_nothrow_invocable_v<CountOf const&, BrandedIndex<Scope>>
+    ::foundation::brand::IsBrand<Scope> && ::foundation::linear::LentNothrowCall<CountOf const&, BrandedIndex<Scope>>
     && (detail::count_width_of_<CountOf, Scope> > 0) && (sizeof...(Shapes) > 0)
     && (detail::is_shape_within_<Shapes, detail::count_width_of_<CountOf, Scope>> && ...)
     && FrameGates<CountOf> && AllocationCapability<Marker>
@@ -950,7 +950,7 @@ public:
     // ArenaWriteLease, each one time, as a FrameRun (write_array of
     // BumpArena).
     template <class T, class Marker, class Writer>
-        requires CanFillArenaArray<T, Marker> && std::is_nothrow_invocable_v<Writer&, ArenaWriteLease<T>&>
+        requires CanFillArenaArray<T, Marker> && ::foundation::linear::LentNothrowCall<Writer&, ArenaWriteLease<T>&>
               && ::foundation::linear::HoldsNoLinearValue<Writer> && ArenaKeeps<T, Family>
     [[nodiscard]] FrameRun<T, Family, Fresh> write_array(Marker allocation, ElementCount count,
                                                          Writer&& writer) noexcept {
@@ -1146,33 +1146,37 @@ concept ArenaFrameResult = std::is_void_v<Given> || (!std::is_reference_v<Given>
 // and its result names no brand of the frame.
 template <class Body, class Family, class Fresh>
 concept ArenaFrameBody =
-    std::is_nothrow_invocable_v<Body&&, ArenaFrame<Family, Fresh>&> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ArenaFrameResult<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>, Fresh>;
+    ::foundation::linear::LentNothrowCall<Body&&, ArenaFrame<Family, Fresh>&>
+    && ::foundation::linear::HoldsNoLinearValue<Body>
+    && ArenaFrameResult<::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&>, Fresh>;
 
 // The body of mint_arena_parcel: as ArenaFrameBody, and it gives a seal of its
 // own frame (the parcel).
 template <class Body, class Family, class Fresh>
 concept ArenaParcelBody =
-    std::is_nothrow_invocable_v<Body&&, ArenaFrame<Family, Fresh>&> && ::foundation::linear::HoldsNoLinearValue<Body>
-    && detail::is_seal_of_<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&>, Family, Fresh>;
+    ::foundation::linear::LentNothrowCall<Body&&, ArenaFrame<Family, Fresh>&>
+    && ::foundation::linear::HoldsNoLinearValue<Body>
+    && detail::is_seal_of_<::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&>, Family, Fresh>;
 
 // The body of with_arena_frame of a parcel: it takes the frame and one FrameRun
 // of each run of the parcel, as ArenaFrameBody.
 template <class Body, class Family, class Fresh, class... Ts>
 concept ParcelFrameBody =
-    std::is_nothrow_invocable_v<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>
+    ::foundation::linear::LentNothrowCall<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>
     && ::foundation::linear::HoldsNoLinearValue<Body>
-    && ArenaFrameResult<std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>,
-                        Fresh>;
+    && ArenaFrameResult<
+        ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&, FrameRun<Ts, Family, Fresh>&...>,
+        Fresh>;
 
 namespace detail {
 
 // The result of the body of a frame, and the result of the body of a frame on
 // a parcel.
 template <class Body, class Family, class Brand>
-using arena_frame_result_t = std::invoke_result_t<Body&&, ArenaFrame<Family, Brand>&>;
+using arena_frame_result_t = ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Brand>&>;
 template <class Body, class Family, class Brand, class... Ts>
-using parcel_frame_result_t = std::invoke_result_t<Body&&, ArenaFrame<Family, Brand>&, FrameRun<Ts, Family, Brand>&...>;
+using parcel_frame_result_t =
+    ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Brand>&, FrameRun<Ts, Family, Brand>&...>;
 
 // The result of a door of this header: the owner of the arena alone for a
 // body that gives nothing, and else a Record of the value and the owner.
@@ -1326,7 +1330,7 @@ template <class... Refused, class Family, class Body, ::foundation::brand::IsBra
 mint_arena_parcel(Box<BumpArena<Family>>&& arena, Body&& body) noexcept {
     Box<BumpArena<Family>> held = static_cast<Box<BumpArena<Family>>&&>(arena);
     ArenaFrame<Family, Fresh> frame = ArenaFrameDoor::open<Family, Fresh>(held);
-    std::invoke_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed =
+    ::foundation::linear::lent_result_t<Body&&, ArenaFrame<Family, Fresh>&> sealed =
         ::foundation::linear::call_lent(static_cast<Body&&>(body), frame);
     return ArenaFrameDoor::seal(static_cast<Box<BumpArena<Family>>&&>(held), sealed);
 }

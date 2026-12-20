@@ -266,8 +266,7 @@ public:
     // foundation/Linear.h): the constructor calls it for each lane and ends
     // it, and a call is no consume.
     template <typename Generator>
-        requires std::is_invocable_v<Generator&&, std::integral_constant<int, 0>>
-              && ::foundation::linear::HoldsNoLinearValue<Generator>
+        requires ::foundation::linear::LentCall<Generator&&, std::integral_constant<int, 0>>
     explicit constexpr vec(Generator&& gen) noexcept
         : v_([&]<int... Lane>(std::integer_sequence<int, Lane...>) -> raw_type {
               return raw_type{static_cast<ElementType>(
@@ -275,12 +274,13 @@ public:
           }(std::make_integer_sequence<int, Lanes>{})) {}
 
     // A generator that holds a linear value by value binds to this overload,
-    // so the refusal gives its reason.  The parse kit reads no macro in the
+    // so the refusal gives its reason.  The overload tests no call, as the
+    // twin of call_lent does: a scalar holds no linear value, so it still goes
+    // to the broadcast constructor.  The parse kit reads no macro in the
     // reason of a deleted constructor, so the reason is the text of
     // CRUCIBLE_LINEAR_BODY_REFUSAL.
     template <typename Generator>
-        requires std::is_invocable_v<Generator&&, std::integral_constant<int, 0>>
-                  && (!::foundation::linear::HoldsNoLinearValue<Generator>)
+        requires(!::foundation::linear::HoldsNoLinearValue<Generator>)
     explicit vec(Generator&& gen) =
         delete("the body holds a linear value by value, and the door calls it with no consume: keep the linear value "
                "a local of the caller, and let the body capture it by const reference or take it as a parameter.  A "
@@ -815,9 +815,9 @@ template <typename ElementType, int Lanes>
 // call is no consume.  It stores no borrow outside the walk
 // (StoresNoBorrowOutside of foundation/core/CaptureStore.h).
 template <typename Body, typename V, typename First, typename Second>
-concept RegisterRunBody = std::is_nothrow_invocable_v<Body&, core::View<First, sizeof(typename V::raw_type)>,
-                                                      core::View<Second, sizeof(typename V::raw_type)>>
-                       && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>;
+concept RegisterRunBody = ::foundation::linear::LentNothrowCall<Body&, core::View<First, sizeof(typename V::raw_type)>,
+                                                                core::View<Second, sizeof(typename V::raw_type)>>
+                       && core::StoresNoBorrowOutside<Body>;
 
 // Calls body with the Views of each run of the bytes of one register of first
 // and of second, in lockstep, the lowest run first, and gives the two Views of

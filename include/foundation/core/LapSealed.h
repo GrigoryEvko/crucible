@@ -120,13 +120,14 @@ template <class T>
 using LapRef = Ref<Sealed<T> const, ::foundation::brand::DefaultBrand>;
 
 // A body of the door of the next lap: it takes the Ref of the lap and the
-// arguments, with no throw.
+// arguments, with no throw.  The door lends it through call_lent, so it holds
+// no linear value.
 template <class Body, class T, class... Arguments>
-concept LapCallable = std::is_nothrow_invocable_v<Body&&, LapRef<T>, Arguments&...>;
+concept LapCallable = ::foundation::linear::LentNothrowCall<Body&&, LapRef<T>, Arguments&...>;
 
 // The result of a body of the door of the next lap.
 template <class Body, class T, class... Arguments>
-using lap_result_t = std::invoke_result_t<Body&&, LapRef<T>, Arguments&...>;
+using lap_result_t = ::foundation::linear::lent_result_t<Body&&, LapRef<T>, Arguments&...>;
 
 // The result of a body leaves the door: it is void, or it holds no borrow.
 template <class Body, class T, class... Arguments>

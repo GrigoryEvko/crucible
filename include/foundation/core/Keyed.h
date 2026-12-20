@@ -250,7 +250,7 @@ concept HoldsFixedRun = detail::keyed_owner_extent_of_(^^Owner) != dynamic_exten
 // The owner that a maker gives to a holder for the arguments of its build:
 // the owner that the maker builds for the proof of Unkeyed.
 template <class Make, class... Arguments>
-using held_owner_t = std::invoke_result_t<Make const&, MintedBrand<Unkeyed>, Arguments&&...>;
+using held_owner_t = ::foundation::linear::lent_result_t<Make const&, MintedBrand<Unkeyed>, Arguments&&...>;
 
 // A maker of the owner of a holder for the arguments: a stateless callable
 // that holds no linear value, takes the proof of Unkeyed and the arguments
@@ -259,7 +259,7 @@ using held_owner_t = std::invoke_result_t<Make const&, MintedBrand<Unkeyed>, Arg
 // foundation/core/Array.h.
 template <class Make, class... Arguments>
 concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLinearValue<Make>
-                     && std::is_nothrow_invocable_v<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
+                     && ::foundation::linear::LentNothrowCall<Make const&, MintedBrand<Unkeyed>, Arguments&&...>
                      && KeyedOwner<held_owner_t<Make, Arguments...>>;
 
 // The arms of the element door of a holder of a HeapArray: on_some takes the
@@ -269,11 +269,12 @@ concept HeldOwnerMake = std::is_empty_v<Make> && ::foundation::linear::HoldsNoLi
 // (ArmsHoldNoLinearValue of foundation/core/DoorGates.h and
 // ArmsStoreNoBorrowOutside).
 template <class OnSome, class OnNone, class T, class Brand>
-concept KeyedElementArms = std::is_nothrow_invocable_v<OnSome&&, T&> && std::is_nothrow_invocable_v<OnNone&&>
-                        && std::same_as<detail::body_result_t<OnSome&&, T&>, std::invoke_result_t<OnNone&&>>
-                        && HoldsNoBorrow<std::invoke_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
-                        && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand>
-                        && ArmsHoldNoLinearValue<OnSome, OnNone> && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
+concept KeyedElementArms =
+    ::foundation::linear::LentNothrowCall<OnSome&&, T&> && ::foundation::linear::LentNothrowCall<OnNone&&>
+    && std::same_as<detail::body_result_t<OnSome&&, T&>, ::foundation::linear::lent_result_t<OnNone&&>>
+    && HoldsNoBorrow<::foundation::linear::lent_result_t<OnNone&&>> && ReachesNoLoanKey<OnSome, Brand>
+    && ReachesNoLoanKey<OnNone, Brand> && ReachesNoLoanKey<T, Brand> && ArmsHoldNoLinearValue<OnSome, OnNone>
+    && ArmsStoreNoBorrowOutside<OnSome, OnNone>;
 
 // The holder of an owner and of the one key of its frames (the head of this
 // header).  The declaration of the template stands in foundation/core/Array.h,
@@ -468,14 +469,17 @@ public:
     template <class Body>
         requires KeyedViewBody<Body, T, key_brand, run_type_> && (!ReachesNoErasedObject<Body>)
     void with_view(Body&& body) const& = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
+    // The twins of a body that reaches the key and of a linear body test no
+    // call, as the twin of call_lent does.
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&&, run_type_> && (!ReachesNoLoanKey<Body, key_brand>)
+        requires(!ReachesNoLoanKey<Body, key_brand>)
     void with_view(Body&& body) const& = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
-        requires LinearBody<Body> && std::is_invocable_v<Body&&, run_type_> && ReachesNoLoanKey<Body, key_brand>
+        requires LinearBody<Body> && ReachesNoLoanKey<Body, key_brand>
     void with_view(Body&& body) const& = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class Body>
-        requires StoringBody<Body> && std::is_invocable_v<Body&&, run_type_> && ReachesNoLoanKey<Body, key_brand>
+        requires StoringBody<Body> && ::foundation::linear::LentCall<Body&&, run_type_>
+                  && ReachesNoLoanKey<Body, key_brand>
     void with_view(Body&& body) const& = delete(CRUCIBLE_STORING_BODY_REFUSAL);
     template <class Body>
         requires KeyedFrameGates<Body, T, key_brand>
@@ -516,8 +520,7 @@ public:
         requires HoldsMaskedArray<Owner> && KeyedElementBody<Body, T, key_brand> && (!ReachesNoErasedObject<Body>)
     void with_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires HoldsMaskedArray<Owner> && std::is_nothrow_invocable_v<Body&&, T&>
-                  && (!ReachesNoLoanKey<Body, key_brand>)
+        requires HoldsMaskedArray<Owner> && (!ReachesNoLoanKey<Body, key_brand>)
     void with_masked(std::uint64_t key, Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
         requires HoldsMaskedArray<Owner> && KeyedLinearElementBody<Body, T, key_brand>
@@ -545,19 +548,17 @@ public:
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires HoldsHeapArray<Owner> && std::is_nothrow_invocable_v<OnSome&&, T&>
-                  && std::is_nothrow_invocable_v<OnNone&&>
-                  && (!ReachesNoLoanKey<OnSome, key_brand> || !ReachesNoLoanKey<OnNone, key_brand>)
+        requires HoldsHeapArray<Owner> && (!ReachesNoLoanKey<OnSome, key_brand> || !ReachesNoLoanKey<OnNone, key_brand>)
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class OnSome, class OnNone>
-        requires HoldsHeapArray<Owner> && std::is_invocable_v<OnSome&&, T&> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
+        requires HoldsHeapArray<Owner> && (!ArmsHoldNoLinearValue<OnSome, OnNone>)
                   && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
     template <class OnSome, class OnNone>
         requires HoldsHeapArray<Owner> && ArmsHoldNoLinearValue<OnSome, OnNone>
-                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>) && std::is_invocable_v<OnSome&&, T&>
+                  && (!ArmsStoreNoBorrowOutside<OnSome, OnNone>) && ::foundation::linear::LentCall<OnSome&&, T&>
                   && ReachesNoLoanKey<OnSome, key_brand> && ReachesNoLoanKey<OnNone, key_brand>
     void with_element(std::size_t position, OnSome&& on_some,
                       OnNone&& on_none) & = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -577,7 +578,7 @@ public:
         requires HoldsFixedRun<Owner> && KeyedElementBody<Body, T, key_brand> && (!ReachesNoErasedObject<Body>)
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_ERASED_BODY_REFUSAL);
     template <class Body>
-        requires HoldsFixedRun<Owner> && std::is_nothrow_invocable_v<Body&&, T&> && (!ReachesNoLoanKey<Body, key_brand>)
+        requires HoldsFixedRun<Owner> && (!ReachesNoLoanKey<Body, key_brand>)
     void with_element(index_type_ index, Body&& body) & = delete(CRUCIBLE_HOLDER_REACHING_BODY_REFUSAL);
     template <class Body>
         requires HoldsFixedRun<Owner> && KeyedLinearElementBody<Body, T, key_brand>
@@ -595,7 +596,8 @@ public:
     template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
         requires HoldsFixedRun<Owner> && NamesNoArgument<Refused...>
               && KeyedFrameBody<Body, T, key_brand, Fresh, extent_> && ReachesNoErasedObject<Body>
-    constexpr scope_result_t<Fresh, std::decay_t<std::invoke_result_t<Body&&, ViewMut<T, Fresh, extent_>>>>
+    constexpr scope_result_t<Fresh,
+                             std::decay_t<::foundation::linear::lent_result_t<Body&&, ViewMut<T, Fresh, extent_>>>>
     with_mut(Body&& body) & noexcept {
         return ::foundation::linear::call_lent(
             static_cast<Body&&>(body), ViewMut<T, Fresh, extent_>{KeyedMintFrameKeyDoor::key_(),

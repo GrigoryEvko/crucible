@@ -294,7 +294,7 @@ public:
     // Only the thread of the repair of a child calls it, while no producer
     // pushes.  Complexity: O(1).
     template <class Body>
-        requires std::is_nothrow_invocable_v<Body&, lease_type>
+        requires ::foundation::linear::LentNothrowCall<Body&, lease_type>
     void abandon_after_fork(Consumer& /*consumer*/, Body&& body) noexcept {
         Node* const front = front_;
         Node* const back = back_.load_acquire();
