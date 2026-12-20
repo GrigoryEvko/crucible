@@ -9,6 +9,7 @@
 
 #include <foundation/os/WideAtomic.h>
 
+#include <foundation/StartOrder.h>
 #include <foundation/os/Cpuid.h>
 
 #include <cstdint>
@@ -57,9 +58,11 @@ constexpr std::uint32_t kLastCentaurFamilyWithNoFact = 6;
     return vendor.ecx == kIntelEcx || vendor.ecx == kAmdEcx || vendor.ecx == kShanghaiEcx || is_stated_centaur;
 }
 
-// The hook of the record.  The priority 104 comes after the start-up check of
-// the kernel floor (101), and before each constructor with no priority.
-[[gnu::constructor(104)]] void read_vector_moves_at_start() noexcept {
+// The hook of the record, at the start step vector_moves of
+// foundation/StartOrder.h: after the start-up check of the kernel floor, and
+// before each constructor with no priority.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::vector_moves))]] void
+read_vector_moves_at_start() noexcept {
     detail::has_atomic_vector_moves_ = read_atomic_vector_moves();
 }
 

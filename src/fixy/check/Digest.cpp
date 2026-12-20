@@ -6,6 +6,7 @@
 #include <fixy/check/Check.h>
 
 #include <fixy/os/Environment.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Report.h>
@@ -41,11 +42,13 @@ constinit core::Immortal<core::HeapArray<std::byte>> heap_pad{};
 
 // The start-up hook of the heap pad.  It is a process entry point: it runs
 // before main, so it takes the allocation of the init context through the
-// init door (the row door-use of utils/ledgers/owners.txt).  The priority 105
-// comes after each start-up hook of the base (101 to 104), so the switches of
-// the environment are read.  It comes before each constructor with no
-// priority, so the pad comes before each block of a static object of a test.
-[[gnu::constructor(105)]] void take_heap_pad_at_start() noexcept {
+// init door (the row door-use of utils/ledgers/owners.txt).  Its start step
+// heap_pad of foundation/StartOrder.h is the last step, after each start
+// step of the base, so the switches of the environment are read.  It comes
+// before each constructor with no priority, so the pad comes before each
+// block of a static object of a test.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::heap_pad))]] void
+take_heap_pad_at_start() noexcept {
     ::fixy::env::switches()->test_heap_pad.match(
         [](core::ByteCount bytes) noexcept {
             ::foundation::effects::Init const init = ::foundation::effects::host::InitOwner::mint_init_context();

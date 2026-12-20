@@ -445,6 +445,7 @@ add_library(foundation STATIC
   src/foundation/alloc/Remote.cpp
   src/foundation/alloc/Root.cpp
   src/foundation/alloc/SlabHeap.cpp
+  src/foundation/alloc/SpanCache.cpp
   src/foundation/alloc/Spans.cpp
   src/foundation/alloc/Window.cpp
   src/foundation/core/Grow.cpp

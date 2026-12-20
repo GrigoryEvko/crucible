@@ -26,6 +26,7 @@
 #include <foundation/NoObject.h>
 #include <fixy/os/HostReads.h>
 #include <foundation/Platform.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Cpuid.h>
 #include <foundation/os/File.h>
@@ -273,10 +274,11 @@ inline constexpr std::size_t kStatTextBytes = 256;
 
 namespace detail {
 
-// The hook of the rate and of the wait facts of the process.  The priority
-// 105 comes after the start-up check of the kernel floor (101) and after the
-// choice of the spin arms (104 of src/foundation/os/SpinHint.cpp), whose
-// plain arm the pause times, and before each constructor with no priority.
+// The hook of the rate and of the wait facts of the process, at the start
+// step wait_facts of foundation/StartOrder.h.  It comes after the start-up
+// check of the kernel floor and after the choice of the spin arms
+// (src/foundation/os/SpinHint.cpp), whose plain arm the pause times, and
+// before each constructor with no priority.
 // The hook of a later library finds the rate and the facts of the first one,
 // and it measures nothing again.  The hooks of two libraries that run at the
 // same time can both measure, and each keeps the value of the first write.
@@ -289,7 +291,8 @@ namespace detail {
 // hook, so no other code calls it.  The attribute stands on this first
 // declaration: GCC drops the priority of an attribute on a later declaration
 // of the function, which then runs among the constructors with no priority.
-[[gnu::constructor(105)]] void settle_wait_facts_at_start_() noexcept;
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::wait_facts))]] void
+settle_wait_facts_at_start_() noexcept;
 
 void settle_wait_facts_at_start_() noexcept {
     using Door = ::foundation::os::WaitFactsDoor;

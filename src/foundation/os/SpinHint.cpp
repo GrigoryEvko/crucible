@@ -10,6 +10,7 @@
 
 #include <foundation/os/SpinHint.h>
 
+#include <foundation/StartOrder.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/os/Auxiliary.h>
 #include <foundation/os/Cpuid.h>
@@ -88,9 +89,13 @@ constinit SpinRecord spin_record_at_load{};
 #endif
 }
 
-// The read of the features.  The priority 104 comes after the start-up check
-// of the kernel floor (101), and before each constructor with no priority.
-[[gnu::constructor(104)]] void read_spin_arms_at_start() noexcept { spin_record_at_load.arms = read_arms_of_core(); }
+// The read of the features, at the start step spin_arms of
+// foundation/StartOrder.h: after the read of the auxiliary vector, whose entry
+// hardware_caps2 it reads, and before each constructor with no priority.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::spin_arms))]] void
+read_spin_arms_at_start() noexcept {
+    spin_record_at_load.arms = read_arms_of_core();
+}
 
 [[nodiscard]] bool holds(core::Atomic<std::uint32_t> const& word, std::uint32_t expected) noexcept {
     return word.load_acquire() == expected;

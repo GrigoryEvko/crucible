@@ -21,6 +21,7 @@
 #include <fixy/os/Args.h>
 
 #include <foundation/Platform.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 
@@ -59,10 +60,12 @@ namespace {
     return count;
 }
 
-// The hook of the record.  The priority 102 comes after the start-up check
-// of the kernel floor (101), and before each constructor with no priority,
-// so a static object of a program reads the arguments.
-[[gnu::constructor(102)]] void keep_process_arguments(int argc, char** argv, char** /*environment*/) noexcept {
+// The hook of the record, at the start step process_arguments of
+// foundation/StartOrder.h: after the start-up check of the kernel floor, and
+// before each constructor with no priority, so a static object of a program
+// reads the arguments.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::process_arguments))]] void
+keep_process_arguments(int argc, char** argv, char** /*environment*/) noexcept {
     if (g_process_arguments.is_written) return;
     char const* const* const first = argv;
     g_process_arguments = ProcessArguments{.first = first, .count = checked_count(argc, first), .is_written = true};

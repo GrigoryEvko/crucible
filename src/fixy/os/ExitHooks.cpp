@@ -5,6 +5,7 @@
 #include <fixy/os/Environment.h>
 #include <fixy/os/ExitHooks.h>
 
+#include <foundation/StartOrder.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/Region.h>
@@ -102,12 +103,14 @@ constexpr std::size_t kLongestValue = static_cast<std::size_t>(__PTRDIFF_MAX__);
 // library reads it.
 constinit Switches switches_at_start{};
 
-// The read of the switches.  The priority 103 comes after the start-up check
-// of the kernel floor (101) and the three hooks of 102: the count of the CPUs
-// of the process, the arguments of the process and the auxiliary vector.  It
-// comes before each constructor with no priority, so a static object of a
-// program reads the switches of the environment.
-[[gnu::constructor(103)]] void read_switches_at_start() noexcept {
+// The read of the switches, at the start step environment_switches of
+// foundation/StartOrder.h.  It comes after the start-up check of the kernel
+// floor and the three reads of the process: the auxiliary vector, the count
+// of the CPUs of the process and the arguments of the process.  It comes
+// before each constructor with no priority, so a static object of a program
+// reads the switches of the environment.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::environment_switches))]] void
+read_switches_at_start() noexcept {
     switches_at_start = Switches{
         .is_perf_quiet = has_leading_one("CRUCIBLE_PERF_QUIET"),
         .is_perf_verbose = has_leading_one("CRUCIBLE_PERF_VERBOSE"),

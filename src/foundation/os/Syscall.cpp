@@ -18,6 +18,7 @@
 // a map and an unmap to that file too.
 
 #include <foundation/NoObject.h>
+#include <foundation/StartOrder.h>
 #include <foundation/os/FutexWords.h>
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/MapWords.h>
@@ -985,11 +986,13 @@ void write_to_standard_error(char const* bytes, std::size_t count) noexcept {
     }
 }
 
-// The start-up check (foundation/os/KernelFloor.h).  The priority 101 is the
-// first priority of a program, so the check runs before each constructor of
-// the program that has no priority.  The check reads the release one time,
-// and it keeps the release of an admitted kernel for running_kernel().
-[[gnu::constructor(101)]] void refuse_an_older_kernel() noexcept {
+// The start-up check (foundation/os/KernelFloor.h).  The step kernel_floor is
+// the first start step of foundation/StartOrder.h, so the check runs before
+// each other step and each constructor of the program that has no priority.
+// The check reads the release one time, and it keeps the release of an
+// admitted kernel for running_kernel().
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::kernel_floor))]] void
+refuse_an_older_kernel() noexcept {
     ::new_utsname names{};
     long const word =
         raw_syscall(detail::PrimitiveReportKey::make_<Syscall::uname>(), static_cast<void const*>(&names));

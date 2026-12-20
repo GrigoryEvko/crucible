@@ -3,6 +3,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/GrantKey.h>
 #include <foundation/NoObject.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -71,9 +72,10 @@
 //   cpuset, so the probe reads no file of the cpuset.  The probe reads no CPU
 //   quota of the cgroup (cpu.max), so a quota does not make the count
 //   smaller.  The read runs one time for each library that links the probe,
-//   in a constructor of priority 102, after the start-up check of the kernel
-//   floor at 101.  A child of fork keeps the count of its parent, as it keeps
-//   each other fact of a topology that the parent probed.
+//   at the start step process_cpu_count of foundation/StartOrder.h, after the
+//   start-up check of the kernel floor.  A child of fork keeps the count of
+//   its parent, as it keeps each other fact of a topology that the parent
+//   probed.
 //
 // Parse
 //   The parsers below read a number as std::from_chars reads it: an optional
@@ -639,10 +641,12 @@ namespace {
 // the write.  So the read needs no atomic.  Zero when the read failed.
 constinit std::size_t process_cpu_count_at_load = 0;
 
-// The read of the CPUs of the process.  The priority 102 comes after the
-// start-up check of the kernel floor (101), so the raw calls run on a kernel
-// that the check admitted, and before each constructor with no priority.
-[[gnu::constructor(102)]] void record_process_cpu_count() noexcept {
+// The read of the CPUs of the process, at the start step process_cpu_count
+// of foundation/StartOrder.h: after the start-up check of the kernel floor,
+// so the raw calls run on a kernel that the check admitted, and before each
+// constructor with no priority.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::process_cpu_count))]] void
+record_process_cpu_count() noexcept {
     process_cpu_count_at_load = probe_process_cpu_count_();
 }
 

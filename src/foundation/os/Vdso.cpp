@@ -8,6 +8,7 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Convert.h>
 #include <foundation/os/Auxiliary.h>
@@ -332,10 +333,12 @@ using CpuFunction = long (*)(unsigned* cpu, unsigned* node, void* unused) noexce
     return found;
 }
 
-// The read of the vDSO.  The priority 103 comes after the hook of the
-// auxiliary vector (102), which keeps the address of the image, and before
-// the hook of the spin budget (105), which reads the clock.
-[[gnu::constructor(103)]] void read_vdso_at_start() noexcept {
+// The read of the vDSO, at the start step vdso_functions of
+// foundation/StartOrder.h.  It comes after the step of the auxiliary vector,
+// which keeps the address of the image, and before the step of the wait
+// facts, which reads the clock.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::vdso_functions))]] void
+read_vdso_at_start() noexcept {
     VdsoAddresses const found = find_vdso_addresses();
     detail::vdso_at_load_.getcpu.store_release(found.getcpu);
     detail::vdso_at_load_.clock_gettime.store_release(found.clock_gettime);

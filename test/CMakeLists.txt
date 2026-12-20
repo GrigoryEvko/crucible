@@ -184,6 +184,20 @@ if(NOT CMAKE_CROSSCOMPILING)
             --self-test)
 endif()
 
+# ── The start steps of the base ──────────────────────────────────────
+#
+# test/start_order/check_start_order.py reads the start functions of
+# libfoundation.a and libfixy.a.  Each one sits in the section of the
+# priority that its step of include/foundation/StartOrder.h states, and no
+# start function sits in the section of no priority, where GCC puts a start
+# function whose attribute stands on a later declaration.  The self-test
+# compiles that form, and the check must refuse it.
+crucible_script_test(NAME start_order_sections
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/start_order/check_start_order.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+crucible_script_test(NAME start_order_sections_self_test
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/start_order/check_start_order.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}
+          --self-test)
+
 # ── The timed windows of the bench harness ───────────────────────────
 #
 # The harness times a loop of calls of the body of a row.  A body that reads

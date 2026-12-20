@@ -48,6 +48,7 @@
 #include <foundation/Lifetime.h>
 #include <foundation/Locked.h>
 #include <foundation/Platform.h>
+#include <foundation/StartOrder.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Budget.h>
 #include <foundation/core/Choice.h>
@@ -467,14 +468,31 @@ public:
 
 namespace detail {
 
-// The one cache of released spans of the process.  The holder never ends the
-// cache (foundation/core/Immortal.h), so an owner of pages that ends at the
-// end of the process, such as a Vigil of a table that a library built at its
-// load, still releases into a live cache.  The holder starts empty with no
-// code, and the first call fills it.  The start of the static flag orders
-// that fill before each later call.  The writers are the threads that mint
-// or end an owner of pages, one at a time under the lock of the cache.
-CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SpanCache& process_spans_() noexcept;
+// The holder of the one cache of released spans of the process.  The holder
+// never ends the cache (foundation/core/Immortal.h), so an owner of pages that
+// ends at the end of the process, such as a Vigil of a table that a library
+// built at its load, still releases into a live cache.  The holder starts
+// empty with no code, and the start step span_cache of
+// foundation/StartOrder.h fills it before main
+// (src/foundation/alloc/SpanCache.cpp).  So each call reads the holder with
+// no guard.  The holder is one object of the process, so a library that the
+// process loads later finds it filled.  The writers of the cache are the
+// threads that mint or end an owner of pages, one at a time under the lock
+// of the cache.
+CRUCIBLE_PROCESS_WIDE inline constinit core::Immortal<SpanCache> process_span_holder_{};
+
+// The start step span_cache of foundation/StartOrder.h: the fill of the
+// holder, and the fork hooks of the cache (src/foundation/alloc/SpanCache.cpp).
+// A call of the cache names this function (process_spans_), so each link that
+// calls the cache takes that file from libfoundation.a, and the step runs
+// before main in that link.  A link that never calls the cache takes no part
+// of it.  The attribute stands on this first declaration, because GCC drops
+// the priority of an attribute on a later declaration of a function.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::span_cache))]] void
+fill_process_spans_at_start_() noexcept;
+
+// The one cache of released spans of the process (the holder).
+[[nodiscard]] inline SpanCache& process_spans_() noexcept;
 
 // The prepare hook of a fork for the cache of the process (the fork of
 // foundation/Locked.h): it holds the lock of the cache, so no section is open
@@ -496,26 +514,16 @@ inline void give_spans_after_fork_() noexcept {
     process_spans_().give_after_fork(::foundation::detail::LockedForkKey{});
 }
 
-// The fill of the holder registers the fork hooks of the cache, so each fork
-// after the first use of the cache runs them.  A table of hooks with no free
-// row ends the process with its reason, and a C library that refuses the
-// handlers is a broken host.
-[[nodiscard]] inline bool fill_process_spans_(core::Immortal<SpanCache>& holder) noexcept {
-    static_cast<void>(holder.fill(SpanCacheLimits{}));
-    os::register_fork_hooks(os::ForkHooks{
-                                .prepare = &hold_spans_for_fork_,
-                                .parent = &give_spans_after_fork_,
-                                .child = &give_spans_after_fork_,
-                            })
-        .expect("the C library registers the fork handlers");
-    return true;
-}
-
-CRUCIBLE_PROCESS_WIDE [[nodiscard]] inline SpanCache& process_spans_() noexcept {
-    constinit static core::Immortal<SpanCache> holder{};
-    static bool const is_filled = fill_process_spans_(holder);
-    static_cast<void>(is_filled);
-    return *holder.get();
+// The branch fills the holder only before the start step span_cache, in a
+// call from a start function of an earlier step, on the one thread that runs
+// the start functions.  That call runs the step first, so no call reads
+// storage that no fill built.  A filled holder skips the branch.  The cold
+// call also names the step for the linker.  The test is the one load that get
+// of foundation/core/Immortal.h tests.
+[[nodiscard]] inline SpanCache& process_spans_() noexcept {
+    if (!process_span_holder_.is_filled()) [[unlikely]]
+        fill_process_spans_at_start_();
+    return *process_span_holder_.get();
 }
 
 }  // namespace detail

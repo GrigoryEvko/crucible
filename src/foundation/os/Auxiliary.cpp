@@ -5,6 +5,7 @@
 
 #include <foundation/os/Auxiliary.h>
 
+#include <foundation/StartOrder.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
@@ -64,12 +65,16 @@ constinit AuxiliaryRecord auxiliary_at_load{};
     return record;
 }
 
-// The read of the vector.  The priority 102 comes after the start-up check of
-// the kernel floor (101), so the raw calls run on a kernel that the check
-// admitted.  It comes before the hook of the vDSO (103), which reads the entry
-// vdso_image, before the hook of the spin hint (104), which reads the entry
-// hardware_caps2, and before each constructor with no priority.
-[[gnu::constructor(102)]] void read_auxiliary_at_start() noexcept { auxiliary_at_load = read_auxiliary_record(); }
+// The read of the vector, at the start step auxiliary_vector of
+// foundation/StartOrder.h.  It comes after the start-up check of the kernel
+// floor, so the raw calls run on a kernel that the check admitted.  It comes
+// before the step of the vDSO, which reads the entry vdso_image, before the
+// step of the spin hint, which reads the entry hardware_caps2, and before each
+// constructor with no priority.
+[[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::auxiliary_vector))]] void
+read_auxiliary_at_start() noexcept {
+    auxiliary_at_load = read_auxiliary_record();
+}
 
 }  // namespace
 
