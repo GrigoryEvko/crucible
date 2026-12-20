@@ -245,7 +245,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | allow | 1 | __cxa_guard_release | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_vessel.so | allow | 1 | __gxx_personality_v0 | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_vessel.so | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
-@build/libcrucible_vessel.so | compiler-ratchet | 1 | __tls_get_addr | a read of a thread-local cell in the dynamic TLS model: the initial-exec model of the hot cells replaces it
 @build/libcrucible_vessel.so | compiler-ratchet | 1 | memcmp | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_vessel.so | compiler-ratchet | 1 | memcpy | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_vessel.so | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
@@ -319,7 +318,6 @@ rule artifact-symbols
 @build/libcrucible_vigil.a | allow | 1 | __cxa_guard_release | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_vigil.a | allow | 1 | __gxx_personality_v0 | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_vigil.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
-@build/libcrucible_vigil.a | compiler-ratchet | 2 | __tls_get_addr | a read of a thread-local cell in the dynamic TLS model: the initial-exec model of the hot cells replaces it
 @build/libcrucible_vigil.a | compiler-ratchet | 1 | memcmp | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_vigil.a | compiler-ratchet | 1 | memcpy | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_vigil.a | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it

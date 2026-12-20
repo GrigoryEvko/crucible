@@ -286,6 +286,14 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         target_include_directories(crucible_replay SYSTEM PRIVATE "${_crucible_python_include}")
         target_link_libraries(crucible_replay PRIVATE crucible fixy crucible_torch_headers crucible_dispatch
                                                       crucible_vessel ${TORCH_PYTHON_LIB} ${C10_LIB} ${TORCH_CPU_LIB})
+        # The module is the boundary of the vessel, and the headers of
+        # pybind11 give it thread-local cells that CRUCIBLE_THREAD_CELL does
+        # not mark.  The default model of a module reads them through
+        # __tls_get_addr.  The initial-exec model reads each one relative to
+        # the thread pointer, and costs no byte: the module already puts its
+        # whole TLS block into static TLS, because its contract flag has the
+        # same model.
+        target_compile_options(crucible_replay PRIVATE -ftls-model=initial-exec)
         # An extension module takes the symbols of CPython from the
         # interpreter that imports it, so its link leaves them undefined: the
         # dialect gives a MODULE_LIBRARY no -z defs.

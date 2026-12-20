@@ -1411,8 +1411,10 @@ struct ForeignErrorSlot {
 };
 
 // One slot for each thread of the process (CRUCIBLE_PROCESS_WIDE): only this
-// library writes and reads it.
-CRUCIBLE_PROCESS_WIDE inline constinit thread_local ForeignErrorSlot foreign_error{};
+// library writes and reads it.  The initial-exec model of CRUCIBLE_THREAD_CELL
+// makes each access one load relative to the thread pointer, with no call of
+// __tls_get_addr.
+CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local ForeignErrorSlot foreign_error{};
 
 }  // namespace crucible::vessel
 

@@ -2023,9 +2023,11 @@ private:
     // the cold path.  It is one object for each thread of the
     // process, so each shared library reads the same copy on a thread.  It is
     // a static local of its function, so it is no member, and no splice of a
-    // member reaches it.
+    // member reaches it.  The initial-exec model of CRUCIBLE_THREAD_CELL makes
+    // each access one load relative to the thread pointer, with no call of
+    // __tls_get_addr.
     CRUCIBLE_PROCESS_WIDE [[nodiscard]] static StageHolder& stage_held_by_this_thread_() noexcept {
-        static thread_local constinit StageHolder held{};
+        CRUCIBLE_THREAD_CELL static thread_local constinit StageHolder held{};
         return held;
     }
 
