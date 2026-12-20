@@ -218,8 +218,11 @@ public:
                      * static_cast<wide_unsigned>(count);
             }
         }
-        const wide_unsigned total128 = static_cast<wide_unsigned>(total);
-        return static_cast<std::uint64_t>((sum + total128 / 2) / total128);
+        // The mean of recorded values is at most MaxValue, so the quotient of
+        // the rounded sum fits 64 bits, and its high half stays below total.
+        // fixy::divide_wide divides it with one divq and no __udivti3.
+        const wide_unsigned rounded = sum + static_cast<wide_unsigned>(total / 2);
+        return ::fixy::divide_wide(high_of(rounded), low_of(rounded), total);
     }
 
     [[nodiscard]] std::uint64_t std_dev() const noexcept {
@@ -349,6 +352,15 @@ private:
     // of the header stays pedantic-clean.
     __extension__ using wide_unsigned = unsigned __int128;
     __extension__ using wide_signed = __int128;
+
+    // The two halves of a word of 128 bits, for the doors of the base that
+    // take a wide value as its halves.
+    [[nodiscard]] static constexpr std::uint64_t high_of(wide_unsigned value) noexcept {
+        return static_cast<std::uint64_t>((value >> 64) & ~std::uint64_t{0});
+    }
+    [[nodiscard]] static constexpr std::uint64_t low_of(wide_unsigned value) noexcept {
+        return static_cast<std::uint64_t>(value & ~std::uint64_t{0});
+    }
 
     // Subtracts amount from the cell, and stops at zero.  A refused
     // compare-exchange gives the value that the cell held, and the next turn

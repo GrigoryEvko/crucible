@@ -5746,15 +5746,16 @@ foundation_neg_compile_test(neg_core_match_enum_linear_capture
 foundation_test(test_core_scalar_arith)
 crucible_property_test(test_core_scalar_arith)
 
-# The base divides 128 bits by 64 bits through divide_wide of
-# foundation/core/Arithmetic.h, so no archive of the base imports a division
+# The tree divides 128 bits by 64 bits through divide_wide of
+# foundation/core/Arithmetic.h, so no archive of the tree imports a division
 # of 128 bits of libgcc.  check_no_wide_division.cmake reads the undefined
-# symbols of libfoundation.a and libfixy.a, and of a control object whose
-# division of unsigned __int128 imports __udivti3.
+# symbols of the archives of the base and of the product, and of a control
+# object whose division of unsigned __int128 imports __udivti3.
 add_library(wide_division_control OBJECT wide_division_control.cpp)
 target_link_libraries(wide_division_control PRIVATE foundation)
 crucible_script_test(NAME no_wide_division_import
-  COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} "-DARCHIVES=$<TARGET_FILE:foundation>|$<TARGET_FILE:fixy>"
+  COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+          "-DARCHIVES=$<TARGET_FILE:foundation>|$<TARGET_FILE:fixy>|$<TARGET_FILE:crucible>|$<TARGET_FILE:crucible_cipher>|$<TARGET_FILE:crucible_perf>|$<TARGET_FILE:crucible_vigil>"
           -DCONTROL=$<TARGET_OBJECTS:wide_division_control>
           -P ${CMAKE_CURRENT_SOURCE_DIR}/check_no_wide_division.cmake)
 set_tests_properties(no_wide_division_import PROPERTIES LABELS "foundation")
