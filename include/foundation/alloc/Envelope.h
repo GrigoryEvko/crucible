@@ -136,9 +136,10 @@ public:
         return ChunkOwner{word_.template get<EnvelopeOwnerField>()};
     }
 
-    // The class of the key, any value of the 8 bits.
-    [[nodiscard]] constexpr SizeClass size_class() const noexcept {
-        return SizeClass{word_.template get<EnvelopeClassField>()};
+    // The class of the key, or none for a byte outside 1 to 64, such as the
+    // byte of the key none: the decode of the class field.
+    [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> size_class() const noexcept {
+        return SizeClass::check(word_.template get<EnvelopeClassField>());
     }
 
     // True when the kind bit of a device envelope is set.
@@ -161,26 +162,27 @@ private:
 // entry is 16 bits and the class 8 bits, so the type proves the fit.
 [[nodiscard]] constexpr EnvelopeKey envelope_key_of(ChunkOwner owner, SizeClass size_class) noexcept {
     return EnvelopeKey{EnvelopeKeyWord{}
-                           .with_fitting<EnvelopeClassField>(static_cast<std::uint8_t>(size_class))
+                           .with_fitting<EnvelopeClassField>(size_class.number)
                            .with_fitting<EnvelopeOwnerField>(static_cast<std::uint16_t>(owner))};
 }
 
 [[nodiscard]] constexpr ChunkOwner owner_of_key(EnvelopeKey key) noexcept { return key.owner(); }
 
-[[nodiscard]] constexpr SizeClass class_of_key(EnvelopeKey key) noexcept { return key.size_class(); }
+[[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_of_key(EnvelopeKey key) noexcept {
+    return key.size_class();
+}
 
 // True when the key is a key of a host envelope with words: the kind bit is
-// clear, and the class is a class of the heap.  A drain reads the words of
-// an envelope only under this test, so a key with another class or kind
-// never indexes a table of the classes.
+// clear, and the class field decodes to a class of the heap.  A drain reads
+// the words of an envelope only under this test, so a key with another class
+// or kind never indexes a table of the classes.
 [[nodiscard]] constexpr bool is_host_key(EnvelopeKey key) noexcept {
-    return !key.is_device_kind() && is_size_class(class_of_key(key));
+    return !key.is_device_kind() && class_of_key(key).is_some();
 }
 
 // The slot of the outbox of (owner, class) (the outbox slot).
 [[nodiscard]] constexpr std::uint32_t outbox_slot_of(ChunkOwner owner, SizeClass size_class) noexcept {
-    return kOutboxSlots.remainder(std::uint32_t{static_cast<std::uint16_t>(owner)}
-                                  + std::uint32_t{static_cast<std::uint8_t>(size_class)});
+    return kOutboxSlots.remainder(std::uint32_t{static_cast<std::uint16_t>(owner)} + std::uint32_t{size_class.number});
 }
 
 struct Envelope;

@@ -486,7 +486,19 @@ public:
     SlabMeta(SlabMeta const&) = delete("a record lives at its place in the region: read its fields in place");
     SlabMeta& operator=(SlabMeta const&) = delete("a record lives at its place in the region");
 
-    [[nodiscard]] constexpr SizeClass size_class() const noexcept { return size_class_; }
+    // The class of the slab, or none for a unit with no slab or a free run:
+    // the decode of the byte of the record.
+    [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> size_class() const noexcept {
+        return SizeClass::check(size_class_);
+    }
+    // True when the slab holds the class: one compare of the byte of the
+    // record with the number of the class, and no decode.  Only
+    // set_size_class writes the byte with a class, and clear_size_class
+    // writes zero, which names no class, so the compare holds no check of the
+    // byte.  The check of a release reads it once for each slab.
+    [[nodiscard]] constexpr bool holds_class(SizeClass size_class) const noexcept {
+        return size_class_ == size_class.number;
+    }
     [[nodiscard]] constexpr SlabSlotCount free_count() const noexcept { return SlabSlotCount{free_count_}; }
     [[nodiscard]] constexpr SummaryBits summary() const noexcept { return summary_; }
     [[nodiscard]] constexpr SlotBits bitmap_word(BitmapWordIndex word) const noexcept { return bitmap_[word.raw()]; }
@@ -495,7 +507,9 @@ public:
     [[nodiscard]] constexpr SlabLink heap_prev() const noexcept { return heap_prev_; }
     [[nodiscard]] constexpr SlabHeapId heap_mark() const noexcept { return heap_mark_; }
 
-    constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class; }
+    constexpr void set_size_class(SizeClass size_class) noexcept { size_class_ = size_class.number; }
+    // Writes the byte zero, which names no class: the unit of a free run.
+    constexpr void clear_size_class() noexcept { size_class_ = 0; }
     constexpr void set_free_count(SlabSlotCount free_count) noexcept { free_count_ = free_count.raw(); }
     constexpr void set_summary(SummaryBits summary) noexcept { summary_ = summary; }
     constexpr void set_bitmap_word(BitmapWordIndex word, SlotBits bits) noexcept { bitmap_[word.raw()] = bits; }
@@ -511,7 +525,8 @@ private:
 
     constexpr void set_heap_mark(SlabHeapId heap) noexcept { heap_mark_ = heap; }
 
-    SizeClass size_class_{};
+    // The number of the class of the slab, or zero for none (size_class).
+    std::uint8_t size_class_{0};
     std::uint8_t class_padding_{0};
     std::uint16_t free_count_{0};
     std::uint32_t count_padding_{0};
@@ -601,17 +616,33 @@ struct SlotFactTable final {
 
 [[nodiscard]] consteval SlotFactTable build_slot_facts_() noexcept {
     SlotFactTable table{};
-    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        SizeClass const size_class{static_cast<std::uint8_t>(value)};
+    for (SizeClassKey const key : ::foundation::core::IndexRange<kSizeClassCount>{}) {
+        SizeClass const size_class = SizeClass::of_key(key);
+        std::size_t const row = size_class.row().raw();
         std::uint64_t const slot = slot_bytes(size_class).raw();
-        table.rows[value].reciprocal = ((std::uint64_t{1} << kSlotFractionBits) + slot - 1) / slot;
-        table.rows[value].slot_bytes = static_cast<std::uint32_t>(slot);
-        table.rows[value].slab_slots = slab_slots(size_class);
+        table.rows[row].reciprocal = ((std::uint64_t{1} << kSlotFractionBits) + slot - 1) / slot;
+        table.rows[row].slot_bytes = static_cast<std::uint32_t>(slot);
+        table.rows[row].slab_slots = slab_slots(size_class);
     }
     return table;
 }
 
 inline constexpr SlotFactTable kSlotFacts = build_slot_facts_();
+
+// The facts of the class, at its row, as a copy of 16 bytes: a caller keeps
+// them in registers.
+[[nodiscard]] constexpr SlotFacts slot_facts_of(SizeClass size_class) noexcept {
+    return kSlotFacts.rows[size_class.row().raw()];
+}
+
+// The facts of the class of a record, or the facts of zero at row 0 for a
+// record with no class.
+[[nodiscard]] constexpr SlotFacts slot_facts_of(::foundation::core::Option<SizeClass> size_class) noexcept {
+    for (SizeClass const known : size_class) {
+        return slot_facts_of(known);
+    }
+    return kSlotFacts.rows[0];
+}
 
 // The product of an offset below one chunk and the reciprocal of the slot of
 // a class (the slot of an offset): the index of the slot that holds the
@@ -647,15 +678,12 @@ private:
 
 // The slot whose first byte is offset bytes after the first byte of a slab of
 // the class, or none for an offset that is not the first byte of a slot of
-// the slab (the slot of an offset).  The flush of a bin in the static library
-// foundation calls it, so the check of the class is a fatal invariant, as in
-// MetadataLayout.  Complexity: O(1), one multiply and three compares, with no
-// division.
+// the slab (the slot of an offset).  The type of the class proves its row.
+// Complexity: O(1), one multiply and three compares, with no division.
 [[nodiscard]] constexpr ::foundation::core::Option<SlabSlotIndex>
 slot_at(SizeClass size_class, ::foundation::core::ByteCount offset) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
     if (offset.raw() >= kSlabChunkBytes) return ::foundation::core::none;
-    detail::SlotFacts const& facts = detail::kSlotFacts.rows[static_cast<std::uint8_t>(size_class)];
+    detail::SlotFacts const facts = detail::slot_facts_of(size_class);
     detail::SlotProduct const product = detail::slot_product(facts, offset);
     if (!product.is_slot_start(facts)) return ::foundation::core::none;
     if (product.slot() >= facts.slab_slots) return ::foundation::core::none;

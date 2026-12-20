@@ -46,7 +46,7 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 // one.  A slab that held another class can hold more set bits, so the call
 // writes each word.  Complexity: kSlabBitmapWords words.
 void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
-    std::uint32_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(size_class)].slab_slots;
+    std::uint32_t const slots = detail::slot_facts_of(size_class).slab_slots;
     std::uint64_t summary = 0;
     for (BitmapWordIndex const word : core::IndexRange<kSlabBitmapWords>{}) {
         auto const first = static_cast<std::uint32_t>(word.raw() * 64);
@@ -69,7 +69,7 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
 // word, and holds no set bit past the slots of its class (the census).
 // Complexity: kSlabBitmapWords words.
 [[nodiscard]] bool is_bitmap_sound(SlabMeta const& meta) noexcept {
-    std::uint32_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(meta.size_class())].slab_slots;
+    std::uint32_t const slots = detail::slot_facts_of(meta.size_class()).slab_slots;
     auto const summary = static_cast<std::uint64_t>(meta.summary());
     std::size_t free = 0;
     bool is_sound = true;
@@ -110,22 +110,24 @@ struct RunCover final {
             cover.is_sound = false;
             continue;
         }
-        SizeClass const size_class =
-            records.at(std::move(built).expect("the test above found the record"))->size_class();
-        if (size_class == SizeClass{}) continue;
-        if (!is_large_class(size_class)) {
-            cover.is_sound = false;
-            continue;
+        // A unit with no class holds no live run, so the loop of its class
+        // runs no time.
+        for (SizeClass const size_class :
+             records.at(std::move(built).expect("the test above found the record"))->size_class()) {
+            if (!is_large_class(size_class)) {
+                cover.is_sound = false;
+                continue;
+            }
+            std::uint32_t const units = large_run_units(size_class);
+            if (units > kUnitsPerChunk - unit.raw()) {
+                cover.is_sound = false;
+                continue;
+            }
+            std::uint32_t const bits = run_bits(unit, units);
+            if ((covered & bits) != 0) cover.is_sound = false;
+            covered |= bits;
+            ++cover.runs;
         }
-        std::uint32_t const units = large_run_units(size_class);
-        if (units > kUnitsPerChunk - unit.raw()) {
-            cover.is_sound = false;
-            continue;
-        }
-        std::uint32_t const bits = run_bits(unit, units);
-        if ((covered & bits) != 0) cover.is_sound = false;
-        covered |= bits;
-        ++cover.runs;
     }
     auto const free = static_cast<std::uint32_t>(map);
     if ((covered & free) != 0 || (covered | free) != ~std::uint32_t{0}) cover.is_sound = false;
@@ -140,16 +142,16 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
     }
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
-    count_slow_path_(size_class);
+    count_slow_path_(core::Option<SizeClass>::some(size_class));
     ClaimedHeap const claimed = claimed_();
-    Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+    Bin& bin = bins_[size_class.row().raw()];
     // A bin holds at least two addresses, so the half is at least one.
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     // The envelopes of the inbox come first: the words of the class fill the
     // empty bin with no bitmap work, and they are raw words of an ambient
     // free, so the bin gets the erased mark (the remote free).
-    std::size_t const from_inbox = drain_linked_inbox_(size_class).raw();
+    std::size_t const from_inbox = drain_linked_inbox_(core::Option<SizeClass>::some(size_class)).raw();
     if (from_inbox != 0) {
         AddressWord* const top = empty_end - from_inbox;
         bin.head =
@@ -172,7 +174,7 @@ AddressWord HeapState::refill_(SizeClass size_class) noexcept {
         while (true) {
             core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
             if (rest.is_none()) break;
-            SlabLink const lowest = partial_.heaps[static_cast<std::uint8_t>(size_class)].min();
+            SlabLink const lowest = partial_.heaps[size_class.row().raw()].min();
             SlabBuilt const slab = lowest.is_none()
                                      ? start_slab_(claimed, size_class)
                                      : lowest.built().expect("a partial heap that is not empty names a built slab");
@@ -258,7 +260,7 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
                                           core::NonZeroCount wanted) noexcept {
     auto const meta = slab_records_.at(slab);
     std::uint64_t const base = slab_first_byte(window_base_, slab);
-    std::uint64_t const slot = detail::kSlotFacts.rows[static_cast<std::uint8_t>(size_class)].slot_bytes;
+    std::uint64_t const slot = detail::slot_facts_of(size_class).slot_bytes;
     std::uint64_t summary = static_cast<std::uint64_t>(meta->summary());
     std::size_t const count = wanted.raw();
     std::size_t taken = 0;
@@ -293,7 +295,7 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
     meta->set_summary(SummaryBits{summary});
     meta->set_free_count(SlabSlotCount{free_after});
     if (free_after == 0) {
-        partial_.heaps[static_cast<std::uint8_t>(size_class)]
+        partial_.heaps[size_class.row().raw()]
             .remove(slab_records_, slab)
             .end("a full slab is in no slab heap until a give-back frees a slot");
     }
@@ -301,7 +303,7 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
 }
 
 SlabBuilt HeapState::start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
-    bool const is_small = static_cast<std::uint8_t>(size_class) <= kLastSmallClass;
+    bool const is_small = slab_kind_of(size_class) == SlabKind::small;
     SlabHeap& empties = is_small ? empty_small_ : empty_medium_;
     // An empty slab of the kind, else a fresh one, whose record is zero bytes
     // and so in no heap.
@@ -314,7 +316,7 @@ SlabBuilt HeapState::start_slab_(ClaimedHeap const& claimed, SizeClass size_clas
                    });
     SlabBuilt const slab = detached.slab();
     start_bitmap(*slab_records_.at(slab), size_class);
-    partial_.heaps[static_cast<std::uint8_t>(size_class)].insert(slab_records_, std::move(detached));
+    partial_.heaps[size_class.row().raw()].insert(slab_records_, std::move(detached));
     return slab;
 }
 
@@ -389,7 +391,7 @@ HeapCensus HeapState::census() const noexcept {
             core::Option<SlabBuilt> built = ChunkVoucher::slab_of(chunk_records_, chunk_built, unit);
             if (built.is_none()) continue;
             auto const meta = slab_records_.at(std::move(built).expect("the test above found the record"));
-            std::size_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(meta->size_class())].slab_slots;
+            std::size_t const slots = detail::slot_facts_of(meta->size_class()).slab_slots;
             std::size_t const free = meta->free_count().raw();
             ++slabs;
             taken += slots - free;
@@ -407,9 +409,10 @@ HeapCensus HeapState::census() const noexcept {
     }
     std::size_t binned = 0;
     std::size_t erased_bins = 0;
-    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        detail::BinHead const head = bins_[value].head;
-        binned += (bins_[value].empty_end - head.address()) / sizeof(AddressWord);
+    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+        Bin const& bin = bins_[SizeClass::of_key(key).row().raw()];
+        detail::BinHead const head = bin.head;
+        binned += (bin.empty_end - head.address()) / sizeof(AddressWord);
         if (head.mark() == detail::BinMark::erased) ++erased_bins;
     }
     std::size_t partial_heaps = 0;

@@ -1,5 +1,6 @@
-// The doors of a scope take only a class of the heap, 1 to 64.  The value 65
-// names no class, so its allocation does not compile.
+// The doors of a scope take only a class of the heap, 1 to 64.  The number 65
+// names no class, so its constant does not compile, and no allocation of it
+// either.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/effects/Effect.h>
@@ -10,7 +11,7 @@
 int main() {
     auto const context = ::foundation::effects::testing::test();
     return ::foundation::heap::mint_heap_scope(context.alloc, [](auto& scope) noexcept {
-        auto block = scope.template allocate<::foundation::alloc::SizeClass{65}>();
+        auto block = scope.template allocate<::foundation::alloc::SizeClass::constant<65>()>();
         scope.release(std::move(block));
         return 0;
     });

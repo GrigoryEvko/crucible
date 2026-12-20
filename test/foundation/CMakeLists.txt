@@ -4189,7 +4189,7 @@ foundation_neg_compile_test(neg_heap_scope_drop_of_a_block
   "the drop door ends no class that owes a consume at its end"
   "neg_heap_scope_drop_of_a_block\\.cpp:[0-9]+:[0-9]+:")
 foundation_neg_compile_test(neg_heap_scope_class_out_of_range
-  "required for the satisfaction of .HeapSizeClass<Class>. .with Class = \\(foundation::alloc::SizeClass\\)65"
+  "no matching function for call to .foundation::alloc::SizeClass::constant<65>\\(\\)."
   "neg_heap_scope_class_out_of_range\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_result_names_brand
   "required for the satisfaction of .LeavesScope<"

@@ -21,7 +21,14 @@
 //   AllocError                     why a door that can fail gave no storage
 //
 //   SizeClass                      one of the 64 slot sizes of the allocator
-//                                  of the base, 1 to 64 (the size classes)
+//                                  of the base, 1 to 64 (the size classes):
+//                                  a structural class, so a template
+//                                  argument can be a class
+//   SizeClass::check(raw), constant<N>(), of_key(key)
+//                                  the class of a byte or none, of a
+//                                  constant, and of a key
+//   class.value(), key(), row()    the number of the class, 1 to 64, its key
+//                                  of 0 to 63 and its row of 1 to 64
 //   slot_bytes(size_class)         the bytes of one slot of the class
 //   class_for(layout)              the smallest class whose slot holds the
 //                                  bytes and is a whole count of the
@@ -107,11 +114,14 @@
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/PowerOfTwo.h>
 #include <foundation/core/Quantity.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 
 namespace foundation::alloc {
@@ -259,13 +269,133 @@ constexpr auto Layout::of_array(::foundation::core::ElementCount count) noexcept
 
 // ── The size classes ───────────────────────────────────────────────────
 
+inline constexpr std::uint8_t kSizeClassCount = 64;
+
+// The number of a class, 1 to 64; its key, the number less one, for a set or
+// a table of 64 rows; and its row, the number, in a table of 65 rows whose
+// row 0 names no class.
+using SizeClassNumber = ::foundation::core::Ranged<1, kSizeClassCount>;
+using SizeClassKey = ::foundation::core::Index<kSizeClassCount>;
+using SizeClassRow = ::foundation::core::Index<std::size_t{kSizeClassCount} + 1>;
+
 // One of the 64 slot sizes of the allocator of the base, 1 to 64 (the size
-// classes).  A value outside 1 to 64 names no class, and each query below
-// refuses it.
-enum class SizeClass : std::uint8_t {
+// classes).
+//
+// A class is a template argument of the doors of a scope and of a LocalBlock
+// (foundation/heap/HeapScope.h).  The language takes a class type as a
+// template argument only when the type is structural: each data member is
+// public and not mutable.  So the byte of the class, number, is public and
+// const, and the seal is public too.  No code writes the byte.  The
+// constructor from a number is private, and each door that calls it checks
+// its number first:
+//   check(raw)       tests raw against 1 to 64, and gives none for each other
+//                    byte
+//   constant<N>()    a constraint refuses each N outside 1 to 64 at compile
+//                    time
+//   of_key(key)      the key is an Index<64>, which its own doors checked,
+//                    so the number key + 1 lies in 1 to 64
+//   niche_empty      gives the byte 0 only to the storage of an Option, which
+//                    holds the niche key and gives no payload of the empty
+//                    value (the niche protocol of foundation/core/Choice.h)
+// The copy constructor and the assignment copy the byte of another class.
+// class_for builds its class through check.  A bit cast and a lifetime start
+// over bytes build no class: the seal refuses both.  So each class outside
+// the storage of an empty Option holds a number of 1 to 64, and value() and
+// the doors that read it rely on that proof.  A record keeps the byte and
+// decodes it with check.
+class SizeClass final {
+public:
+    std::uint8_t const number;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal{};
+
+    constexpr SizeClass(SizeClass const&) noexcept = default;
+    constexpr ~SizeClass() = default;
+
+    // The assignment builds the class of other in the place of this one,
+    // because the byte is const.  The rule of [basic.life] lets each name of
+    // the old object name the new one when the new object has the same type,
+    // the old object is not a const complete object, and the old object is no
+    // potentially-overlapping subobject.  The class is final, so no class
+    // holds it as a base, and no member of type SizeClass takes
+    // [[no_unique_address]].  The byte of other goes into a local first, so a
+    // self-assignment reads no storage that the new object already reuses.
+    // So a class stays a payload of the plain form of an Option, which
+    // copies, and the copy constructor and the destructor stay trivial.
+    constexpr SizeClass& operator=(SizeClass const& other) noexcept {
+        std::uint8_t const held = other.number;
+        ::new(static_cast<void*>(this)) SizeClass(held);
+        return *this;
+    }
+
+    // The niche of an Option of a class (the niche protocol of
+    // foundation/core/Choice.h): the byte zero, which no class holds.  So an
+    // Option of a class is one byte, as the byte of a record is.
+    [[nodiscard]] static constexpr SizeClass
+    niche_empty(::foundation::core::niche_key<SizeClass> const& /*key*/) noexcept {
+        return SizeClass{std::uint8_t{0}};
+    }
+    [[nodiscard]] constexpr bool
+    is_niche_empty(::foundation::core::niche_key<SizeClass> const& /*key*/) const noexcept {
+        return number == 0;
+    }
+
+    // The class of the number raw, or none for a number outside 1 to 64: the
+    // decode of a byte of a record or of a key.  An Option<SizeClass>.  An
+    // Option of a class reads the niche of the complete class, so the body
+    // comes after the class.
+    [[nodiscard]] static constexpr auto check(std::uint8_t raw) noexcept;
+
+    // The class of the constant Number, which the type proves in 1 to 64.
+    template <std::int64_t Number>
+        requires(Number >= 1 && Number <= kSizeClassCount)
+    [[nodiscard]] static consteval SizeClass constant() noexcept {
+        return SizeClass{static_cast<std::uint8_t>(Number)};
+    }
+
+    // The class of the key: the key plus one.
+    [[nodiscard]] static constexpr SizeClass of_key(SizeClassKey key) noexcept {
+        return SizeClass{::foundation::core::wrapping_narrow<std::uint8_t>(key.raw() + 1)};
+    }
+
+    // The number of the class, 1 to 64.  The check runs once, at the door
+    // that built the class (the doors above), and the type carries the
+    // proof: so the arm of another byte is unreachable, the check of the
+    // Ranged folds, and a row costs no compare.  An Option gives no payload
+    // of its empty value, so no route reaches value() on the byte 0.  The
+    // proof is the fix.  The arm of the sanitizers is a test aid and no part
+    // of the proof: assume_unreachable traps only under UBSan, which the
+    // preset default puts on the test units alone, so a build with ASan or
+    // TSan, a build of the tests, also tests the byte at each read, and a
+    // defect of a door then ends the process in a library unit too.
+    [[nodiscard]] constexpr SizeClassNumber value() const noexcept {
+        std::uint8_t const held = number;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+        CRUCIBLE_FATAL_INVARIANT(static_cast<std::uint8_t>(held - 1U) < kSizeClassCount);
+#else
+        if (static_cast<std::uint8_t>(held - 1U) >= kSizeClassCount) ::foundation::core::assume_unreachable();
+#endif
+        return SizeClassNumber::check(held).expect("only the doors of a class build one, of 1 to 64");
+    }
+
+    // The key of the class, the number less one, and its row, the number.
+    [[nodiscard]] constexpr SizeClassKey key() const noexcept {
+        return SizeClassKey{value() - ::foundation::core::Ranged<1, 1>::constant<1>()};
+    }
+    [[nodiscard]] constexpr SizeClassRow row() const noexcept { return SizeClassRow{value()}; }
+
+    [[nodiscard]] friend constexpr bool operator==(SizeClass left, SizeClass right) noexcept {
+        return left.number == right.number;
+    }
+
+private:
+    constexpr explicit SizeClass(std::uint8_t raw) noexcept : number{raw} {}
 };
 
-inline constexpr std::uint8_t kSizeClassCount = 64;
+constexpr auto SizeClass::check(std::uint8_t raw) noexcept {
+    using Result = ::foundation::core::Option<SizeClass>;
+    if (static_cast<std::uint8_t>(raw - 1U) >= kSizeClassCount) return Result{::foundation::core::none};
+    return Result::some(SizeClass{raw});
+}
 
 // The bytes of the classes 1 to 8, in steps of kSlotStepBytes.
 inline constexpr std::size_t kSlotStepBytes = 16;
@@ -295,18 +425,12 @@ enum class SlabKind : std::uint8_t {
     large,
 };
 
-// True when the value names a class, 1 to 64.
-[[nodiscard]] constexpr bool is_size_class(SizeClass size_class) noexcept {
-    auto const value = static_cast<std::uint8_t>(size_class);
-    return value - 1u < kSizeClassCount;
-}
-
 namespace detail {
 
-// The bytes of one slot of a class, 1 to 64, with no check: the formula of
-// slot_bytes and of large_run_units.
-[[nodiscard]] constexpr std::size_t slot_bytes_of_(SizeClass size_class) noexcept {
-    std::size_t const value = static_cast<std::uint8_t>(size_class);
+// The bytes of one slot of the class of the number, 1 to 64, with no check:
+// the formula of slot_bytes, of large_run_units and of class_for.
+[[nodiscard]] constexpr std::size_t slot_bytes_of_(std::uint8_t number) noexcept {
+    std::size_t const value = number;
     if (value <= kSmallClassBytes / kSlotStepBytes) return value * kSlotStepBytes;
     std::size_t const above = value - kSmallClassBytes / kSlotStepBytes - 1;
     return ((kSmallClassBytes << (above >> 2)) * (5 + (above & 3))) >> 2;
@@ -316,49 +440,49 @@ namespace detail {
 
 // The bytes of one slot of the class.  Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::ByteCount slot_bytes(SizeClass size_class) noexcept {
-    CRUCIBLE_PRE(is_size_class(size_class));
-    return ::foundation::core::ByteCount{detail::slot_bytes_of_(size_class)};
+    return ::foundation::core::ByteCount{detail::slot_bytes_of_(size_class.number)};
 }
 
 namespace detail {
 
-// The smallest class whose slot holds bytes bytes, which are above zero and
-// at most kLargestSlotBytes (the size classes).  Complexity: O(1), one
-// compare.
-[[nodiscard]] constexpr SizeClass class_of_bytes_(std::size_t bytes) noexcept {
-    if (bytes <= kSmallClassBytes) return SizeClass{static_cast<std::uint8_t>((bytes + kSlotStepBytes - 1) >> 4)};
+// The number of the smallest class whose slot holds bytes bytes, which are
+// above zero and at most kLargestSlotBytes (the size classes).  Complexity:
+// O(1), one compare.
+[[nodiscard]] constexpr std::uint8_t class_of_bytes_(std::size_t bytes) noexcept {
+    if (bytes <= kSmallClassBytes) {
+        return ::foundation::core::wrapping_narrow<std::uint8_t>((bytes + kSlotStepBytes - 1) >> 4);
+    }
     std::size_t const last = bytes - 1;
     auto const top = static_cast<std::size_t>(63 - ::foundation::core::countl_zero(last));
-    return SizeClass{static_cast<std::uint8_t>((top - 5) * 4 + ((last >> (top - 2)) & 3) + 1)};
+    return ::foundation::core::wrapping_narrow<std::uint8_t>((top - 5) * 4 + ((last >> (top - 2)) & 3) + 1);
 }
 
 }  // namespace detail
 
 // The smallest class whose slot holds the bytes of the layout and is a whole
 // count of its alignment, or none for a layout past kLargestSlotBytes or for
-// an alignment past it (the size classes).  Complexity: O(1), at most four
+// an alignment past it (the size classes).  The number of the formula lies in
+// 1 to 64, so the decode of check folds.  Complexity: O(1), at most four
 // steps for an alignment above 16.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
     std::size_t const bytes = layout.bytes().raw();
     std::size_t const alignment = layout.alignment().value();
     if (alignment <= kSlotStepBytes) {
         if (bytes > kLargestSlotBytes) return ::foundation::core::none;
-        return ::foundation::core::Option<SizeClass>::some(detail::class_of_bytes_(bytes));
+        return SizeClass::check(detail::class_of_bytes_(bytes));
     }
     std::size_t const wanted = bytes < alignment ? alignment : bytes;
     if (wanted > kLargestSlotBytes) return ::foundation::core::none;
-    auto value = static_cast<std::uint8_t>(detail::class_of_bytes_(wanted));
-    while (slot_bytes(SizeClass{value}).raw() % alignment != 0) {
-        ++value;
+    std::uint8_t number = detail::class_of_bytes_(wanted);
+    while (detail::slot_bytes_of_(number) % alignment != 0) {
+        ++number;
     }
-    return ::foundation::core::Option<SizeClass>::some(SizeClass{value});
+    return SizeClass::check(number);
 }
 
 [[nodiscard]] constexpr SlabKind slab_kind_of(SizeClass size_class) noexcept {
-    CRUCIBLE_PRE(is_size_class(size_class));
-    auto const value = static_cast<std::uint8_t>(size_class);
-    if (value <= kLastSmallClass) return SlabKind::small;
-    if (value <= kLastMediumClass) return SlabKind::medium;
+    if (size_class.number <= kLastSmallClass) return SlabKind::small;
+    if (size_class.number <= kLastMediumClass) return SlabKind::medium;
     return SlabKind::large;
 }
 
@@ -385,9 +509,10 @@ namespace detail {
 // foundation call it, so the check is a fatal invariant, which imports no
 // contract machinery.  Complexity: O(1), one shift.
 [[nodiscard]] constexpr std::uint32_t large_run_units(SizeClass size_class) noexcept {
-    CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class) && static_cast<std::uint8_t>(size_class) > kLastMediumClass);
+    CRUCIBLE_FATAL_INVARIANT(size_class.number > kLastMediumClass);
     // The bytes of a class are at most 2 MiB, so the count of units fits.
-    return ::foundation::core::wrapping_narrow<std::uint32_t>(detail::slot_bytes_of_(size_class) / kSlabUnitBytes);
+    return ::foundation::core::wrapping_narrow<std::uint32_t>(detail::slot_bytes_of_(size_class.number)
+                                                              / kSlabUnitBytes);
 }
 
 // The slots that the bin of a thread holds for the class (the size classes).

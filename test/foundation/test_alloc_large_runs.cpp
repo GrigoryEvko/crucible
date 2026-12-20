@@ -69,7 +69,8 @@ using ChunkOrdinal = core::Index<kMostChunks>;
 
 // The class of a value of 1 to 64.
 [[nodiscard]] alloc::SizeClass class_of(std::uint32_t value) noexcept {
-    return alloc::SizeClass{core::wrapping_narrow<std::uint8_t>(value)};
+    return alloc::SizeClass::check(core::narrow<std::uint8_t>(value).expect("a class of the test fits a byte"))
+        .expect("a class of the test lies in 1 to 64");
 }
 
 [[nodiscard]] std::uint32_t draw_of(std::size_t index) noexcept {
@@ -91,10 +92,10 @@ using ChunkOrdinal = core::Index<kMostChunks>;
     return (offset_of(block) >> alloc::kUnitShift) & (alloc::kUnitsPerChunk - 1);
 }
 
-// The blocks that a test holds, with their classes.
+// The blocks that a test holds, with the numbers of their classes.
 struct Held {
     core::FixedArray<alloc::AddressWord, kMostHeld> blocks{};
-    core::FixedArray<alloc::SizeClass, kMostHeld> classes{};
+    core::FixedArray<std::uint8_t, kMostHeld> classes{};
     std::size_t count = 0;
 };
 
@@ -256,7 +257,7 @@ struct Ordinals {
             alloc::SizeClass const size_class = class_of(value);
             alloc::AddressWord const block = allocate_raw(heap, size_class);
             held.blocks.set(held_at(held.count), block);
-            held.classes.set(held_at(held.count), size_class);
+            held.classes.set(held_at(held.count), size_class.number);
             ++held.count;
             trace.hash.add(value);
             trace.hash.add(ordinals.ordinal_of(chunk_of(block)));
@@ -265,9 +266,9 @@ struct Ordinals {
         } else {
             std::size_t const position = (word >> 8) % held.count;
             HeldIndex const last = held_at(held.count - 1);
-            release_raw(heap, held.classes.at(held_at(position)), held.blocks.at(held_at(position)));
+            release_raw(heap, class_of(held.classes.at(held_at(position))), held.blocks.at(held_at(position)));
             alloc::AddressWord const last_block = held.blocks.at(last);
-            alloc::SizeClass const last_class = held.classes.at(last);
+            std::uint8_t const last_class = held.classes.at(last);
             held.blocks.set(held_at(position), last_block);
             held.classes.set(held_at(position), last_class);
             --held.count;
@@ -276,7 +277,7 @@ struct Ordinals {
     }
     while (held.count != 0) {
         HeldIndex const last = held_at(held.count - 1);
-        release_raw(heap, held.classes.at(last), held.blocks.at(last));
+        release_raw(heap, class_of(held.classes.at(last)), held.blocks.at(last));
         --held.count;
     }
     trace.is_sound = trace.is_sound && is_empty_after_flush(heap);

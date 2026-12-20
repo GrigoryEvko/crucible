@@ -278,8 +278,8 @@ void chunk_starts_one_time(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::slab_of(chunks, chunk_built, fourth).is_none());
     CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::chunk_of(slab) == chunk_built);
     auto const meta = source.slab_view().at(slab);
-    CRUCIBLE_TEST_ASSERT(test, meta->size_class() == alloc::SizeClass{} && meta->free_count().raw() == 0
-                                   && meta->heap_child().is_none());
+    CRUCIBLE_TEST_ASSERT(test,
+                         meta->size_class().is_none() && meta->free_count().raw() == 0 && meta->heap_child().is_none());
     ::fixy::check::expect_dies(
         test,
         [] noexcept {

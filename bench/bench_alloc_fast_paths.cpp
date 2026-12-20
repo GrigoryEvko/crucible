@@ -167,7 +167,7 @@ constexpr std::size_t kWarmBatch = 64;
 constexpr std::size_t kClaimThreads = 512;
 
 // The class of each row: 16 bytes.
-constexpr alloc::SizeClass kClass{1};
+constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<1>();
 
 // The model of the core of luks-a (the speed of light): the macro-ops that the
 // core dispatches in one cycle (AMD 57647, section 2.9.8, page 30), and the

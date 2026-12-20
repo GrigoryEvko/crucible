@@ -57,7 +57,7 @@ void release_any_raw(alloc::HeapState& heap, alloc::SizeClass size_class, alloc:
 }
 
 // The class of each block of the tests.
-constexpr alloc::SizeClass kClass{4};
+constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<4>();
 
 // The facts of one run on a thread that the base does not start.  The join
 // of the thread orders its writes before each read of the test.

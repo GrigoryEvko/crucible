@@ -18,7 +18,7 @@ namespace {
 struct KeepsBlock final {
     template <class Brand>
     int operator()(::foundation::heap::HeapScope<Brand>& scope) const noexcept {
-        static auto const kept = scope.template allocate<::foundation::alloc::SizeClass{1}>();
+        static auto const kept = scope.template allocate<::foundation::alloc::SizeClass::constant<1>()>();
         return static_cast<int>(static_cast<std::uint64_t>(kept.address()) & 1U);
     }
 };

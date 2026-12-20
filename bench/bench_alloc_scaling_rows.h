@@ -2663,7 +2663,9 @@ void run_round_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const>
 // 16 to 128 bytes in steps of 16, then four classes for each doubling to
 // 2 MiB.
 [[nodiscard]] consteval std::size_t class_bytes(std::size_t position) noexcept {
-    return ::fixy::slot_bytes(::fixy::SizeClass{static_cast<std::uint8_t>(position + 1)}).raw();
+    return ::fixy::slot_bytes(
+               ::fixy::SizeClass::of_key(::fixy::SizeClassKey::check(position).expect("a position lies below 64")))
+        .raw();
 }
 
 constexpr std::size_t kSizeClasses = ::fixy::kSizeClassCount;

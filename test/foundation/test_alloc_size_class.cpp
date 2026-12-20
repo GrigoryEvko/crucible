@@ -9,6 +9,9 @@
 //
 // The slot of an offset of foundation/alloc/Metadata.h gives the slot of a
 // division at each offset of a small slab and at each bound of each class.
+//
+// The decode of each byte at run time gives a class for 1 to 64 only, and
+// each key of 0 to 63 gives the class of its number plus one.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
@@ -27,11 +30,17 @@ namespace alloc = ::foundation::alloc;
 using ::fixy::TestRunnerCtx;
 using ::foundation::core::ByteCount;
 
+// The class of the number value, which the loops of the test keep in 1 to
+// 64.
+[[nodiscard]] alloc::SizeClass class_of(std::uint8_t value) noexcept {
+    return alloc::SizeClass::check(value).expect("a class of the test lies in 1 to 64");
+}
+
 // The smallest class whose slot holds bytes and is a whole count of the
 // alignment, from a walk of the slots, or 0 for none.  Complexity: O(64).
 [[nodiscard]] std::uint8_t reference_class(std::size_t bytes, std::size_t alignment) noexcept {
     for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
-        std::size_t const slot = alloc::slot_bytes(alloc::SizeClass{value}).raw();
+        std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
         if (slot < bytes) continue;
         if (slot % alignment != 0) continue;
         return value;
@@ -46,7 +55,10 @@ using ::foundation::core::ByteCount;
     alloc::Layout const layout =
         alloc::mint_layout(ByteCount{bytes}, alloc::mint_alignment(ByteCount{alignment}).expect("a power of two"))
             .expect("the test gives a layout");
-    return static_cast<std::uint8_t>(alloc::class_for(layout).value_or(alloc::SizeClass{0}));
+    for (alloc::SizeClass const size_class : alloc::class_for(layout)) {
+        return size_class.number;
+    }
+    return 0;
 }
 
 // Each size to 2 MiB at the alignment of malloc.  Complexity: O(2^21 * 64).
@@ -65,7 +77,7 @@ void test_each_alignment_has_its_class(TestRunnerCtx const& test) {
     std::size_t mismatches = 0;
     for (std::size_t alignment = 1; alignment <= 4096; alignment *= 2) {
         for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
-            std::size_t const slot = alloc::slot_bytes(alloc::SizeClass{value}).raw();
+            std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
             // The byte below the slot, the slot, and the byte above it.  Each
             // slot is at least 16 bytes, so the byte below is above zero.
             for (std::size_t step = 0; step < 3; ++step) {
@@ -84,8 +96,7 @@ constexpr std::size_t kNoSlot = ~std::size_t{0};
 // The slot of slot_at, or kNoSlot for none.  The offset comes from the loop
 // of the caller, so the slot comes from the run-time path.
 [[nodiscard, gnu::noinline]] std::size_t run_time_slot(std::uint8_t value, std::size_t offset) noexcept {
-    ::foundation::core::Option<alloc::SlabSlotIndex> const slot =
-        alloc::slot_at(alloc::SizeClass{value}, ByteCount{offset});
+    ::foundation::core::Option<alloc::SlabSlotIndex> const slot = alloc::slot_at(class_of(value), ByteCount{offset});
     if (slot.is_none()) return kNoSlot;
     return ::foundation::core::Option<alloc::SlabSlotIndex>{slot}
         .value_or(alloc::SlabSlotIndex{::foundation::core::StaticIndex<0>{}})
@@ -94,10 +105,10 @@ constexpr std::size_t kNoSlot = ~std::size_t{0};
 
 // The slot by a division, the oracle outside the reciprocal under test.
 [[nodiscard]] std::size_t reference_slot(std::uint8_t value, std::size_t offset) noexcept {
-    std::size_t const slot = alloc::slot_bytes(alloc::SizeClass{value}).raw();
+    std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
     if (offset >= alloc::kSlabChunkBytes) return kNoSlot;
     if (offset % slot != 0) return kNoSlot;
-    if (offset / slot >= alloc::slab_slots(alloc::SizeClass{value})) return kNoSlot;
+    if (offset / slot >= alloc::slab_slots(class_of(value))) return kNoSlot;
     return offset / slot;
 }
 
@@ -113,8 +124,8 @@ void test_each_offset_has_its_slot(TestRunnerCtx const& test) {
         }
     }
     for (std::uint8_t value = 1; value <= alloc::kSizeClassCount; ++value) {
-        std::size_t const slot = alloc::slot_bytes(alloc::SizeClass{value}).raw();
-        std::size_t const slots = alloc::slab_slots(alloc::SizeClass{value});
+        std::size_t const slot = alloc::slot_bytes(class_of(value)).raw();
+        std::size_t const slots = alloc::slab_slots(class_of(value));
         for (std::size_t index = 0; index <= slots; ++index) {
             std::size_t const bound = index * slot;
             if (bound != 0 && run_time_slot(value, bound - 1) != reference_slot(value, bound - 1)) ++mismatches;
@@ -131,6 +142,35 @@ void test_each_offset_has_its_slot(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, run_time_slot(alloc::kSizeClassCount, alloc::kSlabChunkBytes) == kNoSlot);
 }
 
+// The decode of each byte that the loop gives at run time: a class for 1 to
+// 64, with that number, and none for 0, 65 and each other byte.  The keys of
+// 0 to 63 give the classes 1 to 64, and the key of 64 has no index.
+[[nodiscard, gnu::noinline]] bool decodes_only_classes(std::uint32_t last) noexcept {
+    bool is_right = true;
+    for (std::uint32_t raw = 0; raw <= last; ++raw) {
+        auto const byte = ::foundation::core::narrow<std::uint8_t>(raw).expect("the loop stays in a byte");
+        ::foundation::core::Option<alloc::SizeClass> const decoded = alloc::SizeClass::check(byte);
+        bool const is_class = raw >= 1 && raw <= alloc::kSizeClassCount;
+        is_right = is_right && decoded.is_some() == is_class;
+        for (alloc::SizeClass const size_class : decoded) {
+            is_right = is_right && size_class.number == byte && size_class.value().raw() == byte;
+        }
+    }
+    for (std::uint32_t raw = 0; raw <= alloc::kSizeClassCount; ++raw) {
+        ::foundation::core::Option<alloc::SizeClassKey> const key = alloc::SizeClassKey::check(raw);
+        is_right = is_right && key.is_some() == (raw < alloc::kSizeClassCount);
+        for (alloc::SizeClassKey const held : key) {
+            is_right = is_right && alloc::SizeClass::of_key(held).number == raw + 1;
+        }
+    }
+    return is_right;
+}
+
+void test_each_byte_decodes_to_its_class(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, decodes_only_classes(255));
+    CRUCIBLE_TEST_ASSERT(test, alloc::SizeClass::check(0).is_none() && alloc::SizeClass::check(65).is_none());
+}
+
 }  // namespace
 
 int main() {
@@ -138,5 +178,6 @@ int main() {
     test_each_size_has_its_class(test);
     test_each_alignment_has_its_class(test);
     test_each_offset_has_its_slot(test);
+    test_each_byte_decodes_to_its_class(test);
     return 0;
 }

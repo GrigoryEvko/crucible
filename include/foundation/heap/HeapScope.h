@@ -6,8 +6,6 @@
 //
 //   heap_tag::Owner                  the tag of the permission of the owner
 //                                    thread of a heap
-//   HeapSizeClass<Class>             a class of the heap, 1 to 64: the
-//                                    refinement of the class of each door
 //   mint_heap_scope(capability, body)
 //                                    calls body with the HeapScope of the heap
 //                                    of the calling thread, and gives the
@@ -47,10 +45,11 @@
 //   The mint reads the cell of the thread, and it claims the heap only for a
 //   thread on the sentinel, on a cold branch, so the scope never holds the
 //   sentinel.  A call of the cold claim on each path would make GCC compile
-//   the mint and each body as cold code.  Each door takes only a class of the
-//   heap, 1 to 64, by a concept on its template argument
-//   (neg_heap_scope_class_out_of_range): a slab serves the classes 1 to 52,
-//   and the large runs serve the classes 53 to 64.  The scope
+//   the mint and each body as cold code.  Each door takes a class of the
+//   heap as its template argument, a SizeClass of foundation/alloc/Layout.h,
+//   whose type holds 1 to 64 (neg_heap_scope_class_out_of_range): a slab
+//   serves the classes 1 to 52, and the large runs serve the classes 53 to
+//   64.  The scope
 //   handle of the allocator extends this door on the same handle: make<T>, a
 //   LocalBox, send and adopt.
 //
@@ -106,10 +105,6 @@ struct Owner final {
 };
 
 }  // namespace heap_tag
-
-// A class of the heap, 1 to 64 (the scope).
-template <::foundation::alloc::SizeClass Class>
-concept HeapSizeClass = ::foundation::alloc::is_size_class(Class);
 
 template <::foundation::brand::IsBrand Brand>
 class HeapScope;
@@ -175,7 +170,6 @@ namespace foundation::heap {
 // foundation/Linear.h): the release is its one consumer, and no drop door
 // ends it, so no path leaves a block that the heap counts as given out.
 template <::foundation::alloc::SizeClass Class, ::foundation::brand::IsBrand Brand>
-    requires HeapSizeClass<Class>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::transfer::not_sendable{}]][[= ::foundation::transfer::not_shareable{}]]
     LocalBlock final {
@@ -237,7 +231,6 @@ public:
     // the seven instructions of the fast path of the allocation of
     // foundation/alloc/HeapState.h.
     template <::foundation::alloc::SizeClass Class>
-        requires HeapSizeClass<Class>
     [[nodiscard, gnu::always_inline]] LocalBlock<Class, Brand> allocate() noexcept {
         return LocalBlock<Class, Brand>{::foundation::alloc::detail::LocalBlockDoor::allocate_(*heap_, Class)};
     }

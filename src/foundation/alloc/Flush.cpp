@@ -68,7 +68,7 @@ namespace {
 struct BadRelease final {
     AddressWord block{};
     ChunkOwner heap{ChunkOwner::none};
-    SizeClass size_class{};
+    SizeClass size_class;
 };
 
 [[nodiscard]] std::uint64_t address_of(BadRelease const& release) noexcept {
@@ -82,8 +82,14 @@ struct BadRelease final {
 // The unit 0 of a chunk: the record of a medium slab.
 constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
-[[nodiscard]] std::uint32_t class_value_of(SizeClass size_class) noexcept {
-    return std::uint32_t{static_cast<std::uint8_t>(size_class)};
+[[nodiscard]] std::uint32_t class_value_of(SizeClass size_class) noexcept { return std::uint32_t{size_class.number}; }
+
+// The number of the class of a record, or zero for a record with no class.
+[[nodiscard]] std::uint32_t class_value_of(core::Option<SizeClass> size_class) noexcept {
+    for (SizeClass const known : size_class) {
+        return class_value_of(known);
+    }
+    return 0;
 }
 
 // The fatal texts of a give-back, out of its loop (the give-back of a run).
@@ -99,7 +105,7 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
                 address_of(release), heap_of(release), std::uint32_t{static_cast<std::uint16_t>(owner)});
 }
 
-[[noreturn]] CRUCIBLE_COLD void die_other_class(BadRelease release, SizeClass slab_class) noexcept {
+[[noreturn]] CRUCIBLE_COLD void die_other_class(BadRelease release, core::Option<SizeClass> slab_class) noexcept {
     core::fatal("foundation: a release gave the block at {} with the class {}, and its slab holds the class {}",
                 address_of(release), class_value_of(release.size_class), class_value_of(slab_class));
 }
@@ -130,11 +136,11 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     }
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
-    count_slow_path_(size_class);
+    count_slow_path_(core::Option<SizeClass>::some(size_class));
     // The envelopes of the inbox go back to their slabs first (the remote
-    // free).  The class zero names no envelope, so no word goes to a bin.
-    static_cast<void>(drain_linked_inbox_(SizeClass{}));
-    Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+    // free).  The drain wants no class, so no word goes to a bin.
+    static_cast<void>(drain_linked_inbox_(core::none));
+    Bin& bin = bins_[size_class.row().raw()];
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
@@ -158,11 +164,10 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
 }
 
 void HeapState::shrink_idle_bins_() noexcept {
-    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        bool const is_active =
-            active_classes_.test(ActiveClassIndex::check(std::size_t{value} - 1U).expect("a class lies in 1 to 64"));
-        if (is_active) continue;
-        Bin& bin = bins_[value];
+    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+        if (active_classes_.test(key)) continue;
+        SizeClass const size_class = SizeClass::of_key(key);
+        Bin& bin = bins_[size_class.row().raw()];
         auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         std::size_t const count =
@@ -172,8 +177,7 @@ void HeapState::shrink_idle_bins_() noexcept {
         // The older half lies next to empty_end, and it goes back with the
         // checks of the bin.  The newer half moves up to end at empty_end.
         // The run moves up, so the copy starts at its last word.
-        give_back_marked_(checks_of_(bin), SizeClass{core::wrapping_narrow<std::uint8_t>(value)}, empty_end - given,
-                          core::ElementCount{given});
+        give_back_marked_(checks_of_(bin), size_class, empty_end - given, core::ElementCount{given});
         std::size_t const kept = count - given;
         for (std::size_t index = kept; index-- > 0;) {
             top[given + index] = top[index];
@@ -189,15 +193,14 @@ void HeapState::shrink_idle_bins_() noexcept {
 
 void HeapState::flush_bins() noexcept {
     if (is_sentinel(*this)) return;
-    static_cast<void>(drain_linked_inbox_(SizeClass{}));
-    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        Bin& bin = bins_[value];
+    static_cast<void>(drain_linked_inbox_(core::none));
+    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+        SizeClass const size_class = SizeClass::of_key(key);
+        Bin& bin = bins_[size_class.row().raw()];
         auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         auto const count = static_cast<std::size_t>(empty_end - top);
-        if (count != 0)
-            give_back_marked_(checks_of_(bin), SizeClass{static_cast<std::uint8_t>(value)}, top,
-                              core::ElementCount{count});
+        if (count != 0) give_back_marked_(checks_of_(bin), size_class, top, core::ElementCount{count});
         // The bin is empty, and its head has no mark.
         bin.head = core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(bin.empty_end)
                        .expect("the end of a bin stack is 8 bytes past a word, so it has no mark bit");
@@ -236,13 +239,12 @@ void HeapState::give_back_marked_(detail::BlockChecks checks, SizeClass size_cla
 template <detail::BlockChecks Checks>
 void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class, AddressWord* first,
                                           core::ElementCount count) noexcept {
-    std::uint32_t const class_value = class_value_of(size_class);
     // A medium slab is the whole chunk: the record of its unit 0.
-    bool const is_small = class_value <= kLastSmallClass;
+    bool const is_small = slab_kind_of(size_class) == SlabKind::small;
     std::uint32_t const unit_mask = is_small ? ~std::uint32_t{0} : ~(kUnitsPerChunk - 1);
     // A copy of the facts of the class and of the heap, so the loop keeps
     // them in registers.
-    SlotFacts const facts = kSlotFacts.rows[class_value];
+    SlotFacts const facts = slot_facts_of(size_class);
     std::uint64_t const slot_bytes = facts.slot_bytes;
     std::uint64_t const slab_slots = facts.slab_slots;
     // The bytes from the first byte of a slab to the end of its last slot.
@@ -275,14 +277,14 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         // A unit with no built record holds no slab, so it holds no class.
         core::Option<SlabBuilt> built = ChunkVoucher::slab_of(heap.chunk_records_, ChunkVoucher::chunk_of(chunk), unit);
         if (built.is_none()) [[unlikely]] {
-            die_other_class(BadRelease{lead, self, size_class}, SizeClass{});
+            die_other_class(BadRelease{lead, self, size_class}, core::none);
         }
         SlabBuilt const slab = std::move(built).expect("the test above found the record of the slab");
         // The index of the record of the slab: the index of its chunk times
         // kUnitsPerChunk plus its unit, the unit 0 for a medium slab.
         std::uint32_t const number = slab.index().raw();
         auto const meta = records.at(slab);
-        if (meta->size_class() != size_class) [[unlikely]] {
+        if (!meta->holds_class(size_class)) [[unlikely]] {
             die_other_class(BadRelease{lead, self, size_class}, meta->size_class());
         }
         std::uint64_t const slab_address = window_base + (std::uint64_t{number} << kUnitShift);
@@ -351,7 +353,7 @@ void detail::GiveBackDoor::give_back_run_(HeapState& heap, SizeClass size_class,
         meta->set_free_count(SlabSlotCount{free_after});
         // A full slab is in no slab heap: the take of its last free slot was
         // an earlier call, so the record mint proves it detached here.
-        SlabHeap& partial = heap.partial_.heaps[class_value];
+        SlabHeap& partial = heap.partial_.heaps[size_class.row().raw()];
         if (free_after == slab_slots) {
             DetachedSlab detached =
                 free_before != 0 ? partial.remove(records, slab) : SlabHeap::prove_detached(records, slab);
@@ -389,16 +391,16 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         // A unit with no built record holds no run, so it holds no class.
         core::Option<SlabBuilt> built = ChunkVoucher::slab_of(chunk_records_, chunk_built, start);
         if (built.is_none()) [[unlikely]] {
-            die_other_class(release, SizeClass{});
+            die_other_class(release, core::none);
         }
         auto const run = slab_records_.at(std::move(built).expect("the test above found the record of the run"));
         auto const record = chunk_records_.at(chunk_built);
         ChunkRole const role = record->role();
         UnitMap const before = record->free_units();
-        if (run->size_class() != size_class) [[unlikely]] {
-            // The class zero at a free unit of a chunk of large runs names a run
-            // that a release gave back already.
-            bool const is_free_run = run->size_class() == SizeClass{} && role == ChunkRole::large_runs
+        if (!run->holds_class(size_class)) [[unlikely]] {
+            // No class at a free unit of a chunk of large runs names a run that
+            // a release gave back already.
+            bool const is_free_run = run->size_class().is_none() && role == ChunkRole::large_runs
                                   && ((static_cast<std::uint32_t>(before) >> start.raw()) & 1U) != 0;
             if (is_free_run) die_second_release(release);
             die_other_class(release, run->size_class());
@@ -409,7 +411,7 @@ void HeapState::give_back_large_(SizeClass size_class, AddressWord* first, core:
         std::uint32_t const bits = run_bits(start, units);
         CRUCIBLE_FATAL_INVARIANT(role == ChunkRole::large_runs);
         CRUCIBLE_FATAL_INVARIANT((static_cast<std::uint32_t>(before) & bits) == 0);
-        run->set_size_class(SizeClass{});
+        run->clear_size_class();
         UnitMap const after{static_cast<std::uint32_t>(before) | bits};
         record->set_free_units(after);
         file_large_chunk_(ChunkVoucher::slab_of(chunk_records_, chunk_built, kFirstUnit)

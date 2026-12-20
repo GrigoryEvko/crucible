@@ -601,9 +601,9 @@ using ::foundation::alloc::kMaxBlockBytes;
 // bins (the size classes of foundation/alloc/Layout.h).
 using ::foundation::alloc::bin_capacity;
 using ::foundation::alloc::class_for;
-using ::foundation::alloc::is_size_class;
 using ::foundation::alloc::kSizeClassCount;
 using ::foundation::alloc::SizeClass;
+using ::foundation::alloc::SizeClassKey;
 using ::foundation::alloc::slab_kind_of;
 using ::foundation::alloc::slab_slots;
 using ::foundation::alloc::SlabKind;

@@ -1155,12 +1155,12 @@ namespace {
 // load or store of the block and of head.
 [[gnu::used]] foundation::alloc::AddressWord heap_allocate(foundation::alloc::HeapState& heap) noexcept {
     return foundation::heap::RawHeap::allocate(foundation::effects::testing::test(), heap,
-                                               foundation::alloc::SizeClass{1});
+                                               foundation::alloc::SizeClass::constant<1>());
 }
 
 [[gnu::used]] void heap_release(foundation::alloc::HeapState& heap, foundation::alloc::AddressWord block) noexcept {
-    foundation::heap::RawHeap::release(foundation::effects::testing::test(), heap, foundation::alloc::SizeClass{1},
-                                       block);
+    foundation::heap::RawHeap::release(foundation::effects::testing::test(), heap,
+                                       foundation::alloc::SizeClass::constant<1>(), block);
 }
 
 // A loop of pairs in the body of a scope of the heap of the thread: the read
@@ -1171,7 +1171,7 @@ namespace {
     return foundation::heap::mint_heap_scope(foundation::effects::testing::test().alloc, [pairs](auto& scope) noexcept {
         std::uint64_t sum = 0;
         for (std::uint32_t index = 0; index < pairs; ++index) {
-            auto block = scope.template allocate<foundation::alloc::SizeClass{1}>();
+            auto block = scope.template allocate<foundation::alloc::SizeClass::constant<1>()>();
             sum += static_cast<std::uint64_t>(block.address());
             scope.release(std::move(block));
         }
@@ -2892,10 +2892,10 @@ struct RawHeapState final {
     std::uint64_t sum = 0;
     for (std::uint32_t index = 0; index < pairs; ++index) {
         foundation::alloc::AddressWord const block = foundation::heap::RawHeap::allocate(
-            foundation::effects::testing::test(), *heap, foundation::alloc::SizeClass{1});
+            foundation::effects::testing::test(), *heap, foundation::alloc::SizeClass::constant<1>());
         sum += static_cast<std::uint64_t>(block);
-        foundation::heap::RawHeap::release(foundation::effects::testing::test(), *heap, foundation::alloc::SizeClass{1},
-                                           block);
+        foundation::heap::RawHeap::release(foundation::effects::testing::test(), *heap,
+                                           foundation::alloc::SizeClass::constant<1>(), block);
     }
     return sum;
 }

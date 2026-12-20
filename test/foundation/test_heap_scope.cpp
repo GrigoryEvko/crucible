@@ -64,11 +64,11 @@ void scope_gives_and_takes_blocks(TestRunnerCtx const& test) {
         bool const was_sentinel = alloc::is_sentinel(alloc::current_heap());
         return heap::mint_heap_scope(
             ::foundation::effects::testing::test().alloc, [was_sentinel](auto& scope) noexcept {
-                auto first = scope.template allocate<alloc::SizeClass{1}>();
-                auto eighth = scope.template allocate<alloc::SizeClass{8}>();
-                auto small_last = scope.template allocate<alloc::SizeClass{32}>();
-                auto medium_first = scope.template allocate<alloc::SizeClass{33}>();
-                auto medium_last = scope.template allocate<alloc::SizeClass{52}>();
+                auto first = scope.template allocate<alloc::SizeClass::constant<1>()>();
+                auto eighth = scope.template allocate<alloc::SizeClass::constant<8>()>();
+                auto small_last = scope.template allocate<alloc::SizeClass::constant<32>()>();
+                auto medium_first = scope.template allocate<alloc::SizeClass::constant<33>()>();
+                auto medium_last = scope.template allocate<alloc::SizeClass::constant<52>()>();
                 bool const are_own = is_own_block(first.address()) && is_own_block(eighth.address())
                                   && is_own_block(small_last.address()) && is_own_block(medium_first.address())
                                   && is_own_block(medium_last.address());
@@ -93,14 +93,14 @@ void scope_gives_and_takes_blocks(TestRunnerCtx const& test) {
 void two_scopes_name_one_heap(TestRunnerCtx const& test) {
     std::uint16_t const first_entry =
         heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-            auto block = scope.template allocate<alloc::SizeClass{4}>();
+            auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
             auto const entry = static_cast<std::uint16_t>(alloc::current_heap().chunk_map().owner_of(block.address()));
             scope.release(std::move(block));
             return entry;
         });
     std::uint16_t const second_entry =
         heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-            auto block = scope.template allocate<alloc::SizeClass{4}>();
+            auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
             auto const entry = static_cast<std::uint16_t>(alloc::current_heap().chunk_map().owner_of(block.address()));
             scope.release(std::move(block));
             return entry;
@@ -160,7 +160,7 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         [] noexcept {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
-                    auto block = scope.template allocate<alloc::SizeClass{4}>();
+                    auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[parameters-get-block]: two parameters get one block, so a release ends the process")
                     release_twice(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -172,7 +172,7 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         [] noexcept {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
-                    auto block = scope.template allocate<alloc::SizeClass{4}>();
+                    auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
                     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[old-name-block-ends-process]: two parameters get one block, so a release ends the process")
                     release_the_old_name(scope, block, block);
                     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -184,8 +184,8 @@ void old_name_of_a_block_ends_the_process(TestRunnerCtx const& test) {
         [] noexcept {
             static_cast<
                 void>(heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
-                auto block = scope.template allocate<alloc::SizeClass{4}>();
-                auto target = scope.template allocate<alloc::SizeClass{4}>();
+                auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
+                auto target = scope.template allocate<alloc::SizeClass::constant<4>()>();
                 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[heap-scope-parameters-get-block]: two parameters get one block, so a release ends the process")
                 release_the_old_name_after_an_assignment(scope, block, block, target);
                 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -205,8 +205,8 @@ void block_at_address_zero_ends_the_process(TestRunnerCtx const& test) {
         [] noexcept {
             static_cast<void>(
                 heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-                    release_raw(alloc::current_heap(), alloc::SizeClass{4}, alloc::AddressWord{});
-                    auto block = scope.template allocate<alloc::SizeClass{4}>();
+                    release_raw(alloc::current_heap(), alloc::SizeClass::constant<4>(), alloc::AddressWord{});
+                    auto block = scope.template allocate<alloc::SizeClass::constant<4>()>();
                     scope.release(std::move(block));
                     return 0;
                 }));
@@ -219,14 +219,14 @@ void block_at_address_zero_ends_the_process(TestRunnerCtx const& test) {
 // that a scope holds at one time have two addresses.
 void moved_block_releases(TestRunnerCtx const& test) {
     bool const is_sound = heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-        auto first = scope.template allocate<alloc::SizeClass{4}>();
-        auto second = scope.template allocate<alloc::SizeClass{4}>();
+        auto first = scope.template allocate<alloc::SizeClass::constant<4>()>();
+        auto second = scope.template allocate<alloc::SizeClass::constant<4>()>();
         bool const are_apart = first.address() != second.address();
         alloc::AddressWord const address = first.address();
         auto moved = std::move(first);
         bool const is_kept = moved.address() == address;
         scope.release(std::move(moved));
-        auto again = scope.template allocate<alloc::SizeClass{4}>();
+        auto again = scope.template allocate<alloc::SizeClass::constant<4>()>();
         bool const is_reused = again.address() == address;
         scope.release(std::move(again));
         scope.release(std::move(second));
@@ -246,7 +246,7 @@ constexpr std::size_t kMostWords = 256;
 void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         return heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept {
-            constexpr alloc::SizeClass kClass{4};
+            constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<4>();
             alloc::HeapState& state = alloc::current_heap();
             auto block = scope.template allocate<kClass>();
             scope.release(std::move(block));
@@ -278,7 +278,7 @@ void erased_mark_follows_the_releases(TestRunnerCtx const& test) {
 // The class of the chain of local blocks, its bin capacity, and the local
 // releases of the chain: one bin and a half, so the second flush gives back
 // the half that the first flush kept.
-constexpr alloc::SizeClass kChainClass{2};
+constexpr alloc::SizeClass kChainClass = alloc::SizeClass::constant<2>();
 constexpr std::size_t kChainCapacity = alloc::bin_capacity(kChainClass);
 constexpr std::size_t kChainBlocks = 3 * kChainCapacity / 2;
 

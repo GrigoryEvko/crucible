@@ -12,7 +12,7 @@ int main() {
     auto const context = ::foundation::effects::testing::test();
     return ::foundation::heap::mint_heap_scope(context.alloc, [&](auto& outer) noexcept {
         return ::foundation::heap::mint_heap_scope(context.alloc, [&](auto& inner) noexcept {
-            auto block = outer.template allocate<::foundation::alloc::SizeClass{1}>();
+            auto block = outer.template allocate<::foundation::alloc::SizeClass::constant<1>()>();
             inner.release(std::move(block));
             return 0;
         });

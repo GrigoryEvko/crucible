@@ -76,12 +76,12 @@ static_assert(detail::kBinStacks.first[33] - detail::kBinStacks.first[9] == 632)
 static_assert(detail::kBinStacks.first[kSizeClassCount + 1] == 1720 && kBinStackBytes == 13760);
 
 // The classes with a slab are 1 to 52.
-static_assert(is_slab_class(SizeClass{1}) && is_slab_class(SizeClass{52}));
-static_assert(!is_slab_class(SizeClass{0}) && !is_slab_class(SizeClass{53}));
+static_assert(is_slab_class(SizeClass::constant<1>()) && is_slab_class(SizeClass::constant<52>()));
+static_assert(!is_slab_class(SizeClass::constant<53>()));
 
 // The classes of the large runs are 53 to 64.
-static_assert(is_large_class(SizeClass{53}) && is_large_class(SizeClass{64}));
-static_assert(!is_large_class(SizeClass{52}) && !is_large_class(SizeClass{65}));
+static_assert(is_large_class(SizeClass::constant<53>()) && is_large_class(SizeClass::constant<64>()));
+static_assert(!is_large_class(SizeClass::constant<52>()));
 
 // A heap state and its bin stacks fit the slot of the heap table.
 static_assert(sizeof(HeapState) + kBinStackBytes <= std::size_t{20} << 10);

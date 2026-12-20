@@ -80,7 +80,7 @@ void release_needs_each_slot_free(TestRunnerCtx const& test) {
     alloc::HeapId const heap{3};
     alloc::OwnedChunk const owned = start_next_chunk(source, heap);
     alloc::ChunkBuilt const chunk_built = alloc::ChunkVoucher::chunk_of(owned);
-    alloc::SizeClass const size_class{3};
+    alloc::SizeClass const size_class = alloc::SizeClass::constant<3>();
     auto const slab = source.slab_view().at(
         source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}).expect("the kernel commits the slab"));
     slab->set_size_class(size_class);
@@ -111,8 +111,8 @@ void unit_with_no_class_counts_free(TestRunnerCtx const& test) {
         source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}).expect("the kernel commits the slab"));
     auto const named = source.slab_view().at(
         source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<1>{}}).expect("the kernel commits the slab"));
-    CRUCIBLE_TEST_ASSERT(test, !alloc::is_size_class(unnamed->size_class()) && unnamed->free_count().raw() == 0);
-    alloc::SizeClass const size_class{5};
+    CRUCIBLE_TEST_ASSERT(test, unnamed->size_class().is_none() && unnamed->free_count().raw() == 0);
+    alloc::SizeClass const size_class = alloc::SizeClass::constant<5>();
     std::uint32_t const slots = alloc::slab_slots(size_class);
     named->set_size_class(size_class);
     named->set_free_count(alloc::SlabSlotCount{core::wrapping_narrow<std::uint16_t>(slots - 1)});

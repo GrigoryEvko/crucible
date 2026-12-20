@@ -84,6 +84,19 @@ static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_non
               && SlabMeta{}.heap_mark() == SlabHeapId::none);
 static_assert(sizeof(SlabHeapId) == 1 && static_cast<std::uint8_t>(SlabHeapId::none) == 0);
 
+// A record holds the class that set_size_class wrote, and no other class.
+// A record with no class, or a record after clear_size_class, holds none.
+static_assert([] consteval {
+    SlabMeta meta{};
+    bool const is_empty_held = meta.holds_class(SizeClass::constant<1>());
+    meta.set_size_class(SizeClass::constant<9>());
+    bool const is_written_held = meta.holds_class(SizeClass::constant<9>());
+    bool const is_other_held = meta.holds_class(SizeClass::constant<10>());
+    meta.clear_size_class();
+    bool const is_cleared_held = meta.holds_class(SizeClass::constant<9>());
+    return !is_empty_held && is_written_held && !is_other_held && !is_cleared_held;
+}());
+
 // Only SlabHeap writes the mark of a record.
 template <class Meta>
 concept WritesHeapMark = requires(Meta& meta) { meta.set_heap_mark(SlabHeapId{1}); };
@@ -101,10 +114,11 @@ static_assert(ChunkView::kStride == kChunkMetaBytes && SlabView::kStride == kSla
 // The slot of an offset: the first byte of a slot gives its index, a byte
 // inside a slot and the first byte past the slots of a slab give none, and
 // the reciprocal of each class fits the bound of its proof.
-static_assert(slot_at(SizeClass{9}, core::ByteCount{320}).value_or(SlabSlotIndex{core::StaticIndex<0>{}}).raw() == 2);
-static_assert(slot_at(SizeClass{9}, core::ByteCount{321}).is_none());
-static_assert(slot_at(SizeClass{9}, core::ByteCount{409 * 160}).is_none());
-static_assert(slot_at(SizeClass{1}, core::ByteCount{kSlabUnitBytes - 16}).is_some());
+static_assert(
+    slot_at(SizeClass::constant<9>(), core::ByteCount{320}).value_or(SlabSlotIndex{core::StaticIndex<0>{}}).raw() == 2);
+static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{321}).is_none());
+static_assert(slot_at(SizeClass::constant<9>(), core::ByteCount{409 * 160}).is_none());
+static_assert(slot_at(SizeClass::constant<1>(), core::ByteCount{kSlabUnitBytes - 16}).is_some());
 static_assert(detail::kSlotFacts.rows[1].reciprocal == (std::uint64_t{1} << 43));
 // The bounds of the proof: c <= 2^43, so a product of an offset below one
 // chunk fits 64 bits, and c > 2^26 for a slot below one chunk, else c <= 2^26.

@@ -384,8 +384,9 @@ bool ChunkSource::holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) c
         // A unit whose record names no class has no bitmap, and it holds no
         // block.  The slots of a class come from the table of the slot facts,
         // as the refill reads them.
-        if (!is_size_class(record->size_class())) continue;
-        std::uint32_t const slots = detail::kSlotFacts.rows[static_cast<std::uint8_t>(record->size_class())].slab_slots;
+        core::Option<SizeClass> const size_class = record->size_class();
+        if (size_class.is_none()) continue;
+        std::uint32_t const slots = detail::slot_facts_of(size_class).slab_slots;
         if (std::uint32_t{record->free_count().raw()} != slots) return false;
     }
     return true;

@@ -9,7 +9,7 @@
 int main() {
     auto const context = ::foundation::effects::testing::test();
     auto block = ::foundation::heap::mint_heap_scope(context.alloc, [](auto& scope) noexcept {
-        return scope.template allocate<::foundation::alloc::SizeClass{1}>();
+        return scope.template allocate<::foundation::alloc::SizeClass::constant<1>()>();
     });
     static_cast<void>(block.address());
     return 0;

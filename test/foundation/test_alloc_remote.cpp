@@ -94,7 +94,8 @@ constexpr std::size_t kOwnerDrains = 2000;
 using BlockIndex = core::Index<kBlocks>;
 
 [[nodiscard]] alloc::SizeClass class_of(std::size_t value) noexcept {
-    return alloc::SizeClass{::fixy::narrow<std::uint8_t>(value).expect("a class of the test lies below 256")};
+    return alloc::SizeClass::check(::fixy::narrow<std::uint8_t>(value).expect("a class of the test lies below 256"))
+        .expect("a class of the test lies in 1 to 64");
 }
 
 // The class of the block at the position: the classes 1 to kClasses in turn.

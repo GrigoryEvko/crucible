@@ -124,7 +124,7 @@ struct RemoteDoor {
     // gives back, else a fresh one of the envelope table.  Complexity: O(1)
     // with a spare, else the drain of the inbox.
     [[nodiscard]] static EnvelopeBuilt take_spare(HeapState& heap) noexcept {
-        if (heap.spare_head_.link().is_none()) static_cast<void>(heap.drain_linked_inbox_(SizeClass{}));
+        if (heap.spare_head_.link().is_none()) static_cast<void>(heap.drain_linked_inbox_(core::none));
         SpareHead const head = heap.spare_head_;
         core::Option<EnvelopeBuilt> top = head.link().built();
         if (top.is_none()) return claim_envelope_();
@@ -174,7 +174,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     // A child of a fork with no hook repairs before its first post, so the
     // post knows the sealed heaps.
     detail::repair_after_fork_();
-    count_slow_path_(SizeClass{});
+    count_slow_path_(core::none);
     if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
         die_outside_window(block, self_);
     }
@@ -202,11 +202,11 @@ void HeapState::flush_outbox() noexcept {
     CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
 }
 
-void HeapState::tick_(SizeClass active) noexcept {
+void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     // The tick posts first, so the drain can keep the spares that the posts
     // need next.
     if (open_envelopes_ != 0) flush_outbox();
-    static_cast<void>(drain_linked_inbox_(SizeClass{}));
+    static_cast<void>(drain_linked_inbox_(core::none));
     shrink_idle_bins_();
     active_classes_.clear();
     note_active_(active);
@@ -220,7 +220,7 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
     return OutboxFlushed{};
 }
 
-void HeapState::give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::size_t& filled) noexcept {
+void HeapState::give_back_envelope_(EnvelopeLease lease, core::Option<SizeClass> wanted, std::size_t& filled) noexcept {
     // An envelope that came back from the owner of its words holds none.
     if (lease->key.is_none()) {
         detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
@@ -231,16 +231,16 @@ void HeapState::give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::
     // at most kEnvelopeBlocks words, so its class indexes the tables of the
     // classes and its count stays in its words.
     CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
-    SizeClass const size_class = class_of_key(envelope.key);
+    SizeClass const size_class = class_of_key(envelope.key).expect("the key of a host envelope names a class");
     std::size_t const count = envelope.count.raw();
     auto* const words =
         __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
     std::size_t put = 0;
-    if (size_class == wanted) {
+    if (wanted == core::Option<SizeClass>::some(size_class)) {
         // The bin of the class is empty, and its words fill from its end down
         // to the half of the bin, as a refill does, so the next releases find
         // room.
-        Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        Bin const& bin = bins_[size_class.row().raw()];
         std::size_t const room =
             (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2 - filled;
         put = count < room ? count : room;
@@ -256,7 +256,7 @@ void HeapState::give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::
     detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
 }
 
-core::ElementCount HeapState::drain_inbox_(SizeClass wanted) noexcept {
+core::ElementCount HeapState::drain_inbox_(core::Option<SizeClass> wanted) noexcept {
     std::size_t filled = 0;
     HeapInboxConsumer consumer{};
     bool is_taken = true;
@@ -279,7 +279,7 @@ void HeapState::reset_inbox_after_fork_() noexcept {
     while (is_taken) {
         is_taken = inbox_.queue_.take(consumer).match(
             [this, &filled](EnvelopeLease lease) noexcept {
-                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), SizeClass{}, filled);
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), core::none, filled);
                 return true;
             },
             [&miss](core::MpscMiss seen) noexcept {
@@ -291,7 +291,7 @@ void HeapState::reset_inbox_after_fork_() noexcept {
     // No producer of the child stores the missing link, so the inbox gives
     // its two named ends back and starts empty.
     inbox_.queue_.abandon_after_fork(consumer, [this, &filled](EnvelopeLease lease) noexcept {
-        give_back_envelope_(static_cast<EnvelopeLease&&>(lease), SizeClass{}, filled);
+        give_back_envelope_(static_cast<EnvelopeLease&&>(lease), core::none, filled);
     });
 }
 

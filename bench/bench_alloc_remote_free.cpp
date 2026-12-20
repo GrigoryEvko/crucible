@@ -63,7 +63,7 @@ namespace core = ::foundation::core;
 // block: 16 bytes (the rows).
 constexpr std::size_t kBatch = 1024;
 constexpr std::size_t kRounds = 1024;
-constexpr alloc::SizeClass kClass{1};
+constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<1>();
 
 using BatchIndex = core::Index<kBatch>;
 using RoundIndex = core::Index<kRounds>;

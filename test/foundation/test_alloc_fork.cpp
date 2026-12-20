@@ -111,7 +111,7 @@ void wiped_canary_repairs_at_the_next_claim(TestRunnerCtx const& test) {
 }
 
 // The class of the block of the test of a sealed heap.
-constexpr alloc::SizeClass kClass{4};
+constexpr alloc::SizeClass kClass = alloc::SizeClass::constant<4>();
 
 // Takes one block on a thread of the thread door, which ends, so the block
 // stays taken in a heap on the orphan stack of its node.

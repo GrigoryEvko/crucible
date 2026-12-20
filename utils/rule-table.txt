@@ -1018,7 +1018,10 @@ witness <foundation/alloc/Window.h> private | foundation::alloc::Window | founda
 witness <foundation/alloc/ReservedRing.h> private | foundation::alloc::ReservedRing<int, int> | foundation::alloc::ReservedRing<int, int>{forge::rvalue<foundation::os::Reservation>(), forge::lvalue<foundation::os::CommittedRange>(), foundation::alloc::RingRecords{std::uint64_t{1024}}, foundation::alloc::RingRecords{std::uint64_t{256}}}
 # A block of a heap scope names one block that the heap of the scope gave.
 # Only allocate of the scope builds one.
-witness <foundation/heap/HeapScope.h> private | foundation::heap::LocalBlock<foundation::alloc::SizeClass{1}, forge::brand> | foundation::heap::LocalBlock<foundation::alloc::SizeClass{1}, forge::brand>{forge::rvalue<foundation::alloc::AddressWord>()}
+witness <foundation/heap/HeapScope.h> private | foundation::heap::LocalBlock<foundation::alloc::SizeClass::constant<1>(), forge::brand> | foundation::heap::LocalBlock<foundation::alloc::SizeClass::constant<1>(), forge::brand>{forge::rvalue<foundation::alloc::AddressWord>()}
+# A size class holds a number of 1 to 64.  Only its doors check, constant
+# and of_key build one, so no number past 64 becomes a class.
+witness <foundation/alloc/Layout.h> private | foundation::alloc::SizeClass | foundation::alloc::SizeClass{forge::rvalue<std::uint8_t>()}
 # A thread slot names the slot that the calling thread holds, and its key
 # names the live generation of that slot.  Only the doors of the slot table
 # build them.  A slot offset names a run of the map of the cells, which only

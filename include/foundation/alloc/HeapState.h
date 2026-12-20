@@ -281,10 +281,9 @@ using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
 // The slow paths of a heap from one tick to the next (the ticks).
 inline constexpr std::uint64_t kHeapTickPeriod = 1024;
 
-// The classes of a heap with a refill or a flush in the period of a tick: the
-// key of class c is c - 1, below kSizeClassCount (the ticks).
-using ActiveClassIndex = ::foundation::core::Index<kSizeClassCount>;
-using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, ActiveClassIndex>;
+// The classes of a heap with a refill or a flush in the period of a tick, at
+// the key of each class (the ticks).
+using ActiveClasses = ::foundation::core::BitSet<kSizeClassCount, SizeClassKey>;
 
 // The node of a heap: the index of a NUMA node, the index_type of NumaNodeId
 // of foundation/os/NumaNode.h, whose count kMaxNumaNodes the check file of
@@ -470,8 +469,10 @@ struct BinStackLayout final {
 
 [[nodiscard]] consteval BinStackLayout build_bin_stacks_() noexcept {
     BinStackLayout layout{};
-    for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-        layout.first[value + 1] = layout.first[value] + bin_capacity(SizeClass{static_cast<std::uint8_t>(value)});
+    for (SizeClassKey const key : ::foundation::core::IndexRange<kSizeClassCount>{}) {
+        SizeClass const size_class = SizeClass::of_key(key);
+        std::size_t const row = size_class.row().raw();
+        layout.first[row + 1] = layout.first[row] + bin_capacity(size_class);
     }
     return layout;
 }
@@ -486,12 +487,12 @@ inline constexpr std::size_t kBinStackBytes = std::size_t{detail::kBinStacks.fir
 // True for a class with a slab, 1 to 52: the classes that the bitmaps of the
 // slabs serve.
 [[nodiscard]] constexpr bool is_slab_class(SizeClass size_class) noexcept {
-    return is_size_class(size_class) && static_cast<std::uint8_t>(size_class) <= kLastMediumClass;
+    return size_class.number <= kLastMediumClass;
 }
 
 // True for a class of the large runs, 53 to 64 (the large runs).
 [[nodiscard]] constexpr bool is_large_class(SizeClass size_class) noexcept {
-    return is_size_class(size_class) && static_cast<std::uint8_t>(size_class) > kLastMediumClass;
+    return size_class.number > kLastMediumClass;
 }
 
 // The counts of one heap (the census).
@@ -611,8 +612,7 @@ public:
     // The blocks in the bin of the class (the bins).  Only the owner thread
     // reads it.  Complexity: two loads and one subtraction.
     [[nodiscard]] ::foundation::core::ElementCount bin_blocks(SizeClass size_class) const noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
-        Bin const& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        Bin const& bin = bins_[size_class.row().raw()];
         return ::foundation::core::ElementCount{(bin.empty_end - bin.head.address()) / sizeof(AddressWord)};
     }
 
@@ -659,12 +659,10 @@ private:
 
     // One block of a class with a slab, from the bin of the class (the fast
     // paths).  Complexity: O(1), seven instructions with a constant class.  An
-    // empty bin takes the cold refill.  The check of the class is a fatal
-    // invariant, because the cold bodies of the static library call the fast
-    // paths, and it folds away for a constant class.
+    // empty bin takes the cold refill.  The type of the class proves its row,
+    // so the subscript needs no check.
     [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
-        Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        Bin& bin = bins_[size_class.row().raw()];
         detail::BinHead const head = bin.head;
         if (head.word() >= bin.empty_end) [[unlikely]] {
             return refill_(size_class);
@@ -684,9 +682,8 @@ private:
     // one more on aarch64 for the tag.  A full bin takes the flush, which sets
     // the mark after its sentinel test.
     [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         AddressWord const word = strip_tag(block);
-        Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        Bin& bin = bins_[size_class.row().raw()];
         detail::BinHead const head = bin.head;
         if (head.word() <= bin.full_limit) [[unlikely]] {
             flush_(size_class, word, detail::ReleaseKind::erased);
@@ -712,7 +709,6 @@ private:
     // envelopes read the address alone.  Complexity: O(1); the window test,
     // the owner test, then the release or the store of one word.
     [[gnu::always_inline]] void release_any(SizeClass size_class, AddressWord block) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
         AddressWord const word = strip_tag(block);
         if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) [[unlikely]] {
             post_and_open_(size_class, word);
@@ -757,9 +753,8 @@ private:
     // (the ticks).  Each slow path of a claimed heap calls it first.
     // Complexity: O(1) between two ticks.
     // The class of the slow path, a refill or a flush of its bin, is active
-    // in the period of the tick.  A post names the class zero, which names no
-    // class.
-    void count_slow_path_(SizeClass active) noexcept {
+    // in the period of the tick.  A post names no class.
+    void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
         note_active_(active);
         ticks_ = ticks_.advanced(std::uint64_t{1});
         if (ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
@@ -767,12 +762,12 @@ private:
         }
     }
 
-    // Puts the class into the active classes of the period, unless it is the
-    // class zero.  Complexity: O(1).
-    void note_active_(SizeClass active) noexcept {
-        std::uint8_t const value = static_cast<std::uint8_t>(active);
-        if (value == 0) return;
-        active_classes_.set(ActiveClassIndex::check(std::size_t{value} - 1U).expect("a class lies in 1 to 64"));
+    // Puts the class, when there is one, into the active classes of the
+    // period, at its key.  Complexity: O(1).
+    void note_active_(::foundation::core::Option<SizeClass> active) noexcept {
+        for (SizeClass const size_class : active) {
+            active_classes_.set(size_class.key());
+        }
     }
 
     // The tick (Remote.cpp): posts each open envelope of the outbox, drains
@@ -780,7 +775,7 @@ private:
     // new period with the active class alone.  It reads no clock and issues
     // no system call.  Complexity: O(kOutboxSlots), O(n) for n words of the
     // inbox, and O(m) for m blocks of the idle bins.
-    [[gnu::cold, gnu::noinline]] void tick_(SizeClass active) noexcept;
+    [[gnu::cold, gnu::noinline]] void tick_(::foundation::core::Option<SizeClass> active) noexcept;
 
     // Gives the older half of the blocks of each bin whose class had no
     // refill and no flush in the period back to their slabs (Flush.cpp, the
@@ -790,18 +785,20 @@ private:
     void shrink_idle_bins_() noexcept;
 
     // Gives each envelope of the inbox back (Remote.cpp).  An envelope of the
-    // class wanted fills the empty bin of the class first, with the erased
+    // class wanted, when the caller names one, fills the empty bin of the
+    // class first, with the erased
     // mark, and gives the count of the words that it put there.  Each other
     // word goes back to its slab with the checks of each block.  An empty
     // envelope stays as a spare of this heap, or goes back to its origin when
     // this heap holds kKeptEnvelopes spares (the return).  The drain stops at
     // a missing link of the inbox and returns.  Complexity: O(n) for n words.
-    [[nodiscard]] ::foundation::core::ElementCount drain_inbox_(SizeClass wanted) noexcept;
+    [[nodiscard]] ::foundation::core::ElementCount drain_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept;
 
     // Gives one drained envelope back, as the drain does (Remote.cpp): its
     // words of the class wanted fill the empty bin of the class from FILLED
     // on, and FILLED counts them.  Complexity: O(n) for n words.
-    void give_back_envelope_(EnvelopeLease lease, SizeClass wanted, std::size_t& filled) noexcept;
+    void give_back_envelope_(EnvelopeLease lease, ::foundation::core::Option<SizeClass> wanted,
+                             std::size_t& filled) noexcept;
 
     // The inbox after a fork (the repair after a fork of
     // foundation/alloc/Root.h): drains the inbox, and when the drain ends at
@@ -816,7 +813,8 @@ private:
     // The drain of the inbox when it has a linked envelope, else zero with
     // two loads and no call (the remote free).  The refill and the flush
     // call it each time.
-    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount drain_linked_inbox_(SizeClass wanted) noexcept {
+    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
+    drain_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
         HeapInboxConsumer consumer{};
         if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
             return ::foundation::core::ElementCount{std::size_t{0}};
@@ -842,8 +840,7 @@ private:
     // is.  Only LocalBlockDoor calls it.  Complexity: O(1), seven
     // instructions with a constant class.
     [[gnu::always_inline]] void release_local_(SizeClass size_class, AddressWord block) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_size_class(size_class));
-        Bin& bin = bins_[static_cast<std::uint8_t>(size_class)];
+        Bin& bin = bins_[size_class.row().raw()];
         detail::BinHead const head = bin.head;
         if (head.word() <= bin.full_limit) [[unlikely]] {
             flush_(size_class, block, detail::ReleaseKind::local);

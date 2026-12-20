@@ -112,15 +112,21 @@ static_assert(!::foundation::lifetime::ImplicitLifetimeThroughout<Layout>);
 
 namespace layout_check {
 
-[[nodiscard]] consteval SizeClass class_at(std::uint8_t value) { return SizeClass{value}; }
+[[nodiscard]] consteval SizeClass class_at(std::uint8_t value) {
+    return SizeClass::check(value).expect("a check names a class of 1 to 64");
+}
 
 [[nodiscard]] consteval std::size_t slot_at(std::uint8_t value) { return slot_bytes(class_at(value)).raw(); }
 
-// The class of a layout of bytes at the alignment, or 0 for none.
+// The number of the class of a layout of bytes at the alignment, or 0 for
+// none.
 [[nodiscard]] consteval std::uint8_t class_value_for(std::size_t bytes, std::size_t alignment) {
-    core::Option<SizeClass> found =
+    core::Option<SizeClass> const found =
         class_for(mint_layout(core::ByteCount{bytes}, Alignment{alignment}).expect("a check gives a layout"));
-    return static_cast<std::uint8_t>(static_cast<core::Option<SizeClass>&&>(found).value_or(SizeClass{0}));
+    for (SizeClass const size_class : found) {
+        return size_class.number;
+    }
+    return 0;
 }
 
 // Each class holds its slot and not one byte more, and the next class takes
@@ -163,13 +169,13 @@ namespace layout_check {
 
 }  // namespace layout_check
 
-static_assert(slot_bytes(SizeClass{1}).raw() == 16);
-static_assert(slot_bytes(SizeClass{8}).raw() == 128);
-static_assert(slot_bytes(SizeClass{9}).raw() == 160);
-static_assert(slot_bytes(SizeClass{12}).raw() == 256);
-static_assert(slot_bytes(SizeClass{32}).raw() == 8192);
-static_assert(slot_bytes(SizeClass{52}).raw() == 256 * 1024);
-static_assert(slot_bytes(SizeClass{64}).raw() == kLargestSlotBytes);
+static_assert(slot_bytes(SizeClass::constant<1>()).raw() == 16);
+static_assert(slot_bytes(SizeClass::constant<8>()).raw() == 128);
+static_assert(slot_bytes(SizeClass::constant<9>()).raw() == 160);
+static_assert(slot_bytes(SizeClass::constant<12>()).raw() == 256);
+static_assert(slot_bytes(SizeClass::constant<32>()).raw() == 8192);
+static_assert(slot_bytes(SizeClass::constant<52>()).raw() == 256 * 1024);
+static_assert(slot_bytes(SizeClass::constant<64>()).raw() == kLargestSlotBytes);
 static_assert(layout_check::classes_hold_their_bounds());
 static_assert(layout_check::classes_hold_each_alignment());
 
@@ -179,31 +185,97 @@ static_assert(layout_check::class_value_for(16, kLargestSlotBytes * 2) == 0);
 static_assert(layout_check::class_value_for(1, 1) == 1);
 static_assert(layout_check::class_value_for(1, 64) == 4);
 
+// Each door refuses 0 and 65.  constant refuses them at compile time, the
+// decode gives none, of_key takes only an Index<64>, whose own doors refuse
+// the key of 65, and no number converts or assigns to a class.
+template <std::int64_t Number>
+concept BuildsConstantClass = requires { SizeClass::constant<Number>(); };
+static_assert(!BuildsConstantClass<0> && !BuildsConstantClass<65> && !BuildsConstantClass<-1>);
+static_assert(BuildsConstantClass<1> && BuildsConstantClass<64>);
+static_assert(SizeClass::check(0).is_none() && SizeClass::check(65).is_none());
+static_assert(SizeClassKey::check(64).is_none() && !std::is_constructible_v<SizeClassKey, std::uint8_t>);
+static_assert(SizeClass::of_key(SizeClassKey::check(0).expect("a key")).number == 1);
+static_assert(SizeClass::of_key(SizeClassKey::check(63).expect("a key")).number == 64);
+static_assert(!std::is_assignable_v<SizeClass&, std::uint8_t> && !std::is_convertible_v<std::uint8_t, SizeClass>);
+static_assert([] consteval {
+    for (std::uint32_t raw = 0; raw <= 255; ++raw) {
+        bool const is_class = raw >= 1 && raw <= kSizeClassCount;
+        if (SizeClass::check(core::wrapping_narrow<std::uint8_t>(raw)).is_some() != is_class) return false;
+    }
+    return true;
+}());
+
+// The decode of a byte gives the classes 1 to 64 and no other, and the key and
+// the row of a class are its number less one and its number.
+static_assert(SizeClass::check(0).is_none() && SizeClass::check(65).is_none() && SizeClass::check(255).is_none());
+static_assert(SizeClass::check(1).is_some() && SizeClass::check(64).is_some());
+static_assert(SizeClass::constant<1>().key().raw() == 0 && SizeClass::constant<64>().key().raw() == 63);
+static_assert(SizeClass::constant<1>().row().raw() == 1 && SizeClass::constant<64>().row().raw() == 64);
+static_assert(SizeClass::of_key(SizeClass::constant<17>().key()) == SizeClass::constant<17>());
+
+// A class is a template argument, one byte, and its Option is one byte with
+// the niche zero.  The byte is const and the seal refuses a bit cast, so no
+// number past 64 becomes a class, and the assignment builds the other class
+// in place.
+template <SizeClass Class>
+struct ClassArgument final {
+    static constexpr std::uint8_t number = Class.number;
+};
+static_assert(ClassArgument<SizeClass::constant<9>()>::number == 9);
+static_assert(sizeof(SizeClass) == 1 && sizeof(core::Option<SizeClass>) == 1);
+static_assert(!std::is_trivially_copyable_v<SizeClass> && !std::is_aggregate_v<SizeClass>);
+static_assert(!std::is_constructible_v<SizeClass, std::uint8_t> && !std::is_default_constructible_v<SizeClass>);
+static_assert(std::is_nothrow_copy_assignable_v<SizeClass> && std::is_final_v<SizeClass>);
+static_assert(std::is_trivially_copy_constructible_v<SizeClass> && std::is_trivially_destructible_v<SizeClass>);
+static_assert([] consteval {
+    SizeClass held = SizeClass::constant<3>();
+    held = SizeClass::constant<40>();
+    return held.number;
+}() == 40);
+// A self-assignment keeps the class: the byte goes into a local before the
+// class is built again.
+static_assert([] consteval {
+    SizeClass held = SizeClass::constant<11>();
+    SizeClass const& same = held;
+    held = same;
+    return held.number;
+}() == 11);
+
+// An Option of a class is the niche form: one byte, whose empty value no
+// class of 1 to 64 holds, so the empty value is the byte 0 of is_niche_empty.
+static_assert(core::detail::option_form_of<SizeClass> == core::detail::OptionForm::niche);
+static_assert(core::detail::NicheRead<SizeClass>::holds_its_empty());
+static_assert([] consteval {
+    for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
+        if (core::detail::NicheRead<SizeClass>::holds_empty(SizeClass::of_key(key))) return false;
+    }
+    return true;
+}());
+static_assert(core::Option<SizeClass>{core::none}.is_none() && core::Option<SizeClass>{}.is_none());
+
 // The slabs and the bins of the classes at the bounds of each kind.
-static_assert(!is_size_class(SizeClass{0}));
-static_assert(!is_size_class(SizeClass{65}));
-static_assert(slab_kind_of(SizeClass{32}) == SlabKind::small);
-static_assert(slab_kind_of(SizeClass{33}) == SlabKind::medium);
-static_assert(slab_kind_of(SizeClass{52}) == SlabKind::medium);
-static_assert(slab_kind_of(SizeClass{53}) == SlabKind::large);
-static_assert(slab_slots(SizeClass{1}) == 4096);
-static_assert(slab_slots(SizeClass{32}) == 8);
-static_assert(slab_slots(SizeClass{33}) == 204);
-static_assert(slab_slots(SizeClass{52}) == 8);
-static_assert(slab_slots(SizeClass{64}) == 1);
-static_assert(bin_capacity(SizeClass{8}) == 128);
-static_assert(bin_capacity(SizeClass{12}) == 64);
-static_assert(bin_capacity(SizeClass{32}) == 2);
-static_assert(bin_capacity(SizeClass{64}) == 2);
+static_assert(slab_kind_of(SizeClass::constant<32>()) == SlabKind::small);
+static_assert(slab_kind_of(SizeClass::constant<33>()) == SlabKind::medium);
+static_assert(slab_kind_of(SizeClass::constant<52>()) == SlabKind::medium);
+static_assert(slab_kind_of(SizeClass::constant<53>()) == SlabKind::large);
+static_assert(slab_slots(SizeClass::constant<1>()) == 4096);
+static_assert(slab_slots(SizeClass::constant<32>()) == 8);
+static_assert(slab_slots(SizeClass::constant<33>()) == 204);
+static_assert(slab_slots(SizeClass::constant<52>()) == 8);
+static_assert(slab_slots(SizeClass::constant<64>()) == 1);
+static_assert(bin_capacity(SizeClass::constant<8>()) == 128);
+static_assert(bin_capacity(SizeClass::constant<12>()) == 64);
+static_assert(bin_capacity(SizeClass::constant<32>()) == 2);
+static_assert(bin_capacity(SizeClass::constant<64>()) == 2);
 
 // The run of each large class is a whole count of units: 5 units for 320 KiB
 // in the class 53, 8 for 512 KiB in the class 56, 16 for 1 MiB in the class
 // 60, and the 32 units of a chunk in the class 64.
-static_assert(large_run_units(SizeClass{53}) == 5 && large_run_units(SizeClass{56}) == 8);
-static_assert(large_run_units(SizeClass{60}) == 16 && large_run_units(SizeClass{64}) == 32);
+static_assert(large_run_units(SizeClass::constant<53>()) == 5 && large_run_units(SizeClass::constant<56>()) == 8);
+static_assert(large_run_units(SizeClass::constant<60>()) == 16 && large_run_units(SizeClass::constant<64>()) == 32);
 static_assert([] consteval {
     for (std::uint8_t value = kLastMediumClass + 1; value <= kSizeClassCount; ++value) {
-        SizeClass const size_class{value};
+        SizeClass const size_class = layout_check::class_at(value);
         if (slot_bytes(size_class).raw() != std::size_t{large_run_units(size_class)} * kSlabUnitBytes) return false;
     }
     return true;
