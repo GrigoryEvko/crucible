@@ -72,6 +72,25 @@ static_assert(!transfer::Sendable<Lazy<StaysOnItsThread>> && transfer::Shareable
 static_assert(!transfer::Synchronized<Lazy<std::uint64_t>>
               && !transfer::Synchronized<Lazy<core::Atomic<std::uint64_t>>>);
 
+// A ProcessLazy never ends its value, so its destructor is trivial also for a
+// value whose end runs code, where the destructor of a Lazy is not.  A
+// constinit variable of it runs no code at the start of the process.  The
+// variable is const, because a static outside the base reaches no owner of
+// the base through a path that is not const.  It keeps the gates by type of
+// a Lazy.
+struct EndsWithCode {
+    int word = 0;
+    ~EndsWithCode() { word = 0; }
+};
+static_assert(std::is_trivially_destructible_v<ProcessLazy<EndsWithCode>>
+              && !std::is_trivially_destructible_v<Lazy<EndsWithCode>>);
+static_assert(std::is_trivially_destructible_v<ProcessLazy<Words>>);
+[[maybe_unused]] constinit ProcessLazy<EndsWithCode> const process_cell{};
+static_assert(core::detail::type_parts_v<ProcessLazy<int>>.is_storage_owner
+              && core::detail::type_parts_v<ProcessLazy<int>>.states_by_arguments);
+static_assert(core::HoldsNoBorrow<ProcessLazy<int>> && !core::HoldsNoBorrow<ProcessLazy<Words>>);
+static_assert(!std::is_move_constructible_v<ProcessLazy<int>> && !std::is_copy_constructible_v<ProcessLazy<int>>);
+
 // The row of Once in the lend table of the base (the words of
 // foundation/core/LendTable.h, and the table in its check file).  A Once holds
 // one state byte and no storage that a caller can name.

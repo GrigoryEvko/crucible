@@ -237,14 +237,16 @@ inline constexpr HostFacts kFallbackHostFacts{
 // The gate of the Lazy publishes the topology with a release store, and each
 // read of the facts takes an acquire load of the gate and no lock.  Two loads
 // that race give one probe: the second load waits for the end of the first.
-CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::Topology> host_topology{};
+// The topology lives until the end of the process (ProcessLazy), so no unit
+// registers its end with the C library.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topology::Topology> host_topology{};
 
 // The facts of the topology of the cell, which the load computes one time
 // after the topology, so a read of the facts is one load and a copy, with no
 // walk of the L3 groups.  The cell is one object for the process, as the cell
 // of the topology is.  A read between the two loads gives the fallback facts,
 // as a read before the load does.
-CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<HostFacts> host_facts_cell{};
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<HostFacts> host_facts_cell{};
 
 // The profile of the host, which the load reads one time after the topology
 // from the directory of the host profiles of the user, under the identity of
@@ -255,7 +257,7 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<HostFacts> host_fact
 // The cell is one object for the process, as the cell of the topology is.
 // The load writes the measured futex wake of the kept profile as the wake
 // cost of the process (fix_wake_cost_of below).
-CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::Lazy<::fixy::topology::HostProfile> host_profile_cell{};
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topology::HostProfile> host_profile_cell{};
 
 // The SMT declaration of each host, which the trust of a profile with no
 // measure of the SMT level takes (trust_of of fixy/os/HostProfile.h).  This

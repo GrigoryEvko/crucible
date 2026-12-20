@@ -2,6 +2,14 @@
 
 // Two initialize-once handles: a cross-thread once-gate that spins rather
 // than parks, and a lazily-constructed value built on top of it.
+//
+//   Lazy<T>          a value built at the first get_or_init, ended with the
+//                    Lazy
+//   ProcessLazy<T>   the same value for the whole process: a constinit
+//                    variable of it runs no code at the start of the
+//                    process, and its destructor is trivial, so the value
+//                    lives until the end of the process and no unit
+//                    registers an end with the C library
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
@@ -33,7 +41,15 @@ struct lazy;
 }  // namespace fixy::row_discipline
 
 namespace fixy::handle {
-template <typename T>
+namespace detail {
+// The end of the value of a Lazy: with the Lazy, or never, for a value of the
+// whole process (ProcessLazy).
+enum class LazyEnd : std::uint8_t {
+    with_the_lazy,
+    never,
+};
+}  // namespace detail
+template <typename T, detail::LazyEnd End>
 class Lazy;
 }  // namespace fixy::handle
 
@@ -46,7 +62,7 @@ namespace foundation::core {
 // brand is the brand of the value or the fresh brand of the call.  A home
 // owner row of utils/rule-table.txt keeps this definition in this header.
 class LazyRefDoor final : ::foundation::NoObject<LazyRefDoor> {
-    template <typename T>
+    template <typename T, ::fixy::handle::detail::LazyEnd End>
     friend class ::fixy::handle::Lazy;
 
     // The value of a built Lazy, as a Ref of the brand.
@@ -90,7 +106,7 @@ namespace detail {
 class Once : ::foundation::Pinned<Once> {
     alignas(64)::foundation::core::Atomic<std::uint8_t> state_{std::uint8_t{0}};
 
-    template <typename T>
+    template <typename T, detail::LazyEnd End>
     friend class Lazy;
 
     // Closes the gate for the end of its Lazy: done() is then false, and a call of
@@ -165,8 +181,13 @@ public:
 // foundation/Transfer.h: each walk by type then reads the type argument in
 // place of the bytes.  A Lazy of a View holds a borrow, and a Lazy of a value
 // that two threads cannot share is no value that they can share.
-template <typename T>
-class[[= ::foundation::transfer::by_arguments{}]] Lazy : ::foundation::Pinned<Lazy<T>> {
+//
+// End states when the value ends.  A Lazy ends its value with the Lazy.  A
+// ProcessLazy never ends it, so its destructor is trivial: a process-wide
+// variable of it holds a value that code at the end of the process can still
+// read, and no unit registers an end with the C library.
+template <typename T, detail::LazyEnd End = detail::LazyEnd::with_the_lazy>
+class[[= ::foundation::transfer::by_arguments{}]] Lazy : ::foundation::Pinned<Lazy<T, End>> {
     alignas(T) std::array<unsigned char, sizeof(T)> storage_{};
     Once once_{};
 
@@ -201,7 +222,9 @@ public:
     // the process (the code of an element of foundation/core/Owner.h).  The gate
     // stays open for a value whose end runs no code of a caller (EndRunsCode),
     // also when the end is not trivial, as for a Box of an int.
-    ~Lazy() {
+    ~Lazy()
+        requires(End == detail::LazyEnd::with_the_lazy)
+    {
         if (once_.done()) {
             if constexpr (::foundation::core::EndRunsCode<T>) {
                 once_.close_();
@@ -209,6 +232,11 @@ public:
             storage_ptr_()->~T();
         }
     }
+
+    // A value of the whole process lives until the end of the process.
+    ~Lazy()
+        requires(End == detail::LazyEnd::never)
+    = default;
 
     // Builds the value one time, and gives it as a Ref with the brand of T,
     // or the fresh brand of the call for a T that states no brand.  The call
@@ -268,5 +296,10 @@ public:
 
     [[nodiscard]] bool initialized() const noexcept { return once_.done(); }
 };
+
+// A value of the whole process, built at the first get_or_init and never
+// ended (End).
+template <typename T>
+using ProcessLazy = Lazy<T, detail::LazyEnd::never>;
 
 }  // namespace fixy::handle
