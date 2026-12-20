@@ -375,5 +375,6 @@ rule artifact-symbols
 @probe/x86-64-v3/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64-v4/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64-v4/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
+@probe/x86-64/atomics | compiler-ratchet | 1 | __stack_chk_fail | the lock form of the cell of 16 bytes at x86-64, which has no compare-and-swap of 16 bytes, backs off through WaitEngine::back_off_with_the_core_counter, whose frame the stack protector of the build guards
 @probe/x86-64/memory | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @probe/x86-64/memory | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
