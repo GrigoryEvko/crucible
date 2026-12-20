@@ -4,42 +4,38 @@
 // wait reads no clock either, so a clock that jumps or fails changes no point
 // at which a wait traces.
 //
-// A working clock does not fail, so this executable has its own
-// clock_gettime.  The linker connects each call of clock_gettime in this
-// executable to that function, and not to the function in the C library.
-// The readers and the sleeper read the clock through the door of
-// fixy/os/MonotonicClock.h.  The door is a member of the static
-// library libfixy.a, so its call of clock_gettime is a call in this
-// executable too.  The function asks the kernel through the raw system call,
-// unless a case gives it a plan: fail with an errno, or give a specified
-// timespec.  Each case sets each value, so the test knows each result.
+// A working clock does not fail, so a case plants its own clock in place of
+// the clock_gettime of the vDSO, through the test door of
+// fixy/os/ClockPlant.h.  The readers and the sleeper read the clock through
+// the door of fixy/os/MonotonicClock.h, and the door calls the planted clock.
+// The planted clock fails with an error, or it gives a specified reading.
+// Each case sets each value, so the test knows each result.
 //
-// The door does not read errno.  After a failed call of the C library, it
-// asks the kernel again through the raw system call primitive, and it gives
-// the word of the kernel.  So a failed plan gives the reading of the kernel
-// for a working clock, and a clock that the kernel does not have gives the
-// error of the kernel.
+// The clock of the vDSO gives each read that it cannot do to the system call,
+// and it gives the word of the kernel.  So the door gives the error of a
+// failed read with no second read.  A process with no vDSO clock asks the
+// kernel through the raw system call primitive, and a case plants no clock to
+// do a test of that path.
 
 #include <crucible/MerkleDag.h>
 #include <crucible/Transaction.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/ClockPlant.h>
 #include <fixy/os/ClockSource.h>
 #include <fixy/os/Time.h>
 #include <fixy/session/Entry.h>
 #include <fixy/session/Watch.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FutexWords.h>
+#include <foundation/os/Vdso.h>
 
-#include <cerrno>
 #include <cstdint>
 #include <ctime>
 #include <limits>
 #include <utility>
-
-#include <sys/syscall.h>
-#include <unistd.h>
 
 namespace {
 
@@ -50,50 +46,57 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace {
 
-// What a call of clock_gettime in this executable does.
-enum class ClockPlan : std::uint8_t {
-    Kernel,  // the kernel answers
-    Fail,  // the call fails with failure_errno
-    Fixed,  // the call gives fixed_reading
-};
-
-struct FakeClock {
-    ClockPlan plan = ClockPlan::Kernel;
-    int failure_errno = 0;
-    std::timespec fixed_reading{};
-};
-
-// Only the thread of main() reads and writes this state.
-FakeClock g_fake_clock{};
-
-}  // namespace
-
-extern "C" int clock_gettime(::clockid_t clock, ::timespec* reading) noexcept {
-    switch (g_fake_clock.plan) {
-        case ClockPlan::Fail:
-            errno = g_fake_clock.failure_errno;
-            return -1;
-        case ClockPlan::Fixed:
-            *reading = g_fake_clock.fixed_reading;
-            return 0;
-        case ClockPlan::Kernel:
-        default:
-            return static_cast<int>(::syscall(SYS_clock_gettime, clock, reading));
-    }
-}
-
-namespace {
-
 namespace eff = ::foundation::effects;
 
-void use_the_kernel_clock() noexcept { g_fake_clock = FakeClock{}; }
+using foundation::os::Errno;
+using foundation::os::KernelTimespec;
+using foundation::os::VdsoClockFunction;
 
-void fail_each_read(int failure_errno) noexcept {
-    g_fake_clock = FakeClock{ClockPlan::Fail, failure_errno, std::timespec{}};
+// What the planted clock does.
+enum class ClockPlan : std::uint8_t {
+    Fail,  // each read fails with the error failure
+    Fixed,  // each read gives fixed_reading
+};
+
+struct PlannedClock {
+    ClockPlan plan = ClockPlan::Fail;
+    Errno failure = Errno::eio;
+    KernelTimespec fixed_reading{};
+};
+
+// Only the thread of main() reads and writes this state.  vdso_clock is the
+// clock of the vDSO of the process, which the first plant of main() gives.
+PlannedClock g_planned_clock{};
+::fixy::Option<VdsoClockFunction> g_vdso_clock{};
+
+// The clock that a case plants, in the C ABI of the clock of the vDSO.
+int read_planned_clock(std::int32_t /*clock*/, KernelTimespec* reading) noexcept {
+    if (g_planned_clock.plan == ClockPlan::Fail) return -foundation::os::error_number(g_planned_clock.failure);
+    *reading = g_planned_clock.fixed_reading;
+    return 0;
 }
 
-void give_each_read(std::time_t seconds, long nanos) noexcept {
-    g_fake_clock = FakeClock{ClockPlan::Fixed, 0, std::timespec{seconds, nanos}};
+// Plants FUNCTION.  The function that the door called before is a plant of
+// this test, or the clock of the vDSO that g_vdso_clock keeps.
+void plant(::fixy::Option<VdsoClockFunction> function) noexcept {
+    ::fixy::Option<VdsoClockFunction> const before = ::fixy::time::plant_clock(kTest, function);
+    static_cast<void>(before);
+}
+
+void use_the_kernel_clock() noexcept { plant(g_vdso_clock); }
+
+// Each read asks the kernel through the system call, as in a process with no
+// vDSO clock.
+void use_no_vdso_clock() noexcept { plant(::fixy::none); }
+
+void fail_each_read(Errno failure) noexcept {
+    g_planned_clock = PlannedClock{ClockPlan::Fail, failure, KernelTimespec{}};
+    plant(::fixy::some(&read_planned_clock));
+}
+
+void give_each_read(std::int64_t seconds, std::int64_t nanos) noexcept {
+    g_planned_clock = PlannedClock{ClockPlan::Fixed, Errno::eio, KernelTimespec{seconds, nanos}};
+    plant(::fixy::some(&read_planned_clock));
 }
 
 constexpr std::time_t max_seconds = std::numeric_limits<std::time_t>::max();
@@ -110,8 +113,6 @@ struct Tally {
         if (!is_held) ++failures;
     }
 };
-
-using foundation::os::Errno;
 
 // Says whether a read gave the error `expected` and no reading.  It prints
 // the case when the read did not.
@@ -165,9 +166,8 @@ template <typename Result>
 // An unclamped reader.  The reader refuses a negative field, a nanosecond
 // field of a full second, and a count of more than 64 bits.  The first read
 // gets a specified value, and the reader must give that value with no change.
-// This shows that the reader reads the clock of this executable.  A failed
-// call of the C library makes the door ask the kernel, and the reader gives
-// the reading of the kernel, which is far above the specified value.
+// This shows that the reader reads the planted clock.  A failed read gives
+// its error, and the reader gives that error.
 void realtime_reader_refuses_what_it_cannot_stamp(Tally& tally) {
     const fixy::TestRunnerCtx ctx{eff::testing::test()};
     const auto realtime = fixy::time::mint_clock_reader<fixy::ClockSource_v::Realtime>(ctx);
@@ -175,8 +175,8 @@ void realtime_reader_refuses_what_it_cannot_stamp(Tally& tally) {
 
     give_each_read(2, 5);
     const auto fixed = realtime.read(nondet);
-    fail_each_read(EINVAL);
-    const auto asked_the_kernel = realtime.read(nondet);
+    fail_each_read(Errno::einval);
+    const auto failed = realtime.read(nondet);
     give_each_read(-5, 0);
     const auto before_epoch = realtime.read(nondet);
     give_each_read(0, -1);
@@ -188,7 +188,7 @@ void realtime_reader_refuses_what_it_cannot_stamp(Tally& tally) {
     use_the_kernel_clock();
 
     tally.expect(is_reading_of(fixed, 2000000005, "Realtime, a reading of 2 s and 5 ns"));
-    tally.expect(is_reading_above(asked_the_kernel, 2000000005));
+    tally.expect(is_refused_with(failed, Errno::einval, "Realtime, a read that fails with EINVAL"));
     tally.expect(is_refused_with(before_epoch, Errno::erange, "Realtime, a second field of -5"));
     tally.expect(is_refused_with(negative_nanos, Errno::erange, "Realtime, a nanosecond field of -1"));
     tally.expect(is_refused_with(full_second, Errno::erange, "Realtime, a nanosecond field of one second"));
@@ -226,9 +226,8 @@ void monotonic_reader_gives_no_floor_for_a_failed_read(Tally& tally) {
 // negative second field makes the kernel refuse clock_nanosleep with EINVAL,
 // and the sleeper gives that error.  A reading with a nanosecond field of a
 // full second gives EINVAL, the answer of the kernel for such a deadline.  A
-// reading that gives no deadline in 64 bits gives EOVERFLOW.  A failed call
-// of the C library makes the door ask the kernel, and the sleep then has a
-// deadline of the kernel clock.
+// reading that gives no deadline in 64 bits gives EOVERFLOW.  A failed read
+// gives its error, and the sleeper does not sleep.
 void sleeper_gives_the_error_of_a_failed_call(Tally& tally) {
     const fixy::TestRunnerCtx ctx{eff::testing::test()};
     const auto sleeper = fixy::time::mint_bounded_sleep<1000>(ctx);
@@ -239,34 +238,55 @@ void sleeper_gives_the_error_of_a_failed_call(Tally& tally) {
     const auto full_second = sleeper.sleep_for(0);
     give_each_read(max_seconds, 999999999);
     const auto past_64_bits = sleeper.sleep_for(1000);
-    fail_each_read(EFAULT);
-    const auto asked_the_kernel = sleeper.sleep_for(0);
+    fail_each_read(Errno::efault);
+    const auto failed = sleeper.sleep_for(0);
     use_the_kernel_clock();
     const auto slept = sleeper.sleep_for(0);
+    use_no_vdso_clock();
+    const auto slept_by_the_system_call = sleeper.sleep_for(0);
+    use_the_kernel_clock();
 
     tally.expect(refused_deadline.err().value_or(Errno::eio) == Errno::einval);
     tally.expect(full_second.err().value_or(Errno::eio) == Errno::einval);
     tally.expect(past_64_bits.err().value_or(Errno::eio) == Errno::eoverflow);
-    tally.expect(asked_the_kernel.is_ok());
+    tally.expect(failed.err().value_or(Errno::eio) == Errno::efault);
     tally.expect(slept.is_ok());
+    tally.expect(slept_by_the_system_call.is_ok());
 }
 
-// A clock that the kernel does not have.  The call of the C library fails,
-// the door asks the kernel, and the read gives the error of the kernel.  The
-// door does not read errno, so a failed call with a different errno gives the
-// error of the kernel too.
+// A clock that the kernel does not have.  The clock of the vDSO gives the
+// read to the system call, and the read gives the error of the kernel.  A
+// process with no vDSO clock asks the kernel through the system call, and it
+// gets the same error, and the reading of a clock that the kernel has.
 void read_of_a_clock_the_kernel_refuses_gives_its_error(Tally& tally) {
     constexpr fixy::time::ClockId no_clock = static_cast<fixy::time::ClockId>(99);
     const fixy::TestRunnerCtx ctx{eff::testing::test()};
     const fixy::time::ClockReadKey key = fixy::mint_grant_key<fixy::atom::syscall::SyscallId::clock_gettime>(ctx);
+    const auto monotonic = fixy::time::mint_clock_reader<fixy::ClockSource_v::Monotonic>(ctx);
     use_the_kernel_clock();
     const auto refused = fixy::time::detail::read_clock_nanos(key, no_clock);
-    fail_each_read(EPERM);
-    const auto refused_again = fixy::time::detail::read_clock_nanos(key, no_clock);
+    use_no_vdso_clock();
+    const auto refused_by_the_system_call = fixy::time::detail::read_clock_nanos(key, no_clock);
+    const auto read_by_the_system_call = monotonic.read(ctx.cap().nondet);
     use_the_kernel_clock();
 
     tally.expect(refused.err().value_or(Errno::eio) == Errno::einval);
-    tally.expect(refused_again.err().value_or(Errno::eio) == Errno::einval);
+    tally.expect(refused_by_the_system_call.err().value_or(Errno::eio) == Errno::einval);
+    tally.expect(is_reading_above(read_by_the_system_call, 0));
+}
+
+// A plant gives the function that the door called before it.  A plant of no
+// function makes the vDSO door give no value, so the readers ask the kernel.
+void plant_gives_the_clock_before_it(Tally& tally) {
+    fail_each_read(Errno::eio);
+    const ::fixy::Option<VdsoClockFunction> planted = ::fixy::time::plant_clock(kTest, ::fixy::none);
+    const bool has_no_vdso_read =
+        ::foundation::os::read_vdso_clock(std::to_underlying(fixy::time::ClockId::monotonic)).is_none();
+    const ::fixy::Option<VdsoClockFunction> unplanted = ::fixy::time::plant_clock(kTest, g_vdso_clock);
+
+    tally.expect(planted == ::fixy::some(&read_planned_clock));
+    tally.expect(has_no_vdso_read);
+    tally.expect(unplanted.is_none());
 }
 
 // The owner proof of a log that this one thread operates.
@@ -429,7 +449,7 @@ struct WaitWire {
             session::watch::suspect_after_trace_points + session::watch::confirm_after_trace_points;
         for (std::uint64_t point = 1; point <= kTracePoints; ++point) {
             if (plan == ClockDuringWait::Jumps) give_each_read(static_cast<std::time_t>(point * 3600), 0);
-            if (plan == ClockDuringWait::Fails) fail_each_read(EINVAL);
+            if (plan == ClockDuringWait::Fails) fail_each_read(Errno::einval);
             for (std::uint32_t poll = 0; poll < session::watch::polls_per_trace_point; ++poll)
                 wait.poll();
             if (wait.last_trace_point() != point) continue;
@@ -471,10 +491,13 @@ void session_watch_traces_at_its_poll_count(Tally& tally) {
 
 int main() {
     Tally tally;
+    g_vdso_clock = ::fixy::time::plant_clock(kTest, ::fixy::none);
+    use_the_kernel_clock();
     realtime_reader_refuses_what_it_cannot_stamp(tally);
     monotonic_reader_gives_no_floor_for_a_failed_read(tally);
     sleeper_gives_the_error_of_a_failed_call(tally);
     read_of_a_clock_the_kernel_refuses_gives_its_error(tally);
+    plant_gives_the_clock_before_it(tally);
     transaction_stamps_read_no_clock(tally);
     session_watch_traces_at_its_poll_count(tally);
     if (tally.failures != 0) {

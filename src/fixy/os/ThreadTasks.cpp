@@ -2,9 +2,7 @@
 // makes <pthread.h> give the symbols of <sched.h>, so the set of CPUs needs
 // no include of its own.  A call of <pthread.h> gives its error number as
 // its result, and the asm-generic numbers of foundation::os::Errno are the
-// numbers of the C library on x86_64 and aarch64.  The read of the current
-// CPU of fixy/os/Sched.h is here too, because sched_getcpu is a symbol of
-// <sched.h>.
+// numbers of the C library on x86_64 and aarch64.
 
 #include <fixy/os/ThreadTasks.h>
 
@@ -335,15 +333,3 @@ run_in_fork_child_(void (*hook)() noexcept) noexcept {
 }
 
 }  // namespace fixy::thread::detail
-
-namespace fixy::sched::detail {
-
-// sched_getcpu gives -1 when the kernel has no getcpu call, and the CPU from
-// zero in each other case.
-::foundation::core::Option<CpuIndex> sched_getcpu_lib() noexcept {
-    int const cpu = ::sched_getcpu();
-    if (cpu < 0) return ::foundation::core::none;
-    return ::foundation::core::some(CpuIndex{static_cast<std::uint32_t>(cpu)});
-}
-
-}  // namespace fixy::sched::detail

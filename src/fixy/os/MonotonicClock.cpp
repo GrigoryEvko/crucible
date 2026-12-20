@@ -1,15 +1,12 @@
 // The clock door of the base (fixy/os/MonotonicClock.h).  It is the one
-// includer of <time.h>.
+// includer of <time.h>, and it reads only the constants of the clocks there.
 //
-// A read goes through clock_gettime of the C library, which reads the clocks
-// of the vDSO in user space with no system call (decision D12).  The C library
-// gives the error of a failed read only in errno.  The base reads errno only
-// in src/foundation/os/Intercepted.cpp: <errno.h> has that one door (rule R4),
-// and the rule artifact-symbols gives __errno_location that one door.  The
-// vDSO gives each read that it cannot do to the system call, so the error of
-// a failed read comes from the kernel.  The door then asks the kernel once
-// more through the raw system call primitive, and it gives the word of the
-// kernel.
+// A read goes through the clock_gettime of the vDSO (foundation/os/Vdso.h),
+// which reads the clocks in user space with no system call.  The vDSO gives
+// each read that it cannot do to the system call, and it gives the word of
+// the kernel, so a failed read carries the error of the kernel.  When the
+// process has no vDSO clock, the door asks the kernel through the raw system
+// call primitive, with the key of its caller.
 //
 // A sleep goes through clock_nanosleep raw (the owner decision of
 // 2026-11-14), because the call has no path of the vDSO.  In a build with
@@ -21,6 +18,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/os/Syscall.h>
+#include <foundation/os/Vdso.h>
 
 #include <time.h>
 
@@ -51,8 +49,8 @@ static_assert(std::to_underlying(ClockId::boot) == CLOCK_BOOTTIME);
 constexpr std::int64_t kNanosecondsPerSecond = 1000000000;
 constexpr long kInterrupted = -static_cast<long>(os::Errno::eintr);
 
-// The second read of a clock after a failed read of the C library.  It gives
-// the error of the kernel, or the reading if the kernel gives one.
+// The read of a clock through the system call, in a process with no vDSO
+// clock.  It gives the error of the kernel, or the reading.
 [[nodiscard]] CRUCIBLE_COLD Reading ask_the_kernel(ClockReadKey key, ClockId clock) noexcept {
     os::KernelTimespec reading{};
     long const word = os::raw_syscall(::fixy::granted_call(key), std::to_underlying(clock),
@@ -91,11 +89,9 @@ constexpr long kInterrupted = -static_cast<long>(os::Errno::eintr);
 }  // namespace
 
 Reading read_clock_(ClockReadKey key, ClockId clock) noexcept {
-    ::timespec reading{};
-    if (::clock_gettime(std::to_underlying(clock), &reading) != 0) [[unlikely]] {
-        return ask_the_kernel(key, clock);
-    }
-    return os::KernelTimespec{.seconds = reading.tv_sec, .nanoseconds = reading.tv_nsec};
+    return os::read_vdso_clock(std::to_underlying(clock))
+        .match([](Reading reading) noexcept { return reading; },
+               [key, clock]() noexcept { return ask_the_kernel(key, clock); });
 }
 
 Slept sleep_monotonic_(ClockWaitKeys keys, std::uint64_t nanos) noexcept {

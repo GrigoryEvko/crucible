@@ -39,6 +39,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/Vdso.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -173,14 +174,6 @@ deadline_attributes(std::uint64_t runtime_ns, std::uint64_t deadline_ns, std::ui
 // call is the thread, and not each thread of the process.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 setpriority_sys(::fixy::GrantKey<sc::SyscallId::setpriority> key, int nice) noexcept;
-
-// The CPU on which the calling thread runs, through sched_getcpu of the C
-// library, or none when the kernel gives no CPU.  The C library reads the CPU
-// from the area of restartable sequences that it registers for each thread,
-// with no system call, so a read costs some nanoseconds.  The body is in
-// src/fixy/os/ThreadTasks.cpp, the one owner of <pthread.h>, which gives the
-// symbols of <sched.h>.
-[[nodiscard]] ::foundation::core::Option<CpuIndex> sched_getcpu_lib() noexcept;
 
 template <SchedulerPolicy_v Policy>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
@@ -539,12 +532,16 @@ concept CtxFitsCurrentCpuRead = eff::IsCtx<Ctx> && eff::CtxOwnsCapability<Ctx, e
 // kernel gives no CPU.  The thread can run on another CPU right after the
 // read, unless a pin holds it to that one CPU.  The read changes nothing, and
 // it records no pin event.  It is not a mint, because it gives a fact of the
-// kernel and no authority.  Complexity: one read of the area of restartable
-// sequences of the thread (detail::sched_getcpu_lib).
+// kernel and no authority.  Complexity: one call of the getcpu of the vDSO, or
+// one getcpu system call where the vDSO gives none (foundation/os/Vdso.h).
 template <eff::IsCtx Ctx>
     requires CtxFitsCurrentCpuRead<Ctx>
 [[nodiscard]] ::foundation::core::Option<CpuIndex> read_current_cpu(Ctx const&) noexcept {
-    return detail::sched_getcpu_lib();
+    return ::foundation::os::read_current_cpu_number().match(
+        [](std::uint32_t cpu) noexcept { return ::foundation::core::Option<CpuIndex>::some(CpuIndex{cpu}); },
+        [](::foundation::os::Errno) noexcept {
+            return ::foundation::core::Option<CpuIndex>{::foundation::core::none};
+        });
 }
 
 // The scheduling attributes of the calling thread: the policy, the flags, the
