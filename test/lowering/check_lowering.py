@@ -4,9 +4,10 @@ usage: check_lowering.py BUILD_DIR SOURCE_ROOT [--write | --self-test]
 
 Probes
     The units of test/lowering (UNITS) call the doors of the base headers:
-    the counts of bits, the fused multiply-add, the square root, the
-    division and the shifts of 128 bits, the atomic cell, and the copy and
-    the fill of memory.  Each function has one door as its body.
+    the counts of bits, the query of the vector extensions of the CPU, the
+    fused multiply-add, the square root, the division and the shifts of 128
+    bits, the atomic cell, and the copy and the fill of memory.  Each
+    function has one door as its body.
 
 Targets
     The check compiles each unit with -c for each target (targets_of()): the
@@ -51,7 +52,9 @@ Self-test
     calls the builtin of the count of bits with no door.  That builtin must
     call __popcountdi2 of the support library at x86-64, the verdict must
     refuse that call, and the builtin must make no call at x86-64-v2.  The
-    bit doors of the unit bits must make no call at the two levels.  For
+    bit doors of the unit bits must make no call at the two levels.  A
+    planted raw query of a CPU feature must read __cpu_model of the support
+    library at x86-64, and the unit cpu must make no call there.  For
     aarch64 it compiles a planted unit with a raw atomic add below the floor,
     at Armv8-A with outline atomics.  That add must call the outline atomic
     __aarch64_ldadd8_acq_rel of the support library.  The unit atomics must
@@ -90,7 +93,7 @@ class Target:
 
 
 REFERENCE_UNIT = "test/fixy/test_host_profile.cpp"
-UNITS = ("atomics", "bits", "float", "memory", "wide")
+UNITS = ("atomics", "bits", "cpu", "float", "memory", "wide")
 AARCH64 = "aarch64"
 X86_TARGETS = (
     Target("x86-64", ("-march=x86-64",)),
@@ -154,6 +157,17 @@ lowering::Wide lowering::shift_raw(Wide value, int count) noexcept { return valu
 SPIN_BUDGET_UNIT = "spin_budget"
 SPIN_BUDGET_SOURCE = "src/fixy/os/SpinBudget.cpp"
 SHIFT_HELPERS = frozenset({"__ashlti3", "__lshrti3", "__ashrti3"})
+# The raw query of a CPU feature, which reads __cpu_model of the support library on x86_64.
+RAW_CPU_UNIT = "raw_cpu"
+RAW_CPU_SOURCE = """\
+namespace lowering {
+
+bool runs_raw_avx2() noexcept;
+
+}  // namespace lowering
+
+bool lowering::runs_raw_avx2() noexcept { return __builtin_cpu_supports("avx2"); }
+"""
 PLATFORM_UNIT = "platform"
 PLATFORM_SOURCE = "#include <foundation/Platform.h>\n"
 PLATFORM_REFUSAL = "the floor of aarch64 is Armv8.1-A with the LSE atomics"
@@ -379,7 +393,8 @@ def self_test(build: Path, root: Path) -> int:
     empty set of rows.  The planted unit calls the builtin of the count with no door.  At x86-64 that builtin calls
     __popcountdi2 of the support library, and the verdict refuses the call.  At x86-64-v2 it is the instruction popcnt,
     with no call.  The unit bits makes no call at the two levels: the popcount door is the SWAR form at x86-64.  The
-    aarch64 cases compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls an outline
+    planted unit RAW_CPU_SOURCE reads __cpu_model at x86-64, and the unit cpu makes no call there.  The aarch64 cases
+    compile the planted unit RAW_ATOMIC_SOURCE below the floor (BELOW_FLOOR), where its atomic add calls an outline
     atomic of the support library, and the unit atomics at the floor, where it makes no call.  The planted unit
     PLATFORM_SOURCE must not compile below the floor.  At the floor, the planted unit RAW_SHIFT_SOURCE calls __ashlti3
     from its cold function, the unit wide makes no call, and SPIN_BUDGET_SOURCE calls no shift helper.
@@ -393,13 +408,18 @@ def self_test(build: Path, root: Path) -> int:
             (RAW_POPCOUNT_UNIT, RAW_POPCOUNT_SOURCE),
             (RAW_ATOMIC_UNIT, RAW_ATOMIC_SOURCE),
             (RAW_SHIFT_UNIT, RAW_SHIFT_SOURCE),
+            (RAW_CPU_UNIT, RAW_CPU_SOURCE),
             (PLATFORM_UNIT, PLATFORM_SOURCE),
         ):
             planted[unit] = folder / f"{unit}.cpp"
             planted[unit].write_text(text, encoding="utf-8")
         try:
             floor = Target(AARCH64, aarch64_floor(build), is_aarch64=True)
-            bit_units = (*unit_sources(root, ("bits",)), (RAW_POPCOUNT_UNIT, planted[RAW_POPCOUNT_UNIT]))
+            bit_units = (
+                *unit_sources(root, ("bits", "cpu")),
+                (RAW_POPCOUNT_UNIT, planted[RAW_POPCOUNT_UNIT]),
+                (RAW_CPU_UNIT, planted[RAW_CPU_UNIT]),
+            )
             found = probe_calls(build, folder, bit_units, X86_TARGETS[:2])
             found |= probe_calls(build, folder, ((RAW_ATOMIC_UNIT, planted[RAW_ATOMIC_UNIT]),), (BELOW_FLOOR,))
             floor_units = (
@@ -431,6 +451,11 @@ def self_test(build: Path, root: Path) -> int:
         ),
         ("the bit doors make no call at x86-64", not any(path.endswith("/x86-64/bits") for path, _, _ in found)),
         ("the bit doors make no call at x86-64-v2", not any(path.endswith("x86-64-v2/bits") for path, _, _ in found)),
+        (
+            "the raw query of a CPU feature reads __cpu_model of the support library at x86-64",
+            (f"{PROBE_PREFIX}x86-64/{RAW_CPU_UNIT}", artifact_symbols.SUPPORT_RATCHET, "__cpu_model") in found,
+        ),
+        ("the CPU door makes no call at x86-64", not any(path.endswith("/x86-64/cpu") for path, _, _ in found)),
         (
             "a raw atomic add below the floor of aarch64 calls __aarch64_ldadd8_acq_rel of the support library",
             outline in found,

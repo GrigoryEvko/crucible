@@ -12,6 +12,7 @@
 #include <fixy/check/Check.h>
 #include <foundation/Quarantine.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/X86Level.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -357,17 +358,25 @@ static void test_microarch_detection() {
     // The runtime probes describe the machine this is running on, and
     // there at least one extension has to be present: the project's
     // own baseline already requires more than the oldest of them.
-#if defined(__x86_64__) || defined(__i386__)
-    bool any_runtime =
-        simd::runtime_supports_sse42() || simd::runtime_supports_avx2() || simd::runtime_supports_avx512();
-    CRUCIBLE_TEST_ASSERT(kTest, any_runtime && "no SIMD ISA detected at runtime on x86-64");
+#if defined(__x86_64__)
+    using ::foundation::os::X86VectorExtension;
+    ::foundation::os::X86FeatureWords const host = ::foundation::os::read_x86_feature_words();
+    bool const runs_sse42 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::sse4_2);
+    bool const runs_avx2 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::avx2);
+    bool const runs_avx512 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::avx512f);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         (runs_sse42 || runs_avx2 || runs_avx512) && "no SIMD ISA detected at runtime on x86-64");
+#else
+    bool const runs_sse42 = false;
+    bool const runs_avx2 = false;
+    bool const runs_avx512 = false;
 #endif
     ::fixy::check::pass(kTest,
                         "  test_microarch_detection: PASSED "
                         "(compile: sse42={} avx2={} avx512={} neon={}; "
                         "runtime: sse42={} avx2={} avx512={})\n",
                         simd::kSse42Available, simd::kAvx2Available, simd::kAvx512Available, simd::kNeonAvailable,
-                        simd::runtime_supports_sse42(), simd::runtime_supports_avx2(), simd::runtime_supports_avx512());
+                        runs_sse42, runs_avx2, runs_avx512);
 }
 
 // The shapes below are chosen by hand, one per structural case the

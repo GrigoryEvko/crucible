@@ -1138,18 +1138,9 @@ template <typename ElementType>
     requires detail::VectorShape<ElementType, static_cast<int>(native_vector_bytes / sizeof(ElementType))>
 inline constexpr int native_lanes = static_cast<int>(native_vector_bytes / sizeof(ElementType));
 
-// The features of the host.  Each other target has none of them.  The level
-// of the host is in foundation/os/X86Level.h, which also reads the register
-// states that the OS saves.
-#if defined(__x86_64__) || defined(__i386__)
-[[nodiscard, gnu::pure]] inline bool runtime_supports_avx512() noexcept { return __builtin_cpu_supports("avx512f"); }
-[[nodiscard, gnu::pure]] inline bool runtime_supports_avx2() noexcept { return __builtin_cpu_supports("avx2"); }
-[[nodiscard, gnu::pure]] inline bool runtime_supports_sse42() noexcept { return __builtin_cpu_supports("sse4.2"); }
-#else
-[[nodiscard]] constexpr bool runtime_supports_avx512() noexcept { return false; }
-[[nodiscard]] constexpr bool runtime_supports_avx2() noexcept { return false; }
-[[nodiscard]] constexpr bool runtime_supports_sse42() noexcept { return false; }
-#endif
+// The vector extensions that the host runs are in foundation/os/X86Level.h
+// (runs_x86_vector_extension), which reads CPUID and the register states
+// that the OS saves.
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 }  // namespace foundation::simd

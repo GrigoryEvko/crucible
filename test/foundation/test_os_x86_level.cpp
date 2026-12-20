@@ -11,6 +11,8 @@
 //   - Words with each feature but one give the level below the level of
 //     that feature, and the feature is the first missing feature.
 //   - The level of this host and each feature of it agree with GCC.
+//   - Each vector extension needs its bit and its register states, and the
+//     extensions of this host agree with GCC.
 //   - The parse takes the four texts v1 to v4 and no other text.
 //   - The pick gives the level of the host, or a requested level at or below
 //     it, or the first missing feature of a requested level above it.
@@ -37,6 +39,7 @@ namespace os = ::foundation::os;
 using os::X86Feature;
 using os::X86FeatureWords;
 using os::X86Level;
+using os::X86VectorExtension;
 
 constexpr std::uint8_t kFirstFeature = static_cast<std::uint8_t>(X86Feature::cx16);
 constexpr std::uint8_t kLastFeature = static_cast<std::uint8_t>(X86Feature::hi16_zmm_state);
@@ -324,6 +327,67 @@ void test_the_host_agrees_with_gcc(Ctx const& test) {
     }
 }
 
+// The features that a vector extension needs, as the support library of GCC
+// reads them: the bit of SSE4.2 alone, and for AVX2 and AVX-512F the bit
+// OSXSAVE and the XMM and YMM states, and for AVX-512F also its three states.
+[[nodiscard]] constexpr bool extension_needs(X86VectorExtension extension, X86Feature feature) noexcept {
+    bool const is_ymm_need =
+        feature == X86Feature::osxsave || feature == X86Feature::xmm_state || feature == X86Feature::ymm_state;
+    switch (extension) {
+        case X86VectorExtension::sse4_2:
+            return feature == X86Feature::sse4_2;
+        case X86VectorExtension::avx2:
+            return is_ymm_need || feature == X86Feature::avx2;
+        case X86VectorExtension::avx512f:
+            return is_ymm_need || feature == X86Feature::opmask_state || feature == X86Feature::zmm_hi256_state
+                || feature == X86Feature::hi16_zmm_state || feature == X86Feature::avx512f;
+        default:
+            ::foundation::core::unreachable();
+    }
+}
+
+// The feature of the bit of an extension.  GCC gives the extension under the
+// name of that feature, with the register states that it needs, so the probe
+// of the feature of the oracle is the probe of the extension.
+[[nodiscard]] constexpr X86Feature feature_of_extension(X86VectorExtension extension) noexcept {
+    switch (extension) {
+        case X86VectorExtension::sse4_2:
+            return X86Feature::sse4_2;
+        case X86VectorExtension::avx2:
+            return X86Feature::avx2;
+        case X86VectorExtension::avx512f:
+            return X86Feature::avx512f;
+        default:
+            ::foundation::core::unreachable();
+    }
+}
+
+// Each bit but one gives the extension when it does not need that feature,
+// and no extension when it does.  The words of its needs alone give it, and
+// no bit gives none.  The extension on this host agrees with GCC.
+template <typename Ctx>
+void check_vector_extension(Ctx const& test, X86VectorExtension extension) {
+    CRUCIBLE_TEST_ASSERT(test, os::runs_x86_vector_extension(words_without(X86FeatureWords{}), extension));
+    CRUCIBLE_TEST_ASSERT(test, !os::runs_x86_vector_extension(X86FeatureWords{}, extension));
+    X86FeatureWords needed{};
+    for (std::uint8_t number = kFirstFeature; number <= kLastFeature; ++number) {
+        X86Feature const feature = feature_at(number);
+        bool const runs = os::runs_x86_vector_extension(words_without(oracle_words_of(feature)), extension);
+        CRUCIBLE_TEST_ASSERT(test, runs != extension_needs(extension, feature));
+        if (extension_needs(extension, feature)) needed = words_or(needed, oracle_words_of(feature));
+    }
+    CRUCIBLE_TEST_ASSERT(test, os::runs_x86_vector_extension(needed, extension));
+    bool const host_runs = os::runs_x86_vector_extension(os::read_x86_feature_words(), extension);
+    CRUCIBLE_TEST_ASSERT(test, host_runs == oracle_host_has(feature_of_extension(extension)));
+}
+
+template <typename Ctx>
+void test_the_vector_extensions(Ctx const& test) {
+    check_vector_extension(test, X86VectorExtension::sse4_2);
+    check_vector_extension(test, X86VectorExtension::avx2);
+    check_vector_extension(test, X86VectorExtension::avx512f);
+}
+
 // The parse takes the four texts v1 to v4 and no other text.
 template <typename Ctx>
 void test_the_parse(Ctx const& test) {
@@ -399,6 +463,7 @@ int main() {
     test_each_feature_has_its_bit(test);
     test_a_missing_feature_lowers_the_level(test);
     test_the_host_agrees_with_gcc(test);
+    test_the_vector_extensions(test);
     test_the_parse(test);
     test_the_pick(test);
     test_a_refused_request_ends_the_process(test);

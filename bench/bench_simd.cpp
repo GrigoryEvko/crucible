@@ -24,6 +24,7 @@
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
 #include <foundation/Simd.h>
+#include <foundation/os/X86Level.h>
 
 #include "bench_harness.h"
 
@@ -123,9 +124,14 @@ int main() {
     bench::print("=== simd architecture ===\n");
     bench::print("  compile-time: avx512={} avx2={} sse42={} neon={}\n", kAvx512Available ? yes : no,
                  kAvx2Available ? yes : no, kSse42Available ? yes : no, kNeonAvailable ? yes : no);
-#if defined(__x86_64__) || defined(__i386__)
-    bench::print("  runtime CPU:  avx512={} avx2={} sse42={}\n", runtime_supports_avx512() ? yes : no,
-                 runtime_supports_avx2() ? yes : no, runtime_supports_sse42() ? yes : no);
+#if defined(__x86_64__)
+    using ::foundation::os::X86VectorExtension;
+    ::foundation::os::X86FeatureWords const host = ::foundation::os::read_x86_feature_words();
+    auto const runs = [&host](X86VectorExtension extension) noexcept {
+        return ::foundation::os::runs_x86_vector_extension(host, extension);
+    };
+    bench::print("  runtime CPU:  avx512={} avx2={} sse42={}\n", runs(X86VectorExtension::avx512f) ? yes : no,
+                 runs(X86VectorExtension::avx2) ? yes : no, runs(X86VectorExtension::sse4_2) ? yes : no);
 #endif
     bench::print("\n");
 

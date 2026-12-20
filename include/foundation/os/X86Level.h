@@ -46,6 +46,9 @@
 //                              below it, that the words do not hold, or none
 //   x86_level_of(words)        the highest level whose features the words
 //                              hold
+//   runs_x86_vector_extension(words, extension)
+//                              true when the core and the OS let a unit
+//                              run SSE4.2, AVX2 or AVX-512F
 //   x86_level_of_target()      the level that the flags of the unit give
 //   parse_x86_level(text)      the level of the text v1, v2, v3 or v4
 //   pick_x86_level(host, request)
@@ -250,6 +253,38 @@ inline constexpr X86FeatureBit kX86FeatureBits[] = {
     if (first_missing_feature(words, X86Level::v3) == X86Feature::none) return X86Level::v3;
     if (first_missing_feature(words, X86Level::v2) == X86Feature::none) return X86Level::v2;
     return X86Level::v1;
+}
+
+// A vector extension that a unit can test at run time.
+enum class X86VectorExtension : std::uint8_t {
+    sse4_2,
+    avx2,
+    avx512f,
+};
+
+// True when the core and the OS let a unit run the extension.  SSE4.2 needs
+// its bit.  AVX2 also needs OSXSAVE and the XMM and YMM states of XCR0, and
+// AVX-512F needs them and the opmask, ZMM_Hi256 and Hi16_ZMM states.  These
+// are the facts of __builtin_cpu_supports("sse4.2"), ("avx2") and
+// ("avx512f"), which read __cpu_model of the support library of GCC.  This
+// door reads only the words.  Complexity: one pass of the rows for each
+// feature that the extension needs.
+[[nodiscard]] constexpr bool runs_x86_vector_extension(X86FeatureWords const& words,
+                                                       X86VectorExtension extension) noexcept {
+    bool const saves_ymm = has_x86_feature(words, X86Feature::osxsave) && has_x86_feature(words, X86Feature::xmm_state)
+                        && has_x86_feature(words, X86Feature::ymm_state);
+    switch (extension) {
+        case X86VectorExtension::sse4_2:
+            return has_x86_feature(words, X86Feature::sse4_2);
+        case X86VectorExtension::avx2:
+            return saves_ymm && has_x86_feature(words, X86Feature::avx2);
+        case X86VectorExtension::avx512f:
+            return saves_ymm && has_x86_feature(words, X86Feature::opmask_state)
+                && has_x86_feature(words, X86Feature::zmm_hi256_state)
+                && has_x86_feature(words, X86Feature::hi16_zmm_state) && has_x86_feature(words, X86Feature::avx512f);
+        default:
+            core::unreachable();
+    }
 }
 
 // The level that the flags of the unit give (the X86 levels).  A target can
