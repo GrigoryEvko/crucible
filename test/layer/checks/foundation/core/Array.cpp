@@ -848,17 +848,18 @@ static_assert(HasHeapArray<int> && !HasHeapArray<int&> && !HasHeapArray<int cons
 }
 static_assert(empty_reads() == 0);
 
-// A MaskedArray holds a pointer, a count and a mask.  It moves and does not
-// copy.  Its mint builds each element with the default constructor, so an
-// element that does not copy passes, and an element with no default
-// constructor does not.  No subscript and no data() reach an element.
+// A MaskedArray holds a pointer and a mask, and its count is the mask and one.
+// It moves and does not copy.  Its mint builds each element with the default
+// constructor, so an element that does not copy passes, and an element with
+// no default constructor does not.  No subscript and no data() reach an
+// element.
 struct PinnedElement final {
     PinnedElement() noexcept = default;
     PinnedElement(PinnedElement const&) = delete;
     PinnedElement(PinnedElement&&) = delete;
 };
-static_assert(sizeof(MaskedArray<std::uint64_t>) == 3 * sizeof(std::size_t));
-static_assert(sizeof(MaskedArray<std::uint8_t, 4096>) == 3 * sizeof(std::size_t));
+static_assert(sizeof(MaskedArray<std::uint64_t>) == 2 * sizeof(std::size_t));
+static_assert(sizeof(MaskedArray<std::uint8_t, 4096>) == 2 * sizeof(std::size_t));
 static_assert(std::is_nothrow_move_constructible_v<MaskedArray<int>>
               && std::is_nothrow_move_assignable_v<MaskedArray<int>>);
 static_assert(!std::is_copy_constructible_v<MaskedArray<int>> && !std::is_copy_assignable_v<MaskedArray<int>>);
@@ -878,14 +879,25 @@ static_assert(!CanMintMaskedArray<std::uint64_t, 4, Alloc>);
 
 // The mint takes a MaskedCount: a power of two from 1 to 2^31, one word, and
 // an Option of it is one word.  The mint admits an element whose layout holds
-// 2^31 slots, so each count fits each array that it mints: 512 bytes pass, and
-// 1024 bytes do not.
+// 2^31 slots, so each count fits each array that it mints: 512 bytes pass at
+// the alignment 1, and 1024 bytes do not.  At the alignment 512, the room of
+// the round-up takes the last slot of 512 bytes, and 256 bytes pass at an
+// alignment of up to a page.
 struct HalfKibibyte final {
     FixedArray<std::uint8_t, 512> bytes{};
 };
 struct Kibibyte final {
     FixedArray<std::uint8_t, 1024> bytes{};
 };
+struct alignas(512) AlignedHalfKibibyte final {
+    FixedArray<std::uint8_t, 512> bytes{};
+};
+struct alignas(256) AlignedQuarterKibibyte final {
+    FixedArray<std::uint8_t, 256> bytes{};
+};
+static_assert(!CanMintMaskedArray<AlignedHalfKibibyte, 512, Alloc>);
+static_assert(CanMintMaskedArray<AlignedQuarterKibibyte, 256, Alloc>);
+static_assert(CanMintMaskedArray<AlignedQuarterKibibyte, 4096, Alloc>);
 static_assert(sizeof(MaskedCount) == sizeof(std::size_t) && sizeof(Option<MaskedCount>) == sizeof(std::size_t));
 static_assert(MaskedCount::kMostElements == std::size_t{1} << 31);
 static_assert(MaskedCount::constant<1>().raw() == 1 && MaskedCount::constant<1>().mask() == 0);

@@ -1917,6 +1917,32 @@ constexpr void release_heap_elements_(T* first, std::size_t count) noexcept {
     heap_release_of_<T>(first, heap_array_layout_<T, Align>(count));
 }
 
+// Ends each of the count elements of a MaskedArray at first, from the last,
+// and gives their storage back to the allocation door with no layout
+// (heap_release_storage_ of foundation/core/Heap.h).  The allocator behind
+// the door finds the size of the block from its own record of the address.
+// The door calls the free of the C library, which reads the header of its
+// chunk, also for storage at an alignment above that of max_align_t.  The
+// allocator of the base keeps the same fact in the record of the slab that
+// holds the address, which names the size class of each of its blocks
+// (SlabMeta of foundation/alloc/Metadata.h).  So the array keeps no count of
+// bytes for its release, and the release computes and tests no layout.  The
+// elements of a T that holds a secret first take the clear of each of their
+// bytes (HoldsSecret of foundation/core/Zeroize.h).  first is not null.
+// Complexity: O(count).
+template <class T>
+constexpr void release_masked_elements_(T* first, std::size_t count) noexcept {
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+        for (std::size_t position = count; position != 0; --position) {
+            first[position - 1].~T();
+        }
+    }
+    if constexpr (::foundation::core::HoldsSecret<T>) {
+        ::foundation::core::detail::zeroize_storage_(static_cast<void*>(first), count * sizeof(T));
+    }
+    heap_release_storage_(static_cast<void*>(first));
+}
+
 namespace owner {
 
 // The fields of a HeapArray: the first element and the count, or null and
@@ -1944,28 +1970,35 @@ struct HeapArrayState {
     }
 };
 
-// The fields of a MaskedArray: the first element, the count and the mask, or
-// null and zeros when it holds no storage.
+// The fields of a MaskedArray: the first element and the mask of a key, or
+// null and zero when it holds no storage.  The count of the elements is the
+// mask and one for an array that holds storage, and zero for an empty one,
+// so the array keeps no count.
 template <class T, std::size_t Align>
 struct MaskedArrayState {
     using owner_state_mark = OwnerStateMark;
     using released_element = T;
 
     T* first = nullptr;
-    std::size_t count = 0;
     std::size_t mask = 0;
 
     [[nodiscard]] static constexpr MaskedArrayState emptied(MaskedArrayState const& /*state*/) noexcept {
         return MaskedArrayState{};
     }
 
-    // Ends the elements and gives the storage back, as the release of a
-    // HeapArrayState does: the test of null storage always inlines, so the
-    // release of a state that a move or a take emptied folds to no code in
-    // its caller.
+    // The count of the elements of state: one add and one test, with no
+    // branch.
+    [[nodiscard]] static constexpr std::size_t count_of(MaskedArrayState const& state) noexcept {
+        return state.mask + std::size_t{state.first != nullptr};
+    }
+
+    // Ends the elements and gives the storage back with no layout
+    // (release_masked_elements_).  The test of null storage always inlines,
+    // so the release of a state that a move or a take emptied folds to no
+    // code in its caller.
     CRUCIBLE_INLINE static constexpr void release(MaskedArrayState const& state) noexcept {
         if (state.first != nullptr) {
-            release_heap_elements_<T, Align>(state.first, state.count);
+            release_masked_elements_<T>(state.first, state.mask + 1);
         }
     }
 };
@@ -3065,7 +3098,17 @@ public:
         return MaskedCount{Count};
     }
 
-    [[nodiscard]] constexpr std::size_t raw() const noexcept { return count_; }
+    // The count.  check and constant build only a count from 1 to
+    // kMostElements, so the read states that bound to the optimizer, and a
+    // test of a caller against the bound folds away, such as the check of
+    // the slot count of the mint.  The niche value is no count, and no door
+    // reads it through raw().
+    [[nodiscard]] constexpr std::size_t raw() const noexcept {
+        std::size_t const count = count_;
+        // The private constructor and its two doors prove the bound.
+        if (count - 1 >= kMostElements) assume_unreachable();
+        return count;
+    }
 
     // The mask of a key: the count less one, which keeps each masked key
     // below the count.
@@ -3102,7 +3145,9 @@ namespace detail {
 
 // An element of a MaskedArray at the alignment Align: the most elements of a
 // masked count fit one layout, so the storage of each count is a layout
-// with no check.  The elements of at most 512 bytes at their alignment pass.
+// with no check.  Each element of at most 256 bytes passes, at an alignment
+// of up to a page, and an element of 512 bytes passes only at the alignment
+// 1, because the round-up room of a larger alignment takes the last slot.
 template <class T, std::size_t Align>
 concept MaskedLayoutShape = HeapArrayAlignment<T, Align> && ::foundation::alloc::SlotLayoutShape<T, Align>
                          && ::foundation::alloc::kMostLayoutObjects<T, Align> >= MaskedCount::kMostElements;
@@ -3155,7 +3200,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // run.
     [[nodiscard]] friend constexpr View<T const> read_run_(RunReadKey const& /*key*/,
                                                            MaskedArray const& array CRUCIBLE_LIFETIMEBOUND) noexcept {
-        return View<T const>{array.run_key_(), array.state_.first, array.state_.count};
+        return View<T const>{array.run_key_(), array.state_.first, State::count_of(array.state_)};
     }
     friend void read_run_(RunReadKey const& key, MaskedArray const&& array) =
         delete("the run of a temporary array ends with the full expression: name the array first");
@@ -3210,17 +3255,24 @@ public:
     // count elements from their default constructor, in new storage at the
     // alignment Align, with the key that only HeapArrayDoor builds.  The
     // count is a power of two from 1 to its most elements (MaskedCount), so
-    // the mask keeps each key below the count, with no check here.
-    // Complexity: one allocation and O(count) constructions.
+    // the mask keeps each key below the count, with no check here.  The mint
+    // admits only an element whose layout holds the most elements of a count
+    // (detail::MaskedLayoutShape), and the count states its bound to the
+    // optimizer, so the check of the slot count folds away and the layout
+    // comes with no test.  Complexity: one allocation and O(count)
+    // constructions.
     [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, MaskedCount count) noexcept
         requires std::is_nothrow_default_constructible_v<T>
     {
         std::size_t const elements = count.raw();
-        T* const first = static_cast<T*>(detail::heap_allocate_(detail::heap_array_layout_<T, Align>(elements)));
+        ::foundation::alloc::SlotCount<T, Align> const slots =
+            ::foundation::alloc::SlotCount<T, Align>::check(elements).expect(
+                "a masked count fits each layout that the mint of a MaskedArray admits");
+        T* const first = static_cast<T*>(detail::heap_allocate_(::foundation::alloc::Layout::of_slots(slots)));
         for (std::size_t position = 0; position != elements; ++position) {
             ::new(static_cast<void*>(first + position)) T();
         }
-        this->state_ = State{first, elements, count.mask()};
+        this->state_ = State{first, count.mask()};
     }
 
     // The core of foundation/core/Owner.h gives the moves and the end of an
@@ -3242,12 +3294,14 @@ public:
     MaskedArray& operator=(MaskedArray const&) =
         delete("a MaskedArray owns its storage alone: a copy would free the storage two times");
 
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return this->state_.count; }
+    // The count of the elements: the mask and one, or zero for an array that
+    // holds no storage.  One add and one test, with no branch.
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return State::count_of(this->state_); }
 
     // The run of the elements for the frame door with_mut, with the key of a
     // frame, as for a HeapArray.
     [[nodiscard]] friend constexpr View<T> frame_run_(detail::FrameKey const& /*key*/, MaskedArray& array) noexcept {
-        return View<T>{MaskedArray::run_key_(), array.state_.first, array.state_.count};
+        return View<T>{MaskedArray::run_key_(), array.state_.first, State::count_of(array.state_)};
     }
 
     // The lend of the run to the free frame door with_mut, as for a HeapArray.

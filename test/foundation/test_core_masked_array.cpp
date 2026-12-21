@@ -233,6 +233,41 @@ void test_pinned_slots() {
     CRUCIBLE_FATAL_INVARIANT(table.at_masked(6).key.load_acquire() == 0);
 }
 
+// The count of live WideCounted objects.
+std::size_t live_wide_elements = 0;
+
+// A counted element at the alignment 256, above that of max_align_t, so its
+// storage comes from the aligned door of the allocator.
+struct alignas(256) WideCounted {
+    WideCounted() noexcept { ++live_wide_elements; }
+    WideCounted(WideCounted const&) = delete;
+    WideCounted& operator=(WideCounted const&) = delete;
+    ~WideCounted() { --live_wide_elements; }
+
+    std::uint64_t word = 0;
+};
+
+// The end of an array of an over-aligned element ends each element, and
+// gives the storage back with no layout: the allocator finds the size of the
+// block from its own record of the address.  The sanitizer of the build
+// checks that the release matches the aligned take, and the counts check
+// that no element leaks.
+void test_over_aligned_elements_end() {
+    static_assert(alignof(WideCounted) == 256 && sizeof(WideCounted) == 256);
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::FixedArray<std::size_t, 3> const counts{std::size_t{1}, std::size_t{8}, std::size_t{64}};
+    for (std::size_t const count : counts) {
+        {
+            MaskedArray<WideCounted> const slots = mint_masked_array<WideCounted>(alloc, masked_count_of(count));
+            CRUCIBLE_FATAL_INVARIANT(live_wide_elements == count && slots.size() == count);
+            auto const first = slots.view().get(0).expect("the array holds an element");
+            CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<256>());
+            CRUCIBLE_FATAL_INVARIANT(slots.at_masked(count - 1 + count).word == 0);
+        }
+        CRUCIBLE_FATAL_INVARIANT(live_wide_elements == 0);
+    }
+}
+
 // Moves the source into the target through two names, as an alias of two
 // references does in a program.  The kind self-move of the rule must-consume
 // refuses a self-move that one function names.
@@ -478,6 +513,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_each_alignment();
     test_pinned_slots();
     test_move_and_destruction_counts();
+    test_over_aligned_elements_end();
     test_counts_check();
     test_agrees_with_plain_model(test, plan);
     return 0;
