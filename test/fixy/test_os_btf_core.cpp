@@ -10,7 +10,7 @@
 // a load, the immediate of an arithmetic instruction and of a load of a 64-bit
 // immediate, and refuse each instruction that holds another offset or none.
 // The size tests give each pair of sizes of a field, for each kind of field
-// and of instruction.
+// and of instruction.  The name tests read the name of a field for a report.
 // The reader tests read the three parts of built records, and refuse each
 // broken header, part and block.  The relocations of the embedded objects
 // against the running kernel are the subject of
@@ -480,6 +480,59 @@ void test_fits_the_size_of_a_field() {
     ::fixy::check::pass(kTest, "  test_fits_the_size_of_a_field: PASSED\n");
 }
 
+// True when the field of the access at access on root has the name name.
+[[nodiscard]] bool is_field_named(btf::TypeRecords const& local, std::uint32_t root, std::uint32_t access,
+                                  ::fixy::TextView name) noexcept {
+    btf::FieldName const found =
+        btf::name_field(local, relocation_of(root, access)).expect("the relocation names a field");
+    return found.view() == name;
+}
+
+// True when the name of the field of the access at access on root is refused
+// with refusal.
+[[nodiscard]] bool is_name_refused_with(btf::TypeRecords const& local, std::uint32_t root, std::uint32_t access,
+                                        btf::CoreRefusal refusal) noexcept {
+    return btf::name_field(local, relocation_of(root, access))
+        .match([](btf::FieldName) noexcept { return false; },
+               [refusal](btf::CoreRefusal found) noexcept { return found == refusal; });
+}
+
+// The records of a struct r with one member, whose name has count characters.
+[[nodiscard]] btf::TypeRecords long_name_records(std::size_t count, HolderIds& ids) noexcept {
+    RecordsBuilder records{};
+    std::uint32_t const word = records.type(records.name("int"), btf::Kind::integer, 0, 4);
+    records.word(kSigned32);
+    ::fixy::FixedText<200> member{};
+    while (member.size() < count)
+        CRUCIBLE_TEST_ASSERT(kTest, member.append('m').is_ok());
+    ids.holder = records.type(records.name("r"), btf::Kind::structure, 1, 4);
+    records.member(records.name(member.view()), word, 0);
+    ids.field = records.name("0:0");
+    return records_of(records);
+}
+
+// A name holds the record, each member and each index, and a name past the
+// room is refused and not cut.
+void test_names_fields() {
+    LocalIds ids{};
+    btf::TypeRecords const local = records_of(local_records("task", ids));
+    CRUCIBLE_TEST_ASSERT(kTest, is_field_named(local, ids.task, ids.pid, "task.pid"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_field_named(local, ids.task, ids.second_tgid, "task[1].tgid"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_field_named(local, ids.box, ids.third_item, "box.items[2]"));
+    CRUCIBLE_TEST_ASSERT(kTest, is_name_refused_with(local, ids.unnamed, ids.pid, btf::CoreRefusal::unnamed_root));
+
+    // The record "r" and the dot leave room for 158 characters.
+    HolderIds long_ids{};
+    btf::TypeRecords const longest = long_name_records(btf::FieldName::capacity - 2, long_ids);
+    btf::FieldName const name =
+        btf::name_field(longest, relocation_of(long_ids.holder, long_ids.field)).expect("a name of the capacity fits");
+    CRUCIBLE_TEST_ASSERT(kTest, name.size() == btf::FieldName::capacity);
+    btf::TypeRecords const too_long = long_name_records(btf::FieldName::capacity - 1, long_ids);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_name_refused_with(too_long, long_ids.holder, long_ids.field, btf::CoreRefusal::access_too_long));
+    ::fixy::check::pass(kTest, "  test_names_fields: PASSED\n");
+}
+
 // The bytes of a built .BTF.ext: a header of header_bytes, then the parts of
 // the functions, of the lines and of the relocations, each with one block of
 // the section of the name section.
@@ -670,6 +723,7 @@ void test_ends_the_search_of_a_cycle() {
                                        btf::TypeRecords const& target) noexcept {
     std::size_t resolved = 0;
     auto const resolve = [&](std::uint32_t root, std::uint32_t access) noexcept {
+        static_cast<void>(btf::name_field(local, relocation_of(root, access)));
         if (btf::resolve_field_offset(local, relocation_of(root, access), target).is_ok()) ++resolved;
     };
     resolve(ids.task, ids.pid);
@@ -743,6 +797,7 @@ int main() {
     test_patches_instructions();
     test_patches_the_size_of_an_access();
     test_fits_the_size_of_a_field();
+    test_names_fields();
     test_reads_the_records_of_programs();
     ::fixy::check::pass(kTest, "test_os_btf_core: all PASSED\n");
     return 0;

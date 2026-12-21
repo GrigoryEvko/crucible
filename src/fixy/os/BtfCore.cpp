@@ -7,6 +7,7 @@
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Format.h>
 #include <foundation/core/List.h>
 #include <foundation/os/AbiRecords.h>
 
@@ -439,6 +440,16 @@ void essential_name(TypeRecords const&& records,
     return core::Option<TargetField>::some(found);
 }
 
+// Appends the name at name of records to text.  False when the name does not
+// fit, or lies past the strings.  Complexity: linear in the characters.
+[[nodiscard]] bool append_name(FieldName& text, TypeRecords const& records, std::uint32_t name) noexcept {
+    CRUCIBLE_LET_ELSE(bytes, records.name_bytes(name), false);
+    for (std::uint8_t const byte : bytes) {
+        if (text.append(core::bit_cast<char>(byte)).is_err()) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation,
@@ -531,6 +542,31 @@ core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pa
         default:
             return core::err(CoreRefusal::instruction_of_no_offset);
     }
+}
+
+core::Result<FieldName, CoreRefusal> name_field(TypeRecords const& local, CoreRelocation const& relocation) noexcept {
+    CRUCIBLE_TRY(field, walk_local(local, relocation));
+    FieldName name{};
+    if (!append_name(name, local, field.root.name)) return core::err(CoreRefusal::access_too_long);
+    bool is_root = true;
+    for (Access const& access : field.accesses.view()) {
+        bool const is_first_object = is_root && access.index == 0;
+        is_root = false;
+        if (is_first_object) continue;
+        if (access.name != 0) {
+            if (name.append('.').is_err() || !append_name(name, local, access.name)) {
+                return core::err(CoreRefusal::access_too_long);
+            }
+            continue;
+        }
+        core::FixedText<16> index{};
+        core::TextView const element =
+            core::format(index, "[{}]", access.index).expect("an index of 32 bits has at most 10 digits");
+        if (name.append(element).is_err()) {
+            return core::err(CoreRefusal::access_too_long);
+        }
+    }
+    return name;
 }
 
 }  // namespace fixy::btf

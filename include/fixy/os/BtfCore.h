@@ -12,6 +12,9 @@
 //       the instruction of a relocation with the target offset in place of
 //       the local offset: the immediate of a load of a 64-bit immediate or of
 //       an arithmetic instruction, or the offset of a load or a store
+//   name_field(local, relocation)
+//       the record and the field that a relocation reads, such as
+//       "task_struct.pid", for the report of a refusal
 //
 // The access string
 //   An access string is indices joined by ':', such as "0:2:1".  The first
@@ -72,6 +75,7 @@
 #include <fixy/os/Btf.h>
 #include <fixy/os/BtfExt.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Text.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -133,6 +137,9 @@ struct FieldOffset {
     FieldFit fit = FieldFit::differs;
 };
 
+// The name of a field and of the record that holds it.
+using FieldName = ::foundation::core::FixedText<160>;
+
 // The instruction of a relocation, and the next instruction, which is the
 // second half of a load of a 64-bit immediate.  For each other instruction
 // the patch keeps the second instruction as it is.
@@ -153,5 +160,12 @@ resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation,
 // instruction needs the fit same, and the patch changes no other bit.
 [[nodiscard]] ::foundation::core::Result<InstructionPair, CoreRefusal>
 patch_field_offset(InstructionPair pair, FieldOffset const& offset) noexcept;
+
+// The name of the field that relocation reads in the local records: the name
+// of the root type, then ".member" for each named member and "[index]" for
+// each element.  A name that does not fit gives access_too_long.  Complexity:
+// linear in the characters.
+[[nodiscard]] ::foundation::core::Result<FieldName, CoreRefusal> name_field(TypeRecords const& local,
+                                                                            CoreRelocation const& relocation) noexcept;
 
 }  // namespace fixy::btf
