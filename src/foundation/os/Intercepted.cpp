@@ -4,7 +4,7 @@
 // AddressSanitizer, and the routes of the signal door and of the exit of the
 // child door in a build with ThreadSanitizer.
 // This file is the one door of <errno.h>, <unistd.h>, <sys/mman.h>,
-// <sys/wait.h> and <signal.h>.
+// <sys/wait.h>, <signal.h> and <sys/prctl.h>.
 //
 // Process calls.  fork stays in the C library (decision D12 of
 // misc/01_10_2026_quarantine.md).  The C library runs the fork hooks and
@@ -62,6 +62,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#include <sys/prctl.h>
+#endif
+
 #if defined(__SANITIZE_THREAD__)
 #include <signal.h>
 #include <sys/wait.h>
@@ -97,6 +101,13 @@ long map_intercepted(std::uint64_t address, std::uint64_t length, std::uint64_t 
 
 long unmap_intercepted(std::uint64_t address, std::uint64_t length) noexcept {
     return ::munmap(__builtin_bit_cast(void*, address), length) == 0 ? 0 : -static_cast<long>(errno);
+}
+
+// The name of a thread of a build with ThreadSanitizer or AddressSanitizer.
+// Only the interceptor of prctl keeps the name for the reports of the
+// sanitizer.
+long name_thread_intercepted(std::uint64_t name) noexcept {
+    return ::prctl(PR_SET_NAME, __builtin_bit_cast(char const*, name)) == 0 ? 0 : -static_cast<long>(errno);
 }
 
 }  // namespace foundation::os::detail

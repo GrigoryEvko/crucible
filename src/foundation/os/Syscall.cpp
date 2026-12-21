@@ -194,6 +194,7 @@ static_assert(kPrctlSetThpDisable == PR_SET_THP_DISABLE,
               "kPrctlSetThpDisable is not PR_SET_THP_DISABLE of <linux/prctl.h>");
 static_assert(kPrctlGetThpDisable == PR_GET_THP_DISABLE,
               "kPrctlGetThpDisable is not PR_GET_THP_DISABLE of <linux/prctl.h>");
+static_assert(kPrctlSetName == PR_SET_NAME, "kPrctlSetName is not PR_SET_NAME of <linux/prctl.h>");
 
 // The argument words of foundation/os/FutexWords.h are the words of the
 // kernel headers.
@@ -1217,6 +1218,11 @@ long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word t
     }
     if (call == Syscall::munmap) {
         return detail::unmap_intercepted(first.bits(), second.bits());
+    }
+    // Only the interceptor of prctl gives the sanitizer the name of a thread
+    // for its reports.  Each other option of prctl stays raw.
+    if (call == Syscall::prctl && first.bits() == std::uint64_t{kPrctlSetName}) {
+        return detail::name_thread_intercepted(second.bits());
     }
 #endif
     return issue(number_of(call), first.bits(), second.bits(), third.bits(), fourth.bits(), fifth.bits(), sixth.bits());

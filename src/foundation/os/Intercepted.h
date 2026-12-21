@@ -77,6 +77,15 @@ namespace foundation::os::detail {
                                    std::uint64_t flags, std::uint64_t descriptor, std::uint64_t offset) noexcept;
 [[nodiscard]] long unmap_intercepted(std::uint64_t address, std::uint64_t length) noexcept;
 
+// Issues prctl(PR_SET_NAME) through the function of the C library that
+// ThreadSanitizer or AddressSanitizer intercepts, with the address of the
+// name of the raw call.  The interceptor keeps the name of the calling
+// thread, and each report of the sanitizer names the thread with it.  The
+// result is the word of the kernel: zero, or -E for the error number E.  The
+// C library declares prctl nothrow, so the route is noexcept.  Only a build
+// with one of the two sanitizers compiles it.
+[[nodiscard]] long name_thread_intercepted(std::uint64_t name) noexcept;
+
 // The routes of the signal door in a build with ThreadSanitizer.  Each gives
 // the word of the kernel: zero, or -E for the error number E.
 //   exchange_signal_action_intercepted

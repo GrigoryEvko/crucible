@@ -1,8 +1,9 @@
 #pragma once
 
 // The argument words of the prctl calls of the doors: the dumpable flag of
-// the child door (foundation/os/ChildProcess.h), and the setting of the
-// transparent huge pages of the page door (fixy/os/Pages.h).
+// the child door (foundation/os/ChildProcess.h), the setting of the
+// transparent huge pages of the page door (fixy/os/Pages.h), and the name of
+// a thread of the thread door (fixy/os/ThreadTasks.h).
 //
 // The options are the values of <linux/prctl.h> on x86_64 and aarch64.  The
 // door file src/foundation/os/Syscall.cpp compares each one with that header,
@@ -29,5 +30,10 @@ inline constexpr int kDumpable = 1;
 // pages for the process (PR_SET_THP_DISABLE and PR_GET_THP_DISABLE).
 inline constexpr int kPrctlSetThpDisable = 41;
 inline constexpr int kPrctlGetThpDisable = 42;
+
+// The option of prctl that sets the name of the calling thread (PR_SET_NAME).
+// The kernel copies at most 15 characters and a zero, as the comm of the
+// thread.
+inline constexpr int kPrctlSetName = 15;
 
 }  // namespace foundation::os

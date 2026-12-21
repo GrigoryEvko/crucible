@@ -17,7 +17,9 @@
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
+#include <foundation/os/PrctlWords.h>
 #include <foundation/os/SchedWords.h>
+#include <foundation/os/Syscall.h>
 #include <foundation/os/ThreadExit.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
@@ -33,13 +35,14 @@ namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
 // the starter at each start, the wait and the wake of a start gate (the wait
-// at a start gate of fixy/os/ThreadTasks.h), and the yield of the wait for
-// the tail of a thread (the end of a thread).  The keys come from this grant
-// set.
+// at a start gate of fixy/os/ThreadTasks.h), the yield of the wait for the
+// tail of a thread (the end of a thread), and the name of a thread at its
+// start.  The keys come from this grant set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
                                 ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_yield>>;
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_yield>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::prctl>>;
 
 }  // namespace fixy::thread::detail
 
@@ -302,8 +305,17 @@ private:
 
 }  // namespace
 
+// prctl(PR_SET_NAME) names the calling thread, as pthread_setname_np of the
+// C library does for its own thread.  The kernel copies at most 15
+// characters and a zero, and ThreadName holds at most that.  In a build with
+// a sanitizer, the primitive gives the call to the interceptor of prctl, so
+// the reports of the sanitizer name the thread (the sanitizers of
+// foundation/os/Syscall.h).
 void name_calling_thread(ThreadName const& name) noexcept {
-    static_cast<void>(::pthread_setname_np(::pthread_self(), name.c_str()));
+    ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::prctl> const key =
+        ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::prctl, start_syscall_atoms>();
+    static_cast<void>(::foundation::os::raw_syscall(::fixy::granted_call(key), ::foundation::os::kPrctlSetName,
+                                                    static_cast<void const*>(name.c_str())));
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

@@ -410,15 +410,19 @@ def class_cases(expect: testing.Expect) -> None:
         ("fixy", "dlerror", loader, "aarch64-release", module.LIBC_ALLOW),
         ("fixy", "dlsym", loader | frozenset({"Topology.cpp.o"}), "x86_64-release", module.DOOR_RATCHET),
         ("crucible", "dlclose", loader, "x86_64-debug-asan", module.DOOR_RATCHET),
-        ("fixy", "pthread_self", threads, "x86_64-debug-tsan", module.LIBC_ALLOW),
-        ("fixy", "pthread_self", clock, "x86_64-debug-tsan", module.DOOR_RATCHET),
+        ("fixy", "pthread_create", threads, "x86_64-debug-tsan", module.LIBC_ALLOW),
+        ("fixy", "pthread_create", clock, "x86_64-debug-tsan", module.DOOR_RATCHET),
         (
             "crucible_vigil",
-            "pthread_self",
+            "pthread_create",
             frozenset({"BackgroundThread.cpp.o"}),
             "x86_64-release",
             module.DOOR_RATCHET,
         ),
+        ("fixy", "pthread_setname_np", threads, "x86_64-release", module.LIBC_RATCHET),
+        ("foundation", "prctl", routes, "x86_64-debug-asan", module.LIBC_ALLOW),
+        ("foundation", "prctl", routes, "aarch64-debug-tsan", module.LIBC_ALLOW),
+        ("fixy", "prctl", threads, "x86_64-debug-tsan", module.DOOR_RATCHET),
         ("crucible_cipher", "__errno_location", frozenset({"Cipher.cpp.o"}), "x86_64-debug-tsan", module.DOOR_RATCHET),
     ):
         expect(

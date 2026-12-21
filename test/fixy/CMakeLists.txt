@@ -10401,6 +10401,12 @@ fixy_neg_compile_test(neg_spin_until_predicate_holds_a_linear_value
 # Under the tsan preset the routes of the primitive clear the state of the
 # number and the shadow of the range, so the sanitizer reports no race.
 fixy_test(test_os_sanitizer_routes)
+# test_os_thread_name names two threads through prctl of the C library, and
+# then two threads through the thread door of fixy/os/ThreadTasks.h, each in
+# a child.  Under the tsan and the asan preset the sanitizer names the
+# threads in its report or in its description of a block, and in each other
+# build each thread reads its name back.
+fixy_test(test_os_thread_name)
 fixy_neg_compile_test(neg_futex_wait_from_the_foreground
   "no matching function for call to .wait"
   "required for the satisfaction of .CtxMayUseFutex<Ctx>.")

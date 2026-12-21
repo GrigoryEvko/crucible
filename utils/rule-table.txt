@@ -346,6 +346,7 @@ door <errno.h> src/foundation/os/Intercepted.cpp
 door <unistd.h> src/foundation/os/Intercepted.cpp
 door <sys/mman.h> src/foundation/os/Intercepted.cpp
 door <sys/wait.h> src/foundation/os/Intercepted.cpp
+door <sys/prctl.h> src/foundation/os/Intercepted.cpp
 door <linux/auxvec.h> src/foundation/os/Auxiliary.cpp
 door <dirent.h> src/foundation/os/Directory.cpp
 door <asm/kvm_para.h> src/foundation/os/Hypervisor.cpp

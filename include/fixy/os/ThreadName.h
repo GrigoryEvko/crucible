@@ -39,7 +39,7 @@ template <::fixy::thread::ThreadName Name, typename Ctx>
 // a thread was named without reading /proc back.
 //
 // The witness is a proof, so it is built in one place.  Its one constructor is
-// private, and mint_thread_name, which calls pthread_setname_np first, is the
+// private, and mint_thread_name, which names the calling thread first, is the
 // sole friend.  The witness is also neither copyable nor movable.  The mint
 // names the calling thread, and the witness then stays in the frame of that
 // thread: a copy or a move into another thread would claim a name that the

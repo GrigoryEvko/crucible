@@ -1,2 +1,5 @@
 #include <pthread.h>
-unsigned long thread_entry() { return static_cast<unsigned long>(pthread_self()); }
+int thread_attributes() {
+    pthread_attr_t attributes{};
+    return pthread_attr_init(&attributes);
+}

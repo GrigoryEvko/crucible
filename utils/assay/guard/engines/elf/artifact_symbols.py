@@ -535,10 +535,14 @@ TSAN_WORD = "tsan"
 #     interceptor of wait4 marks a blocking call, so a handler of a signal runs while the wait blocks, and the
 #     interceptor of _exit runs the exit steps of the sanitizer.  Each other build issues wait4 and exit_group raw,
 #     so a release archive imports neither.
-#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, and names it.
-#     The C library starts the thread and holds its TLS.  The door joins through an end word of its own and then
-#     through pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of
-#     the thread at that join.
+#   * In a build with ThreadSanitizer or AddressSanitizer, the same door gives the thread door the route of
+#     prctl(PR_SET_NAME): only the interceptor of prctl keeps the name of a thread for the reports of the
+#     sanitizer.  As for mmap and munmap, the call is a door call in each build, and a build with no sanitizer
+#     names each thread with a raw prctl and imports no prctl.
+#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call.  The C library
+#     starts the thread and holds its TLS.  The door joins through an end word of its own and then through
+#     pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of the
+#     thread at that join.
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
 #     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
 #     list of the fork handlers of the process, and runs them under its own lock around fork.
@@ -560,6 +564,7 @@ DOOR_CALLS = (
     DoorCall("write", FOUNDATION, "Intercepted.cpp.o", TSAN_WORD),
     DoorCall("mmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("munmap", FOUNDATION, "Intercepted.cpp.o"),
+    DoorCall("prctl", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("__errno_location", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("fork", FOUNDATION, "Intercepted.cpp.o"),
     *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("wait4", "_exit")),
@@ -578,8 +583,6 @@ DOOR_CALLS = (
             "pthread_attr_setinheritsched",
             "pthread_attr_setschedpolicy",
             "pthread_attr_setschedparam",
-            "pthread_self",
-            "pthread_setname_np",
         )
     ),
     DoorCall("atexit", FIXY, "ExitHooks.cpp.o"),

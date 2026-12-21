@@ -76,6 +76,11 @@
 //   touches no page.  So in a build with AddressSanitizer too, mmap and munmap
 //   go to the functions of the C library (the decision of 2026-11-20).
 //   mprotect and madvise change no state of the sanitizer, and they stay raw.
+//   Each of the two sanitizers keeps the name of each thread for its reports,
+//   and only its interceptors of prctl and pthread_setname_np take the name.
+//   So in a build with one of the two, a prctl with the option PR_SET_NAME
+//   goes to prctl of the C library in src/foundation/os/Intercepted.cpp, and
+//   each other option of prctl stays raw.
 //   The sanitizer also keeps a state for each descriptor number, and a raw
 //   close that it does not see leaves that state for the next descriptor
 //   with the same number.  So close, openat and openat2 stay raw, between

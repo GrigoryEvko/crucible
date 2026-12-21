@@ -1,4 +1,4 @@
-# The door calls of fixy, each from the member of its door: dlopen from Loader.cpp.o, pthread_self from
+# The door calls of fixy, each from the member of its door: dlopen from Loader.cpp.o, pthread_attr_init from
 # ThreadTasks.cpp.o and atexit from ExitHooks.cpp.o.  Each one has the mark libc-allow.
 library planted_tree externs.cpp
 library foundation base.cpp

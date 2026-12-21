@@ -548,9 +548,9 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 // cost, then one sleep.
 void join_thread_task(thread_task& task) noexcept;
 
-// Gives the calling thread a name.  The type holds the bound of the name,
-// so ERANGE, the only failure of the call, cannot occur, and the door reads
-// no error.
+// Gives the calling thread a name, through prctl(PR_SET_NAME).  The type
+// holds the bound of the name, and the name is in the memory of the caller,
+// so the call cannot fail, and the door reads no error.
 void name_calling_thread(ThreadName const& name) noexcept;
 
 // True when a body of run_joined takes the context Ctx of its thread (the
