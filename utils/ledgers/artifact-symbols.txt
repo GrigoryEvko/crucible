@@ -55,13 +55,13 @@ rule artifact-symbols
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-allow | 1 | __cxa_atexit | the registration of the destructor of a static object of the boundary, which plan section 13.4 admits
-@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | __cxa_finalize | a call of the C library in the module of the replay: the doors of the base replace it
+@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | __cxa_finalize | the start file crtbeginS.o of each shared object calls it to run the destructors of the static objects of the module at its unload
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | __libc_single_threaded | a call of the C library in the module of the replay: the doors of the base replace it
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | abort | a call of the C library in the module of the replay: the doors of the base replace it
-@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | aligned_alloc | a call of the C library in the module of the replay: the doors of the base replace it
-@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | calloc | a call of the C library in the module of the replay: the doors of the base replace it
-@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | free | a call of the C library in the module of the replay: the doors of the base replace it
-@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | malloc | a call of the C library in the module of the replay: the doors of the base replace it
+@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | aligned_alloc | the heap door of the base, Heap.cpp of libfoundation.a, which the module links, calls the allocator of the C library
+@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | calloc | the heap door of the base, Heap.cpp of libfoundation.a, which the module links, calls the allocator of the C library
+@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | free | the heap door of the base, Heap.cpp of libfoundation.a, which the module links, calls the allocator of the C library
+@build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | malloc | the heap door of the base, Heap.cpp of libfoundation.a, which the module links, calls the allocator of the C library
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | memchr | a call of the C library in the module of the replay: the doors of the base replace it
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | pthread_mutex_lock | a call of the C library in the module of the replay: the doors of the base replace it
 @build/_crucible_replay.cpython-314-x86_64-linux-gnu.so | libc-ratchet | 1 | pthread_mutex_unlock | a call of the C library in the module of the replay: the doors of the base replace it
@@ -128,17 +128,17 @@ rule artifact-symbols
 @build/libcrucible_dispatch.so | compiler-ratchet | 1 | memmove | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_dispatch.so | compiler-ratchet | 1 | memset | a call of memory that GCC emits for a copy, a move, a fill or a compare: the memory routines of the base replace it
 @build/libcrucible_dispatch.so | libc-allow | 1 | __cxa_atexit | the registration of the destructor of a static object of the boundary, which plan section 13.4 admits
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_finalize | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_thread_atexit_impl | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | __libc_single_threaded | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | __register_atfork | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_finalize | the start file crtbeginS.o of each shared object calls it to run the destructors of the static objects of the library at its unload
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_thread_atexit_impl | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, registers the destructor of a thread-local object through it
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | __libc_single_threaded | the PyTorch boundary: the inline code of libstdc++ in the units that include the headers of PyTorch reads it at each release of a shared_ptr of c10, such as a kernel function of the dispatcher, in crucible_fallback.cpp and in the 96 register units
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | __register_atfork | the fork door of the base, Fork.cpp of libfoundation.a, calls pthread_atfork, which libc_nonshared.a gives as a call of __register_atfork
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | abort | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | aligned_alloc | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | calloc | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | free | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | malloc | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | memchr | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
-@build/libcrucible_dispatch.so | libc-ratchet | 1 | strlen | an adapter call of the C library in the dispatch library, such as memchr, strcmp, strdup and the mutex: the doors of the base replace it
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | aligned_alloc | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | calloc | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | free | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | malloc | the heap door of the base, Heap.cpp of libfoundation.a, which the library links, calls the allocator of the C library
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | memchr | the PyTorch boundary: the inline code of c10 and of libstdc++ in crucible_fallback.cpp calls it in a search of the std::string of an operator name or a schema of PyTorch
+@build/libcrucible_dispatch.so | libc-ratchet | 1 | strlen | the PyTorch boundary: the inline code of c10, torch and libstdc++ in crucible_fallback.cpp and in the 96 register units makes a std::string of a C text of the API of PyTorch, such as an operator name
 @build/libcrucible_dispatch.so | ratchet | 1 | _ZNOSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE3strEv | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_dispatch.so | ratchet | 1 | _ZNSo9_M_insertImEERSoT_ | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_dispatch.so | ratchet | 1 | _ZNSt12__cow_stringC2EPKcm | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
