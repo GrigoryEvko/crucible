@@ -599,7 +599,8 @@ struct DoorSummary {
 }
 
 // The floors of one core in MB/s of the bytes that a stream reads and
-// writes, or 0 with no measured profile.
+// writes, or 0 with no measured profile.  The floor of a write and of a copy
+// is the larger rate of its plain stores and of its stores past the caches.
 struct Floors {
     double read = 0.0;
     double write = 0.0;
@@ -613,8 +614,8 @@ struct Floors {
             if (profile.origin() != ::fixy::topology::ProfileOrigin::Measured) return Floors{};
             ::fixy::topology::StreamBandwidth const core = profile.bandwidth(::fixy::topology::BandwidthScope::Core);
             if (core.threads.raw() == 0) return Floors{};
-            return Floors{static_cast<double>(core.read.raw()), static_cast<double>(core.write.raw()),
-                          static_cast<double>(core.copy.raw())};
+            return Floors{static_cast<double>(core.read.raw()), static_cast<double>(core.write_floor().raw()),
+                          static_cast<double>(core.copy_floor().raw())};
         },
         []() noexcept { return Floors{}; });
 }

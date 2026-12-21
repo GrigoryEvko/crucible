@@ -2643,7 +2643,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::StreamThreadsTag,
      "the tag of a count of the threads of a bandwidth: it holds no value and makes no claim"},
     {^^::fixy::topology::StreamBandwidth,
-     "the bandwidth of three streams of a host profile and the count of its threads: a plain value that makes no "
+     "the bandwidth of five streams of a host profile and the count of its threads: a plain value that makes no "
      "claim"},
     {^^::fixy::topology::HostIdentity,
      "the identity of the host of a profile: a plain value that makes no claim and is never a template argument of "

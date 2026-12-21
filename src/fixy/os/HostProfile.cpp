@@ -21,10 +21,11 @@ namespace {
 namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
-// The version of the text of a profile.  Version 4 measures the write and
-// the copy streams with loops of the calibration, where version 3 measured
-// the memset and the memcpy of the program.
-constexpr TextView kHeader{"crucible-host-profile 4"};
+// The version of the text of a profile.  Version 5 measures the write and
+// the copy streams with loops of the calibration in two forms, with plain
+// stores and with stores past the caches.  Version 4 measured only the plain
+// stores, and version 3 measured the memset and the memcpy of the program.
+constexpr TextView kHeader{"crucible-host-profile 5"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -36,12 +37,22 @@ constexpr std::uint32_t kNodeHandoff = 200;
 
 // The defaults of the bandwidth of each scope, in megabytes per second (the
 // defaults).  No calibration measured them, so each has a count of 0 threads.
-constexpr StreamBandwidth kCoreBandwidth{
-    .read = MegabytesPerSecond{8000}, .write = MegabytesPerSecond{4000}, .copy = MegabytesPerSecond{4000}};
-constexpr StreamBandwidth kDieBandwidth{
-    .read = MegabytesPerSecond{30000}, .write = MegabytesPerSecond{15000}, .copy = MegabytesPerSecond{15000}};
-constexpr StreamBandwidth kNodeBandwidth{
-    .read = MegabytesPerSecond{60000}, .write = MegabytesPerSecond{30000}, .copy = MegabytesPerSecond{30000}};
+// The stores past the caches take the rates of the plain stores.
+constexpr StreamBandwidth kCoreBandwidth{.read = MegabytesPerSecond{8000},
+                                         .write = MegabytesPerSecond{4000},
+                                         .copy = MegabytesPerSecond{4000},
+                                         .write_past_caches = MegabytesPerSecond{4000},
+                                         .copy_past_caches = MegabytesPerSecond{4000}};
+constexpr StreamBandwidth kDieBandwidth{.read = MegabytesPerSecond{30000},
+                                        .write = MegabytesPerSecond{15000},
+                                        .copy = MegabytesPerSecond{15000},
+                                        .write_past_caches = MegabytesPerSecond{15000},
+                                        .copy_past_caches = MegabytesPerSecond{15000}};
+constexpr StreamBandwidth kNodeBandwidth{.read = MegabytesPerSecond{60000},
+                                         .write = MegabytesPerSecond{30000},
+                                         .copy = MegabytesPerSecond{30000},
+                                         .write_past_caches = MegabytesPerSecond{30000},
+                                         .copy_past_caches = MegabytesPerSecond{30000}};
 
 // The names of the scopes and of the wait arms in the text, in the order of
 // their enumerators.
@@ -412,6 +423,10 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
         out.add_number(bandwidth.write.raw());
         out.add(TextView{" "});
         out.add_number(bandwidth.copy.raw());
+        out.add(TextView{" "});
+        out.add_number(bandwidth.write_past_caches.raw());
+        out.add(TextView{" "});
+        out.add_number(bandwidth.copy_past_caches.raw());
         ++scope;
     }
     std::size_t arm = 0;
@@ -502,21 +517,28 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
         ParsedNumber const read = number_of(thread.tail);
         ParsedNumber const write = number_of(read.tail);
         ParsedNumber const copy = number_of(write.tail);
+        ParsedNumber const write_past = number_of(copy.tail);
+        ParsedNumber const copy_past = number_of(write_past.tail);
         Option<std::size_t> const position = position_of(kScopeNames, scope.head);
         Option<std::uint32_t> const threads = small_number(thread.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const reads = small_number(read.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const writes = small_number(write.value, std::uint64_t{1} << 32);
         Option<std::uint32_t> const copies = small_number(copy.value, std::uint64_t{1} << 32);
+        Option<std::uint32_t> const writes_past = small_number(write_past.value, std::uint64_t{1} << 32);
+        Option<std::uint32_t> const copies_past = small_number(copy_past.value, std::uint64_t{1} << 32);
         if (position.is_none() || threads.is_none() || reads.is_none() || writes.is_none() || copies.is_none()
-            || copy.tail.size() != 0) {
+            || writes_past.is_none() || copies_past.is_none() || copy_past.tail.size() != 0) {
             state.is_malformed = true;
             return;
         }
-        profile.set_bandwidth(static_cast<BandwidthScope>(Option<std::size_t>{position}.value_or(0)),
-                              StreamBandwidth{.threads = StreamThreads{Option<std::uint32_t>{threads}.value_or(0)},
-                                              .read = MegabytesPerSecond{Option<std::uint32_t>{reads}.value_or(0)},
-                                              .write = MegabytesPerSecond{Option<std::uint32_t>{writes}.value_or(0)},
-                                              .copy = MegabytesPerSecond{Option<std::uint32_t>{copies}.value_or(0)}});
+        profile.set_bandwidth(
+            static_cast<BandwidthScope>(Option<std::size_t>{position}.value_or(0)),
+            StreamBandwidth{.threads = StreamThreads{Option<std::uint32_t>{threads}.value_or(0)},
+                            .read = MegabytesPerSecond{Option<std::uint32_t>{reads}.value_or(0)},
+                            .write = MegabytesPerSecond{Option<std::uint32_t>{writes}.value_or(0)},
+                            .copy = MegabytesPerSecond{Option<std::uint32_t>{copies}.value_or(0)},
+                            .write_past_caches = MegabytesPerSecond{Option<std::uint32_t>{writes_past}.value_or(0)},
+                            .copy_past_caches = MegabytesPerSecond{Option<std::uint32_t>{copies_past}.value_or(0)}});
     } else if (split.head == TextView{"wait"}) {
         Split const arm = split_word(split.tail);
         Option<std::size_t> const position = position_of(kArmNames, arm.head);

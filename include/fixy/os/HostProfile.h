@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 4
+//       crucible-host-profile 5
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -54,9 +54,9 @@
 //       group 1 8-15
 //       handoff 0 41 182
 //       handoff 1 182 40
-//       bandwidth core 1 20000 15000 12000
-//       bandwidth die 16 60000 40000 35000
-//       bandwidth node 32 300000 200000 180000
+//       bandwidth core 1 20000 15000 12000 18000 16000
+//       bandwidth die 16 60000 40000 35000 50000 45000
+//       bandwidth node 32 300000 200000 180000 250000 220000
 //       wait pause 31
 //       futex-wake 4200
 //       interference 128
@@ -69,7 +69,9 @@
 //       end
 //
 //   The units are nanoseconds, megabytes per second, bytes and megahertz.  A
-//   bandwidth line gives the count of its threads before its three rates.  A
+//   bandwidth line gives the count of its threads before its five rates: the
+//   read, the plain write, the plain copy, the write past the caches and the
+//   copy past the caches.  A
 //   calibration on fewer CPUs than a scope holds measures the CPUs that it
 //   has, so the count tells which measure a rate is.  A wait arm, the futex
 //   wake, the clock and the trust are optional lines.  The
@@ -85,7 +87,9 @@
 //   bandwidth lines, reads as no profile, so the load gives the defaults and
 //   never misreads a file.  A file of version 3 measured the write and the
 //   copy streams with the memset and the memcpy of the program, so its
-//   bandwidth names no floor of the host, and it reads as no profile too.
+//   bandwidth names no floor of the host, and it reads as no profile too.  A
+//   file of version 4 measured them with plain stores only, so a copy past
+//   the caches went faster than its floor, and it reads as no profile too.
 
 #include <fixy/Core.h>
 #include <fixy/os/MachineModel.h>
@@ -117,12 +121,25 @@ struct StreamThreadsTag final {};
 using StreamThreads = ::foundation::core::Id<StreamThreadsTag, std::uint32_t>;
 
 // The bandwidth of one stream of reads, of writes and of copies, and the
-// count of the threads that measured it, one on each CPU.
+// count of the threads that measured it, one on each CPU.  The writes and the
+// copies each have two forms: plain stores, which read each line into the
+// caches first, and stores past the caches (foundation/os/MemoryLevel.h).
+// The floor of a stream is the larger rate of its two forms, the most that
+// the host gives.
 struct StreamBandwidth {
     StreamThreads threads{0};
     MegabytesPerSecond read{0};
     MegabytesPerSecond write{0};
     MegabytesPerSecond copy{0};
+    MegabytesPerSecond write_past_caches{0};
+    MegabytesPerSecond copy_past_caches{0};
+
+    [[nodiscard]] constexpr MegabytesPerSecond write_floor() const noexcept {
+        return write.raw() < write_past_caches.raw() ? write_past_caches : write;
+    }
+    [[nodiscard]] constexpr MegabytesPerSecond copy_floor() const noexcept {
+        return copy.raw() < copy_past_caches.raw() ? copy_past_caches : copy;
+    }
 
     [[nodiscard]] friend constexpr bool operator==(StreamBandwidth const&, StreamBandwidth const&) noexcept = default;
 };

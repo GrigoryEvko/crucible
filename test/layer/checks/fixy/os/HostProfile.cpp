@@ -8,12 +8,23 @@ namespace fixy::topology {
 static_assert(!std::is_copy_constructible_v<HostProfile>);
 static_assert(std::is_nothrow_move_constructible_v<HostProfile>);
 
-// A bandwidth holds its count of threads and three streams of 32 bits with no
+// A bandwidth holds its count of threads and five streams of 32 bits with no
 // padding.  The empty bandwidth is a default: no thread measured it.
-static_assert(sizeof(StreamBandwidth) == 4 * sizeof(std::uint32_t));
+static_assert(sizeof(StreamBandwidth) == 6 * sizeof(std::uint32_t));
 static_assert(StreamBandwidth{}
-              == StreamBandwidth{StreamThreads{0}, MegabytesPerSecond{0}, MegabytesPerSecond{0},
-                                 MegabytesPerSecond{0}});
+              == StreamBandwidth{StreamThreads{0}, MegabytesPerSecond{0}, MegabytesPerSecond{0}, MegabytesPerSecond{0},
+                                 MegabytesPerSecond{0}, MegabytesPerSecond{0}});
+
+// The floor of a write and of a copy is the larger rate of the two forms,
+// and an equal pair gives that rate.
+inline constexpr StreamBandwidth kFloorsForCheck{.write = MegabytesPerSecond{24000},
+                                                 .copy = MegabytesPerSecond{47000},
+                                                 .write_past_caches = MegabytesPerSecond{33000},
+                                                 .copy_past_caches = MegabytesPerSecond{40000}};
+static_assert(kFloorsForCheck.write_floor() == MegabytesPerSecond{33000});
+static_assert(kFloorsForCheck.copy_floor() == MegabytesPerSecond{47000});
+static_assert(StreamBandwidth{.write = MegabytesPerSecond{5}, .write_past_caches = MegabytesPerSecond{5}}.write_floor()
+              == MegabytesPerSecond{5});
 
 // Each scope and each arm has a slot.
 static_assert(static_cast<std::size_t>(BandwidthScope::Node) + 1 == bandwidth_scope_count);
