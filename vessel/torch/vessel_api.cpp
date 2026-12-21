@@ -33,7 +33,6 @@
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
-#include <cstring>
 #include <utility>
 
 // CrucibleDispatchResult is a small POD; size-pin is local to this
@@ -968,26 +967,36 @@ uint32_t crucible_op_addresses(CrucibleHandle h, CrucibleOpAddresses* io) noexce
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The most characters of a schema name that crucible_register_schema_name
+// reads before the zero of the name: SCHEMA_NAME_MAX, the bound of
+// sanitize_schema_name.
+constexpr ::fixy::ElementCount kSchemaNameCharacters{crucible::SCHEMA_NAME_MAX};
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-register-schema-name]: a C entry takes and gives the raw pointers of the C caller")
 uint32_t crucible_register_schema_name(CrucibleHandle h, uint64_t schema_hash, const char* name,
                                        uint32_t* out) noexcept {
-    // The C caller gives a C text.  A null name is refused here.  strnlen
-    // reads at most SCHEMA_NAME_MAX + 1 bytes, so a text with no zero from a
-    // malformed caller cannot lead the walk into foreign memory.  The typed
-    // door refuses the zero hash and a length of zero or past the bound.
-    if (name == nullptr)
-        return answer(h, out, [](crucible::Vigil&) noexcept -> uint32_t { return CRUCIBLE_SCHEMA_NAME_REFUSED; });
-    const size_t len = ::strnlen(name, crucible::SCHEMA_NAME_MAX + 1);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-    // register_schema_name_typed gives the name to the door of an outside
-    // name (register_outside_schema_name of vessel_api_typed.h), which runs
-    // sanitize_schema_name, the sanitizer of the boundary.  A sealed global
-    // table sends the name to the late table, so no seal drops it.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[caller-name-pointer]: the C caller gives the name as a pointer, and strnlen gave its length")
-    const auto name_text = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(
-        ::fixy::mint_foreign_text(name, ::fixy::ElementCount{len}));
+    // The C caller gives a C text with no count.  The door of a foreign C
+    // text (mint_foreign_c_text of foundation/core/Region.h) reads at most
+    // kSchemaNameCharacters characters of the name and then one more, so a
+    // text with no zero from a malformed caller cannot lead the read into
+    // foreign memory.
+    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[caller-name-pointer]: the C caller gives the name as a C text with no count")
+    ::fixy::ForeignCText read = ::fixy::mint_foreign_c_text(name, kSchemaNameCharacters);
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+    // A null name and a name past the bound are refused here, with the code
+    // that the sanitizer gives a name past the bound.
+    // register_schema_name_typed gives each other name to the door of an
+    // outside name (register_outside_schema_name of vessel_api_typed.h),
+    // which runs sanitize_schema_name, the sanitizer of the boundary.  It
+    // refuses the zero hash and the empty name.  A sealed global table sends
+    // the name to the late table, so no seal drops it.
+    const auto refused = [](crucible::Vigil&) noexcept -> uint32_t { return CRUCIBLE_SCHEMA_NAME_REFUSED; };
+    CRUCIBLE_LET_ELSE(found, std::move(read), answer(h, out, refused));
+    CRUCIBLE_LET_ELSE(characters, std::move(found), answer(h, out, refused));
+    const auto name_text = ::fixy::mint_tagged<::fixy::tags::source::ABIBoundary>(characters);
 
     // The tables take names only from the thread that holds this Vigil.  A
     // different name of a held hash comes back as a collision, and the table

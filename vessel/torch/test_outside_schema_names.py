@@ -29,6 +29,9 @@ checks:
                     finds that name on the hash of the operator, and the
                     operator gives its value two times, and the trace holds
                     no operation and no name of it
+    null name       the C entry refuses a null name with the refusal code
+    no zero         the C entry refuses a C text of SCHEMA_NAME_MAX + 1
+                    characters with no zero after them, with the refusal code
 
 The refused operators run before the loop of the region.  A refused operator
 gives the opaque op in its place (Vigil::give_opaque_op), and a region that
@@ -115,11 +118,33 @@ def register_name(ctx: CrucibleNative, hash_of: str, name: str) -> int:
     Raises:
         CrucibleHandleError: If the library refuses the handle of the session
     """
+    return register_raw_name(ctx, hash_of, name.encode("ascii"))
+
+
+def register_raw_name(ctx: CrucibleNative, hash_of: str, name: bytes | ctypes.Array | None) -> int:
+    """Give the C entry the hash of the name HASH_OF with the C text NAME, or a null pointer, and return its code.
+
+    Raises:
+        CrucibleHandleError: If the library refuses the handle of the session
+    """
     entry = ctx._vessel._lib.crucible_register_schema_name
     code = ctypes.c_uint32(0)
-    check_handle_status(entry(ctx._handle, schema_hash(hash_of), name.encode("ascii"), ctypes.byref(code)),
+    check_handle_status(entry(ctx._handle, schema_hash(hash_of), name, ctypes.byref(code)),
                         "crucible_register_schema_name")
     return code.value
+
+
+def check_raw_names(ctx: CrucibleNative) -> list[str]:
+    """Run the checks null name and no zero on the C entry."""
+    problems = []
+    # The buffer holds SCHEMA_NAME_MAX + 1 characters and no zero after them.
+    unended = ctypes.create_string_buffer(b"z" * (SCHEMA_NAME_MAX + 1), SCHEMA_NAME_MAX + 1)
+    for label, name in (("a null name", None), ("a text with no zero", unended)):
+        code = register_raw_name(ctx, f"{NAMESPACE}::raw", name)
+        if code != SchemaNameResult.REFUSED:
+            problems.append(f"the C entry gives the code {code} for {label}, not the refusal code "
+                            f"{int(SchemaNameResult.REFUSED)}")
+    return problems
 
 
 def record(directory: Path) -> tuple[Path, list[str]]:
@@ -141,6 +166,7 @@ def record(directory: Path) -> tuple[Path, list[str]]:
     product = torch.full((2, 2), 3.0) + torch.tensor([[0.0], [9.0]])
     problems = []
     with CrucibleNative() as ctx:
+        problems += check_raw_names(ctx)
         code = register_name(ctx, RESERVED_OPERATOR, OTHER_NAME)
         if code != SchemaNameResult.COLLISION:
             problems.append(f"the C entry gives the code {code} for a different name with the hash of "
