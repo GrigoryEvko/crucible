@@ -243,14 +243,12 @@ include/fixy/handle/ | replace-pending:<array> | 1 | - | -
 include/fixy/os/ | base-std-entity | 7 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
 include/fixy/os/ | replace-pending:<limits> | 1 | - | -
-include/fixy/session/ | base-c-library-call | 51 | - | -
-include/fixy/session/ | base-std-entity | 307 | - | -
-include/fixy/session/ | base-std-object | 114 | - | -
+include/fixy/session/ | base-std-entity | 293 | - | -
+include/fixy/session/ | base-std-object | 105 | - | -
 include/fixy/session/ | replace-pending:<any> | 1 | - | -
 include/fixy/session/ | replace-pending:<array> | 3 | - | -
 include/fixy/session/ | replace-pending:<bit> | 1 | - | -
-include/fixy/session/ | replace-pending:<cstdio> | 5 | - | -
-include/fixy/session/ | replace-pending:<cstdlib> | 6 | - | -
+include/fixy/session/ | replace-pending:<cstdlib> | 1 | - | -
 include/fixy/session/ | replace-pending:<expected> | 1 | - | -
 include/fixy/session/ | replace-pending:<functional> | 4 | - | -
 include/fixy/session/ | replace-pending:<limits> | 1 | - | -
