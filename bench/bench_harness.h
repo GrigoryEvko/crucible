@@ -130,6 +130,15 @@ namespace detail {
 // for short-region timing. Overhead ~15-30 cycles; Timer measures the
 // exact value and we subtract it.
 //
+// RDTSCP waits until each earlier instruction executes, and not until its
+// store reaches the cache.  So a sample of stores would end with the stores
+// of its last calls in the store buffer, and they would drain after the end
+// read, in the time of the overhead between two samples.  Such a sample
+// reads fast: a fill of 16 KiB in the L1 read 3 % above the rate that its
+// body sustains.  The end read drains the stores first, with MFENCE on
+// x86_64 and DSB ISH on aarch64, and Timer measures the overhead with that
+// drain in it, so the subtraction of the overhead stays exact.
+//
 // The two reads and clobber_memory() below are the raw instructions that
 // bracket each sample, so they stay in a region of the class MEASURE.  The fence
 // before the start read is not in the TSC reader of fixy/os/Time.h, and the
@@ -146,13 +155,21 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[fenced-reads-tsc]: the fenced reads of th
 #endif
 }
 
+// The drain, the read and the fence after it are one asm statement with a
+// memory clobber, so the optimizer puts no instruction between the drain
+// and the read, and moves no store of the caller past the drain.
 [[nodiscard, gnu::always_inline]] inline uint64_t rdtsc_end() noexcept {
 #if defined(__x86_64__) || defined(__i386__)
-    unsigned int aux;
-    const uint64_t t = __builtin_ia32_rdtscp(&aux);
-    __builtin_ia32_lfence();
-    return t;
+    uint32_t low = 0;
+    uint32_t high = 0;
+    uint32_t aux = 0;
+    asm volatile("mfence\n\trdtscp\n\tlfence" : "=a"(low), "=d"(high), "=c"(aux) : : "memory");
+    static_cast<void>(aux);
+    return (static_cast<uint64_t>(high) << 32) | low;
 #else
+#if defined(__aarch64__)
+    asm volatile("dsb ish" : : : "memory");
+#endif
     return static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
 #endif
 }
@@ -496,10 +513,18 @@ private:
         return (cycles > 0) ? (ns / cycles) : 0.0;
     }
 
+    // The least time of a pair of reads with one store between them.  A
+    // sample of a row ends with a store of its calls in the store buffer, at
+    // least the return address of the last call, and the drain of the end
+    // read waits for it.  So the overhead holds the drain of one store, and
+    // its subtraction leaves no fixed cost of the fence in a short row.
     [[nodiscard]] static uint64_t measure_overhead_() noexcept {
         uint64_t best = UINT64_MAX;
+        std::uint64_t pending = 0;
         for (int i = 0; i < 10000; ++i) {
             const uint64_t t0 = rdtsc_start();
+            pending = t0;
+            keep_in_memory(pending);
             const uint64_t t1 = rdtsc_end();
             const uint64_t d = t1 - t0;
             if (d < best) best = d;
@@ -2797,20 +2822,25 @@ private:
 
     // The median time of one call of the chain over the samples, as
     // kClockAdds over that time.  The loop of the batch runs on other ports
-    // than the chain, so it adds no cycle to it.  Complexity: count times
-    // kClockBatch calls of the chain, about 11 ms at 3 GHz for kClockSamples.
+    // than the chain, so it adds no cycle to it.  A sample takes away the
+    // overhead of the pair of reads (Timer), as a sample of a row does, so
+    // the drain of the end read adds no time to the chain.  Complexity: count
+    // times kClockBatch calls of the chain, about 11 ms at 3 GHz for
+    // kClockSamples.
     [[nodiscard]] static double measure_(std::size_t count) noexcept {
         std::uint64_t value = 0;
+        std::uint64_t const overhead = Timer::overhead_cycles();
         ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
             ::foundation::effects::testing::test().alloc,
             ::fixy::HeapCount<double>::expect_fits(count, "the count of the samples of the clock fits a layout"),
-            [&value](std::size_t) noexcept {
+            [&value, overhead](std::size_t) noexcept {
                 uint64_t const started = rdtsc_start();
                 for (std::size_t call = 0; call < detail::kClockBatch; ++call) {
                     detail::add_chain_(value);
                 }
                 uint64_t const ended = rdtsc_end();
-                return Timer::to_ns(ended - started) / static_cast<double>(detail::kClockBatch);
+                uint64_t const raw = ended - started;
+                return Timer::to_ns(raw > overhead ? raw - overhead : 0) / static_cast<double>(detail::kClockBatch);
             });
         do_not_optimize(value);
         Percentiles const pct = Percentiles::compute(samples);

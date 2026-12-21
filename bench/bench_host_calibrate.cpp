@@ -762,8 +762,9 @@ struct ReadFolds {
 // The chase of the load-to-use latency: kChaseLines lines of 64 bytes, 4 KiB,
 // which the cache of level 1 of each core of the bench hosts holds, linked
 // in a cycle of a stride of kChaseStride lines, which is prime to the count.
-// Each sample takes kChaseSteps steps, and the latency is the median step
-// over kChaseSamples samples.
+// Each sample takes kChaseSteps steps less the overhead of the pair of reads
+// of the TSC (bench::Timer), and the latency is the median step over
+// kChaseSamples samples.
 constexpr std::size_t kChaseLines = 64;
 constexpr std::size_t kChaseStride = 17;
 constexpr std::size_t kChaseSteps = 4096;
@@ -800,12 +801,15 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[l1-pointer-chase]: a chase of raw address
         }
     });
     std::uint64_t address = first;
+    std::uint64_t const overhead = bench::Timer::overhead_cycles();
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        kTest.cap().alloc, ::fixy::HeapCount<double>::constant<kChaseSamples>(), [&address](std::size_t) noexcept {
+        kTest.cap().alloc, ::fixy::HeapCount<double>::constant<kChaseSamples>(),
+        [&address, overhead](std::size_t) noexcept {
             std::uint64_t const started = bench::rdtsc_start();
             address = chase_steps(address);
             std::uint64_t const ended = bench::rdtsc_end();
-            return bench::Timer::to_ns(ended - started) / static_cast<double>(kChaseSteps);
+            std::uint64_t const raw = ended - started;
+            return bench::Timer::to_ns(raw > overhead ? raw - overhead : 0) / static_cast<double>(kChaseSteps);
         });
     bench::do_not_optimize(address);
     bench::do_not_optimize(lines);

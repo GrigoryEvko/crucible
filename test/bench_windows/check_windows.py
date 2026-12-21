@@ -1,4 +1,4 @@
-"""Refuse a timed window of a bench whose loop holds no instruction of its body, or that runs cold code.
+"""Refuse a timed window of a bench whose loop holds no work of its body, in cold code, or with no store drain.
 
 Window
     A timed window is the code that a path from an rdtsc reaches before it
@@ -75,6 +75,15 @@ Placement
     one in 16 functions, so the scan can miss one cold function.  A cold row
     makes each function of the row cold, so the scan finds it.
 
+Drain
+    RDTSCP waits until each earlier instruction executes, and not until its
+    store reaches the cache.  A window whose end read has no store drain
+    right before it ends with the last stores of its loop in the store
+    buffer, and a row of stores then reads fast (the fenced reads of
+    bench/bench_harness.h).  So the check also refuses a window of the harness
+    or of the bench unit in which an end read has no mfence as the
+    instruction before it.
+
 Probe
     The mode probe reads the object of test/bench_windows/probe_windows.cpp.
     Its row run_kept_row reads a value through an input sink, and its row
@@ -95,6 +104,10 @@ Probe
     before the row: a function of only a call of report(), which GCC takes
     for unlikely executed.  The check must find a window of that row in cold
     code, so the control fails when the check of the placement sees nothing.
+    Its row run_undrained_row times a loop of stores between raw reads of the
+    clock with no store drain.  The check must refuse each window of that row
+    for the drain, so the control fails when the check of the drain sees
+    nothing.
 
 Usage:
     check_windows.py probe ROOT OBJECT
@@ -158,6 +171,7 @@ MOVES = frozenset(
 ZEROING = frozenset({"xor", "pxor", "vpxor", "vpxord", "vpxorq", "xorps", "vxorps", "xorpd", "vxorpd"})
 START = "rdtsc"
 END = "rdtscp"
+DRAIN = "mfence"
 FRAME_BASES = frozenset({"rbp", "rsp"})
 KEPT_ROW = "run_kept_row"
 LOST_ROW = "run_lost_row"
@@ -165,6 +179,7 @@ STATE_ROW = "run_state_row"
 WITH_ROW = "run_with_state_row"
 PRINT_ROW = "run_after_print_row"
 COLD_DOOR_ROW = "run_after_cold_door_row"
+UNDRAINED_ROW = "run_undrained_row"
 SKIP = 77
 # Placement: the alignment of the start of a function that GCC optimizes for speed, and the section of cold code.
 HOT_ALIGNMENT = 16
@@ -206,7 +221,8 @@ class Window:
 
     `is_work_before_counter` is True when a loop with work goes to an empty loop.  `cold_start` is the reason that the
     window starts in cold code, or None.  `cold_callees` holds each closure of the bench in cold code that a loop of
-    the window in hot code calls, with its reason (the placement).
+    the window in hot code calls, with its reason (the placement).  `is_undrained` is True when an end read of the
+    window has no store drain right before it (the drain).
     """
 
     function: str
@@ -215,6 +231,7 @@ class Window:
     is_work_before_counter: bool
     cold_start: str | None = None
     cold_callees: tuple[str, ...] = ()
+    is_undrained: bool = False
 
     @property
     def is_empty_refusal(self) -> bool:
@@ -228,8 +245,8 @@ class Window:
 
     @property
     def is_refused(self) -> bool:
-        """True when the check refuses the window: a case of the refusal or of the placement."""
-        return self.is_empty_refusal or self.is_cold
+        """True when the check refuses the window: a case of the refusal, of the placement or of the drain."""
+        return self.is_empty_refusal or self.is_cold or self.is_undrained
 
 
 def load_readers(root: Path) -> None:
@@ -245,7 +262,13 @@ def load_readers(root: Path) -> None:
 def family(name: str) -> str:
     """Return the 64-bit register that a register name of any width names, or the name itself."""
     for letter in "abcd":
-        if name in (f"r{letter}x", f"e{letter}x", f"{letter}x", f"{letter}l", f"{letter}h"):
+        if name in (
+            f"r{letter}x",
+            f"e{letter}x",
+            f"{letter}x",
+            f"{letter}l",
+            f"{letter}h",
+        ):
             return f"r{letter}x"
     for base in ("si", "di", "sp", "bp"):
         if name in (f"r{base}", f"e{base}", base, f"{base}l"):
@@ -484,7 +507,15 @@ def windows_of(code: Code, functions_at: dict[int, Code]) -> list[Window]:
                     else f"{member.mnemonic} {shapes.normalized_operands(member.operands)}"
                     for member in members
                 )
-                loops.append(Loop(instructions, work, any(map(reads_data, members)), frozenset(compared), shape))
+                loops.append(
+                    Loop(
+                        instructions,
+                        work,
+                        any(map(reads_data, members)),
+                        frozenset(compared),
+                        shape,
+                    )
+                )
                 bodies.append(body)
         if not loops:
             continue
@@ -510,9 +541,24 @@ def windows_of(code: Code, functions_at: dict[int, Code]) -> list[Window]:
                 is_work_before_counter,
                 cold_reason(owned[start[0]]) if is_judged else None,
                 tuple(cold_callees),
+                is_judged and is_undrained(flow, inside),
             )
         )
     return found
+
+
+def is_undrained(flow: Flow, inside: set[Place]) -> bool:
+    """True when an end read that a position of the window reaches has no store drain right before it (the drain).
+
+    Complexity: linear in the edges of the window.
+    """
+    ends = {
+        after
+        for place in inside
+        for after in flow.successors.get(place, ())
+        if flow.parts[after[0]][after[1]].mnemonic == END
+    }
+    return any(index == 0 or flow.parts[part][index - 1].mnemonic != DRAIN for part, index in ends)
 
 
 def timed_windows(path: str, is_linked: bool) -> list[Window]:
@@ -547,6 +593,10 @@ def shown_window(window: Window) -> str:
         lines.append(f"    the window starts in cold code: {window.cold_start}")
     for callee in window.cold_callees:
         lines.append(f"    a loop of the window calls a function in cold code: {callee}")
+    if window.is_undrained:
+        lines.append(
+            f"    an end read of the clock has no {DRAIN} right before it, so the stores of the loop drain later"
+        )
     return "\n".join(lines)
 
 
@@ -626,16 +676,34 @@ def check_probe(path: str) -> int:
         )
     problems.extend(state_row_problems(windows))
     problems.extend(placement_problems(windows))
+    problems.extend(drain_problems(windows))
     for problem in problems:
         print(f"check_windows: {problem}")
     if problems:
         return 1
     print(
         f"check_windows: the probe passes: the check accepts the {len(kept)} windows of {KEPT_ROW}, and it refuses "
-        f"the {len(body_windows)} windows of the body of {LOST_ROW}.  The windows of {PRINT_ROW} are in hot code, and "
-        f"the check finds the windows of {COLD_DOOR_ROW} in cold code"
+        f"the {len(body_windows)} windows of the body of {LOST_ROW}.  The windows of {PRINT_ROW} are in hot code, the "
+        f"check finds the windows of {COLD_DOOR_ROW} in cold code, and it refuses the window of {UNDRAINED_ROW} for "
+        "its end read with no store drain"
     )
     return 0
+
+
+def drain_problems(windows: list[Window]) -> list[str]:
+    """Return the problems of the control of the drain: a missing row, or a window of it with a drained end read.
+
+    The row times a loop of stores between raw reads of the clock, and its end read has no store drain (the probe).
+    """
+    undrained = [window for window in windows if UNDRAINED_ROW in window.function]
+    if not undrained:
+        return [f"the probe has no window of {UNDRAINED_ROW}"]
+    return [
+        f"the check finds a store drain before the end read of {UNDRAINED_ROW}, so the control shows no refusal:\n"
+        f"{shown_window(window)}"
+        for window in undrained
+        if not window.is_undrained
+    ]
 
 
 def check_scan(paths: list[str]) -> int:
@@ -644,6 +712,7 @@ def check_scan(paths: list[str]) -> int:
     judged = 0
     is_empty_seen = False
     is_cold_seen = False
+    is_undrained_seen = False
     for path in paths:
         windows = timed_windows(path, is_linked=True)
         judged += len(windows)
@@ -651,6 +720,7 @@ def check_scan(paths: list[str]) -> int:
         refused += len(bad)
         is_empty_seen = is_empty_seen or any(window.is_empty_refusal for window in bad)
         is_cold_seen = is_cold_seen or any(window.is_cold for window in bad)
+        is_undrained_seen = is_undrained_seen or any(window.is_undrained for window in bad)
         if bad:
             print(f"check_windows: {Path(path).name}: {len(bad)} windows refused")
             for window in bad:
@@ -666,6 +736,11 @@ def check_scan(paths: list[str]) -> int:
             "check_windows: a window in cold code follows a cold call on each path to its row.  Print through the "
             "doors of the harness (THE PRINT DOORS of bench/bench_harness.h), and call no report() or other cold "
             "function before the rows"
+        )
+    if is_undrained_seen:
+        print(
+            "check_windows: end each timed window with bench::rdtsc_end of bench/bench_harness.h, which drains the "
+            "stores of the window before it reads the clock"
         )
     return 1 if refused else 0
 

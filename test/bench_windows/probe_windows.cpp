@@ -18,7 +18,10 @@
 // run_after_cold_door_row prints through print_cold_form, a function of only a
 // call of report().  GCC takes that function for unlikely executed, so the row
 // after it is cold code.  The check must find each window of the first row in
-// hot code and a window of the second row in cold code (the placement).  The
+// hot code and a window of the second row in cold code (the placement).
+//
+// The last row times a loop of stores between raw reads of the TSC, and its
+// end read has no store drain.  The check must refuse it (the drain).  The
 // test compiles the probe and reads its object, and it runs no row.
 
 #include "bench_harness.h"
@@ -101,3 +104,30 @@ struct ProbeState {
 }
 
 }  // namespace
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[undrained-end-read]: a loop of stores between raw reads of the TSC with no store drain, the control of the check of the drain")
+
+namespace {
+
+// The cell that the row of the drain writes.
+std::uint64_t stored_cell = 0;
+
+// A loop of stores into the cell between two reads of the TSC, with the
+// fences of the reads of the harness and no store drain: the end read has no
+// MFENCE before it.  The control of the check of the drain.
+[[gnu::used, gnu::noinline]] std::uint64_t run_undrained_row() {
+    __builtin_ia32_lfence();
+    std::uint64_t const started = __builtin_ia32_rdtsc();
+    for (std::uint64_t index = 0; index < 64; ++index) {
+        stored_cell = index;
+        bench::clobber_memory();
+    }
+    unsigned int aux = 0;
+    std::uint64_t const ended = __builtin_ia32_rdtscp(&aux);
+    __builtin_ia32_lfence();
+    return ended - started;
+}
+
+}  // namespace
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
