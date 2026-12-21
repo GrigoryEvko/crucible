@@ -1822,11 +1822,10 @@ unsigned long long class_head_key(tree type, tree head) {
 
 // True when the token at LOCATION spells NAME, or when the source holds no
 // text for LOCATION.  The parser gives the last name of a qualified
-// id-expression a second event at the first name, and that event spells a
-// different name.
+// id-expression a second event at its first token, a different name or the ::
+// of a global name (spells_identifier_at).
 bool spells_name_at(location_t location, tree name) {
-    std::string spelled = identifier_spelled_at(location);
-    return spelled.empty() || name == NULL_TREE || spelled == IDENTIFIER_POINTER(name);
+    return name == NULL_TREE || spells_identifier_at(location, name);
 }
 
 // The head of a door kind whose namespace holds DECL directly, when the source

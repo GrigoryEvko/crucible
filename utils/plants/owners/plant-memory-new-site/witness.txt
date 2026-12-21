@@ -1,6 +1,7 @@
-# The unit holds four raw memory calls outside the floor file, and the tree
+# The unit holds five raw memory calls outside the floor file, and the tree
 # holds no ledger row, so each call is an error of the rule.  The compile
-# itself passes, because only the module of the rule judges the kind.
+# itself passes, because only the module of the rule judges the kind.  The
+# parser names ::memcpy at the :: too, and the call gives one line.
 
 compile copy src/copy.cpp stage=c
 exit copy pass
@@ -13,3 +14,5 @@ finding copy owners memory-call src/copy.cpp:15:5 | planted::move_pattern(T0_0&,
 finding copy quarantine c-library-call src/copy.cpp:15:22 | memmove (__builtin_memmove)
 finding copy owners memory-call src/copy.cpp:18:49 | planted::count_folded(): __builtin_strlen
 finding copy quarantine c-library-call src/copy.cpp:18:65 | strlen (__builtin_strlen)
+finding copy owners memory-call src/copy.cpp:20:64 | planted::copy_global(unsigned int&, const unsigned int&): memcpy
+finding copy quarantine c-library-call src/copy.cpp:20:70 | memcpy

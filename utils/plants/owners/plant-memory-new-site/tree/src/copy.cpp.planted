@@ -1,7 +1,7 @@
-// A quarantined unit of production code with four raw memory calls and no
+// A quarantined unit of production code with five raw memory calls and no
 // ledger row: the builtin, the name of the library in std, a call in a
-// template that no code instantiates, and a call that the compiler folds in a
-// consteval function.
+// template that no code instantiates, a call that the compiler folds in a
+// consteval function, and the global name of the library.
 #include <cstring>
 
 namespace planted {
@@ -16,5 +16,7 @@ void move_pattern(Element& target, Element const& source) {
 }
 
 consteval unsigned long count_folded() { return __builtin_strlen("planted"); }
+
+void copy_global(unsigned& target, unsigned const& source) { ::memcpy(&target, &source, sizeof(unsigned)); }
 
 }  // namespace planted
