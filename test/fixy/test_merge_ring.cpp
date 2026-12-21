@@ -9,6 +9,8 @@
 //   - The room: a receive that publishes the tail of a lane calls its
 //     callable with that lane, also when the publish ends the quota.
 //   - The drain gives the items lane by lane, and leaves the cursor at lane 0.
+//   - A batch push keeps the items that the lane did not take in the View of
+//     the caller, so a push of that View again sends no item two times.
 //   - A batch receive gives the items that a row of single pops gives from a
 //     ring with the same pushes, in the same order.  A batch that fills its
 //     run leaves the cursor on its lane.  A batch shares the quota of a visit
@@ -266,8 +268,9 @@ void a_drain_gives_the_lanes_in_order(TestRunnerCtx const& test) {
     SmallRing::LaneLease first = claim(ring);
     SmallRing::LaneLease second = claim(ring);
     ::fixy::FixedArray<std::uint64_t, 3> const pushed{10, 11, 12};
-    CRUCIBLE_TEST_ASSERT(test, first.try_push_batch(pushed.view()) == 3);
-    CRUCIBLE_TEST_ASSERT(test, first.try_push_batch(pushed.view()) == 3);
+    ::fixy::View<std::uint64_t const> once = pushed.view();
+    ::fixy::View<std::uint64_t const> again = pushed.view();
+    CRUCIBLE_TEST_ASSERT(test, first.try_push_batch(once) == 3 && first.try_push_batch(again) == 3);
     CRUCIBLE_TEST_ASSERT(test, second.try_push(20) && second.try_push(21));
     // A pop moves the cursor into the second lane, and the drain starts at the
     // first lane all the same.
@@ -288,6 +291,53 @@ void a_drain_gives_the_lanes_in_order(TestRunnerCtx const& test) {
     std::move(first).release();
     std::move(second).release();
     pass(test, "  a_drain_gives_the_lanes_in_order: PASSED\n");
+}
+
+// A push of a batch into a lane with too little room pushes the first items
+// and keeps the rest in the View of the caller.  A push of the same View
+// again sends only the rest, so each item enters the lane one time and in
+// order.  A batch of more items than the lane holds goes in over some pushes.
+void a_batch_push_keeps_its_rest(TestRunnerCtx const& test) {
+    TinyRing ring{};
+    TinyRing::LaneLease lease = claim(ring);
+    for (std::uint64_t value = 0; value < 5; ++value)
+        CRUCIBLE_TEST_ASSERT(test, lease.try_push(value));
+    ::fixy::FixedArray<std::uint64_t, 6> const batch{5, 6, 7, 8, 9, 10};
+    ::fixy::View<std::uint64_t const> rest = batch.view();
+    CRUCIBLE_TEST_ASSERT(test, lease.try_push_batch(rest) == 3 && rest.size() == 3);
+    CRUCIBLE_TEST_ASSERT(test, *rest.get(0).expect("the rest holds three items") == 8);
+    CRUCIBLE_TEST_ASSERT(test, lease.try_push_batch(rest) == 0 && rest.size() == 3);
+    // The tail of a lane of eight cells moves at each second single pop, so
+    // four pops free four cells for the producer.
+    CRUCIBLE_TEST_ASSERT(test, TinyRing::tail_interval == 2);
+    for (std::uint64_t value = 0; value < 4; ++value)
+        CRUCIBLE_TEST_ASSERT(test, pop_value(ring) == value);
+    CRUCIBLE_TEST_ASSERT(test, lease.try_push_batch(rest) == 3 && rest.size() == 0);
+    CRUCIBLE_TEST_ASSERT(test, lease.try_push_batch(rest) == 0);
+    for (std::uint64_t value = 4; value < 11; ++value)
+        CRUCIBLE_TEST_ASSERT(test, pop_value(ring) == value);
+    CRUCIBLE_TEST_ASSERT(test, pop_value(ring) == kNoValue);
+
+    ::fixy::FixedArray<std::uint64_t, 20> large{};
+    for (::fixy::Index<20> const index : large.indices())
+        large.set(index, 100 + index.raw());
+    ::fixy::View<std::uint64_t const> left = large.view();
+    std::uint64_t next = 100;
+    bool is_in_order = true;
+    while (left.size() != 0) {
+        CRUCIBLE_TEST_ASSERT(test, lease.try_push_batch(left) != 0);
+        for (std::size_t pop = 0; pop < 3; ++pop) {
+            is_in_order = is_in_order && pop_value(ring) == next;
+            ++next;
+        }
+    }
+    for (std::uint64_t value = pop_value(ring); value != kNoValue; value = pop_value(ring)) {
+        is_in_order = is_in_order && value == next;
+        ++next;
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_in_order && next == 120);
+    std::move(lease).release();
+    pass(test, "  a_batch_push_keeps_its_rest: PASSED\n");
 }
 
 // The ring of the comparison: three lanes, a quota of five items, and a
@@ -555,6 +605,7 @@ int main() {
     a_published_tail_calls_the_freed_lane(test);
     a_publish_at_the_end_of_a_quota_calls_the_freed_lane(test);
     a_drain_gives_the_lanes_in_order(test);
+    a_batch_push_keeps_its_rest(test);
     a_batch_is_a_prefix_of_a_row_of_pops(test);
     a_full_batch_keeps_the_cursor_on_its_lane(test);
     a_batch_shares_the_quota_with_single_pops(test);

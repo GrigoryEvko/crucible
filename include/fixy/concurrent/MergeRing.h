@@ -287,10 +287,19 @@ public:
             return ring_->lane_of_(held_lane_()).ring.try_push_proven(prove_lane_producer_(), item);
         }
 
-        // All or nothing: a batch that does not fit the room of the lane
-        // pushes no items.  Complexity: linear in the items.
-        [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const> items) noexcept {
-            return ring_->lane_of_(held_lane_()).ring.try_push_batch_proven(prove_lane_producer_(), items);
+        // Pushes the first items of rest that the free cells of the lane hold,
+        // and drops them from rest.  It gives the count of the pushed items,
+        // and 0 when the lane is full.  rest then holds only the items that
+        // the lane did not take, so a push of rest again sends no item two
+        // times, and a batch of more items than the lane holds goes in over
+        // some pushes.  rest is a variable of the caller, so a temporary View,
+        // whose rest no caller could read, does not compile.  Complexity:
+        // linear in the pushed items.
+        [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const>& rest) noexcept {
+            std::size_t const count =
+                ring_->lane_of_(held_lane_()).ring.try_push_batch_proven(prove_lane_producer_(), rest);
+            rest = rest.suffix_after(count);
+            return count;
         }
 
         // The lane of the lease.

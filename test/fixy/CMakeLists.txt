@@ -7886,6 +7886,11 @@ fixy_neg_compile_test(neg_merge_ring_batch_pop_without_nondet
 fixy_neg_compile_test(neg_merge_ring_batch_freed_keeps_a_lane
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_pop_batch_freeing\\("
   "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
+# A batch push keeps its rest in the View of its caller, so it takes no
+# temporary View.
+fixy_neg_compile_test(neg_merge_ring_batch_push_of_a_temporary
+  "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
+  "neg_merge_ring_batch_push_of_a_temporary\\.cpp")
 # A pop of the raw MPSC ring is a merge, so it takes the tag of Nondet.  A
 # drain gives the items in the order of the merge, so its drop holds no state.
 fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag

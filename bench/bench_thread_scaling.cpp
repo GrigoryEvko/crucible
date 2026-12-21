@@ -791,9 +791,14 @@ template <class Push>
 }
 
 // The batch push of a producer of the merge ring into the lane of its lease.
-// The batch of a lane is all or nothing.
+// Each push of the lease takes what the lane has room for and keeps the rest,
+// so the op pushes until the whole batch went in, or the row stops.
 [[gnu::always_inline]] inline void push_merge_batch(RowState& state, MergeOwner::Ring::LaneLease& lease) noexcept {
-    push_waiting(state, [&state, &lease]() noexcept { return lease.try_push_batch(state.batch.view()) == kBatch; });
+    ::fixy::View<Item const> rest = state.batch.view();
+    push_waiting(state, [&lease, &rest]() noexcept {
+        static_cast<void>(lease.try_push_batch(rest));
+        return rest.size() == 0;
+    });
 }
 
 // The delay of the slow producer before each push (the slow producer).

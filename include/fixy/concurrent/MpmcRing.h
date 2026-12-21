@@ -140,11 +140,13 @@ public:
         }
     }
 
-    // All or nothing: a batch that does not fit pushes no items.  The push
-    // tests the cell of each ticket of the batch before its one claim (the
-    // batches).  A free cell stays free until the holder of its ticket
-    // writes it, so each cell is still free after the claim.  Complexity:
-    // linear in the items of the batch.
+    // All or nothing: a batch that does not fit pushes no items, and it gives
+    // 0.  A batch of more items than Capacity never fits, so a caller that
+    // waits for room for it waits for ever.  The push tests the cell of each
+    // ticket of the batch before its one claim (the batches).  A free cell
+    // stays free until the holder of its ticket writes it, so each cell is
+    // still free after the claim.  Complexity: linear in the items of the
+    // batch.
     [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const> items) noexcept {
         const std::size_t count = items.size();
         if (count == 0) return 0;

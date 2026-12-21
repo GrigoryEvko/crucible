@@ -156,11 +156,13 @@ public:
         }
     }
 
-    // All or nothing: a batch that does not fit pushes no items.  The
-    // consumer frees the cells in the order of their tickets, so a last cell
-    // that is free for its ticket shows each cell of the batch as free
-    // (the turn of a writer of fixy/concurrent/SequenceCells.h).  One claim
-    // takes the tickets of the whole batch.
+    // All or nothing: a batch that does not fit pushes no items, and it gives
+    // 0.  A batch of more items than Capacity never fits, so a caller that
+    // waits for room for it waits for ever.  The consumer frees the cells in
+    // the order of their tickets, so a last cell that is free for its ticket
+    // shows each cell of the batch as free (the turn of a writer of
+    // fixy/concurrent/SequenceCells.h).  One claim takes the tickets of the
+    // whole batch.
 
     [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const> items) noexcept {
         const std::size_t N = items.size();
