@@ -72,7 +72,7 @@ int main() {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
     // The probe of each tracepoint reads beneath the sys root of this set.
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
-    auto s = crucible::perf::Senses::load_all(startup, roots.ref());
+    auto s = crucible::perf::Senses::load_all(startup, roots.ref(), crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(s), crucible::perf::Senses>);
 
     // For every facade, the coverage report and the accessor must
@@ -136,7 +136,8 @@ int main() {
                                                    crucible::perf::SensesMask{
                                                        .sense_hub = true,
                                                        .pmu_sample = true,
-                                                   });
+                                                   },
+                                                   crucible::perf::kQuietLoad);
     const auto sub_cov = sub.coverage();
     if (sub.sched_switch().is_some() || sub_cov.sched_switch_attached) {
         ::fixy::report(::fixy::Sink::Err, "Senses::load_subset masked off sched_switch but it's loaded\n");
@@ -212,9 +213,10 @@ int main() {
 
     // Move assignment owes the same guarantee as move construction,
     // and it is a separate piece of code, so it is checked separately.
-    auto reloaded = crucible::perf::Senses::load_all(startup, roots.ref());
-    auto assigned_into = crucible::perf::Senses::load_subset(
-        startup, roots.ref(), crucible::perf::SensesMask{});  // empty mask — target starts disengaged
+    auto reloaded = crucible::perf::Senses::load_all(startup, roots.ref(), crucible::perf::kQuietLoad);
+    auto assigned_into =
+        crucible::perf::Senses::load_subset(startup, roots.ref(), crucible::perf::SensesMask{},
+                                            crucible::perf::kQuietLoad);  // empty mask — target starts disengaged
     assigned_into = std::move(reloaded);
     const auto reloaded_cov = reloaded.coverage();
     if (reloaded_cov.attached_count() != 0u) {

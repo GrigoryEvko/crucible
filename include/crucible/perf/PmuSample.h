@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>
@@ -99,8 +101,8 @@ public:
     [[nodiscard]] uint64_t timeline_dropped() const noexcept;
 
     // The count is coarse and does not say which event types
-    // attached.  Set CRUCIBLE_PERF_VERBOSE=1 in the environment to
-    // get that per-type detail on stderr at load time.
+    // attached.  A load with the reports each_step gives that per-type
+    // detail on stderr at load time.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attached_programs() const noexcept;
 
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attach_failures() const noexcept;
@@ -132,13 +134,12 @@ private:
 // a host with perf_event_paranoid above 2, or when the verifier rejects
 // the program.
 //
-// Three environment variables override the per-event sample period.  The
-// environment door reads them one time at the start of the process
-// (fixy/os/Environment.h), so a change after the start has no effect.
+// The PmuPeriods of the options can give the sample period of each class of
+// event in place of its default (crucible/perf/LoadOptions.h):
 //
-//   CRUCIBLE_PERF_PMU_PERIOD_HW    cache, branch and TLB, default 10000
-//   CRUCIBLE_PERF_PMU_PERIOD_IBS   the two AMD events, default 100000
-//   CRUCIBLE_PERF_PMU_PERIOD_SW    the software events, default 1
+//   hardware    cache, branch and TLB, default 10000
+//   dynamic     the two AMD events, default 100000
+//   software    the software events, default 1
 //
 // A smaller period samples more densely.  No floor is enforced, because a
 // diagnostic run may legitimately want a very dense sample, but a hardware
@@ -147,8 +148,9 @@ private:
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
-// program.
-[[nodiscard]] ::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const&) noexcept;
+// program.  The options give the reports of the load and the periods.
+[[nodiscard]] ::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const&,
+                                                        LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load opens per-CPU perf event descriptors, maps the sample ring,
 // and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel and
@@ -172,8 +174,9 @@ concept CtxFitsPmuSampleMint =
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsPmuSampleMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<PmuSample> mint_pmu_sample(Ctx const&, ::fixy::InitLoadCtx const& init) noexcept {
-    return load_pmu_sample(init);
+[[nodiscard]] inline ::fixy::Option<PmuSample> mint_pmu_sample(Ctx const&, ::fixy::InitLoadCtx const& init,
+                                                               LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_pmu_sample(init, options);
 }
 
 }  // namespace crucible::perf

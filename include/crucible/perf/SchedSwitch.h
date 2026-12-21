@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>
@@ -97,7 +99,7 @@ public:
 
     [[nodiscard]] ::fixy::MaxBounded<8, std::size_t> attached_programs() const noexcept;
 
-    // Set CRUCIBLE_PERF_VERBOSE=1 in the environment to see why an
+    // A load with the reports each_step of its LoadOptions tells why an
     // attach failed.
     [[nodiscard]] ::fixy::MaxBounded<8, std::size_t> attach_failures() const noexcept;
 
@@ -125,9 +127,9 @@ private:
 
 // Returns none when the kernel refuses the load: no CAP_BPF or
 // CAP_PERFMON, a kernel without the tracepoint, or a verifier rejection.
-// A diagnostic line goes to stderr unless CRUCIBLE_PERF_QUIET=1 is set in
-// the environment, and CRUCIBLE_PERF_VERBOSE=1 forwards the libbpf INFO
-// and WARN messages as well.
+// The reports of the options choose the lines on stderr: failures writes a
+// line for the refusal, each_step also forwards the INFO and WARN messages
+// of libbpf, and none writes no line.
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
@@ -135,7 +137,8 @@ private:
 // facade needs the complete facade.  The probe of the tracepoint reads
 // beneath the sys root of roots, so a set with no sys root loads no program.
 [[nodiscard]] ::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const&,
-                                                            ::foundation::os::RootSetRef const& roots) noexcept;
+                                                            ::foundation::os::RootSetRef const& roots,
+                                                            LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load attaches to the sched_switch tracepoint, maps the timeline
 // ring, and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel
@@ -147,7 +150,8 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes, and the third is the set of roots of its probe.
+// takes, the third is the set of roots of its probe, and the fourth gives
+// the options of the load.
 
 using sched_switch_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -159,9 +163,10 @@ concept CtxFitsSchedSwitchMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSchedSwitchMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<SchedSwitch> mint_sched_switch(Ctx const&, ::fixy::InitLoadCtx const& init,
-                                                                   ::foundation::os::RootSetRef const& roots) noexcept {
-    return load_sched_switch(init, roots);
+[[nodiscard]] inline ::fixy::Option<SchedSwitch>
+mint_sched_switch(Ctx const&, ::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots,
+                  LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_sched_switch(init, roots, options);
 }
 
 }  // namespace crucible::perf

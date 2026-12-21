@@ -78,7 +78,8 @@ int main() {
     // host roots.
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
-    ::fixy::Option<crucible::perf::SchedSwitch> loaded = crucible::perf::load_sched_switch(startup, roots.ref());
+    ::fixy::Option<crucible::perf::SchedSwitch> loaded =
+        crucible::perf::load_sched_switch(startup, roots.ref(), crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SchedSwitch>>);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_sched_switch()");
 

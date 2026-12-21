@@ -28,12 +28,13 @@
 
 namespace crucible::perf::detail {
 
-// One line on stderr about a facade that did not come up.  what names the
-// step or the map, and why says what went wrong and what to do.  A nonzero
-// error is the error number of the kernel.
-inline void report_unavailable(::fixy::TextView facade, ::fixy::TextView what, ::fixy::TextView why,
-                               int error = 0) noexcept {
-    if (quiet()) return;
+// One line on stderr about a facade that did not come up, unless the reports
+// of the load are none.  what names the step or the map, and why says what
+// went wrong and what to do.  A nonzero error is the error number of the
+// kernel.
+inline void report_unavailable(LoadReports reports, ::fixy::TextView facade, ::fixy::TextView what,
+                               ::fixy::TextView why, int error = 0) noexcept {
+    if (!reports_failures(reports)) return;
     if (error != 0) {
         ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} unavailable: {} {} (error {})\n", facade, what, why,
                        error);
@@ -44,9 +45,9 @@ inline void report_unavailable(::fixy::TextView facade, ::fixy::TextView what, :
 
 // The line of report_unavailable, and then the empty Option of a facade that
 // did not come up, for the early value of CRUCIBLE_LET_ELSE.
-[[nodiscard]] inline ::fixy::NoValue refuse_unavailable(::fixy::TextView facade, ::fixy::TextView what,
-                                                        ::fixy::TextView why) noexcept {
-    report_unavailable(facade, what, why);
+[[nodiscard]] inline ::fixy::NoValue refuse_unavailable(LoadReports reports, ::fixy::TextView facade,
+                                                        ::fixy::TextView what, ::fixy::TextView why) noexcept {
+    report_unavailable(reports, facade, what, why);
     return ::fixy::none;
 }
 
@@ -64,6 +65,8 @@ struct LoadSpec {
     std::size_t min_attached = 1;
     // The advice printed when fewer than min_attached programs attach.
     ::fixy::TextView attach_advice{};
+    // The lines that the load reports, from the options of the load.
+    LoadReports reports = LoadReports::failures;
 };
 
 // A BPF object opened from embedded bytecode and loaded, with the links of
@@ -153,7 +156,7 @@ public:
     // the reason is reported here.
     [[nodiscard]] bool require_attached(const LoadSpec& spec) const noexcept {
         if (links_.size() >= spec.min_attached) return true;
-        report_unavailable(spec.facade.text, "attach:", spec.attach_advice);
+        report_unavailable(spec.reports, spec.facade.text, "attach:", spec.attach_advice);
         return false;
     }
 
@@ -182,12 +185,13 @@ public:
     }
 
     // A facade calls this once its maps are in place, so a partial attach
-    // is reported only for a facade that did come up.
-    void report_partial(::fixy::TextView facade) const noexcept {
-        if (quiet() || attach_failures_.get() == 0) return;
+    // is reported only for a facade that did come up.  The reports are the
+    // reports of the spec of the load.
+    void report_partial(LoadReports reports, ::fixy::TextView facade) const noexcept {
+        if (!reports_failures(reports) || attach_failures_.get() == 0) return;
         ::fixy::report(::fixy::Sink::Err,
                        "[crucible::perf] {} partial: {} program(s) failed to attach "
-                       "(set CRUCIBLE_PERF_VERBOSE=1 to see which)\n",
+                       "(a load with the reports each_step names them)\n",
                        facade, attach_failures_.get());
     }
 
@@ -198,7 +202,7 @@ private:
     template <::foundation::effects::IsCtx Ctx>
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool open_(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        install_libbpf_log_cb_once(ctx);
+        install_libbpf_log_cb_once(ctx, spec.reports);
 
         bpf_object_open_opts opts{};
         opts.sz = sizeof(opts);
@@ -208,8 +212,8 @@ private:
         // the second would dereference the encoded integer, so it is
         // dropped here and never stored.
         if (opened == nullptr || libbpf_get_error(opened) != 0) {
-            report_unavailable(spec.facade.text, "bpf_object__open_mem", "failed (corrupt embedded bytecode; rebuild)",
-                               libbpf_errno(opened));
+            report_unavailable(spec.reports, spec.facade.text, "bpf_object__open_mem",
+                               "failed (corrupt embedded bytecode; rebuild)", libbpf_errno(opened));
             return false;
         }
         obj_ = opened;
@@ -225,7 +229,7 @@ private:
         requires CtxFitsBpfLoad<Ctx>
     [[nodiscard]] bool load_opened_(Ctx const& ctx, const LoadSpec& spec) noexcept {
         if (const int err = bpf_object__load(obj_); err != 0) {
-            report_unavailable(spec.facade.text, "bpf_object__load", spec.load_advice, -err);
+            report_unavailable(spec.reports, spec.facade.text, "bpf_object__load", spec.load_advice, -err);
             return false;
         }
         register_calling_thread_(::fixy::process::current_thread(ctx));
@@ -267,7 +271,7 @@ private:
             if (bpf_program__autoload(prog)) ++programs;
         }
         if (programs > static_cast<std::size_t>(MaxLinks)) {
-            report_unavailable(spec.facade.text, "attach:",
+            report_unavailable(spec.reports, spec.facade.text, "attach:",
                                "the object has more programs than the facade has link slots (raise its capacity)");
             return false;
         }
@@ -277,7 +281,7 @@ private:
             // The error number is read before settle(), which calls libbpf
             // again and can change errno.
             const int error = libbpf_errno(link);
-            if (settle(link) || !verbose()) continue;
+            if (settle(link) || !reports_each_step(spec.reports)) continue;
             ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} attach failed for {} (error {})\n", spec.facade.text,
                            foreign_name(bpf_program__section_name(prog)), error);
         }
@@ -318,25 +322,27 @@ concept CtxFitsMapArray =
 // Maps the BPF_F_MMAPABLE array map `map_name` read-only and shared,
 // rounded up to whole pages.  Tag keeps one facade's mapping from passing
 // for another facade's.  An empty result means that the facade is
-// unavailable, and the reason is already reported.
+// unavailable, and the reason is already reported by the reports of the
+// spec of the load.
 template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx>
 [[nodiscard]] ::fixy::Option<ReadOnlyMapping<Tag>> map_array(Ctx const& ctx, const BpfObject<MaxLinks>& object,
-                                                             ::fixy::TextView facade, ForeignName map_name,
-                                                             std::size_t bytes) noexcept {
+                                                             LoadReports reports, ::fixy::TextView facade,
+                                                             ForeignName map_name, std::size_t bytes) noexcept {
     CRUCIBLE_LET_ELSE(map_descriptor, object.find_map_fd(map_name.abi),
-                      refuse_unavailable(facade, map_name.text,
+                      refuse_unavailable(reports, facade, map_name.text,
                                          "map not found in object (bytecode and header out of sync; rebuild)"));
     // The rounding below needs a positive power of two.  The auxiliary
     // vector gives no entry, or the value zero, inside some sandboxes.
     std::size_t const page =
         ::foundation::os::read_auxiliary(::foundation::os::AuxiliaryEntry::page_size).value_or(std::uint64_t{0});
     if (!::fixy::has_single_bit(page)) {
-        report_unavailable(facade, "page size", "the auxiliary vector gave no usable page size (hardened sandbox?)");
+        report_unavailable(reports, facade, "page size",
+                           "the auxiliary vector gave no usable page size (hardened sandbox?)");
         return ::fixy::none;
     }
     CRUCIBLE_LET_ELSE(length, ::fixy::align_up(bytes, page),
-                      refuse_unavailable(facade, map_name.text,
+                      refuse_unavailable(reports, facade, map_name.text,
                                          "the bytes of the map, rounded up to whole pages, do not fit in size_t"));
     // The mapping is on the erased identity of its tag, because a facade
     // names the type of its mapping member before the root exists.  So the
@@ -358,7 +364,7 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> mapped =
         ::foundation::permissions::with_singleton_root<bpf_map_region<Tag>>(map_with);
     for (::foundation::os::Errno const error : mapped.err()) {
-        report_unavailable(facade, map_name.text,
+        report_unavailable(reports, facade, map_name.text,
                            "mmap failed (apply CAP_BPF; BPF_F_MMAPABLE needs CAP_BPF or kernel 5.5 or later)",
                            ::foundation::os::error_number(error));
         return ::fixy::none;
@@ -520,18 +526,18 @@ template <class Owner, class State, class Value, class Read>
 template <class State, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx>
 [[nodiscard]] bool map_ring_(Ctx const& ctx, State& state, const RingSpec& spec) noexcept {
-    state.timeline = map_array<typename State::tag_type>(ctx, state.object, spec.load.facade.text, spec.timeline_map,
-                                                         State::layout::bytes);
+    state.timeline = map_array<typename State::tag_type>(ctx, state.object, spec.load.reports, spec.load.facade.text,
+                                                         spec.timeline_map, State::layout::bytes);
     if (state.timeline.is_none()) return false;
     const ::fixy::Option<Fd> counter = state.object.find_map_fd(spec.counter_map.abi);
     for (const Fd counter_fd : counter) {
         state.counter = counter_fd;
     }
-    if (counter.is_none() && verbose()) {
+    if (counter.is_none() && reports_each_step(spec.load.reports)) {
         ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} {} map missing: {}\n", spec.load.facade.text,
                        spec.counter_map.text, spec.counter_fallback);
     }
-    state.object.report_partial(spec.load.facade.text);
+    state.object.report_partial(spec.load.reports, spec.load.facade.text);
     return true;
 }
 

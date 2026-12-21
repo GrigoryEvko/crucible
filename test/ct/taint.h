@@ -18,7 +18,6 @@
 #include <valgrind/memcheck.h>
 #include <valgrind/valgrind.h>
 
-#include <fixy/os/Environment.h>
 #include <foundation/Quarantine.h>
 
 namespace ct_taint {
@@ -53,13 +52,5 @@ template <typename T>
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// True when DEBUGINFOD_URLS names a server.  valgrind reads the variable at
-// its start, and it asks each server for the debug information of each
-// loaded object that has none on the host.  A test must not depend on the
-// network: one lookup can take seconds.  test/ct/CMakeLists.txt removes the
-// variable from the environment of each taint test.  The environment door
-// reads the variable one time, before main.
-[[nodiscard]] inline bool names_debuginfod_server() noexcept { return ::fixy::env::switches()->has_debuginfod_server; }
 
 }  // namespace ct_taint

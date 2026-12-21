@@ -1,8 +1,7 @@
 // The calibration of the profile of a host (fixy/os/HostProfile.h).  The run
-// measures the host one time and writes the profile into the directory of the
-// host profiles of the user, or into the directory of its first argument,
-// under the name of the identity of the host, and it prints the text of the
-// profile.
+// measures the host one time and writes the profile into the directory of its
+// first argument, under the name of the identity of the host, and it prints
+// the text of the profile.
 //
 // Measures
 //   handoff     the median one-way latency of a cache line between a CPU of
@@ -65,20 +64,19 @@
 // Command
 //   On a quiet host with no claim, so the run can pin a thread to each CPU:
 //
-//       ./build-bench/bench/bench_host_calibrate
+//       ./build-bench/bench/bench_host_calibrate ~/.cache/crucible/host-profiles
 //       ./build-bench/bench/bench_host_calibrate /scratch/profiles
 //
-//   With no argument, the run writes the profile into the directory of the
-//   host profiles of the user (host_profile_directory_of), which the load of
-//   the host facts of each process reads.  An argument names another
-//   directory.  The run makes each missing directory of the path first.  It
-//   prints the load of the host at its start and at its end, so a reader can
-//   judge the measures of a busy host.
+//   The argument names the directory of the host profiles, such as the
+//   directory of the user that the vessel and loop bench give each load of
+//   the host facts.  The run makes each missing directory of the path first.
+//   With no argument, the run writes no profile.  It prints the load of the
+//   host at its start and at its end, so a reader can judge the measures of a
+//   busy host.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Args.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/HostProfile.h>
@@ -712,8 +710,8 @@ void print_host_load(::fixy::TextView moment) noexcept {
     bench::print("  the load of the host at the {}: {}\n", moment, line);
 }
 
-// The directory of the profile of the run: the first argument, else the
-// directory of the host profiles of the user, else no directory.
+// The directory of the profile of the run: the first argument, else no
+// directory.
 [[nodiscard]] ::fixy::Option<ProfileDirectory> profile_directory_of_run() noexcept {
     return ::fixy::os::args().get(1).match(
         [](::fixy::CText argument) noexcept -> ::fixy::Option<ProfileDirectory> {
@@ -721,7 +719,7 @@ void print_host_load(::fixy::TextView moment) noexcept {
             if (directory.append(argument.view()).is_err()) return ::fixy::none;
             return ::fixy::Option<ProfileDirectory>::some(directory);
         },
-        []() noexcept { return host_profile_directory_of(*::fixy::env::switches()); });
+        []() noexcept -> ::fixy::Option<ProfileDirectory> { return ::fixy::none; });
 }
 
 // The levels of the trust of the kept profile of the identity in the

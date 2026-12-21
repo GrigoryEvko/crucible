@@ -428,7 +428,7 @@ int main() {
     ::fixy::InitLoadCtx const load_startup{::foundation::effects::testing::init()};
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(load_startup, ::fixy::fs::RootPlan{});
     const std::uint64_t t0 = bench::detail::read_monotonic_ns();
-    auto s = crucible::perf::Senses::load_all(load_startup, roots.ref());
+    auto s = crucible::perf::Senses::load_all(load_startup, roots.ref(), bench::perf_load_options());
     const std::uint64_t t1 = bench::detail::read_monotonic_ns();
     const auto cov = s.coverage();
     bench::print("load_all: {} ms\n", elapsed_ms(::fixy::side_as<bench::side::ReadingBefore>(t0),
@@ -446,7 +446,8 @@ int main() {
                                                        crucible::perf::SensesMask{
                                                            .sense_hub = true,
                                                            .pmu_sample = true,
-                                                       });
+                                                       },
+                                                       bench::perf_load_options());
         bench::do_not_optimize(sub);
     }
     const std::uint64_t t3 = bench::detail::read_monotonic_ns();

@@ -20,7 +20,7 @@ SyscallTpBtf::SyscallTpBtf(SyscallTpBtf&&) noexcept = default;
 SyscallTpBtf& SyscallTpBtf::operator=(SyscallTpBtf&&) noexcept = default;
 SyscallTpBtf::~SyscallTpBtf() = default;
 
-::fixy::Option<SyscallTpBtf> load_syscall_tp_btf(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<SyscallTpBtf> load_syscall_tp_btf(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     // The attach is all-or-nothing.  With sys_enter attached but sys_exit
     // missing, every recorded start entry stays unconsumed until the LRU
     // hash map evicts it.
@@ -32,7 +32,8 @@ SyscallTpBtf::~SyscallTpBtf() = default;
                                 "CONFIG_DEBUG_INFO_BTF=n, or verifier rejected)",
                  .min_attached = 2,
                  .attach_advice = "expected 2 tp_btf attachments (sys_enter and sys_exit), got fewer (kernel "
-                                  "missing BTF for sys_enter or sys_exit, or partial CAP_BPF rejection)"},
+                                  "missing BTF for sys_enter or sys_exit, or partial CAP_BPF rejection)",
+                 .reports = options.reports},
         .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("syscall_timeline"),
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("total_syscalls"),
         .counter_fallback = "total_syscalls() returns 0",

@@ -55,6 +55,13 @@ int failures = 0;
 // IO and Block.
 constexpr ::fixy::InitLoadCtx kStartup{::foundation::effects::testing::init()};
 
+// The policy with no warning for a skipped knob.  The host of a test grants
+// few of the knobs, so each apply of the suite drops the warnings.
+[[nodiscard]] constexpr crucible::warden::Policy quietly(crucible::warden::Policy policy) noexcept {
+    policy.skipped_knob_reports = crucible::warden::SkippedKnobReports::none;
+    return policy;
+}
+
 // The size of a page of this host.
 [[nodiscard]] std::uint64_t page_size() noexcept {
     return ::foundation::os::read_auxiliary(::foundation::os::AuxiliaryEntry::page_size)
@@ -524,7 +531,7 @@ void test_policy_none_is_noop(crucible::warden::TopologyRef topology) {
     (void)::sched_getaffinity(0, sizeof(before), &before);
 #endif
 
-    auto g = mint_hardening(kStartup, topology, Policy::none());
+    auto g = mint_hardening(kStartup, topology, quietly(Policy::none()));
     CHECK(!g.scheduler_applied(), "none() should not touch scheduler");
     CHECK(!g.affinity_applied(), "none() should not touch affinity");
     CHECK(g.regions_locked() == 0, "none() should lock nothing");
@@ -549,7 +556,7 @@ void test_policy_dev_quiet_pins_and_reverts(crucible::warden::TopologyRef topolo
 #endif
 
     {
-        auto g = mint_hardening(kStartup, topology, Policy::dev_quiet());
+        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
         // This policy stays on SCHED_OTHER, so pinning is the only
         // change it can make, and declining to pin is also legal.
         CHECK(g.affinity_applied() || g.pinned_cpu().is_none(), "dev_quiet either pins or declines cleanly");
@@ -581,7 +588,7 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
 #ifdef __linux__
     // Explicit early revert.
     {
-        auto g = mint_hardening(kStartup, topology, Policy::dev_quiet());
+        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
         g.revert();
         CHECK(!g.scheduler_applied(), "scheduler_applied() must be false after revert");
         CHECK(!g.affinity_applied(), "affinity_applied() must be false after revert");
@@ -591,8 +598,8 @@ void test_revert_clears_observers(crucible::warden::TopologyRef topology) {
 
     // Move assignment.
     {
-        auto lhs = mint_hardening(kStartup, topology, Policy::dev_quiet());
-        auto rhs = mint_hardening(kStartup, topology, Policy::dev_quiet());
+        auto lhs = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
+        auto rhs = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
         lhs = std::move(rhs);
         // NOLINTNEXTLINE(bugprone-use-after-move) — reading the
         // moved-from object is the point: a disarmed one must report
@@ -611,7 +618,7 @@ void test_policy_production_degrades_gracefully(crucible::warden::TopologyRef to
     // This policy asks for SCHED_DEADLINE, CAP_SYS_NICE, a frequency
     // lock and a C-state disable, most of which are absent here.  The
     // claim is only that mint_hardening() returns instead of failing.
-    Policy p = Policy::production();
+    Policy p = quietly(Policy::production());
     p.on_missing_capability = OnMissingCap::DegradeAndWarn;
 
     auto g = mint_hardening(kStartup, topology, p);
@@ -715,7 +722,7 @@ void test_registry_applies_on_mint_hardening(crucible::warden::TopologyRef topol
     // This policy enables the region lock while staying on SCHED_OTHER,
     // so the walk runs without needing CAP_SYS_NICE.
     {
-        auto g = mint_hardening(kStartup, topology, Policy::dev_quiet());
+        auto g = mint_hardening(kStartup, topology, quietly(Policy::dev_quiet()));
         // The count is nonzero only where CAP_IPC_LOCK or memlock
         // headroom exists, so it carries no claim here.
         (void)g.regions_locked();
@@ -822,7 +829,8 @@ void test_prefault_faults_in_each_page_of_the_range() {
         ::fixy::View<std::byte const> const fresh = mapping.view<std::byte const>().expect("a mapping holds bytes");
         CHECK(pages_with_no_frame(window_of(fresh, page, 3 * page)) == 3, "no page of a new mapping has a frame");
 
-        CHECK(Hardening::prefault(kStartup, ::fixy::pages::storage_of(window_of(fresh, (2 * page) - 1, 2))),
+        CHECK(Hardening::prefault(kStartup, ::fixy::pages::storage_of(window_of(fresh, (2 * page) - 1, 2)),
+                                  SkippedKnobReports::none),
               "the prefault of a writable range works");
         CHECK(pages_with_no_frame(window_of(fresh, page, 2 * page)) == 0,
               "each page that holds a byte of the range has a frame");
@@ -830,7 +838,8 @@ void test_prefault_faults_in_each_page_of_the_range() {
     }
     ::foundation::linear::drop(std::move(owner));
 
-    CHECK(!Hardening::prefault(kStartup, ::fixy::pages::storage_of(::foundation::core::bytes(kReadOnlyWords))),
+    CHECK(!Hardening::prefault(kStartup, ::fixy::pages::storage_of(::foundation::core::bytes(kReadOnlyWords)),
+                               SkippedKnobReports::none),
           "the prefault of a read-only range gives false");
     static_cast<void>(::fixy::pages::exchange_thp_setting(
                           kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, first_thp)
@@ -863,7 +872,7 @@ void test_apply_prefaults_each_registered_region(crucible::warden::TopologyRef t
             ::fixy::pages::storage_of(bytes.window((2 * page) - 1, 2).expect("the region fits in the mapping"));
         HotRegionKey const key = register_hot_region(region, RegionShape::resized).expect("the registry has room");
 
-        Policy policy = Policy::dev_quiet();
+        Policy policy = quietly(Policy::dev_quiet());
         policy.mlock_hot_regions = false;
         policy.thp_hint_pools = false;
         policy.thp_collapse_now = false;
@@ -912,7 +921,7 @@ void test_revert_keeps_a_prior_thp_refusal(crucible::warden::TopologyRef topolog
                             ::fixy::fatal("the process refuses THP before the apply");
                         });
     {
-        Policy policy = Policy::dev_quiet();
+        Policy policy = quietly(Policy::dev_quiet());
         policy.disable_thp_global = true;
         AppliedPolicy const applied = mint_hardening(kStartup, topology, policy);
         CHECK(applied.pinned_cpu().is_none() || applied.affinity_applied(), "the apply returns a handle");

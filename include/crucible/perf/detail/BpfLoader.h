@@ -6,10 +6,11 @@
 // callback takes a printf format with a va_list, so the body of this header
 // stands in one opt-out region of the class ABI.
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Tagged.h>
 #include <fixy/handle/Once.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Process.h>
 #include <foundation/Platform.h>
@@ -194,21 +195,23 @@ concept CtxFitsBpfLoad =
     return ::fixy::mint_foreign_text(name, ::fixy::ElementCount{count}).characters();
 }
 
-// The switches CRUCIBLE_PERF_QUIET and CRUCIBLE_PERF_VERBOSE of the
-// environment at the start of the process (fixy/os/Environment.h).  A
-// setenv after the start has no effect.
+// True when a load with the reports wants the lines of each step.
+[[nodiscard]] constexpr bool reports_each_step(LoadReports reports) noexcept {
+    return reports == LoadReports::each_step;
+}
 
-[[nodiscard]] inline bool quiet() noexcept { return ::fixy::env::switches()->is_perf_quiet; }
-
-[[nodiscard]] inline bool verbose() noexcept { return ::fixy::env::switches()->is_perf_verbose; }
+// True when a load with the reports wants a line for each facade that does
+// not come up.
+[[nodiscard]] constexpr bool reports_failures(LoadReports reports) noexcept { return reports != LoadReports::none; }
 
 // libbpf prints to stderr by default, which is loud on a host without
-// CAP_BPF, so every libbpf line passes through this gate instead.
+// CAP_BPF.  A load that reports each step gives libbpf this callback, which
+// prints each line.  Each other load gives libbpf no callback, and libbpf
+// then prints nothing (libbpf_set_print of libbpf.h).
 // fixy::handle::Once carries the one-shot flag rather than
 // std::call_once, whose pthread backing this path does not need.
 
 [[gnu::format(printf, 2, 0)]] inline int libbpf_log_cb(libbpf_print_level, const char* fmt, va_list args) noexcept {
-    if (!verbose()) return 0;
     return std::vfprintf(stderr, fmt, args);
 }
 
@@ -220,12 +223,17 @@ CRUCIBLE_PROCESS_WIDE inline ::fixy::handle::Once& libbpf_log_cb_gate_() noexcep
     return once;
 }
 
-// A loser of the gate spins until the winner ends, so the context of the
-// load owns Div.
+// The first load of the process installs the callback of its reports: the
+// printing one for each_step, and no callback for each other report.  So
+// the reports of the first load decide the log of libbpf for the process.
+// Each line of the perf layer itself goes by the reports of its own load.  A
+// loser of the gate spins until the winner ends, so the context of the load
+// owns Div.
 template <class Ctx>
     requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Div>
-inline void install_libbpf_log_cb_once(Ctx const& ctx) noexcept {
-    libbpf_log_cb_gate_().call(ctx, [] { libbpf_set_print(libbpf_log_cb); });
+inline void install_libbpf_log_cb_once(Ctx const& ctx, LoadReports reports) noexcept {
+    libbpf_log_cb_gate_().call(ctx,
+                               [reports] { libbpf_set_print(reports_each_step(reports) ? libbpf_log_cb : nullptr); });
 }
 
 // libbpf names the map "<object name>.rodata", so the match is on the

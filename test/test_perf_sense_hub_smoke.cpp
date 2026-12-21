@@ -422,9 +422,9 @@ int main() {
     //
     // Whether the load succeeds depends on the process capabilities and
     // on the kernel's tracepoints, so only the link and the return type
-    // are asserted.  The CMake list sets CRUCIBLE_PERF_QUIET=1, because a
-    // failed load is the common case in a restricted sandbox and its
-    // diagnostic would be misleading here.
+    // are asserted.  The load takes kQuietLoad, because a failed load is
+    // the common case in a restricted sandbox and its diagnostic would be
+    // misleading here.
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     // The loader takes the startup load context, and main is a startup
     // frame.  The call site is also the check that the gated signature
@@ -432,7 +432,8 @@ int main() {
     // tracepoint reads beneath the sys root of a set of the host roots.
     ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
-    ::fixy::Option<crucible::perf::SenseHub> loaded = crucible::perf::load_sense_hub(startup, roots.ref());
+    ::fixy::Option<crucible::perf::SenseHub> loaded =
+        crucible::perf::load_sense_hub(startup, roots.ref(), crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SenseHub>>);
     // A process with the BPF capabilities must load.  A process without them
     // skips.  A populated hub also carries counters that must agree with

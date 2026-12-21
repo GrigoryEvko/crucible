@@ -31,7 +31,7 @@ StealClock::StealClock(StealClock&&) noexcept = default;
 StealClock& StealClock::operator=(StealClock&&) noexcept = default;
 StealClock::~StealClock() = default;
 
-::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     constexpr detail::ForeignName facade = CRUCIBLE_PERF_FOREIGN_NAME("steal clock");
     // A syscall program attaches to nothing, so the load stops after the
     // load of the object, and the facade needs no link.
@@ -42,6 +42,7 @@ StealClock::~StealClock() = default;
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; the kernel shares no record of KVM steal time, as on bare "
                        "metal, on another hypervisor or on aarch64, or the verifier rejected the program)",
         .min_attached = 0,
+        .reports = options.reports,
     };
     using State = detail::FacadeDoor::State<StealClock>;
     return detail::FacadeDoor::load<StealClock>(ctx, [&ctx, &facade, &spec](State& state) noexcept {
@@ -51,7 +52,7 @@ StealClock::~StealClock() = default;
         int const descriptor = program == nullptr ? -1 : bpf_program__fd(program);
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         if (descriptor < 0) {
-            detail::report_unavailable(facade.text, "read_steal_clock",
+            detail::report_unavailable(spec.reports, facade.text, "read_steal_clock",
                                        "program not found in object (bytecode and header out of sync; rebuild)");
             return false;
         }

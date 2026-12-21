@@ -71,7 +71,6 @@
 //     apply_pool_join_cost gives the facts with kPoolJoinBytes.
 
 #include <fixy/handle/Once.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
 #include <fixy/os/SpinBudget.h>
@@ -249,11 +248,12 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topol
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<HostFacts> host_facts_cell{};
 
 // The profile of the host, which the load reads one time after the topology
-// from the directory of the host profiles of the user, under the identity of
-// the host (load_user_host_profile of fixy/os/HostProfile.h).  A missing,
-// stale, old or malformed file gives the defaults of the facts.  A profile
-// changes only the placement of the threads and the timing of their waits,
-// and never a bit of a result, so a wrong file can cost speed but no result.
+// from the directory of the host profiles that the load takes, under the
+// identity of the host (load_host_profile_in of fixy/os/HostProfile.h).  No
+// directory, and a missing, stale, old or malformed file, give the defaults
+// of the facts.  A profile changes only the placement of the threads and the
+// timing of their waits, and never a bit of a result, so a wrong file can cost
+// speed but no result.
 // The cell is one object for the process, as the cell of the topology is.
 // The load writes the measured futex wake of the kept profile as the wake
 // cost of the process (fix_wake_cost_of below).
@@ -340,19 +340,26 @@ public:
     // context, so only a context with IO reads the files of the host.
     template <typename Ctx>
         requires CtxFitsHostFactsLoad<Ctx>
-    [[gnu::cold]] static HostFacts load_host_facts(Ctx const& ctx) noexcept {
-        static_cast<void>(load_host_topology(ctx));
+    [[gnu::cold]] static HostFacts
+    load_host_facts(Ctx const& ctx, ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
+                                        ::foundation::core::none) noexcept {
+        static_cast<void>(load_host_topology(ctx, profiles));
         return read_host_facts_();
     }
 
     // Probes the topology of the host one time for the process, as
     // load_host_facts does, and gives the kept topology as a Ref of the erased
     // brand.  The cell lives to the end of the process, so the Ref does too.
-    // The first load also keeps the host profile of the user, and writes its
-    // measured futex wake as the wake cost of the process.
+    // The first load also keeps the host profile of profiles, the directory
+    // of the host profiles that the entry of the program gives, and writes
+    // its measured futex wake as the wake cost of the process.  No directory
+    // keeps the defaults of the facts, and a later load with a directory
+    // reads no file.
     template <typename Ctx>
         requires CtxFitsHostFactsLoad<Ctx>
-    [[nodiscard, gnu::cold]] static auto load_host_topology(Ctx const& ctx) noexcept {
+    [[nodiscard, gnu::cold]] static auto
+    load_host_topology(Ctx const& ctx, ::foundation::core::Option<::fixy::topology::ProfileDirectory> const& profiles =
+                                           ::foundation::core::none) noexcept {
         static_cast<void>(parallelism_rule_detail::host_topology.get_or_init(
             ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); }));
         auto topology = ::foundation::core::erase_brand(
@@ -366,11 +373,11 @@ public:
         // writes the wake cost from the kept profile, so the two write the
         // measure of one file.
         if (!parallelism_rule_detail::host_profile_cell.initialized()) {
-            ::fixy::topology::HostProfile profile = ::fixy::topology::load_user_host_profile(
+            ::fixy::topology::HostProfile profile = ::fixy::topology::load_host_profile_in(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::IO>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Block>(ctx),
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), *topology,
-                *::fixy::env::switches());
+                profiles);
             parallelism_rule_detail::fix_wake_cost_of(*parallelism_rule_detail::host_profile_cell.get_or_init(
                 ctx, [&profile]() noexcept { return std::move(profile); }));
         }

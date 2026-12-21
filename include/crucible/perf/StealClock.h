@@ -20,6 +20,8 @@
 // SensesMask::all() does not set its bit, so the product loads no program of
 // it.  A bench and its tools set the bit.
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/CpuPinned.h>
@@ -138,7 +140,8 @@ private:
 //
 // The load takes the startup load context.  Its row carries Block, because
 // the load waits in the kernel while the verifier examines the program.
-[[nodiscard]] ::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const&) noexcept;
+[[nodiscard]] ::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const&,
+                                                          LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load calls bpf(BPF_PROG_LOAD), which waits while the verifier walks the
 // program, so the row carries Block.  IO covers the bpf traffic, and Alloc
@@ -153,8 +156,9 @@ concept CtxFitsStealClockMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsStealClockMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<StealClock> mint_steal_clock(Ctx const&, ::fixy::InitLoadCtx const& init) noexcept {
-    return load_steal_clock(init);
+[[nodiscard]] inline ::fixy::Option<StealClock> mint_steal_clock(Ctx const&, ::fixy::InitLoadCtx const& init,
+                                                                 LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_steal_clock(init, options);
 }
 
 }  // namespace crucible::perf

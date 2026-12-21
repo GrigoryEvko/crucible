@@ -77,7 +77,8 @@ int main() {
     // The probe of each tracepoint reads beneath the sys root of a set of
     // the host roots.
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(ctx, ::fixy::fs::RootPlan{});
-    ::fixy::Option<crucible::perf::SyscallLatency> loaded = crucible::perf::load_syscall_latency(ctx, roots.ref());
+    ::fixy::Option<crucible::perf::SyscallLatency> loaded =
+        crucible::perf::load_syscall_latency(ctx, roots.ref(), crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SyscallLatency>>);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_syscall_latency()");
 

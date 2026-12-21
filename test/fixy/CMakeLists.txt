@@ -7072,12 +7072,12 @@ fixy_test(test_host_profile)
 fixy_test(test_machine_model)
 # The load of the host profile of the process: the trust of the host in the
 # cell of the rule, and the wake cost of the process from the futex wake of
-# the kept profile.  The test writes the profile into the empty directory of
-# host profiles that the test launcher gives it in the build directory.  The
-# load keeps one profile for each process, so the profile with a futex-wake
-# line and the profile with none are two parts.  The part count must be
-# kParts of the test.
-fixy_parted_test(test_host_profile_load 2)
+# the kept profile.  The test writes the profile into a temporary directory
+# of its own and gives that directory to the load.  The load keeps one profile
+# for each process, so the profile with a futex-wake line, the profile with
+# none and the load with no directory are three parts.  The part count must
+# be kParts of the test.
+fixy_parted_test(test_host_profile_load 3)
 
 # Topology::probe_tree reads a sysfs tree under another root, and only a
 # context that owns the Test capability reaches it.

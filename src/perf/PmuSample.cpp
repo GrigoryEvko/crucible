@@ -4,7 +4,6 @@
 
 #include <fixy/Core.h>
 #include <fixy/Qtt.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
 #include <foundation/Pinned.h>
@@ -24,35 +23,33 @@ struct PmuSampleRingTag {};
 
 namespace {
 
-using ::crucible::perf::detail::verbose;
-
 using PmuSampleRing = detail::RingLayout<PmuSampleHeader, PmuSampleEvent, PMU_SAMPLE_CAPACITY>;
 
-// The class of the period of an event.  A switch of the environment can
-// override the period of each class (fixy/os/Environment.h).
+// The class of the period of an event.  The options of a load can give the
+// period of each class (PmuPeriods of crucible/perf/LoadOptions.h).
 enum class PeriodClass : uint8_t {
     hardware,
     software,
     dynamic,
 };
 
-// The period of a switch of the environment for the class of an event, or
-// the default period of the event when the switch gives no period.  The
-// borrow match reads the field of the record of the switches in place.
-[[nodiscard]] uint64_t resolve_period(PeriodClass period_class, uint64_t default_period) noexcept {
-    ::fixy::Ref<::fixy::env::Switches const, ::fixy::env::SwitchesBrand> const switches = ::fixy::env::switches();
-    auto const period_or_default = [default_period](::fixy::Option<uint64_t> const& period) noexcept {
-        return period.match([](uint64_t value) noexcept { return value; },
+// The period of the options for the class of an event, or the default
+// period of the event when the options give no period for its class.
+[[nodiscard]] uint64_t resolve_period(PeriodClass period_class, uint64_t default_period,
+                                      PmuPeriods const& periods) noexcept {
+    using ::foundation::core::NonZeroCount;
+    auto const period_or_default = [default_period](::fixy::Option<NonZeroCount> const& period) noexcept {
+        return period.match([](NonZeroCount value) noexcept { return uint64_t{value.raw()}; },
                             [default_period] noexcept { return default_period; });
     };
     switch (period_class) {
         case PeriodClass::dynamic:
-            return period_or_default(switches->pmu_period_dynamic);
+            return period_or_default(periods.dynamic);
         case PeriodClass::software:
-            return period_or_default(switches->pmu_period_software);
+            return period_or_default(periods.software);
         case PeriodClass::hardware:
         default:
-            return period_or_default(switches->pmu_period_hardware);
+            return period_or_default(periods.hardware);
     }
 }
 
@@ -174,8 +171,10 @@ namespace {
 // Loads the object, opens one perf event for each spec, attaches the
 // program of each event, and maps the sample ring.  False means that the
 // facade is unavailable, and the reason is already reported.
-[[nodiscard]] bool fill_state(detail::FacadeDoor::State<PmuSample>& loaded, ::fixy::InitLoadCtx const& ctx) noexcept {
+[[nodiscard]] bool fill_state(detail::FacadeDoor::State<PmuSample>& loaded, ::fixy::InitLoadCtx const& ctx,
+                              LoadOptions const& options) noexcept {
     constexpr detail::ForeignName facade = CRUCIBLE_PERF_FOREIGN_NAME("pmu_sample");
+    bool const is_verbose = detail::reports_each_step(options.reports);
     // A perf_event program needs no tracepoint probe.  The verifier does
     // not care whether the PMU exists, and perf_event_open below reports an
     // unavailable one.
@@ -186,6 +185,7 @@ namespace {
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; verifier rejected, missing CAP_BPF, or kernel too old)",
         .attach_advice = "no perf_event programs attached (apply CAP_PERFMON; kernel.perf_event_paranoid > 2 "
                          "blocks unprivileged use)",
+        .reports = options.reports,
     };
     if (!loaded.object.open_and_load(ctx, spec)) return false;
 
@@ -201,7 +201,7 @@ namespace {
             ::fixy::Option<uint32_t> const dynamic_type = read_dynamic_pmu_type(ctx, event.dynamic_path);
             if (dynamic_type.is_none()) {
                 loaded.object.settle(nullptr);
-                if (verbose()) {
+                if (is_verbose) {
                     ::fixy::report(::fixy::Sink::Err,
                                    "[crucible::perf] pmu_sample {} skipped "
                                    "(dynamic PMU type not available; not an AMD host?)\n",
@@ -220,7 +220,7 @@ namespace {
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         if (prog == nullptr) {
             loaded.object.settle(nullptr);
-            if (verbose()) {
+            if (is_verbose) {
                 ::fixy::report(::fixy::Sink::Err,
                                "[crucible::perf] pmu_sample program '{}' not found "
                                "(bytecode and spec table out of sync; rebuild)\n",
@@ -233,15 +233,15 @@ namespace {
         // opens each event for user space only, which saves the BPF
         // invocation entirely.  The event follows the first thread of the
         // process on every CPU that the kernel schedules it on.
-        const uint64_t effective_period = resolve_period(event.period_class, event.sample_period);
+        const uint64_t effective_period = resolve_period(event.period_class, event.sample_period, options.pmu_periods);
         ::fixy::perf::PerfEventHandle descriptor =
             ::fixy::perf::mint_perf_event(ctx, perf_event, ::fixy::perf::SamplePeriod{effective_period}, process)
                 .match(
                     [](::fixy::Linear<::fixy::perf::PerfEventHandle> opened) noexcept -> ::fixy::perf::PerfEventHandle {
                         return std::move(opened).consume();
                     },
-                    [&event](::foundation::os::Errno error) noexcept -> ::fixy::perf::PerfEventHandle {
-                        if (verbose()) {
+                    [&event, is_verbose](::foundation::os::Errno error) noexcept -> ::fixy::perf::PerfEventHandle {
+                        if (is_verbose) {
                             ::fixy::report(::fixy::Sink::Err,
                                            "[crucible::perf] pmu_sample {} perf_event_open failed (error {})\n",
                                            event.friendly_name, std::to_underlying(error));
@@ -265,32 +265,35 @@ namespace {
         }
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
         if (!loaded.object.settle(link)) {
-            if (verbose()) {
+            if (is_verbose) {
                 ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample {} attach failed (error {})\n",
                                event.friendly_name, error);
             }
             continue;
         }
 
-        if (verbose()) {
+        if (is_verbose) {
             ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample attached {} type={} config={} period={}\n",
                            event.friendly_name, perf_event.type.raw(), perf_event.config.raw(), effective_period);
         }
     }
 
     if (!loaded.object.require_attached(spec)) return false;
-    loaded.timeline = detail::map_array<PmuSampleRingTag>(
-        ctx, loaded.object, facade.text, CRUCIBLE_PERF_FOREIGN_NAME("pmu_sample_buf"), PmuSampleRing::bytes);
+    loaded.timeline =
+        detail::map_array<PmuSampleRingTag>(ctx, loaded.object, spec.reports, facade.text,
+                                            CRUCIBLE_PERF_FOREIGN_NAME("pmu_sample_buf"), PmuSampleRing::bytes);
     if (loaded.timeline.is_none()) return false;
-    loaded.object.report_partial(facade.text);
+    loaded.object.report_partial(spec.reports, facade.text);
     return true;
 }
 
 }  // namespace
 
-::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const& ctx) noexcept {
-    return detail::FacadeDoor::load<PmuSample>(
-        ctx, [&ctx](detail::FacadeDoor::State<PmuSample>& state) noexcept { return fill_state(state, ctx); });
+::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
+    return detail::FacadeDoor::load<PmuSample>(ctx,
+                                               [&ctx, &options](detail::FacadeDoor::State<PmuSample>& state) noexcept {
+                                                   return fill_state(state, ctx, options);
+                                               });
 }
 
 ::fixy::mmap::SharedView<const PmuSampleEvent> PmuSample::timeline_view(this PmuSample const& self

@@ -47,8 +47,8 @@ void print_core(crucible::perf::CoreSteal const& core) noexcept {
 int main() {
     bench::CoreOrder const cores = bench::read_core_order();
     if (cores.size() == 0) return kExitRead;
-    ::fixy::Option<crucible::perf::StealClock> loaded =
-        crucible::perf::load_steal_clock(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    ::fixy::Option<crucible::perf::StealClock> loaded = crucible::perf::load_steal_clock(
+        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, bench::perf_load_options());
     if (loaded.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "steal_clock_read: the steal clock did not load (set CRUCIBLE_PERF_VERBOSE=1 "
                                           "for the reason of libbpf)\n");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>
@@ -159,7 +161,7 @@ public:
     // two counts report how much of the map is live.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<64>, std::size_t> attached_programs() const noexcept;
 
-    // Set CRUCIBLE_PERF_VERBOSE=1 in the environment to name the
+    // A load with the reports each_step of its LoadOptions names the
     // subsystems that stayed dark.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<64>, std::size_t> attach_failures() const noexcept;
 
@@ -187,7 +189,7 @@ private:
 
 // Returns none when the kernel refuses the load: no CAP_BPF, a tracepoint
 // this kernel does not carry, or a verifier rejection.  A diagnostic line
-// goes to stderr unless CRUCIBLE_PERF_QUIET=1 is set in the environment.
+// goes to stderr, unless the reports of the options are none.
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
@@ -196,7 +198,8 @@ private:
 // beneath the sys root of roots, so a set with no sys root loads no program
 // of a tracepoint.
 [[nodiscard]] ::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const&,
-                                                      ::foundation::os::RootSetRef const& roots) noexcept;
+                                                      ::foundation::os::RootSetRef const& roots,
+                                                      LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load issues bpf() and perf_event_open() and maps the counter
 // array.  The bpf(BPF_PROG_LOAD) call enters the kernel and waits while
@@ -208,7 +211,8 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes, and the third is the set of roots of its probe.
+// takes, the third is the set of roots of its probe, and the fourth gives
+// the options of the load.
 
 using sense_hub_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -221,8 +225,9 @@ concept CtxFitsSenseHubMint =
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSenseHubMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<SenseHub> mint_sense_hub(Ctx const&, ::fixy::InitLoadCtx const& init,
-                                                             ::foundation::os::RootSetRef const& roots) noexcept {
-    return load_sense_hub(init, roots);
+                                                             ::foundation::os::RootSetRef const& roots,
+                                                             LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_sense_hub(init, roots, options);
 }
 
 }  // namespace crucible::perf

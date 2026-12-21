@@ -32,6 +32,19 @@ enum class OnMissingCap : uint8_t {
     Strict,  // refuse to apply; return an error
 };
 
+// The lines that an apply reports for a knob that it skips.
+enum class SkippedKnobReports : uint8_t {
+    each_knob,  // one warning for each skipped knob
+    none,  // no warning, such as for a test on a host with no privilege
+};
+
+// What an apply does with the real-time class of the policy on a CPU that
+// is not isolated.  The class starves each other task of that CPU.
+enum class SharedCpuRealtime : uint8_t {
+    skip,  // keep the time-shared class, and report the skip
+    force,  // set the real-time class on the CPU all the same
+};
+
 struct Policy {
     // The master switch. When it is false, applying the policy changes
     // nothing at all.
@@ -93,6 +106,12 @@ struct Policy {
     uint32_t watchdog_window_sec = 60;
 
     OnMissingCap on_missing_capability = OnMissingCap::DegradeAndWarn;
+
+    // The lines of a skipped knob, and the real-time class on a CPU that is
+    // not isolated.  The entry of the program gives the two, such as a bench
+    // from its own switches.  The warden reads no environment.
+    SkippedKnobReports skipped_knob_reports = SkippedKnobReports::each_knob;
+    SharedCpuRealtime shared_cpu_realtime = SharedCpuRealtime::skip;
 
     // A well-provisioned cluster node, where every knob is available.
     // Still degrades rather than refusing, so a node that grants less

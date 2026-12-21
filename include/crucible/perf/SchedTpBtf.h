@@ -64,8 +64,8 @@ public:
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attached_programs() const noexcept;
 
     // A non-zero count means this kernel carries no BTF type
-    // information.  Set CRUCIBLE_PERF_VERBOSE=1 in the environment
-    // for the detail.
+    // information.  A load with the reports each_step of its
+    // LoadOptions gives the detail.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attach_failures() const noexcept;
 
     SchedTpBtf(const SchedTpBtf&) = delete("SchedTpBtf owns unique BPF object + mmap — copying would double-close");
@@ -99,7 +99,8 @@ private:
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
 // program.
-[[nodiscard]] ::fixy::Option<SchedTpBtf> load_sched_tp_btf(::fixy::InitLoadCtx const&) noexcept;
+[[nodiscard]] ::fixy::Option<SchedTpBtf> load_sched_tp_btf(::fixy::InitLoadCtx const&,
+                                                           LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load attaches to the sched_switch raw tracepoint, maps the
 // timeline ring, and calls bpf(BPF_PROG_LOAD).  That last call enters
@@ -124,9 +125,9 @@ concept CtxFitsSchedTpBtfMint = ::foundation::effects::IsCtx<Ctx>
 
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsSchedTpBtfMint<Ctx>
-[[nodiscard]] inline ::fixy::Option<SchedTpBtf> mint_sched_tp_btf(Ctx const&,
-                                                                  ::fixy::InitLoadCtx const& init) noexcept {
-    return load_sched_tp_btf(init);
+[[nodiscard]] inline ::fixy::Option<SchedTpBtf> mint_sched_tp_btf(Ctx const&, ::fixy::InitLoadCtx const& init,
+                                                                  LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_sched_tp_btf(init, options);
 }
 
 }  // namespace crucible::perf

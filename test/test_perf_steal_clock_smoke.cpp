@@ -77,8 +77,8 @@ int main() {
                                           "time, so the kernel shares no record of it\n");
         return 0;
     }
-    ::fixy::Option<crucible::perf::StealClock> loaded =
-        crucible::perf::load_steal_clock(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    ::fixy::Option<crucible::perf::StealClock> loaded = crucible::perf::load_steal_clock(
+        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::kQuietLoad);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_steal_clock()");
     crucible::perf::StealClock clock = std::move(loaded).expect("the test above found the clock");
     ::foundation::effects::cap::Nondet const nondet = kTest.cap().nondet;

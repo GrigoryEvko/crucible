@@ -60,6 +60,9 @@
 #include <crucible/perf/Senses.h>
 #endif
 
+// The options of a perf load, which perf_load_options gives also in a build
+// with no BPF substrate.
+#include <crucible/perf/LoadOptions.h>
 #include <crucible/warden/CpuTopology.h>
 #include <crucible/warden/Hardening.h>
 #include <crucible/warden/Policy.h>
@@ -583,6 +586,27 @@ struct StartEnvironment {
         if (text.size() == 0) return ::fixy::none;
     }
     return value;
+}
+
+// The options of each perf load of a bench, from the variables
+// CRUCIBLE_PERF_VERBOSE and CRUCIBLE_PERF_QUIET of the environment at the
+// start, by the rule of the vessel (perf_reports_of of
+// vessel/torch/crucible_native.py).  VERBOSE that starts with 1 gives the
+// reports each_step, else QUIET that starts with 1 gives none, else the
+// reports are failures.  The perf layer reads no environment, so the bench
+// gives it these options.  The PMU events keep their own periods.
+[[nodiscard]] inline ::crucible::perf::LoadOptions perf_load_options() noexcept {
+    auto const is_on = [](::fixy::TextView name) noexcept {
+        return env_value(name).is_some_and(
+            [](::fixy::TextView value) noexcept { return ::fixy::starts_with(value, ::fixy::TextView{"1"}); });
+    };
+    ::crucible::perf::LoadOptions options{};
+    if (is_on("CRUCIBLE_PERF_VERBOSE")) {
+        options.reports = ::crucible::perf::LoadReports::each_step;
+    } else if (is_on("CRUCIBLE_PERF_QUIET")) {
+        options.reports = ::crucible::perf::LoadReports::none;
+    }
+    return options;
 }
 
 // ── Cores of a run ─────────────────────────────────────────────
@@ -2445,7 +2469,8 @@ namespace detail {
                                                          .sense_hub = true,
                                                          .sched_switch = true,
                                                          .steal_clock = true,
-                                                     });
+                                                     },
+                                                     perf_load_options());
     }();
     return ::fixy::erase_brand(::fixy::to(slot));
 }

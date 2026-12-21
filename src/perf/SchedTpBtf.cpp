@@ -20,7 +20,7 @@ SchedTpBtf::SchedTpBtf(SchedTpBtf&&) noexcept = default;
 SchedTpBtf& SchedTpBtf::operator=(SchedTpBtf&&) noexcept = default;
 SchedTpBtf::~SchedTpBtf() = default;
 
-::fixy::Option<SchedTpBtf> load_sched_tp_btf(::fixy::InitLoadCtx const& ctx) noexcept {
+::fixy::Option<SchedTpBtf> load_sched_tp_btf(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     const detail::RingSpec spec{
         .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("sched_tp_btf"),
                  .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_sched_tp_btf"),
@@ -28,7 +28,8 @@ SchedTpBtf::~SchedTpBtf() = default;
                  .load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel < 5.5, "
                                 "CONFIG_DEBUG_INFO_BTF=n, or verifier rejected)",
                  .attach_advice = "no programs attached (apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel "
-                                  "missing BTF for sched_switch tracepoint)"},
+                                  "missing BTF for sched_switch tracepoint)",
+                 .reports = options.reports},
         .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("sched_timeline"),
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("cs_count"),
         .counter_fallback = "context_switches() returns 0",

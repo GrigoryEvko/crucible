@@ -12,7 +12,6 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/atoms/Syscall.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/Pages.h>
 #include <fixy/os/Sched.h>
 #include <foundation/Platform.h>
@@ -82,8 +81,9 @@ namespace detail {
 // Log scanners match on the "[warden] " prefix and the "unavailable"
 // infix, so the format is fixed:
 //   "[warden] <mechanism> unavailable[: error <number>]\n"
-[[gnu::cold]] inline void warn(::fixy::TextView mechanism, int err) noexcept {
-    if (::fixy::env::switches()->is_warden_quiet) return;
+// The reports none of a policy drop the line.
+[[gnu::cold]] inline void warn(SkippedKnobReports reports, ::fixy::TextView mechanism, int err) noexcept {
+    if (reports == SkippedKnobReports::none) return;
     if (err != 0) {
         ::fixy::report(::fixy::Sink::Err, "[warden] {} unavailable: error {}\n", mechanism, err);
     } else {
@@ -92,8 +92,9 @@ namespace detail {
 }
 
 // The warning of a refused door call, with the error number of the kernel.
-[[gnu::cold]] inline void warn(::fixy::TextView mechanism, ::foundation::os::Errno error) noexcept {
-    warn(mechanism, ::foundation::os::error_number(error));
+[[gnu::cold]] inline void warn(SkippedKnobReports reports, ::fixy::TextView mechanism,
+                               ::foundation::os::Errno error) noexcept {
+    warn(reports, mechanism, ::foundation::os::error_number(error));
 }
 
 // The scheduling attributes of the class of the policy.  Each class takes the
@@ -244,6 +245,7 @@ private:
     // change to undo.
     void take_(AppliedPolicy& source) noexcept {
         reverted_ = source.reverted_;
+        reports_ = source.reports_;
         take_option_(undo_ctx_, source.undo_ctx_);
         take_option_(prior_sched_, source.prior_sched_);
         take_option_(prior_affinity_, source.prior_affinity_);
@@ -255,6 +257,9 @@ private:
     }
 
     bool reverted_ = false;
+    // The reports of the policy of apply, for the warning of a later lock of
+    // a region (lock_region).
+    SkippedKnobReports reports_ = SkippedKnobReports::each_knob;
     // The context of the undo.  Empty for a handle that holds no change.
     ::fixy::Option<UndoCtx> undo_ctx_{};
     // The scheduling attributes that the real-time class of apply replaced.
@@ -281,8 +286,7 @@ concept CtxFitsHardeningMint = ::foundation::effects::IsCtx<CtxT>
 class Hardening {
 public:
     // Hold the returned guard for as long as the policy is to stay in
-    // effect.  The switch CRUCIBLE_WARDEN_QUIET=1 of the environment at the
-    // start of the process (fixy/os/Environment.h) suppresses the
+    // effect.  The field skipped_knob_reports of the policy gives the
     // warnings that a skipped knob emits.  The choice of the hot CPU reads
     // the NUMA node of each CPU from topology, which the caller loaded.
     template <class CtxT>
@@ -291,6 +295,7 @@ public:
         AppliedPolicy g;
         if (!p.hot_enabled) return g;
         g.undo_ctx_ = ::fixy::Option<UndoCtx>::some(ctx.template in_row<UndoRow>());
+        g.reports_ = p.skipped_knob_reports;
 
         {
             // The pin goes through the affinity door of fixy/os/Sched.h,
@@ -302,7 +307,7 @@ public:
                     ::fixy::sched::apply_affinity_to_cpu(ctx, hardening_key_v<HardeningCall::sched_getaffinity>,
                                                          hardening_key_v<HardeningCall::sched_setaffinity>, cpu);
                 for (::foundation::os::Errno const error : prior.err()) {
-                    detail::warn("sched_getaffinity or sched_setaffinity", error);
+                    detail::warn(p.skipped_knob_reports, "sched_getaffinity or sched_setaffinity", error);
                 }
                 if (prior.is_ok()) {
                     g.pinned_cpu_ = ::fixy::some(cpu);
@@ -313,17 +318,17 @@ public:
 
         // A real-time class on a shared core starves everything else
         // that runs there, so it is skipped unless the core is
-        // isolated.  The switch CRUCIBLE_WARDEN_FORCE=1 of the environment
-        // at the start of the process overrides this.  The isolated CPUs come
-        // from the map of the lent topology.
+        // isolated.  The field shared_cpu_realtime of the policy with the
+        // value force overrides this.  The isolated CPUs come from the map
+        // of the lent topology.
         bool realtime_allowed = true;
         for (::fixy::CpuIndex const pinned : g.pinned_cpu_) {
             if (p.hot_sched == SchedClass::Other) break;
             const bool on_isolcpu = (*topology).isolated_cpus().holds(pinned);
-            if (!on_isolcpu && !::fixy::env::switches()->is_warden_forced) {
+            if (!on_isolcpu && p.shared_cpu_realtime != SharedCpuRealtime::force) {
                 ::fixy::report(::fixy::Sink::Err,
                                "[warden] CPU {} not isolated — skipping RT class "
-                               "(set CRUCIBLE_WARDEN_FORCE=1 or boot isolcpus={}).\n",
+                               "(give the policy shared_cpu_realtime force, or boot isolcpus={}).\n",
                                pinned.raw(), pinned.raw());
                 realtime_allowed = false;
             }
@@ -341,7 +346,7 @@ public:
                 ::fixy::pages::exchange_thp_setting(ctx, hardening_key_v<HardeningCall::prctl>,
                                                     ::fixy::pages::ThpSetting::refused);
             for (::foundation::os::Errno const error : prior.err()) {
-                detail::warn("prctl(PR_SET_THP_DISABLE)", error);
+                detail::warn(p.skipped_knob_reports, "prctl(PR_SET_THP_DISABLE)", error);
             }
             g.prior_thp_ = std::move(prior).ok();
         }
@@ -356,16 +361,16 @@ public:
             HotRegionRegistry::instance().for_each_region([&ctx, &g, &p](HotRegion const& r) noexcept {
                 bool const is_stable = r.shape == RegionShape::stable;
                 if (p.thp_hint_pools && is_stable) {
-                    (void)hint_hugepage(ctx, r.range);
+                    (void)hint_hugepage(ctx, r.range, p.skipped_knob_reports);
                 }
                 if (p.mlock_hot_regions) {
                     (void)lock_region(ctx, g, r.range);
                 }
                 if (p.prefault_hot_regions) {
-                    (void)prefault(ctx, r.range);
+                    (void)prefault(ctx, r.range, p.skipped_knob_reports);
                 }
                 if (p.thp_collapse_now && is_stable) {
-                    (void)collapse_hugepage(ctx, r.range);
+                    (void)collapse_hugepage(ctx, r.range, p.skipped_knob_reports);
                 }
             });
         }
@@ -390,7 +395,7 @@ public:
             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const locked =
                 ::fixy::pages::lock_pages(ctx, hardening_key_v<HardeningCall::mlock>, range);
             for (::foundation::os::Errno const error : locked.err()) {
-                detail::warn("mlock2/mlock", error);
+                detail::warn(g.reports_, "mlock2/mlock", error);
                 static_cast<void>(g.locked_.take_last());
                 return false;
             }
@@ -404,11 +409,12 @@ public:
     // whole huge page gives false with no warning.
     template <class CtxT>
         requires CtxFitsHardeningMint<CtxT>
-    [[nodiscard]] static bool hint_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
+    [[nodiscard]] static bool hint_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range,
+                                            SkippedKnobReports reports) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const advised =
             ::fixy::pages::advise_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : advised.err()) {
-            detail::warn("madvise(MADV_HUGEPAGE)", error);
+            detail::warn(reports, "madvise(MADV_HUGEPAGE)", error);
             return false;
         }
         return advised.is_ok_and([](std::size_t count) noexcept { return count != 0; });
@@ -423,11 +429,12 @@ public:
     // the advice, and the knob is then skipped with a warning.
     template <class CtxT>
         requires CtxFitsHardeningMint<CtxT>
-    [[nodiscard]] static bool prefault(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
+    [[nodiscard]] static bool prefault(CtxT const& ctx, ::fixy::pages::PageRange range,
+                                       SkippedKnobReports reports) noexcept {
         ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const populated = ::fixy::pages::populate_pages(
             ctx, hardening_key_v<HardeningCall::madvise>, hardening_key_v<HardeningCall::mincore>, range);
         for (::foundation::os::Errno const error : populated.err()) {
-            detail::warn("madvise(MADV_POPULATE_WRITE)", error);
+            detail::warn(reports, "madvise(MADV_POPULATE_WRITE)", error);
             return false;
         }
         return true;
@@ -437,14 +444,15 @@ public:
     // returns, and the kernel emits a tracepoint an observer can count.
     template <class CtxT>
         requires CtxFitsHardeningMint<CtxT>
-    [[nodiscard]] static bool collapse_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range) noexcept {
+    [[nodiscard]] static bool collapse_hugepage(CtxT const& ctx, ::fixy::pages::PageRange range,
+                                                SkippedKnobReports reports) noexcept {
         ::fixy::Result<std::size_t, ::foundation::os::Errno> const collapsed =
             ::fixy::pages::collapse_huge_pages(ctx, hardening_key_v<HardeningCall::madvise>, range);
         for (::foundation::os::Errno const error : collapsed.err()) {
             // A kernel that does not know the advice reports ENOSYS or
             // EINVAL. That is expected and stays silent.
             if (error != ::foundation::os::Errno::enosys && error != ::foundation::os::Errno::einval) {
-                detail::warn("madvise(MADV_COLLAPSE)", error);
+                detail::warn(reports, "madvise(MADV_COLLAPSE)", error);
             }
             return false;
         }
@@ -461,7 +469,7 @@ private:
         ::fixy::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno> prior =
             ::fixy::sched::read_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_getattr>);
         for (::foundation::os::Errno const error : prior.err()) {
-            detail::warn("sched_getattr", error);
+            detail::warn(p.skipped_knob_reports, "sched_getattr", error);
             return;
         }
         ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const applied = ::fixy::sched::apply_sched_attributes(
@@ -472,14 +480,14 @@ private:
             // which is exactly the pinning done above. Fall back to the
             // first-in-first-out class.
             if (p.hot_sched != SchedClass::Deadline || error != ::foundation::os::Errno::eperm) {
-                detail::warn("sched_setattr (real-time class)", error);
+                detail::warn(p.skipped_knob_reports, "sched_setattr (real-time class)", error);
                 return;
             }
             ::fixy::Result<::fixy::Unit, ::foundation::os::Errno> const fallback =
                 ::fixy::sched::apply_sched_attributes(ctx, hardening_key_v<HardeningCall::sched_setattr>,
                                                       detail::fifo_attributes_of(p));
             for (::foundation::os::Errno const fallback_error : fallback.err()) {
-                detail::warn("sched_setattr (FIFO fallback)", fallback_error);
+                detail::warn(p.skipped_knob_reports, "sched_setattr (FIFO fallback)", fallback_error);
                 return;
             }
             ::fixy::report(::fixy::Sink::Err,

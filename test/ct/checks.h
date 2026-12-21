@@ -231,12 +231,6 @@ int run(::fixy::os::Args const arguments, Checks&& run_checks) noexcept {
                        "taint request is a no-op and the run proves nothing\n");
         return 2;
     }
-    if (names_debuginfod_server()) {
-        ::fixy::report(::fixy::Sink::Err,
-                       "ct_taint: DEBUGINFOD_URLS names a server, so valgrind asked the network for debug information "
-                       "at its start.  Unset DEBUGINFOD_URLS for this test.\n");
-        return 2;
-    }
     if (arguments.size() == 2) {
         ::fixy::TextView const mode = arguments.get(1).expect("a count of two holds a first argument").view();
         if (mode == ::fixy::TextView{"--control-branch"}) return run_control(control_branch_on_secret);

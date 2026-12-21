@@ -21,7 +21,8 @@ SyscallLatency& SyscallLatency::operator=(SyscallLatency&&) noexcept = default;
 SyscallLatency::~SyscallLatency() = default;
 
 ::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const& ctx,
-                                                    ::foundation::os::RootSetRef const& roots) noexcept {
+                                                    ::foundation::os::RootSetRef const& roots,
+                                                    LoadOptions const& options) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, every recorded start entry stays unconsumed, and
     // the facade records useless half-events until the LRU hash map evicts
@@ -32,7 +33,8 @@ SyscallLatency::~SyscallLatency() = default;
                  .bytecode = detail::syscall_latency_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (raw_syscalls/sys_enter and sys_exit), got "
-                                  "fewer (kernel missing raw_syscalls tracepoints, or partial CAP_BPF rejection)"},
+                                  "fewer (kernel missing raw_syscalls tracepoints, or partial CAP_BPF rejection)",
+                 .reports = options.reports},
         .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("syscall_timeline"),
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("total_syscalls"),
         .counter_fallback = "total_syscalls() returns 0",

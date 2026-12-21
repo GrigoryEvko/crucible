@@ -152,8 +152,9 @@ load, set `CRUCIBLE_PERF_VERBOSE=1` to see the libbpf diagnostics on stderr.
 
 ## Environment variables
 
-The `CRUCIBLE_PERF_*` names control the shared perf/BPF loader used by bench and production
-observability code.
+The perf/BPF loader reads no environment. The bench harness reads the `CRUCIBLE_PERF_*` names
+(`bench::perf_load_options`) and gives each perf load of a bench its options. The vessel reads
+the same names in Python.
 
 | Variable | Controls | Default | Example |
 |----------|----------|---------|---------|

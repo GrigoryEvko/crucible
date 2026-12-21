@@ -910,10 +910,8 @@ target_compile_options(test_bench_check PRIVATE -DNDEBUG)
 # (SCHED_FIFO/RR priority clamp, mlock, CPU-pin helpers). Header-only,
 # no special capabilities required at test time (the smoke checks the
 # policy arithmetic / guard object semantics, not live scheduler calls).
-# The environment door reads the switches one time at the start of the
-# process, so the quiet switch is set here and not in the test.
+# Each policy of the test reports no skipped knob.
 crucible_test(test_warden_policy)
-set_tests_properties(test_warden_policy PROPERTIES ENVIRONMENT_MODIFICATION "CRUCIBLE_WARDEN_QUIET=set:1")
 # The choice of a CPU reads the NUMA node from a topology of the planted tree
 # of two sockets above.  The tree of cpu0 and cpu1024 names a CPU past the
 # capacity of an AffinityMask, and the probe refuses it.
@@ -1012,13 +1010,8 @@ set_property(TEST
     test_warden_deadline_watchdog_smoke test_perf_workload_profiler_smoke
   APPEND PROPERTY LABELS bpf)
 # A failed load is the common case in a restricted sandbox, and its
-# diagnostic would mislead there.  The environment door reads the switches
-# one time at the start of the process, so the quiet switch is set here.
-set_tests_properties(
-    test_perf_sense_hub_smoke test_perf_sched_switch_smoke test_perf_pmu_sample_smoke
-    test_perf_lock_contention_smoke test_perf_syscall_latency_smoke test_perf_senses_smoke
-    test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_perf_steal_clock_smoke
-  PROPERTIES ENVIRONMENT_MODIFICATION "CRUCIBLE_PERF_QUIET=set:1")
+# diagnostic would mislead there.  So each load of the nine smoke tests
+# takes the options kQuietLoad of crucible/perf/LoadOptions.h.
 
 # MetaLogSession.h — the typed-session facade over the production MetaLog
 # TensorMeta side channel.  Covers the permissioned endpoints, a session
@@ -2076,16 +2069,16 @@ crucible_neg_compile_test(neg_ptp_daemon_report_fg_ctx
 
 # Each perf program load, and the Senses aggregate over the seven of
 # them, takes the startup load context as its first parameter.  A load
-# that probes a tracepoint also takes a set of roots.  A background load
-# context also claims Block, but no conversion makes it a startup load
-# context, and no parameter has a default.  The two fixtures of each load
-# pin these two refusals.
+# that probes a tracepoint also takes a set of roots.  The options of the
+# load come last, and only they have a default.  A background load context
+# also claims Block, but no conversion makes it a startup load context.
+# The two fixtures of each load pin these two refusals.
 crucible_neg_compile_test(neg_perf_sense_hub_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_sense_hub_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    ".foundation::core::Option<crucible::perf::SenseHub> crucible::perf::load_sense_hub\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 # A read of the live counters of the hub takes the tag of Nondet.
 crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
     "no matching function for call to .crucible::perf::SenseHub::read\\(\\) const."
@@ -2093,50 +2086,50 @@ crucible_neg_compile_test(neg_perf_sense_hub_read_without_nondet_tag
 
 crucible_neg_compile_test(neg_perf_sched_switch_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_sched_switch_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    ".foundation::core::Option<crucible::perf::SchedSwitch> crucible::perf::load_sched_switch\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 
 crucible_neg_compile_test(neg_perf_pmu_sample_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::PmuSample> crucible::perf::load_pmu_sample\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::PmuSample> crucible::perf::load_pmu_sample\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_pmu_sample_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::PmuSample> crucible::perf::load_pmu_sample\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::PmuSample> crucible::perf::load_pmu_sample\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 
 crucible_neg_compile_test(neg_perf_lock_contention_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_lock_contention_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    ".foundation::core::Option<crucible::perf::LockContention> crucible::perf::load_lock_contention\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 
 crucible_neg_compile_test(neg_perf_syscall_latency_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_syscall_latency_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    ".foundation::core::Option<crucible::perf::SyscallLatency> crucible::perf::load_syscall_latency\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const LoadOptions&\\).")
 
 crucible_neg_compile_test(neg_perf_senses_load_wrong_cap
     "cannot convert .const fixy::BgLoadCtx. .aka .const foundation::effects::Ctx<foundation::effects::Bg,"
-    "initializing argument 1 of .static crucible::perf::Senses crucible::perf::Senses::load_all\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&\\).")
+    "initializing argument 1 of .static crucible::perf::Senses crucible::perf::Senses::load_all\\(const fixy::InitLoadCtx&, const foundation::os::RootSetRef&, const crucible::perf::LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_senses_load_no_cap
     "no matching function for call to .crucible::perf::Senses::load_all\\(\\)."
-    "candidate expects 2 arguments, 0 provided")
+    "candidate expects 3 arguments, 0 provided")
 crucible_neg_compile_test(neg_perf_sched_tp_btf_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedTpBtf> crucible::perf::load_sched_tp_btf\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SchedTpBtf> crucible::perf::load_sched_tp_btf\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_sched_tp_btf_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SchedTpBtf> crucible::perf::load_sched_tp_btf\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::SchedTpBtf> crucible::perf::load_sched_tp_btf\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_syscall_tp_btf_load_wrong_cap
     "invalid initialization of reference of type .const fixy::InitLoadCtx&.*from expression of type .const fixy::BgLoadCtx."
-    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallTpBtf> crucible::perf::load_syscall_tp_btf\\(const fixy::InitLoadCtx&\\).")
+    "in passing argument 1 of .foundation::core::Option<crucible::perf::SyscallTpBtf> crucible::perf::load_syscall_tp_btf\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 crucible_neg_compile_test(neg_perf_syscall_tp_btf_load_no_cap
     "too few arguments to function"
-    ".foundation::core::Option<crucible::perf::SyscallTpBtf> crucible::perf::load_syscall_tp_btf\\(const fixy::InitLoadCtx&\\).")
+    ".foundation::core::Option<crucible::perf::SyscallTpBtf> crucible::perf::load_syscall_tp_btf\\(const fixy::InitLoadCtx&, const LoadOptions&\\).")
 
 # The constructor of warden::DeadlineWatchdog is private, and
 # mint_deadline_watchdog is its one route.  One fixture builds a

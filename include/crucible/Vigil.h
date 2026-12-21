@@ -40,6 +40,7 @@
 #include <crucible/Transaction.h>
 #include <crucible/ValidatedOp.h>
 #include <crucible/cipher/SessionPersistenceSurface.h>
+#include <crucible/perf/LoadOptions.h>
 #include <crucible/warden/Policy.h>
 #include <crucible/warden/WatchdogVerdict.h>
 #include <fixy/Core.h>
@@ -162,6 +163,18 @@ public:
         // capacity_of), and it refuses each op past that capacity.
         // meta_log_figures counts the refusals.
         ::fixy::ByteCount meta_log_budget = MetaLog::DEFAULT_BUDGET;
+
+        // The directory of the host profiles, from which the first Vigil of
+        // the process reads the profile of its host (load_host_topology of
+        // fixy/concurrent/ParallelismRule.h).  The default is no directory:
+        // the Vigil then reads no profile, and the host keeps the defaults
+        // of its facts.  The base computes no path of the cache of a user.
+        // The vessel gives the directory of the user from Python.
+        ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles{};
+
+        // The options of the load of the senses of the deadline watchdog:
+        // the lines that the load reports, and the PMU periods.
+        ::crucible::perf::LoadOptions perf{};
     };
 
     // Consecutive op matches required to confirm an iteration boundary
@@ -2387,9 +2400,9 @@ template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsVigil<Ctx>
 [[nodiscard]] auto mint_vigil(Ctx const& startup, Vigil::Config&& config) noexcept -> Vigil {
     // The record path reads the host facts of fixy/concurrent/ParallelismRule.h
-    // for the dispatch of its pipeline, so the start loads them.  A second
-    // Vigil probes nothing.
-    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
+    // for the dispatch of its pipeline, so the start loads them with the host
+    // profiles of the configuration.  A second Vigil probes nothing.
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
     return Vigil{std::move(config), startup, ::fixy::Option<Vigil::WatchdogStart>{::fixy::none}};
 }
 
@@ -2409,7 +2422,7 @@ template <::foundation::effects::IsCtx Ctx>
                                                      ::foundation::os::RootSetRef const& roots,
                                                      warden::Policy policy) noexcept -> Vigil {
     // The start loads the host facts, as mint_vigil does.
-    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup));
+    static_cast<void>(::fixy::concurrent::ParallelismRule::load_host_facts(startup, config.host_profiles));
     return Vigil{std::move(config), startup,
                  ::fixy::Option<Vigil::WatchdogStart>::some(Vigil::WatchdogStart{.roots = roots, .policy = policy})};
 }

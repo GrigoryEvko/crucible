@@ -106,16 +106,14 @@ set(CRUCIBLE_CT_TAINT_FLAGS
 # When DEBUGINFOD_URLS names a server, valgrind asks that server for the
 # debug information of each loaded object that has none on the host.  A
 # lookup goes over the network and can take seconds.  So each taint test
-# runs with no DEBUGINFOD_URLS, and the harness refuses a run that has one.
-# The harness reads the variable through the environment door of fixy, so
-# each binary also compiles the source of that door
-# (src/fixy/os/ExitHooks.cpp) with its own flags.  It reads its arguments
-# through the argument door, so it compiles src/fixy/os/Args.cpp too.
+# runs with no DEBUGINFOD_URLS: the property below removes the variable, and
+# the clean environment of the test launcher holds no such variable.  The
+# harness reads its arguments through the argument door, so each binary
+# compiles src/fixy/os/Args.cpp with its own flags.
 function(ct_taint_test source opt)
   set(name ${source}_${opt})
   add_executable(${name} ${source}.cpp ${CMAKE_SOURCE_DIR}/src/fixy/check/Check.cpp
-                 ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp ${CMAKE_SOURCE_DIR}/src/fixy/os/ExitHooks.cpp
-                 ${CRUCIBLE_HANDLER_SOURCES})
+                 ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp ${CRUCIBLE_HANDLER_SOURCES})
   # valgrind.h comes from outside the tree, and its client-request macros
   # hold casts of C, so its directory is a system directory: the warnings of
   # crucible_warnings stop at that header, as at each header of the toolchain.

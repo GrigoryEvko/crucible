@@ -12,10 +12,12 @@
 //   part 0  the kept profile holds the line futex-wake kPlantedWakeNanos
 //   part 1  the kept profile holds no futex-wake line, so the wake cost
 //           stays unwritten
+//   part 2  the load takes no directory, so it reads no file and keeps the
+//           defaults of the facts
 //
-// The test launcher gives each launch an empty directory of host profiles of
-// its own in the build directory (CRUCIBLE_HOST_PROFILE_DIR), so the test
-// never reads or writes the cache of the user.
+// Each part writes its profile into a new temporary directory of its own and
+// gives that directory to the load, so the test never reads or writes the
+// cache of the user.
 
 #include "../scratch_dir.h"
 #include <fixy/Core.h>
@@ -23,7 +25,6 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Args.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
@@ -46,8 +47,9 @@ namespace os = ::foundation::os;
 
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 
-// The count of the parts: one for each kind of profile.
-constexpr std::uint32_t kParts = 2;
+// The count of the parts: one for each kind of profile, and one for a load
+// with no directory.
+constexpr std::uint32_t kParts = 3;
 
 // The futex wake that part 0 plants in the profile.
 constexpr std::uint32_t kPlantedWakeNanos = 4200;
@@ -60,13 +62,25 @@ enum class WakeLine : std::uint8_t {
 
 [[nodiscard]] eff::cap::Nondet nondet() noexcept { return eff::extract_bare_from_ctx<eff::Effect::Nondet>(kTest); }
 
-// Writes text into the file of the identity in the directory of the profiles
-// of the switches of the process, and gives whether the write ended.
-[[nodiscard]] bool write_user_profile(ft::HostIdentity const& identity, ::fixy::TextView text) {
-    ft::ProfileDirectory const directory = ft::host_profile_directory_of(*::fixy::env::switches())
-                                               .expect("the test launcher sets CRUCIBLE_HOST_PROFILE_DIR");
-    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(directory.c_text().view(), "/test-host-profiles/").is_some()
-                                    && ::fixy::ends_with(directory.c_text().view(), "/test_host_profile_load"));
+// A new directory of the host profiles of the part, under the temporary
+// directory of the test.  The end of the owner removes it.
+[[nodiscard]] ::fixy::fs::TemporaryDirectory make_profile_directory() {
+    ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
+    return std::move(::fixy::fs::mint_temporary_directory(kTest, roots.ref()).expect("the temporary directory opens"))
+        .consume();
+}
+
+// The path of the directory of the owner as a directory of host profiles.
+[[nodiscard]] ft::ProfileDirectory profile_directory_of(::fixy::fs::TemporaryDirectory const& owner) {
+    ft::ProfileDirectory directory{};
+    directory.append(owner.path().view()).expect("the path of a temporary directory fits a path");
+    return directory;
+}
+
+// Writes text into the file of the identity in the directory, and gives
+// whether the write ended.
+[[nodiscard]] bool write_profile(ft::ProfileDirectory const& directory, ft::HostIdentity const& identity,
+                                 ::fixy::TextView text) {
     ::fixy::AbsolutePath const root =
         ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(directory.c_text().view()))
             .expect("the directory of the profiles is an absolute path");
@@ -110,9 +124,12 @@ void test_the_load_keeps_the_profile(WakeLine line) {
     ::foundation::core::HeapText const text =
         ft::format_host_profile(kTest.cap().alloc, profile).expect("a profile of one group fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, ::fixy::find(text.view(), "\nfutex-wake ").is_some() == is_planted);
-    CRUCIBLE_TEST_ASSERT(kTest, write_user_profile(identity, text.view()));
+    ::fixy::fs::TemporaryDirectory const owner = make_profile_directory();
+    ft::ProfileDirectory const directory = profile_directory_of(owner);
+    CRUCIBLE_TEST_ASSERT(kTest, write_profile(directory, identity, text.view()));
 
-    static_cast<void>(cc::ParallelismRule::load_host_topology(startup));
+    static_cast<void>(
+        cc::ParallelismRule::load_host_topology(startup, ::fixy::Option<ft::ProfileDirectory>::some(directory)));
     ft::HostTrust const trust = cc::ParallelismRule::host_trust();
     CRUCIBLE_TEST_ASSERT(kTest, trust.measured() == measured);
     ft::LevelTrust const core = trust.trust_of_core(topology, topology.online_cpus().first().expect("an online CPU"));
@@ -135,12 +152,33 @@ void test_the_load_keeps_the_profile(WakeLine line) {
         .expect("PART and PARTS are decimal integers");
 }
 
+// A load with no directory of host profiles reads no file: the kept profile
+// has the defaults of the facts, and the wake cost stays unwritten.
+void test_a_load_with_no_directory_keeps_the_defaults() {
+    namespace cc = ::fixy::concurrent;
+    CRUCIBLE_TEST_ASSERT(kTest, os::wait_facts_of_process(nondet()).wake.is_none());
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    static_cast<void>(cc::ParallelismRule::load_host_topology(startup));
+    bool const has_defaults = cc::ParallelismRule::with_host_profile(
+        [](ft::HostProfile const& profile) noexcept { return profile.origin() == ft::ProfileOrigin::Defaults; },
+        []() noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, has_defaults);
+    CRUCIBLE_TEST_ASSERT(kTest, cc::ParallelismRule::host_trust()
+                                    == ft::HostTrust::of_declaration(ft::SmtDeclaration::trusted));
+    CRUCIBLE_TEST_ASSERT(kTest, os::wait_facts_of_process(nondet()).wake.is_none());
+    ::fixy::check::pass(kTest, "  a load with no directory keeps the defaults and no wake cost\n");
+}
+
 // Runs part PART of kParts.
 int run_part(::fixy::os::Args const& arguments) {
     std::uint32_t const part = argument_at(arguments, 1);
     std::uint32_t const parts = argument_at(arguments, 2);
     CRUCIBLE_TEST_ASSERT(kTest, parts == kParts && part < parts);
-    test_the_load_keeps_the_profile(part == 0 ? WakeLine::planted : WakeLine::absent);
+    if (part == 2) {
+        test_a_load_with_no_directory_keeps_the_defaults();
+    } else {
+        test_the_load_keeps_the_profile(part == 0 ? WakeLine::planted : WakeLine::absent);
+    }
     ::fixy::check::pass(kTest, "test_host_profile_load: part {} of {} PASSED\n", std::uint64_t{part},
                         std::uint64_t{parts});
     return 0;

@@ -43,8 +43,8 @@ static_assert(sizeof(crucible::perf::SyscallTpBtf) == sizeof(::fixy::Option<::fi
 
 int main() {
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    ::fixy::Option<crucible::perf::SyscallTpBtf> loaded =
-        crucible::perf::load_syscall_tp_btf(::fixy::InitLoadCtx{::foundation::effects::testing::init()});
+    ::fixy::Option<crucible::perf::SyscallTpBtf> loaded = crucible::perf::load_syscall_tp_btf(
+        ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::kQuietLoad);
     static_assert(std::is_same_v<decltype(loaded), ::fixy::Option<crucible::perf::SyscallTpBtf>>);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_syscall_tp_btf()");
 

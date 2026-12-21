@@ -79,15 +79,15 @@ FoldableNumericsHash Vigil::prepare_start_(::fixy::InitLoadCtx const& startup,
     // without a null check.  Attach failure is not an error here: every
     // observation then returns InsufficientData.  The match consumes the
     // start, so its body names no payload that the write of the watchdog can
-    // end.
+    // end.  The load takes the perf options of the configuration.
     std::move(watchdog).match(
-        [&startup, &watchdog_slot = wd_](WatchdogStart start) {
+        [&startup, &watchdog_slot = wd_, &perf = cfg_.perf](WatchdogStart start) {
             // The Box of the Senses moves into the watchdog, which owns it.
             ::crucible::warden::WatchdogSource senses =
                 ::crucible::warden::WatchdogSource::some(::fixy::mint_box<::crucible::perf::Senses>(
                     startup.cap().alloc,
                     ::crucible::perf::Senses::load_subset(startup, start.roots,
-                                                          ::crucible::perf::SensesMask{.sched_switch = true})));
+                                                          ::crucible::perf::SensesMask{.sched_switch = true}, perf)));
             watchdog_slot = ::fixy::some(::fixy::mint_box<::crucible::warden::DeadlineWatchdog>(
                 startup.cap().alloc,
                 ::crucible::warden::mint_deadline_watchdog(startup, std::move(senses), start.policy)));

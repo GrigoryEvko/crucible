@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crucible/perf/LoadOptions.h>
+
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/Refined.h>
@@ -83,8 +85,8 @@ public:
 
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attached_programs() const noexcept;
 
-    // Set CRUCIBLE_PERF_VERBOSE=1 in the environment to see which
-    // tracepoint was unavailable.
+    // A load with the reports each_step of its LoadOptions names the
+    // tracepoint that was unavailable.
     [[nodiscard]] ::fixy::Refined<::fixy::bounded_above<8>, std::size_t> attach_failures() const noexcept;
 
     LockContention(const LockContention&) =
@@ -115,17 +117,18 @@ private:
 // fails instead.
 //
 // Returns none when the kernel refuses: no CAP_BPF or CAP_PERFMON, a
-// kernel without the syscall tracepoints, or a verifier rejection.  A
-// diagnostic line goes to stderr unless CRUCIBLE_PERF_QUIET=1 is set in
-// the environment, and CRUCIBLE_PERF_VERBOSE=1 forwards the libbpf INFO
-// and WARN messages as well.
+// kernel without the syscall tracepoints, or a verifier rejection.  The
+// reports of the options choose the lines on stderr: failures writes a line
+// for the refusal, each_step also forwards the INFO and WARN messages of
+// libbpf, and none writes no line.
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the
 // program.  The probe of each tracepoint reads beneath the sys root of
 // roots, so a set with no sys root loads no program.
 [[nodiscard]] ::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const&,
-                                                                  ::foundation::os::RootSetRef const& roots) noexcept;
+                                                                  ::foundation::os::RootSetRef const& roots,
+                                                                  LoadOptions const& options = LoadOptions{}) noexcept;
 
 // The load attaches to the futex tracepoints, maps the timeline ring,
 // and calls bpf(BPF_PROG_LOAD).  That last call enters the kernel and
@@ -137,7 +140,8 @@ private:
 // Block on top of Alloc and IO, so each passes this gate.  The cold init
 // context and the compile context stop at IO, and the gate refuses
 // both.  The second argument is the startup load context that the load
-// takes, and the third is the set of roots of its probe.
+// takes, the third is the set of roots of its probe, and the fourth gives
+// the options of the load.
 
 using lock_contention_required_row =
     ::foundation::effects::Row<::foundation::effects::Effect::Alloc, ::foundation::effects::Effect::IO,
@@ -150,8 +154,9 @@ concept CtxFitsLockContentionMint = ::foundation::effects::IsCtx<Ctx>
 template <::foundation::effects::IsCtx Ctx>
     requires CtxFitsLockContentionMint<Ctx>
 [[nodiscard]] inline ::fixy::Option<LockContention>
-mint_lock_contention(Ctx const&, ::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots) noexcept {
-    return load_lock_contention(init, roots);
+mint_lock_contention(Ctx const&, ::fixy::InitLoadCtx const& init, ::foundation::os::RootSetRef const& roots,
+                     LoadOptions const& options = LoadOptions{}) noexcept {
+    return load_lock_contention(init, roots, options);
 }
 
 }  // namespace crucible::perf

@@ -21,7 +21,8 @@ LockContention& LockContention::operator=(LockContention&&) noexcept = default;
 LockContention::~LockContention() = default;
 
 ::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const& ctx,
-                                                    ::foundation::os::RootSetRef const& roots) noexcept {
+                                                    ::foundation::os::RootSetRef const& roots,
+                                                    LoadOptions const& options) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, wait-start entries fill the map to its capacity,
     // and contention data is lost silently past that point.
@@ -31,7 +32,8 @@ LockContention::~LockContention() = default;
                  .bytecode = detail::lock_contention_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (sys_enter_futex and sys_exit_futex), got "
-                                  "fewer (kernel missing futex syscall tracepoints, or partial CAP_BPF rejection)"},
+                                  "fewer (kernel missing futex syscall tracepoints, or partial CAP_BPF rejection)",
+                 .reports = options.reports},
         .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("lock_timeline"),
         .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("lock_wait_count"),
         .counter_fallback = "wait_count() returns 0",
