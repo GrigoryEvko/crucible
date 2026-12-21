@@ -39,6 +39,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/core/BuiltinAccess.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Region.h>
@@ -494,9 +495,11 @@ inline constexpr bool kPrefixLoadIsMasked = false;
 // past count.  The load reads the count elements and no other byte, so a run
 // that ends at the last of them is safe to read.  With AVX-512BW, a register
 // of 16, 32 or 64 bytes takes one masked load of bytes, which suppresses the
-// fault of each byte past the mask.  Each other target copies the bytes into
-// a zeroed register.  A count past the lane count ends the process in each
-// build.
+// fault of each byte past the mask.  GCC gives no check of a sanitizer to a
+// masked load or a masked store, so each of the two arms gives its count
+// bytes to the sanitizer first (foundation/core/BuiltinAccess.h).  Each other
+// target copies the bytes into a zeroed register.  A count past the lane
+// count ends the process in each build.
 template <typename V>
 [[nodiscard]] CRUCIBLE_INLINE V load_prefix(const typename V::value_type* ptr, std::size_t count) noexcept {
     using Raw = typename V::raw_type;
@@ -507,6 +510,7 @@ template <typename V>
 #if defined(__AVX512BW__) && defined(__AVX512VL__)
     char const* const bytes = static_cast<char const*>(static_cast<void const*>(ptr));
     std::uint64_t const mask = detail::prefix_byte_mask(count * lane_bytes);
+    ::foundation::core::check_builtin_read(ptr, count * lane_bytes);
     if constexpr (sizeof(Raw) == 64) {
         using Chars = detail::raw_vector_t<char, 64>;
         return V{__builtin_bit_cast(Raw, __builtin_ia32_loaddquqi512_mask(bytes, Chars{}, mask))};
@@ -539,6 +543,7 @@ CRUCIBLE_INLINE void store_prefix(V value, typename V::value_type* ptr, std::siz
 #if defined(__AVX512BW__) && defined(__AVX512VL__)
     char* const bytes = static_cast<char*>(static_cast<void*>(ptr));
     std::uint64_t const mask = detail::prefix_byte_mask(count * lane_bytes);
+    ::foundation::core::check_builtin_write(ptr, count * lane_bytes);
     if constexpr (sizeof(Raw) == 64) {
         __builtin_ia32_storedquqi512_mask(bytes, __builtin_bit_cast(detail::raw_vector_t<char, 64>, raw), mask);
         return;

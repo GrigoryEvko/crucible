@@ -50,9 +50,12 @@
 //
 // The unit compiles with -ffreestanding and -fno-tree-loop-distribute-patterns
 // (CMakeLists.txt), so GCC turns no loop of a form into a call of the symbol
-// that the form implements.  Under ASan and TSan each access of a form
-// carries the check of the build, so the runtime sees each copy of the base.
-// The file includes no system header.
+// that the form implements.  Under ASan and TSan each load and each store of a
+// form that GCC emits carries the check of the build.  GCC gives no check to a
+// builtin of the target, so a form gives each chunk that it stores past the
+// caches to the sanitizer first (foundation/core/BuiltinAccess.h), and it takes
+// no masked access (MemoryProfile).  The runtime then sees each copy of the
+// base.  The file includes no system header.
 
 #include <foundation/StartOrder.h>
 #include <foundation/os/Cpuid.h>

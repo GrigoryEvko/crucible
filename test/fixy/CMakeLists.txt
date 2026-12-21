@@ -5745,12 +5745,22 @@ set_tests_properties(test_concurrent_barrier PROPERTIES PROCESSORS 25)
 # the base wins over the interceptor, and TSan checks each access of its
 # forms.  The cold copy of a count that is not constant gives the same
 # report, because GCC compiles it as a call of the symbol and not as an
-# inline rep movsb.
+# inline rep movsb.  A copy past the caches and a run of PastCacheStores each
+# race with a plain store of one byte in the middle of their range.  The byte
+# comes first, so the first frame of the report is the check of the store past
+# the caches.  On a host with no stream threshold the copy takes its plain
+# stores, and the first frame is the form.
 if(CRUCIBLE_TSAN)
   fixy_test(test_os_memory_race)
   fixy_test(test_os_memory_cold_race)
   set_tests_properties(test_os_memory_race test_os_memory_cold_race PROPERTIES PASS_REGULAR_EXPRESSION
                        "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(MemoryForms[.]h|Memory[.]cpp)")
+  fixy_test(test_os_memory_stream_race)
+  add_test(NAME test_os_memory_stream_race_lines COMMAND test_os_memory_stream_race lines)
+  set_tests_properties(test_os_memory_stream_race_lines PROPERTIES
+                       LABELS "fixy" ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+  set_tests_properties(test_os_memory_stream_race test_os_memory_stream_race_lines PROPERTIES PASS_REGULAR_EXPRESSION
+                       "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(BuiltinAccess|MemoryForms)[.]h")
 endif()
 
 # A copy past the caches in one thread, which a release store publishes, gives

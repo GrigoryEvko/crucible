@@ -87,8 +87,28 @@ foundation_test(test_simd_lookup_nibbles)
 # The prefix load and the prefix store of foundation/Simd.h for each count, at
 # 16, 32 and 64 bytes, and the division of floating lanes.  The Debug build
 # runs the copy arm under the address sanitizer, and the Release build runs
-# the masked arm of AVX-512BW.
+# the masked arm of AVX-512BW.  One program more compiles for x86-64-v4, so a
+# build with a sanitizer runs the masked arm too, whose bytes the arm gives to
+# the sanitizer (foundation/core/BuiltinAccess.h).
 foundation_test(test_simd_prefix)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foundation_test(test_simd_prefix_v4 test_simd_prefix.cpp)
+  target_compile_options(test_simd_prefix_v4 PRIVATE -march=x86-64-v4)
+endif()
+# An access of a target builtin past a block, for which GCC emits no check:
+# a masked load, a masked store and a store past the caches.  Each one ends
+# with the report of AddressSanitizer.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  add_executable(test_builtin_access_overrun test_builtin_access_overrun.cpp)
+  target_link_libraries(test_builtin_access_overrun PRIVATE fixy)
+  target_compile_options(test_builtin_access_overrun PRIVATE -march=x86-64-v4)
+  foreach(_access IN ITEMS "load;READ of size 48" "store;WRITE of size 48" "line;WRITE of size 64")
+    list(POP_FRONT _access _word)
+    add_test(NAME test_builtin_access_overrun_${_word} COMMAND test_builtin_access_overrun ${_word})
+    set_tests_properties(test_builtin_access_overrun_${_word} PROPERTIES LABELS "foundation"
+                         PASS_REGULAR_EXPRESSION "AddressSanitizer: heap-buffer-overflow[^\n]*\n${_access}")
+  endforeach()
+endif()
 
 # Negative-compile fixtures for the foundation layer.
 #
@@ -3823,6 +3843,17 @@ crucible_property_test(test_core_protocol_heap)
 foundation_test(test_core_keyed_hash)
 target_link_libraries(test_core_keyed_hash PRIVATE fixy)
 set_property(TEST test_core_keyed_hash APPEND PROPERTY LABELS output_digest)
+# The arm of x86-64-v4 in a build with a sanitizer, whose masked load of a
+# partial block gives its bytes to the sanitizer
+# (foundation/core/BuiltinAccess.h).  The program compiles the source of the
+# arm itself, so its definition wins over the member of the archive, which has
+# the level of the build.
+if(_crucible_sanitizers AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foundation_test(test_core_keyed_hash_v4 test_core_keyed_hash.cpp
+                  ${CMAKE_SOURCE_DIR}/src/foundation/core/KeyedHash.cpp)
+  target_link_libraries(test_core_keyed_hash_v4 PRIVATE fixy)
+  target_compile_options(test_core_keyed_hash_v4 PRIVATE -march=x86-64-v4)
+endif()
 # The stable identity image: the stable names of a function and of a list of
 # types, each after its count of bytes.
 foundation_test(test_core_stable_identity)

@@ -65,6 +65,7 @@
 // its own body.  Complexity: linear in the size.
 
 #include <foundation/Platform.h>
+#include <foundation/core/BuiltinAccess.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -237,10 +238,13 @@ template <std::size_t Width>
 // The store of a chunk at an address that is a multiple of the width, past
 // the caches: a non-temporal store, which writes the line to memory through a
 // buffer of write combining and reads no line first.  The stores of a copy
-// are weakly ordered, so the copy ends them with a fence.  On aarch64 no copy
-// stores past the caches, and the helper stores through them.
+// are weakly ordered, so the copy ends them with a fence.  GCC gives no check
+// of a sanitizer to the store, because it is a builtin of the target, so the
+// helper gives the chunk to the sanitizer first (BuiltinAccess.h).  On
+// aarch64 no copy stores past the caches, and the helper stores through them.
 [[gnu::always_inline]] inline void stream_aligned_chunk_(unsigned char* at, MemoryChunk value) noexcept {
 #if defined(__x86_64__)
+    ::foundation::core::check_builtin_write(at, kMemoryChunkBytes);
     MemoryStreamChunk* const target = static_cast<MemoryStreamChunk*>(static_cast<void*>(at));
     MemoryStreamChunk const lanes = __builtin_bit_cast(MemoryStreamChunk, value);
 #if defined(__AVX512F__)
