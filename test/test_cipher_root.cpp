@@ -1,5 +1,6 @@
 // The root of a Cipher is a made root of the plan of a root set: the mint of
-// the set makes a new root one name at a time, from "/" (add_made of
+// the set opens the longest existing prefix of the path of the root, and
+// makes each missing part one name at a time beneath it (add_made of
 // fixy/os/Fs.h).  A root is an absolute path, because a relative root reads
 // the current directory, and the sanitizer refuses a relative root before a
 // plan takes it.
@@ -10,10 +11,12 @@
 // A process of the root user reads each directory, so for it the case
 // passes with no unreadable directory.
 //
-// The make opens each part with no follow of a link, so a root under a
-// linked parent, as /var/run is a link to /run, gives not_a_directory.  A
-// root that the set cannot make or open gives its reason, and the process
-// goes on.  A name below the root still opens beneath the root.
+// The open of the prefix follows each ordinary link, so a root under a
+// linked parent, as /var/run is a link to /run, opens in the target of the
+// link, and so does a root that is a link.  The make opens each part that it
+// makes with no follow of a link.  A root that the set cannot make or open
+// gives its reason, and the process goes on.  A name below the root still
+// opens beneath the root.
 
 #include "cipher_root.h"
 
@@ -223,11 +226,11 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     return 0;
 }
 
-// A new root under a parent that is a link, as /var/run is a link to /run,
-// does not open: the mint of the set opens each part of a made root with no
-// follow of a link, so the link gives not_a_directory, and nothing is made in
-// the target of the link.
-[[nodiscard]] int root_under_a_linked_parent_is_refused(fixy::fs::TemporaryDirectory const& scratch) {
+// A new root under a parent that is a link, as /home is a link to /var/home
+// on an ostree host, opens in the target of the link: the mint of the set
+// opens the longest existing prefix of the path of a made root with each
+// ordinary link, and makes the missing parts beneath the target.
+[[nodiscard]] int root_under_a_linked_parent_opens_in_its_target(fixy::fs::TemporaryDirectory const& scratch) {
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
     fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
     if (fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "target").is_err()
@@ -236,9 +239,8 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
         return 1;
     }
     crucible::CipherOpenResult const opened = open_below(scratch, "/linked/new/store");
-    if (!refuses_with(opened, crucible::Cipher::OpenError::not_a_directory)
-        || fixy::fs::has_entry_at(ctx, scratch_dir.ref(), "target/new").value_or(true)) {
-        fixy::report(fixy::Sink::Err, "the Cipher followed a linked parent of its root\n");
+    if (!opens(opened) || !fixy::fs::has_entry_at(ctx, scratch_dir.ref(), "target/new/store/objects").value_or(false)) {
+        fixy::report(fixy::Sink::Err, "the Cipher did not open its root in the target of a linked parent\n");
         return 1;
     }
     return 0;
@@ -268,8 +270,10 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
     fixy::TestRunnerCtx const ctx{foundation::effects::testing::test()};
     fixy::fs::DirectoryHandle const scratch_dir = open_scratch(ctx, scratch);
 
-    // A part of the path is a link to a name that does not exist.  The walk
-    // follows no link, so the link gives not_a_directory.
+    // A part of the path is a link to a name that does not exist.  The open of
+    // the prefix finds no such part, and the walk of the make meets the link
+    // where it makes the part, as when a link appears between the tries of the
+    // prefix.  The walk follows no link, so the link gives not_a_directory.
     if (!make_link(scratch, LinkTarget{"absent"}, LinkName{"dangling"})) return 1;
     if (!refuses_with(open_below(scratch, "/dangling/store"), Cipher::OpenError::not_a_directory)) {
         fixy::report(fixy::Sink::Err, "a root through a dangling link does not give not_a_directory\n");
@@ -290,13 +294,14 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
         return 1;
     }
 
-    // The root itself is a link.
+    // The root itself is a link, and the store opens in its target.
     if (fixy::fs::make_directory_at(ctx, scratch_dir.ref(), "real_root").is_err()
         || !make_link(scratch, LinkTarget{"real_root"}, LinkName{"root_link"})) {
         return 1;
     }
-    if (!refuses_with(open_below(scratch, "/root_link"), Cipher::OpenError::not_a_directory)) {
-        fixy::report(fixy::Sink::Err, "a root that is a link does not give not_a_directory\n");
+    if (!opens(open_below(scratch, "/root_link"))
+        || !fixy::fs::has_entry_at(ctx, scratch_dir.ref(), "real_root/objects").value_or(false)) {
+        fixy::report(fixy::Sink::Err, "a root that is a link does not open in its target\n");
         return 1;
     }
 
@@ -359,7 +364,7 @@ int main() {
     }
     fixy::fs::TemporaryDirectory const scratch = std::move(made).expect("the scratch directory is made");
     if (int const rc = absolute_root_opens_from_an_unreadable_directory(scratch); rc != 0) return rc;
-    if (int const rc = root_under_a_linked_parent_is_refused(scratch); rc != 0) return rc;
+    if (int const rc = root_under_a_linked_parent_opens_in_its_target(scratch); rc != 0) return rc;
     if (int const rc = existing_root_opens_under_a_search_only_parent(scratch); rc != 0) return rc;
     if (int const rc = relative_root_has_no_key(); rc != 0) return rc;
     if (int const rc = refused_roots_give_their_reasons(scratch); rc != 0) return rc;

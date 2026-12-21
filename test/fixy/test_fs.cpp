@@ -774,10 +774,11 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
         fixy::report(fixy::Sink::Err, "open_root_directory of /proc failed\n");
         return 1;
     }
-    // /proc/self is a symbolic link, and the root door follows no link at
-    // the last part of its path.
-    if (errno_of(fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc/self"))) == 0) {
-        fixy::report(fixy::Sink::Err, "open_root_directory followed the link /proc/self\n");
+    // /proc/self is an ordinary symbolic link, and the open of a root follows
+    // it, also at the last part of its path, so the root is the directory of
+    // the process.
+    if (errno_of(fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc/self"))) != 0) {
+        fixy::report(fixy::Sink::Err, "open_root_directory did not follow the link /proc/self\n");
         return 1;
     }
     auto const refusal_of = [](fixy::TextView text) noexcept {

@@ -575,15 +575,17 @@ unlink_beneath_(UnlinkKeys keys, int directory, ::foundation::core::CText path) 
 make_directory_beneath_(MakeDirectoryKeys keys, int directory, ::foundation::core::CText path,
                         std::uint32_t mode) noexcept;
 
-// The number of the root at the canonical path root, made part by part
-// beneath top, the number of /, which the call takes and ends (the made root
-// of the root set).  Each part opens beneath its parent with O_NOFOLLOW, so no
-// part is a link: a part in the middle opens with O_PATH, and needs only the
-// search right, and the root opens for a read.  A missing part is made with
-// the permission bits mode, and its parent is synced, so the new entry is on
-// the disk.  The first error ends the make, and the parts that it made stay.
-// Complexity: one open for each part, and one make, one open and one sync
-// more for each part that the make makes.
+// The number of the root at the parts root beneath top, made part by part
+// beneath top, the number of the longest existing prefix of the path of the
+// root, which the call takes and ends (the made root of the root set).  Each
+// part opens beneath its parent with O_NOFOLLOW, so no part is a link, also a
+// part that appears as a link after the open of top: a part in the middle
+// opens with O_PATH, and needs only the search right, and the root opens for a
+// read.  A missing part is made with the permission bits mode, and its parent
+// is synced, so the new entry is on the disk.  An empty root gives top.  The
+// first error ends the make, and the parts that it made stay.  Complexity: one
+// open for each part, and one make, one open and one sync more for each part
+// that the make makes.
 [[nodiscard]] ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
 make_root_beneath_(MadeRootKeys keys, ::foundation::os::OpenNumber top, ::foundation::core::TextView root,
                    std::uint32_t mode) noexcept;
@@ -1080,9 +1082,9 @@ concept CtxFitsCommitAtomic =
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Atomicity>>;
 
 // The open of a directory at an absolute path with the rights Rights
-// (openat).
+// (openat2, the open of a root).
 template <typename Ctx, ::fixy::os::RightSet Rights>
-concept CtxFitsRootOpen = RootRights<Rights> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat>;
+concept CtxFitsRootOpen = RootRights<Rights> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2>;
 
 // The open of a directory under a directory with the rights Held (openat2).
 template <typename Ctx, ::fixy::os::RightSet Held>
@@ -1177,17 +1179,25 @@ open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 //   The host roots are /proc, /dev and /sys with read_root_rights, and the
 //   temporary directory of the host with tmp_root_rights: the checked path of
 //   TMPDIR in the start-up record of fixy/os/Environment.h, or /tmp.  The mint
-//   opens each root with O_DIRECTORY and O_NOFOLLOW through the root door of
-//   foundation/os/ProcessPath.h.  A root whose open fails keeps the error in
-//   its slot, and each door of that root gives the error.  The mint makes each
-//   path canonical first, so a locate compares parts.
+//   opens each root one time, with openat2 and O_DIRECTORY, through the root
+//   door of foundation/os/ProcessPath.h.  The open follows each ordinary link
+//   of the path of the root, so a root under a linked directory opens the
+//   directory that the user names, and no magic link of proc
+//   (RESOLVE_NO_MAGICLINKS).  The set holds the number of that directory, and
+//   each open beneath it follows the rules of the calls under a directory.  A
+//   root whose open fails keeps the error in its slot, and each door of that
+//   root gives the error.  The mint makes each path canonical first, so a
+//   locate compares the parts of the text of the user.
 //
-//   The mint reaches a made root from / part by part (make_root_beneath_ of
-//   the detail calls).  It opens each part beneath its parent with
-//   O_NOFOLLOW, so no part of the path of a made root is a link.  It makes
-//   each missing part with the permission bits rwxr-xr-x, and syncs the
-//   parent of each part that it makes.  So only the root set resolves a path
-//   from /, and the owner of a store makes its root through its plan.
+//   The mint opens the longest existing prefix of the path of a made root as
+//   it opens a root, and makes each missing part beneath it part by part
+//   (make_root_beneath_ of the detail calls).  It opens each part that it
+//   walks beneath the prefix with O_NOFOLLOW, so a part that appears as a link
+//   during the make is refused.  It makes each missing part with the
+//   permission bits rwxr-xr-x, and syncs the parent of each part that it
+//   makes.  So only the root set resolves a path from /, and the owner of a
+//   store makes its root through its plan.  The set compares no two roots: two
+//   roots of one directory are two slots.
 //
 //   A key names one root of one plan.  The set keeps the id of its plan, so a
 //   key of another plan gives ebadf at a door of the set.  The key of a host
@@ -1370,12 +1380,12 @@ private:
     ::foundation::os::PathText<kPathBytes> part_{};
 };
 
-// The calls of a mint of a set: the open of each root, and the open, the make
-// and the sync of each part of a made root.
+// The calls of a mint of a set: the open of each root and of each prefix of a
+// made root, and the open, the make and the sync of each part of a made root.
 template <typename Ctx>
 concept CtxFitsRootSetCalls =
-    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat, ::fixy::atom::syscall::SyscallId::openat2,
-                    ::fixy::atom::syscall::SyscallId::mkdirat, ::fixy::atom::syscall::SyscallId::fsync>;
+    CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, ::fixy::atom::syscall::SyscallId::mkdirat,
+                    ::fixy::atom::syscall::SyscallId::fsync>;
 
 // The mint of a set of an Init context: the Init effect, and the calls of a
 // mint.
@@ -1619,11 +1629,25 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
 
     // Opens the directory at the absolute path root as the number of a root of
     // a set (the root set), through the root door of
-    // foundation/os/ProcessPath.h.
+    // foundation/os/ProcessPath.h.  The open follows each ordinary link of the
+    // path, also at its last part, so the root is the directory that the user
+    // names, such as a root under /home where /home is a link.  It follows no
+    // magic link of proc (RESOLVE_NO_MAGICLINKS), so no root comes from a
+    // descriptor of another name space, such as /proc/self/fd/N.
     [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
     open_root_path_(::foundation::os::AbsoluteCText root) noexcept {
-        return ::foundation::os::detail::open_absolute_(::foundation::os::RootOpenDoor::key_(), root, directory_flags_);
+        return ::foundation::os::detail::open_absolute_how_(::foundation::os::RootOpenDoor::key_(), root, root_how_);
     }
+
+    // The open of a root: a read, so the number takes an fsync, of a directory
+    // only, closed on exec, with each ordinary link and no magic link.
+    static constexpr ::foundation::os::OpenHow root_how_{
+        .flags = ::foundation::os::OpenHowFlags{::foundation::os::kOpenReadOnly | ::foundation::os::kOpenDirectory
+                                                | ::foundation::os::kOpenCloseOnExec}
+                     .raw(),
+        .mode = 0,
+        .resolve = ::foundation::os::kResolveNoMagicLinks,
+    };
 
     // Opens path beneath the directory of the descriptor directory with Flags,
     // which make the file, and gives the file Owned.  The open reads perms, and
@@ -1770,17 +1794,49 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         return entry;
     }
 
+    // The size of the parent of the prefix of the canonical path of the size
+    // end: the part before its last slash, or 1 for "/".  Complexity: linear in
+    // end.
+    [[nodiscard]] static constexpr std::size_t end_of_parent_(::foundation::core::TextView path,
+                                                              std::size_t end) noexcept {
+        std::size_t last_slash = 0;
+        std::size_t index = 0;
+        for (char const character : path.prefix_up_to(end)) {
+            if (character == '/') last_slash = index;
+            ++index;
+        }
+        return last_slash == 0 ? 1 : last_slash;
+    }
+
     // The number of the root of planned: the open of its path, or for a made
-    // root the make of each missing part of its path from / and the open
-    // (make_root_beneath_).
+    // root the open of the longest existing prefix of its path and the make of
+    // each missing part beneath it (make_root_beneath_).  Each open of a path
+    // is the open of a root (open_root_path_), so it follows each ordinary
+    // link and no magic link.  Only a missing part, enoent, shortens the
+    // prefix, and each other error of a try is the error of the root.  The
+    // walk makes each missing part with no follow of a link, so a part that
+    // appears as a link between the tries is refused.  Complexity: one open
+    // for each missing part, and for each a walk of the text of the path.
     [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
     reach_planned_(MadeRootKeys keys, PlannedRoot const& planned) noexcept {
         if (planned.make == RootMake::open_existing) return FileDoor::open_root_path_(planned.path.c_text());
-        return FileDoor::open_root_path_(::foundation::os::AbsoluteCText{"/"})
-            .and_then([keys, &planned](::foundation::os::OpenNumber top) noexcept {
-                return detail::make_root_beneath_(keys, top, planned.path.c_text().view(),
-                                                  std::to_underlying(FileMode::owner_all_others_read_execute));
-            });
+        ::foundation::core::TextView const path = planned.path.c_text().view();
+        std::size_t end = path.size();
+        for (;;) {
+            ::foundation::os::RootPath prefix{};
+            CRUCIBLE_TRY(_, prefix.append(path.prefix_up_to(end).suffix_after(1)));
+            ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno> opened =
+                FileDoor::open_root_path_(prefix.c_text());
+            bool const is_missing = opened.is_err_and(
+                [](::foundation::os::Errno const& error) noexcept { return error == ::foundation::os::Errno::enoent; });
+            if (!is_missing || end == 1) {
+                return std::move(opened).and_then([keys, path, end](::foundation::os::OpenNumber top) noexcept {
+                    return detail::make_root_beneath_(keys, top, path.suffix_after(end),
+                                                      std::to_underlying(FileMode::owner_all_others_read_execute));
+                });
+            }
+            end = end_of_parent_(path, end);
+        }
     }
 
     // The set of the host roots and of the roots of plan (the root set).  An

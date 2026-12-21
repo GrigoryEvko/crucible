@@ -6,9 +6,10 @@
 // whose open failed, take the deepest of two nested roots, refuse a link that
 // leaves a root, keep a RootedPath and a key to their own set, give a Handle
 // of a root, give the child of a full root the rights to make a directory,
-// make a made root from / with no follow of a link, bound the roots of a plan
-// and their paths, and end the process at the end of a set that a borrow still
-// holds.
+// make a made root beneath the longest existing prefix of its path, follow an
+// ordinary link of the path of a root and refuse a magic link, bound the roots
+// of a plan and their paths, and end the process at the end of a set that a
+// borrow still holds.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -286,19 +287,33 @@ template <::fixy::os::RightSet Needed>
     return 0;
 }
 
-// A made root of a plan has each missing part of its path made from /, and
-// the set opens it.  A root of the plan that its open does not find stays
-// absent, and nothing makes it.  /proc/self is a link, so the walk of a made
-// root beneath it stops there with no follow of the link.
+// A made root of a plan has each missing part of its path made beneath the
+// longest existing prefix of the path, and the set opens it.  A root of the
+// plan that its open does not find stays absent, and nothing makes it.  The
+// open of a root follows an ordinary link, such as /proc/self at the last part
+// of its path, and no magic link of proc.  So a root at /proc/self/fd/N of an
+// open directory, and a made root beneath it, give eloop: no root comes from
+// a descriptor.
 [[nodiscard]] int check_made_root() {
     fs::TemporaryDirectory const owner = make_owner();
+    Path descriptor{};
+    descriptor.append(fixy::TextView{"/proc/self/fd/"}).expect("the path of a descriptor fits a path");
+    fixy::os::append_descriptor_number(descriptor, owner.ref()).expect("the path of a descriptor fits a path");
+    Path beneath_descriptor{};
+    beneath_descriptor.append(descriptor.c_text().view()).expect("the path of a descriptor fits a path");
+    beneath_descriptor.append(fixy::TextView{"/made-root"}).expect("the path of a descriptor fits a path");
     fs::RootPlan plan{};
     fs::RootKey<fs::directory_rights> const made =
         plan.add_made<fs::directory_rights>(path_under(owner, "a/b/c")).expect("the plan holds the made root");
     fs::RootKey<fs::read_root_rights> const absent =
         plan.add<fs::read_root_rights>(path_under(owner, "missing")).expect("the plan holds the absent root");
     fs::RootKey<fs::read_root_rights> const linked =
-        plan.add_made<fs::read_root_rights>(sanitized("/proc/self/made-root")).expect("the plan holds the root");
+        plan.add<fs::read_root_rights>(sanitized("/proc/self")).expect("the plan holds the linked root");
+    fs::RootKey<fs::read_root_rights> const magic =
+        plan.add<fs::read_root_rights>(sanitized(descriptor.c_text().view())).expect("the plan holds the root");
+    fs::RootKey<fs::read_root_rights> const magic_made =
+        plan.add_made<fs::read_root_rights>(sanitized(beneath_descriptor.c_text().view()))
+            .expect("the plan holds the made root");
     os::RootSet const set = fs::mint_test_root_set(kCtx, plan);
     if (!fs::has_entry_at(kCtx, owner.ref(), "a/b/c").value_or(false)) return 91;
     if (fs::open_root<fs::directory_rights>(kCtx, set.ref(), made).is_err()) return 92;
@@ -306,9 +321,13 @@ template <::fixy::os::RightSet Needed>
         set.ref().number_of(absent.slot()).is_err_and([](Errno const& error) { return error == Errno::enoent; });
     if (!is_absent) return 93;
     if (fs::has_entry_at(kCtx, owner.ref(), "missing").value_or(true)) return 94;
-    bool const is_stopped =
-        set.ref().number_of(linked.slot()).is_err_and([](Errno const& error) { return error == Errno::enotdir; });
-    if (!is_stopped) return 95;
+    fs::RootHandle<fs::read_root_rights> const process =
+        fs::open_root<fs::read_root_rights>(kCtx, set.ref(), linked).expect("the root at /proc/self opens");
+    if (!fs::has_entry_at(kCtx, process.ref(), "status").value_or(false)) return 95;
+    auto const is_magic = [](Errno const& error) { return error == Errno::eloop; };
+    if (!set.ref().number_of(magic.slot()).is_err_and(is_magic)) return 96;
+    if (!set.ref().number_of(magic_made.slot()).is_err_and(is_magic)) return 97;
+    if (fs::has_entry_at(kCtx, owner.ref(), "made-root").value_or(true)) return 98;
     return 0;
 }
 
