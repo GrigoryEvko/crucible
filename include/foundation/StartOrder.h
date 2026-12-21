@@ -32,10 +32,9 @@
 //                          whose entry vdso_image it reads
 //   process_cpu_count      fixy/os: the count of the CPUs of the process
 //                          (Topology.h)
-//   process_arguments      fixy/os: the arguments of the process (Args.h)
-//   environment_switches   fixy/os: the switches of the environment
-//                          (ExitHooks.h), after the three reads above
-//   vector_moves           foundation/os: the record of the wide moves of
+//   process_arguments      fixy/os: the arguments of the process and their
+//                          run of reserved arguments (Args.h)
+//   vector_moves          foundation/os: the record of the wide moves of
 //                          the core (WideAtomic.h)
 //   spin_arms              foundation/os: the arms of the spin hint
 //                          (SpinHint.h), after the auxiliary vector, whose
@@ -52,7 +51,7 @@
 //                          bytes
 //   heap_pad               fixy/check: the pad of the heap of a test
 //                          (Digest.h), after each step of the base, so the
-//                          switches of the environment are read
+//                          reserved argument of the pad is read
 
 namespace foundation {
 
@@ -63,7 +62,6 @@ enum class StartStep : int {
     vdso_functions = 103,
     process_cpu_count = 104,
     process_arguments = 105,
-    environment_switches = 106,
     vector_moves = 107,
     spin_arms = 108,
     span_cache = 109,

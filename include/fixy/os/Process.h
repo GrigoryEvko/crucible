@@ -149,12 +149,11 @@
 //
 //   The environment of the program holds only the entries of its
 //   ProgramEnvironment, and no entry of the environment of the parent: the
-//   C library owns that environment, and no door reads it after the start
-//   of the process (fixy/os/Environment.h).  add_switches writes back each
-//   switch of the record of the parent that holds a value, in the text form
-//   that the start-up hook reads, so a program of the tree reads the same
-//   switches.  A named entry takes an EnvironmentName, which holds only
-//   letters, digits and '_', and does not start with a digit.
+//   C library owns that environment, and the base reads none of it.  A
+//   program of the tree takes its switches as typed values or as the reserved
+//   arguments of fixy/os/Args.h, which its caller puts into its
+//   ProgramArguments.  A named entry takes an EnvironmentName, which holds
+//   only letters, digits and '_', and does not start with a digit.
 //
 //   A failed step gives the step and its errno (ProgramStartError).  An
 //   exec that fails gives the step exec with the errno of execve, such as
@@ -175,7 +174,6 @@
 // raises SIGSTOP and sends SIGKILL.
 
 #include <fixy/atoms/Syscall.h>
-#include <fixy/os/Environment.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/MonotonicClock.h>
 #include <fixy/os/Path.h>
@@ -1297,57 +1295,6 @@ detail::ChildDoor::start_program(::foundation::os::ProgramStartKeys const& keys,
                                  ProgramArguments const& arguments, ProgramEnvironment const& environment,
                                  ::foundation::os::DescriptorClose close) noexcept {
     return ::foundation::os::detail::start_program_(keys, roots, path, arguments.texts_, environment.texts_, close);
-}
-
-// Puts each switch of the record switches that holds a value into
-// environment, in the text form that the start-up hook of
-// fixy/os/Environment.h reads: a switch that is on as 1, a number in decimal
-// digits, and TMPDIR and CRUCIBLE_HOST_PROFILE_DIR as their paths.  So a
-// program that a test starts reads the host profiles of the test.
-// DEBUGINFOD_URLS has no entry, because the record keeps only whether its
-// value is empty.  XDG_CACHE_HOME and HOME have no entry: the caller gives a
-// program its cache directory, such as the cache root of a test, so a
-// program never writes to a cache by chance.  The first refusal of a set ends
-// the call.
-[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, EnvironmentError>
-add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switches) noexcept {
-    namespace core = ::foundation::core;
-    using Added = core::Result<core::Unit, EnvironmentError>;
-    core::TextView const on{"1"};
-    auto const set_on = [&environment, on](bool is_on, EnvironmentName const& name) noexcept -> Added {
-        if (!is_on) return core::Unit{};
-        return environment.set(name, on);
-    };
-    auto const set_number = [&environment](core::Option<std::uint64_t> const& number,
-                                           EnvironmentName const& name) noexcept -> Added {
-        return number.match(
-            [&environment, &name](std::uint64_t value) noexcept -> Added {
-                core::FixedText<24> const digits = core::join_text<24>(core::DecimalText{value});
-                return environment.set(name, digits.view());
-            },
-            [] noexcept -> Added { return core::Unit{}; });
-    };
-    CRUCIBLE_TRY(_, set_on(switches.is_perf_quiet, EnvironmentName{"CRUCIBLE_PERF_QUIET"}));
-    CRUCIBLE_TRY(_, set_on(switches.is_perf_verbose, EnvironmentName{"CRUCIBLE_PERF_VERBOSE"}));
-    CRUCIBLE_TRY(_, set_on(switches.is_warden_quiet, EnvironmentName{"CRUCIBLE_WARDEN_QUIET"}));
-    CRUCIBLE_TRY(_, set_on(switches.is_warden_forced, EnvironmentName{"CRUCIBLE_WARDEN_FORCE"}));
-    CRUCIBLE_TRY(_, set_number(switches.pmu_period_hardware, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_HW"}));
-    CRUCIBLE_TRY(_, set_number(switches.pmu_period_dynamic, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_IBS"}));
-    CRUCIBLE_TRY(_, set_number(switches.pmu_period_software, EnvironmentName{"CRUCIBLE_PERF_PMU_PERIOD_SW"}));
-    core::Option<std::uint64_t> const pad_bytes = switches.test_heap_pad.match(
-        [](core::ByteCount pad) noexcept { return core::Option<std::uint64_t>::some(pad.raw()); },
-        [] noexcept -> core::Option<std::uint64_t> { return core::none; });
-    CRUCIBLE_TRY(_, set_number(pad_bytes, EnvironmentName{"CRUCIBLE_TEST_HEAP_PAD"}));
-    auto const set_path = [&environment](core::Option<::fixy::os::DirectoryPath> const& path,
-                                         EnvironmentName const& name) noexcept -> Added {
-        return path.match(
-            [&environment, &name](::fixy::os::DirectoryPath const& held) noexcept -> Added {
-                return environment.set(name, held.c_text().view());
-            },
-            [] noexcept -> Added { return core::Unit{}; });
-    };
-    CRUCIBLE_TRY(_, set_path(switches.temporary_directory, EnvironmentName{"TMPDIR"}));
-    return set_path(switches.host_profile_directory, EnvironmentName{"CRUCIBLE_HOST_PROFILE_DIR"});
 }
 
 // The gate of the start of a program: the row of execve, and the clock wait of

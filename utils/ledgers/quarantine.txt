@@ -334,7 +334,7 @@ test/ | enum-cast | 30 | - | a cast of a number into an enumeration with enumera
 test/ | foreign-symbol | 12 | - | -
 test/ | inline-asm | 1 | - | -
 test/ | opted-out | 63 | ABI[builds-tensors-pytorch] | the C++ test of the tensor classifier, which only the vessel build compiles, builds a tensor of each kind through the C++ API of ATen and checks the kind that classify_tensor gives
-test/ | opted-out | 57 | ABI[case-calls-entries] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, the door test gives misaligned and null pointers, the stale case calls each entry with a stale handle, and the export case passes the root of the vessel as a C text of the caller
+test/ | opted-out | 60 | ABI[case-calls-entries] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, the door test gives misaligned and null pointers, the stale case calls each entry with a stale handle, the export case passes the root of the vessel as a C text of the caller, and the case of the record of the configuration calls crucible_create with each record of a table of cases and destroys each Vigil that a create made
 test/ | opted-out | 1 | ABI[case-records-caller] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, and the door test gives misaligned and null pointers
 test/ | opted-out | 1 | ABI[case-writes-data] | -
 test/ | opted-out | 3 | ABI[data-ptr-typed] | -

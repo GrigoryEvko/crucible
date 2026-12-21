@@ -1,0 +1,2 @@
+#include <cstdlib>
+long number_entry(const char* text) { return std::strtol(text, nullptr, 10); }

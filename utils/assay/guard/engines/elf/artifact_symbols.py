@@ -544,10 +544,8 @@ TSAN_WORD = "tsan"
 #     own process at once, so a raw call would break the model of the tool.  Each other build issues the three calls
 #     raw, so a release archive imports none of them.
 #   * The exit hook door of fixy/os/ExitHooks.h registers a hook for std::exit and std::quick_exit.  The C library
-#     keeps the list of the exit hooks.
-#   * The environment door of fixy/os/Environment.h, in the member of the exit hook door, reads each switch of the
-#     environment one time at the start of the process.  The C library owns environ.  A host process such as Python
-#     changes it before the dlopen of the vessel, so the initial block of the process does not give it.
+#     keeps the list of the exit hooks.  The base reads no environment, so getenv is no door call: the entry of a
+#     program gives each switch as a typed value.
 #   * The loader door of fixy/os/Loader.h loads a library, finds its functions, closes it and reads the text of a
 #     failed call.  The C library owns the list of the loaded libraries, their constructors and destructors, and the
 #     lookup of their names.
@@ -581,7 +579,6 @@ DOOR_CALLS = (
     ),
     DoorCall("atexit", FIXY, "ExitHooks.cpp.o"),
     DoorCall("at_quick_exit", FIXY, "ExitHooks.cpp.o"),
-    DoorCall("getenv", FIXY, "ExitHooks.cpp.o"),
     *(DoorCall(symbol, FIXY, "Loader.cpp.o") for symbol in ("dlopen", "dlsym", "dlclose", "dlerror")),
 )
 # The door of each door call.  A call has one door.

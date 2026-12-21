@@ -15,7 +15,8 @@
 // the run of reserved arguments at the end, and reserved_argument gives the
 // value of the first of its name there.  The child reads the defaults of the
 // absent arguments: no heap pad, and a temporary directory of the test that
-// the door makes beneath /tmp and removes at its end.
+// the door makes beneath /tmp and removes at its end.  The run plain also
+// reads the checks of the values: the path of a directory and the heap pad.
 
 #include "../scratch_dir.h"
 
@@ -81,6 +82,48 @@ void check_the_view(os::Args const& arguments) noexcept {
     }
     CRUCIBLE_TEST_ASSERT(kTest, count == arguments.size());
     CRUCIBLE_TEST_ASSERT(kTest, characters >= program.size());
+}
+
+// True when the check takes text as its path, with no change.
+[[nodiscard]] bool is_taken(::fixy::TextView text) noexcept {
+    return os::check_directory_path(text).is_some_and(
+        [text](os::DirectoryPath const& path) noexcept { return path.c_text().view() == text; });
+}
+
+// The check of the path of a directory of a reserved argument takes an
+// absolute path with no ".." part of at most kDirectoryPathBytes characters,
+// and refuses a relative path, an empty text, a ".." part and a path of one
+// character more.
+void check_the_directory_path() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, is_taken("/tmp") && is_taken("/") && is_taken("/a/..b/./c"));
+    CRUCIBLE_TEST_ASSERT(kTest, os::check_directory_path("relative/dir").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, os::check_directory_path("").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, os::check_directory_path("/a/../b").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, os::check_directory_path("/a/..").is_none());
+    ::fixy::FixedText<os::kDirectoryPathBytes + 1> longest{};
+    longest.append('/').expect("the text holds the slash");
+    while (longest.size() < os::kDirectoryPathBytes) {
+        longest.append('a').expect("the text holds each character");
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, is_taken(longest.view()));
+    longest.append('a').expect("the text holds one character more");
+    CRUCIBLE_TEST_ASSERT(kTest, os::check_directory_path(longest.view()).is_none());
+}
+
+// True when the check of the heap pad takes text as the pad of bytes bytes.
+[[nodiscard]] bool is_pad_taken(::fixy::TextView text, ::fixy::ByteCount bytes) noexcept {
+    return os::check_test_heap_pad(text).is_some_and([bytes](::fixy::ByteCount pad) noexcept { return pad == bytes; });
+}
+
+// The check of the heap pad takes a decimal count above zero, below
+// kTestHeapPadBound and a multiple of kTestHeapPadStep, and refuses each
+// other text.
+void check_the_heap_pad() noexcept {
+    CRUCIBLE_TEST_ASSERT(kTest, is_pad_taken("16", ::fixy::ByteCount{16}));
+    CRUCIBLE_TEST_ASSERT(kTest, is_pad_taken("4080", ::fixy::ByteCount{4080}));
+    for (::fixy::TextView const refused : ::fixy::FixedArray<::fixy::TextView, 6>{"0", "8", "4096", "-16", "16x", ""}) {
+        CRUCIBLE_TEST_ASSERT(kTest, os::check_test_heap_pad(refused).is_none());
+    }
 }
 
 // True when an entry is at the absolute path, which the test reads through
@@ -149,6 +192,8 @@ int main() {
     if (arguments.size() == 2 && is_argument(arguments, 1, kChildMode)) return run_with_no_reserved_argument();
 
     if (arguments.size() == 1) {
+        check_the_directory_path();
+        check_the_heap_pad();
         CRUCIBLE_TEST_ASSERT(kTest, passes_with_no_reserved_argument());
     } else if (arguments.size() == 4) {
         CRUCIBLE_TEST_ASSERT(kTest, is_argument(arguments, 1, "one"));

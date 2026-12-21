@@ -580,8 +580,6 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                        "which carries no claim to fold"},
     {^^::fixy::process, "the ids of a process and of a thread, and the child of a test with the report of its end: "
                         "words of the kernel interface that carry no claim to fold"},
-    {^^::fixy::env, "the switches of the environment that the environment door reads one time at the start: "
-                    "settings of the process, which carry no claim to fold"},
     {^^::fixy::check, "the test language: the source of the inputs of a property and its runner, which only a test "
                       "holds, and which carry no claim to fold"},
     {^^::fixy::os::kind, "the kinds of a handle: empty tags that a Handle names at compile time, and none of them "

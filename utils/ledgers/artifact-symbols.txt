@@ -244,8 +244,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__set_autoload | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
 @build/libcrucible_vessel.so | host-ratchet | 1 | libbpf_get_error | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
 @build/libcrucible_vessel.so | host-ratchet | 1 | libbpf_set_print | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | libc-allow | 1 | __cxa_atexit | the registration of the destructor of a static object of the boundary, which plan section 13.4 admits
-@build/libcrucible_vessel.so | libc-ratchet | 1 | __cxa_at_quick_exit | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __cxa_finalize | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __cxa_thread_atexit_impl | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __errno_location | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -256,7 +254,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | calloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | fork | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | free | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | getenv | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | kill | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | malloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | mmap | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -291,7 +288,6 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | dlerror | -
 @build/libfixy.a | libc-allow | 1 | dlopen | -
 @build/libfixy.a | libc-allow | 1 | dlsym | -
-@build/libfixy.a | libc-allow | 1 | getenv | -
 @build/libfixy.a | libc-allow | 1 | pthread_attr_destroy | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_init | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setaffinity_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
