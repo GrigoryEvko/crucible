@@ -988,6 +988,11 @@ if(CRUCIBLE_HAVE_BPF)
   # program reads an element that it deleted.  The test reads the instructions
   # of each object.
   crucible_test(test_bpf_ring_writers)
+  # The verifier of the running kernel accepts each object of the gate, with
+  # no attach.  The test skips each object whose rights the process lacks.
+  # It has the label bpf of the smoke tests below.
+  crucible_test(test_bpf_object_loads)
+  set_property(TEST test_bpf_object_loads APPEND PROPERTY LABELS bpf)
 endif()
 # warden::DeadlineWatchdog wires SchedSwitch context-
 # switch telemetry into Policy's miss-budget enforcement.  Smoke

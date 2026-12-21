@@ -28,6 +28,7 @@ namespace perf_capabilities_detail {
 
 // The bit of each capability in the set, from <linux/capability.h>.
 inline constexpr std::uint64_t kDacReadSearch = std::uint64_t{1} << 2U;
+inline constexpr std::uint64_t kNetAdmin = std::uint64_t{1} << 12U;
 inline constexpr std::uint64_t kPerfmon = std::uint64_t{1} << 38U;
 inline constexpr std::uint64_t kBpf = std::uint64_t{1} << 39U;
 inline constexpr std::uint64_t kLoadSet = kDacReadSearch | kPerfmon | kBpf;
@@ -68,6 +69,12 @@ inline constexpr std::uint64_t kLoadSet = kDacReadSearch | kPerfmon | kBpf;
 // True when the process holds each capability that a BPF load needs.
 [[nodiscard]] inline bool can_load_bpf() noexcept {
     return (effective_capabilities() & perf_capabilities_detail::kLoadSet) == perf_capabilities_detail::kLoadSet;
+}
+
+// True when the process holds CAP_NET_ADMIN, which the load of an xdp, tc,
+// sockops or sk_msg program needs beside the capabilities of can_load_bpf.
+[[nodiscard]] inline bool can_load_network_bpf() noexcept {
+    return (effective_capabilities() & perf_capabilities_detail::kNetAdmin) != 0;
 }
 
 // The verdict of a load that gave no facade: 1, a failure, for a process
