@@ -8,10 +8,19 @@ distinct template instances.  The test writes two units of that shape into a tem
 with 2560 such calls in one body.  It parses each unit with and with no PLUGIN, and it counts the user
 instructions of each parse with assay.core.meter.  The plugin part of a parse is the count with the plugin minus
 the count with no plugin.  A linear walk gives a ratio of the two plugin parts of about 2, a quadratic walk about
-4, and a cubic walk about 8, so the test fails above a ratio of 3.  The count does not change with the load of the
-host.  A host with no exact counter gives no count, and the test then judges nothing and exits SKIP_EXIT.
+4, and a cubic walk about 8, so the test fails above a ratio of 3.  A host with no exact counter gives no count, and
+the test then judges nothing and exits SKIP_EXIT.
 
-Complexity: four parses of one generated unit each.
+The counter of a KVM guest can lose a part of a count with no sign (a lost count of assay.core.meter).  Each kept
+gate run that ran the test, from run-005081 to run-005092, read plugin parts of 0.132 G and 0.263 G or 0.264 G, a
+ratio of 1.99 to 2.00.  In
+the land run-004989 the test read 0.132 G and 0.644 G, a ratio of 4.88: 0.644 G is 0.263 G and 0.381 G, so the parse
+of 2560 calls with no plugin lost 0.381 G of its count, and the plugin part rose by that loss.  So each count of a
+parse is the stable count of stable_count() of assay.core.meter, and a lost count costs one more parse and no false
+verdict.  Counts that never agree give no count, and the test then judges nothing too.
+
+Complexity: four stable counts of one generated unit each, each of two parses, and of STABLE_COUNT_RUNS of
+assay.core.meter at most.
 """
 
 from __future__ import annotations
@@ -87,10 +96,13 @@ def padded_limit() -> str:
 
 
 def parse_count(cxx: str, unit: pathlib.Path, root: pathlib.Path, plugin: str | None) -> int | None:
-    """Parse UNIT with -fsyntax-only, with PLUGIN or with no plugin, and give the user instructions or None.
+    """Parse UNIT with -fsyntax-only, with PLUGIN or with no plugin, and give the stable count of its user instructions.
+
+    Returns:
+        The stable count of the parse, or None on a host with no exact counter and for counts that never agree
 
     Raises:
-        RuntimeError: If the parse fails
+        RuntimeError: If a parse fails
     """
     command = [cxx, "-std=c++26", "-fsyntax-only", "-fdiagnostics-color=never"]
     if plugin is not None:
@@ -102,12 +114,23 @@ def parse_count(cxx: str, unit: pathlib.Path, root: pathlib.Path, plugin: str | 
             "padded-list-limit": padded_limit(),
         }
         command += [f"-fplugin={plugin}", *(f"{PLUGIN_ARGUMENT}{key}={value}" for key, value in arguments.items())]
-    run = meter.measure([*command, str(unit)], count_instructions=True)
-    if run.exit_code != 0:
-        raise RuntimeError(
-            f"the parse of {unit.name} {'with' if plugin else 'with no'} plugin ended with the exit {run.exit_code}"
+
+    def count_once() -> int | None:
+        """Parse the unit one time, and give its count, or None with no exact counter."""
+        run = meter.measure([*command, str(unit)], count_instructions=True)
+        if run.exit_code != 0:
+            raise RuntimeError(
+                f"the parse of {unit.name} {'with' if plugin else 'with no'} plugin ended with the exit {run.exit_code}"
+            )
+        return run.instructions
+
+    count, counts = meter.stable_count(count_once)
+    if count is None and counts:
+        print(
+            f"moved_use_growth_test: no two of {len(counts)} counts of the parse of {unit.name} "
+            f"{'with' if plugin else 'with no'} plugin agree within {meter.COUNT_AGREEMENT:.1%}: {list(counts)}"
         )
-    return run.instructions
+    return count
 
 
 def plugin_part(cxx: str, plugin: str, root: pathlib.Path, calls: int) -> int | None:
@@ -133,7 +156,7 @@ def main() -> int:
         small = plugin_part(cxx, plugin, root, SMALL_CALLS)
         large = plugin_part(cxx, plugin, root, LARGE_CALLS)
     if small is None or large is None:
-        print("moved_use_growth_test: the host gives no exact instruction count, so the test judges nothing")
+        print("moved_use_growth_test: the host gives no exact or no stable instruction count, so the test judges nothing")
         return SKIP_EXIT
     if small <= 0:
         print(
