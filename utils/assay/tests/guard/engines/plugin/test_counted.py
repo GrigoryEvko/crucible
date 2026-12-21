@@ -10,7 +10,9 @@ Exit 0 when each case holds, else 1.
 
 import dataclasses
 import functools
+import sys
 import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from assay.core import ledger as rule_ledger
@@ -19,11 +21,18 @@ from assay.core import report as check_report
 from assay.core import testing
 from assay.guard.engines.plugin import counted, detsafe_ledger, heavy_include, runner
 from assay.loop.derive import header_costs
-from assay.readers import compdb, sections
+from assay.readers import cmake, compdb, sections
 
 RULE = heavy_include.RULE
 KIND = heavy_include.HEAVY
 LEDGER_HEAD = "# A planted ledger.\nformat 1\nrule heavy-include\n"
+# The fake ninja prints the planted inputs of the target of `-t inputs TARGET`.
+FAKE_NINJA = """\
+import sys
+from pathlib import Path
+build = Path(sys.argv[sys.argv.index("-C") + 1])
+sys.stdout.write((build / f"inputs-{sys.argv[-1]}.txt").read_text())
+"""
 COST_ROWS = (
     "\n" + header_costs.MARKER + "\n"
     "heavy <chrono> | 1.120 G, 70628 lines\n"
@@ -47,6 +56,21 @@ def plant_tree(root: Path, ledger_rows: str, table_rows: str = COST_ROWS) -> Non
         rule_registry.planted([rule_registry.measured_rule(RULE, 1.25, "x", "the planted threshold")]),
         encoding="utf-8",
     )
+
+
+def plant_inputs(build: Path, targets: Mapping[str, Sequence[str]]) -> None:
+    """Give a planted build a ninja that lists the planted inputs of each target, and a CMake cache that names it."""
+    for target, inputs in targets.items():
+        (build / f"inputs-{target}.txt").write_text("".join(f"{name}\n" for name in inputs), encoding="utf-8")
+    tool = build / "ninja.py"
+    tool.write_text(f"#!{sys.executable}\n{FAKE_NINJA}", encoding="utf-8")
+    tool.chmod(0o755)
+    cmake.plant(build, cache={"CMAKE_GENERATOR": "Ninja", "CMAKE_MAKE_PROGRAM": ("FILEPATH", str(tool))})
+
+
+def object_name(unit: str) -> str:
+    """Return the name of the planted object of a unit."""
+    return f"{unit.replace('/', '_')}.o"
 
 
 def context_of(root: Path, found: list[sections.Finding]) -> runner.PluginContext:
@@ -229,6 +253,8 @@ def unread_unit_cases(expect: testing.Expect) -> None:
     The three planted builds are the known builds of the tree.  The default builds list src/unit.cpp only, and the
     vessel build lists vessel/torch/fallback.cpp too, as the vessel build of the landing gate does.  On the old code a
     reduce with no vessel build removed the row of the vessel unit, and the next check of the vessel build refused it.
+    A vessel build of named targets that compile the unit reads each of its findings, so its row falls there.  The row
+    of the header beside it stays until a vessel build of the target all.
     """
     with tempfile.TemporaryDirectory(prefix="counted-unread-") as work:
         root = Path(work)
@@ -247,10 +273,17 @@ def unread_unit_cases(expect: testing.Expect) -> None:
             compdb.plant(
                 build,
                 [
-                    {"directory": str(build), "file": str(root / unit), "command": f"c++ -c {unit}", "output": "u.o"}
+                    {
+                        "directory": str(build),
+                        "file": str(root / unit),
+                        "command": f"c++ -c {unit}",
+                        "output": object_name(unit),
+                    }
                     for unit in units
                 ],
             )
+        vessel_inputs = {"crucible_vessel": (), "crucible_dispatch": (object_name("vessel/torch/fallback.cpp"),)}
+        plant_inputs(builds["vessel"], vessel_inputs)
         found = [finding("src/unit.cpp", 1, KIND, "<chrono>")]
 
         def planted_context(context_root: Path, build: Path | None) -> runner.PluginContext:
@@ -280,9 +313,9 @@ def unread_unit_cases(expect: testing.Expect) -> None:
         status, text = testing.captured(lambda: counted.write(spec, rule, with_vessel))
         targeted = rule_ledger.read(rule, root).expected()
         expect(
-            f"a reduce with a vessel build of named targets reads the vessel unit only in part, so it keeps its row "
-            f"and the row of the header beside it: {targeted} {text}",
-            status == 0 and targeted.get(vessel_key) == 1 and targeted.get(header_key) == 1,
+            f"a reduce with a vessel build of named targets reads each finding of the vessel unit, so its row goes, and "
+            f"it keeps the row of the header beside it: {targeted} {text}",
+            status == 0 and vessel_key not in targeted and targeted.get(header_key) == 1,
         )
         with_full_vessel = runner.WriteRequest(
             root, builds["default"], more_builds=(builds["release"], builds["vessel"]), known_builds=known
@@ -360,6 +393,99 @@ def read_unit_cases(expect: testing.Expect) -> None:
         )
 
 
+def targeted_unit_cases(expect: testing.Expect) -> None:
+    """Check that a reduce lowers the row of a unit that only the named targets of the vessel build compile.
+
+    The vessel build of the landing gate makes the target vessel, which compiles vessel/torch/fallback.cpp.  The
+    unit vessel/torch/twice.cpp has a second compile in the same build, for a target outside the vessel target, so
+    the reduce does not read each of its findings.  The rows of the two units, of the header held.h beside them and of
+    their folder hold five, and the header splits as in split_row_cases.  After a round that built the vessel, the row
+    of fallback.cpp falls to its count, and each other row keeps its value.  After a round with no vessel build, each
+    row keeps its value.
+    """
+    with tempfile.TemporaryDirectory(prefix="counted-targeted-") as work:
+        root = Path(work)
+        fallback, twice, header = "vessel/torch/fallback.cpp", "vessel/torch/twice.cpp", "vessel/torch/held.h"
+        rows = (
+            f"{fallback} | heavy-include | 5 | <chrono> | -\n{header} | heavy-include | 3 | <chrono> | -\n"
+            f"{twice} | heavy-include | 5 | <chrono> | -\nvessel/torch/ | heavy-include | 9 | <chrono> | -\n"
+        )
+        plant_tree(root, rows)
+        for name in ("src/unit.cpp", fallback, twice, header):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("#include <chrono>\n", encoding="utf-8")
+        builds = {name: root / f"build-{name}" for name in ("default", "release", "vessel")}
+        compiles = {
+            "default": (("src/unit.cpp", "unit.o"),),
+            "release": (("src/unit.cpp", "unit.o"),),
+            "vessel": (
+                ("src/unit.cpp", "unit.o"),
+                (fallback, "fallback.o"),
+                (twice, "twice.o"),
+                (twice, "twice_tool.o"),
+            ),
+        }
+        for name, build in builds.items():
+            build.mkdir()
+            compdb.plant(
+                build,
+                [
+                    {
+                        "directory": str(build),
+                        "file": str(root / unit),
+                        "command": f"c++ -c {unit}",
+                        "output": str(build / out),
+                    }
+                    for unit, out in compiles[name]
+                ],
+            )
+        plant_inputs(builds["vessel"], {"vessel": ("fallback.o", "twice.o")})
+        found = {
+            builds["default"]: [finding(header, 1, KIND, "<chrono>")],
+            builds["vessel"]: [
+                finding(fallback, 1, KIND, "<chrono>"),
+                finding(fallback, 2, KIND, "<chrono>"),
+                finding(twice, 1, KIND, "<chrono>"),
+                finding(header, 2, KIND, "<chrono>"),
+                finding(header, 3, KIND, "<chrono>"),
+            ],
+        }
+
+        def planted_context(context_root: Path, build: Path | None) -> runner.PluginContext:
+            """Return the planted census of a build: one header finding in the default build, five in the vessel."""
+            return context_of(context_root, found.get(build, []) if build is not None else [])
+
+        spec = dataclasses.replace(heavy_include.SPEC, context_of=planted_context)
+        rule = rule_ledger.rule_of(RULE)
+        known = tuple(builds.values())
+        without = runner.WriteRequest(root, builds["default"], more_builds=(builds["release"],), known_builds=known)
+        status, text = testing.captured(lambda: counted.write(spec, rule, without))
+        idle = {key.path: count for key, count in rule_ledger.read(rule, root).expected().items()}
+        expect(
+            f"a reduce of a round with no vessel build keeps each row of the vessel units: {idle} {text}",
+            status == 0 and idle.get(fallback) == 5 and idle.get(twice) == 5 and idle.get(header) == 3,
+        )
+        with_vessel = runner.WriteRequest(
+            root,
+            builds["default"],
+            more_builds=(builds["release"], builds["vessel"]),
+            build_targets=((builds["vessel"], ("vessel",)),),
+            known_builds=known,
+        )
+        status, text = testing.captured(lambda: counted.write(spec, rule, with_vessel))
+        after = {key.path: count for key, count in rule_ledger.read(rule, root).expected().items()}
+        expect(
+            f"a reduce of a round with the vessel build lowers the row of a unit that only the vessel targets compile: "
+            f"{after} {text}",
+            status == 0 and after.get(fallback) == 2,
+        )
+        expect(
+            f"it keeps the row of a unit with a second compile outside the targets, of the split header and of the "
+            f"folder: {after}",
+            after.get(twice) == 5 and after.get(header) == 3 and after.get("vessel/torch/") == 9,
+        )
+
+
 def split_row_cases(expect: testing.Expect) -> None:
     """Check that a reduce keeps a row whose findings split between a full build and a build of named targets.
 
@@ -382,10 +508,17 @@ def split_row_cases(expect: testing.Expect) -> None:
             compdb.plant(
                 build,
                 [
-                    {"directory": str(build), "file": str(root / unit), "command": f"c++ -c {unit}", "output": "u.o"}
+                    {
+                        "directory": str(build),
+                        "file": str(root / unit),
+                        "command": f"c++ -c {unit}",
+                        "output": object_name(unit),
+                    }
                     for unit in listed[name]
                 ],
             )
+        vessel_inputs = {"crucible_vessel": (), "crucible_dispatch": (object_name("vessel/torch/fallback.cpp"),)}
+        plant_inputs(builds["vessel"], vessel_inputs)
         found = {
             builds["default"]: [finding(header, 1, KIND, "<chrono>")],
             builds["vessel"]: [finding(header, 2, KIND, "<chrono>"), finding(header, 3, KIND, "<chrono>")],
@@ -462,6 +595,7 @@ def main(argv: list[str]) -> int:
             build_cases,
             unread_unit_cases,
             read_unit_cases,
+            targeted_unit_cases,
             split_row_cases,
             seal_cases,
         ),

@@ -69,11 +69,17 @@ Unread units
     that no build of the target all in a reduce lists, is an unread unit
     (unread_units()), such as a unit of vessel/torch that only the vessel
     build compiles.  A row of a folder that holds an unread unit, and a row
-    of a header beside one, keep their
-    value, as in a partial write (kept_test()), so a reduce never lowers the
-    counts of a build that it did not read in full.  The vessel build of the
-    landing gate reads only its targets, so a reduce of the gate keeps the
-    rows of vessel/torch.  A person lowers them from a full vessel build.
+    of a header beside one, keep their value, as in a partial write
+    (kept_test()), so a reduce never lowers the counts of a build that it did
+    not read in full.  The row of a unit itself falls when a build of the
+    target all lists the unit, or when the named targets of a build hold each
+    compile of it (targeted_units()), because no different file adds to that
+    row.  The vessel build of the landing gate reads only its targets.  So a
+    round that builds the vessel lowers the row of a .cpp file of
+    vessel/torch.  The row of a header there, and the row of a folder with a
+    vessel unit, such as test/, can stay above its count.  The nightly full
+    vessel build judges such a row, and a person lowers it with a write from
+    that build.
 
 Rules
     Each finding line has a rule of the engine plugin of utils/registry.txt.
@@ -823,6 +829,35 @@ def read_units(request: WriteRequest) -> frozenset[str]:
     return frozenset().union(*(listed_units(build, request.root) for build in full_builds(request)))
 
 
+def targeted_units(request: WriteRequest) -> frozenset[str]:
+    """Return each unit whose each compile in a build of named targets of a write is an object of those targets.
+
+    The write reads each object of the named targets, so it reads each finding of such a unit in that build.  A unit
+    that a different target of the build compiles too, such as with different flags, is not such a unit.  Complexity:
+    linear in the rows of the compile database and the inputs of the targets of each such build.
+
+    Raises:
+        BuildError: If the compile database or the inputs of the targets of a build cannot be read
+    """
+    found: set[str] = set()
+    for build in request.builds:
+        targets = request.targets_of(build)
+        if targets == ALL_TARGETS:
+            continue
+        try:
+            objects = build_census.listed_objects(build, request.root, targets)
+            compiles = compdb.entries(build)
+        except (build_census.NotApplicable, build_census.CensusError, compdb.CompdbError) as problem:
+            raise BuildError(f"the objects of the targets of {build} cannot be read: {problem}") from None
+        outside = {
+            build_census.shown(os.path.normpath(entry.file), request.root)
+            for entry in compiles
+            if str(entry.output) not in objects
+        }
+        found |= set(objects.values()) - outside
+    return frozenset(found)
+
+
 def unread_units(request: WriteRequest) -> frozenset[str]:
     """Return each unit that a build lists and that no build of a write reads in full (the unread units).
 
@@ -855,10 +890,13 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
     The test holds for a directory row, whose path ends in '/', that holds an unread unit, and for a file row whose
     directory holds an unread unit.  A header beside an unread unit, such as vessel/torch/record_kernel.h, gives the
     findings of that unit.  Such a row keeps its value, so a reduce that did not read a build in full never lowers its
-    rows.  The test does not hold for the row of a unit that a build of the target all lists (read_units()).  That
-    build read each finding of the unit, so the row falls, also beside an unread unit: test/ holds units of the
-    default build and three units that only the vessel build compiles.  A partial write keeps each row, so it needs no
-    test.  Complexity: linear in the unread units for each call of the test.
+    rows.  The test does not hold for the row of a unit that a build of the target all lists (read_units()), or that
+    only the named targets of a build compile (targeted_units()), such as a unit of the vessel targets in the vessel
+    build of the landing gate.  That build read each finding of the unit, so the row falls, also beside an unread
+    unit: test/ holds units of the default build and three units that only the vessel build compiles.  The row of a
+    header beside such a unit, and the row of its folder, keep their value, because a unit that no build read can add
+    to their count.  A partial write keeps each row, so it needs no test.  Complexity: linear in the unread units for
+    each call of the test.
 
     Raises:
         BuildError: If the compile database of a build cannot be read
@@ -870,7 +908,7 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
         return None
 
     directories = frozenset(unit.rsplit("/", 1)[0] for unit in unread)
-    read = read_units(request)
+    read = read_units(request) | targeted_units(request)
 
     def is_kept(path: str) -> bool:
         """Tell if the row of a path can count the findings of an unread unit."""
