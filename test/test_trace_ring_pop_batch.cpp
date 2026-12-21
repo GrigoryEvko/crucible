@@ -84,11 +84,21 @@ struct Outputs {
 
 [[nodiscard]] static Outputs make_outputs(std::size_t count) noexcept {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    return Outputs{.entries = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, TraceRing::Entry{}),
-                   .metas = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, MetaIndex{}),
-                   .scopes = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, ScopeHash{}),
-                   .calls = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, CallsiteHash{}),
-                   .depths = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, OpDepth{})};
+    return Outputs{
+        .entries = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<TraceRing::Entry>::expect_fits(count, "the count of the test fits a layout"),
+            TraceRing::Entry{}),
+        .metas = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<MetaIndex>::expect_fits(count, "the count of the test fits a layout"),
+            MetaIndex{}),
+        .scopes = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<ScopeHash>::expect_fits(count, "the count of the test fits a layout"),
+            ScopeHash{}),
+        .calls = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<CallsiteHash>::expect_fits(count, "the count of the test fits a layout"),
+            CallsiteHash{}),
+        .depths = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<OpDepth>::expect_fits(count, "the count of the test fits a layout"), OpDepth{})};
 }
 
 // The two drains of the ring.
@@ -370,8 +380,8 @@ static void test_spsc_stress(crucible::test::OpenRing& ring) {
     // delivered schema hash is its own push index, so the array must come
     // out as 0, 1, 2 and so on with nothing missing or repeated.  A delivery
     // past N ends the process at the write of its element.
-    ::fixy::HeapArray<uint64_t> mirror =
-        ::fixy::mint_heap_array_zeroed<uint64_t>(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{N});
+    ::fixy::HeapArray<uint64_t> mirror = ::fixy::mint_heap_array_zeroed<uint64_t>(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<uint64_t>::constant<N>());
     uint64_t received = 0;
 
     auto producer = [&] noexcept {

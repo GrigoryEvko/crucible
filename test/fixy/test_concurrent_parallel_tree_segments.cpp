@@ -37,7 +37,7 @@ void check_segments(Parts const& parts, View<float const> all, ::crucible::test:
     constexpr std::size_t kSegments = 300;
     std::size_t position = 0;
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
-        tree::test_alloc(), ::foundation::core::ElementCount{kSegments + 1},
+        tree::test_alloc(), ::foundation::core::HeapCount<std::size_t>::constant<kSegments + 1>(),
         [&stream, &position](std::size_t) noexcept {
             std::size_t const offset = position;
             position += stream.below(4) == 0 ? 0 : stream.below(9000);
@@ -47,10 +47,10 @@ void check_segments(Parts const& parts, View<float const> all, ::crucible::test:
     View<float const> const part =
         all.window(0, *offset_view.get(kSegments).expect("a test reads an element at or past the count of its View"))
             .expect("fits");
-    HeapArray<float> parallel =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kSegments}, 0.0f);
-    HeapArray<float> single =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kSegments}, 0.0f);
+    HeapArray<float> parallel = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kSegments>(), 0.0f);
+    HeapArray<float> single = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kSegments>(), 0.0f);
     View<std::size_t const> const checked{offset_view};
     parallel = ::foundation::core::with_mut(std::move(parallel), [&](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(
@@ -84,15 +84,16 @@ void test_segments_on_each_thread_count() {
     constexpr std::size_t kSegments = 3;
     constexpr std::size_t kElements = 2 * ::fixy::concurrent::parallel_tree_grain + 5;
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
-        tree::test_alloc(), ::foundation::core::ElementCount{kSegments + 1}, [](std::size_t index) noexcept {
+        tree::test_alloc(), ::foundation::core::HeapCount<std::size_t>::constant<kSegments + 1>(),
+        [](std::size_t index) noexcept {
             return index == kSegments ? kElements : index * ::fixy::concurrent::parallel_tree_grain;
         });
     View<std::size_t const> const checked{offsets.view()};
     HeapArray<float> source = tree::draw_floats(kElements, 0x9A4A000Au);
-    HeapArray<float> parallel =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kSegments}, 0.0f);
-    HeapArray<float> single =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kSegments}, 0.0f);
+    HeapArray<float> parallel = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kSegments>(), 0.0f);
+    HeapArray<float> single = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kSegments>(), 0.0f);
     View<float const> const drawn{source.view()};
     single = ::foundation::core::with_mut(std::move(single), [drawn, checked](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::sum_segments_by_tree(drawn, checked, std::move(out)).is_ok());
@@ -136,8 +137,8 @@ template <class Parts>
 [[nodiscard]] SumResult sum_in_form(Parts const& parts, View<float const> elements, View<std::size_t const> offsets,
                                     SumForm form) noexcept {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
-    HeapArray<float> sums =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{3}, kUnwritten);
+    HeapArray<float> sums = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<3>(), kUnwritten);
     auto [result, back] =
         ::foundation::core::with_mut(std::move(sums), [&ctx, &parts, elements, offsets, form](auto out) noexcept {
             if (form == SumForm::Serial)

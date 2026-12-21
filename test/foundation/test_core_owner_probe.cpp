@@ -450,7 +450,9 @@ struct HeapArrayProbe : ElementArms<HeapArrayProbe> {
     using Owner = HeapArray<Elem<Tag>>;
 
     static Owner make(unsigned count) {
-        return ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{count}, Elem<Tag>{});
+        return ::foundation::core::mint_heap_array(
+            kAlloc, ::foundation::core::HeapCount<Elem<Tag>>::expect_fits(count, "the count of the test fits a layout"),
+            Elem<Tag>{});
     }
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<HeapArray<LinearElement>>()); }

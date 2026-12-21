@@ -1969,7 +1969,7 @@ private:
         uint32_t count = 0;
         each_slot([&count](const BoundScalar&) noexcept { ++count; });
         ::fixy::HeapArray<BoundScalar> listed =
-            ::fixy::mint_heap_array(allocation_, ::fixy::ElementCount{count}, BoundScalar{});
+            ::fixy::mint_heap_array(allocation_, ::fixy::HeapCount<BoundScalar>::of_width(count), BoundScalar{});
         uint32_t filled = 0;
         bound_scalars_.next = count;
         // The body captures the counter that it writes, and not the Vigil, so

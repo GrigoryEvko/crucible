@@ -34,14 +34,16 @@ using Sizes = ::fixy::FixedArray<std::size_t, 3>;
                                + (Size{length} - one) * Size{first_strides.at(::fixy::index<2>())} + one)
                                   .raw();
     auto const value_of = [](std::size_t position) noexcept { return static_cast<int>(position); };
-    ::fixy::HeapArray<int> const first =
-        ::fixy::mint_heap_array_with<int>(alloc, ::fixy::ElementCount{reach}, value_of);
-    ::fixy::HeapArray<int> const second =
-        ::fixy::mint_heap_array_with<int>(alloc, ::fixy::ElementCount{count}, [](std::size_t position) noexcept {
-            return static_cast<int>(100000 * (position % 7));
-        });
-    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, 0);
-    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{rows}, std::size_t{0});
+    ::fixy::HeapArray<int> const first = ::fixy::mint_heap_array_with<int>(
+        alloc, ::fixy::HeapCount<int>::expect_fits(reach, "the count of the test fits a layout"), value_of);
+    ::fixy::HeapArray<int> const second = ::fixy::mint_heap_array_with<int>(
+        alloc, ::fixy::HeapCount<int>::expect_fits(count, "the count of the test fits a layout"),
+        [](std::size_t position) noexcept { return static_cast<int>(100000 * (position % 7)); });
+    ::fixy::HeapArray<int> out = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<int>::expect_fits(count, "the count of the test fits a layout"), 0);
+    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<std::size_t>::expect_fits(rows, "the count of the test fits a layout"),
+        std::size_t{0});
     Sizes const dense{sizes.at(::fixy::index<1>()) * length, length, 1};
     auto const first_view =
         ::fixy::mint_strided_view(::fixy::View<int const>{first.view()}, sizes.view(), first_strides.view(), 0)

@@ -53,7 +53,8 @@ template <class Parts>
     ::fixy::Atomic<std::uint64_t> calls{0};
     ::fixy::Atomic<std::uint64_t> misplaced{0};
     auto [is_cut, storage] = ::fixy::with_region<Cells>(
-        ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{kElements}, std::size_t{0}),
+        ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::HeapCount<std::size_t>::constant<kElements>(),
+                                std::size_t{0}),
         [&ctx, &parts, count, &calls, &misplaced](auto region) noexcept {
             auto whole = spawn::mint_parallel_for_n(
                 ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 1 << 20}, std::move(region),
@@ -106,7 +107,9 @@ template <class Parts>
     BgCtx const ctx{eff::testing::bg()};
     ::fixy::Atomic<std::uint64_t> arrived{0};
     auto [is_whole, storage] = ::fixy::with_region<Cells>(
-        ::fixy::mint_heap_array(eff::testing::test().alloc, ::fixy::ElementCount{count}, std::size_t{0}),
+        ::fixy::mint_heap_array(
+            eff::testing::test().alloc,
+            ::fixy::HeapCount<std::size_t>::expect_fits(count, "the count of the test fits a layout"), std::size_t{0}),
         [&ctx, &parts, count, &arrived](auto region) noexcept {
             auto whole = spawn::mint_parallel_for_n(ctx, parts, ::fixy::concurrent::WorkBudget{.read_bytes = 64},
                                                     std::move(region), spawn::ShardCount{count}, spawn::reads(),

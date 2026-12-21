@@ -1061,18 +1061,20 @@ static void test_heap_buffer_round_trip() {
     const fed::FederationKey key = key_of(0x0F0F0F0F0F0F0F0FULL, 0xF0F0F0F0F0F0F0F0ULL, 5, 6);
     const auto alloc = ::foundation::effects::testing::test().alloc;
 
-    const ::fixy::HeapArray<std::byte> payload =
-        ::fixy::mint_heap_array_with<std::byte>(alloc, ::fixy::ElementCount{1024}, [](std::size_t position) noexcept {
+    const ::fixy::HeapArray<std::byte> payload = ::fixy::mint_heap_array_with<std::byte>(
+        alloc, ::fixy::HeapCount<std::byte>::constant<1024>(), [](std::size_t position) noexcept {
             const bool is_odd = position % 2 != 0;
             return is_odd ? std::byte{0xAA} : std::byte{0x55};
         });
 
-    auto [written, buf] =
-        ::fixy::with_mut(::fixy::mint_heap_array(
-                             alloc, ::fixy::ElementCount{fed::FEDERATION_HEADER_BYTES + payload.size()}, std::byte{0}),
-                         [&key, &payload](auto run) noexcept {
-                             return fed::serialize_federation_entry(std::move(run), key, payload.view());
-                         });
+    auto [written, buf] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(alloc,
+                                ::fixy::HeapCount<std::byte>::expect_fits(fed::FEDERATION_HEADER_BYTES + payload.size(),
+                                                                          "the count of the test fits a layout"),
+                                std::byte{0}),
+        [&key, &payload](auto run) noexcept {
+            return fed::serialize_federation_entry(std::move(run), key, payload.view());
+        });
     ASSERT_TRUE(written.is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, value_of(written) == buf.size());
 

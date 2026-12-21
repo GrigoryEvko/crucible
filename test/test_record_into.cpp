@@ -147,7 +147,8 @@ void test_full_log_records_the_op_with_no_index() {
 
     // No consumer releases the log, so the appends fill it.
     const ::fixy::HeapArray<crucible::TensorMeta> run = ::fixy::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{kFillRecords}, crucible::TensorMeta{});
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kFillRecords>(),
+        crucible::TensorMeta{});
     crucible::MetaRun const records = crucible::mint_checked_meta_run(run.view());
     log.with_producer([records](MetaLog::Producer& end) noexcept {
         for (uint32_t i = 0; i < MetaLog::DEFAULT_CAPACITY / kFillRecords; ++i)

@@ -7,7 +7,7 @@
 
 int main() {
     int const held = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                         ::foundation::core::ElementCount{4}, 0)
+                                                         ::foundation::core::HeapCount<int>::constant<4>(), 0)
                          .exchange(0, 1);
     return held;
 }

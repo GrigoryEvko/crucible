@@ -9,7 +9,7 @@
 
 int main() {
     ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<int>::constant<4>(), 0);
     auto [kept, back] = ::foundation::core::with_mut(std::move(array), [](auto out) noexcept { return out; });
     static_cast<void>(kept);
     static_cast<void>(back);

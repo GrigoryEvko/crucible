@@ -29,6 +29,7 @@ struct WritesNothing {
 
 int main() {
     auto tokens = ::foundation::core::mint_heap_array_written<HoldsToken>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{0}, WritesNothing{});
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<HoldsToken>::constant<0>(),
+        WritesNothing{});
     return static_cast<int>(tokens.size());
 }

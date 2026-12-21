@@ -1572,8 +1572,16 @@ template <class T, class Marker>
             std::meta::extract<std::size_t>(std::meta::template_arguments_of(std::meta::dealias(^^Bare))[1]);
         std::uint64_t count = 0;
         if (!detail::read_heap_count_<step, sizeof(Element), align>(cursor, count, fault)) return false;
+        // The count comes from the image, so a count past a layout of the
+        // element is a refusal of the image, and no end of the process.
+        Option<HeapCount<Element, align>> counted = HeapCount<Element, align>::check(count);
+        if (counted.is_none()) {
+            fault = fault_at_(DecodeRefusal::allocation_budget, cursor.offset);
+            return false;
+        }
         auto build = [](std::size_t /*position*/) noexcept { return Element{}; };
-        Bare array = mint_heap_array_with<Element, align>(allocation, ElementCount{count}, build);
+        Bare array = mint_heap_array_with<Element, align>(
+            allocation, std::move(counted).expect("the test above found a count of a layout"), build);
         // The decode writes each element in turn and returns at the first
         // fault, so it takes the keyed run of the new array.
         for (Element& element : frame_run_(ProtocolFrameKeyDoor::key_(), array)) {

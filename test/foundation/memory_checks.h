@@ -370,8 +370,8 @@ void check_lines_past_caches() noexcept {
     using ::foundation::os::MemoryLine;
     using ::foundation::os::PastCacheStores;
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    ::foundation::core::ElementCount const count{kStoredLines};
-    ::foundation::core::HeapArray<MemoryLine> source = ::foundation::core::mint_heap_array(alloc, count, MemoryLine{});
+    ::foundation::core::HeapArray<MemoryLine> source = ::foundation::core::mint_heap_array(
+        alloc, ::foundation::core::HeapCount<MemoryLine>::constant<kStoredLines>(), MemoryLine{});
     source = ::foundation::core::with_mut(std::move(source), [](auto run) noexcept {
         PastCacheStores stores{};
         std::uint64_t word = 1;
@@ -380,8 +380,8 @@ void check_lines_past_caches() noexcept {
             ++word;
         }
     });
-    ::foundation::core::HeapArray<MemoryLine> target =
-        ::foundation::core::mint_heap_array(alloc, count, MemoryLine{0xFFFFFFFFFFFFFFFFULL});
+    ::foundation::core::HeapArray<MemoryLine> target = ::foundation::core::mint_heap_array(
+        alloc, ::foundation::core::HeapCount<MemoryLine>::of(source), MemoryLine{0xFFFFFFFFFFFFFFFFULL});
     target = ::foundation::core::with_mut(std::move(target), [&source](auto run) noexcept {
         PastCacheStores stores{};
         auto read = source.view().begin();

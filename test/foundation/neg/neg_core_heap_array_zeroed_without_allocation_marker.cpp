@@ -6,6 +6,6 @@
 
 int main() {
     auto zeros = ::foundation::core::mint_heap_array_zeroed<int>(::foundation::effects::testing::test().io,
-                                                                 ::foundation::core::ElementCount{4});
+                                                                 ::foundation::core::HeapCount<int>::constant<4>());
     return static_cast<int>(zeros.size());
 }

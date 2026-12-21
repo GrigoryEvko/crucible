@@ -813,13 +813,20 @@ struct CacheScratch {
 // caches for each look-up, and n log n in the caches for the sort.
 [[nodiscard, gnu::noinline]] base_core::HeapArray<CacheGroup>
 probe_cache_table_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
-    CacheScratch caches{.slots = base_core::mint_heap_array(
-                            alloc, base_core::ElementCount{cpus.popcount() * kCacheIndexesPerCpu}, CacheGroup{})};
+    CacheScratch caches{
+        .slots = base_core::mint_heap_array(
+            alloc,
+            base_core::HeapCount<CacheGroup>::expect_fits(
+                cpus.popcount() * kCacheIndexesPerCpu, "the cache indexes of at most cpu_capacity CPUs fit a layout"),
+            CacheGroup{})};
     for (CpuIndex const cpu : cpus) {
         probe_caches_of_cpu_(root, cpus, cpu, caches, refusal);
     }
-    base_core::ElementCount const count{caches.count};
-    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(alloc, count, std::uint64_t{0});
+    base_core::HeapArray<std::uint64_t> keys =
+        base_core::mint_heap_array(alloc,
+                                   base_core::HeapCount<std::uint64_t>::expect_fits(
+                                       caches.count, "the caches of at most cpu_capacity CPUs fit a layout"),
+                                   std::uint64_t{0});
     for (std::size_t position = 0; position < caches.count; ++position) {
         CacheGroup const& group = *caches.slots.view().get(position).expect("the scratch holds count caches");
         std::uint64_t const first = group.cpus.first().map([](CpuIndex cpu) noexcept { return cpu.raw(); }).value_or(0);
@@ -827,14 +834,19 @@ probe_cache_table_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpu
                                | (std::uint64_t{static_cast<std::uint16_t>(group.kind)} << 32) | (first << 16)
                                | position);
     }
-    base_core::HeapArray<std::uint64_t> scratch = base_core::mint_heap_array(alloc, count, std::uint64_t{0});
+    base_core::HeapArray<std::uint64_t> scratch =
+        base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint64_t>::of(keys), std::uint64_t{0});
     keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
         scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
             base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
                 .expect("a sort of the keys with a scratch of the same count");
         });
     });
-    base_core::HeapArray<CacheGroup> table = base_core::mint_heap_array(alloc, count, CacheGroup{});
+    base_core::HeapArray<CacheGroup> table =
+        base_core::mint_heap_array(alloc,
+                                   base_core::HeapCount<CacheGroup>::expect_fits(
+                                       caches.count, "the caches of at most cpu_capacity CPUs fit a layout"),
+                                   CacheGroup{});
     std::size_t position = 0;
     for (std::uint64_t const key : keys.view()) {
         table.set(position, *caches.slots.view().get(key & 0xFFFF).expect("a key holds the position of its read"));
@@ -935,8 +947,10 @@ struct PackageTable {
     // A slot of no CPU holds kNoKey, which sorts after each key: a package id
     // is below 2^31, so a key is below 2^63.
     constexpr std::uint64_t kNoKey = ~std::uint64_t{0};
-    base_core::ElementCount const count{cpus.popcount()};
-    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(alloc, count, kNoKey);
+    base_core::HeapArray<std::uint64_t> keys = base_core::mint_heap_array(
+        alloc,
+        base_core::HeapCount<std::uint64_t>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
+        kNoKey);
     std::size_t filled = 0;
     for (CpuIndex const cpu : cpus) {
         Value const core_text =
@@ -953,7 +967,8 @@ struct PackageTable {
         keys.set(filled, (package_id << 32) | static_cast<std::uint32_t>(core.value));
         ++filled;
     }
-    base_core::HeapArray<std::uint64_t> scratch = base_core::mint_heap_array(alloc, count, kNoKey);
+    base_core::HeapArray<std::uint64_t> scratch =
+        base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint64_t>::of(keys), kNoKey);
     keys = base_core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
         scratch = base_core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
             base_core::sort_stably(std::move(elements), std::move(room), base_core::Ascending{})
@@ -1009,8 +1024,10 @@ struct L3Groups {
 // caches.
 [[nodiscard, gnu::noinline]] L3Groups l3_groups_of_(Alloc alloc, base_core::View<CacheGroup const> caches,
                                                     AffinityMask const& cpus, PackageTable& table) noexcept {
-    L3Groups groups{.slots =
-                        base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{})};
+    L3Groups groups{.slots = base_core::mint_heap_array(alloc,
+                                                        base_core::HeapCount<AffinityMask>::expect_fits(
+                                                            cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
+                                                        AffinityMask{})};
     for (CacheGroup const& cache : caches) {
         if (cache.level != CacheLevel{3} || cache.kind == CacheKind::Instruction) continue;
         if (groups.count == groups.slots.size()) break;
@@ -1018,7 +1035,10 @@ struct L3Groups {
         ++groups.count;
     }
     base_core::HeapArray<std::uint8_t> is_placed =
-        base_core::mint_heap_array(alloc, base_core::ElementCount{groups.count}, std::uint8_t{0});
+        base_core::mint_heap_array(alloc,
+                                   base_core::HeapCount<std::uint8_t>::expect_fits(
+                                       groups.count, "the L3 groups of at most cpu_capacity CPUs fit a layout"),
+                                   std::uint8_t{0});
     for (CpuIndex const cpu : cpus) {
         std::size_t position = 0;
         for (AffinityMask const& group : groups.slots.view()) {
@@ -1056,9 +1076,17 @@ struct NumaTables {
     std::size_t const count = nodes.size();
     if (count == 0) return tables;
 
-    tables.node_ids = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, NumaNodeId::constant<0>());
-    tables.cores_on_node = base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
-    tables.distance = base_core::mint_heap_array(alloc, base_core::ElementCount{count * count}, kRemoteDistance);
+    tables.node_ids = base_core::mint_heap_array(
+        alloc, base_core::HeapCount<NumaNodeId>::expect_fits(count, "at most kMaxNumaNodes nodes fit a layout"),
+        NumaNodeId::constant<0>());
+    tables.cores_on_node = base_core::mint_heap_array(
+        alloc, base_core::HeapCount<AffinityMask>::expect_fits(count, "at most kMaxNumaNodes nodes fit a layout"),
+        AffinityMask{});
+    tables.distance =
+        base_core::mint_heap_array(alloc,
+                                   base_core::HeapCount<NumaDistance>::expect_fits(
+                                       count * count, "the distances of at most kMaxNumaNodes nodes fit a layout"),
+                                   kRemoteDistance);
 
     std::size_t position = 0;
     for (std::uint8_t const node : nodes.view()) {
@@ -1130,8 +1158,12 @@ struct CoreTable {
 [[nodiscard, gnu::noinline]] CoreTable probe_cores_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus,
                                                     ListRefusal& refusal) noexcept {
     CoreTable table{
-        .masks = base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{}),
-        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot),
+        .masks = base_core::mint_heap_array(
+            alloc,
+            base_core::HeapCount<AffinityMask>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
+            AffinityMask{}),
+        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
+                                                  CpuFacts::kNoSlot),
     };
     for (CpuIndex const cpu : cpus) {
         AffinityMask const self = ::foundation::algebra::lattices::mask_of_cpu(cpu).value_or(AffinityMask{});
@@ -1198,8 +1230,12 @@ enum class ListReaders : std::uint8_t {
                                                                ListReaders readers, ListRefusal& refusal) noexcept {
     bool const needs_cluster = readers == ListReaders::Clustered;
     ListedGroups groups{
-        .masks = base_core::mint_heap_array(alloc, base_core::ElementCount{cpus.popcount()}, AffinityMask{}),
-        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot),
+        .masks = base_core::mint_heap_array(
+            alloc,
+            base_core::HeapCount<AffinityMask>::expect_fits(cpus.popcount(), "at most cpu_capacity CPUs fit a layout"),
+            AffinityMask{}),
+        .slot_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
+                                                  CpuFacts::kNoSlot),
     };
     for (CpuIndex const cpu : cpus) {
         if (is_slotted(groups.slot_of_cpu, cpu)) continue;
@@ -1222,8 +1258,9 @@ enum class ListReaders : std::uint8_t {
 // The first count masks of a table as an array of their own.
 [[nodiscard]] base_core::HeapArray<AffinityMask> first_masks(Alloc alloc, base_core::View<AffinityMask const> masks,
                                                              std::size_t count) noexcept {
-    base_core::HeapArray<AffinityMask> kept =
-        base_core::mint_heap_array(alloc, base_core::ElementCount{count}, AffinityMask{});
+    base_core::HeapArray<AffinityMask> kept = base_core::mint_heap_array(
+        alloc, base_core::HeapCount<AffinityMask>::expect_fits(count, "at most cpu_capacity masks fit a layout"),
+        AffinityMask{});
     std::size_t position = 0;
     for (AffinityMask const& mask : masks) {
         if (position == count) break;
@@ -1249,7 +1286,7 @@ enum class ListReaders : std::uint8_t {
 [[nodiscard, gnu::noinline]] base_core::HeapArray<CpuTraits>
 probe_traits_(Alloc alloc, PathBuilder const& root, AffinityMask const& cpus, ListRefusal& refusal) noexcept {
     base_core::HeapArray<CpuTraits> traits =
-        base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuTraits{});
+        base_core::mint_heap_array(alloc, base_core::HeapCount<CpuTraits>::constant<cpu_capacity>(), CpuTraits{});
     AffinityMask const performance = cpus_of_file(PathBuilder{root}.add("/devices/cpu_core/cpus"), refusal);
     AffinityMask const efficiency = cpus_of_file(PathBuilder{root}.add("/devices/cpu_atom/cpus"), refusal);
     for (CpuIndex const cpu : cpus) {
@@ -1336,7 +1373,8 @@ struct CpuMap {
 // the position of the group of the CPU, or kNoSlot.  Complexity: linear in
 // the CPUs of the groups.
 [[nodiscard]] SlotOfCpu slots_of_groups(Alloc alloc, base_core::View<AffinityMask const> groups) noexcept {
-    SlotOfCpu slots = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot);
+    SlotOfCpu slots = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(),
+                                                 CpuFacts::kNoSlot);
     std::uint16_t position = 0;
     for (AffinityMask const& group : groups) {
         for (CpuIndex const cpu : group) {
@@ -1377,8 +1415,10 @@ template <class Slot>
 // nothing.  Complexity: linear in the CPUs.
 [[nodiscard]] LevelOrder level_order_of(Alloc alloc, base_core::View<CpuFacts const> facts,
                                         AffinityMask const& cpus) noexcept {
-    SlotOfCpu node_of_l3 = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts::kNoSlot);
-    SlotOfCpu l3_of_node = base_core::mint_heap_array(alloc, base_core::ElementCount{kMaxNumaNodes}, CpuFacts::kNoSlot);
+    SlotOfCpu node_of_l3 = base_core::mint_heap_array(
+        alloc, base_core::HeapCount<std::uint16_t>::constant<cpu_capacity>(), CpuFacts::kNoSlot);
+    SlotOfCpu l3_of_node = base_core::mint_heap_array(
+        alloc, base_core::HeapCount<std::uint16_t>::constant<kMaxNumaNodes>(), CpuFacts::kNoSlot);
     bool is_l3_in_node = true;
     bool is_node_in_l3 = true;
     for (CpuIndex const cpu : cpus) {
@@ -1406,7 +1446,8 @@ template <class Slot>
                                                    base_core::View<AffinityMask const> cores_on_node,
                                                    PackageTable& table, AffinityMask const& isolated,
                                                    AffinityMask const& nohz_full) noexcept {
-    CpuMap map{.facts = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, CpuFacts{})};
+    CpuMap map{.facts = base_core::mint_heap_array(alloc, base_core::HeapCount<CpuFacts>::constant<cpu_capacity>(),
+                                                   CpuFacts{})};
     SlotOfCpu const l3_of = slots_of_groups(alloc, l3_groups);
     SlotOfCpu const node_position_of = slots_of_groups(alloc, cores_on_node);
     for (CpuIndex const cpu : cpus) {
@@ -1462,17 +1503,18 @@ Topology::Topology(::foundation::effects::cap::Alloc alloc, ::foundation::effect
     // One node with id 0, the conventional distance from a node to itself,
     // and the first CPUs of the host, as many as a mask holds.
     std::size_t const last_cpu = ::foundation::core::min(cores_, AffinityMask::kBits) - 1;
-    numa_node_ids_ = mint_heap_array(alloc, ElementCount{1}, NumaNodeId::constant<0>());
+    numa_node_ids_ = mint_heap_array(alloc, HeapCount<NumaNodeId>::constant<1>(), NumaNodeId::constant<0>());
     cores_on_node_ =
-        mint_heap_array(alloc, ElementCount{1},
+        mint_heap_array(alloc, HeapCount<AffinityMask>::constant<1>(),
                         AffinityMask::range(0, ::foundation::core::narrow<std::uint16_t>(last_cpu).value_or(0)));
-    numa_distance_ = mint_heap_array(alloc, ElementCount{1}, topology_detail::kLocalDistance);
+    numa_distance_ = mint_heap_array(alloc, HeapCount<NumaDistance>::constant<1>(), topology_detail::kLocalDistance);
 
     // The fallback map: the CPUs of the one fallback node, with that node as
     // their one fact.
     online_ = *cores_on_node_.view().get(0).expect("the fallback holds one node");
     present_ = online_;
-    facts_ = mint_heap_array(alloc, ElementCount{::foundation::algebra::lattices::cpu_capacity}, CpuFacts{});
+    facts_ = mint_heap_array(alloc, HeapCount<CpuFacts>::constant<::foundation::algebra::lattices::cpu_capacity>(),
+                             CpuFacts{});
     for (CpuIndex const cpu : online_) {
         facts_.set(cpu.raw(), CpuFacts{none, none, none, Option<NumaNodeId>::some(NumaNodeId::constant<0>()),
                                        Isolation::Shared, Tick::Periodic});
@@ -1694,7 +1736,8 @@ void Topology::probe_linux_(::foundation::effects::cap::Alloc alloc, ::foundatio
     PackageTable table{
         .slots = packages_,
         .root = root,
-        .id_of_cpu = base_core::mint_heap_array(alloc, base_core::ElementCount{cpu_capacity}, kUnreadPackage),
+        .id_of_cpu = base_core::mint_heap_array(alloc, base_core::HeapCount<std::uint32_t>::constant<cpu_capacity>(),
+                                                kUnreadPackage),
     };
     const std::size_t physical_cores = count_cores_and_packages_(alloc, root, cpus, table);
     L3Groups groups = l3_groups_of_(alloc, caches.view(), cpus, table);
@@ -1853,14 +1896,16 @@ StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& 
     std::size_t const count = known.popcount();
 
     // The keys of the workers, sorted, give the order.
-    HeapArray<std::uint64_t> keys = mint_heap_array(alloc, ElementCount{count}, std::uint64_t{0});
+    HeapArray<std::uint64_t> keys = mint_heap_array(
+        alloc, HeapCount<std::uint64_t>::expect_fits(count, "at most cpu_capacity workers fit a layout"),
+        std::uint64_t{0});
     std::size_t filled = 0;
     for (CpuIndex const cpu : known) {
         CpuFacts const facts = topology.facts_of(cpu).expect("a CPU of the online CPUs has facts");
         keys.set(filled, key_of(fields_of(facts, topology.level_order()), cpu));
         ++filled;
     }
-    HeapArray<std::uint64_t> scratch = mint_heap_array(alloc, ElementCount{count}, std::uint64_t{0});
+    HeapArray<std::uint64_t> scratch = mint_heap_array(alloc, HeapCount<std::uint64_t>::of(keys), std::uint64_t{0});
     keys = ::foundation::core::with_mut(std::move(keys), [&scratch](auto elements) noexcept {
         scratch = ::foundation::core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
             ::foundation::core::sort_stably(std::move(elements), std::move(room), ::foundation::core::Ascending{})
@@ -1869,10 +1914,12 @@ StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& 
     });
 
     ring_names_ = ring_names_of(topology.level_order());
-    order_ = mint_heap_array(alloc, ElementCount{count}, CpuIndex{0});
-    position_of_cpu_ =
-        mint_heap_array(alloc, ElementCount{::foundation::algebra::lattices::cpu_capacity}, CpuFacts::kNoSlot);
-    HeapArray<LevelFields> fields = mint_heap_array(alloc, ElementCount{count}, LevelFields{});
+    order_ = mint_heap_array(
+        alloc, HeapCount<CpuIndex>::expect_fits(count, "at most cpu_capacity workers fit a layout"), CpuIndex{0});
+    position_of_cpu_ = mint_heap_array(
+        alloc, HeapCount<std::uint16_t>::constant<::foundation::algebra::lattices::cpu_capacity>(), CpuFacts::kNoSlot);
+    HeapArray<LevelFields> fields = mint_heap_array(
+        alloc, HeapCount<LevelFields>::expect_fits(count, "at most cpu_capacity workers fit a layout"), LevelFields{});
     std::size_t position = 0;
     for (std::uint64_t const key : keys.view()) {
         CpuIndex const cpu{wrapping_narrow<std::uint32_t>(key & ((std::uint64_t{1} << kCpuBits) - 1))};
@@ -1886,7 +1933,8 @@ StealOrder::StealOrder(::foundation::effects::cap::Alloc alloc, Topology const& 
     // it that share each level up to that one.  The low ends come from a walk
     // up the order, and the high ends from a walk down it.  Rings run from the
     // core, level 3, to the package, level 0, and the last ring is all.
-    rings_ = mint_heap_array(alloc, ElementCount{count}, StealRings{});
+    rings_ = mint_heap_array(
+        alloc, HeapCount<StealRings>::expect_fits(count, "at most cpu_capacity workers fit a layout"), StealRings{});
     View<LevelFields const> const all = fields.view();
     for (std::size_t level = 0; level < kLevelCount; ++level) {
         Index<steal_ring_count> const ring =

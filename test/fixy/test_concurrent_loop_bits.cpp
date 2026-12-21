@@ -59,8 +59,9 @@ void test_sums_and_scans_for_each_count(WideHost const& host) {
     HeapArray<float> const drawn = tree::draw_floats(256 * kGrain + 7, 0x7B1A0001u);
     View<float const> const run{drawn.view()};
     float const single = ::fixy::sum_by_tree(run);
-    HeapArray<float> single_scan =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{run.size()}, 0.0f);
+    HeapArray<float> single_scan = ::foundation::core::mint_heap_array(
+        tree::test_alloc(),
+        ::foundation::core::HeapCount<float>::expect_fits(run.size(), "the count of the test fits a layout"), 0.0f);
     single_scan = ::foundation::core::with_mut(std::move(single_scan), [run](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_inclusive_sums(run, std::move(out)).is_ok());
     });
@@ -68,8 +69,9 @@ void test_sums_and_scans_for_each_count(WideHost const& host) {
         auto const parts = tree::independent_ranges(host, ranges);
         float const parallel = ::fixy::concurrent::sum_by_tree_in_parallel(ctx, parts, tree::test_alloc(), run);
         CRUCIBLE_TEST_ASSERT(kTest, tree::same_bits(parallel, single));
-        HeapArray<float> scanned =
-            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{run.size()}, 0.0f);
+        HeapArray<float> scanned = ::foundation::core::mint_heap_array(
+            tree::test_alloc(),
+            ::foundation::core::HeapCount<float>::expect_fits(run.size(), "the count of the test fits a layout"), 0.0f);
         scanned = ::foundation::core::with_mut(std::move(scanned), [&ctx, &parts, run](auto out) noexcept {
             CRUCIBLE_TEST_ASSERT(
                 kTest, ::fixy::concurrent::scan_sums_in_parallel(
@@ -121,7 +123,7 @@ void test_reduces_under_drawn_spins(WideHost const& host) {
     std::uint32_t mismatches = 0;
     for (std::uint32_t round = 0; round < 100; ++round) {
         HeapArray<std::uint64_t> const drawn = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-            tree::test_alloc(), ::foundation::core::ElementCount{9 * kGrain + 7},
+            tree::test_alloc(), ::foundation::core::HeapCount<std::uint64_t>::constant<9 * kGrain + 7>(),
             [&stream](std::size_t) noexcept { return stream.next_wide(); });
         View<std::uint64_t const> const run{drawn.view()};
         std::uint64_t const single =

@@ -198,7 +198,7 @@ constexpr int kStartsPerThread = 16;
     int passed = 0;
     for (int round = 0; round < kStartsPerThread; ++round) {
         ::fixy::HeapArray<std::byte> const churn =
-            ::fixy::mint_heap_array(kCtx.cap().alloc, ::fixy::ElementCount{4096}, std::byte{0x5A});
+            ::fixy::mint_heap_array(kCtx.cap().alloc, ::fixy::HeapCount<std::byte>::constant<4096>(), std::byte{0x5A});
         auto const ran = run_program("/usr/bin/true", fp::ProgramArguments{}, fp::ProgramEnvironment{});
         if (has_output(ran, "") && churn.size() == 4096) ++passed;
     }

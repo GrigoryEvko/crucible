@@ -331,8 +331,11 @@ int main() {
         // heap at the alignment of 256 bytes.  The pool keeps the addresses
         // until its destroy, so the pool lives in the frame of the run, and
         // no address outlives the frame.
-        ::fixy::HeapArray<unsigned char, 256> ext_bytes = ::fixy::mint_heap_array<unsigned char, 256>(
-            test.alloc, ::fixy::ElementCount{size_t{N_EXT} * 256}, static_cast<unsigned char>(0));
+        ::fixy::HeapArray<unsigned char, 256> ext_bytes =
+            ::fixy::mint_heap_array<unsigned char, 256>(test.alloc,
+                                                        ::fixy::HeapCount<unsigned char, 256>::expect_fits(
+                                                            size_t{N_EXT} * 256, "the count of the test fits a layout"),
+                                                        static_cast<unsigned char>(0));
         bench::Report r{};
         ext_bytes = ::fixy::with_mut(std::move(ext_bytes), [&r, &plan_read](auto buffers) noexcept {
             PoolAllocator pool;

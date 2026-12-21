@@ -24,9 +24,11 @@ public:
     // A buffer that holds the bytes of seed, with room for room more bytes.
     EditBuffer(::fixy::View<std::byte const> seed, ::fixy::ByteCount room) noexcept
         : front_{::fixy::mint_heap_array_zeroed<std::byte>(
-              test_alloc(), ::fixy::ElementCount{::fixy::strict_add(seed.size(), room.raw())})},
+              test_alloc(), ::fixy::HeapCount<std::byte>::expect_fits(::fixy::strict_add(seed.size(), room.raw()),
+                                                                      "the count of the test fits a layout"))},
           back_{::fixy::mint_heap_array_zeroed<std::byte>(
-              test_alloc(), ::fixy::ElementCount{::fixy::strict_add(seed.size(), room.raw())})},
+              test_alloc(), ::fixy::HeapCount<std::byte>::expect_fits(::fixy::strict_add(seed.size(), room.raw()),
+                                                                      "the count of the test fits a layout"))},
           count_{seed.size()} {
         front_ = ::fixy::with_mut(std::move(front_), [seed](auto run) noexcept {
             ::fixy::copy(::fixy::take_window(std::move(run), 0, seed.size()).expect("the buffer holds the seed"), seed)

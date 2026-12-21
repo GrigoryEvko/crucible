@@ -24,7 +24,7 @@ struct Slots {
 
 int main() {
     auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                       ::foundation::core::ElementCount{4}, 0);
+                                                       ::foundation::core::HeapCount<int>::constant<4>(), 0);
     auto kept = ::fixy::with_region<Slots>(std::move(storage), [](auto region) noexcept {
         using Brand = typename decltype(region)::brand_type;
         return ::foundation::core::Record{Brand{}, std::move(region)};

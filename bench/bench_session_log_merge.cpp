@@ -59,7 +59,7 @@ void fill_log(s::SessionEventLog& log, std::size_t log_place) noexcept {
 // The logs of one set.
 [[nodiscard]] ::fixy::HeapArray<s::SessionEventLog> build_logs(std::size_t log_count) noexcept {
     ::fixy::HeapArray<s::SessionEventLog> logs = ::fixy::mint_heap_array_with<s::SessionEventLog>(
-        kAlloc, ::fixy::ElementCount{log_count},
+        kAlloc, ::fixy::HeapCount<s::SessionEventLog>::expect_fits(log_count, "the count of the test fits a layout"),
         [](std::size_t place) noexcept { return s::SessionEventLog{s::SessionTagId{place + 1}}; });
     for (std::size_t place = 0; place < log_count; ++place) {
         logs.with_element(
@@ -73,7 +73,7 @@ void fill_log(s::SessionEventLog& log, std::size_t log_place) noexcept {
 [[nodiscard]] ::fixy::HeapArray<Prefix> prefixes_of(::fixy::HeapArray<s::SessionEventLog> const& logs
                                                     CRUCIBLE_LIFETIMEBOUND) noexcept {
     return ::fixy::mint_heap_array_with<Prefix>(
-        kAlloc, ::fixy::ElementCount{logs.size()},
+        kAlloc, ::fixy::HeapCount<Prefix>::expect_fits(logs.size(), "the count of the test fits a layout"),
         [&logs](std::size_t place) noexcept { return logs.get(place).expect("a log of the set")->events(); });
 }
 void prefixes_of(::fixy::HeapArray<s::SessionEventLog> const&&) =
@@ -85,10 +85,12 @@ void prefixes_of(::fixy::HeapArray<s::SessionEventLog> const&&) =
     std::size_t total = 0;
     for (Prefix const& log : logs)
         total += log.size();
-    ::fixy::HeapArray<std::size_t> next =
-        ::fixy::mint_heap_array(kAlloc, ::fixy::ElementCount{logs.size()}, std::size_t{0});
-    ::fixy::HeapArray<s::SessionEvent> events =
-        ::fixy::mint_heap_array(kAlloc, ::fixy::ElementCount{total}, s::SessionEvent::close(s::no_role, s::no_role));
+    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(
+        kAlloc, ::fixy::HeapCount<std::size_t>::expect_fits(logs.size(), "the count of the test fits a layout"),
+        std::size_t{0});
+    ::fixy::HeapArray<s::SessionEvent> events = ::fixy::mint_heap_array(
+        kAlloc, ::fixy::HeapCount<s::SessionEvent>::expect_fits(total, "the count of the test fits a layout"),
+        s::SessionEvent::close(s::no_role, s::no_role));
     for (std::size_t place = 0; place < total; ++place) {
         std::size_t chosen = logs.size();
         s::StepId least{std::uint64_t{0}};
@@ -146,7 +148,7 @@ constexpr std::size_t kWideBytes = kWideEvents * sizeof(s::SessionEvent);
 [[nodiscard]] bench::Report build_output_row() {
     return output_row(::fixy::TextView{"output of 224 logs: build of the array, no merge"}).measure([] {
         ::fixy::HeapArray<s::SessionEvent> const built = ::fixy::mint_heap_array_with<s::SessionEvent>(
-            kAlloc, ::fixy::ElementCount{kWideEvents},
+            kAlloc, ::fixy::HeapCount<s::SessionEvent>::constant<kWideEvents>(),
             [](std::size_t) noexcept { return s::SessionEvent::close(s::no_role, s::no_role); });
         bench::do_not_optimize(built.size());
     });

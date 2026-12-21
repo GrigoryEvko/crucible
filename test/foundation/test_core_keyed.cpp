@@ -244,7 +244,7 @@ void test_nest_of_five() {
 void test_heap_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{
-        core::mint_heap_array(alloc, core::ElementCount{4}, std::uint64_t{1})};
+        core::mint_heap_array(alloc, core::HeapCount<std::uint64_t>::constant<4>(), std::uint64_t{1})};
     int const steps = words.with_element(
         2,
         [](std::uint64_t& word) noexcept {
@@ -269,7 +269,7 @@ void test_heap_array() {
     CRUCIBLE_FATAL_INVARIANT(words.read(2).expect("the holder holds four words") == 17 && words.read(4).is_none());
     words.fill(3);
     CRUCIBLE_FATAL_INVARIANT(words.read(0).expect("the holder holds four words") == 3);
-    words.replace(core::mint_heap_array(alloc, core::ElementCount{1}, std::uint64_t{2}));
+    words.replace(core::mint_heap_array(alloc, core::HeapCount<std::uint64_t>::constant<1>(), std::uint64_t{2}));
     CRUCIBLE_FATAL_INVARIANT(words.read(0).expect("the fresh array holds one word") == 2 && words.read(1).is_none());
     core::HeapArray<std::uint64_t> const given = words.take();
     CRUCIBLE_FATAL_INVARIANT(given.size() == 1 && words.size() == 0);
@@ -519,9 +519,9 @@ void test_replace_and_take() {
     struct ItemsBrand final {};
     {
         core::Keyed<core::HeapArray<Counted>, ItemsBrand> items{
-            core::mint_heap_array(alloc, core::ElementCount{3}, Counted{1})};
+            core::mint_heap_array(alloc, core::HeapCount<Counted>::constant<3>(), Counted{1})};
         CRUCIBLE_FATAL_INVARIANT(live_counted == 3);
-        items.replace(core::mint_heap_array(alloc, core::ElementCount{2}, Counted{2}));
+        items.replace(core::mint_heap_array(alloc, core::HeapCount<Counted>::constant<2>(), Counted{2}));
         CRUCIBLE_FATAL_INVARIANT(live_counted == 2 && items.size() == 2);
         int const fresh_label = items.with_view([](core::View<Counted const> run) noexcept {
             return run.get(1).expect("the fresh array holds two items")->label();
@@ -529,7 +529,7 @@ void test_replace_and_take() {
         CRUCIBLE_FATAL_INVARIANT(fresh_label == 2);
         core::HeapArray<Counted> const given = items.take();
         CRUCIBLE_FATAL_INVARIANT(items.size() == 0 && given.size() == 2 && live_counted == 2);
-        items.replace(core::mint_heap_array(alloc, core::ElementCount{4}, Counted{3}));
+        items.replace(core::mint_heap_array(alloc, core::HeapCount<Counted>::constant<4>(), Counted{3}));
         int const label =
             items.with_element(0, [](Counted& item) noexcept { return item.label(); }, [] noexcept { return 0; });
         CRUCIBLE_FATAL_INVARIANT(label == 3 && live_counted == 6);
@@ -552,7 +552,7 @@ void test_typed_callable_in_a_body() {
         slot = 1;
     });
     core::Keyed<core::HeapArray<std::uint32_t>, WordsBrand> words{
-        core::mint_heap_array(alloc, core::ElementCount{4}, std::uint32_t{0})};
+        core::mint_heap_array(alloc, core::HeapCount<std::uint32_t>::constant<4>(), std::uint32_t{0})};
     words.with_element(
         2,
         [&count_call](std::uint32_t& slot) noexcept {
@@ -576,7 +576,7 @@ void test_data_address_column() {
         ::foundation::mint_aligned_bytes_zeroed(alloc, ::foundation::alloc::BlockBytes<64>::constant<64>());
     Address const address = core::mint_run_address(pool.view(), 4);
     core::Keyed<core::HeapArray<Address>, ColumnBrand> column{
-        core::mint_heap_array(alloc, core::ElementCount{4}, Address{})};
+        core::mint_heap_array(alloc, core::HeapCount<Address>::constant<4>(), Address{})};
     column.with_element(1, [address](Address& slot) noexcept { slot = address; }, [] noexcept {});
     CRUCIBLE_FATAL_INVARIANT(address.is_some() && column.read(1).expect("the column holds four slots") == address);
     // The value doors copy an element that holds an address of the pool.  The
@@ -594,7 +594,7 @@ void test_data_address_column() {
 void test_value_doors() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{
-        core::mint_heap_array(alloc, core::ElementCount{4}, std::uint64_t{1})};
+        core::mint_heap_array(alloc, core::HeapCount<std::uint64_t>::constant<4>(), std::uint64_t{1})};
     words.write(2, 9);
     std::uint64_t const copied = words.read(2).expect("the holder holds four words");
     words.write(2, 11);
@@ -651,8 +651,9 @@ void test_write_past_the_count(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{core::mint_heap_array(
-                ::foundation::effects::testing::test().alloc, core::ElementCount{4}, std::uint64_t{1})};
+            core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{
+                core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                      core::HeapCount<std::uint64_t>::constant<4>(), std::uint64_t{1})};
             words.write(4, 2);
         },
         core::TextView{"an exchange at the position 4 of a HeapArray of 4 elements"});

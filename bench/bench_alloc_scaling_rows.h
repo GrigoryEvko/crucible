@@ -554,7 +554,10 @@ struct BaseAdapter {
     template <BlockAlignment Align>
     [[nodiscard, gnu::always_inline]] static Written<Align> allocate_written(ByteCount bytes, Stamp stamp) noexcept {
         return ::fixy::mint_heap_array<std::uint8_t, alignment_bytes(Align)>(
-            bench_alloc(), ::fixy::ElementCount{bytes.raw()}, byte_of(stamp));
+            bench_alloc(),
+            ::fixy::HeapCount<std::uint8_t, alignment_bytes(Align)>::expect_fits(bytes.raw(),
+                                                                                 "the count of the test fits a layout"),
+            byte_of(stamp));
     }
 
     // Writes the first byte of the block kRewrites times, through one
@@ -1150,7 +1153,8 @@ using Mailboxes = ::fixy::HeapArray<Mailbox<Item>, 64>;
 template <class Item>
 [[nodiscard]] Mailboxes<Item> mint_mailboxes(ThreadCount threads) noexcept {
     return ::fixy::mint_heap_array_with<Mailbox<Item>, 64>(
-        bench_alloc(), ::fixy::ElementCount{threads.raw()},
+        bench_alloc(),
+        ::fixy::HeapCount<Mailbox<Item>, 64>::expect_fits(threads.raw(), "the count of the test fits a layout"),
         [](std::size_t /*position*/) noexcept { return Mailbox<Item>{}; });
 }
 
@@ -1461,7 +1465,7 @@ struct Sh6bench {
     struct Shared {};
     struct Local {
         ::fixy::HeapArray<::fixy::Option<Block>> blocks = ::fixy::mint_heap_array_with<::fixy::Option<Block>>(
-            bench_alloc(), ::fixy::ElementCount{kBlocks},
+            bench_alloc(), ::fixy::HeapCount<::fixy::Option<Block>>::template constant<kBlocks>(),
             [](std::size_t /*position*/) noexcept { return ::fixy::Option<Block>{}; });
         Tally tally{};
     };
@@ -2475,7 +2479,9 @@ struct RoundWorkload {
         ::fixy::Box<Shared> shared = ::fixy::mint_box<Shared>(bench_alloc());
         return ::fixy::with_mut(std::move(shared), [threads](Shared& held) noexcept {
             held.banks = ::fixy::mint_heap_array_with<BankCell>(
-                bench_alloc(), ::fixy::ElementCount{2 * std::size_t{threads.raw()}},
+                bench_alloc(),
+                ::fixy::HeapCount<BankCell>::expect_fits(2 * std::size_t{threads.raw()},
+                                                         "the count of the test fits a layout"),
                 [](std::size_t /*position*/) noexcept { return BankCell{}; });
             held.threads = threads;
         });

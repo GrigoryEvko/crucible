@@ -6,7 +6,7 @@
 
 int main() {
     auto elements = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                        ::foundation::core::ElementCount{4}, 1)
+                                                        ::foundation::core::HeapCount<int>::constant<4>(), 1)
                         .view();
     return static_cast<int>(elements.size());
 }

@@ -1729,7 +1729,8 @@ struct CopiedRegion {
     for (const auto& plan : region.plan) {
         copied.slot_count = plan->num_slots();
         copied.has_plan = true;
-        is_external = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{copied.slot_count}, uint8_t{0});
+        is_external =
+            ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(copied.slot_count), uint8_t{0});
         for (crucible::TensorSlot const& slot : plan->slots.view()) {
             if (slot.is_external && slot.slot_id.raw() < copied.slot_count)
                 is_external.set(slot.slot_id.raw(), uint8_t{1});
@@ -1744,7 +1745,9 @@ struct CopiedRegion {
     const auto ops = region.ops.view();
     std::size_t next = 0;
     copied.ops = ::fixy::mint_heap_array_with<RecordedOpPod>(
-        alloc, ::fixy::ElementCount{top_count}, [&ops, &next, &is_external](std::size_t /*position*/) noexcept {
+        alloc,
+        ::fixy::HeapCount<RecordedOpPod>::expect_fits(top_count, "the top ops of a region are fewer than its ops"),
+        [&ops, &next, &is_external](std::size_t /*position*/) noexcept {
             while (!(*ops.get(next).expect("a top op follows the cursor")).depth.is_top())
                 ++next;
             crucible::TraceEntry const& op = *ops.get(next).expect("the cursor names a top op");
@@ -1753,7 +1756,9 @@ struct CopiedRegion {
         });
     std::size_t nested_next = 0;
     copied.nested = ::fixy::mint_heap_array_with<RecordedOpPod>(
-        alloc, ::fixy::ElementCount{ops.size() - top_count},
+        alloc,
+        ::fixy::HeapCount<RecordedOpPod>::expect_fits(ops.size() - top_count,
+                                                      "the nested ops of a region are fewer than its ops"),
         [&ops, &nested_next, &is_external](std::size_t /*position*/) noexcept {
             while ((*ops.get(nested_next).expect("a nested op follows the cursor")).depth.is_top())
                 ++nested_next;
@@ -2296,12 +2301,14 @@ template <class LiveKeyOf, class StorageAt, class FactsAt>
     uint32_t input_total = 0;
     for (RecordedOpPod const& pod : region.ops)
         input_total += pod.num_inputs;
-    BoundSources bound{.sources = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{input_total}, SlotSource{}),
-                       .count = 0};
+    BoundSources bound{
+        .sources = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total), SlotSource{}),
+        .count = 0};
     ::fixy::HeapArray<uint8_t> is_held =
-        ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{region.slot_count}, uint8_t{0});
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(region.slot_count), uint8_t{0});
     const uint32_t n_args = n_tensors - n_bound;
-    ::fixy::HeapArray<uint8_t> is_arg_used = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{n_args}, uint8_t{0});
+    ::fixy::HeapArray<uint8_t> is_arg_used =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
     for (RecordedOpPod const& pod : region.ops) {
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
             // A wrapped number has no slot: the kernel holds its value.
@@ -2668,7 +2675,8 @@ struct ReplayKernels {
     ::fixy::HeapArray<RecordedOpPod> const& ops = region.ops;
     ReplayKernels kernels{};
     kernels.calls = ::fixy::mint_heap_array_with<OpCall>(
-        alloc, ::fixy::ElementCount{ops.size()}, [&ops](std::size_t index) noexcept {
+        alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
+        [&ops](std::size_t index) noexcept {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
@@ -2890,7 +2898,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
         replay_plans = ::fixy::mint_heap_array_with<::fixy::Option<ReplayPlan>>(
-            alloc, ::fixy::ElementCount{crucible::vessel::kVigilSlots},
+            alloc, ::fixy::HeapCount<::fixy::Option<ReplayPlan>>::constant<crucible::vessel::kVigilSlots>(),
             [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
     drop_plan(handle);
     auto copied = vigil.with_active_region(

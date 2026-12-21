@@ -20,8 +20,10 @@ bool sort_with_less(Run run, Room room) noexcept {
 
 int main() {
     namespace core = ::foundation::core;
-    auto values = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 1.0f);
-    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, 0.0f);
+    auto values = core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                        core::HeapCount<float>::constant<4>(), 1.0f);
+    auto scratch = core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                         core::HeapCount<float>::constant<4>(), 0.0f);
     bool is_sorted = false;
     values = core::with_mut(std::move(values), [&](auto run) noexcept {
         scratch = core::with_mut(std::move(scratch), [&](auto room) noexcept {

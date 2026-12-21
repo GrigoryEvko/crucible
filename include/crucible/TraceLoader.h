@@ -621,7 +621,7 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
 // read before.  Complexity: O(count).
 [[nodiscard]] inline TraceNameHashes trace_name_hashes_(::foundation::effects::Alloc allocation,
                                                         ::fixy::View<std::byte const> names,
-                                                        ::fixy::ElementCount count) noexcept {
+                                                        ::fixy::HeapCount<uint64_t> count) noexcept {
     return ::fixy::mint_heap_array_written<uint64_t>(
         allocation, count, [names, count](::fixy::WriteLease<uint64_t>& lease) noexcept {
             ::fixy::View<std::byte const> rest = names;
@@ -640,7 +640,7 @@ using TraceNameHashes = ::fixy::HeapArray<uint64_t>;
 // test of each name against each name before it made n * (n - 1) / 2
 // compares.
 [[nodiscard]] inline bool has_repeated_hash_(::foundation::effects::Alloc allocation, TraceNameHashes hashes) noexcept {
-    TraceNameHashes scratch = ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{hashes.size()}, uint64_t{0});
+    TraceNameHashes scratch = ::fixy::mint_heap_array(allocation, ::fixy::HeapCount<uint64_t>::of(hashes), uint64_t{0});
     hashes = ::fixy::with_mut(std::move(hashes), [&scratch](auto run) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&run](auto room) noexcept {
             const bool is_sorted = ::foundation::core::sort_stably(std::move(run), std::move(room)).is_ok();
@@ -935,7 +935,10 @@ inline auto CheckedTraceImage::check(CheckedTraceHeader const& header, ::fixy::V
     // first refusal of a name in the file, so a repeated hash among them is
     // the first refusal in the order of the file.
     if (detail::has_repeated_hash_(
-            allocation, detail::trace_name_hashes_(allocation, checked.names_, ::fixy::ElementCount{passed})))
+            allocation,
+            detail::trace_name_hashes_(allocation, checked.names_,
+                                       ::fixy::HeapCount<uint64_t>::expect_fits(
+                                           passed, "the names of a checked image are fewer than a layout holds"))))
         refusal = ::fixy::some(TraceLoadError::NameRepeated);
     if (refusal.is_some()) {
         const TraceLoadError error = std::move(refusal).value_or(TraceLoadError::NameTableTruncated);
@@ -995,7 +998,7 @@ decode_trace_records_(::foundation::effects::Alloc allocation, CheckedTraceImage
     bool are_tails_well_formed = true;
     uint64_t next_op = 0;
     ::fixy::HeapArray<ScalarTail> tails = ::fixy::mint_heap_array_with<ScalarTail>(
-        allocation, ::fixy::ElementCount{num_tails},
+        allocation, ::fixy::HeapCount<ScalarTail>::expect_fits(num_tails, "the tails of a checked image fit a layout"),
         [&image, &are_tails_well_formed, &next_op,
          num_ops = image.header().num_ops()](std::size_t index) noexcept -> ScalarTail {
             const auto raw = image.tail_records()
@@ -1343,7 +1346,10 @@ load_trace_(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::Ab
     // rest.  Each step after the check reads the checked image, and no step
     // reads the file again.
     ::fixy::HeapArray<std::byte> image =
-        ::fixy::mint_heap_array(io.cap().alloc, ::fixy::ElementCount{file_bytes}, std::byte{0});
+        ::fixy::mint_heap_array(io.cap().alloc,
+                                ::fixy::HeapCount<std::byte>::expect_fits(
+                                    file_bytes, "the size test bounds the bytes of the file below a layout"),
+                                std::byte{0});
     auto [read, filled] = ::fixy::with_mut(std::move(image), [&io, &source, &header, file_bytes](auto run) noexcept {
         run = ::fixy::reborrow(std::move(run), [&header](auto lent) noexcept {
             ::fixy::copy(::fixy::take_window<TRACE_HEADER_BYTES>(std::move(lent), 0)
@@ -1362,7 +1368,8 @@ load_trace_(Ctx const& io, ::foundation::os::RootSetRef const& roots, ::fixy::Ab
 
     LoadedTrace trace{};
     trace.num_metas = checked_header.num_metas();
-    trace.metas = ::fixy::mint_heap_array(io.cap().alloc, ::fixy::ElementCount{trace.num_metas}, TensorMeta{});
+    trace.metas =
+        ::fixy::mint_heap_array(io.cap().alloc, ::fixy::HeapCount<TensorMeta>::of_width(trace.num_metas), TensorMeta{});
 
     if (checked_header.format() == TraceFormat::first) {
         CRUCIBLE_TRY(_, (detail::decode_trace_records_<TRACE_FIRST_OP_BYTES, TRACE_FIRST_META_BYTES>(io.cap().alloc,

@@ -105,11 +105,14 @@
 // Heap array
 //   The five mints put count elements in storage from the allocation door of
 //   foundation/core/Heap.h.  The allocation capability comes first in each
-//   mint, so each allocation shows at its call.  The count is an
-//   ElementCount, whose constructor is explicit and whose sum and product
-//   are checked, so no count of bytes and no raw sum passes as a count by
-//   accident.  A count of zero allocates nothing.  Each element holds a value
-//   before the mint returns.
+//   mint, so each allocation shows at its call.  The count of the four mints
+//   that take one is a HeapCount<T, Align>: a count from zero to the most
+//   elements of a layout of T at the alignment Align.  Its doors prove the
+//   bound once, where the count enters: constant<N>() at compile time, of()
+//   from an array or a slot count of the same element and alignment, and
+//   check(raw) for a run-time number.  So the mint tests no count, and a
+//   count of one element type is no count of another.  A count of zero
+//   allocates nothing.  Each element holds a value before the mint returns.
 //
 //   mint_heap_array(alloc, count, fill)
 //                       count copies of fill
@@ -135,6 +138,8 @@
 //   try_mint_heap_array_written<T>(alloc, count, writer)
 //                       the try forms of the four mints that take a count, for
 //                       a count from data outside the program, such as a file.
+//                       Each takes a raw ElementCount, because it is the
+//                       boundary of that count.
 //                       Each gives the array, or the AllocError of its storage
 //                       (the fallible doors of foundation/alloc/Layout.h), in
 //                       place of the end of the process.  Each takes the
@@ -2345,7 +2350,146 @@ class HeapSlotExchange final : ::foundation::NoObject<HeapSlotExchange<Owner>> {
           unwritten, count, refused);
 }
 
+// The fatal exit of a run-time count past the bound of a layout of its
+// element (HeapCount::expect_fits), with the reason of the caller.  It is no
+// template, so each element type shares it.
+[[noreturn]] CRUCIBLE_COLD inline void refuse_heap_count_(Fmt<> why) noexcept { fatal(why); }
+
 }  // namespace detail
+
+// A count of the elements of a HeapArray<T, Align>: zero to kMostElements,
+// the most objects of T that a layout at the alignment Align holds
+// (kMostLayoutObjects of foundation/alloc/Layout.h).  The four mints that
+// take a count take one, so the mint tests no count: the bound holds before
+// the call.  The count holds its element and its alignment in its type, so
+// a count of one element type is no count of another.  Its doors prove the
+// bound once, where the count enters:
+//   constant<N>()   a count of a constant, which the constraint bounds
+//   of(array)       the count of an array of the same element and alignment,
+//                   which a layout held, with no test
+//   of(slots)       the count of a SlotCount of the same element and
+//                   alignment, with no test
+//   of_width(raw)   the count of an unsigned number whose type bounds it
+//   expect_fits(raw, why)
+//                   the count of a run-time number, which ends the process
+//                   with the reason why past the bound
+//   check(raw)      the count of a run-time number, or none past the bound,
+//                   for a caller that handles a count past the bound
+// Zero is a count, and the mint of zero elements gives the empty array.  The
+// constructor of a count is private, so no other door builds one, and the
+// seal makes its assignment user-provided, so std::bit_cast builds none.  A
+// value past the bound is the niche of an Option of a count, so such an
+// Option is one word.
+template <class T, std::size_t Align = alignof(T)>
+    requires ::foundation::alloc::LayoutType<T> && detail::HeapArrayAlignment<T, Align>
+class HeapCount final {
+public:
+    // The most elements of a count.
+    static constexpr std::size_t kMostElements = ::foundation::alloc::kMostLayoutObjects<T, Align>;
+
+    constexpr HeapCount(HeapCount const&) noexcept = default;
+    constexpr HeapCount(HeapCount&&) noexcept = default;
+    constexpr HeapCount& operator=(HeapCount const&) noexcept = default;
+    constexpr HeapCount& operator=(HeapCount&&) noexcept = default;
+    ~HeapCount() = default;
+
+    // The count of raw elements, or none for a count past kMostElements: the
+    // boundary of a run-time number, for a caller that handles a count past
+    // the bound.  An Option<HeapCount>, whose body comes after the class,
+    // because the Option reads the niche of the complete class.  Complexity:
+    // one compare.
+    [[nodiscard]] static constexpr auto check(std::size_t raw) noexcept;
+
+    // The count of raw elements, which the caller states fits a layout: a
+    // count past kMostElements ends the process with the reason of the
+    // caller, in one step.  The failure arm calls one cold function that is
+    // no template, so a call instantiates no Option and no expect for its
+    // element type.  Complexity: one compare.
+    [[nodiscard]] static constexpr HeapCount expect_fits(std::size_t raw, Fmt<> why) noexcept {
+        if (raw > kMostElements) [[unlikely]] {
+            detail::refuse_heap_count_(why);
+        }
+        return HeapCount{raw};
+    }
+
+    // The count of the constant Count, which the constraint bounds by
+    // kMostElements.  Complexity: none at run time.
+    template <std::size_t Count>
+        requires(Count <= kMostElements)
+    [[nodiscard]] static consteval HeapCount constant() noexcept {
+        return HeapCount{Count};
+    }
+
+    // The count of the elements of array.  The storage of each HeapArray of
+    // the element and the alignment is a layout, so its count is at most
+    // kMostElements, and the door tests nothing.  The door is a template, so
+    // its body reads the array only at a call, after the class of the array.
+    // Complexity: O(1).
+    template <class Owner>
+        requires std::same_as<Owner, HeapArray<T, Align>>
+    [[nodiscard]] static constexpr HeapCount of(Owner const& array) noexcept {
+        return HeapCount{array.size()};
+    }
+
+    // The count of a slot count of the element and the alignment, which its
+    // own doors bound by the same most objects.  Complexity: O(1).
+    [[nodiscard]] static constexpr HeapCount of(::foundation::alloc::SlotCount<T, Align> slots) noexcept
+        requires ::foundation::alloc::SlotLayoutShape<T, Align>
+    {
+        return HeapCount{slots.raw()};
+    }
+
+    // The count of an unsigned number whose type bounds it by kMostElements,
+    // such as a std::uint32_t count of elements of at most 256 bytes.  The
+    // largest value of the type is at most the bound, so the door tests
+    // nothing.  A wider type, such as std::size_t, binds to no door here, and
+    // takes check.  Complexity: none at run time.
+    template <class Unsigned>
+        requires std::is_unsigned_v<Unsigned> && (!std::is_same_v<Unsigned, bool>)
+              && (static_cast<std::size_t>(static_cast<Unsigned>(~Unsigned{0})) <= kMostElements)
+    [[nodiscard]] static constexpr HeapCount of_width(Unsigned raw) noexcept {
+        return HeapCount{static_cast<std::size_t>(raw)};
+    }
+
+    // The count.  The doors build only a count from zero to kMostElements, so
+    // the read states that bound to the optimizer, and the checks of the
+    // layout of the mint fold away.  The niche value is no count, and no door
+    // reads it through raw().
+    [[nodiscard]] constexpr std::size_t raw() const noexcept {
+        std::size_t const count = count_;
+        // The private constructor and its doors prove the bound.
+        if (count > kMostElements) assume_unreachable();
+        return count;
+    }
+
+    [[nodiscard]] constexpr ElementCount elements() const noexcept { return ElementCount{raw()}; }
+
+    [[nodiscard]] constexpr bool operator==(HeapCount const& other) const noexcept { return count_ == other.count_; }
+
+    // The niche of an Option of a count (the niche protocol of
+    // foundation/core/Choice.h): the largest std::size_t, which no count
+    // holds, because no layout holds that many objects.
+    [[nodiscard]] static constexpr HeapCount niche_empty(niche_key<HeapCount> const& /*key*/) noexcept {
+        return HeapCount{~std::size_t{0}};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<HeapCount> const& /*key*/) const noexcept {
+        return count_ == ~std::size_t{0};
+    }
+
+private:
+    constexpr explicit HeapCount(std::size_t count) noexcept : count_{count} {}
+
+    std::size_t count_{0};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+template <class T, std::size_t Align>
+    requires ::foundation::alloc::LayoutType<T> && detail::HeapArrayAlignment<T, Align>
+constexpr auto HeapCount<T, Align>::check(std::size_t raw) noexcept {
+    using Checked = Option<HeapCount>;
+    if (raw > kMostElements) return Checked{none};
+    return Checked::some(HeapCount{raw});
+}
 
 // The arguments of mint_heap_array and mint_heap_array_copy: an element that
 // copies with no throw, an alignment of the storage, and the allocation
@@ -2910,12 +3054,15 @@ public:
 };
 
 // The one door of a HeapArray: count copies of fill at the alignment Align,
-// in new storage of the allocation door.  The allocation capability comes
-// first, so each allocation shows at its call.  Complexity: one allocation
-// and O(count) copies.
+// in new storage of the allocation door.  The count holds the element and the
+// alignment of the array, and fill converts to the element.  The allocation
+// capability comes first, so each allocation shows at its call.  The count
+// states its bound, so the layout of the storage takes no test.  Complexity:
+// one allocation and O(count) copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array(Marker /*allocation*/, ElementCount count, T const& fill) noexcept {
+[[nodiscard]] HeapArray<T, Align> mint_heap_array(Marker /*allocation*/, HeapCount<T, Align> count,
+                                                  std::type_identity_t<T> const& fill) noexcept {
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::fresh_heap_elements_<T, Align>(count.raw()), fill};
 }
 
@@ -2944,7 +3091,8 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and O(count) calls of init.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, ElementCount count, Init init) noexcept {
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, HeapCount<T, Align> count,
+                                                       Init init) noexcept {
     ::foundation::linear::lend_kept(init);
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{},
                                detail::fresh_heap_elements_<T, Align>(count.raw()), init};
@@ -2969,7 +3117,8 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
 // try forms have the same twins.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires AllocationCapability<Marker> && LinearBody<Init>
-void mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void mint_heap_array_with(Marker allocation, HeapCount<T, Align> count,
+                          Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires AllocationCapability<Marker> && LinearBody<Init>
 void try_mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
@@ -2988,7 +3137,7 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and one write of the bytes.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArrayZeroed<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_zeroed(Marker /*allocation*/, ElementCount count) noexcept {
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_zeroed(Marker /*allocation*/, HeapCount<T, Align> count) noexcept {
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::ZeroTag{},
                                detail::fresh_heap_elements_<T, Align>(count.raw())};
 }
@@ -3011,7 +3160,7 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // exists.  Complexity: one allocation and the writes of the writer.
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, ElementCount count,
+[[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, HeapCount<T, Align> count,
                                                           Writer writer) noexcept {
     ::foundation::linear::lend_kept(writer);
     return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{},
@@ -3034,7 +3183,7 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
 
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && LinearBody<Writer>
-void mint_heap_array_written(Marker allocation, ElementCount count,
+void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
                              Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && LinearBody<Writer>
@@ -3047,7 +3196,7 @@ void try_mint_heap_array_written(Marker allocation, ElementCount count,
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
               && StoringBody<Writer>
-void mint_heap_array_written(Marker allocation, ElementCount count,
+void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
                              Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>

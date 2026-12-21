@@ -847,7 +847,9 @@ decode_session_log(::foundation::core::Alloc allocation, ::foundation::core::Vie
             EventLogDecodeFailure{bytes.size() / session_event_size, EventDecodeError::Truncated});
     }
     ::foundation::core::HeapArray<SessionEvent> events = ::foundation::core::mint_heap_array(
-        allocation, ::foundation::core::ElementCount{bytes.size() / session_event_size},
+        allocation,
+        ::foundation::core::HeapCount<SessionEvent>::expect_fits(
+            bytes.size() / session_event_size, "the events of a run of bytes are fewer than its bytes"),
         SessionEvent::close(no_role, no_role));
     std::size_t index = 0;
     for (::foundation::core::View<std::byte const, session_event_size> const record :
@@ -1260,14 +1262,17 @@ merge_session_logs(::foundation::core::Alloc allocation,
     std::size_t const log_count = logs.size();
     std::size_t total = 0;
     ::foundation::core::HeapArray<MergeHead> heads = ::foundation::core::mint_heap_array_with<MergeHead>(
-        allocation, ::foundation::core::ElementCount{log_count}, [&logs, &total](std::size_t place) noexcept {
+        allocation,
+        ::foundation::core::HeapCount<MergeHead>::expect_fits(log_count, "the heads of the logs of a run fit a layout"),
+        [&logs, &total](std::size_t place) noexcept {
             MergeHead const head =
                 detail::event_log::head_at(*logs.get(place).expect("a place of a head names a log"), 0);
             total += head.count;
             return head;
         });
     if (total == 0) {
-        return ::foundation::core::mint_heap_array(allocation, ::foundation::core::ElementCount{0},
+        return ::foundation::core::mint_heap_array(allocation,
+                                                   ::foundation::core::HeapCount<SessionEvent>::constant<0>(),
                                                    SessionEvent::close(no_role, no_role));
     }
 
@@ -1278,9 +1283,15 @@ merge_session_logs(::foundation::core::Alloc allocation,
     // each inner node at 1 to k - 1, whose two children are 2 * node and
     // 2 * node + 1.  The loser of each inner node stays in losers.
     ::foundation::core::HeapArray<std::size_t> winners = ::foundation::core::mint_heap_array(
-        allocation, ::foundation::core::ElementCount{2 * log_count}, std::size_t{0});
-    ::foundation::core::HeapArray<std::size_t> losers =
-        ::foundation::core::mint_heap_array(allocation, ::foundation::core::ElementCount{log_count}, std::size_t{0});
+        allocation,
+        ::foundation::core::HeapCount<std::size_t>::expect_fits(
+            2 * log_count, "the nodes of the tree of the logs of a run fit a layout"),
+        std::size_t{0});
+    ::foundation::core::HeapArray<std::size_t> losers = ::foundation::core::mint_heap_array(
+        allocation,
+        ::foundation::core::HeapCount<std::size_t>::expect_fits(
+            log_count, "the inner nodes of the tree of the logs of a run fit a layout"),
+        std::size_t{0});
     for (std::size_t log = 0; log < log_count; ++log)
         winners.set(log_count + log, log);
     for (std::size_t node = log_count - 1; node >= 1; --node) {
@@ -1296,7 +1307,8 @@ merge_session_logs(::foundation::core::Alloc allocation,
     // so each call takes the event of the winner and plays the next head of
     // the winner up the path of its leaf.
     return ::foundation::core::mint_heap_array_with<SessionEvent>(
-        allocation, ::foundation::core::ElementCount{total},
+        allocation,
+        ::foundation::core::HeapCount<SessionEvent>::expect_fits(total, "the events of the logs of a run fit a layout"),
         [&logs, &heads, &losers, &winner, &head_of, log_count](std::size_t /*place*/) noexcept {
             MergeHead const taken = head_of(winner);
             SessionEventLog::events_type const& log = *logs.get(winner).expect("the winner names a log");

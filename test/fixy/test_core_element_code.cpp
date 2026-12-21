@@ -106,9 +106,9 @@ private:
     return core::mint_box<Turning>(allocation(), label);
 }
 [[nodiscard]] core::HeapArray<Turning> make_array(std::size_t count) noexcept {
-    return core::mint_heap_array_with<Turning>(allocation(), core::ElementCount{count}, [](std::size_t at) noexcept {
-        return Turning{static_cast<std::uint32_t>(at)};
-    });
+    return core::mint_heap_array_with<Turning>(
+        allocation(), core::HeapCount<Turning>::expect_fits(count, "the count of the test fits a layout"),
+        [](std::size_t at) noexcept { return Turning{static_cast<std::uint32_t>(at)}; });
 }
 
 [[nodiscard]] core::Box<Turning>& reached_box() noexcept {
@@ -731,7 +731,7 @@ void test_the_end_of_an_owner_empties_it_first() {
     {
         Holder<ArrayTag> holder{};
         holder.held = core::mint_heap_array_with<Ending<ArrayTag>>(
-            allocation(), core::ElementCount{3},
+            allocation(), core::HeapCount<Ending<ArrayTag>>::constant<3>(),
             [&holder](std::size_t) noexcept { return Ending<ArrayTag>{core::to(holder)}; });
     }
     check_whole_reads(3);

@@ -387,7 +387,10 @@ template <typename Ctx, typename Parts, typename T>
     // storage back after the sum.
     auto [sum, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
-            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, T{}),
+            alloc,
+            ::foundation::core::HeapCount<T>::expect_fits(count_parallel_tree_partials(elements.size()),
+                                                          "the partials of the tree of a run fit a layout"),
+            T{}),
         [&ctx, &parts, elements](auto slots) noexcept {
             auto summed = sum_by_tree_in_parallel(ctx, parts, elements, std::move(slots));
             return ::foundation::core::Record{std::move(summed.sum), std::move(summed.partials)};
@@ -419,7 +422,10 @@ reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Allo
     T const& fill = *elements.get(0).expect("the run has a first element");
     auto [value, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
-            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(elements.size())}, fill),
+            alloc,
+            ::foundation::core::HeapCount<T>::expect_fits(count_parallel_tree_partials(elements.size()),
+                                                          "the partials of the tree of a run fit a layout"),
+            fill),
         [&ctx, &parts, elements, combine](auto slots) noexcept {
             auto reduced = reduce_by_tree_in_parallel(ctx, parts, elements, std::move(slots), combine);
             return ::foundation::core::Record{std::move(reduced.value), std::move(reduced.partials)};
@@ -442,7 +448,10 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Alloc all
                       In const& input, ::foundation::core::ViewMut<T, OutBrand, OutExtent> out) noexcept {
     auto [result, storage] = ::fixy::with_region<detail::ParallelTreeSlots>(
         ::foundation::core::mint_heap_array(
-            alloc, ::foundation::core::ElementCount{count_parallel_tree_partials(input.size())}, T{}),
+            alloc,
+            ::foundation::core::HeapCount<T>::expect_fits(count_parallel_tree_partials(input.size()),
+                                                          "the partials of the tree of a run fit a layout"),
+            T{}),
         [&ctx, &parts, kind, &input, &out](auto carries) noexcept {
             auto scanned = scan_sums_in_parallel(ctx, parts, kind, input, std::move(out), std::move(carries));
             return ::foundation::core::Record{std::move(scanned.result), std::move(scanned.carries)};

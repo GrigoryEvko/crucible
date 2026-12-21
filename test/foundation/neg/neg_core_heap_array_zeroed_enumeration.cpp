@@ -14,6 +14,6 @@ enum class Mode : std::uint8_t {
 
 int main() {
     auto modes = ::foundation::core::mint_heap_array_zeroed<Mode>(::foundation::effects::testing::test().alloc,
-                                                                  ::foundation::core::ElementCount{4});
+                                                                  ::foundation::core::HeapCount<Mode>::constant<4>());
     return static_cast<int>(modes.size());
 }

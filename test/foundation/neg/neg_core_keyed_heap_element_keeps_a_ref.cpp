@@ -19,8 +19,8 @@ struct WordsBrand final {};
 }  // namespace
 
 int main() {
-    core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{
-        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{4}, std::uint64_t{0})};
+    core::Keyed<core::HeapArray<std::uint64_t>, WordsBrand> words{core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, core::HeapCount<std::uint64_t>::constant<4>(), std::uint64_t{0})};
     core::Option<core::Ref<std::uint64_t>> kept{core::none};
     words.with_element(
         1, [&kept](std::uint64_t& word) noexcept { kept = core::some(core::erase_brand(core::to(word))); },

@@ -77,19 +77,22 @@ static_assert(fold_bytes(kFnvOffset, 'a', 1) == 0xAF63DC4C8601EC8Cu);
 template <class T>
 [[nodiscard]] HeapArray<T> draw_run(std::size_t count, std::uint64_t seed) noexcept {
     PhiloxStream stream{seed};
-    return ::fixy::mint_heap_array_with<T>(test_alloc(), ::fixy::ElementCount{count}, [&stream](std::size_t) noexcept {
-        if constexpr (sizeof(T) == sizeof(float)) {
-            return draw_float(stream);
-        } else {
-            return draw_double(stream);
-        }
-    });
+    return ::fixy::mint_heap_array_with<T>(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(count, "the count of the test fits a layout"),
+        [&stream](std::size_t) noexcept {
+            if constexpr (sizeof(T) == sizeof(float)) {
+                return draw_float(stream);
+            } else {
+                return draw_double(stream);
+            }
+        });
 }
 
 [[nodiscard]] HeapArray<std::uint64_t> draw_words(std::size_t count, std::uint64_t seed) noexcept {
     PhiloxStream stream{seed};
-    return ::fixy::mint_heap_array_with<std::uint64_t>(test_alloc(), ::fixy::ElementCount{count},
-                                                       [&stream](std::size_t) noexcept { return stream.next_wide(); });
+    return ::fixy::mint_heap_array_with<std::uint64_t>(
+        test_alloc(), ::fixy::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+        [&stream](std::size_t) noexcept { return stream.next_wide(); });
 }
 
 // The counts of a sum: each count to 70, and the counts around each power of
@@ -138,7 +141,10 @@ inline constexpr std::size_t kGrain = 16;
 template <class T>
 [[nodiscard]] T sum_by_grains(View<T const> part) noexcept {
     HeapArray<T> partials = ::fixy::mint_heap_array(
-        test_alloc(), ::fixy::ElementCount{::foundation::core::count_tree_grains<kGrain>(part.size())}, T{});
+        test_alloc(),
+        ::fixy::HeapCount<T>::expect_fits(::foundation::core::count_tree_grains<kGrain>(part.size()),
+                                          "the count of the test fits a layout"),
+        T{});
     partials = with_mut(std::move(partials), [part](auto out) noexcept {
         ::foundation::core::sum_grains_by_tree(
             ::foundation::core::mint_grain_range<kGrain>(part, ::foundation::core::GrainId{0}, std::move(out))
@@ -180,7 +186,10 @@ template <class T>
         if (count == 0) return;
         View<std::uint64_t const> const part = words.window(0, count).expect("the part fits");
         HeapArray<std::uint64_t> partials = ::fixy::mint_heap_array(
-            test_alloc(), ::fixy::ElementCount{::foundation::core::count_tree_grains<kGrain>(count)}, std::uint64_t{0});
+            test_alloc(),
+            ::fixy::HeapCount<std::uint64_t>::expect_fits(::foundation::core::count_tree_grains<kGrain>(count),
+                                                          "the count of the test fits a layout"),
+            std::uint64_t{0});
         partials = with_mut(std::move(partials), [&](auto out) noexcept {
             ::foundation::core::reduce_grains_by_tree(
                 ::foundation::core::mint_grain_range<kGrain>(part, ::foundation::core::GrainId{0}, std::move(out))
@@ -229,12 +238,14 @@ inline constexpr std::size_t kSegments = 80;
     PhiloxStream stream{seed};
     std::size_t end = 0;
     HeapArray<std::size_t> const offsets = ::fixy::mint_heap_array_with<std::size_t>(
-        test_alloc(), ::fixy::ElementCount{kSegments + 1}, [&stream, &end](std::size_t segment) noexcept {
+        test_alloc(), ::fixy::HeapCount<std::size_t>::constant<kSegments + 1>(),
+        [&stream, &end](std::size_t segment) noexcept {
             if (segment != 0) end += stream.below(49);
             return end;
         });
     HeapArray<float> const elements = draw_run<float>(end, seed + 1);
-    HeapArray<float> sums = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
+    HeapArray<float> sums =
+        ::fixy::mint_heap_array(test_alloc(), ::fixy::HeapCount<float>::constant<kSegments>(), 0.0f);
     auto [is_summed, written] = with_mut(std::move(sums), [&](auto out) noexcept {
         return ::foundation::core::sum_segments_by_tree(View<float const>{elements.view()},
                                                         View<std::size_t const>{offsets.view()}, std::move(out))
@@ -247,8 +258,10 @@ inline constexpr std::size_t kSegments = 80;
 // The digest of the inclusive and then the exclusive scan of the sums of in.
 template <class T>
 [[nodiscard]] std::uint64_t digest_sum_scans(View<T const> in) noexcept {
-    HeapArray<T> inclusive = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{in.size()}, T{});
-    HeapArray<T> exclusive = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{in.size()}, T{});
+    HeapArray<T> inclusive = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(in.size(), "the count of the test fits a layout"), T{});
+    HeapArray<T> exclusive = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(in.size(), "the count of the test fits a layout"), T{});
     auto [is_inclusive, inclusive_back] = with_mut(std::move(inclusive), [in](auto out) noexcept {
         return ::foundation::core::scan_inclusive_sums(in, std::move(out)).is_ok();
     });
@@ -263,10 +276,14 @@ template <class T>
 // The digest of the inclusive and then the exclusive scan of words with the
 // combine Mix.
 [[nodiscard]] std::uint64_t digest_mix_scans(View<std::uint64_t const> words) noexcept {
-    HeapArray<std::uint64_t> inclusive =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{words.size()}, std::uint64_t{0});
-    HeapArray<std::uint64_t> exclusive =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{words.size()}, std::uint64_t{0});
+    HeapArray<std::uint64_t> inclusive = ::fixy::mint_heap_array(
+        test_alloc(),
+        ::fixy::HeapCount<std::uint64_t>::expect_fits(words.size(), "the count of the test fits a layout"),
+        std::uint64_t{0});
+    HeapArray<std::uint64_t> exclusive = ::fixy::mint_heap_array(
+        test_alloc(),
+        ::fixy::HeapCount<std::uint64_t>::expect_fits(words.size(), "the count of the test fits a layout"),
+        std::uint64_t{0});
     auto [is_inclusive, inclusive_back] = with_mut(std::move(inclusive), [words](auto out) noexcept {
         return ::foundation::core::scan_inclusive(words, std::move(out), Mix{}).is_ok();
     });
@@ -291,12 +308,14 @@ struct AddFloats {
     PhiloxStream stream{seed};
     std::size_t end = 0;
     HeapArray<std::size_t> const offsets = ::fixy::mint_heap_array_with<std::size_t>(
-        test_alloc(), ::fixy::ElementCount{kSegments + 1}, [&stream, &end](std::size_t segment) noexcept {
+        test_alloc(), ::fixy::HeapCount<std::size_t>::constant<kSegments + 1>(),
+        [&stream, &end](std::size_t segment) noexcept {
             if (segment != 0) end += stream.below(49);
             return end;
         });
     HeapArray<float> const elements = draw_run<float>(end, seed + 1);
-    HeapArray<float> sums = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{kSegments}, 0.0f);
+    HeapArray<float> sums =
+        ::fixy::mint_heap_array(test_alloc(), ::fixy::HeapCount<float>::constant<kSegments>(), 0.0f);
     auto [is_reduced, written] = with_mut(std::move(sums), [&](auto out) noexcept {
         return ::foundation::core::reduce_segments_by_tree(View<float const>{elements.view()},
                                                            View<std::size_t const>{offsets.view()}, std::move(out),
@@ -312,8 +331,10 @@ struct AddFloats {
 // scans, so each one gives their golden digest.
 template <class T, class Inclusive, class Exclusive>
 [[nodiscard]] std::uint64_t digest_sum_scans_by(View<T const> in, Inclusive inclusive, Exclusive exclusive) noexcept {
-    HeapArray<T> inclusive_out = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{in.size()}, T{});
-    HeapArray<T> exclusive_out = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{in.size()}, T{});
+    HeapArray<T> inclusive_out = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(in.size(), "the count of the test fits a layout"), T{});
+    HeapArray<T> exclusive_out = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(in.size(), "the count of the test fits a layout"), T{});
     inclusive_out =
         with_mut(std::move(inclusive_out), [in, inclusive](auto out) noexcept { inclusive(in, std::move(out)); });
     exclusive_out =
@@ -327,13 +348,15 @@ template <class T, class Inclusive, class Exclusive>
 template <class T>
 [[nodiscard]] HeapArray<T> sum_carries_of_grains(View<T const> in) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<kGrain>(in.size());
-    HeapArray<T> sums = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{grains}, T{});
+    HeapArray<T> sums = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(grains, "the count of the test fits a layout"), T{});
     sums = with_mut(std::move(sums), [in](auto out) noexcept {
         ::foundation::core::sum_grains_by_tree(
             ::foundation::core::mint_grain_range<kGrain>(in, ::foundation::core::GrainId{0}, std::move(out))
                 .expect("each grain of the run"));
     });
-    HeapArray<T> carries = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{grains}, T{});
+    HeapArray<T> carries = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(grains, "the count of the test fits a layout"), T{});
     bool is_scanned = false;
     carries = with_mut(std::move(carries), [&](auto out) noexcept {
         is_scanned = ::foundation::core::scan_exclusive_sums(View<T const>{sums.view()}, std::move(out)).is_ok();
@@ -347,16 +370,18 @@ template <class T>
 // the scans with Mix.
 [[nodiscard]] std::uint64_t digest_mix_grain_scans(View<std::uint64_t const> words) noexcept {
     std::size_t const grains = ::foundation::core::count_tree_grains<kGrain>(words.size());
-    HeapArray<std::uint64_t> reduces =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{grains}, std::uint64_t{0});
+    HeapArray<std::uint64_t> reduces = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<std::uint64_t>::expect_fits(grains, "the count of the test fits a layout"),
+        std::uint64_t{0});
     reduces = with_mut(std::move(reduces), [words](auto out) noexcept {
         ::foundation::core::reduce_grains_by_tree(
             ::foundation::core::mint_grain_range<kGrain>(words, ::foundation::core::GrainId{0}, std::move(out))
                 .expect("each grain of the words"),
             Mix{});
     });
-    HeapArray<std::uint64_t> carries =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{grains}, std::uint64_t{0});
+    HeapArray<std::uint64_t> carries = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<std::uint64_t>::expect_fits(grains, "the count of the test fits a layout"),
+        std::uint64_t{0});
     bool is_scanned = false;
     carries = with_mut(std::move(carries), [&](auto out) noexcept {
         is_scanned = ::foundation::core::scan_exclusive(View<std::uint64_t const>{reduces.view()}, std::move(out),
@@ -365,10 +390,14 @@ template <class T>
     });
     CRUCIBLE_TEST_ASSERT(kTest, is_scanned);
     View<std::uint64_t const> const carried{carries.view()};
-    HeapArray<std::uint64_t> inclusive =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{words.size()}, std::uint64_t{0});
-    HeapArray<std::uint64_t> exclusive =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{words.size()}, std::uint64_t{0});
+    HeapArray<std::uint64_t> inclusive = ::fixy::mint_heap_array(
+        test_alloc(),
+        ::fixy::HeapCount<std::uint64_t>::expect_fits(words.size(), "the count of the test fits a layout"),
+        std::uint64_t{0});
+    HeapArray<std::uint64_t> exclusive = ::fixy::mint_heap_array(
+        test_alloc(),
+        ::fixy::HeapCount<std::uint64_t>::expect_fits(words.size(), "the count of the test fits a layout"),
+        std::uint64_t{0});
     inclusive = with_mut(std::move(inclusive), [words, carried](auto out) noexcept {
         namespace core = ::foundation::core;
         core::scan_inclusive_grains(core::mint_scan_grain_range<kGrain>(words, core::GrainId{0},
@@ -393,10 +422,12 @@ template <class T>
 template <class T, class... Less>
 [[nodiscard]] std::uint64_t digest_stable_sort(View<T const> elements, Less... less) noexcept {
     HeapArray<T> sorted = ::fixy::mint_heap_array_with<T>(
-        test_alloc(), ::fixy::ElementCount{elements.size()}, [elements](std::size_t position) noexcept {
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(elements.size(), "the count of the test fits a layout"),
+        [elements](std::size_t position) noexcept {
             return *elements.get(position).expect("a test reads an element at or past the count of its View");
         });
-    HeapArray<T> scratch = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{elements.size()}, T{});
+    HeapArray<T> scratch = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<T>::expect_fits(elements.size(), "the count of the test fits a layout"), T{});
     bool is_sorted = false;
     sorted = with_mut(std::move(sorted), [&](auto out) noexcept {
         scratch = with_mut(std::move(scratch), [&](auto room) noexcept {
@@ -414,7 +445,7 @@ template <class T, class... Less>
     PhiloxStream stream{seed};
     std::uint64_t position = 0;
     return ::fixy::mint_heap_array_with<std::uint64_t>(
-        test_alloc(), ::fixy::ElementCount{count},
+        test_alloc(), ::fixy::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
         [&stream, &position](std::size_t) noexcept { return (stream.below(16) << 32) | position++; });
 }
 

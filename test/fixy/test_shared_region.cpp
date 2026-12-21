@@ -82,7 +82,7 @@ public:
 // The storage of count elements that hold first, first + 1, and on.
 [[nodiscard]] ::fixy::HeapArray<std::uint64_t> storage_from(std::uint64_t first, std::size_t count) noexcept {
     return ::fixy::mint_heap_array_with<std::uint64_t>(
-        test_alloc(), ::fixy::ElementCount{count},
+        test_alloc(), ::fixy::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
         [first](std::size_t position) noexcept { return first + std::uint64_t{position}; });
 }
 

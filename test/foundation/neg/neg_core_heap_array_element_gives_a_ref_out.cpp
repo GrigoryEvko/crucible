@@ -27,7 +27,7 @@ using NodeRef = ::foundation::core::Ref<Node, NodeBrand>;
 
 int main() {
     ::foundation::core::HeapArray<Node> array = ::foundation::core::mint_heap_array_with<Node>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<Node>::constant<4>(),
         [](std::size_t) noexcept { return Node{}; });
     auto const kept = array.with_element(
         0, [](Node& first) noexcept { return ::foundation::core::some(::foundation::core::to(first)); },

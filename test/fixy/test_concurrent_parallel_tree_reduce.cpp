@@ -88,7 +88,7 @@ void check_reduce_on_stated_threads(std::uint32_t ranges, View<std::uint64_t con
         all.window(0, ranges * ::fixy::concurrent::parallel_tree_grain + 7).expect("the run fits");
     HeapArray<::fixy::Atomic<std::uint32_t>> table =
         ::foundation::core::mint_heap_array_with<::fixy::Atomic<std::uint32_t>>(
-            tree::test_alloc(), ::foundation::core::ElementCount{256},
+            tree::test_alloc(), ::foundation::core::HeapCount<::fixy::Atomic<std::uint32_t>>::constant<256>(),
             [](std::size_t) noexcept { return ::fixy::Atomic<std::uint32_t>{0}; });
     // The combine keeps a View of the table, so each call of the combine runs
     // in the frame of the table.
@@ -111,7 +111,7 @@ void check_reduce_on_stated_threads(std::uint32_t ranges, View<std::uint64_t con
 void test_reduce_on_stated_threads() {
     ::crucible::test::PhiloxStream stream{0x9A4A0004u};
     HeapArray<std::uint64_t> const run = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-        tree::test_alloc(), ::foundation::core::ElementCount{tree::kLongest},
+        tree::test_alloc(), ::foundation::core::HeapCount<std::uint64_t>::constant<tree::kLongest>(),
         [&stream](std::size_t) noexcept { return stream.next_wide(); });
     View<std::uint64_t const> const all{run.view()};
     check_reduce_on_stated_threads(1, all);

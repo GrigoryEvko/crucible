@@ -62,7 +62,8 @@ void check_prefixes() {
     T const sentinel = static_cast<T>(77);
     for (std::size_t count = 0; count <= lanes; ++count) {
         fc::HeapArray<T> const run = fc::mint_heap_array_with<T>(
-            test.alloc, fc::ElementCount{count}, [](std::size_t position) noexcept { return value_of<T>(position); });
+            test.alloc, fc::HeapCount<T>::expect_fits(count, "the count of the test fits a layout"),
+            [](std::size_t position) noexcept { return value_of<T>(position); });
         V const loaded = simd::load_prefix<V>(fc::View<T const>{run.view()});
         for (auto const lane : V::indices()) {
             std::size_t const position = lane.raw();
@@ -70,7 +71,8 @@ void check_prefixes() {
             CRUCIBLE_FATAL_INVARIANT(is_same_lane(loaded[lane], expected));
         }
 
-        fc::HeapArray<T> target = fc::mint_heap_array(test.alloc, fc::ElementCount{lanes + 1}, sentinel);
+        fc::HeapArray<T> target =
+            fc::mint_heap_array(test.alloc, fc::HeapCount<T>::template constant<lanes + 1>(), sentinel);
         V const stored{[](auto lane) noexcept { return static_cast<T>(decltype(lane)::value + 10); }};
         target = fc::with_mut(std::move(target), [&stored, count](auto cells) noexcept {
             simd::store_prefix(

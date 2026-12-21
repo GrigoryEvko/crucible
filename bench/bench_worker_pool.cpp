@@ -195,12 +195,13 @@ void print_ratio(std::size_t count, ::fixy::TextView kind, double raw_p50, bench
 
 // A plane of floats of one Philox stream.
 [[nodiscard]] ::fixy::HeapArray<float> plane_of(std::uint64_t seed) noexcept {
-    return ::fixy::mint_heap_array_with<float>(
-        eff::testing::test().alloc, ::fixy::ElementCount{kUnits}, [seed](std::size_t position) noexcept {
-            ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(position, seed);
-            std::uint32_t const word = block.at(::foundation::core::index<0>());
-            return static_cast<float>(word >> 8) * 0x1p-24F;
-        });
+    return ::fixy::mint_heap_array_with<float>(eff::testing::test().alloc, ::fixy::HeapCount<float>::constant<kUnits>(),
+                                               [seed](std::size_t position) noexcept {
+                                                   ::fixy::Philox4x32::Counter const block =
+                                                       ::fixy::Philox4x32::generate(position, seed);
+                                                   std::uint32_t const word = block.at(::foundation::core::index<0>());
+                                                   return static_cast<float>(word >> 8) * 0x1p-24F;
+                                               });
 }
 
 // The options of the workers of a pool of count workers: the CPUs of slots 1

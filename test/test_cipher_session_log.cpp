@@ -221,7 +221,9 @@ static void record_exchange(s::PersistedSessionEventLog& log) {
 [[nodiscard]] static ::fixy::HeapArray<s::SessionEvent> events_of(s::PersistedSessionEventLog const& log,
                                                                   std::size_t first, std::size_t last) {
     ::fixy::HeapArray<s::SessionEvent> events = ::fixy::mint_heap_array(
-        g_test.alloc, ::fixy::ElementCount{::fixy::strict_add(::fixy::strict_sub(last, first), std::size_t{1})},
+        g_test.alloc,
+        ::fixy::HeapCount<s::SessionEvent>::expect_fits(
+            ::fixy::strict_add(::fixy::strict_sub(last, first), std::size_t{1}), "the count of the test fits a layout"),
         *log.events().get(first - 1).expect("a step"));
     for (std::size_t step = first; step <= last; ++step)
         events.set(step - first, *log.events().get(step - 1).expect("the log holds the step"));
@@ -231,8 +233,9 @@ static void record_exchange(s::PersistedSessionEventLog& log) {
 // The first count bytes of the images of the log, in one array.
 [[nodiscard]] static ::fixy::HeapArray<std::byte> image_bytes_of(s::PersistedSessionEventLog const& log,
                                                                  std::size_t count) {
-    ::fixy::HeapArray<std::byte> bytes =
-        ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{count}, std::byte{0});
+    ::fixy::HeapArray<std::byte> bytes = ::fixy::mint_heap_array(
+        g_test.alloc, ::fixy::HeapCount<std::byte>::expect_fits(count, "the count of the test fits a layout"),
+        std::byte{0});
     std::size_t place = 0;
     for (const std::byte image_byte : log.images()) {
         if (place == count) break;
@@ -245,8 +248,11 @@ static void record_exchange(s::PersistedSessionEventLog& log) {
 // The bytes of a batch of the format 1: the record of each event, with no
 // header and no image.
 [[nodiscard]] static ::fixy::HeapArray<std::byte> format_one_batch(::fixy::View<s::SessionEvent const> events) {
-    ::fixy::HeapArray<std::byte> payload = ::fixy::mint_heap_array(
-        g_test.alloc, ::fixy::ElementCount{events.size() * s::session_event_size}, std::byte{0});
+    ::fixy::HeapArray<std::byte> payload =
+        ::fixy::mint_heap_array(g_test.alloc,
+                                ::fixy::HeapCount<std::byte>::expect_fits(events.size() * s::session_event_size,
+                                                                          "the count of the test fits a layout"),
+                                std::byte{0});
     std::size_t offset = 0;
     for (const s::SessionEvent& event : events) {
         const auto record = event.encode();
@@ -298,9 +304,12 @@ void write_crafted_batch(crucible::Cipher const& cipher, s::SessionTagId session
                          std::uint64_t first, std::uint64_t last, std::size_t count) {
     make_session_directory(cipher, session);
     const crucible::ContentHash hash = crucible::Cipher::session_event_batch_hash(payload);
-    ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(
-        g_test.alloc, ::fixy::ElementCount{crucible::cipher::federation::FEDERATION_HEADER_BYTES + payload.size()},
-        std::byte{0});
+    ::fixy::HeapArray<std::byte> blank =
+        ::fixy::mint_heap_array(g_test.alloc,
+                                ::fixy::HeapCount<std::byte>::expect_fits(
+                                    crucible::cipher::federation::FEDERATION_HEADER_BYTES + payload.size(),
+                                    "the count of the test fits a layout"),
+                                std::byte{0});
     auto [written, entry] = ::fixy::with_mut(std::move(blank), [payload](auto run) noexcept {
         return crucible::cipher::federation::serialize_federation_entry(
             std::move(run), crucible::Cipher::session_event_batch_key(payload), payload);

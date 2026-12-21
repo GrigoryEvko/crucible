@@ -24,7 +24,7 @@ struct Kept {
 
 int main() {
     auto storage = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                       ::foundation::core::ElementCount{4}, 0);
+                                                       ::foundation::core::HeapCount<int>::constant<4>(), 0);
     auto kept = ::foundation::permissions::mint_permission_root<Kept>();
     auto back = ::fixy::with_region<Slots>(std::move(storage),
                                            [held = std::move(kept)](auto region) noexcept { return region; });

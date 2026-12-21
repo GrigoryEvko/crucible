@@ -11,7 +11,7 @@
 
 int main() {
     ::foundation::core::HeapArray<int> array = ::foundation::core::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<int>::constant<4>(), 0);
     array = ::foundation::core::with_mut(std::move(array), [&array](auto outer) noexcept {
         array = ::foundation::core::with_mut(array, [](auto inner) noexcept { static_cast<void>(inner.size()); });
         static_cast<void>(outer.size());

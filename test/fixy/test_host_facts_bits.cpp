@@ -67,7 +67,7 @@ constexpr cc::WorkBudget kDramBudget{.read_bytes = std::size_t{1} << 31, .write_
     BgCtx ctx{eff::testing::bg()};
     auto [first, storage] = ::fixy::with_region<RegionWhole>(
         ::fixy::mint_heap_array_with<double>(
-            eff::testing::test().alloc, ::fixy::ElementCount{kCount},
+            eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kCount>(),
             [](std::size_t position) noexcept { return static_cast<double>(position); }),
         [&ctx, &host](auto region) noexcept {
             auto whole =

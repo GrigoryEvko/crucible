@@ -176,7 +176,7 @@ void run_rounds(Blocks& blocks, Samples& samples, RowCores cores) {
 // The percentiles of the samples of one thread.
 [[nodiscard]] bench::Percentiles percentiles_of(core::FixedArray<double, kRounds> const& values) noexcept {
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{kRounds},
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<kRounds>(),
         [&values](std::size_t index) noexcept { return values.at(round_at(index)); });
     return bench::Percentiles::compute(samples);
 }

@@ -589,7 +589,7 @@ int main() {
     ListBytes list_bytes{};
     HeapRecord heap_record{};
     heap_record.words = ::fixy::mint_heap_array_with<std::uint32_t>(
-        kAlloc, ::fixy::ElementCount{kHeapWords},
+        kAlloc, ::fixy::HeapCount<std::uint32_t>::constant<kHeapWords>(),
         [](std::size_t position) noexcept { return static_cast<std::uint32_t>(position * 5); });
     HeapBytes heap_bytes{};
     ::fixy::FixedArray<std::byte, ::fixy::encoded_size_v<HeapBytes>> const heap_image =

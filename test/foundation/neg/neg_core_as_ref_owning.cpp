@@ -11,7 +11,7 @@ namespace fc = ::foundation::core;
 
 int main() {
     fc::Option<fc::HeapArray<int>> held = fc::Option<fc::HeapArray<int>>::some(
-        fc::mint_heap_array(::foundation::effects::testing::test().alloc, fc::ElementCount{64}, 5));
+        fc::mint_heap_array(::foundation::effects::testing::test().alloc, fc::HeapCount<int>::constant<64>(), 5));
     auto const borrowed = fc::as_ref(held);
     held = fc::none;
     return borrowed.is_some() ? 1 : 0;

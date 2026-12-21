@@ -74,7 +74,7 @@ template <typename Body>
 [[nodiscard]] HeapArray<double> draw_triples() noexcept {
     std::uint64_t state = 0x9E3779B97F4A7C15u;
     return ::foundation::core::mint_heap_array_with<double>(
-        kAlloc, ::foundation::core::ElementCount{kValues}, [&state](std::size_t index) noexcept {
+        kAlloc, ::foundation::core::HeapCount<double>::constant<kValues>(), [&state](std::size_t index) noexcept {
             state = state * 6364136223846793005u + 1442695040888963407u;
             std::uint64_t const fraction = state >> 12;
             std::uint64_t const sign = index % 3 == 2 ? (state & 1u) << 63 : 0u;

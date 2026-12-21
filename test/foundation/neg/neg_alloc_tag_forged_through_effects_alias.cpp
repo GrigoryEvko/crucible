@@ -9,6 +9,6 @@
 
 int main() {
     auto numbers = ::foundation::core::mint_heap_array(::foundation::effects::cap::Alloc{},
-                                                       ::foundation::core::ElementCount{4}, 1);
+                                                       ::foundation::core::HeapCount<int>::constant<4>(), 1);
     return static_cast<int>(numbers.view().size());
 }

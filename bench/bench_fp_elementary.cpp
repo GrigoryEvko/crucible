@@ -189,7 +189,7 @@ struct Floor {
 [[nodiscard]] HeapArray<double> draw_doubles(Function function) noexcept {
     std::uint64_t state = 0x9E3779B97F4A7C15u;
     return ::foundation::core::mint_heap_array_with<double>(
-        kAlloc, ::foundation::core::ElementCount{kInputs}, [&state, function](std::size_t) noexcept {
+        kAlloc, ::foundation::core::HeapCount<double>::constant<kInputs>(), [&state, function](std::size_t) noexcept {
             state = state * 6364136223846793005u + 1442695040888963407u;
             return input_of(function, state);
         });
@@ -198,7 +198,7 @@ struct Floor {
 [[nodiscard]] HeapArray<float> draw_floats(Function function) noexcept {
     std::uint64_t state = 0xD1B54A32D192ED03u;
     return ::foundation::core::mint_heap_array_with<float>(
-        kAlloc, ::foundation::core::ElementCount{kInputs}, [&state, function](std::size_t) noexcept {
+        kAlloc, ::foundation::core::HeapCount<float>::constant<kInputs>(), [&state, function](std::size_t) noexcept {
             state = state * 6364136223846793005u + 1442695040888963407u;
             return static_cast<float>(input_of(function, state));
         });

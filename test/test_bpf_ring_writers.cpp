@@ -281,11 +281,20 @@ public:
           entries_{entries},
           places_{text.size() / kInstructionBytes},
           step_limit_{step_limit},
-          values_{::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{places_ * kSlots}, Value{})},
-          scratch_{::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{kSlots}, Value{})},
-          sums_{::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{kSumEntries}, SumEntry{})},
-          queue_{::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{places_}, std::uint64_t{0})},
-          is_queued_{::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{places_}, std::uint8_t{0})} {}
+          values_{::fixy::mint_heap_array(
+              allocation(),
+              ::fixy::HeapCount<Value>::expect_fits(places_ * kSlots, "the count of the test fits a layout"), Value{})},
+          scratch_{::fixy::mint_heap_array(allocation(), ::fixy::HeapCount<Value>::constant<kSlots>(), Value{})},
+          sums_{
+              ::fixy::mint_heap_array(allocation(), ::fixy::HeapCount<SumEntry>::constant<kSumEntries>(), SumEntry{})},
+          queue_{::fixy::mint_heap_array(
+              allocation(),
+              ::fixy::HeapCount<std::uint64_t>::expect_fits(places_, "the count of the test fits a layout"),
+              std::uint64_t{0})},
+          is_queued_{::fixy::mint_heap_array(
+              allocation(),
+              ::fixy::HeapCount<std::uint8_t>::expect_fits(places_, "the count of the test fits a layout"),
+              std::uint8_t{0})} {}
 
     ProgramWalk(ProgramWalk const&) = delete("a walk owns its tables");
     ProgramWalk& operator=(ProgramWalk const&) = delete("a walk owns its tables");
@@ -364,10 +373,12 @@ public:
                                      MayEnd&& may_end) noexcept {
         clear_queue();
         if (entry >= places_) return WalkEnd::bad_text;
-        ::fixy::HeapArray<std::uint64_t> seen =
-            ::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{places_ * kStateWords}, std::uint64_t{0});
+        ::fixy::HeapArray<std::uint64_t> seen = ::fixy::mint_heap_array(
+            allocation(),
+            ::fixy::HeapCount<std::uint64_t>::expect_fits(places_ * kStateWords, "the count of the test fits a layout"),
+            std::uint64_t{0});
         ::fixy::HeapArray<std::uint64_t> pending =
-            ::fixy::mint_heap_array(allocation(), ::fixy::ElementCount{places_ * kStateWords}, std::uint64_t{0});
+            ::fixy::mint_heap_array(allocation(), ::fixy::HeapCount<std::uint64_t>::of(seen), std::uint64_t{0});
         if (add_state(seen, pending, entry, initial)) push(entry);
         std::size_t steps = 0;
         while (top_ != 0) {

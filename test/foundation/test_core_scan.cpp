@@ -52,12 +52,14 @@ using ::foundation::core::View;
 [[nodiscard]] HeapArray<float> draw_floats(std::size_t count, std::uint64_t seed) noexcept {
     ::crucible::test::PhiloxStream stream{seed};
     return ::foundation::core::mint_heap_array_with<float>(
-        test_alloc(), ::foundation::core::ElementCount{count},
+        test_alloc(), ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
         [&stream](std::size_t) noexcept { return draw_float(stream); });
 }
 
 [[nodiscard]] HeapArray<float> zeros(std::size_t count) noexcept {
-    return ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
+    return ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
+        0.0f);
 }
 
 [[nodiscard]] bool same_bits(float left, float right) noexcept {
@@ -236,7 +238,8 @@ enum class ZeroRun : std::uint8_t {
     ::crucible::test::PhiloxStream stream{seed};
     float last = 0.0f;
     return ::foundation::core::mint_heap_array_with<float>(
-        test_alloc(), ::foundation::core::ElementCount{count}, [kind, &stream, &last](std::size_t position) noexcept {
+        test_alloc(), ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
+        [kind, &stream, &last](std::size_t position) noexcept {
             switch (kind) {
                 case ZeroRun::Positive:
                     return 0.0f;
@@ -328,8 +331,8 @@ void test_scan_in_place_and_under_append() {
 template <class T>
 [[nodiscard]] bool is_in_place_scan_of_two_runs(View<T const> const part) noexcept {
     std::size_t const count = part.size();
-    HeapArray<T> two_runs =
-        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{count}, T{});
+    HeapArray<T> two_runs = ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::HeapCount<T>::expect_fits(count, "the count of the test fits a layout"), T{});
     bool const is_scanned = scan_into(two_runs, count, [&part](auto out) noexcept {
         return ::foundation::core::scan_exclusive_sums(part, std::move(out));
     });
@@ -358,7 +361,9 @@ void test_exclusive_scan_in_place_gives_the_bits_of_two_runs() {
                                        [](auto cells) noexcept { ::crucible::test::put_specials(cells, 0x5CA4000Cu); });
     View<float const> const all{run.view()};
     HeapArray<double> const wide = ::foundation::core::mint_heap_array_with<double>(
-        test_alloc(), ::foundation::core::ElementCount{all.size()}, [all](std::size_t position) noexcept {
+        test_alloc(),
+        ::foundation::core::HeapCount<double>::expect_fits(all.size(), "the count of the test fits a layout"),
+        [all](std::size_t position) noexcept {
             return static_cast<double>(*all.get(position).expect("the position is in the run"));
         });
     View<double const> const wide_all{wide.view()};
@@ -386,8 +391,10 @@ void test_exclusive_scan_in_place_gives_the_bits_of_two_runs() {
 
 // The positions 0 to count - 1 in their order.
 [[nodiscard]] HeapArray<std::size_t> build_plain_order(std::size_t count) noexcept {
-    return ::foundation::core::mint_heap_array_with<std::size_t>(test_alloc(), ::foundation::core::ElementCount{count},
-                                                                 [](std::size_t index) noexcept { return index; });
+    return ::foundation::core::mint_heap_array_with<std::size_t>(
+        test_alloc(),
+        ::foundation::core::HeapCount<std::size_t>::expect_fits(count, "the count of the test fits a layout"),
+        [](std::size_t index) noexcept { return index; });
 }
 
 // The plain order of each count, one closure type for each caller.
@@ -400,7 +407,9 @@ constexpr auto kPlainOrder = [](std::size_t count) noexcept { return build_plain
 [[nodiscard]] HeapArray<std::size_t> draw_order(std::size_t count, Draw& draw) noexcept {
     std::size_t const swap_count = count < 2 ? 0 : count - 1;
     HeapArray<std::size_t> const others = ::foundation::core::mint_heap_array_with<std::size_t>(
-        test_alloc(), ::foundation::core::ElementCount{swap_count}, [&draw, count](std::size_t step) noexcept {
+        test_alloc(),
+        ::foundation::core::HeapCount<std::size_t>::expect_fits(swap_count, "the count of the test fits a layout"),
+        [&draw, count](std::size_t step) noexcept {
             std::size_t const index = count - step;
             return index - 1 - draw.integer<std::size_t>(0, index - 1);
         });
@@ -442,8 +451,10 @@ template <class OrderOf>
     ScanOrders orders{};
     orders.sums = order_of(grains);
     orders.shards = order_of(shards);
-    orders.grains =
-        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{grains}, std::size_t{0});
+    orders.grains = ::foundation::core::mint_heap_array(
+        test_alloc(),
+        ::foundation::core::HeapCount<std::size_t>::expect_fits(grains, "the count of the test fits a layout"),
+        std::size_t{0});
     for (std::size_t shard = 0; shard < shards; ++shard) {
         std::size_t const first = shard_start(grains, shards, shard);
         HeapArray<std::size_t> const local = order_of(shard_start(grains, shards, shard + 1) - first);
@@ -648,8 +659,8 @@ void test_grains_in_drawn_orders_give_the_bits_of_the_scan(PropertyPlan const& p
 void test_scan_error_stays_inside_the_bound() {
     constexpr std::size_t kCount = 20000;
     HeapArray<float> const run = draw_floats(kCount, 0x5CA40005u);
-    HeapArray<double> wide =
-        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{kCount}, 0.0);
+    HeapArray<double> wide = ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::HeapCount<double>::constant<kCount>(), 0.0);
     wide = ::foundation::core::with_mut(std::move(wide), [&run](auto cells) noexcept {
         std::size_t position = 0;
         for (float const value : run) {
@@ -660,8 +671,8 @@ void test_scan_error_stays_inside_the_bound() {
     });
     View<double const> const wide_view{wide.view()};
     HeapArray<float> out = zeros(kCount);
-    HeapArray<double> exact =
-        ::foundation::core::mint_heap_array(test_alloc(), ::foundation::core::ElementCount{kCount}, 0.0);
+    HeapArray<double> exact = ::foundation::core::mint_heap_array(
+        test_alloc(), ::foundation::core::HeapCount<double>::constant<kCount>(), 0.0);
     CRUCIBLE_TEST_ASSERT(kTest, scan_into(out, kCount, [&](auto part) noexcept {
                              return ::foundation::core::scan_inclusive_sums(View<float const>{run.view()},
                                                                             std::move(part));
@@ -701,9 +712,15 @@ void test_scan_error_stays_inside_the_bound() {
         std::size_t const step_count =
             ::foundation::core::count_scan_plan_steps(count, kind).expect("the count is below the limit");
         HeapArray<::foundation::core::TreeStep> steps = ::foundation::core::mint_heap_array(
-            test_alloc(), ::foundation::core::ElementCount{step_count}, ::foundation::core::TreeStep{});
+            test_alloc(),
+            ::foundation::core::HeapCount<::foundation::core::TreeStep>::expect_fits(
+                step_count, "the count of the test fits a layout"),
+            ::foundation::core::TreeStep{});
         HeapArray<::foundation::core::PlanNode> outputs = ::foundation::core::mint_heap_array(
-            test_alloc(), ::foundation::core::ElementCount{count}, ::foundation::core::PlanNode{});
+            test_alloc(),
+            ::foundation::core::HeapCount<::foundation::core::PlanNode>::expect_fits(
+                count, "the count of the test fits a layout"),
+            ::foundation::core::PlanNode{});
         bool is_planned = false;
         steps = ::foundation::core::with_mut(std::move(steps), [&](auto step_out) noexcept {
             outputs = ::foundation::core::with_mut(std::move(outputs), [&](auto output_out) noexcept {
@@ -711,12 +728,19 @@ void test_scan_error_stays_inside_the_bound() {
                     ::foundation::core::write_scan_plan(kind, std::move(step_out), std::move(output_out)).is_ok();
             });
         });
-        HeapArray<std::uint64_t> scratch = ::foundation::core::mint_heap_array(
-            test_alloc(), ::foundation::core::ElementCount{step_count}, std::uint64_t{0});
+        HeapArray<std::uint64_t> scratch =
+            ::foundation::core::mint_heap_array(test_alloc(),
+                                                ::foundation::core::HeapCount<std::uint64_t>::expect_fits(
+                                                    step_count, "the count of the test fits a layout"),
+                                                std::uint64_t{0});
         HeapArray<std::uint64_t> from_plan = ::foundation::core::mint_heap_array(
-            test_alloc(), ::foundation::core::ElementCount{count}, std::uint64_t{0});
+            test_alloc(),
+            ::foundation::core::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+            std::uint64_t{0});
         HeapArray<std::uint64_t> from_scan = ::foundation::core::mint_heap_array(
-            test_alloc(), ::foundation::core::ElementCount{count}, std::uint64_t{0});
+            test_alloc(),
+            ::foundation::core::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+            std::uint64_t{0});
         View<::foundation::core::TreeStep const> const step_view{steps.view()};
         View<::foundation::core::PlanNode const> const output_view{outputs.view()};
         bool is_evaluated = false;
@@ -746,7 +770,9 @@ void test_large_plans_agree_with_the_scans() {
     ::fixy::FixedArray<std::size_t, 5> const counts{127, 128, 129, 1000, 4097};
     for (std::size_t const count : counts) {
         HeapArray<std::uint64_t> const leaves = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-            test_alloc(), ::foundation::core::ElementCount{count}, [](std::size_t position) noexcept {
+            test_alloc(),
+            ::foundation::core::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+            [](std::size_t position) noexcept {
                 return (position + 1) * std::uint64_t{0x9E3779B97F4A7C15u} ^ 0xC2B2AE3D27D4EB4Fu;
             });
         CRUCIBLE_TEST_ASSERT(kTest, plans_agree_with_the_scans(View<std::uint64_t const>{leaves.view()}));
@@ -757,15 +783,16 @@ void test_large_plans_agree_with_the_scans() {
 // drawn count of bits from 0 to 12, so a small count is as frequent as a
 // large one, and a failure shrinks to the least count and to zero leaves.
 void test_drawn_plans_agree_with_the_scans(PropertyPlan const& plan) {
-    property(kTest, plan, "the plan of a drawn scan gives the outputs of the scan", RunCount{256},
-             [](Draw& draw) noexcept {
-                 std::size_t const width = draw.integer<std::size_t>(0, 12);
-                 std::size_t const count = 1 + draw.integer<std::size_t>(0, std::size_t{1} << width);
-                 HeapArray<std::uint64_t> const leaves = ::foundation::core::mint_heap_array_with<std::uint64_t>(
-                     test_alloc(), ::foundation::core::ElementCount{count},
-                     [&draw](std::size_t) noexcept { return draw.word(); });
-                 return plans_agree_with_the_scans(View<std::uint64_t const>{leaves.view()});
-             });
+    property(
+        kTest, plan, "the plan of a drawn scan gives the outputs of the scan", RunCount{256}, [](Draw& draw) noexcept {
+            std::size_t const width = draw.integer<std::size_t>(0, 12);
+            std::size_t const count = 1 + draw.integer<std::size_t>(0, std::size_t{1} << width);
+            HeapArray<std::uint64_t> const leaves = ::foundation::core::mint_heap_array_with<std::uint64_t>(
+                test_alloc(),
+                ::foundation::core::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+                [&draw](std::size_t) noexcept { return draw.word(); });
+            return plans_agree_with_the_scans(View<std::uint64_t const>{leaves.view()});
+        });
 }
 
 // ── The canonical NaN ───────────────────────────────────────────────────

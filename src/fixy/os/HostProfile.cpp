@@ -272,13 +272,17 @@ HostProfile::HostProfile(ProfileOrigin origin, HostIdentity const& identity, Hea
 HostProfile HostProfile::defaults_of(Alloc alloc, Topology const& topology, HostIdentity const& identity) noexcept {
     View<AffinityMask const> const l3 = topology.l3_groups();
     std::size_t const count = l3.size() == 0 ? 1 : l3.size();
-    HeapArray<AffinityMask> groups = mint_heap_array(alloc, ElementCount{count}, topology.online_cpus());
+    HeapArray<AffinityMask> groups =
+        mint_heap_array(alloc, HeapCount<AffinityMask>::expect_fits(count, "the L3 groups of a topology fit a layout"),
+                        topology.online_cpus());
     std::size_t position = 0;
     for (AffinityMask const& group : l3) {
         groups.set(position, group);
         ++position;
     }
-    HeapArray<std::uint32_t> handoffs = mint_heap_array(alloc, ElementCount{count * count}, std::uint32_t{0});
+    HeapArray<std::uint32_t> handoffs = mint_heap_array(
+        alloc, HeapCount<std::uint32_t>::expect_fits(count * count, "the handoffs of the L3 groups fit a layout"),
+        std::uint32_t{0});
     for (std::size_t from = 0; from < count; ++from) {
         CpuIndex const from_cpu = groups.view().get(from).expect("a group of the count")->first().value_or(CpuIndex{0});
         for (std::size_t to = 0; to < count; ++to) {
@@ -297,14 +301,18 @@ HostProfile HostProfile::measured_of(Alloc alloc, HostIdentity const& identity,
                                      View<AffinityMask const> groups) noexcept {
     CRUCIBLE_FATAL_INVARIANT(groups.size() >= 1 && groups.size() <= kMostGroups);
     std::size_t const count = groups.size();
-    HeapArray<AffinityMask> held = mint_heap_array(alloc, ElementCount{count}, AffinityMask{});
+    HeapArray<AffinityMask> held = mint_heap_array(
+        alloc, HeapCount<AffinityMask>::expect_fits(count, "at most kMostGroups groups fit a layout"), AffinityMask{});
     std::size_t position = 0;
     for (AffinityMask const& group : groups) {
         held.set(position, group);
         ++position;
     }
     return HostProfile{ProfileOrigin::Measured, identity, std::move(held),
-                       mint_heap_array(alloc, ElementCount{count * count}, std::uint32_t{0})};
+                       mint_heap_array(alloc,
+                                       HeapCount<std::uint32_t>::expect_fits(
+                                           count * count, "the handoffs of at most kMostGroups groups fit a layout"),
+                                       std::uint32_t{0})};
 }
 
 Option<ProfileGroup> HostProfile::group_of(CpuIndex cpu) const noexcept {
@@ -627,7 +635,9 @@ Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity 
         small_number(base_core::parse<std::uint64_t>(count_line.tail).ok(), kMostGroups + 1);
     if (count.is_none() || count == Option<std::uint32_t>::some(std::uint32_t{0})) return none;
     state.group_count = Option<std::uint32_t>{count}.value_or(1);
-    HeapArray<AffinityMask> groups = mint_heap_array(alloc, ElementCount{state.group_count}, AffinityMask{});
+    HeapArray<AffinityMask> groups = mint_heap_array(
+        alloc, HeapCount<AffinityMask>::expect_fits(state.group_count, "at most kMostGroups groups fit a layout"),
+        AffinityMask{});
     for (std::size_t position = 0; position < state.group_count; ++position) {
         Option<TextView> const group_line = lines.next();
         if (group_line.is_none()) return none;

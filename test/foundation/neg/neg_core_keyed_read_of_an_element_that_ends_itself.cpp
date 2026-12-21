@@ -25,8 +25,8 @@ struct EndsItself {
 }  // namespace
 
 int main() {
-    core::Keyed<core::HeapArray<EndsItself>, ItemsBrand> items{
-        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, EndsItself{3})};
+    core::Keyed<core::HeapArray<EndsItself>, ItemsBrand> items{core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, core::HeapCount<EndsItself>::constant<2>(), EndsItself{3})};
     items.read(1);
     return static_cast<int>(items.size());
 }

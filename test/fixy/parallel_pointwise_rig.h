@@ -164,10 +164,14 @@ template <class E, std::size_t Rank, std::size_t Inputs, class Op, class Parts>
     auto const fill = [](std::size_t position) noexcept { return value_at<E>(position); };
     using Sequence = std::make_index_sequence<Inputs>;
     Written<E> const expected = write_case<Form::OneThread>(
-        ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
+        ctx, parts, drawn, op,
+        ::fixy::mint_heap_array_with<E>(
+            alloc, ::fixy::HeapCount<E>::expect_fits(drawn.total, "the count of the test fits a layout"), fill),
         Sequence{});
     Written<E> const parallel = write_case<Form::Parallel>(
-        ctx, parts, drawn, op, ::fixy::mint_heap_array_with<E>(alloc, ::fixy::ElementCount{drawn.total}, fill),
+        ctx, parts, drawn, op,
+        ::fixy::mint_heap_array_with<E>(
+            alloc, ::fixy::HeapCount<E>::expect_fits(drawn.total, "the count of the test fits a layout"), fill),
         Sequence{});
     return expected.is_written && parallel.is_written
         && same_bits(::fixy::View<E const>{parallel.run.view()}, ::fixy::View<E const>{expected.run.view()});

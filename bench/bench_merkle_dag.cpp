@@ -361,7 +361,7 @@ int run_bench(::fixy::os::Args const& arguments) {
         auto test = ::foundation::effects::testing::test();
         constexpr uint32_t NUM_SLOTS = 300;
         ::fixy::HeapArray<TensorSlot> slots =
-            ::fixy::mint_heap_array(test.alloc, ::fixy::ElementCount{NUM_SLOTS}, TensorSlot{});
+            ::fixy::mint_heap_array(test.alloc, ::fixy::HeapCount<TensorSlot>::constant<NUM_SLOTS>(), TensorSlot{});
         bench_rng_state = 0x9999AAAABBBBCCCCULL;
         slots = ::fixy::with_mut(std::move(slots), [](auto run) noexcept {
             uint32_t slot_index = 0;

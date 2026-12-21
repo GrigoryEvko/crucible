@@ -157,7 +157,7 @@ template <typename Body>
 [[nodiscard]] HeapArray<float> draw_pool() noexcept {
     std::uint64_t state = 0x9E3779B97F4A7C15u;
     return ::foundation::core::mint_heap_array_with<float>(
-        kAlloc, ::foundation::core::ElementCount{kPoolCount}, [&state](std::size_t) noexcept {
+        kAlloc, ::foundation::core::HeapCount<float>::constant<kPoolCount>(), [&state](std::size_t) noexcept {
             state = state * 6364136223846793005u + 1442695040888963407u;
             auto const bits = static_cast<std::uint32_t>(state >> 32);
             std::uint32_t const exponent = 127u + (bits >> 23) % 24u - 12u;
@@ -168,7 +168,9 @@ template <typename Body>
 // The words of the float bits of the pool, as keys of an integer sort.
 [[nodiscard]] HeapArray<std::uint32_t> words_of(View<float const> pool) noexcept {
     return ::foundation::core::mint_heap_array_with<std::uint32_t>(
-        kAlloc, ::foundation::core::ElementCount{pool.size()}, [&pool](std::size_t position) noexcept {
+        kAlloc,
+        ::foundation::core::HeapCount<std::uint32_t>::expect_fits(pool.size(), "the count of the test fits a layout"),
+        [&pool](std::size_t position) noexcept {
             return ::fixy::bit_cast<std::uint32_t>(*pool.get(position).expect("the element fits the pool"));
         });
 }
@@ -177,7 +179,10 @@ template <typename Body>
 // word, as keys of eight bytes.
 [[nodiscard]] HeapArray<std::uint64_t> wide_words_of(View<float const> pool) noexcept {
     return ::foundation::core::mint_heap_array_with<std::uint64_t>(
-        kAlloc, ::foundation::core::ElementCount{pool.size() / 2}, [&pool](std::size_t word) noexcept {
+        kAlloc,
+        ::foundation::core::HeapCount<std::uint64_t>::expect_fits(pool.size() / 2,
+                                                                  "the count of the test fits a layout"),
+        [&pool](std::size_t word) noexcept {
             std::size_t const position = 2 * word;
             std::uint64_t const low = ::fixy::bit_cast<std::uint32_t>(*pool.get(position).expect("the element fits"));
             std::uint64_t const high =
@@ -209,7 +214,8 @@ constexpr std::size_t kRecordPoolCount = std::size_t{1} << 22;
 // float of the pool, and its payload is its position.
 [[nodiscard]] HeapArray<KeyedRecord> records_of(View<float const> pool) noexcept {
     return ::foundation::core::mint_heap_array_with<KeyedRecord>(
-        kAlloc, ::foundation::core::ElementCount{kRecordPoolCount}, [&pool](std::size_t position) noexcept {
+        kAlloc, ::foundation::core::HeapCount<KeyedRecord>::constant<kRecordPoolCount>(),
+        [&pool](std::size_t position) noexcept {
             return KeyedRecord{*pool.get(position).expect("the key fits the pool"),
                                static_cast<std::uint32_t>(position)};
         });
@@ -276,8 +282,10 @@ public:
 private:
     WindowCursor<T, Count> windows_;
     Less less_;
-    HeapArray<T> work_ = ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{Count}, T{});
-    HeapArray<T> scratch_ = ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{Count}, T{});
+    HeapArray<T> work_ = ::foundation::core::mint_heap_array(
+        kAlloc, ::foundation::core::HeapCount<T>::expect_fits(Count, "the count of the test fits a layout"), T{});
+    HeapArray<T> scratch_ = ::foundation::core::mint_heap_array(
+        kAlloc, ::foundation::core::HeapCount<T>::expect_fits(Count, "the count of the test fits a layout"), T{});
 };
 
 template <class T, std::size_t Count, class Less>
@@ -595,7 +603,7 @@ template <std::size_t Count>
     HeapArray<float> sorted = ::foundation::core::mint_heap_array_copy<float>(
         kAlloc, pool.window(0, kShared).expect("the part fits the pool"));
     HeapArray<float> scratch =
-        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kShared}, 0.0f);
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::HeapCount<float>::constant<kShared>(), 0.0f);
     static_cast<void>(sort_through_frames(sorted, scratch, ::foundation::core::Ascending{}));
     View<float const> const sorted_view{sorted.view()};
     RawRun<float> const raw_sorted = raw_copy_of(sorted_view);
@@ -696,7 +704,7 @@ template <std::size_t N>
     View<float const> const part = pool.window(0, kShared).expect("the part fits the pool");
     HeapArray<float> sorted = ::foundation::core::mint_heap_array_copy<float>(kAlloc, part);
     HeapArray<float> scratch =
-        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::ElementCount{kShared}, 0.0f);
+        ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::HeapCount<float>::constant<kShared>(), 0.0f);
     static_cast<void>(sort_through_frames(sorted, scratch, ::foundation::core::Ascending{}));
     View<float const> const sorted_view{sorted.view()};
     RawRun<float> const raw_sorted = raw_copy_of(sorted_view);

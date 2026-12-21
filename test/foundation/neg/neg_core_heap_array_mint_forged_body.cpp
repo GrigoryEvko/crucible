@@ -19,7 +19,7 @@ int stolen = 0;
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forged-mint-heaparray]: a forged mint shows that HeapArray has no constructor from a pointer")
 template <>
 foundation::core::HeapArray<int> foundation::core::mint_heap_array<int, alignof(int), AllocationTag>(
-    AllocationTag /*allocation*/, foundation::core::ElementCount count, int const& /*fill*/) noexcept {
+    AllocationTag /*allocation*/, foundation::core::HeapCount<int> count, int const& /*fill*/) noexcept {
     return foundation::core::HeapArray<int>{&stolen, count.raw()};
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

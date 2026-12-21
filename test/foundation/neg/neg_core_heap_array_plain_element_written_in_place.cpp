@@ -15,7 +15,7 @@ namespace {
 
 [[nodiscard]] ::foundation::core::HeapArray<std::uint64_t> make_items(std::uint64_t fill) noexcept {
     return ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                               ::foundation::core::ElementCount{64}, fill);
+                                               ::foundation::core::HeapCount<std::uint64_t>::constant<64>(), fill);
 }
 
 }  // namespace

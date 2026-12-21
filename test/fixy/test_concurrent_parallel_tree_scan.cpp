@@ -62,10 +62,12 @@ void check_scans(Parts const& parts, View<float const> all, ::fixy::FixedArray<s
     std::uint64_t digest = ::crucible::test::golden::kFnvOffset;
     for (std::size_t const count : counts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
-        HeapArray<float> parallel_scan =
-            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
-        HeapArray<float> single_scan =
-            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
+        HeapArray<float> parallel_scan = ::foundation::core::mint_heap_array(
+            tree::test_alloc(),
+            ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"), 0.0f);
+        HeapArray<float> single_scan = ::foundation::core::mint_heap_array(
+            tree::test_alloc(),
+            ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"), 0.0f);
         scan_both(ctx, parts, ::foundation::core::ScanKind::Inclusive, part, parallel_scan, single_scan);
         CRUCIBLE_TEST_ASSERT(
             kTest, tree::same_runs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()}));
@@ -111,10 +113,12 @@ void check_nan_scans(Parts const& parts, View<float const> all) noexcept {
                                                                     ::foundation::core::ScanKind::Exclusive};
     for (std::size_t const count : tree::kCounts) {
         View<float const> const part = all.window(0, count).expect("the part fits the run");
-        HeapArray<float> parallel_scan =
-            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
-        HeapArray<float> single_scan =
-            ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{count}, 0.0f);
+        HeapArray<float> parallel_scan = ::foundation::core::mint_heap_array(
+            tree::test_alloc(),
+            ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"), 0.0f);
+        HeapArray<float> single_scan = ::foundation::core::mint_heap_array(
+            tree::test_alloc(),
+            ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"), 0.0f);
         for (::foundation::core::ScanKind const kind : kinds) {
             scan_both(ctx, parts, kind, part, parallel_scan, single_scan);
             check_canonical_outputs(View<float const>{parallel_scan.view()}, View<float const>{single_scan.view()});
@@ -132,8 +136,8 @@ constexpr std::size_t kTwoGrains = 2 * ::fixy::concurrent::parallel_tree_grain +
 [[nodiscard]] bool scan_in_place_matches() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> run = tree::draw_floats(kTwoGrains, 0x9A4A0008u);
-    HeapArray<float> single =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
+    HeapArray<float> single = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kTwoGrains>(), 0.0f);
     View<float const> const drawn{run.view()};
     single = ::foundation::core::with_mut(std::move(single), [drawn](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_inclusive_sums(drawn, std::move(out)).is_ok());
@@ -155,10 +159,10 @@ constexpr std::size_t kTwoGrains = 2 * ::fixy::concurrent::parallel_tree_grain +
 [[nodiscard]] bool scan_branded_input_matches() {
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     HeapArray<float> source = tree::draw_floats(kTwoGrains, 0x9A4A0009u);
-    HeapArray<float> parallel =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
-    HeapArray<float> single =
-        ::foundation::core::mint_heap_array(tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, 0.0f);
+    HeapArray<float> parallel = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kTwoGrains>(), 0.0f);
+    HeapArray<float> single = ::foundation::core::mint_heap_array(
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kTwoGrains>(), 0.0f);
     View<float const> const drawn{source.view()};
     single = ::foundation::core::with_mut(std::move(single), [drawn](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::scan_inclusive_sums(drawn, std::move(out)).is_ok());
@@ -285,10 +289,12 @@ template <class Parts>
     tree::BgCtx const ctx{tree::eff::testing::bg()};
     View<float const> const in = drawn.window(0, kTwoGrains - 1).expect("the input fits the run");
     HeapArray<float> region_out = ::foundation::core::mint_heap_array(
-        tree::test_alloc(), ::foundation::core::ElementCount{kTwoGrains}, kUnwritten);
+        tree::test_alloc(), ::foundation::core::HeapCount<float>::constant<kTwoGrains>(), kUnwritten);
     HeapArray<float> carry_slots = ::foundation::core::mint_heap_array(
         tree::test_alloc(),
-        ::foundation::core::ElementCount{::fixy::concurrent::count_parallel_tree_partials(in.size())}, 0.0f);
+        ::foundation::core::HeapCount<float>::expect_fits(::fixy::concurrent::count_parallel_tree_partials(in.size()),
+                                                          "the count of the test fits a layout"),
+        0.0f);
     auto [region_form, region_back] =
         ::foundation::core::with_mut(std::move(region_out), [&ctx, in, &carry_slots](auto out) noexcept {
             auto [result, carries_back] =

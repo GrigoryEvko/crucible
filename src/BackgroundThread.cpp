@@ -514,8 +514,9 @@ BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundat
       scratch_retained_limit_{setup.limits.scratch_retained},
       region_store_{::foundation::core::mint_member_slot_map<RegionMemory, RegionStoreSlots, RegionStoreMember>(
           allocation, setup.limits.region_store)},
-      swept_keys_{::fixy::mint_heap_array(allocation, ::fixy::ElementCount{setup.limits.region_store.raw()},
-                                          ::fixy::Option<RegionKey>{})},
+      swept_keys_{::fixy::mint_heap_array(
+          allocation, ::fixy::HeapCount<::fixy::Option<RegionKey>>::of_width(setup.limits.region_store.raw()),
+          ::fixy::Option<RegionKey>{})},
       uncompiled_regions_{allocation, setup.limits.uncompiled_queue},
       publish_park_{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.park_seed(); })} {
     // No pipeline runs at the construction, so the constructor owns the state
@@ -663,10 +664,11 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
             if (held.tail(index).has_tail) ++tail_count;
         }
         const uint64_t first_tail = ::fixy::bit_cast<uint64_t>(held.tail(0).start);
-        ::fixy::HeapArray<ScalarTail> tails = ::fixy::mint_heap_array_with<ScalarTail>(
-            alloc, ::fixy::ElementCount{tail_count}, [log, first_tail](size_t position) noexcept -> ScalarTail {
-                return log->copy_tail(TailRecord{first_tail + position});
-            });
+        ::fixy::HeapArray<ScalarTail> tails =
+            ::fixy::mint_heap_array_with<ScalarTail>(alloc, ::fixy::HeapCount<ScalarTail>::of_width(tail_count),
+                                                     [log, first_tail](size_t position) noexcept -> ScalarTail {
+                                                         return log->copy_tail(TailRecord{first_tail + position});
+                                                     });
         built = ::fixy::some(::fixy::mint_box_built<BgBuildWork>(alloc, [&held, alloc, completed_len, reset_point,
                                                                          numerics, &tails, first_tail]() noexcept {
             return BgBuildWork{.reset_point = reset_point,

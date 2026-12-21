@@ -38,7 +38,8 @@ inline constexpr std::size_t kMaxSeeds = std::size_t{1} << 20;
 // The bytes of bytes, in a seed of their own.  Complexity: one copy of each
 // byte.
 [[nodiscard]] inline SeedBytes copy_seed(::fixy::View<std::byte const> bytes) noexcept {
-    SeedBytes seed = ::fixy::mint_heap_array_zeroed<std::byte>(test_alloc(), ::fixy::ElementCount{bytes.size()});
+    SeedBytes seed = ::fixy::mint_heap_array_zeroed<std::byte>(
+        test_alloc(), ::fixy::HeapCount<std::byte>::expect_fits(bytes.size(), "the count of the test fits a layout"));
     seed = ::fixy::with_mut(std::move(seed), [bytes](auto run) noexcept {
         ::fixy::copy(std::move(run), bytes).expect("a seed holds each byte of its source");
     });

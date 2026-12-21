@@ -12,7 +12,7 @@ int main() {
     auto const alloc = ::foundation::effects::testing::test().alloc;
     fc::FixedList<fc::HeapArray<int>, 2> runs{};
     fc::HeapArray<int> const& held =
-        *runs.append(fc::mint_heap_array<int>(alloc, fc::ElementCount{4}, 7)).expect("the list has room");
+        *runs.append(fc::mint_heap_array<int>(alloc, fc::HeapCount<int>::constant<4>(), 7)).expect("the list has room");
     static_cast<void>(runs.take_last());
     return *held.get(0).expect("the array holds an element");
 }

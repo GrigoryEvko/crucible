@@ -384,7 +384,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 //   for (int& v : data) v = compute(...);
 //   bench::clobber_array(data.view());  // forces materialization
 //
-//   ::fixy::HeapArray<float> readings = ::fixy::mint_heap_array(alloc, N, 0.0f);
+//   ::fixy::HeapArray<float> readings = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<float>::constant<N>(), 0.0f);
 //   bench::Run("scan").measure([&]() noexcept {
 //       float sum = 0;
 //       for (float x : readings) sum += x;
@@ -2602,7 +2602,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     std::size_t const count = samples.size();
     if (count == 0) return samples;
     auto const alloc = ::foundation::effects::testing::test().alloc;
-    ::fixy::HeapArray<double> scratch = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, 0.0);
+    ::fixy::HeapArray<double> scratch = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<double>::expect_fits(count, "the count of the test fits a layout"), 0.0);
     bool is_sorted = false;
     samples = ::fixy::with_mut(std::move(samples), [&scratch, &is_sorted](auto elements) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&elements, &is_sorted](auto room) noexcept {
@@ -2658,7 +2659,8 @@ struct PartEnd final {};
     ::fixy::View<const double> const part =
         samples.window(begin, end.value() - begin).expect("a part of the samples lies inside the samples");
     return ::fixy::mint_heap_array_with<double>(
-        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{part.size()},
+        ::foundation::effects::testing::test().alloc,
+        ::fixy::HeapCount<double>::expect_fits(part.size(), "the count of the test fits a layout"),
         [&part](std::size_t position) noexcept { return *part.get(position).expect("a position below the count"); });
 }
 
@@ -2762,9 +2764,10 @@ struct CI {
     };
     // The mint builds the estimates in the order of the resamples, so the draws keep their order.
     ::fixy::HeapArray<double> estimates = ::fixy::mint_heap_array_with<double>(
-        alloc, ::fixy::ElementCount{B}, [&alloc, &pick, n, frac](std::size_t) noexcept {
-            const ::fixy::HeapArray<double> resample =
-                sorted_samples(::fixy::mint_heap_array_with<double>(alloc, ::fixy::ElementCount{n}, pick));
+        alloc, ::fixy::HeapCount<double>::expect_fits(B, "the count of the resamples fits a layout"),
+        [&alloc, &pick, n, frac](std::size_t) noexcept {
+            const ::fixy::HeapArray<double> resample = sorted_samples(::fixy::mint_heap_array_with<double>(
+                alloc, ::fixy::HeapCount<double>::expect_fits(n, "the count of the test fits a layout"), pick));
             return percentile_interp(::fixy::View<const double>{resample.view()}, frac);
         });
     estimates = sorted_samples(std::move(estimates));
@@ -3974,11 +3977,13 @@ struct Compare {
     auto const alloc = ::foundation::effects::testing::test().alloc;
     auto const samples = ::fixy::strict_add(n1, n2);
     ::fixy::HeapArray<Tagged> tagged = ::fixy::mint_heap_array_with<Tagged>(
-        alloc, ::fixy::ElementCount{samples}, [&a_samples, &b_samples, n1](std::size_t position) noexcept {
+        alloc, ::fixy::HeapCount<Tagged>::expect_fits(samples, "the count of the test fits a layout"),
+        [&a_samples, &b_samples, n1](std::size_t position) noexcept {
             if (position < n1) return Tagged{.v = *a_samples.get(position).expect("a position of A"), .src = 0};
             return Tagged{.v = *b_samples.get(position - n1).expect("a position of B"), .src = 1};
         });
-    ::fixy::HeapArray<Tagged> scratch = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{samples}, Tagged{});
+    ::fixy::HeapArray<Tagged> scratch = ::fixy::mint_heap_array(
+        alloc, ::fixy::HeapCount<Tagged>::expect_fits(samples, "the count of the test fits a layout"), Tagged{});
     bool is_sorted = false;
     tagged = ::fixy::with_mut(std::move(tagged), [&scratch, &is_sorted](auto elements) noexcept {
         scratch = ::fixy::with_mut(std::move(scratch), [&elements, &is_sorted](auto room) noexcept {
@@ -4407,8 +4412,9 @@ public:
         // Pre-sized to S; if the wall-cap cutoff fires early, we trim to
         // `filled` below so downstream stats (sort, percentile) only see
         // real samples — never default-zero trailing slots.
-        ::fixy::HeapArray<double> ns_samples =
-            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{S}, 0.0);
+        ::fixy::HeapArray<double> ns_samples = ::fixy::mint_heap_array(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<double>::expect_fits(S, "the count of the samples fits a layout"), 0.0);
         size_t filled = 0;
 
         SampleWindow window = start_window_(pinned_cpu, planted_gap_, planted_steal_);
@@ -4602,9 +4608,9 @@ private:
         // The watched threads and the room of their losses come before the
         // clocks of the start, so the loop makes no allocation.
         detail::watch_running_threads(window.pause_before.value(), window.watched);
-        window.watched_lost_ns =
-            ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                    ::fixy::ElementCount{kPauseThreads * kMaxWindows}, std::uint64_t{0});
+        window.watched_lost_ns = ::fixy::mint_heap_array(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<std::uint64_t>::constant<kPauseThreads * kMaxWindows>(), std::uint64_t{0});
         // The first reading holds the measuring thread among the threads of
         // the process, so another thread makes two of them.
         window.reads_clock =
@@ -4699,9 +4705,12 @@ private:
         r.window_rule = is_spin_rule ? WindowRule::Spin : is_park_rule ? WindowRule::Park : WindowRule::None;
         r.is_window_judged = r.window_rule != WindowRule::None;
         const ::foundation::effects::Alloc alloc = ::foundation::effects::testing::test().alloc;
-        r.window_lost_ns = ::fixy::mint_heap_array(
-            alloc, ::fixy::ElementCount{::fixy::strict_mul(count, ::fixy::strict_add(std::size_t{1}, spun.size()))},
-            std::uint64_t{0});
+        r.window_lost_ns =
+            ::fixy::mint_heap_array(alloc,
+                                    ::fixy::HeapCount<std::uint64_t>::expect_fits(
+                                        ::fixy::strict_mul(count, ::fixy::strict_add(std::size_t{1}, spun.size())),
+                                        "the count of the test fits a layout"),
+                                    std::uint64_t{0});
         std::size_t place = 0;
         for (std::uint64_t const lost : window.lost_ns) {
             r.window_lost_ns.set(place, lost);
@@ -4728,7 +4737,9 @@ private:
         // The rule park keeps the steal of each window in the report, and the
         // windows whose steal is not known.
         if (is_park_rule) {
-            r.window_steal_ns = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{count}, std::uint64_t{0});
+            r.window_steal_ns = ::fixy::mint_heap_array(
+                alloc, ::fixy::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+                std::uint64_t{0});
             std::size_t slot = 0;
             for (std::uint64_t const steal : window.steal_ns) {
                 r.window_steal_ns.set(slot, steal);
@@ -4761,7 +4772,8 @@ private:
             ++index;
         }
         if (clean_samples == 0) return;
-        ::fixy::HeapArray<double> clean = ::fixy::mint_heap_array(alloc, ::fixy::ElementCount{clean_samples}, 0.0);
+        ::fixy::HeapArray<double> clean = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<double>::expect_fits(clean_samples, "the count of the test fits a layout"), 0.0);
         std::size_t filled = 0;
         begin = 0;
         index = 0;

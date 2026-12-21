@@ -79,7 +79,10 @@ inline void run_federation(::fixy::View<std::byte const> bytes) noexcept {
                                 entry_bytes.get(fed::FEDERATION_HEADER_BYTES).expect("the input holds the payload")));
 
     ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(
-        test_alloc(), ::fixy::ElementCount{fed::FEDERATION_HEADER_BYTES + view.payload.size()}, std::byte{0});
+        test_alloc(),
+        ::fixy::HeapCount<std::byte>::expect_fits(fed::FEDERATION_HEADER_BYTES + view.payload.size(),
+                                                  "the count of the test fits a layout"),
+        std::byte{0});
     auto [written, out] = ::fixy::with_mut(std::move(blank), [&key, &view](auto run) noexcept {
         return fed::serialize_federation_entry(std::move(run), key, view.payload);
     });

@@ -2781,6 +2781,12 @@ foundation_neg_compile_test(neg_masked_count_constant_not_power_of_two
 foundation_neg_compile_test(neg_masked_count_constant_past_bound
   "no matching function for call to .foundation::core::MaskedCount::constant<\\(1 << 32\\)>\\(\\)."
   "the expression .Count <= foundation::core::MaskedCount::kMostElements \\[with Count = 4294967296\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_heap_count_constant_past_bound
+  "no matching function for call to .foundation::core::HeapCount<long unsigned int>::constant<\\(1 << 40\\)>\\(\\)."
+  "the expression .Count <= foundation::core::HeapCount<T, Align>::kMostElements \\[with Count = 1099511627776; T = long unsigned int; Align = 8\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_heap_count_of_another_element
+  "no matching function for call to .mint_heap_array<uint64_t>\\(foundation::core::Alloc, foundation::core::HeapCount<unsigned int>, uint64_t\\)."
+  "mismatched types .long unsigned int. and .unsigned int.")
 foundation_neg_compile_test(neg_slot_count_below_type_alignment
   "template constraint failure for .template<class T, long unsigned int Align>  requires  SlotLayoutShape<T, Align> class foundation::alloc::SlotCount."
   "the expression .Align >= alignof \\(T\\) \\[with Align = 4; T = long unsigned int\\]. evaluated to .false.")
@@ -8168,7 +8174,7 @@ foundation_neg_compile_test(neg_core_bitset_keys_linear_capture
   "use of deleted function .void foundation::core::BitSet<N, Key>::with_keys\\(Body&&\\) const &"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_heap_array_with_linear_capture
-  "use of deleted function .void foundation::core::mint_heap_array_with\\(Marker, ElementCount, Init\\)"
+  "use of deleted function .void foundation::core::mint_heap_array_with\\(Marker, HeapCount<T, Align>, Init\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_write_each_linear_op
   "use of deleted function .void foundation::core::write_each\\(ViewMut<T, Brand, Extent>, Op, "
@@ -8487,13 +8493,13 @@ foundation_neg_compile_test(neg_core_fixed_array_get_of_temporary
   "use of deleted function .void foundation::core::RunReadVerbs<Owner, T, Extent, Bound, Verbs>::get\\(this const Owner&&, std::size_t\\) requires .* .with Owner = foundation::core::FixedArray<int, 4>."
   "an element of a temporary owner dangles at the end of the full expression: name the owner first")
 foundation_neg_compile_test(neg_core_heap_array_without_allocation_marker
-  "no matching function for call to .mint_heap_array\\(foundation::effects::cap::IO, foundation::core::ElementCount, int\\)."
+  "no matching function for call to .mint_heap_array\\(foundation::effects::cap::IO, foundation::core::HeapCount<int>, int\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_fill_not_copyable
-  "no matching function for call to .mint_heap_array\\(foundation::core::Alloc, foundation::core::ElementCount, const MoveOnly&\\)."
+  "no matching function for call to .mint_heap_array\\(foundation::core::Alloc, foundation::core::HeapCount<MoveOnly>, const MoveOnly&\\)."
   "the expression .is_nothrow_copy_constructible_v<T> \\[with T = MoveOnly\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_alignment_not_power
-  "no matching function for call to .mint_heap_array<int, 12>\\(foundation::core::Alloc, foundation::core::ElementCount, int\\)."
+  "no matching function for call to .mint_heap_array<int, 12>\\(foundation::core::Alloc, foundation::core::HeapCount<int>, int\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_copied
   "use of deleted function .foundation::core::HeapArray<T, Align>::HeapArray\\(const foundation::core::HeapArray<T, Align>&\\) \\[with T = int; long unsigned int Align = 4\\]."
@@ -8779,7 +8785,7 @@ foundation_neg_compile_test(neg_core_keyed_view_kept_past_take
   "neg_core_keyed_view_kept_past_take\\.cpp:22:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
   "the body of the read door of a keyed holder takes the View of the const elements and throws nothing, and its result leaves the door")
 foundation_neg_compile_test(neg_core_keyed_view_body_writes_its_view
-  "neg_core_keyed_view_body_writes_its_view\\.cpp:26:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
+  "neg_core_keyed_view_body_writes_its_view\\.cpp:27:[0-9]+: error: use of deleted function .void foundation::core::Keyed<Owner, Brand>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 # The routes of a keyed holder of a FixedArray or of a FixedHeapArray that no
 # other fixture of a holder holds: a View kept past the frame, a result that
@@ -8846,10 +8852,10 @@ foundation_neg_compile_test(neg_core_heap_array_mint_forged_body
 # mint_heap_array_written an element whose lifetime starts over its bytes.
 # The WriteLease of the writer has no read.
 foundation_neg_compile_test(neg_core_heap_array_with_without_allocation_marker
-  "no matching function for call to .mint_heap_array_with<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
+  "no matching function for call to .mint_heap_array_with<int>\\(foundation::effects::cap::IO, foundation::core::HeapCount<int>, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_with_init_of_other_type
-  "no matching function for call to .mint_heap_array_with<int>\\(foundation::core::Alloc, foundation::core::ElementCount, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
+  "no matching function for call to .mint_heap_array_with<int>\\(foundation::core::Alloc, foundation::core::HeapCount<int>, main\\(\\)::<lambda\\(std::size_t\\)>\\)."
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = long int; _Up = int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_copy_without_allocation_marker
   "no matching function for call to .mint_heap_array_copy<int>\\(foundation::effects::cap::IO, foundation::core::View<const int, 18446744073709551615>\\)."
@@ -8858,16 +8864,16 @@ foundation_neg_compile_test(neg_core_heap_array_copy_not_copyable
   "no matching function for call to .mint_heap_array_copy<MoveOnly>\\(foundation::core::Alloc, const foundation::core::View<const MoveOnly>&\\)."
   "the expression .is_nothrow_copy_constructible_v<T> \\[with T = MoveOnly\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_array_zeroed_without_allocation_marker
-  "no matching function for call to .mint_heap_array_zeroed<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount\\)."
+  "no matching function for call to .mint_heap_array_zeroed<int>\\(foundation::effects::cap::IO, foundation::core::HeapCount<int>\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_zeroed_enumeration
-  "no matching function for call to .mint_heap_array_zeroed<Mode>\\(foundation::core::Alloc, foundation::core::ElementCount\\)."
+  "no matching function for call to .mint_heap_array_zeroed<Mode>\\(foundation::core::Alloc, foundation::core::HeapCount<Mode>\\)."
   "required for the satisfaction of .BitValid<T>. \\[with T = Mode\\]")
 foundation_neg_compile_test(neg_core_heap_array_written_without_allocation_marker
-  "no matching function for call to .mint_heap_array_written<int>\\(foundation::effects::cap::IO, foundation::core::ElementCount, main\\(\\)::<lambda\\(foundation::core::WriteLease<int>&\\)>\\)."
+  "no matching function for call to .mint_heap_array_written<int>\\(foundation::effects::cap::IO, foundation::core::HeapCount<int>, main\\(\\)::<lambda\\(foundation::core::WriteLease<int>&\\)>\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_array_written_proof_element
-  "no matching function for call to .mint_heap_array_written<.anonymous.::HoldsToken>\\(foundation::core::Alloc, foundation::core::ElementCount, .anonymous.::WritesNothing\\)."
+  "no matching function for call to .mint_heap_array_written<.anonymous.::HoldsToken>\\(foundation::core::Alloc, foundation::core::HeapCount<.anonymous.::HoldsToken>, .anonymous.::WritesNothing\\)."
   "required for the satisfaction of .ImplicitLifetimeThroughout<T>. \\[with T = <unnamed>::HoldsToken\\]")
 foundation_neg_compile_test(neg_core_heap_array_written_read_before_write
   "neg_core_heap_array_written_read_before_write\\.cpp:14:[0-9]+: error: .class foundation::core::WriteLease<unsigned int>. has no member named .get."
@@ -8876,7 +8882,7 @@ foundation_neg_compile_test(neg_core_heap_array_written_read_before_write
 # that captures by reference an Option of a View, and the store twin gives the
 # reason.
 foundation_neg_compile_test(neg_core_heap_array_written_keeps_a_view
-  "use of deleted function .void foundation::core::mint_heap_array_written\\(Marker, ElementCount, Writer\\)"
+  "use of deleted function .void foundation::core::mint_heap_array_written\\(Marker, HeapCount<T, Align>, Writer\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_masked_array_copied
   "use of deleted function .foundation::core::MaskedArray<T, Align>::MaskedArray\\(const foundation::core::MaskedArray<T, Align>&\\) \\[with T = int; long unsigned int Align = 4\\]."

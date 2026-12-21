@@ -46,10 +46,12 @@ constexpr std::uint64_t kSeed = 0x5EED108700000001ULL;
     std::size_t total = 0;
     for (Prefix const& log : logs)
         total += log.size();
-    ::fixy::HeapArray<std::size_t> next =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{logs.size()}, std::size_t{0});
-    ::fixy::HeapArray<s::SessionEvent> events = ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{total},
-                                                                        s::SessionEvent::close(s::no_role, s::no_role));
+    ::fixy::HeapArray<std::size_t> next = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<std::size_t>::expect_fits(logs.size(), "the count of the test fits a layout"),
+        std::size_t{0});
+    ::fixy::HeapArray<s::SessionEvent> events = ::fixy::mint_heap_array(
+        test_alloc(), ::fixy::HeapCount<s::SessionEvent>::expect_fits(total, "the count of the test fits a layout"),
+        s::SessionEvent::close(s::no_role, s::no_role));
     for (std::size_t place = 0; place < total; ++place) {
         std::size_t chosen = logs.size();
         s::StepId least{std::uint64_t{0}};
@@ -88,7 +90,8 @@ void fill_log(s::SessionEventLog& log, std::size_t log_place, std::size_t count)
 // the tree and by the scan, and compares the bits of each event.
 void check_tree_against_scan(std::size_t log_count, std::size_t max_events) {
     ::fixy::HeapArray<s::SessionEventLog> logs = ::fixy::mint_heap_array_with<s::SessionEventLog>(
-        test_alloc(), ::fixy::ElementCount{log_count},
+        test_alloc(),
+        ::fixy::HeapCount<s::SessionEventLog>::expect_fits(log_count, "the count of the test fits a layout"),
         [](std::size_t place) noexcept { return s::SessionEventLog{s::SessionTagId{place + 1}}; });
     std::size_t total = 0;
     for (std::size_t place = 0; place < log_count; ++place) {
@@ -100,7 +103,7 @@ void check_tree_against_scan(std::size_t log_count, std::size_t max_events) {
             [] noexcept { ::fixy::fatal("a place of a log lies below the count of the logs"); });
     }
     ::fixy::HeapArray<Prefix> const prefixes = ::fixy::mint_heap_array_with<Prefix>(
-        test_alloc(), ::fixy::ElementCount{log_count},
+        test_alloc(), ::fixy::HeapCount<Prefix>::expect_fits(log_count, "the count of the test fits a layout"),
         [&logs](std::size_t place) noexcept { return logs.get(place).expect("a log of the test")->events(); });
     ::fixy::HeapArray<s::SessionEvent> const tree = s::merge_session_logs(test_alloc(), prefixes.view());
     ::fixy::HeapArray<s::SessionEvent> const scan = scan_merge(prefixes.view());

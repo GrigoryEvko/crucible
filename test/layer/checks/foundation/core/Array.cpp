@@ -848,6 +848,40 @@ static_assert(HasHeapArray<int> && !HasHeapArray<int&> && !HasHeapArray<int cons
 }
 static_assert(empty_reads() == 0);
 
+// The four mints that take a count take a HeapCount: zero to the most objects
+// of a layout of the element at the alignment, one word, and an Option of it
+// is one word.  The bound is the bound of the element: 2^37 - 1 words of
+// eight bytes, whose last fact takes 7 bytes of the largest layout, and 2^40
+// bytes.  Zero is a count.  A run-time number takes expect_fits or check,
+// and an unsigned type whose largest value is at most the bound takes
+// of_width with no test: a 32-bit count of words, and no 32-bit count of
+// elements of 512 bytes, whose bound is 2^31.
+template <class Count, class Unsigned>
+concept TakesWidth = requires(Unsigned raw) { Count::of_width(raw); };
+struct HeapHalfKibibyte final {
+    FixedArray<std::uint8_t, 512> bytes{};
+};
+static_assert(sizeof(HeapCount<std::uint64_t>) == sizeof(std::size_t)
+              && sizeof(Option<HeapCount<std::uint64_t>>) == sizeof(std::size_t));
+static_assert(HeapCount<std::uint64_t>::kMostElements == (std::size_t{1} << 37) - 1);
+static_assert(HeapCount<std::byte>::kMostElements == std::size_t{1} << 40);
+static_assert(HeapCount<HeapHalfKibibyte>::kMostElements == std::size_t{1} << 31);
+static_assert(HeapCount<std::uint64_t>::constant<0>().raw() == 0);
+static_assert(HeapCount<std::uint64_t>::constant<(std::size_t{1} << 37) - 1>().raw() == (std::size_t{1} << 37) - 1);
+static_assert(HeapCount<std::uint64_t>::check(0).is_some()
+              && HeapCount<std::uint64_t>::check((std::size_t{1} << 37) - 1).is_some());
+static_assert(HeapCount<std::uint64_t>::check(std::size_t{1} << 37).is_none());
+static_assert(HeapCount<std::uint64_t>::of_width(std::uint32_t{7}).raw() == 7);
+static_assert(HeapCount<std::uint64_t>::expect_fits((std::size_t{1} << 37) - 1, "a count of a layout").raw()
+              == (std::size_t{1} << 37) - 1);
+static_assert(TakesWidth<HeapCount<std::uint64_t>, std::uint32_t>
+              && TakesWidth<HeapCount<std::uint64_t>, std::uint16_t>);
+static_assert(!TakesWidth<HeapCount<std::uint64_t>, std::uint64_t> && !TakesWidth<HeapCount<std::uint64_t>, bool>);
+static_assert(!TakesWidth<HeapCount<HeapHalfKibibyte>, std::uint32_t>);
+static_assert(!std::is_default_constructible_v<HeapCount<int>>
+              && !std::is_constructible_v<HeapCount<int>, std::size_t>);
+static_assert(!std::is_convertible_v<HeapCount<std::uint32_t>, HeapCount<std::uint64_t>>);
+
 // A MaskedArray holds a pointer and a mask, and its count is the mask and one.
 // It moves and does not copy.  Its mint builds each element with the default
 // constructor, so an element that does not copy passes, and an element with

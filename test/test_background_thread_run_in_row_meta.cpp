@@ -511,7 +511,7 @@ static void check_each_storage_gets_a_slot(crucible::test::RigLog& metalog, Stop
     constexpr uint32_t kStorages = kOps * kInputs;
     const auto test = ::foundation::effects::testing::test();
     const ::fixy::HeapArray<crucible::TensorMeta> records = ::fixy::mint_heap_array_with<crucible::TensorMeta>(
-        test.alloc, ::fixy::ElementCount{kStorages}, [](std::size_t position) noexcept {
+        test.alloc, ::fixy::HeapCount<crucible::TensorMeta>::constant<kStorages>(), [](std::size_t position) noexcept {
             return output_meta(::fixy::narrow<uint32_t>(position).expect("the storages fit 32 bits"));
         });
     const MetaIndex first = metalog.append_metas(records.view());

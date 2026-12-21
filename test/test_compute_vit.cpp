@@ -230,9 +230,10 @@ int main() {
         return ExternalWindow{.slot = *slot_ids.get(position).expect("the list holds twelve slots"),
                               .block = BlockPosition{::fixy::narrow<uint32_t>(position).expect("below twelve")}};
     };
-    ExternalBlocks weight_blocks{
-        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(test.alloc, ::fixy::ElementCount{12}, take_block),
-        .windows = ::fixy::mint_heap_array_with<ExternalWindow>(test.alloc, ::fixy::ElementCount{12}, make_window)};
+    ExternalBlocks weight_blocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
+                                     test.alloc, ::fixy::HeapCount<HeldBlock>::constant<12>(), take_block),
+                                 .windows = ::fixy::mint_heap_array_with<ExternalWindow>(
+                                     test.alloc, ::fixy::HeapCount<ExternalWindow>::constant<12>(), make_window)};
     const auto replay_iterations = [](CompiledScope& scoped) noexcept {
         for (int iter = 0; iter < 50; iter++) {
             run_attention_ops(scoped);

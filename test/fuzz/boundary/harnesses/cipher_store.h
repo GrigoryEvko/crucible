@@ -203,7 +203,10 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
     const auto first_step = cursor.take<std::uint32_t>();
     const std::size_t event_count = cursor.take<std::uint8_t>() % 9;
     ::fixy::HeapArray<std::byte> records =
-        ::fixy::mint_heap_array(test_alloc(), ::fixy::ElementCount{event_count * sizeof(SessionEvent)}, std::byte{0});
+        ::fixy::mint_heap_array(test_alloc(),
+                                ::fixy::HeapCount<std::byte>::expect_fits(event_count * sizeof(SessionEvent),
+                                                                          "the count of the test fits a layout"),
+                                std::byte{0});
     const ::fixy::View<std::byte const> event_bytes = cursor.take_bytes(event_count * sizeof(SessionEvent));
     records = ::fixy::with_mut(std::move(records), [event_bytes, event_count, first_step,
                                                     session_raw](auto run) noexcept {
@@ -273,7 +276,10 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
         const ::fixy::HeapArray<std::byte> header = Cipher::encode_session_event_batch(
             test_alloc(), ::fixy::View<SessionEvent const>{}, ::fixy::View<std::byte const>{});
         ::fixy::HeapArray<std::byte> payload = ::fixy::mint_heap_array(
-            test_alloc(), ::fixy::ElementCount{::fixy::strict_add(header.size(), records.size())}, std::byte{0});
+            test_alloc(),
+            ::fixy::HeapCount<std::byte>::expect_fits(::fixy::strict_add(header.size(), records.size()),
+                                                      "the count of the test fits a layout"),
+            std::byte{0});
         std::size_t payload_place = 0;
         for (const std::byte header_byte : header.view()) {
             payload.set(payload_place, header_byte);
@@ -284,10 +290,12 @@ inline void run_cipher_store(::fixy::View<std::byte const> bytes) noexcept {
             ++payload_place;
         }
         const ContentHash batch_hash = Cipher::session_event_batch_hash(payload.view());
-        ::fixy::HeapArray<std::byte> blank = ::fixy::mint_heap_array(
-            test_alloc(),
-            ::fixy::ElementCount{::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload.size())},
-            std::byte{0});
+        ::fixy::HeapArray<std::byte> blank =
+            ::fixy::mint_heap_array(test_alloc(),
+                                    ::fixy::HeapCount<std::byte>::expect_fits(
+                                        ::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload.size()),
+                                        "the count of the test fits a layout"),
+                                    std::byte{0});
         auto [written, entry] = ::fixy::with_mut(std::move(blank), [&payload](auto run) noexcept {
             return cipher::federation::serialize_federation_entry(
                 std::move(run), Cipher::session_event_batch_key(payload.view()), payload.view());

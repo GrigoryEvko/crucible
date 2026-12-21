@@ -60,7 +60,7 @@ template <class Host>
 [[nodiscard]] inline ::foundation::core::HeapArray<float> draw_floats(std::size_t count, std::uint64_t seed) noexcept {
     ::crucible::test::PhiloxStream stream{seed};
     return ::foundation::core::mint_heap_array_with<float>(
-        test_alloc(), ::foundation::core::ElementCount{count},
+        test_alloc(), ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
         [&stream](std::size_t) noexcept { return draw_float(stream); });
 }
 

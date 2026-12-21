@@ -14,6 +14,6 @@ struct MoveOnly {
 int main() {
     MoveOnly const fill{};
     auto items = ::foundation::core::mint_heap_array(::foundation::effects::testing::test().alloc,
-                                                     ::foundation::core::ElementCount{4}, fill);
+                                                     ::foundation::core::HeapCount<MoveOnly>::constant<4>(), fill);
     return static_cast<int>(items.size());
 }

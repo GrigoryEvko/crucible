@@ -204,7 +204,9 @@ template <std::size_t Threads>
     std::size_t const columns = right.shape.columns;
     std::size_t const block = (rows + Threads - 1) / Threads;
     ::fixy::HeapArray<float> out = ::fixy::mint_heap_array(
-        ::crucible::test::rig_alloc(), ::fixy::ElementCount{::fixy::strict_mul(rows, columns)}, 0.0f);
+        ::crucible::test::rig_alloc(),
+        ::fixy::HeapCount<float>::expect_fits(::fixy::strict_mul(rows, columns), "the count of the test fits a layout"),
+        0.0f);
     out = ::fixy::with_mut(std::move(out), [&](auto run) noexcept {
         auto chunks = ::fixy::split_chunks(std::move(run), block * columns);
         using Chunk = ::fixy::ViewMut<float, typename decltype(run)::brand_type>;

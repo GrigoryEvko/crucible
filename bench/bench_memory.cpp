@@ -578,7 +578,7 @@ void record(DoorRounds& rounds, std::size_t round, bench::Percentiles const& tim
 
 [[nodiscard]] bench::Percentiles percentiles_of(::fixy::FixedArray<double, kRounds> const& values) noexcept {
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        eff::testing::test().alloc, ::fixy::ElementCount{kRounds},
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kRounds>(),
         [&values](std::size_t index) noexcept { return values.at(round_at(index)); });
     return bench::Percentiles::compute(samples);
 }

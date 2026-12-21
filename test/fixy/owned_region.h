@@ -160,8 +160,10 @@ template <std::size_t N>
 void split_and_recombine_every_total(TestRunnerCtx const& test) {
     for (std::size_t total = 0; total <= 64; ++total) {
         ::foundation::core::HeapArray<std::uint32_t> const storage = ::fixy::with_region<DataScope>(
-            ::foundation::core::mint_heap_array(test_alloc_token(), ::foundation::core::ElementCount{total},
-                                                std::uint32_t{0}),
+            ::foundation::core::mint_heap_array(
+                test_alloc_token(),
+                ::foundation::core::HeapCount<std::uint32_t>::expect_fits(total, "the count of the test fits a layout"),
+                std::uint32_t{0}),
             [&test, total](auto region) noexcept {
                 return split_and_recombine_one_region<N>(test, total, std::move(region));
             });

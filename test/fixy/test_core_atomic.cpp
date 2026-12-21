@@ -847,7 +847,7 @@ void test_shared_cells_of_one_frame() {
     static_assert(!::foundation::core::AtomicCell<CacheLine<Atomic<std::uint64_t>>>);
     constexpr std::uint64_t sum_of_threads = 4 * steps_per_worker * 3;
     ::fixy::HeapArray<Atomic<std::uint64_t>> cells = ::fixy::mint_heap_array_with<Atomic<std::uint64_t>>(
-        eff::testing::test().alloc, ::fixy::ElementCount{4},
+        eff::testing::test().alloc, ::fixy::HeapCount<Atomic<std::uint64_t>>::constant<4>(),
         [](std::size_t) noexcept { return Atomic<std::uint64_t>{0}; });
     cells = ::fixy::with_mut(std::move(cells), [](auto run) noexcept {
         ::fixy::View<Atomic<std::uint64_t>> const first = ::foundation::core::share_atomic_cells(run);

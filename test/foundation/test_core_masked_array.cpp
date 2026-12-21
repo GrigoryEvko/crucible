@@ -410,8 +410,10 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
                 draw.list<kMaxMaskedSteps>([](Draw& inner) noexcept { return inner.word(); });
             ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
             MaskedArray<std::uint64_t> array = mint_masked_array<std::uint64_t>(alloc, masked_count_of(count));
-            ::foundation::core::HeapArray<std::uint64_t> model =
-                ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{count}, std::uint64_t{0});
+            ::foundation::core::HeapArray<std::uint64_t> model = ::foundation::core::mint_heap_array(
+                alloc,
+                ::foundation::core::HeapCount<std::uint64_t>::expect_fits(count, "the count of the test fits a layout"),
+                std::uint64_t{0});
             model = ::foundation::core::with_mut(std::move(model), [&array, &writes, count](auto cells) noexcept {
                 for (MaskedWrite const& write : writes) {
                     array.set_masked(write.key, write.value);
@@ -456,10 +458,12 @@ void test_value_doors() {
     // gives it back whole.
     using Inner = ::foundation::core::HeapArray<int>;
     MaskedArray<Inner> nested = mint_masked_array<Inner>(alloc, MaskedCount::constant<2>());
-    nested.set_masked(0, ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{3}, 1));
-    nested.set_masked(0, ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{2}, 4));
-    Inner const taken =
-        nested.exchange_masked(2, ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{1}, 6));
+    nested.set_masked(0,
+                      ::foundation::core::mint_heap_array(alloc, ::foundation::core::HeapCount<int>::constant<3>(), 1));
+    nested.set_masked(0,
+                      ::foundation::core::mint_heap_array(alloc, ::foundation::core::HeapCount<int>::constant<2>(), 4));
+    Inner const taken = nested.exchange_masked(
+        2, ::foundation::core::mint_heap_array(alloc, ::foundation::core::HeapCount<int>::constant<1>(), 6));
     CRUCIBLE_FATAL_INVARIANT(taken.size() == 2);
     CRUCIBLE_FATAL_INVARIANT(nested.at_masked(0).size() == 1);
 }

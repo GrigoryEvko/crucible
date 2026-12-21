@@ -377,7 +377,7 @@ void test_device_door_opens_devices() {
             .expect("/dev/zero opens beneath /dev")
             .consume();
     fixy::HeapArray<std::byte> sevens =
-        fixy::mint_heap_array(kTest.cap().alloc, fixy::ElementCount{std::size_t{8}}, std::byte{7});
+        fixy::mint_heap_array(kTest.cap().alloc, fixy::HeapCount<std::byte>::constant<std::size_t{8}>(), std::byte{7});
     auto [read_of_zero, bytes] = fixy::with_mut(std::move(sevens), [&zero](auto run) noexcept {
         return fs::read_full(kTest, zero.ref(), std::move(run)).value_or(99);
     });

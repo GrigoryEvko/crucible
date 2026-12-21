@@ -448,7 +448,9 @@ core::Result<core::HeapArray<CpuSteal>, HostReadError> read_cpu_steal(core::Allo
     CRUCIBLE_TRY(read, for_each_file_line<kStatLineBytes>(io, block, kStatPath, keep).map_err(host_error_of));
     static_cast<void>(read);
     if (is_full) return Steals{core::err(kCapacityBreak)};
-    core::HeapArray<CpuSteal> each = core::mint_heap_array(alloc, core::ElementCount{steals.size()}, CpuSteal{});
+    core::HeapArray<CpuSteal> each = core::mint_heap_array(
+        alloc, core::HeapCount<CpuSteal>::expect_fits(steals.size(), "the steals of the CPUs of a host fit a layout"),
+        CpuSteal{});
     std::size_t position = 0;
     for (CpuSteal const steal : steals.view()) {
         each.set(position, steal);
@@ -471,8 +473,9 @@ core::Option<core::HeapArray<CpuIndex>> interrupt_columns_of_line(core::Alloc al
         }
     }
     if (count == 0 || count > ::foundation::algebra::lattices::cpu_capacity) return Columns{};
-    core::HeapArray<CpuIndex> columns =
-        core::mint_heap_array(alloc, core::ElementCount{count}, CpuIndex{std::uint32_t{0}});
+    core::HeapArray<CpuIndex> columns = core::mint_heap_array(
+        alloc, core::HeapCount<CpuIndex>::expect_fits(count, "at most cpu_capacity columns fit a layout"),
+        CpuIndex{std::uint32_t{0}});
     core::WordCursor words{line};
     for (std::size_t position = 0; position < count; ++position) {
         for (TextView const word : words.next()) {
@@ -489,8 +492,9 @@ timer_counts_of_line(core::Alloc alloc, TextView line, core::View<CpuIndex const
     if (!is_timer_line(line, wanted)) return Counts{core::Option<core::HeapArray<CpuTimerCount>>{}};
     core::WordCursor words{line};
     static_cast<void>(words.next());
-    core::HeapArray<CpuTimerCount> counts =
-        core::mint_heap_array(alloc, core::ElementCount{columns.size()}, CpuTimerCount{});
+    core::HeapArray<CpuTimerCount> counts = core::mint_heap_array(
+        alloc, core::HeapCount<CpuTimerCount>::expect_fits(columns.size(), "at most cpu_capacity columns fit a layout"),
+        CpuTimerCount{});
     std::size_t position = 0;
     for (CpuIndex const cpu : columns) {
         CRUCIBLE_LET_ELSE(word, words.next(), Counts{core::err(TimerLineBreak::short_row)});

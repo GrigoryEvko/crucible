@@ -165,8 +165,9 @@ template <class Left, class Right>
 [[nodiscard]] inline ::fixy::Option<SeedBytes> read_seed(fs::FileOf<fs::read_only> const& file) noexcept {
     std::int64_t const size = fs::file_size(kCtx, file.ref()).value_or(fs::FileOffset{-1}).raw();
     if (size < 0) return ::fixy::none;
-    SeedBytes buffer =
-        ::fixy::mint_heap_array_zeroed<std::byte>(test_alloc(), ::fixy::ElementCount{static_cast<std::size_t>(size)});
+    SeedBytes buffer = ::fixy::mint_heap_array_zeroed<std::byte>(
+        test_alloc(), ::fixy::HeapCount<std::byte>::expect_fits(static_cast<std::size_t>(size),
+                                                                "the count of the test fits a layout"));
     std::size_t const capacity = buffer.size();
     auto [count, filled] = ::fixy::with_mut(std::move(buffer), [&file, capacity](auto run) noexcept {
         return fs::read_full(kCtx, file.ref(), std::move(run)).value_or(capacity + 1);
@@ -258,9 +259,10 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
         return ::fixy::View<std::byte const>{seeds.get(position).expect("a position of the seeds")->view()};
     };
     ::fixy::HeapArray<std::size_t> order = ::fixy::mint_heap_array_with<std::size_t>(
-        test_alloc(), ::fixy::ElementCount{seeds.size()}, [](std::size_t position) noexcept { return position; });
-    ::fixy::HeapArray<std::size_t> scratch =
-        ::fixy::mint_heap_array_zeroed<std::size_t>(test_alloc(), ::fixy::ElementCount{seeds.size()});
+        test_alloc(), ::fixy::HeapCount<std::size_t>::expect_fits(seeds.size(), "the count of the test fits a layout"),
+        [](std::size_t position) noexcept { return position; });
+    ::fixy::HeapArray<std::size_t> scratch = ::fixy::mint_heap_array_zeroed<std::size_t>(
+        test_alloc(), ::fixy::HeapCount<std::size_t>::expect_fits(seeds.size(), "the count of the test fits a layout"));
     auto const is_before = [&seed_at](auto const left, auto const right) noexcept {
         return precedes(seed_at(left), seed_at(right));
     };

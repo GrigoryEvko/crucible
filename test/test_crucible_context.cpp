@@ -929,9 +929,10 @@ template <class Body>
                                          ::crucible::ExternalBlock& block, Body&& body) noexcept {
     auto [answer, externals] = scope.with_external_blocks(
         crucible::ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
-                                     g_test.alloc, ::fixy::ElementCount{1},
+                                     g_test.alloc, ::fixy::HeapCount<HeldBlock>::constant<1>(),
                                      [&block](std::size_t) noexcept { return ::fixy::some(std::move(block)); }),
-                                 .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, window)},
+                                 .windows = ::fixy::mint_heap_array(
+                                     g_test.alloc, ::fixy::HeapCount<crucible::ExternalWindow>::constant<1>(), window)},
         static_cast<Body&&>(body));
     CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && externals.windows.size() == 1);
     block = externals.blocks.exchange(0, HeldBlock{::fixy::none}).expect("the scope gives back its block");
@@ -1269,7 +1270,7 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const auto refusal_of = [&scope, &runs](::fixy::View<const ExternalWindow> windows) noexcept {
         auto [answer, externals] = scope.with_external_blocks(
             ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
-                               g_test.alloc, ::fixy::ElementCount{2},
+                               g_test.alloc, ::fixy::HeapCount<HeldBlock>::constant<2>(),
                                [](std::size_t) noexcept { return ::fixy::some(make_external_block()); }),
                            .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, windows)},
             [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
@@ -1296,9 +1297,10 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     {
         auto [answer, externals] = scope.with_external_blocks(
             ExternalBlocks{.blocks = ::fixy::mint_heap_array_with<HeldBlock>(
-                               g_test.alloc, ::fixy::ElementCount{1},
+                               g_test.alloc, ::fixy::HeapCount<HeldBlock>::constant<1>(),
                                [](std::size_t) noexcept { return HeldBlock{::fixy::none}; }),
-                           .windows = ::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{1}, slot_one)},
+                           .windows = ::fixy::mint_heap_array(
+                               g_test.alloc, ::fixy::HeapCount<ExternalWindow>::constant<1>(), slot_one)},
             [&runs](crucible::CompiledScope const&) noexcept { ++runs; });
         CRUCIBLE_TEST_ASSERT(kTest, std::move(answer).err() == ::fixy::some(ViewRefusal::NoBlock));
         CRUCIBLE_TEST_ASSERT(kTest, externals.blocks.size() == 1 && has_no_external() && runs == 0);
@@ -1326,7 +1328,8 @@ static void check_external_blocks_in(CrucibleContext const& ctx, crucible::Compi
     const ::fixy::FixedArray<ExternalWindow, 2> one_block{slot_one, slot_two};
     const auto make_block = [](std::size_t) noexcept { return ::fixy::some(make_external_block()); };
     ExternalBlocks one_block_of_two{
-        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(g_test.alloc, ::fixy::ElementCount{1}, make_block),
+        .blocks = ::fixy::mint_heap_array_with<HeldBlock>(g_test.alloc, ::fixy::HeapCount<HeldBlock>::constant<1>(),
+                                                          make_block),
         .windows = ::fixy::mint_heap_array_copy<ExternalWindow>(g_test.alloc, one_block.view())};
     const auto reads_both = [](crucible::CompiledScope const& scoped) noexcept {
         return reads_input(scoped, InputPosition{0}) && reads_input(scoped, InputPosition{1});
@@ -1564,7 +1567,7 @@ static void test_slots_past_the_pool_stay_eager(::fixy::TestRunnerCtx const& tes
     ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
         constexpr uint32_t kCount = crucible::PoolAllocator::kMaxNumSlots + 1;
         ::fixy::HeapArray<TensorSlot> const slots = ::fixy::mint_heap_array_with<TensorSlot>(
-            g_test.alloc, ::fixy::ElementCount{kCount}, [](size_t position) noexcept {
+            g_test.alloc, ::fixy::HeapCount<TensorSlot>::constant<kCount>(), [](size_t position) noexcept {
                 TensorSlot slot{};
                 slot.is_external = true;
                 slot.slot_id = SlotId{::fixy::narrow<uint32_t>(position).expect("a position is below kCount")};
@@ -1584,7 +1587,7 @@ static void test_slots_past_the_pool_stay_eager(::fixy::TestRunnerCtx const& tes
 static void test_pool_past_the_ceiling_stays_eager(::fixy::TestRunnerCtx const& test) {
     ::fixy::process::ChildReport const report = crucible::test::run_under_limit(test, [] noexcept {
         ::fixy::HeapArray<TensorSlot> const slots = ::fixy::mint_heap_array_with<TensorSlot>(
-            g_test.alloc, ::fixy::ElementCount{2}, [](size_t position) noexcept {
+            g_test.alloc, ::fixy::HeapCount<TensorSlot>::constant<2>(), [](size_t position) noexcept {
                 TensorSlot slot{};
                 slot.nbytes = uint64_t{160} << 30;
                 slot.birth_op = OpIndex{0};

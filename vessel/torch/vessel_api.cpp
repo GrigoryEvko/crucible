@@ -1332,8 +1332,9 @@ trace_image_of(crucible::RegionNode const& region, ::foundation::effects::Alloc 
         for (const crucible::SchemaEntry& entry : late.entries())
             if (!is_in_global(entry.hash)) write_entry(entry.hash, late.name_of(entry));
     };
-    return ::fixy::Option<::fixy::HeapArray<std::byte>>::some(
-        ::fixy::mint_heap_array_written<std::byte>(alloc, ::fixy::ElementCount{file_bytes}, write_image));
+    return ::fixy::Option<::fixy::HeapArray<std::byte>>::some(::fixy::mint_heap_array_written<std::byte>(
+        alloc, ::fixy::HeapCount<std::byte>::expect_fits(file_bytes, "the image of the schema names fits a layout"),
+        write_image));
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[crucible-export-crtrace]: a C entry takes and gives the raw pointers of the C caller")

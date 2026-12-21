@@ -53,8 +53,10 @@ take_heap_pad_at_start() noexcept {
     ::fixy::os::reserved_heap_pad().match(
         [](core::ByteCount bytes) noexcept {
             ::foundation::effects::Init const init = ::foundation::effects::host::InitOwner::mint_init_context();
-            static_cast<void>(
-                heap_pad.fill(core::mint_heap_array(init.alloc, core::ElementCount{bytes.raw()}, std::byte{0})));
+            static_cast<void>(heap_pad.fill(core::mint_heap_array(
+                init.alloc,
+                core::HeapCount<std::byte>::expect_fits(bytes.raw(), "the heap pad of a test run fits a layout"),
+                std::byte{0})));
         },
         [] noexcept {});
 }

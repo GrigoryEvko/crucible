@@ -358,7 +358,7 @@ void bench_phases_toplevel(BackgroundThread::TraceBuildState& state, BackgroundT
     // for each iteration.
     double total_ns = 0;
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-        A, ::fixy::ElementCount{iters},
+        A, ::fixy::HeapCount<double>::expect_fits(iters, "the count of the test fits a layout"),
         [&scratch, &meta_log, &trace, &state, &log, &total_ns, numerics, nspc](std::size_t) noexcept {
             bench::refill_meta_log(meta_log, trace);
             const double ns = scratch.arena.with_epoch<TraceGraphPlan>(
@@ -626,11 +626,13 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
             // timed region.  The frame gives the buffer back with no
             // assignment.
             const uint64_t t0 = bench::rdtsc_start();
-            ::fixy::HeapArray<TensorMeta> meta_buffer =
-                ::fixy::with_mut(::fixy::mint_heap_array(A, ::fixy::ElementCount{total_metas}, TensorMeta{}),
-                                 [&meta_log = meta_log_read, first_meta](auto run) noexcept {
-                                     meta_log.copy_run(first_meta, std::move(run));
-                                 });
+            ::fixy::HeapArray<TensorMeta> meta_buffer = ::fixy::with_mut(
+                ::fixy::mint_heap_array(
+                    A, ::fixy::HeapCount<TensorMeta>::expect_fits(total_metas, "the count of the test fits a layout"),
+                    TensorMeta{}),
+                [&meta_log = meta_log_read, first_meta](auto run) noexcept {
+                    meta_log.copy_run(first_meta, std::move(run));
+                });
             const uint64_t t1 = bench::rdtsc_end();
 
             bench::do_not_optimize(meta_buffer);
@@ -868,7 +870,10 @@ void bench_phase2_subparts(BackgroundThread::TraceBuildState& state, crucible::t
                                          .region};
             const ::fixy::View<TensorSlot const> region_slots = region.slots();
             saved_slots = ::fixy::mint_heap_array_with<BackgroundThread::SlotInfo>(
-                A, ::fixy::ElementCount{region_slots.size()}, [region_slots](size_t position) noexcept {
+                A,
+                ::fixy::HeapCount<BackgroundThread::SlotInfo>::expect_fits(region_slots.size(),
+                                                                           "the count of the test fits a layout"),
+                [region_slots](size_t position) noexcept {
                     TensorSlot const& slot = *region_slots.get(position).expect("the slot of each position is built");
                     return BackgroundThread::SlotInfo{.nbytes = slot.nbytes,
                                                       .birth_op = slot.birth_op,

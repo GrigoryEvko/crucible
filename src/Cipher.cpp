@@ -460,9 +460,11 @@ ContentHash Cipher::store_(FileCtx const& file_ctx, OpenView const&, ContentAddr
     if (is_present && with_file_ctx_(file_ctx, is_sound_and_flushed)) return hash;
 
     const size_t cap = estimate_serial_size(region).value();
-    auto [n, image] =
-        ::fixy::with_mut(::fixy::mint_heap_array(allocation_, ::fixy::ElementCount{cap}, std::byte{0}),
-                         [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
+    auto [n, image] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(
+            allocation_, ::fixy::HeapCount<std::byte>::expect_fits(cap, "the serial size of a region fits a layout"),
+            std::byte{0}),
+        [&region](auto run) noexcept { return serialize_region(::fixy::to(region), std::move(run)); });
     if (n == 0) return ContentHash{};
     const ::fixy::View<const std::byte> written =
         image.view().window(0, n).expect("the writer writes inside its image");
@@ -613,7 +615,10 @@ static_assert(::fixy::encoded_size_v<SessionEventBatchHeader> == kSessionEventBa
     // The run of the payload splits into the header, the records and the
     // images, and each part takes its writer through its own window.
     return ::fixy::with_mut(
-        ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{payload_bytes}, std::byte{0}),
+        ::fixy::mint_heap_array(allocation,
+                                ::fixy::HeapCount<std::byte>::expect_fits(
+                                    payload_bytes, "the payload of a batch below the limit fits a layout"),
+                                std::byte{0}),
         [&header, events, images, events_bytes](auto run) noexcept {
             auto [head, body] =
                 ::fixy::split_at(std::move(run), kSessionEventBatchHeaderBytes).expect("the payload holds the header");
@@ -687,10 +692,11 @@ Cipher::PersistResult Cipher::persist_session_events_(FileCtx const& file_ctx, O
 
     // The entry fills its buffer: the header and then the payload.
     auto [entry_written, encoded_entry] = ::fixy::with_mut(
-        ::fixy::mint_heap_array(
-            allocation,
-            ::fixy::ElementCount{::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload_bytes)},
-            std::byte{0}),
+        ::fixy::mint_heap_array(allocation,
+                                ::fixy::HeapCount<std::byte>::expect_fits(
+                                    ::fixy::strict_add(cipher::federation::FEDERATION_HEADER_BYTES, payload_bytes),
+                                    "the entry of a batch below the limit fits a layout"),
+                                std::byte{0}),
         [&key, &payload](auto run) noexcept {
             return cipher::federation::serialize_federation_entry(std::move(run), key, payload.view())
                 .map_err(
@@ -806,7 +812,8 @@ Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView 
 
     // The window of the log, in one array, so the batch encodes from one run.
     ::fixy::HeapArray<SessionEvent> window_events = ::fixy::mint_heap_array(
-        allocation, ::fixy::ElementCount{count}, *log.events().get(first_place).expect("the window holds an event"));
+        allocation, ::fixy::HeapCount<SessionEvent>::expect_fits(count, "the window of a log fits a layout"),
+        *log.events().get(first_place).expect("the window holds an event"));
     std::size_t position = 0;
     for (const SessionEvent& event : log.events()) {
         if (!is_in_window(event)) continue;
@@ -816,8 +823,11 @@ Cipher::PersistResult Cipher::persist_window_(FileCtx const& file_ctx, OpenView 
 
     // The images of the window, in one array.  Complexity: linear in the
     // bytes of the images of the log.
-    ::fixy::HeapArray<std::byte> window_images =
-        ::fixy::mint_heap_array(allocation, ::fixy::ElementCount{window_image_end - window_image_first}, std::byte{0});
+    ::fixy::HeapArray<std::byte> window_images = ::fixy::mint_heap_array(
+        allocation,
+        ::fixy::HeapCount<std::byte>::expect_fits(window_image_end - window_image_first,
+                                                  "the images of the window of a log fit a layout"),
+        std::byte{0});
     std::size_t byte_place = 0;
     for (const std::byte image_byte : log.images()) {
         if (byte_place >= window_image_end) break;

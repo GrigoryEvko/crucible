@@ -358,7 +358,8 @@ void test_moved_push_leaves_no_push_in_its_source() {
         };
 
         ::fixy::HeapArray<crucible::QueuedRegion> slots = ::fixy::mint_heap_array_with<crucible::QueuedRegion>(
-            alloc, ::fixy::ElementCount{4}, [](std::size_t) noexcept { return crucible::QueuedRegion{}; });
+            alloc, ::fixy::HeapCount<crucible::QueuedRegion>::constant<4>(),
+            [](std::size_t) noexcept { return crucible::QueuedRegion{}; });
         static_cast<void>(slots.exchange(0, push_new(0)));
         static_cast<void>(slots.exchange(1, push_new(1)));
         slots = ::fixy::with_mut(std::move(slots), [](auto run) noexcept {

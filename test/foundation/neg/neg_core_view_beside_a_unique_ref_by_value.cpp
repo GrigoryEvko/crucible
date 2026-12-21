@@ -32,7 +32,8 @@ int lend_a_ref(Holder& holder, View view, Body&& body) noexcept {
 
 int main() {
     Holder holder{};
-    holder.items = fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::ElementCount{4}, 7);
+    holder.items =
+        fc::mint_heap_array<int>(::foundation::effects::testing::test().alloc, fc::HeapCount<int>::constant<4>(), 7);
     View const view = holder.items.view();
     return lend_a_ref(holder, view, [](fc::Ref<Items> lent, auto&& read) noexcept {
         *lent = Items{};

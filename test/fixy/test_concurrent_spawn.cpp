@@ -91,7 +91,8 @@ public:
             fixy::fatal("the arena of positions takes one request");
         }
         held_ = fixy::mint_heap_array_with<int>(
-            alloc, fixy::ElementCount{count}, [](std::size_t position) noexcept { return static_cast<int>(position); });
+            alloc, fixy::HeapCount<int>::expect_fits(count, "the count of the test fits a layout"),
+            [](std::size_t position) noexcept { return static_cast<int>(position); });
         return held_.view();
     }
 };
@@ -330,7 +331,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     // tuple of the runner, so recombine can consume it.  The region scope
     // door gives the storage back after the count of the recombined region.
     auto [whole_count, storage] = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 0), [&ctx, &parts](auto region) noexcept {
+        fixy::mint_heap_array(test_alloc(), fixy::HeapCount<int>::constant<kCount>(), 0),
+        [&ctx, &parts](auto region) noexcept {
             auto whole = spawn::mint_parallel_for<kShards>(ctx, parts, dram_bound_budget(), std::move(region),
                                                            spawn::reads(), [](auto shard, auto) noexcept {
                                                                for (int& element : shard) {
@@ -380,7 +382,8 @@ constexpr fixy::concurrent::HostFacts kHugeCaches{
     auto const parts = spawn::independent_parts(*host);
 
     auto [whole_count, storage] = fixy::with_region<RegionWhole>(
-        fixy::mint_heap_array(test_alloc(), fixy::ElementCount{kCount}, 7), [&ctx, &parts](auto region) noexcept {
+        fixy::mint_heap_array(test_alloc(), fixy::HeapCount<int>::constant<kCount>(), 7),
+        [&ctx, &parts](auto region) noexcept {
             auto whole = spawn::mint_parallel_for<1>(ctx, parts, dram_bound_budget(), std::move(region), spawn::reads(),
                                                      [](auto shard, auto) noexcept {
                                                          for (int& element : shard) {

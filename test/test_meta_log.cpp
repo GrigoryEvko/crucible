@@ -217,8 +217,8 @@ static void test_copy_run_refuses_a_run_longer_than_the_buffer(::fixy::TestRunne
     const MetaLogConsumerView view = log.view();
     const PublishedRun run =
         mint_published_run(view, MetaIndex{0}, MetaIndex{2}).expect("the log holds the two records");
-    ::fixy::HeapArray<TensorMeta> destination =
-        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc, ::fixy::ElementCount{3}, TensorMeta{});
+    ::fixy::HeapArray<TensorMeta> destination = ::fixy::mint_heap_array(
+        ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<TensorMeta>::constant<3>(), TensorMeta{});
     ::fixy::check::expect_dies(
         test,
         [view, run, &destination] noexcept {
@@ -260,8 +260,9 @@ static void test_published_run_holds_only_live_records() {
 // passes.  The refusal runs in a child.  A run of a fixed extent past the
 // capacity does not compile (neg_meta_run_fixed_extent_past_capacity).
 static void test_checked_meta_run_refuses_more_than_the_capacity(::fixy::TestRunnerCtx const& test) {
-    const ::fixy::HeapArray<TensorMeta> records = ::fixy::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::fixy::ElementCount{kMetaLogCapacity + 1}, TensorMeta{});
+    const ::fixy::HeapArray<TensorMeta> records =
+        ::fixy::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                ::fixy::HeapCount<TensorMeta>::constant<kMetaLogCapacity + 1>(), TensorMeta{});
     const ::fixy::View<const TensorMeta> all = records.view();
     const MetaRun full =
         mint_checked_meta_run(all.window(0, kMetaLogCapacity).expect("the array holds one record more"));

@@ -86,7 +86,8 @@ using HeapSeeds = ::fixy::FixedList<Bytes, 4>;
     std::size_t const units = (budget.raw() + kBudgetUnit - 1) / kBudgetUnit;
     CRUCIBLE_FATAL_INVARIANT(units <= 0xFFFFU);
     std::size_t const size = ::fixy::encoded_size(value);
-    Bytes input = ::fixy::mint_heap_array_zeroed<std::byte>(alloc(), ::fixy::ElementCount{kBudgetBytes + size});
+    Bytes input = ::fixy::mint_heap_array_zeroed<std::byte>(
+        alloc(), ::fixy::HeapCount<std::byte>::expect_fits(kBudgetBytes + size, "the count of the test fits a layout"));
     input = ::fixy::with_mut(std::move(input), [&value, units, size](auto run) noexcept {
         auto low = run.get_mut(0).expect("the input holds the budget");
         *low = static_cast<std::byte>(units & 0xFFU);
@@ -111,23 +112,25 @@ using HeapSeeds = ::fixy::FixedList<Bytes, 4>;
     Message value{};
     value.id = 0x0A0B0C0DU;
     value.values = ::fixy::mint_heap_array_with<std::uint16_t>(
-        alloc(), ::fixy::ElementCount{3},
+        alloc(), ::fixy::HeapCount<std::uint16_t>::constant<3>(),
         [](std::size_t position) noexcept { return static_cast<std::uint16_t>(position * 7); });
     value.name = ::fixy::freeze(grown_name());
-    value.samples =
-        ::fixy::mint_heap_array_with<Sample>(alloc(), ::fixy::ElementCount{2}, [](std::size_t position) noexcept {
-            Sample sample{};
-            sample.value = static_cast<std::uint16_t>(position + 1);
-            sample.flag = position == 0;
-            return sample;
-        });
-    value.tags = ::fixy::mint_heap_array_with<Tag>(alloc(), ::fixy::ElementCount{2}, [](std::size_t position) noexcept {
-        Tag tag{};
-        if (tag.append(static_cast<std::uint8_t>(position)).is_err()) ::fixy::unreachable();
-        return tag;
-    });
+    value.samples = ::fixy::mint_heap_array_with<Sample>(alloc(), ::fixy::HeapCount<Sample>::constant<2>(),
+                                                         [](std::size_t position) noexcept {
+                                                             Sample sample{};
+                                                             sample.value = static_cast<std::uint16_t>(position + 1);
+                                                             sample.flag = position == 0;
+                                                             return sample;
+                                                         });
+    value.tags = ::fixy::mint_heap_array_with<Tag>(alloc(), ::fixy::HeapCount<Tag>::constant<2>(),
+                                                   [](std::size_t position) noexcept {
+                                                       Tag tag{};
+                                                       if (tag.append(static_cast<std::uint8_t>(position)).is_err())
+                                                           ::fixy::unreachable();
+                                                       return tag;
+                                                   });
     value.line = ::fixy::mint_heap_array_with<std::uint8_t, kLineAlign>(
-        alloc(), ::fixy::ElementCount{5},
+        alloc(), ::fixy::HeapCount<std::uint8_t, kLineAlign>::constant<5>(),
         [](std::size_t position) noexcept { return static_cast<std::uint8_t>(position * 3); });
     value.kind = Kind::second;
     return value;
@@ -162,8 +165,9 @@ inline void run_protocol_heap(::fixy::View<std::byte const> input) noexcept {
             [&image, budget](detail::Message value) noexcept {
                 CRUCIBLE_FATAL_INVARIANT(::fixy::encoded_size(value) == image.size());
                 CRUCIBLE_FATAL_INVARIANT(detail::storage_of(value) <= budget.raw());
-                detail::Bytes again =
-                    ::fixy::mint_heap_array_zeroed<std::byte>(detail::alloc(), ::fixy::ElementCount{image.size()});
+                detail::Bytes again = ::fixy::mint_heap_array_zeroed<std::byte>(
+                    detail::alloc(),
+                    ::fixy::HeapCount<std::byte>::expect_fits(image.size(), "the count of the test fits a layout"));
                 again = ::fixy::with_mut(std::move(again),
                                          [&value](auto run) noexcept { ::fixy::encode(value, std::move(run)); });
                 detail::Bytes const& written = again;

@@ -257,8 +257,10 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
             if (!kept.is_empty() && found.append(kept).is_err()) break;
         }
         if (found.size() == 0) static_cast<void>(found.append(AffinityLattice::meet(topology.online_cpus(), allowed)));
-        ::fixy::HeapArray<AffinityMask> groups =
-            ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{found.size()}, AffinityMask{});
+        ::fixy::HeapArray<AffinityMask> groups = ::fixy::mint_heap_array(
+            kTest.cap().alloc,
+            ::fixy::HeapCount<AffinityMask>::expect_fits(found.size(), "the count of the test fits a layout"),
+            AffinityMask{});
         std::size_t position = 0;
         for (AffinityMask const& group : found.view()) {
             groups.set(position, group);
@@ -291,8 +293,10 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
         left = AffinityLattice::difference(left, group);
         if (found.append(group).is_err()) break;
     }
-    ::fixy::HeapArray<AffinityMask> groups =
-        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{found.size()}, AffinityMask{});
+    ::fixy::HeapArray<AffinityMask> groups = ::fixy::mint_heap_array(
+        kTest.cap().alloc,
+        ::fixy::HeapCount<AffinityMask>::expect_fits(found.size(), "the count of the test fits a layout"),
+        AffinityMask{});
     std::size_t position = 0;
     for (AffinityMask const& group : found.view()) {
         groups.set(position, group);
@@ -398,10 +402,11 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
 void run_streams(::fixy::CpuIndex cpu, std::size_t lines, ::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t count,
                  Rounds& rounds) noexcept {
     pin_to(cpu);
-    ::fixy::HeapArray<os::MemoryLine> source =
-        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{lines}, os::MemoryLine{1});
+    ::fixy::HeapArray<os::MemoryLine> source = ::fixy::mint_heap_array(
+        kTest.cap().alloc, ::fixy::HeapCount<os::MemoryLine>::expect_fits(lines, "the count of the test fits a layout"),
+        os::MemoryLine{1});
     ::fixy::HeapArray<os::MemoryLine> target =
-        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{lines}, os::MemoryLine{});
+        ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::HeapCount<os::MemoryLine>::of(source), os::MemoryLine{});
     bench::detail::PauseFiles const files = bench::detail::open_pause_files();
     std::uint64_t phase = 0;
     for (StreamSlot const stream_slot : ::fixy::IndexRange<kStreamCount>{}) {

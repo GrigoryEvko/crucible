@@ -509,7 +509,8 @@ template <class E, Walker Under, class Op, std::size_t... Is>
     auto const test = ::foundation::effects::testing::test();
     Case<sizeof...(Is)> const drawn = draw_case<sizeof...(Is)>(draw, outcomes);
     ::fixy::HeapArray<E> run = ::fixy::mint_heap_array_with<E>(
-        test.alloc, ::fixy::ElementCount{drawn.total}, [&draw](std::size_t) noexcept { return draw_value<E>(draw); });
+        test.alloc, ::fixy::HeapCount<E>::expect_fits(drawn.total, "the count of the test fits a layout"),
+        [&draw](std::size_t) noexcept { return draw_value<E>(draw); });
     Written<E> const written = write_case<E, Under>(drawn, op, std::move(run), inputs);
     return written.is_written
         && same_bits(::fixy::View<E const>{written.run.view()}, ::fixy::View<E const>{written.expected.view()});
@@ -599,7 +600,8 @@ template <class E>
 template <class E, std::size_t Inputs, class Op, class Fill>
 [[nodiscard]] bool writes_directed(Case<Inputs> const& directed, Op op, Fill fill, std::size_t canonical) noexcept {
     auto const test = ::foundation::effects::testing::test();
-    ::fixy::HeapArray<E> run = ::fixy::mint_heap_array_with<E>(test.alloc, ::fixy::ElementCount{directed.total}, fill);
+    ::fixy::HeapArray<E> run = ::fixy::mint_heap_array_with<E>(
+        test.alloc, ::fixy::HeapCount<E>::expect_fits(directed.total, "the count of the test fits a layout"), fill);
     Written<E> const written = write_case<E>(directed, op, std::move(run), std::make_index_sequence<Inputs>{});
     ::fixy::View<E const> const result{written.run.view()};
     return written.is_written && same_bits(result, ::fixy::View<E const>{written.expected.view()})
@@ -757,8 +759,9 @@ void lane_loop_mixes(::fixy::TestRunnerCtx const& test, ::fixy::TextView name, O
                                        });
         }
         directed.total = position;
-        ::fixy::HeapArray<E> run = ::fixy::mint_heap_array_with<E>(::foundation::effects::testing::test().alloc,
-                                                                   ::fixy::ElementCount{directed.total}, fill);
+        ::fixy::HeapArray<E> run = ::fixy::mint_heap_array_with<E>(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<E>::expect_fits(directed.total, "the count of the test fits a layout"), fill);
         Written<E> const written = write_case<E>(directed, op, std::move(run), std::make_index_sequence<Inputs>{});
         bool const is_agreed =
             written.is_written

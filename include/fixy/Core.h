@@ -307,6 +307,7 @@ using ::foundation::core::Full;
 using ::foundation::core::HeapArray;
 using ::foundation::core::HeapBitSet;
 using ::foundation::core::HeapColumns;
+using ::foundation::core::HeapCount;
 using ::foundation::core::Index;
 using ::foundation::core::index;
 using ::foundation::core::IndexCount;

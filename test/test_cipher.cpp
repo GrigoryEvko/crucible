@@ -723,11 +723,11 @@ static void test_store_leaves_the_file_of_another_writer(::fixy::TextView root) 
     crucible::RegionNode& variant = *make_test_region(writers_dag, 0x62);
     variant.variant_id.advance(7);
     auto const& variant_read = variant;
-    auto [variant_bytes, variant_image] =
-        ::fixy::with_mut(::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{4096}, std::byte{0}),
-                         [&variant_read](auto run) noexcept {
-                             return crucible::serialize_region(::fixy::to(variant_read), std::move(run));
-                         });
+    auto [variant_bytes, variant_image] = ::fixy::with_mut(
+        ::fixy::mint_heap_array(g_test.alloc, ::fixy::HeapCount<std::byte>::constant<4096>(), std::byte{0}),
+        [&variant_read](auto run) noexcept {
+            return crucible::serialize_region(::fixy::to(variant_read), std::move(run));
+        });
     CRUCIBLE_TEST_ASSERT(kTest, variant_bytes > 0);
     write_object_file(root_of(cipher), variant.content_hash,
                       variant_image.view().window(0, variant_bytes).expect("the writer writes inside its image"));
@@ -1165,11 +1165,11 @@ int main() {
         CRUCIBLE_TEST_ASSERT(kTest, reason_of(load(0xBADBADBADBADBAD0ULL)) == LoadError::file_open_failed);
 
         const crucible::RegionNode& other_region = *make_test_region(reason_dag_arena, 0x5E);
-        auto [image_bytes, image] =
-            ::fixy::with_mut(::fixy::mint_heap_array(g_test.alloc, ::fixy::ElementCount{4096}, std::byte{0}),
-                             [&other_region](auto run) noexcept {
-                                 return crucible::serialize_region(::fixy::to(other_region), std::move(run));
-                             });
+        auto [image_bytes, image] = ::fixy::with_mut(
+            ::fixy::mint_heap_array(g_test.alloc, ::fixy::HeapCount<std::byte>::constant<4096>(), std::byte{0}),
+            [&other_region](auto run) noexcept {
+                return crucible::serialize_region(::fixy::to(other_region), std::move(run));
+            });
         CRUCIBLE_TEST_ASSERT(kTest, image_bytes > 0);
         const ::fixy::View<const std::byte> sound =
             image.view().window(0, image_bytes).expect("the image holds its bytes");

@@ -25,8 +25,8 @@ using ScoreRef = core::Ref<Score const, ScoreBrand>;
 }  // namespace
 
 int main() {
-    core::HeapArray<Score> const values =
-        core::mint_heap_array(::foundation::effects::testing::test().alloc, core::ElementCount{2}, Score{});
+    core::HeapArray<Score> const values = core::mint_heap_array(::foundation::effects::testing::test().alloc,
+                                                                core::HeapCount<Score>::constant<2>(), Score{});
     auto const kept = values.with_element(
         0, [](Score const& value) noexcept { return core::some(core::to(value)); },
         [] noexcept { return core::Option<ScoreRef>{core::none}; });

@@ -68,7 +68,7 @@ constexpr ::fixy::TextView kSharedFirst{
 
 // The elements offset, offset + 1, and so on.
 [[nodiscard]] HeapArray<Word> count_from(Word offset) noexcept {
-    return ::fixy::mint_heap_array_with<Word>(test_alloc(), ::fixy::ElementCount{kCount},
+    return ::fixy::mint_heap_array_with<Word>(test_alloc(), ::fixy::HeapCount<Word>::constant<kCount>(),
                                               [offset](std::size_t position) noexcept { return offset + position; });
 }
 
@@ -299,7 +299,7 @@ public:
 [[nodiscard]] bool admits_a_region_of_boxes() {
     auto const alloc = test_alloc();
     HeapArray<::fixy::Box<Word>> boxes = ::fixy::mint_heap_array_with<::fixy::Box<Word>>(
-        alloc, ::fixy::ElementCount{kCount},
+        alloc, ::fixy::HeapCount<::fixy::Box<Word>>::constant<kCount>(),
         [alloc](std::size_t) noexcept { return ::fixy::mint_box<Word>(alloc, Word{0}); });
     HeapArray<Word> apart = count_from(3);
     auto const over_boxes = [&boxes](auto const& read) noexcept {

@@ -6,7 +6,7 @@
 
 int main() {
     ::foundation::core::HeapArray<int> const array = ::foundation::core::mint_heap_array(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4}, 0);
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<int>::constant<4>(), 0);
     int const held = array.exchange(0, 1);
     return held;
 }

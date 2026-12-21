@@ -388,8 +388,8 @@ void expect_fill_of_window(fixy::View<T> run, T background, T value) {
 // wrote.
 template <class T>
 void expect_fill_of_heap_window(T background, T value) {
-    fixy::HeapArray<T> array =
-        fixy::mint_heap_array(eff::testing::test().alloc, fixy::ElementCount{page_bytes}, background);
+    fixy::HeapArray<T> array = fixy::mint_heap_array(eff::testing::test().alloc,
+                                                     fixy::HeapCount<T>::template constant<page_bytes>(), background);
     auto [is_filled, back] = fixy::with_mut(std::move(array), [value](auto run) noexcept {
         return fixy::take_window(std::move(run), 10, 20)
             .match(

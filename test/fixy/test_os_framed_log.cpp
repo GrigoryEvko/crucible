@@ -295,8 +295,8 @@ void put_bytes(fs::TemporaryDirectory const& owner, fixy::CText name, fixy::View
     fs::TemporaryDirectory const dir = make_owner();
     if (append_texts(dir, "log", kOne).is_err()) return 71;
     std::int64_t const size = file_size_of(dir, "log");
-    fixy::HeapArray<std::byte> const large =
-        fixy::mint_heap_array(kCtx.cap().alloc, fixy::ElementCount{fs::kMaxFramePayload + 1}, std::byte{0x41});
+    fixy::HeapArray<std::byte> const large = fixy::mint_heap_array(
+        kCtx.cap().alloc, fixy::HeapCount<std::byte>::constant<fs::kMaxFramePayload + 1>(), std::byte{0x41});
     bool const is_large_refused =
         fs::mint_framed_log_at(kCtx, dir.ref(), "log")
             .and_then(

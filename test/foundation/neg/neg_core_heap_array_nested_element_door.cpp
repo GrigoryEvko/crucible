@@ -14,7 +14,7 @@
 int main() {
     using Cell = ::foundation::core::Atomic<int>;
     ::foundation::core::HeapArray<Cell> array = ::foundation::core::mint_heap_array_with<Cell>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4},
+        ::foundation::effects::testing::test().alloc, ::foundation::core::HeapCount<Cell>::constant<4>(),
         [](std::size_t) noexcept { return Cell{0}; });
     array.with_element(
         0,

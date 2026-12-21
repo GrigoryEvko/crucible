@@ -284,14 +284,17 @@ core::Result<EntryList, ListingError> EntryListDoor::list_(core::Alloc alloc, co
     static_cast<void>(listed);
     if (is_full) return core::err(ListingError{.step = ListingStep::capacity, .error = Errno::eoverflow});
     std::size_t const count = entries.size();
-    core::HeapArray<std::uint32_t> order = core::mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0});
+    core::HeapArray<std::uint32_t> order = core::mint_heap_array(
+        alloc, core::HeapCount<std::uint32_t>::expect_fits(count, "at most kMaxListedEntries entries fit a layout"),
+        std::uint32_t{0});
     // The bound holds at most kMaxListedEntries entries, so each position fits
     // in 32 bits.
     static_assert(kMaxListedEntries <= std::uint32_t{0xFFFFFFFF});
     for (std::uint32_t position = 0; position < count; ++position) {
         order.set(position, position);
     }
-    core::HeapArray<std::uint32_t> scratch = core::mint_heap_array(alloc, core::ElementCount{count}, std::uint32_t{0});
+    core::HeapArray<std::uint32_t> scratch =
+        core::mint_heap_array(alloc, core::HeapCount<std::uint32_t>::of(order), std::uint32_t{0});
     auto const is_before = [&entries](std::uint32_t left, std::uint32_t right) noexcept {
         auto const left_entry = entries.get(left).expect("a position of the list");
         auto const right_entry = entries.get(right).expect("a position of the list");

@@ -369,7 +369,9 @@ private:
     // runner fills the words, the count and the tail.
     ChoiceWords(::foundation::effects::Alloc alloc, ::foundation::core::ElementCount capacity,
                 RunOrigin origin) noexcept
-        : words_{::foundation::core::mint_heap_array_zeroed<std::uint64_t>(alloc, capacity)},
+        : words_{::foundation::core::mint_heap_array_zeroed<std::uint64_t>(
+              alloc, ::foundation::core::HeapCount<std::uint64_t>::expect_fits(
+                         capacity.raw(), "the words of a failed run are at most kMaxWords"))},
           key_{origin.key},
           run_{origin.run} {}
 

@@ -343,7 +343,7 @@ int main() {
     using HeldBlock = ::fixy::Option<::crucible::ExternalBlock>;
     ExternalBlocks blocks{
         .blocks = ::fixy::mint_heap_array_with<HeldBlock>(
-            test.alloc, ::fixy::ElementCount{3},
+            test.alloc, ::fixy::HeapCount<HeldBlock>::constant<3>(),
             [&x_block, &w1_block, &w2_block](std::size_t position) noexcept {
                 return ::fixy::some(std::move(position == 0 ? x_block : position == 1 ? w1_block : w2_block));
             }),
