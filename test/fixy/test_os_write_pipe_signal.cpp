@@ -9,6 +9,7 @@
 // that writes to a socket ends with the trap, which proves that the write of a
 // socket keeps its block.  A host that refuses the filter skips the cases.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -78,7 +79,8 @@ namespace {
 template <class CtxT>
 [[nodiscard]] fs::TemporaryFile make_file(CtxT const& ctx) noexcept {
     fs::RootHandle<fixy::os::RightSet::create> const tmp =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp"))
+            .expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, tmp.ref()).expect("a file of /tmp").consume();
 }
 

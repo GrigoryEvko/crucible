@@ -24,6 +24,7 @@
 //
 // The identity door: the effective user id against the status of the process.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -567,7 +568,7 @@ void probe_judges_each_error(::fixy::TestRunnerCtx const& test) {
     ::foundation::os::AbsolutePathText<::fixy::kPathBytes> path{"/proc/"};
     path.append_decimal(std::to_underlying(fp::current_process(test))).expect("the path of the process fits a path");
     ::fixy::fs::ReadRootHandle const self =
-        ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(
+        ::crucible::test::open_planned_root<::fixy::fs::read_root_rights>(
             test,
             ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(path.c_text().view()))
                 .expect("the path of the process passes the sanitizer"))

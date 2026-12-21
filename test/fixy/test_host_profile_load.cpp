@@ -17,6 +17,7 @@
 // its own in the build directory (CRUCIBLE_HOST_PROFILE_DIR), so the test
 // never reads or writes the cache of the user.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -75,7 +76,7 @@ enum class WakeLine : std::uint8_t {
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
     ::fixy::fs::ProcRoot const proc =
         ::fixy::fs::open_proc_root(kTest, roots.ref()).expect("the set of the test holds the proc root");
-    return ::fixy::fs::open_root_directory<::fixy::fs::durable_directory_rights>(kTest, root)
+    return ::crucible::test::open_planned_root<::fixy::fs::durable_directory_rights>(kTest, root)
         .match(
             [&proc, &leaf, text](::fixy::fs::RootHandle<::fixy::fs::durable_directory_rights> handle) noexcept {
                 return ::fixy::fs::replace_file_at<::fixy::fs::atomicity::Rename>(kTest, proc.ref(), handle.ref(),

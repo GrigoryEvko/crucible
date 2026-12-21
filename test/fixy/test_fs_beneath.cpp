@@ -24,6 +24,7 @@
 // file.  The target of each such escape is on the mount of the directory, so
 // a call that the kernel gets gives no exdev of its own.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
@@ -57,7 +58,8 @@ using PathBuffer = foundation::os::PathText<fixy::kPathBytes>;
 // The handle of the directory at the absolute path, which must open.
 [[nodiscard]] fs::DirectoryHandle directory_at(fixy::AbsolutePath const& path) {
     IoBlockCtx const ctx{eff::testing::test()};
-    return fs::open_root_directory<fs::directory_rights>(ctx, path).expect("each directory of the test opens");
+    return ::crucible::test::open_planned_root<fs::directory_rights>(ctx, path).expect(
+        "each directory of the test opens");
 }
 
 // The error of a result, or the zero Errno for a result that holds a value.

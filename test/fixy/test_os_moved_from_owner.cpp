@@ -21,6 +21,7 @@
 // entry names an entry of /proc that does not exist.  So the test changes
 // no file, also on code that does not refuse the call.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Io.h>
@@ -92,7 +93,7 @@ template <typename T>
     using CopyFileRange = fixy::atom::io::zerocopy<fixy::io::zerocopy::CopyFileRange>;
     fixy::TextView const name{"file"};
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp"));
+    auto opened = ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, sanitized("/tmp"));
     if (opened.is_err()) return answered(name, "nothing: the open of /tmp failed");
     fs::RootHandle<fixy::os::RightSet::create> const temporary = std::move(opened).expect("/tmp opened");
     fs::TemporaryFile source = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
@@ -173,7 +174,7 @@ template <typename T>
     eff::Alloc const alloc = eff::testing::test().alloc;
     // The borrow of an empty handle refuses each door, the sync of a
     // directory among them, so the root asks for each right of a directory.
-    auto opened = fs::open_root_directory<fs::directory_rights>(ctx, sanitized("/proc"));
+    auto opened = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, sanitized("/proc"));
     if (opened.is_err()) return answered(name, "nothing: the open of /proc failed");
     fs::DirectoryHandle source_handle = std::move(opened).expect("/proc opened");
     fs::DirectoryHandle const live = std::move(source_handle);

@@ -7,6 +7,7 @@
 // borrow of an empty directory handle gives ebadf, and a directory of a file
 // system with no O_TMPFILE, such as /proc, gives an error and no descriptor.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
@@ -50,7 +51,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 [[nodiscard]] int check_temporary_file_takes_bytes() {
     IoBlockCtx const ctx{eff::testing::test()};
     fs::RootHandle<fixy::os::RightSet::create> const temporary =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
     Opened first = descriptor_of(fs::mint_temporary_file_at(ctx, temporary.ref()));
     if (first.is_err()) {
         fixy::report(fixy::Sink::Err, "the temporary file under /tmp did not open (errno {})\n",
@@ -73,7 +74,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
 [[nodiscard]] int check_empty_directory_gives_ebadf() {
     IoBlockCtx const ctx{eff::testing::test()};
     fs::RootHandle<fixy::os::RightSet::create> emptied =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, sanitized("/tmp")).expect("/tmp opens");
     fs::RootHandle<fixy::os::RightSet::create> const taken = std::move(emptied);
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, emptied.ref()));
     if (opened.err().value_or(Errno{}) != Errno::ebadf) return 11;
@@ -88,7 +89,7 @@ using Opened = fixy::Result<fs::TemporaryFile, Errno>;
     // The root asks for create, so the mint below compiles, and the kernel
     // refuses a file with no name under /proc.
     fs::RootHandle<fixy::os::RightSet::create> const proc =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, sanitized("/proc")).expect("/proc opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, sanitized("/proc")).expect("/proc opens");
     Opened opened = descriptor_of(fs::mint_temporary_file_at(ctx, proc.ref()));
     if (opened.is_ok()) return 21;
     return 0;

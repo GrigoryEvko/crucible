@@ -129,15 +129,15 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
 [[nodiscard]] int dirfd_opens_and_flushes_the_entry(fs::TemporaryDirectory const& scratch) {
     IoBlockCtx ctx{eff::testing::test()};
 
-    auto opened_dir = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
+    auto opened_dir = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_dir.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "the open of the scratch directory as a planned root failed (errno {})\n",
                      errno_of(opened_dir));
         return 1;
     }
     fs::DirectoryHandle const dir = std::move(opened_dir).expect("the scratch directory opened");
     if (!dir.is_open()) {
-        fixy::report(fixy::Sink::Err, "a successful open_root_directory handed back a closed handle\n");
+        fixy::report(fixy::Sink::Err, "a successful open of a planned root handed back a closed handle\n");
         return 1;
     }
     if (auto flushed = fs::sync<fs::sync_op::FsyncParentDir>(ctx, dir.ref()); flushed.is_err()) {
@@ -148,13 +148,13 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     // A regular file is refused by O_DIRECTORY, so the door only opens
     // onto what the type claims.
     ScratchPath const plain = make_scratch_path(scratch, "plain");
-    auto not_a_dir = fs::open_root_directory<fs::read_root_rights>(ctx, absolute(plain.c_text().view()));
+    auto not_a_dir = ::crucible::test::open_planned_root<fs::read_root_rights>(ctx, absolute(plain.c_text().view()));
     if (not_a_dir.is_ok()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory opened a regular file as a directory\n");
+        fixy::report(fixy::Sink::Err, "the open of a planned root opened a regular file as a directory\n");
         return 1;
     }
     if (errno_of(not_a_dir) != ENOTDIR) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on a file failed with errno {} rather than ENOTDIR\n",
+        fixy::report(fixy::Sink::Err, "the open of a planned root on a file failed with errno {} rather than ENOTDIR\n",
                      errno_of(not_a_dir));
         return 1;
     }
@@ -235,9 +235,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteAppend = fixy::atom::fs::mode<fs::open_mode::WriteAppend>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
+    auto opened_root = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "the open of the scratch directory as a planned root failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -373,9 +373,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     namespace core = foundation::core;
     using WriteExclusive = fixy::atom::fs::mode<fs::open_mode::WriteExclusive>;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
+    auto opened_root = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "the open of the scratch directory as a planned root failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -565,9 +565,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
     IoBlockCtx ctx{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
+    auto opened_root = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "the open of the scratch directory as a planned root failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -661,9 +661,9 @@ void fill_pattern(std::uint8_t* out, std::uint8_t salt) {
         == foundation::os::FlagVerdict::admitted;
     int const link_error = is_refused_in_the_open ? std::to_underlying(foundation::os::Errno::eftype) : ELOOP;
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened_proc = fs::open_root_directory<fs::read_root_rights>(ctx, absolute("/proc"));
+    auto opened_proc = ::crucible::test::open_planned_root<fs::read_root_rights>(ctx, absolute("/proc"));
     if (opened_proc.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on /proc failed (errno {})\n", errno_of(opened_proc));
+        fixy::report(fixy::Sink::Err, "the open of /proc as a planned root failed (errno {})\n", errno_of(opened_proc));
         return 1;
     }
     fs::ReadRootHandle const proc_handle = std::move(opened_proc).expect("/proc opened");
@@ -700,9 +700,9 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     fixy::TestRunnerCtx const test{eff::testing::test()};
     eff::Alloc const alloc = eff::testing::test().alloc;
 
-    auto opened_root = fs::open_root_directory<fs::directory_rights>(ctx, absolute(scratch.path().view()));
+    auto opened_root = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, absolute(scratch.path().view()));
     if (opened_root.is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory on the scratch directory failed (errno {})\n",
+        fixy::report(fixy::Sink::Err, "the open of the scratch directory as a planned root failed (errno {})\n",
                      errno_of(opened_root));
         return 1;
     }
@@ -747,7 +747,7 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
 [[nodiscard]] int has_entry_reads_a_path_under_a_root() {
     IoBlockCtx ctx{eff::testing::test()};
     fs::ReadRootHandle const proc_handle =
-        fs::open_root_directory<fs::read_root_rights>(ctx, absolute("/proc")).expect("/proc opened");
+        ::crucible::test::open_planned_root<fs::read_root_rights>(ctx, absolute("/proc")).expect("/proc opened");
     fs::DirectoryRef<fs::read_root_rights> const proc = proc_handle.ref();
     if (!fs::has_entry_at(ctx, proc, "self/status").value_or(false)) {
         fixy::report(fixy::Sink::Err, "has_entry_at did not see /proc/self/status\n");
@@ -765,20 +765,21 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
     return 0;
 }
 
-// The root door opens a directory at an absolute path.  The sanitizer of an
-// absolute path refuses a relative text and a ".." part, so no path that it
-// gives reads the current directory or climbs out of its root.
+// The mint of a set opens each planned root at its absolute path.  The
+// sanitizer of an absolute path refuses a relative text and a ".." part, so no
+// path that it gives reads the current directory or climbs out of its root.
 [[nodiscard]] int root_door_takes_only_an_absolute_path() {
     IoBlockCtx ctx{eff::testing::test()};
-    if (fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc")).is_err()) {
-        fixy::report(fixy::Sink::Err, "open_root_directory of /proc failed\n");
+    if (::crucible::test::open_planned_root<fs::read_root_rights>(ctx, fixy::absolute_path("/proc")).is_err()) {
+        fixy::report(fixy::Sink::Err, "the open of /proc as a planned root failed\n");
         return 1;
     }
     // /proc/self is an ordinary symbolic link, and the open of a root follows
     // it, also at the last part of its path, so the root is the directory of
     // the process.
-    if (errno_of(fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/proc/self"))) != 0) {
-        fixy::report(fixy::Sink::Err, "open_root_directory did not follow the link /proc/self\n");
+    if (errno_of(::crucible::test::open_planned_root<fs::read_root_rights>(ctx, fixy::absolute_path("/proc/self")))
+        != 0) {
+        fixy::report(fixy::Sink::Err, "the open of a planned root did not follow the link /proc/self\n");
         return 1;
     }
     auto const refusal_of = [](fixy::TextView text) noexcept {
@@ -808,7 +809,8 @@ constexpr std::size_t kReadRoomBytes = std::size_t{8} << 20;
 // rights, and the lookup still works through it.
 [[nodiscard]] int read_root_looks_up_and_lists(fixy::TestRunnerCtx const& test) {
     fs::ReadRootHandle const proc =
-        fs::open_root_directory<fs::read_root_rights>(test, fixy::absolute_path("/proc")).expect("/proc opens");
+        ::crucible::test::open_planned_root<fs::read_root_rights>(test, fixy::absolute_path("/proc"))
+            .expect("/proc opens");
     if (!fs::has_entry_at(test, proc.ref(), "self/status").value_or(false)) {
         fixy::report(fixy::Sink::Err, "a root of a reader did not see /proc/self/status\n");
         return 1;

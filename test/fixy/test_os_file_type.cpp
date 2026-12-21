@@ -158,21 +158,21 @@ struct RootAndName {
 
 [[nodiscard]] RootAndName root_and_name(fixy::TextView text) {
     fs::FinalPath split = fs::split_final_path(sanitized(text)).expect("each test path names a final entry");
-    fs::DirectoryHandle root =
-        fs::open_root_directory<fs::directory_rights>(kTest, split.parent).expect("the directory part opens");
+    fs::DirectoryHandle root = ::crucible::test::open_planned_root<fs::directory_rights>(kTest, split.parent)
+                                   .expect("the directory part opens");
     return RootAndName{.root = std::move(root), .split = std::move(split)};
 }
 
-// The open with Atoms of the file at the absolute path text, under the root
-// directory of its directory part.
+// The open with Atoms of the file at the absolute path text, beneath its
+// directory part, which a set of the test plans as a root.
 template <class... Atoms>
 [[nodiscard]] fixy::Result<fixy::Linear<fs::FileOf<Atoms...>>, Errno> mint_at_path(fixy::TextView text) {
     RootAndName const at = root_and_name(text);
     return fs::mint_file_at<Atoms...>(kTest, at.root.ref(), at.split.name.c_text());
 }
 
-// The open with Access of the device at the absolute path text, under the root
-// directory of its directory part.
+// The open with Access of the device at the absolute path text, beneath its
+// directory part, which a set of the test plans as a root.
 template <fs::DeviceAccess Access>
 [[nodiscard]] fixy::Result<fixy::Linear<fs::CharacterDevice<Access>>, Errno> device_at_path(fixy::TextView text) {
     RootAndName const at = root_and_name(text);
@@ -203,8 +203,8 @@ template <class Owned>
     return count;
 }
 
-// Each mode of mint_file_at refuses the final name of the path under the root
-// directory of its directory part, and the refusal leaves no open descriptor.
+// Each mode of mint_file_at refuses the final name of the path beneath its
+// directory part, a planned root, and the refusal leaves no open descriptor.
 // The read-only mode gives of_reading.  Each mode that can make a file gives
 // of_creating, and the exclusive mode gives eexist, because its path names an
 // entry.
@@ -264,7 +264,7 @@ void test_no_door_beneath_opens_another_type() {
     // lookup and create, and each open is refused by the type.
     constexpr fixy::os::RightSet kOpenRights = fixy::os::RightSet::lookup | fixy::os::RightSet::create;
     fs::RootHandle<kOpenRights> const devices =
-        fs::open_root_directory<kOpenRights>(kTest, sanitized("/dev")).expect("/dev opens");
+        ::crucible::test::open_planned_root<kOpenRights>(kTest, sanitized("/dev")).expect("/dev opens");
     fs::TemporaryDirectory const scratch =
         crucible::test::make_scratch_directory(kTest).expect("the scratch directory opens");
     CRUCIBLE_TEST_ASSERT(kTest, make_device_link(make_scratch_path(scratch, "link")));
@@ -371,7 +371,7 @@ void test_device_door_opens_devices() {
     CRUCIBLE_TEST_ASSERT(kTest, read_of_null == 0 && "/dev/null is at its end at once");
 
     fs::ReadRootHandle const devices =
-        fs::open_root_directory<fs::read_root_rights>(kTest, sanitized("/dev")).expect("/dev opens");
+        ::crucible::test::open_planned_root<fs::read_root_rights>(kTest, sanitized("/dev")).expect("/dev opens");
     fs::CharacterDevice<DeviceAccess::read_only> const zero =
         fs::mint_character_device_at<DeviceAccess::read_only>(kTest, devices.ref(), "zero")
             .expect("/dev/zero opens beneath /dev")

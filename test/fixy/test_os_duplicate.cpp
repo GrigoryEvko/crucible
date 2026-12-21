@@ -16,6 +16,7 @@
 // place of the duplicate, the first thread could act on a later socket, and the
 // borrow stays on its thread, so that form does not compile.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -128,7 +129,7 @@ void test_a_duplicate_of_sealed_memory_maps() {
 // right reads the size of the file.
 void test_a_duplicate_of_a_directory_and_a_file_works() {
     IoBlockCtx const ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory<fs::read_root_rights>(ctx, sanitized("/proc"));
+    auto opened = ::crucible::test::open_planned_root<fs::read_root_rights>(ctx, sanitized("/proc"));
     CRUCIBLE_TEST_ASSERT(kTest, opened.is_ok());
     fs::ReadRootHandle directory = std::move(opened).expect("/proc opens");
     auto const lookup = duplicate_of(fixy::os::mint_duplicate<RightSet::lookup>(ctx, directory.ref()));
@@ -136,7 +137,7 @@ void test_a_duplicate_of_a_directory_and_a_file_works() {
     CRUCIBLE_TEST_ASSERT(kTest, lookup.ref().is_open());
     CRUCIBLE_TEST_ASSERT(kTest, handle_of(fs::mint_file_at<fs::read_only>(ctx, lookup.ref(), "uptime")).is_open());
 
-    auto temporary = fs::open_root_directory<RightSet::create>(ctx, sanitized("/tmp"));
+    auto temporary = ::crucible::test::open_planned_root<RightSet::create>(ctx, sanitized("/tmp"));
     CRUCIBLE_TEST_ASSERT(kTest, temporary.is_ok());
     fs::RootHandle<RightSet::create> const parent = std::move(temporary).expect("/tmp opens");
     fs::TemporaryFile const file = handle_of(fs::mint_temporary_file_at(ctx, parent.ref()));

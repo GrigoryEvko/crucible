@@ -18,6 +18,7 @@
 // shared map of a regular file ends the process with SIGBUS after a decrease
 // of the size of the file.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -188,7 +189,8 @@ void refuses_a_second_open_through_its_link(IoBlockCtx const& ctx, perm::Permiss
     // lookup and create, and the kernel refuses the open by the type.
     constexpr fixy::os::RightSet kOpenRights = fixy::os::RightSet::lookup | fixy::os::RightSet::create;
     fs::RootHandle<kOpenRights> const descriptors =
-        fs::open_root_directory<kOpenRights>(ctx, fixy::absolute_path("/proc/self/fd/")).expect("/proc/self/fd opens");
+        ::crucible::test::open_planned_root<kOpenRights>(ctx, fixy::absolute_path("/proc/self/fd/"))
+            .expect("/proc/self/fd opens");
     NumberText const name = number_of(minted.memory);
     using OpenReadWrite = fixy::atom::fs::mode<fs::open_mode::ReadWrite>;
     Errno const link_error =
@@ -236,7 +238,8 @@ void keeps_its_size_for_each_descriptor(IoBlockCtx const& ctx, perm::Permission<
 template <class Brand>
 void shows_the_risk_of_the_licence(IoBlockCtx const& ctx, perm::Permission<FileRegion, Brand> const& owner) {
     fs::RootHandle<fixy::os::RightSet::create> const directory =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp"))
+            .expect("/tmp opens");
     fs::TemporaryFile const file =
         fs::mint_temporary_file_at(ctx, directory.ref())
             .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },

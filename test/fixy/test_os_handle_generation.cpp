@@ -24,6 +24,7 @@
 //
 // The files are files with no name under /tmp, so the test leaves no file.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/os/Fd.h>
 #include <fixy/os/Fs.h>
@@ -247,7 +248,7 @@ template <typename T>
 
 int main() {
     IoBlockCtx ctx{eff::testing::test()};
-    auto opened = fs::open_root_directory<fs::directory_rights>(ctx, fixy::absolute_path("/tmp"));
+    auto opened = ::crucible::test::open_planned_root<fs::directory_rights>(ctx, fixy::absolute_path("/tmp"));
     if (opened.is_err()) {
         fixy::report(fixy::Sink::Err, "the open of /tmp failed\n");
         return 1;

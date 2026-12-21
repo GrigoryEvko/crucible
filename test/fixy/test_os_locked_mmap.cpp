@@ -19,6 +19,7 @@
 
 #include <fixy/os/LockedMmap.h>
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -465,7 +466,7 @@ void a_shared_mapping_keeps_its_bytes() {
 // a host whose mount refuses the user a file reports a skip.
 void a_file_of_hugetlbfs_is_refused() {
     ::fixy::fs::TemporaryFile const file =
-        ::fixy::fs::open_root_directory<::fixy::os::RightSet::create>(kCtx, ::fixy::absolute_path("/dev/hugepages"))
+        ::crucible::test::open_planned_root<::fixy::os::RightSet::create>(kCtx, ::fixy::absolute_path("/dev/hugepages"))
             .and_then([](::fixy::fs::RootHandle<::fixy::os::RightSet::create> directory) noexcept {
                 return ::fixy::fs::mint_temporary_file_at(kCtx, directory.ref());
             })

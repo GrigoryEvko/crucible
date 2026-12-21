@@ -11,6 +11,7 @@
 // CMake makes that link in the directory of the test before each run
 // (replace_fixture.cmake).
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -328,24 +329,26 @@ template <::fixy::os::RightSet Rights>
 }
 
 // The durable replace of the file at an absolute path: the split of the path,
-// the root directory of its directory part, and the replace under it.
+// its directory part as a planned root of a set of the test, and the replace
+// under it.
 [[nodiscard]] fixy::Result<fixy::Unit, Errno> replace_at_path(fixy::TextView text, fixy::View<std::byte const> bytes) {
     using Replaced = fixy::Result<fixy::Unit, Errno>;
     return fs::split_final_path(sanitized(text)).and_then([bytes](fs::FinalPath split) noexcept -> Replaced {
-        CRUCIBLE_TRY(directory, fs::open_root_directory<fs::durable_directory_rights>(kCtx, split.parent));
+        CRUCIBLE_TRY(directory, ::crucible::test::open_planned_root<fs::durable_directory_rights>(kCtx, split.parent));
         return replace_in<Rename>(directory.ref(), split.name.c_text(), bytes);
     });
 }
 
-// The directory part of a path keeps the slash after it, so a symbolic link at
-// the last part of that part opens as its target.  A path of a directory gives
-// eisdir or einval.
+// The directory part of a path is a planned root of a set of the test, and the
+// open of a root follows an ordinary link, so a symbolic link at the last part
+// of that part opens as its target.  A path of a directory gives eisdir or
+// einval.
 [[nodiscard]] int check_replace_of_a_path() {
     Contents const bytes = contents_of(kOldText);
     if (replace_at_path(CRUCIBLE_REPLACE_FIXTURE "/link/file", bytes.view()).is_err()) return 51;
-    fs::DirectoryHandle const target =
-        fs::open_root_directory<fs::directory_rights>(kCtx, fixy::absolute_path(CRUCIBLE_REPLACE_FIXTURE "/target"))
-            .expect("the directory of the fixture opens");
+    fs::DirectoryHandle const target = ::crucible::test::open_planned_root<fs::directory_rights>(
+                                           kCtx, fixy::absolute_path(CRUCIBLE_REPLACE_FIXTURE "/target"))
+                                           .expect("the directory of the fixture opens");
     if (!holds_bytes(target.ref(), "file", bytes.view())) return 52;
     if (fs::unlink_at(kCtx, target.ref(), "file").is_err()) return 53;
     if (!replace_at_path("/", bytes.view()).is_err_and([](Errno const& error) { return error == Errno::eisdir; })) {

@@ -41,6 +41,7 @@
 // with halt_on_error=1, so a report of a race fails it.  Each other preset
 // runs the same steps with no sanitizer.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Fs.h>
@@ -146,7 +147,8 @@ constexpr std::size_t kOpenTries = 64;
 [[nodiscard]] int check_reused_number_keeps_no_state() {
     BgCtx const ctx{eff::testing::bg()};
     fs::ReadRootHandle const devices =
-        fs::open_root_directory<fs::read_root_rights>(ctx, fixy::absolute_path("/dev")).expect("/dev opens");
+        ::crucible::test::open_planned_root<fs::read_root_rights>(ctx, fixy::absolute_path("/dev"))
+            .expect("/dev opens");
     RelaxedWord closed{};
     // Only the thread of a body writes its result, and the main thread reads
     // it after the join, so the result gives the two bodies no edge.

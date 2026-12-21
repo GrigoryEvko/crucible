@@ -13,6 +13,7 @@
 // reader waits in its open through about 50 signals, and then the writer
 // opens the FIFO with no wait each 1 ms until a reader is there.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -143,7 +144,7 @@ void read_the_fifo() noexcept {
             ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(fifo_text()))
                 .expect("the path of the FIFO passes the sanitizer"))
             .expect("the path of the FIFO names a file");
-    const Errno refusal = ::fixy::fs::open_root_directory<::fixy::fs::read_root_rights>(ctx, split.parent)
+    const Errno refusal = ::crucible::test::open_planned_root<::fixy::fs::read_root_rights>(ctx, split.parent)
                               .and_then([&ctx, &split](::fixy::fs::ReadRootHandle directory) noexcept -> Minted {
                                   return ::fixy::fs::mint_character_device_at<::fixy::fs::DeviceAccess::read_only>(
                                       ctx, directory.ref(), split.name.c_text());

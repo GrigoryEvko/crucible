@@ -20,6 +20,7 @@
 //
 // The file is a file with no name under /tmp, so the test leaves no file.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -130,7 +131,8 @@ template <class Region>
 // A file with no name under /tmp, or an empty handle when the open failed.
 [[nodiscard]] fs::TemporaryFile temporary_file(IoBlockCtx const& ctx) {
     fs::RootHandle<fixy::os::RightSet::create> const directory =
-        fs::open_root_directory<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp")).expect("/tmp opens");
+        ::crucible::test::open_planned_root<fixy::os::RightSet::create>(ctx, fixy::absolute_path("/tmp"))
+            .expect("/tmp opens");
     return fs::mint_temporary_file_at(ctx, directory.ref())
         .match([](fixy::Linear<fs::TemporaryFile> opened) { return std::move(opened).consume(); },
                [](Errno) { return fs::TemporaryFile{}; });

@@ -17,6 +17,7 @@
 // processes, and a third sweep removes only the three trees.  Only this test
 // uses the fixture, so the counts of each report are exact.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Environment.h>
@@ -64,10 +65,10 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 }
 
 // True when an entry is at the absolute path: the entry check of its final
-// name under the root directory of its directory part.
+// name beneath its directory part, which a set of the test plans as a root.
 [[nodiscard]] bool holds_path(fixy::CText path) {
     fs::FinalPath const split = fs::split_final_path(sanitized(path.view())).expect("the path names a final entry");
-    return fs::open_root_directory<fs::read_root_rights>(kCtx, split.parent)
+    return ::crucible::test::open_planned_root<fs::read_root_rights>(kCtx, split.parent)
         .and_then([&split](fs::ReadRootHandle directory) noexcept {
             return fs::has_entry_at(kCtx, directory.ref(), split.name.c_text());
         })
@@ -88,7 +89,7 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
 // The fixture directory.
 [[nodiscard]] fs::DirectoryHandle open_fixture() {
     Path const host = fixture_path();
-    return fs::open_root_directory<fs::directory_rights>(kCtx, sanitized(host.c_text().view()))
+    return ::crucible::test::open_planned_root<fs::directory_rights>(kCtx, sanitized(host.c_text().view()))
         .expect("the setup test made the fixture");
 }
 

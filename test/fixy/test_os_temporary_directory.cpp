@@ -8,6 +8,7 @@
 // owner.  CMake runs the test two times: with no TMPDIR, so the
 // host directory is /tmp, and with TMPDIR set to the directory of the test.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Environment.h>
@@ -92,10 +93,10 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 }
 
 // True when an entry is at the absolute path: the entry check of its final
-// name under the root directory of its directory part.
+// name beneath its directory part, which a set of the test plans as a root.
 [[nodiscard]] bool holds_path(fixy::CText path) {
     fs::FinalPath const split = fs::split_final_path(sanitized(path.view())).expect("the path names a final entry");
-    return fs::open_root_directory<fs::read_root_rights>(kCtx, split.parent)
+    return ::crucible::test::open_planned_root<fs::read_root_rights>(kCtx, split.parent)
         .and_then([&split](fs::ReadRootHandle directory) noexcept {
             return fs::has_entry_at(kCtx, directory.ref(), split.name.c_text());
         })
@@ -122,7 +123,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
                                         [](Errno) { return false; });
         if (!is_written) return 4;
         fs::ReadRootHandle const reopened =
-            fs::open_root_directory<fs::read_root_rights>(kCtx, sanitized(path.c_text().view()))
+            ::crucible::test::open_planned_root<fs::read_root_rights>(kCtx, sanitized(path.c_text().view()))
                 .expect("the path of the owner opens");
         if (!fs::has_entry_at(kCtx, reopened.ref(), "inner/file").value_or(false)) return 5;
     }
@@ -147,7 +148,7 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     taken.append_decimal(count + 1).expect("the name fits a path");
     Path const host_path = host_directory();
     fs::DirectoryHandle const host =
-        fs::open_root_directory<fs::directory_rights>(kCtx, sanitized(host_path.c_text().view()))
+        ::crucible::test::open_planned_root<fs::directory_rights>(kCtx, sanitized(host_path.c_text().view()))
             .expect("the host directory opens");
     Path name = name_without_count();
     name.append_decimal(count + 1).expect("the name fits");

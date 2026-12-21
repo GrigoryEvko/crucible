@@ -13,6 +13,7 @@
 // leaves the directory, the borrow of an empty handle, and the bound of the
 // depth.
 
+#include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/os/Fs.h>
@@ -37,7 +38,8 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
 
 // The directory that the setup test made, which each case builds under.
 [[nodiscard]] fs::DirectoryHandle open_root() {
-    return fs::open_root_directory<fs::directory_rights>(kCtx, fixy::absolute_path(CRUCIBLE_REMOVE_TREE_FIXTURE))
+    return ::crucible::test::open_planned_root<fs::directory_rights>(kCtx,
+                                                                     fixy::absolute_path(CRUCIBLE_REMOVE_TREE_FIXTURE))
         .expect("the setup test made the fixture tree");
 }
 
