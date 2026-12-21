@@ -25,6 +25,7 @@
 #include <fixy/session/Projection.h>
 #include <fixy/session/Protocol.h>
 #include <foundation/reflect/NumberedId.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -168,7 +169,7 @@ consteval void collect_numbered(std::meta::info type, transition::stack<entry>& 
     for (std::size_t place = 0; place < found.top; ++place) {
         const auto& one = found.items[place];
         if (one.number >= combinator_number_base) {
-            throw std::meta::exception(
+            ::foundation::reflect::refuse_at_compile_time(
                 u8"fixy::session::diagnostic [Persisted_Number_In_The_Shape_Block]: a label, a payload or a role of a "
                 u8"persisted session protocol declares a stable_number of 2^62 or more, the block of the shapes of "
                 u8"fixy/session/ShapeNumbers.h.  Give it a number below 2^62.",
@@ -176,7 +177,7 @@ consteval void collect_numbered(std::meta::info type, transition::stack<entry>& 
         }
         for (std::size_t other = place + 1; other < found.top; ++other) {
             if (found.items[other].entity != one.entity && found.items[other].number == one.number) {
-                throw std::meta::exception(
+                ::foundation::reflect::refuse_at_compile_time(
                     u8"fixy::session::diagnostic [Persisted_Number_Repeated]: two types of a persisted session "
                     u8"protocol declare one stable_number, so their stored hashes would agree.  Give each its own "
                     u8"number.",
@@ -201,7 +202,7 @@ template <typename Unit>
     namespace tr = ::fixy::session::transition;
     const auto ask = [](std::meta::info shape) consteval {
         if (!detail::shape_numbers::is_shape(shape)) {
-            throw std::meta::exception(
+            ::foundation::reflect::refuse_at_compile_time(
                 u8"fixy::session::diagnostic [Shape_Has_No_Number]: a shape of the session registry has no row of "
                 u8"the roster of fixy/session/ShapeNumbers.h.  Give it the next number of the block.",
                 shape);

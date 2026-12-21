@@ -35,6 +35,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <concepts>
@@ -189,10 +190,11 @@ inline constexpr bool conveys_authority_listed_v = conveys_authority_listed<T>::
         } else if (!std::meta::is_complete_type(type)) {
             // The completeness query instantiates the specialization, and
             // it answers false for a template with no definition here.
-            throw std::meta::exception(u8"Computation: the payload names a specialization with no definition, so "
-                                       u8"the gate cannot read whether it conveys an authority.  Include the header "
-                                       u8"that defines its template.",
-                                       type);
+            ::foundation::reflect::refuse_at_compile_time(
+                u8"Computation: the payload names a specialization with no definition, so "
+                u8"the gate cannot read whether it conveys an authority.  Include the header "
+                u8"that defines its template.",
+                type);
         }
     }
     return ::foundation::reflect::carries_annotation(type, ^^::foundation::linear::authority);

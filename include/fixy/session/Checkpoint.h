@@ -87,6 +87,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Record.h>
 #include <foundation/permissions/PermSet.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -815,7 +816,7 @@ consteval CheckpointVerdict cached_verdict_of(info left_protocol, info right_pro
 // gate names the bound WorkBound in the context of the refusal.
 consteval bool walk_fits_bound(info left_protocol, info right_protocol, std::size_t bound) {
     if (cached_verdict_of(left_protocol, right_protocol, bound) == CheckpointVerdict::TooManyConfigurations) {
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             u8"fixy::session::diagnostic [Checkpoint_Work_Bound]: the compliance check of the checkpoint pair needs "
             u8"more work than its bound, the template argument WorkBound.  The check counts admit_work units for each "
             u8"node of the shape that it visits and for each edge of the model that it admits, and one unit for each "

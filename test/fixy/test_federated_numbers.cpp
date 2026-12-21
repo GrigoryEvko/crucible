@@ -12,6 +12,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/FederatedNumbers.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -31,9 +32,10 @@ consteval bool is_class_entity(std::meta::info member) {
 // Stops the evaluation with the name of the class when the class has no row.
 consteval void require_a_row(std::meta::info entity) {
     if (fed::federated_number_of(entity) == 0) {
-        throw std::meta::exception(u8"a class of the base that a federated key can hold has no row of the "
-                                   u8"federated roster (fixy/FederatedNumbers.h)",
-                                   entity);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"a class of the base that a federated key can hold has no row of the "
+            u8"federated roster (fixy/FederatedNumbers.h)",
+            entity);
     }
 }
 

@@ -828,7 +828,7 @@ foundation_neg_compile_test(neg_computation_extract_permission_payload
 # The gate reads the annotation authority on a complete class.  A unit
 # that only declares Permission cannot answer, so the gate stops the build.
 foundation_neg_compile_test(neg_computation_extract_declared_specialization
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "the payload names a specialization with no definition"
   "Phantom<foundation::permissions::Permission<")
 
@@ -1118,8 +1118,9 @@ foundation_neg_compile_test(neg_permission_row_edge_for_a_derived_tag
   "in .constexpr. expansion of .foundation::fail_closed::edges_of\\(\\^\\^foundation::permissions::permission_rows\\)."
   "using foundation::permissions::permission_row_t = .* \\[with Tag = user_code::shard\\]")
 foundation_neg_compile_test(neg_permission_row_member_for_a_derived_tag
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .permission_row: a derived tag declares a row of its own"
-  "using foundation::permissions::permission_row_t = .* \\[with Tag = user_code::shard\\]")
+  "constexpr message: permission_row: a derived tag declares a row of its own"
+  "using foundation::permissions::permission_row_t = .* \\[with Tag = user_code::shard\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # A sealed relation counts its members at every read.  An edge added from
 # another file, and a second seal that tries to widen the count, each stop
@@ -1147,14 +1148,17 @@ foundation_neg_compile_test(neg_fail_closed_is_intra_namespace_of_a_class
   "static assertion failed: fail_closed::is_intra_namespace<Ns>: Ns must be the reflection of a namespace"
   "is_namespace\\(\\^\\^\\{anonymous\\}::NotARelation\\). evaluates to false")
 foundation_neg_compile_test(neg_fail_closed_has_edge_from_of_a_class
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fail_closed::has_edge_from: the first argument must be the reflection of a namespace"
-  "neg_fail_closed_has_edge_from_of_a_class\\.cpp:24:[0-9]+: error: uncaught exception")
+  "constexpr message: fail_closed::has_edge_from: the first argument must be the reflection of a namespace"
+  "neg_fail_closed_has_edge_from_of_a_class\\.cpp:24:[0-9]+: +in .constexpr. expansion of"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_fail_closed_has_edge_to_of_a_class
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fail_closed::has_edge_to: the first argument must be the reflection of a namespace"
-  "neg_fail_closed_has_edge_to_of_a_class\\.cpp:24:[0-9]+: error: uncaught exception")
+  "constexpr message: fail_closed::has_edge_to: the first argument must be the reflection of a namespace"
+  "neg_fail_closed_has_edge_to_of_a_class\\.cpp:24:[0-9]+: +in .constexpr. expansion of"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_fail_closed_edge_count_from_of_a_class
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fail_closed::edge_count_from: the first argument must be the reflection of a namespace"
-  "neg_fail_closed_edge_count_from_of_a_class\\.cpp:24:[0-9]+: error: uncaught exception")
+  "constexpr message: fail_closed::edge_count_from: the first argument must be the reflection of a namespace"
+  "neg_fail_closed_edge_count_from_of_a_class\\.cpp:24:[0-9]+: +in .constexpr. expansion of"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_fail_closed_every_class_in_has_edge_of_a_class
   "static assertion failed: fail_closed::every_class_in_has_edge<Ns, TagNs, End, Excluded\\.\\.\\.>: Ns and TagNs must be reflections of namespaces"
   "is_namespace\\(\\^\\^\\{anonymous\\}::NotARelation\\)")
@@ -1213,11 +1217,13 @@ foundation_neg_compile_test(neg_fail_closed_cells_forged_by_copy
 # unique_target reads a relation as a function of its From, so it
 # refuses a From with no edge and a From with two.
 foundation_neg_compile_test(neg_fail_closed_unique_target_without_an_edge
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fail_closed::unique_target: the relation declares no edge from the type"
-  "using foundation::fail_closed::unique_target_t = .* \\[with std::meta::info Ns = \\^\\^\\{anonymous\\}::ingest. T = \\{anonymous\\}::Stored\\]")
+  "constexpr message: fail_closed::unique_target: the relation declares no edge from the type"
+  "using foundation::fail_closed::unique_target_t = .* \\[with std::meta::info Ns = \\^\\^\\{anonymous\\}::ingest. T = \\{anonymous\\}::Stored\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_fail_closed_unique_target_of_two_edges
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fail_closed::unique_target: the relation declares more than one edge from the type"
-  "using foundation::fail_closed::unique_target_t = .* \\[with std::meta::info Ns = \\^\\^\\{anonymous\\}::ingest. T = \\{anonymous\\}::Raw\\]")
+  "constexpr message: fail_closed::unique_target: the relation declares more than one edge from the type"
+  "using foundation::fail_closed::unique_target_t = .* \\[with std::meta::info Ns = \\^\\^\\{anonymous\\}::ingest. T = \\{anonymous\\}::Raw\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # Each answer of the permission layer that a mint reads is a function at
 # namespace scope that is not a template, or an alias over one call, so no
@@ -1312,7 +1318,9 @@ foundation_neg_compile_test(neg_slice_split_into_shards_of_two_names
 # A union of two permission sets that share a tag.  The location regex
 # proves the refusal came from the union alias in PermSet.h.
 foundation_neg_compile_test(neg_perm_set_union_shared_tag
-  "foundation/permissions/PermSet\\.h:[0-9]+:[0-9]+: error: uncaught exception of type .std::meta::exception.. .what\\(\\).: .foundation::permissions \\[PermissionImbalance\\]: perm_set_union_t requires disjoint operands"
+  "constexpr message: foundation::permissions \\[PermissionImbalance\\]: perm_set_union_t requires disjoint operands"
+  "foundation/permissions/PermSet\\.h:[0-9]+:[0-9]+: +in .constexpr. expansion of .foundation::reflect::refuse_at_compile_time"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "using foundation::permissions::perm_set_union_t = .* \\[with PS1 = foundation::permissions::PermSet<user_code::Alpha, user_code::Beta>. PS2 = foundation::permissions::PermSet<user_code::Alpha>\\]")
 
 # Each conjunct of the inline arm's fit, refused at the door.  Without
@@ -1611,7 +1619,7 @@ foundation_neg_compile_test(neg_process_wide_static_function
 # annotation linear has the shape of a linear class, or the trait refuses
 # it.  The drop door takes only a value that the caller gives up.
 foundation_neg_compile_test(neg_linear_marked_class_without_the_shape
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class carries the annotation linear and does not have the shape of a linear class"
   "non-constant condition for static assertion")
 # The lent door call_lent refuses a body that holds a linear value: a closure
@@ -1644,29 +1652,29 @@ foundation_neg_compile_test(neg_linear_lend_kept_linear_functor
 # part, and a holder that can copy makes a second holder of the part.  The
 # trait refuses the two holders.
 foundation_neg_compile_test(neg_linear_pinned_holder_without_a_door
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class holds a linear part by value, it cannot move, and the end of its scope is no door"
   "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_pinned_holder_through_a_base
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class holds a linear part by value, it cannot move, and the end of its scope is no door"
   "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_copyable_holder_by_its_constructor
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
   "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_copyable_holder_by_its_assignment
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class holds a linear part by value and has a copy constructor or a copy assignment that is not deleted"
   "non-constant condition for static assertion")
 # A class of the standard library that holds a linear part can drop it with
 # no door.  The trait refuses it.
 foundation_neg_compile_test(neg_linear_library_holder_optional
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class of the standard library holds a linear part by value"
   "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_library_holder_pair
-  "uncaught exception of type .std::meta::exception."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "a class of the standard library holds a linear part by value"
   "non-constant condition for static assertion")
 foundation_neg_compile_test(neg_linear_drop_of_a_named_value
@@ -1875,11 +1883,13 @@ foundation_neg_compile_test(neg_permission_row_declared_twice
 # The public row alias refuses a tag with no row, rather than read as
 # void, and it refuses a member that names a type which is not a row.
 foundation_neg_compile_test(neg_permission_row_t_undeclared_tag
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .permission_row: no effect row is declared for this permission tag"
-  "using foundation::permissions::permission_row_t = .* \\[with Tag = \\{anonymous\\}::Undeclared\\]")
+  "constexpr message: permission_row: no effect row is declared for this permission tag"
+  "using foundation::permissions::permission_row_t = .* \\[with Tag = \\{anonymous\\}::Undeclared\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_permission_row_not_a_row
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .permission_row: the row declared for this permission tag is not a foundation::effects::Row"
-  "using foundation::permissions::permission_row_t = .* \\[with Tag = \\{anonymous\\}::RowIsAnInt\\]")
+  "constexpr message: permission_row: the row declared for this permission tag is not a foundation::effects::Row"
+  "using foundation::permissions::permission_row_t = .* \\[with Tag = \\{anonymous\\}::RowIsAnInt\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # The row of a tag is the walk that the variable template row_cell_at
 # keeps, which a translation unit can specialize.  A specialization cannot
@@ -2507,11 +2517,13 @@ foundation_neg_compile_test(neg_producer_claim_outside_brand
 # A claim keys its brand in the process-wide registry by the stable id of
 # the brand, so a brand with no stable identity is refused where it mints.
 foundation_neg_compile_test(neg_producer_claim_brand_internal_linkage
-  "a stable id refuses the type .anonymous.::Hidden, because its part .anonymous.::Hidden has internal linkage"
-  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<.anonymous.::Hidden>::brand_key_.")
+  "a stable id refuses the type [^,]*Hidden>?, because its part .anonymous.::Hidden has internal linkage"
+  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<.anonymous.::Hidden>::brand_key_."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_producer_claim_brand_in_closure
   "because its part main\\(\\)::<lambda\\(\\)>::InClosure is declared in a function body"
-  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<main\\(\\)::<lambda\\(\\)>::InClosure>::brand_key_.")
+  "In instantiation of .constexpr const foundation::os::RegistryIds foundation::effects::host::ProducerClaim<main\\(\\)::<lambda\\(\\)>::InClosure>::brand_key_."
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_branded_ctx_other_brand
   "invalid initialization of reference"
   "ctx_cap::BrandedFg<other_brand_probe::Stranger>")
@@ -2536,26 +2548,32 @@ foundation_neg_compile_test(neg_branded_ctx_jthread_argument
 # of an entity with internal linkage.
 foundation_neg_compile_test(neg_stable_id_refuses_an_object_address
   "a stable id refuses the type"
-  "names an object by its address or by a reference")
+  "names an object by its address or by a reference"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_stable_id_refuses_an_address_inside_a_class_value
   "a stable id refuses the type"
-  "cannot be read back to a declared name")
+  "cannot be read back to a declared name"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_stable_id_refuses_a_reflection_of_an_internal_entity
   "a stable id refuses the type"
-  "has internal linkage")
+  "has internal linkage"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # A class that a function body declares prints the name of its function,
 # so two local classes of one name in one function print one name.
 foundation_neg_compile_test(neg_stable_id_refuses_a_function_local_class
   "a stable id refuses the type main\\(\\)::Local"
-  "because its part main\\(\\)::Local is declared in a function body")
+  "because its part main\\(\\)::Local is declared in a function body"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # A NaN prints without its payload and a union value without its active
 # member, so two different values print one text.
 foundation_neg_compile_test(neg_stable_id_refuses_a_nan_value
   "a stable id refuses the type"
-  "prints a text that a different value also prints")
+  "prints a text that a different value also prints"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_stable_id_refuses_a_union_value
   "a stable id refuses the type"
-  "prints a text that a different value also prints")
+  "prints a text that a different value also prints"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # The gate calls the identity walk itself, so a translation unit cannot
 # put a verdict of no fault in front of the walk for a closure type.
 foundation_neg_compile_test(neg_stable_identity_verdict_forged
@@ -2602,8 +2620,26 @@ foundation_neg_compile_test(neg_stable_function_name_id_specialized
 # Only function_key makes a key, so a holder that pairs one function with
 # a pointer to a different function is refused.
 foundation_neg_compile_test(neg_stable_function_name_id_of_a_forged_holder
-  "uncaught exception of type .std::meta::exception.*a function id takes the reflection of a function key"
-  "neg_stable_function_name_id_of_a_forged_holder\\.cpp:21:[0-9]+: error:")
+  "constexpr message: foundation::reflect: a function id takes the reflection of a function key"
+  "neg_stable_function_name_id_of_a_forged_holder\\.cpp:21:[0-9]+: +in .constexpr. expansion of"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+# refuse_at_compile_time of foundation/reflect/Refusal.h ends a constant
+# evaluation, and the compiler prints its text as an error and the name of the
+# culprit as a note.  The second fixture compiles with exceptions and RTTI, as
+# a vessel unit does, and it gets the same message, so each header of the base
+# has one form on both sides.
+foundation_neg_compile_test(neg_reflect_refusal_prints_its_text
+  "error: constexpr message: the fixture takes a namespace$"
+  "note: constexpr message: NotANamespace$"
+  "neg_reflect_refusal_prints_its_text\\.cpp:20:[0-9]+: error: non-constant condition for static assertion"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_reflect_refusal_with_exceptions
+  "error: constexpr message: the fixture takes a namespace$"
+  "note: constexpr message: NotANamespace$"
+  "neg_reflect_refusal_with_exceptions\\.cpp:25:[0-9]+: error: non-constant condition for static assertion"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+set_property(TEST neg_reflect_refusal_with_exceptions APPEND PROPERTY ENVIRONMENT
+  "CRUCIBLE_NEG_EXTRA_FLAGS=-fexceptions -frtti")
 
 # ── The owned buffers ─────────────────────────────────────────────────
 #

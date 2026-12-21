@@ -174,6 +174,7 @@
 #include <foundation/core/Text.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Hash.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/StableNumber.h>
 
 #include <cstddef>
@@ -910,7 +911,7 @@ using key_label_t = typename Key::label;
     const ::foundation::reflect::declared_stable_number declared = declared_label_number_of(label);
     if (declared.count != 0) {
         if (!::foundation::reflect::is_valid_stable_number(declared)) {
-            throw std::meta::exception(
+            ::foundation::reflect::refuse_at_compile_time(
                 u8"fixy::session::diagnostic [Label_Number_Not_Valid]: the label of a keyed step declares a number "
                 u8"that is 2^63 or more, or declares two numbers (rule 8 of the section on branches and labels, "
                 u8"fixy/session/Fold.h).  Give the label one stable_number below 2^63.",
@@ -920,7 +921,7 @@ using key_label_t = typename Key::label;
     }
     if (!::foundation::reflect::has_stable_identity(label)) {
         // The context of the diagnostic names the step and its key.
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             u8"fixy::session::diagnostic [Label_Key_Without_Identity]: a label key of a keyed step has no stable "
             u8"identity, so it has no label word (rule 7 of the section on branches and labels, fixy/session/Fold.h).  "
             u8"A closure type, an unnamed class and a class with internal linkage print a name that is not a "

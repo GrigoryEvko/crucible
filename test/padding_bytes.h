@@ -25,6 +25,7 @@
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -113,8 +114,8 @@ consteval std::size_t value_bit_count(std::meta::info type) {
 consteval std::size_t padding_bit_count(std::meta::info type) {
     type = std::meta::remove_cv(std::meta::dealias(type));
     if (std::meta::is_polymorphic_type(type)) {
-        throw std::meta::exception(u8"a polymorphic type holds a vtable pointer, and the walk cannot count it",
-                                   ^^padding_bit_count);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"a polymorphic type holds a vtable pointer, and the walk cannot count it", ^^padding_bit_count);
     }
     return std::meta::size_of(type) * 8 - padding_detail::value_bit_count(type);
 }
@@ -128,7 +129,7 @@ consteval std::meta::info member_type(std::meta::info owner, std::string_view na
             return std::meta::type_of(member);
         }
     }
-    throw std::meta::exception(u8"the class has no data member of that name", ^^member_type);
+    ::foundation::reflect::refuse_at_compile_time(u8"the class has no data member of that name", ^^member_type);
 }
 
 // Aborts the test when the type has a padding bit, and names the type.  The

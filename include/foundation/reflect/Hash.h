@@ -31,6 +31,7 @@
 
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/Mix.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <array>
@@ -177,9 +178,9 @@ struct identity_verdict {
     key = std::meta::dealias(key);
     const bool is_holder = std::meta::has_template_arguments(key) && std::meta::template_of(key) == ^^function_holder;
     if (!is_holder || key != std::meta::dealias(std::meta::substitute(^^function_key, {pointer_of_holder(key)}))) {
-        throw std::meta::exception(u8"foundation::reflect: a function id takes the reflection of a function key, "
-                                   u8"written ^^function_key<&f>.",
-                                   key);
+        refuse_at_compile_time(u8"foundation::reflect: a function id takes the reflection of a function key, "
+                               u8"written ^^function_key<&f>.",
+                               key);
     }
     return key;
 }
@@ -591,7 +592,7 @@ concept HasStableFunctionIdentity =
     std::string name;
     const detail::identity_verdict verdict = detail::identity_of_type(type, &name);
     if (verdict.fault != detail::identity_fault::none) {
-        throw std::meta::exception(detail::identity_refusal(type, verdict), verdict.culprit);
+        refuse_at_compile_time(detail::identity_refusal(type, verdict), verdict.culprit);
     }
     name.insert(0, std::meta::display_string_of(type));
     return name;
@@ -683,10 +684,10 @@ using canonicalize_pack_t = typename canonicalize_pack<Ts...>::type;
 // internal linkage have no name id.
 [[nodiscard]] consteval std::uint64_t stable_function_name_id(std::meta::info key) {
     if (!has_stable_function_identity(detail::function_of_key(key))) {
-        throw std::meta::exception(u8"stable_function_name_id: the function has no stable identity.  A static "
-                                   u8"invoker of a closure or a function with internal linkage prints a name that "
-                                   u8"differs between translation units.  Name a function with external linkage.",
-                                   key);
+        refuse_at_compile_time(u8"stable_function_name_id: the function has no stable identity.  A static "
+                               u8"invoker of a closure or a function with internal linkage prints a name that "
+                               u8"differs between translation units.  Name a function with external linkage.",
+                               key);
     }
     return detail::hash_name(std::meta::display_string_of(detail::pointer_of_key(key)));
 }

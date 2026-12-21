@@ -1085,6 +1085,18 @@ crucible_test(test_registration_seal_race
 # fixture can fail because it cannot find that identifier, and the output
 # then contains the token.
 #
+# ── The refusal of a reflection ──────────────────────────────────────
+#
+# refuse_at_compile_time of foundation/reflect/Refusal.h gives two errors:
+# its message, "constexpr message: TEXT [NAME]", and the stop that ends the
+# constant evaluation, as a throw ended it.  The driver refuses an error
+# that no regex matches.  So a fixture that passes through the door gives
+# the regex of its message and this one regex of the stop.  Copy the line
+# "${CRUCIBLE_REFUSAL_STOP_REGEX}" into the registration.  The variable
+# reaches each folder of fixtures that this file adds.
+set(CRUCIBLE_REFUSAL_STOP_REGEX
+    "foundation/reflect/Refusal\\.h:[0-9]+:[0-9]+: error: .__builtin_unreachable\\(\\). is not a constant expression")
+#
 # One glob finds the source of each fixture, and the variable of its name
 # holds its path.  A name with two files gets a list of two, and its
 # registration refuses it.  On 2026-10-18, a glob for each of the 697
@@ -4782,7 +4794,8 @@ crucible_neg_compile_test(neg_computation_cache_federation_non_fn
 crucible_neg_compile_test(neg_computation_cache_federation_unnumbered_function
   "\\[Identity_Not_Numbered\\]: the function void neg_computation_cache_federation_unnumbered_function_types::unnumbered\\(int\\) of the family a federated identity declares no number"
   "no matching function for call to .numbered_identity_image<"
-  "no matching function for call to .foundation::core::View<const std::byte>::View")
+  "no matching function for call to .foundation::core::View<const std::byte>::View"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 crucible_neg_compile_test(neg_computation_cache_federation_without_local_permission
   "no matching function for call to .serialize_computation_cache_federation_entry<neg_payload, foundation::effects::Row<>, int>\\("
   "serialize_computation_cache_federation_entry\\(LocalCipherPermission<Brand>&, const FederationHashKey&, foundation::core::ViewMut<std::byte, OutBrand, OutExtent>")

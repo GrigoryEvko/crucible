@@ -10,6 +10,7 @@
 #include <foundation/core/Verbs.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/permissions/Permission.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <array>
 #include <cstddef>
@@ -119,12 +120,13 @@ namespace detail {
 // tag.
 [[nodiscard]] consteval std::meta::info perm_set_union_(std::meta::info lhs, std::meta::info rhs) {
     if (!perm_set_disjoint_(lhs, rhs)) {
-        throw std::meta::exception(u8"foundation::permissions [PermissionImbalance]: perm_set_union_t requires "
-                                   u8"disjoint operands.  A permission tag appears in both PermSets, and a CSL "
-                                   u8"permission cannot be held by two participants at the same time.  Make sure "
-                                   u8"that the call site does not insert a tag twice, and that the children of "
-                                   u8"mint_permission_split stay disjoint along the session protocol.",
-                                   lhs);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"foundation::permissions [PermissionImbalance]: perm_set_union_t requires "
+            u8"disjoint operands.  A permission tag appears in both PermSets, and a CSL "
+            u8"permission cannot be held by two participants at the same time.  Make sure "
+            u8"that the call site does not insert a tag twice, and that the children of "
+            u8"mint_permission_split stay disjoint along the session protocol.",
+            lhs);
     }
     std::vector<std::meta::info> tags;
     for (std::meta::info tag : perm_set_tags_(lhs)) {

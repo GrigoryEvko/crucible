@@ -72,6 +72,7 @@
 // count of the view with its own, so that view stops the build.
 
 #include <foundation/Platform.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <array>
 #include <cstddef>
@@ -302,14 +303,15 @@ inline constexpr relation_state relation_state_at = relation_state::of(relation_
     return state;
 }
 
-// A query below that reads a namespace refuses another reflection by a
-// throw, and the diagnostic prints the message.
+// A query below that reads a namespace refuses another reflection through
+// refuse_at_compile_time of foundation/reflect/Refusal.h, and the diagnostic
+// prints the message.
 consteval void require_a_namespace(std::meta::info ns, std::string_view query) {
     if (std::meta::is_namespace(ns)) return;
     std::string text{"fail_closed::"};
     text += query;
     text += ": the first argument must be the reflection of a namespace, written ^^name.";
-    throw std::meta::exception(text, ns);
+    ::foundation::reflect::refuse_at_compile_time(text, ns);
 }
 
 }  // namespace detail
@@ -428,8 +430,8 @@ template <std::meta::info Ns>
 
 // The queries below about one type are functions at namespace scope that
 // are not templates, so no translation unit can specialize an answer.  A
-// read that the author must see refuses by a throw: the constant
-// evaluation that asked stops, and the diagnostic prints the message.
+// read that the author must see refuses through refuse_at_compile_time: the
+// constant evaluation that asked stops, and the diagnostic prints the message.
 namespace detail {
 
 // The number of edges in ns whose From is type, or whose To is type when
@@ -482,15 +484,17 @@ namespace detail {
         ++count;
     }
     if (count == 0) {
-        throw std::meta::exception(u8"fail_closed::unique_target: the relation declares no edge from the type.  "
-                                   u8"Declare `inline constexpr edge<T, To> name{};` in the namespace of the "
-                                   u8"relation before the first check against it.",
-                                   type);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"fail_closed::unique_target: the relation declares no edge from the type.  "
+            u8"Declare `inline constexpr edge<T, To> name{};` in the namespace of the "
+            u8"relation before the first check against it.",
+            type);
     }
     if (count > 1) {
-        throw std::meta::exception(u8"fail_closed::unique_target: the relation declares more than one edge from "
-                                   u8"the type, so it is not a function of the type.  Remove all but one.",
-                                   type);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"fail_closed::unique_target: the relation declares more than one edge from "
+            u8"the type, so it is not a function of the type.  Remove all but one.",
+            type);
     }
     return target;
 }

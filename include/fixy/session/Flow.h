@@ -88,6 +88,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
 #include <foundation/permissions/SharedPermission.h>
+#include <foundation/reflect/Refusal.h>
 #include <fixy/session/Classification.h>
 #include <fixy/session/Fold.h>
 #include <fixy/session/Protocol.h>
@@ -1083,11 +1084,12 @@ namespace detail {
         return std::meta::substitute(^^::foundation::permissions::ReadLoan, std::meta::template_arguments_of(bare));
     }
     if (payload_family_is(bare, ^^::foundation::permissions::Permission)) return bare;
-    throw std::meta::exception(u8"fixy::session::diagnostic [PermissionImbalance]: an element of a held permission "
-                               u8"set is no token form.  A held set names Permission<Tag, Brand>, "
-                               u8"LentOut<Tag, Brand> or BorrowedIn<Tag, Brand>, so that each slot keeps the brand "
-                               u8"of its token.  A bare tag names a region and no brand.",
-                               bare);
+    ::foundation::reflect::refuse_at_compile_time(
+        u8"fixy::session::diagnostic [PermissionImbalance]: an element of a held permission "
+        u8"set is no token form.  A held set names Permission<Tag, Brand>, "
+        u8"LentOut<Tag, Brand> or BorrowedIn<Tag, Brand>, so that each slot keeps the brand "
+        u8"of its token.  A bare tag names a region and no brand.",
+        bare);
 }
 
 template <class Element>

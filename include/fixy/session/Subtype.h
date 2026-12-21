@@ -209,6 +209,7 @@
 #include <foundation/contracts/Armed.h>
 #include <foundation/diag/FailClosed.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <concepts>
 #include <cstddef>
@@ -434,12 +435,12 @@ consteval void require_registered_spine(std::meta::info protocol) {
     namespace tr = ::fixy::session::transition;
     const std::meta::info missing = tr::first_unregistered(protocol_registry, protocol);
     if (missing != std::meta::info{}) {
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             ::fixy::session::detail::refusal_text(tr::unregistered_message(unregistered_prefix, missing)), missing);
     }
     const auto incoherent = tr::first_incoherent(protocol_registry, protocol);
     if (incoherent.reason != tr::incoherence::none) {
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             ::fixy::session::detail::refusal_text(tr::incoherent_message(incoherent_prefix, incoherent)), protocol);
     }
 }

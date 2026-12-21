@@ -55,6 +55,7 @@
 #include <fixy/session/Wire.h>
 #include <foundation/algebra/lattices/VendorLattice.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -444,7 +445,7 @@ consteval void require_acyclic_names(std::meta::info protocol) {
     text += std::meta::display_string_of(cycle);
     text += " reaches itself through the protocols of the names.  A cycle of names is a recursion, and a recursion "
             "is a Loop with its Continue inside the protocol of one name.";
-    throw std::meta::exception(text, cycle);
+    ::foundation::reflect::refuse_at_compile_time(text, cycle);
 }
 
 // The refusal every walk states first.  The head of the protocol must be
@@ -457,11 +458,13 @@ consteval void require_registered_head(std::meta::info protocol) {
     namespace tr = ::fixy::session::transition;
     require_acyclic_names(protocol);
     if (!tr::is_registered(protocol_registry, protocol)) {
-        throw std::meta::exception(refusal_text(tr::unregistered_message(unregistered_prefix, protocol)), protocol);
+        ::foundation::reflect::refuse_at_compile_time(
+            refusal_text(tr::unregistered_message(unregistered_prefix, protocol)), protocol);
     }
     const auto checked = tr::check_combinator(protocol_registry, tr::shape_of(protocol));
     if (checked.reason != tr::incoherence::none) {
-        throw std::meta::exception(refusal_text(tr::incoherent_message(incoherent_prefix, checked)), protocol);
+        ::foundation::reflect::refuse_at_compile_time(refusal_text(tr::incoherent_message(incoherent_prefix, checked)),
+                                                      protocol);
     }
 }
 
@@ -592,7 +595,8 @@ consteval bool require_agreeing_members(std::meta::info protocol) {
     }
     const std::meta::info disagreeing = tr::first_disagreeing_node(&session_node_members, protocol);
     if (disagreeing != std::meta::info{}) {
-        throw std::meta::exception(refusal_text(tr::disagreeing_message(specialized_prefix, disagreeing)), disagreeing);
+        ::foundation::reflect::refuse_at_compile_time(
+            refusal_text(tr::disagreeing_message(specialized_prefix, disagreeing)), disagreeing);
     }
     return true;
 }
@@ -659,7 +663,8 @@ consteval bool require_registered_spine(std::meta::info protocol) {
     if (!std::meta::extract<bool>(std::meta::substitute(^^SpineRegisteredBelow, {std::meta::dealias(protocol)}))) {
         const std::meta::info missing = tr::first_unregistered(protocol_registry, protocol);
         if (missing != std::meta::info{}) {
-            throw std::meta::exception(refusal_text(tr::unregistered_message(unregistered_prefix, missing)), missing);
+            ::foundation::reflect::refuse_at_compile_time(
+                refusal_text(tr::unregistered_message(unregistered_prefix, missing)), missing);
         }
     }
     require_registered_head(protocol);

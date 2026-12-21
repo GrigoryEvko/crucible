@@ -75,6 +75,7 @@
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <cstdint>
@@ -321,11 +322,12 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
     if (!std::meta::is_class_type(bare) && !std::meta::is_union_type(bare)) return false;
     if (::foundation::reflect::carries_annotation(bare, ^^linear)) {
         if (!has_linear_shape(bare)) {
-            throw std::meta::exception(u8"linear: a class carries the annotation linear and does not have the shape "
-                                       u8"of a linear class.  Make it move-only with a move constructor and a "
-                                       u8"destructor that do not throw, and give it a user-provided move "
-                                       u8"assignment so that it is not trivially copyable.",
-                                       bare);
+            ::foundation::reflect::refuse_at_compile_time(
+                u8"linear: a class carries the annotation linear and does not have the shape "
+                u8"of a linear class.  Make it move-only with a move constructor and a "
+                u8"destructor that do not throw, and give it a user-provided move "
+                u8"assignment so that it is not trivially copyable.",
+                bare);
         }
         return true;
     }
@@ -342,26 +344,29 @@ inline constexpr auto owes_consume_when<true> = owes_consume{};
     }
     if (!has_linear_part) return false;
     if (is_class_of_the_library(bare)) {
-        throw std::meta::exception(u8"linear: a class of the standard library holds a linear part by value.  The "
-                                   u8"class can drop the part with no door, as a reset, a clear or an assignment "
-                                   u8"does.  Hold the part in a class of the base: Option, Result, Record, OneOf "
-                                   u8"or FixedList.",
-                                   bare);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"linear: a class of the standard library holds a linear part by value.  The "
+            u8"class can drop the part with no door, as a reset, a clear or an assignment "
+            u8"does.  Hold the part in a class of the base: Option, Result, Record, OneOf "
+            u8"or FixedList.",
+            bare);
     }
     if (!can_move) {
         if (has_part_with_open_end && !has_scope_door(bare)) {
-            throw std::meta::exception(u8"linear: a class holds a linear part by value, it cannot move, and the end "
-                                       u8"of its scope is no door, so no code can end that part.  Give the class a "
-                                       u8"move constructor or the annotation scope_end_door.",
-                                       bare);
+            ::foundation::reflect::refuse_at_compile_time(
+                u8"linear: a class holds a linear part by value, it cannot move, and the end "
+                u8"of its scope is no door, so no code can end that part.  Give the class a "
+                u8"move constructor or the annotation scope_end_door.",
+                bare);
         }
         return false;
     }
     if (has_live_copy(bare)) {
-        throw std::meta::exception(u8"linear: a class holds a linear part by value and has a copy constructor or a "
-                                   u8"copy assignment that is not deleted.  The copy makes a second holder with no "
-                                   u8"move of the linear part.  Delete the copy.",
-                                   bare);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"linear: a class holds a linear part by value and has a copy constructor or a "
+            u8"copy assignment that is not deleted.  The copy makes a second holder with no "
+            u8"move of the linear part.  Delete the copy.",
+            bare);
     }
     return true;
 }

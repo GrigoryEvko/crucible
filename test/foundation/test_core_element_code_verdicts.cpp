@@ -259,9 +259,10 @@ static_assert(by_traits<core::UniqueValue<int>>()
                           .claims_segment_tail = true});
 static_assert(by_predicates<core::UniqueValue<int>>() == Verdicts{.is_put_back = true});
 
-// An element with no assignment whose move and end are trivial, as a class with
-// a const member, and a linear token.  A value door of a FixedList assigns no
-// such element, so the assignment is no event of the door, and the compare goes.
+// An element whose move and end are trivial and that a value door of a
+// FixedList never assigns: a class with a const member, which has no
+// assignment, and a linear token, which no door assigns in place.  So the
+// assignment is no event of the door, and the compare goes.
 struct AssignsNothing final {
     int const level = 0;
 };
@@ -269,9 +270,14 @@ struct[[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_o
     int label = 0;
     constexpr explicit LinearToken(int given) noexcept : label{given} {}
     constexpr LinearToken(LinearToken&&) noexcept = default;
+    // A linear class gives a user-provided move assignment, so it is not
+    // trivially copyable (is_linear_type of foundation/Linear.h).
+    constexpr LinearToken& operator=(LinearToken&& other) noexcept {
+        label = other.label;
+        return *this;
+    }
     LinearToken(LinearToken const&) = delete("a token has one holder");
     LinearToken& operator=(LinearToken const&) = delete("a token has one holder");
-    LinearToken& operator=(LinearToken&&) = delete("a token has one holder");
 };
 template <class T>
 concept ReadsAsNeverAssigned = by_traits<T>() == Verdicts{.checks_list_door = true, .is_put_back = true}

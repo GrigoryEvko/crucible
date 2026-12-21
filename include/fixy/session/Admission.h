@@ -27,6 +27,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Anchor.h>
 #include <foundation/reflect/Instance.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <concepts>
@@ -448,7 +449,7 @@ namespace detail {
     require_acyclic_names(protocol);
     const std::meta::info refused = walks::tr::fold(protocol_registry, protocol, walks::transfer_algebra{}, 0);
     if (refused == std::meta::info{}) return true;
-    throw std::meta::exception(
+    ::foundation::reflect::refuse_at_compile_time(
         u8"fixy::session::diagnostic [Payload_Not_Owned]: a payload of the protocol cannot move to another thread, or it "
         u8"holds a borrow (Sendable and SendableOwned of foundation/Transfer.h).  A transport can give the payload to a "
         u8"thread that runs after the sender ends.  Send a value that owns each part that it holds.  The protocol of "
@@ -779,7 +780,7 @@ concept CarrierFitsReach =
     if (member == std::meta::info{}) return watch::priority::lowest;
     if (!std::meta::is_variable(member) || !std::meta::is_static_member(member)
         || std::meta::remove_cv(std::meta::type_of(member)) != ^^watch::priority) {
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             u8"fixy::session::diagnostic [Session_Priority_Type]: the Resource declares session_priority with a type "
             u8"other than fixy::session::watch::priority, or not as a static member.  Declare it as static constexpr "
             u8"fixy::session::watch::priority session_priority{N};",
@@ -954,7 +955,8 @@ namespace detail {
     std::meta::info row = ^^::foundation::effects::Row<>;
     for (const std::meta::info region : std::meta::template_arguments_of(std::meta::dealias(set))) {
         if (!::foundation::permissions::has_permission_row(region)) {
-            throw std::meta::exception(refusal_text(delivered_region_without_row_text(region)), region);
+            ::foundation::reflect::refuse_at_compile_time(refusal_text(delivered_region_without_row_text(region)),
+                                                          region);
         }
         row = ::foundation::effects::row_union_of(
             row, std::meta::substitute(^^::foundation::permissions::permission_row_t, {region}));

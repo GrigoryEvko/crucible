@@ -38,6 +38,7 @@
 
 #include <foundation/reflect/Mix.h>
 #include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/StableNumber.h>
 
 #include <cstddef>
@@ -157,12 +158,12 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
     }
     if (declared.count != 0) return declared.value;
     declared = declared_stable_number_of(type);
-    if (declared.count == 0) throw std::meta::exception(refusal(type, family, "declares no number"), type);
+    if (declared.count == 0) refuse_at_compile_time(refusal(type, family, "declares no number"), type);
     if (!is_valid_stable_number(declared)) {
-        throw std::meta::exception(refusal(type, family, "declares a number of 2^63 or more, or two numbers"), type);
+        refuse_at_compile_time(refusal(type, family, "declares a number of 2^63 or more, or two numbers"), type);
     }
     if (family.annotation_bound != 0 && declared.value >= family.annotation_bound) {
-        throw std::meta::exception(
+        refuse_at_compile_time(
             refusal(type, family, "declares a number in the block of the roster of the family, at or above its bound"),
             type);
     }
@@ -179,8 +180,7 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
                            std::meta::extract<std::uint64_t>(std::meta::substitute(^^value_word_v, {argument})));
     }
     if (!std::meta::is_class_type(type)) {
-        throw std::meta::exception(refusal(type, family, "is the type of a value argument that has no numbered id"),
-                                   type);
+        refuse_at_compile_time(refusal(type, family, "is the type of a value argument that has no numbered id"), type);
     }
     std::uint64_t id = combine_ids(value_tag, id_of(type, family));
     const std::meta::info object = std::meta::object_of(argument);
@@ -212,7 +212,7 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
     }
     if (const std::uint64_t code = fundamental_code(type); code != 0) return combine_ids(fundamental_tag, code);
     if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) {
-        throw std::meta::exception(refusal(type, family, "is of a kind that has no numbered id"), type);
+        refuse_at_compile_time(refusal(type, family, "is of a kind that has no numbered id"), type);
     }
     if (!std::meta::has_template_arguments(type)) return combine_ids(class_tag, declared_number(type, family));
     std::uint64_t id = combine_ids(specialization_tag, declared_number(type, family));
@@ -229,13 +229,13 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
 [[nodiscard]] consteval std::uint64_t declared_function_number(std::meta::info function, numbered_family family) {
     const declared_stable_number declared = declared_stable_number_of(function);
     const bool is_in_the_block = family.annotation_bound != 0 && declared.value >= family.annotation_bound;
-    if (declared.count == 0) throw std::meta::exception(refusal(function, family, "declares no number"), function);
+    if (declared.count == 0) refuse_at_compile_time(refusal(function, family, "declares no number"), function);
     if (!is_valid_stable_number(declared)) {
-        throw std::meta::exception(refusal(function, family, "declares a number of 2^63 or more, or two numbers"),
-                                   function);
+        refuse_at_compile_time(refusal(function, family, "declares a number of 2^63 or more, or two numbers"),
+                               function);
     }
     if (is_in_the_block) {
-        throw std::meta::exception(
+        refuse_at_compile_time(
             refusal(function, family,
                     "declares a number in the block of the roster of the family, at or above its bound"),
             function);
@@ -259,8 +259,7 @@ consteval void put_value_words(std::meta::info argument, numbered_family family,
         return;
     }
     if (!std::meta::is_class_type(type)) {
-        throw std::meta::exception(refusal(type, family, "is the type of a value argument that has no numbered id"),
-                                   type);
+        refuse_at_compile_time(refusal(type, family, "is the type of a value argument that has no numbered id"), type);
     }
     put_words(type, family, emit);
     const std::meta::info object = std::meta::object_of(argument);
@@ -298,7 +297,7 @@ consteval void put_words(std::meta::info type, numbered_family family, Emit& emi
         emit(fundamental_tag);
         emit(code);
     } else if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) {
-        throw std::meta::exception(refusal(type, family, "is of a kind that has no numbered id"), type);
+        refuse_at_compile_time(refusal(type, family, "is of a kind that has no numbered id"), type);
     } else if (!std::meta::has_template_arguments(type)) {
         emit(class_tag);
         emit(declared_number(type, family));

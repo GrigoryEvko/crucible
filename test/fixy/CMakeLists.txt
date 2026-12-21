@@ -1602,27 +1602,33 @@ fixy_neg_compile_test(neg_refined_rule_specialized
 fixy_neg_compile_test(neg_refined_predicate_class_specialized
   "no matching function for call to .mint_refined<fixy::in_range<1, 4096> >\\(int\\)."
   "required for the satisfaction of .PredicateInvocableOn<Pred, T>. \\[with Pred = fixy::InRange<1, 4096>\\{\\}; T = int\\]"
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::InRange<1, 4096> in [^ ]*neg_refined_predicate_class_specialized\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::InRange<1, 4096> in [^ ]*neg_refined_predicate_class_specialized\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_refined_predicate_partial_specialized
   "no matching function for call to .mint_refined<fixy::bounded_above<4096> >\\(int\\)."
   "required for the satisfaction of .PredicateInvocableOn<Pred, T>. \\[with Pred = fixy::BoundedAbove<4096>\\{\\}; T = int\\]"
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::BoundedAbove<4096> in [^ ]*neg_refined_predicate_partial_specialized\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::BoundedAbove<4096> in [^ ]*neg_refined_predicate_partial_specialized\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_refined_predicate_call_specialized
   "no matching function for call to .mint_refined<fixy::positive>\\(int\\)."
   "required for the satisfaction of .PredicateInvocableOn<Pred, T>. \\[with Pred = fixy::IsPositive\\{\\}; T = int\\]"
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::IsPositive::operator\\(\\)\\(const V&\\) const \\[with V = int\\] in [^ ]*neg_refined_predicate_call_specialized\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::IsPositive::operator\\(\\)\\(const V&\\) const \\[with V = int\\] in [^ ]*neg_refined_predicate_call_specialized\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_refined_predicate_instance_call_specialized
   "no matching function for call to .mint_refined<fixy::in_range<1, 9> >\\(int\\)."
   "required for the satisfaction of .PredicateInvocableOn<Pred, T>. \\[with Pred = fixy::InRange<1, 9>\\{\\}; T = int\\]"
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::InRange<Lo, Hi>::operator\\(\\)\\(const V&\\) const \\[with V = int; auto Lo = 1; auto Hi = 9\\] in [^ ]*neg_refined_predicate_instance_call_specialized\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::InRange<Lo, Hi>::operator\\(\\)\\(const V&\\) const \\[with V = int; auto Lo = 1; auto Hi = 9\\] in [^ ]*neg_refined_predicate_instance_call_specialized\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_refined_combinator_names_specialized_predicate
   "no matching function for call to .mint_refined<fixy::refined_algebra::all_of<fixy::IsPositive\\(\\), fixy::BoundedAbove<9>\\(\\)> >\\(int\\)."
   "In substitution of .template<class V>  requires \\(PredicateInvocableOn<Preds, V> && \\.\\.\\.\\) constexpr bool fixy::refined_algebra::AllOf<fixy::IsPositive\\(\\), fixy::BoundedAbove<9>\\(\\)>::operator\\(\\)\\(const V&\\) const \\[with V = int\\]."
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::IsPositive::operator\\(\\)\\(const V&\\) const \\[with V = int\\] in [^ ]*neg_refined_combinator_names_specialized_predicate\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is constexpr bool fixy::IsPositive::operator\\(\\)\\(const V&\\) const \\[with V = int\\] in [^ ]*neg_refined_combinator_names_specialized_predicate\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_refined_relation_reads_specialized_predicate
   "neg_refined_relation_reads_specialized_predicate\\.cpp:21:[0-9]+: error: non-constant condition for static assertion"
   "required by the constraints of .template<auto P, auto Q> concept fixy::PredicateImplies."
-  "uncaught exception of type .std::meta::exception.*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::InRange<1, 4096> in [^ ]*neg_refined_relation_reads_specialized_predicate\\.cpp")
+  "constexpr message: .*a predicate is specialized outside the file of its class.*The specialized declaration is fixy::InRange<1, 4096> in [^ ]*neg_refined_relation_reads_specialized_predicate\\.cpp"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # A call can run a call operator of a base class, which the seal does not
 # read, so the seal gives false and the checked mint has no candidate.
@@ -3140,14 +3146,17 @@ fixy_neg_compile_test(neg_sess_compose_at_branch_no_choice
 # primary template that answered for each type that it does not know
 # would compile the involution and empty-choice fixtures.
 fixy_neg_compile_test(neg_sess_unregistered_combinator_involutive
-  "uncaught exception of type .std::meta::exception.*\\[Protocol_Unregistered_Combinator\\]"
-  "the combinator .*Teleport<int, fixy::session::End> has no registration")
+  "constexpr message: .*\\[Protocol_Unregistered_Combinator\\]"
+  "the combinator .*Teleport<int, fixy::session::End> has no registration"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_unregistered_combinator_empty_choice
-  "uncaught exception of type .std::meta::exception.*\\[Protocol_Unregistered_Combinator\\]"
-  "the combinator .*Detour<fixy::session::Select<> > has no registration")
+  "constexpr message: .*\\[Protocol_Unregistered_Combinator\\]"
+  "the combinator .*Detour<fixy::session::Select<> > has no registration"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_unregistered_combinator_in_dual
-  "uncaught exception of type .std::meta::exception.*\\[Protocol_Unregistered_Combinator\\]"
-  "the combinator .*Teleport<int, fixy::session::End> has no registration")
+  "constexpr message: .*\\[Protocol_Unregistered_Combinator\\]"
+  "the combinator .*Teleport<int, fixy::session::End> has no registration"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # The transition algebra of fixy/session/Registry.h, Fold.h, Wire.h and
 # Refinement.h: the coherence of a registry, the one fold, the payload
@@ -3159,7 +3168,8 @@ fixy_test(test_transition)
 # print one name never share a word on the wire.
 fixy_neg_compile_test(neg_label_word_of_a_closure_key
   "fixy::session::diagnostic \\[Label_Key_Without_Identity\\]: a label key of a keyed step has no stable identity"
-  "rule 7 of the section on branches and labels, fixy/session/Fold.h")
+  "rule 7 of the section on branches and labels, fixy/session/Fold.h"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # A combinator and its dual agree on whether a plain protocol may hold
 # them.  The coherence check names the pair from each side.
@@ -3177,14 +3187,16 @@ fixy_neg_compile_test(neg_transition_plainness_differs_on_the_dual
 fixy_test(test_session_node_members)
 fixy_neg_compile_test(neg_sess_combinator_specialized_member
   "fixy::session::diagnostic \\[Protocol_Specialized_Combinator\\]: the node fixy::session::Loop<fixy::session::Recv<int, fixy::session::Continue> >"
-  "no matching function for call to .mint_session<fixy::session::Loop<fixy::session::Recv<int, fixy::session::Continue> > >")
+  "no matching function for call to .mint_session<fixy::session::Loop<fixy::session::Recv<int, fixy::session::Continue> > >"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # The members_of of GCC 16 hides an alias member whose target is a closure
 # type, and the check reads such a member on a copy with a stand-in.  An
 # explicit specialization has its own source location, so the copy does
 # not speak for it, and a member that lies behind a closure is refused.
 fixy_neg_compile_test(neg_sess_combinator_closure_member_lie
   "fixy::session::diagnostic \\[Protocol_Specialized_Combinator\\]: the node fixy::session::Send<neg_sess_combinator_closure_member_lie_types::<lambda\\(\\)>, fixy::session::End>"
-  "no matching function for call to .mint_session<fixy::session::Send<neg_sess_combinator_closure_member_lie_types::<lambda\\(\\)>, fixy::session::End> >")
+  "no matching function for call to .mint_session<fixy::session::Send<neg_sess_combinator_closure_member_lie_types::<lambda\\(\\)>, fixy::session::End> >"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_global_node_specialized
   "fixy::session::diagnostic \\[Projection_Specialized_Global_Node\\]: the node fixy::session::global::Branch<neg_sess_global_node_specialized_types::Hello, int, fixy::session::global::End>"
   "In instantiation of .consteval auto fixy::session::detail::proj::project_under\\(\\) \\[with G = fixy::session::global::Comm<")
@@ -3429,7 +3441,8 @@ fixy_neg_compile_test(neg_sess_subsort_cell_of_another_pair
 # it, so the first query of the order refuses the axiom.
 fixy_neg_compile_test(neg_sess_axiom_names_a_variable_template
   "a subsort axiom names a template that a translation unit can specialize"
-  "neg_sess_axiom_names_a_variable_template\\.cpp:18:[0-9]+: error: non-constant condition for static assertion")
+  "neg_sess_axiom_names_a_variable_template\\.cpp:18:[0-9]+: error: non-constant condition for static assertion"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_bounded_specialized
   "template-id .bounded<>. for .consteval bool fixy::session::detail::async::bounded\\(std::meta::info, std::meta::info, std::size_t, bool\\). does not match any template declaration"
   "neg_sess_bounded_specialized\\.cpp:13:[0-9]+: error:")
@@ -3524,10 +3537,12 @@ fixy_neg_compile_test(neg_sess_subtype_ill_formed_operand
   "The failed pair is fixy::session::Loop<fixy::session::Continue> against \\(none\\)")
 fixy_neg_compile_test(neg_sess_subtype_unregistered_node
   "fixy::session::diagnostic \\[Subtype_Unregistered_Combinator\\]"
-  "the combinator .*Teleport<int, fixy::session::End> has no registration")
+  "the combinator .*Teleport<int, fixy::session::End> has no registration"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_subtype_unregistered_in_async
   "fixy::session::diagnostic \\[Subtype_Unregistered_Combinator\\]"
-  "the combinator .*Detour<fixy::session::End> has no registration")
+  "the combinator .*Detour<fixy::session::End> has no registration"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # The bounded asynchronous check refuses what it cannot prove: two
 # messages ahead on a channel of capacity one, and an input ahead of an
@@ -3650,9 +3665,11 @@ fixy_neg_compile_test(neg_sess_wf_label_key_without_identity
 # refusal that names rule 7 of the section on branches and labels.
 fixy_neg_compile_test(neg_sess_keyed_send_label_without_identity
   "fixy::session::diagnostic \\[Label_Key_Without_Identity\\]: a label key of a keyed step has no stable identity, so it has no label word \\(rule 7 of the section on branches and labels, fixy/session/Fold.h\\)"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "\\[with T = fixy::session::PeerMsg<neg_sess_keyed_send_label_without_identity_types::Q, neg_sess_keyed_send_label_without_identity_types::.anonymous.::Hidden, void>")
 fixy_neg_compile_test(neg_sess_keyed_recv_label_without_identity
   "fixy::session::diagnostic \\[Label_Key_Without_Identity\\]: a label key of a keyed step has no stable identity, so it has no label word \\(rule 7 of the section on branches and labels, fixy/session/Fold.h\\)"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}"
   "\\[with T = fixy::session::PeerMsg<neg_sess_keyed_recv_label_without_identity_types::Q, neg_sess_keyed_recv_label_without_identity_types::.anonymous.::Hidden, void>")
 fixy_neg_compile_test(neg_sess_mint_mixed_label_keys
   "no matching function for call to .mint_session<Mixed>"
@@ -3668,7 +3685,8 @@ fixy_neg_compile_test(neg_sess_label_number_repeated
   "two labels of the choice declare one wire number, so the peer cannot tell the two labels apart")
 fixy_neg_compile_test(neg_sess_persisted_recorder_of_an_unnumbered_payload
   "the type neg_sess_persisted_recorder_of_an_unnumbered_payload_types::Unnumbered of the family a persisted session protocol declares no number"
-  "no matching function for call to .mint_recorded_session")
+  "no matching function for call to .mint_recorded_session"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_otherwise_not_last
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Offer<fixy::session::Recv<fixy::session::Labelled<neg_sess_otherwise_not_last_types::Grow, void>"
   "a label branch follows a branch that is no label, so its wire label is not its position")
@@ -3690,7 +3708,8 @@ fixy_neg_compile_test(neg_sess_label_number_not_valid
   "a label of the choice declares a number that is 2\\^63 or more, or declares two numbers")
 fixy_neg_compile_test(neg_sess_keyed_step_label_number_not_valid
   "fixy::session::diagnostic \\[Label_Number_Not_Valid\\]: the label of a keyed step declares a number that is 2\\^63 or more, or declares two numbers"
-  "step_wire_word_v<fixy::session::Send<fixy::session::Labelled<neg_sess_keyed_step_label_number_not_valid_types::Twice, int>")
+  "step_wire_word_v<fixy::session::Send<fixy::session::Labelled<neg_sess_keyed_step_label_number_not_valid_types::Twice, int>"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_retired_number_in_use
   "fixy::session::diagnostic \\[Protocol_Choice_Ill_Formed\\]: the choice fixy::session::Retired<7, "
   "a label of the choice declares a number that a Retired above the choice retires")
@@ -3749,7 +3768,8 @@ fixy_neg_compile_test(neg_sess_wire_label_without_number
   "\\[Wire_Label_Without_Number\\] the carrier leaves its process, and a label of the protocol declares no stable_number")
 fixy_neg_compile_test(neg_sess_versioned_digest_of_an_unnumbered_payload
   "Identity_Not_Numbered"
-  "the type neg_sess_versioned_digest_of_an_unnumbered_payload_types::Reading of the family a versioned session protocol declares no number")
+  "the type neg_sess_versioned_digest_of_an_unnumbered_payload_types::Reading of the family a versioned session protocol declares no number"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_versioned_open_of_an_unversioned_protocol
   "no matching function for call to .mint_versioned_session<fixy::session::Send<int, fixy::session::End> >"
   "required for the satisfaction of .is_versioned_v<P>. \\[with P = fixy::session::Send<int, fixy::session::End>\\]")
@@ -4048,7 +4068,8 @@ fixy_neg_compile_test(neg_sess_mint_session_payload_unclassified
 fixy_neg_compile_test(neg_sess_send_weak_ref
   "no matching function for call to .mint_session<neg_sess_send_weak_ref_types::Proto>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"
-  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Send<foundation::core::Option<foundation::core::Ref<const int, neg_sess_send_weak_ref_types::CounterBrand> >, fixy::session::End>\\]")
+  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Send<foundation::core::Option<foundation::core::Ref<const int, neg_sess_send_weak_ref_types::CounterBrand> >, fixy::session::End>\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_send_a_pinned_handle
   "run_joined: the body captures .moved."
   "its type is not Sendable")
@@ -4208,17 +4229,20 @@ fixy_neg_compile_test(neg_sess_crash_branch_read_keeps_a_view_of_the_resource
 fixy_neg_compile_test(neg_sess_send_view
   "no matching function for call to .mint_session<neg_sess_send_view_types::Proto>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"
-  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Send<foundation::core::View<const int[^>]*>, fixy::session::End>\\]")
+  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Send<foundation::core::View<const int[^>]*>, fixy::session::End>\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_send_raw_pointer
   "no matching function for call to .mint_session<neg_sess_send_raw_pointer_types::Proto>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"
-  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Recv<int, fixy::session::Send<int\\*, fixy::session::End> >\\]")
+  "satisfaction of .ProtocolPayloadsTransfer<Proto>. \\[with Proto = fixy::session::Recv<int, fixy::session::Send<int\\*, fixy::session::End> >\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # A rewind names a protocol of its own and takes no context, so its gate
 # asks the transfer itself.
 fixy_neg_compile_test(neg_sess_rewind_to_a_view_payload
   "no matching function for call to .fixy::session::HandleFactory::rewind<neg_sess_rewind_to_a_view_payload_types::SendsAView, void>"
   "Payload_Not_Owned.: a payload of the protocol cannot move to another thread, or it holds a borrow"
-  "satisfaction of .ProtocolPayloadsTransfer<R>. \\[with R = fixy::session::Send<foundation::core::View<const int[^>]*>, fixy::session::End>\\]")
+  "satisfaction of .ProtocolPayloadsTransfer<R>. \\[with R = fixy::session::Send<foundation::core::View<const int[^>]*>, fixy::session::End>\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # A receive can deliver a permission, in a message or in the set of a
 # delegated endpoint.  The context must admit the row of each delivered
 # region, and a delivered tag that declares no row stops the build.
@@ -4232,8 +4256,9 @@ fixy_neg_compile_test(neg_sess_mint_session_delegated_region_outside_ctx
   "is_subrow\\(.*\\^\\^ typename Ctx::row_type\\) .with Proto = fixy::session::Recv<fixy::session::DelegatedSession<")
 fixy_neg_compile_test(neg_sess_mint_session_delivered_region_without_row
   "no matching function for call to .mint_session<region_without_row_fixture::Proto>"
-  "uncaught exception of type .std::meta::exception.. .what\\(\\).: .fixy::session::diagnostic \\[Delivered_Region_Without_Row\\]: a receive of the protocol delivers a permission of the region region_without_row_fixture::BareRegion, and its tag declares no permission row"
-  "using fixy::session::protocol_delivered_permission_row_t = .* \\[with Proto = fixy::session::Recv<fixy::session::Transferable<int, region_without_row_fixture::BareRegion, region_without_row_fixture::BareBrand>, fixy::session::End>\\]")
+  "constexpr message: fixy::session::diagnostic \\[Delivered_Region_Without_Row\\]: a receive of the protocol delivers a permission of the region region_without_row_fixture::BareRegion, and its tag declares no permission row"
+  "using fixy::session::protocol_delivered_permission_row_t = .* \\[with Proto = fixy::session::Recv<fixy::session::Transferable<int, region_without_row_fixture::BareRegion, region_without_row_fixture::BareBrand>, fixy::session::End>\\]"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # The context-bound with_session lends its Resource for the body only.
 # A body that returns before End, keeps the handle, or returns the End
 # handle of another session fails the body gate, and a Resource passed as
@@ -4630,20 +4655,24 @@ fixy_test(test_session_named_decorators)
 # refused by the member claims of the node reader.
 fixy_neg_compile_test(neg_sess_named_state_specialization_lies
   "fixy::session::diagnostic \\[Protocol_Specialized_Combinator\\]: the node fixy::session::Named<named_lie_types::Rest>"
-  "has a nested member or a base that its template arguments do not give")
+  "has a nested member or a base that its template arguments do not give"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_named_state_cycle
   "no matching function for call to .mint_session<fixy::session::Named<neg_sess_named_state_cycle_types::Ping> >"
   "fixy::session::diagnostic \\[Protocol_Named_State_Cycle\\]: the named state .*Named<neg_sess_named_state_cycle_types::P[io]ng> reaches itself"
-  "a recursion is a Loop with its Continue inside the protocol of one name")
+  "a recursion is a Loop with its Continue inside the protocol of one name"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_received_endpoint_with_a_cycle_of_names
   "no matching function for call to .mint_session<neg_sess_received_endpoint_with_a_cycle_of_names_types::Receiver>"
   "fixy::session::diagnostic \\[Protocol_Named_State_Cycle\\]: the named state .*Named<neg_sess_received_endpoint_with_a_cycle_of_names_types::P[io]ng> reaches itself"
   "a recursion is a Loop with its Continue inside the protocol of one name"
-  "fixy/session/Flow\\.h:[0-9]+:[0-9]+: error: non-constant condition for static assertion")
+  "fixy/session/Flow\\.h:[0-9]+:[0-9]+: error: non-constant condition for static assertion"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_named_state_hides_a_pin
   "no matching function for call to .mint_session<fixy::session::Named<fixy::session::VendorPinned<"
   "fixy::session::diagnostic \\[Protocol_Unregistered_Combinator\\]: the combinator fixy::session::Named<fixy::session::VendorPinned<"
-  "has no registration in the transition registry, or its template arguments do not match the layout of its kind")
+  "has no registration in the transition registry, or its template arguments do not match the layout of its kind"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # The bound of the work of the checkpoint check is the template argument
 # WorkBound of the gate and the mint.  A pair past the default bound is
@@ -4653,7 +4682,8 @@ fixy_test(test_session_checkpoint_work_bound)
 fixy_neg_compile_test(neg_sess_checkpoint_work_bound
   "no matching function for call to .mint_checkpoint_session<Decide, Follow, fixy::session::DefaultAbandonmentPolicy, 64>"
   "fixy::session::diagnostic \\[Checkpoint_Work_Bound\\]: the compliance check of the checkpoint pair needs more work than its bound, the template argument WorkBound.*fixy::session::checkpoint_work_bound"
-  "WorkBound = 64")
+  "WorkBound = 64"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # The cache of the verdict runs a walk that failed in its cell again, so the
 # refusal of a bound past the operation limit names the operation limit.
 fixy_neg_compile_test(neg_sess_checkpoint_operation_limit
@@ -4891,7 +4921,8 @@ fixy_neg_compile_test(neg_sess_channel_ends_disagree_on_priority
   "session_priority\\(.*\\(\\^\\^ ResourceA\\) == session_priority\\(.*\\(\\^\\^ ResourceB\\)")
 fixy_neg_compile_test(neg_sess_session_priority_untyped
   "fixy::session::diagnostic \\[Session_Priority_Type\\]"
-  "declares session_priority with a type other than fixy::session::watch::priority")
+  "declares session_priority with a type other than fixy::session::watch::priority"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_sess_send_write_waits_in_secret
   ": \\[Transport_Shape\\] a write either tries, as bool\\(Resource&, T&\\)"
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(fixy::session::detail::sent_value_t<T>, Transport\\)")
@@ -5478,7 +5509,8 @@ fixy_neg_compile_test(neg_sess_send_marker_of_another_brand
 # set stops the build.
 fixy_neg_compile_test(neg_sess_held_set_of_a_bare_tag
   "PermissionImbalance.: an element of a held permission set is no token form"
-  "A bare tag names a region and no brand")
+  "A bare tag names a region and no brand"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 # An accept after a move, a delegation with a consumed hold, and an
 # assignment over a live delegated endpoint each abort with a named
@@ -11018,13 +11050,16 @@ fixy_test(test_row_hash_translation_units
 # that points at a closure's static invoker takes no stable id.
 fixy_neg_compile_test(neg_row_hash_of_a_closure_predicate
   "a stable id refuses the type"
-  "has no declared name")
+  "has no declared name"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_stable_id_of_a_closure_invoker_value
   "a stable id refuses the type"
-  "has no declared name")
+  "has no declared name"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_stable_id_of_an_internal_type
   "a stable id refuses the type"
-  "has internal linkage")
+  "has internal linkage"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 # The org id of a federation and the schema hash of a session event read
 # the stable id, which is a function that is not a template.  A unit has
 # no id template to specialize, so it cannot change either one through the
@@ -11034,10 +11069,12 @@ fixy_neg_compile_test(neg_federation_org_id_through_specialized_stable_id
   "neg_federation_org_id_through_specialized_stable_id\\.cpp:16:[0-9]+: error:")
 fixy_neg_compile_test(neg_federation_org_without_number
   "Identity_Not_Numbered"
-  "the type neg_federation_org_without_number_types::Unnumbered of the family a federation organization declares no number")
+  "the type neg_federation_org_without_number_types::Unnumbered of the family a federation organization declares no number"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_federation_org_number_in_the_roster_block
   "Identity_Not_Numbered"
-  "the type neg_federation_org_number_in_the_roster_block_types::InTheBlock of the family a federation organization declares a number in the block of the roster")
+  "the type neg_federation_org_number_in_the_roster_block_types::InTheBlock of the family a federation organization declares a number in the block of the roster"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 fixy_neg_compile_test(neg_event_log_schema_through_specialized_stable_id
   "expected initializer before .<. token"
   "neg_event_log_schema_through_specialized_stable_id\\.cpp:17:[0-9]+: error:")

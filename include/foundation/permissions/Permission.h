@@ -72,6 +72,7 @@
 #include <foundation/permissions/Fwd.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/Instance.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <concepts>
 #include <cstddef>
@@ -341,19 +342,21 @@ inline constexpr row_cell row_cell_at = walk_row(Tag, RowsMembers);
     const row_cell& cell = read_row_cell_(tag, rows_members);
     switch (cell.shape()) {
         case row_shape::declared_twice:
-            throw std::meta::exception(u8"permission_row: a tag declares its row twice, as an edge in "
-                                       u8"foundation::permissions::permission_rows and as a permission_row member.  "
-                                       u8"One row has one source; remove one of them.",
-                                       tag);
+            ::foundation::reflect::refuse_at_compile_time(
+                u8"permission_row: a tag declares its row twice, as an edge in "
+                u8"foundation::permissions::permission_rows and as a permission_row member.  "
+                u8"One row has one source; remove one of them.",
+                tag);
         // A derived tag has the row of its parent and no row of its own.  An
         // edge or a member for a shard would replace the row of its parent
         // with a lighter one, and a region whose touches do IO would mint its
         // shards under a context that admits none.
         case row_shape::derived_with_own_row:
-            throw std::meta::exception(u8"permission_row: a derived tag declares a row of its own.  A tag with a "
-                                       u8"parent_type has the row of its parent; remove its edge in "
-                                       u8"foundation::permissions::permission_rows or its permission_row member.",
-                                       tag);
+            ::foundation::reflect::refuse_at_compile_time(
+                u8"permission_row: a derived tag declares a row of its own.  A tag with a "
+                u8"parent_type has the row of its parent; remove its edge in "
+                u8"foundation::permissions::permission_rows or its permission_row member.",
+                tag);
         // The relation is a function of its From, so two edges are refused
         // by the query that reads it as one.
         case row_shape::two_edges:
@@ -380,15 +383,16 @@ inline constexpr row_cell row_cell_at = walk_row(Tag, RowsMembers);
 // foundation::effects::Row, stops the build here.
 [[nodiscard]] consteval std::meta::info checked_row_(std::meta::info tag, std::meta::info row) {
     if (row == ^^void) {
-        throw std::meta::exception(u8"permission_row: no effect row is declared for this permission tag, so no "
-                                   u8"token for it can be minted.  Declare `using permission_row = "
-                                   u8"foundation::effects::Row<...>;` inside the tag.  A pure tag declares Row<> "
-                                   u8"explicitly.  The edge namespace foundation::permissions::permission_rows is for "
-                                   u8"the tags of Permission.h and ReadView.h.",
-                                   tag);
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"permission_row: no effect row is declared for this permission tag, so no "
+            u8"token for it can be minted.  Declare `using permission_row = "
+            u8"foundation::effects::Row<...>;` inside the tag.  A pure tag declares Row<> "
+            u8"explicitly.  The edge namespace foundation::permissions::permission_rows is for "
+            u8"the tags of Permission.h and ReadView.h.",
+            tag);
     }
     if (!::foundation::effects::is_effect_row(row)) {
-        throw std::meta::exception(
+        ::foundation::reflect::refuse_at_compile_time(
             u8"permission_row: the row declared for this permission tag is not a foundation::effects::Row.", tag);
     }
     return row;

@@ -14,6 +14,7 @@
 
 #include <fixy/session/Wire.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -53,10 +54,11 @@ consteval void require_closed_axiom(const subsort_axiom& axiom) {
     const bool is_open_inner = axiom.inner != std::meta::info{} && !std::meta::is_alias_template(axiom.inner);
     if (!is_open_drop && !is_open_weakening && !is_open_inner) return;
     const std::meta::info named = is_open_drop ? axiom.drops : is_open_weakening ? axiom.weakens : axiom.inner;
-    throw std::meta::exception(u8"fixy::session::transition: a subsort axiom names a template that a translation "
-                               u8"unit can specialize.  Name a concept in drops and in weakens, and an alias "
-                               u8"template in inner.",
-                               named);
+    ::foundation::reflect::refuse_at_compile_time(
+        u8"fixy::session::transition: a subsort axiom names a template that a translation "
+        u8"unit can specialize.  Name a concept in drops and in weakens, and an alias "
+        u8"template in inner.",
+        named);
 }
 
 [[nodiscard]] consteval bool subsorts_within(std::meta::info axioms, std::meta::info sub, std::meta::info super,

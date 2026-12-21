@@ -10,7 +10,7 @@ class [[nodiscard]][[= ::foundation::linear::linear{}]] Ticket final {
 public:
     Ticket() noexcept = default;
     Ticket(Ticket&&) noexcept = default;
-    Ticket& operator=(Ticket&&) noexcept = default;
+    Ticket& operator=(Ticket&&) noexcept { return *this; }
     Ticket(Ticket const&) = delete("a ticket is one use");
     Ticket& operator=(Ticket const&) = delete("a ticket is one use");
     ~Ticket() = default;
