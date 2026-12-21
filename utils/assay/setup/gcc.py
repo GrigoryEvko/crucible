@@ -34,9 +34,9 @@ files of GMP, MPFR, MPC, ISL, zlib and zstd.  On Fedora:
     dnf install gcc-c++ make flex git tar gmp-devel mpfr-devel libmpc-devel isl-devel zlib-devel libzstd-devel
 
 Cross compiler
-    aarch64-linux-gnu is the one target of CROSS_TARGETS.  Before the build,
-    the command unpacks three packages of Fedora 44, each with the SHA-256 of
-    its pin (CrossPackage):
+    CROSS_TARGETS holds two targets: aarch64-linux-gnu and bpf-unknown-none.
+    Before the build of aarch64-linux-gnu, the command unpacks three packages
+    of Fedora 44, each with the SHA-256 of its pin (CrossPackage):
       * the binutils of the target (the pin binutils-aarch64), below PREFIX
       * the glibc headers and libraries of the target (the pin
         sysroot-aarch64), below PREFIX
@@ -56,6 +56,18 @@ Cross compiler
     it with those headers (utils/tools/quarantine/Quarantine.cmake, the
     compiler of the plugin).  cmake/Toolchain-gcc16-aarch64.cmake finds the
     cross compiler.
+
+    bpf-unknown-none is the target of the BPF programs of the tree.  Before
+    its build, the command unpacks two packages of Fedora 44:
+      * the binutils of the BPF target (the pin binutils-bpf), below PREFIX
+      * the libbpf headers (the pin libbpf-devel-bpf), below the sysroot.
+        Each BPF program includes <bpf/bpf_helpers.h>, so no compile of a
+        BPF program reads /usr/include of the host.
+    The sysroot holds no C library, and the configuration is BPF_CONFIGURE:
+    the C compiler and libgcc, with no shared library and no thread.  The
+    driver is PREFIX/usr/bin/bpf-unknown-none-gcc-16p.  The BPF
+    compiler holds each of the fourteen patches: the patch 0014 maps the
+    file names of the BTF line information through -fdebug-prefix-map.
 
 A repository variable in the environment of the caller wins over `git -C`.
 With GIT_DIR exported, the init, the fetch and the apply write to the
@@ -96,6 +108,11 @@ CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c,c++,lto", "--disable
 CROSS_CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c,c++,lto", "--disable-multilib",
                    "--enable-checking=release", "--with-system-zlib", "--disable-libgomp", "--disable-libitm",
                    "--disable-libquadmath", "--disable-libssp", "--disable-libvtv")
+# The configuration of the cross build of the BPF target, in the same place.  A BPF program is C with no C library
+# and no thread, so the build makes the C compiler and libgcc only.
+BPF_CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c", "--disable-multilib", "--enable-checking=release",
+                 "--with-system-zlib", "--disable-shared", "--disable-threads", "--disable-libgomp",
+                 "--disable-libquadmath", "--disable-libssp")
 COMPILER = Path("usr") / "bin" / "g++-16p"
 # The install prefix of the patched GCC below the home directory, when the environment names none.  The name holds
 # the count of the patches that change the compiler of the host, as the default of cmake/Toolchain-gcc16.cmake does.
@@ -132,7 +149,9 @@ class CrossTarget:
     `packages` are in the sequence of their unpack.  `sysroot` is the path of the sysroot below the prefix, as the
     package of the glibc of the target holds it.  `prefix_variable` names the environment variable of the install
     prefix, and `home_prefix` is the prefix below the home directory when the environment names none.  The toolchain
-    file of the target resolves the prefix with the same two rules.
+    file of the target resolves the prefix with the same two rules.  `configure` is the configuration after the
+    words of configure_words(), `driver` is the name of the driver that the build checks, g++ or gcc, and
+    `has_glibc` tells whether the sysroot holds a glibc, whose lib and lib64 the unpack links into usr/.
     """
 
     triplet: str
@@ -140,6 +159,9 @@ class CrossTarget:
     sysroot: Path
     prefix_variable: str
     home_prefix: Path
+    configure: tuple[str, ...] = CROSS_CONFIGURE
+    driver: str = "g++"
+    has_glibc: bool = True
 
 
 CROSS_TARGETS = {
@@ -150,6 +172,15 @@ CROSS_TARGETS = {
         Path("usr") / "aarch64-redhat-linux" / "sys-root" / "fc44",
         "CRUCIBLE_GCC16_AARCH64_PREFIX",
         Path(".local") / "gcc16-patched-aarch64-p13-san"),
+    "bpf-unknown-none": CrossTarget(
+        "bpf-unknown-none",
+        (CrossPackage("binutils-bpf", False), CrossPackage("libbpf-devel-bpf", True)),
+        Path("usr") / "bpf-unknown-none" / "sys-root",
+        "CRUCIBLE_GCC16_BPF_PREFIX",
+        Path(".local") / "gcc16-patched-bpf-p14",
+        configure=BPF_CONFIGURE,
+        driver="gcc",
+        has_glibc=False),
 }
 # The pins of the packages of each cross target.  The rule tool-pins holds them (assay.setup.pins).
 CROSS_PINS = frozenset(package.pin for target in CROSS_TARGETS.values() for package in target.packages)
@@ -205,8 +236,10 @@ def cross_toolchain_compilers(target: CrossTarget) -> tuple[Path, Path]:
 
 
 def compiler_of(prefix: Path, target: CrossTarget | None) -> Path:
-    """Return the C++ compiler that a build installs into the prefix: g++-16p, or TRIPLET-g++-16p for a target."""
-    return prefix / COMPILER if target is None else prefix / COMPILER.with_name(f"{target.triplet}-g++-16p")
+    """Return the driver that a build installs into the prefix: g++-16p, or TRIPLET-DRIVER-16p for a target."""
+    if target is None:
+        return prefix / COMPILER
+    return prefix / COMPILER.with_name(f"{target.triplet}-{target.driver}-16p")
 
 
 def configure_words(prefix: Path, target: CrossTarget | None) -> list[str]:
@@ -214,7 +247,7 @@ def configure_words(prefix: Path, target: CrossTarget | None) -> list[str]:
     if target is None:
         return [f"--prefix={prefix / 'usr'}", *CONFIGURE]
     return [f"--prefix={prefix / 'usr'}", f"--target={target.triplet}", f"--program-prefix={target.triplet}-",
-            f"--with-sysroot={prefix / target.sysroot}", *CROSS_CONFIGURE]
+            f"--with-sysroot={prefix / target.sysroot}", *target.configure]
 
 
 def default_jobs() -> int:
@@ -409,7 +442,8 @@ def unpack_cross_packages(target: CrossTarget, prefix: Path, table: tuple[pin_ta
     """Unpack each package of a cross target below the prefix or below its sysroot (the cross compiler).
 
     The package of the glibc holds no lib and no lib64 at the top of the sysroot, and its libraries are in usr/.
-    The function then links lib to usr/lib and lib64 to usr/lib64, as a host with a merged /usr has them.
+    The function then links lib to usr/lib and lib64 to usr/lib64, as a host with a merged /usr has them.  A target
+    with no glibc, such as the BPF target, gets no link.
 
     Raises:
         BuildError: If the pin table has no pin of the target for this host, or a package does not unpack
@@ -423,6 +457,8 @@ def unpack_cross_packages(target: CrossTarget, prefix: Path, table: tuple[pin_ta
             if pin is None:
                 raise BuildError(f"{pin_table.PINS_PATH} has no pin {package.pin} for the host {host}")
             unpack_package(pin, prefix, sysroot if package.is_in_sysroot else prefix, Path(scratch))
+    if not target.has_glibc:
+        return
     for name in ("lib", "lib64"):
         link = sysroot / name
         if not link.exists() and not link.is_symlink():
@@ -444,7 +480,8 @@ def print_plan(pin: pin_table.Pin, applied: list[Path], prefix: Path, jobs: int,
         lines += [f"  unpack the pin {package.pin} into "
                   f"{prefix / target.sysroot if package.is_in_sysroot else prefix} (rpm2cpio PACKAGE | cpio -idm)"
                   for package in target.packages]
-        lines += [f"  link lib and lib64 of {prefix / target.sysroot} to usr/"]
+        if target.has_glibc:
+            lines += [f"  link lib and lib64 of {prefix / target.sysroot} to usr/"]
     lines += [f"  git -C SOURCE init -q, then git -C SOURCE fetch -q --depth 1 {pin.source} {pin.commit}",
               "  git -C SOURCE archive --format=tar --output=SOURCE.tar FETCH_HEAD, then tar -x -f SOURCE.tar -C SOURCE",
               *(f"  git -C SOURCE apply {patch}" for patch in applied),
