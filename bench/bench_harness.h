@@ -2831,10 +2831,12 @@ private:
     // kClockAdds over that time.  The loop of the batch runs on other ports
     // than the chain, so it adds no cycle to it.  A sample takes away the
     // overhead of the pair of reads (Timer), as a sample of a row does, so
-    // the drain of the end read adds no time to the chain.  Complexity: count
+    // the drain of the end read adds no time to the chain.  A bench can read
+    // the clock from code that GCC takes for cold, so the function is hot,
+    // and its timed loop keeps its code of a hot loop.  Complexity: count
     // times kClockBatch calls of the chain, about 11 ms at 3 GHz for
     // kClockSamples.
-    [[nodiscard]] static double measure_(std::size_t count) noexcept {
+    [[nodiscard, gnu::hot]] static double measure_(std::size_t count) noexcept {
         std::uint64_t value = 0;
         std::uint64_t const overhead = Timer::overhead_cycles();
         ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
