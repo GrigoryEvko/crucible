@@ -481,6 +481,7 @@ add_library(foundation STATIC
   src/foundation/os/Hypervisor.cpp
   src/foundation/os/Intercepted.cpp
   src/foundation/os/KernelFallbacks.cpp
+  src/foundation/os/MemoryReport.cpp
   src/foundation/os/NullPage.cpp
   src/foundation/os/PageSource.cpp
   src/foundation/os/Poison.cpp

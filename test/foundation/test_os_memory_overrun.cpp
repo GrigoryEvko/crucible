@@ -2,13 +2,11 @@
 //
 // The memmove of a program of the base is the hidden symbol of
 // src/foundation/os/Memory.cpp, which wins over the interceptor of
-// AddressSanitizer.  Each access of its forms carries the check of the
-// build.  This program copies 17 bytes of a block of 16 bytes through
-// memmove, with a count that is not constant.  The read past the block must
-// end the process with a report whose first frame is in this program, the
-// form of the base, and not in libasan.  The read is an unaligned load of 16
-// bytes that crosses into the red zone, which ASan names a heap buffer
-// overflow or an unknown crash.
+// AddressSanitizer.  The symbol checks each whole range against the shadow
+// before its first access.  This program copies 17 bytes of a block of 16
+// bytes through memmove, with a count that is not constant.  The symbol must
+// end the process with a report of the first byte past the block, whose
+// first frame is in Memory.cpp of this program, and not in libasan.
 // test/foundation/CMakeLists.txt registers the program only in a build with
 // AddressSanitizer, and the test passes only on that text.
 

@@ -34,11 +34,12 @@
 //   x86-64 a longer compare takes the mask of the bytes that differ in one
 //   vector: 16 bytes with SSE2, and 32 bytes with AVX2 and with AVX-512BW.
 //   With AVX-512BW, a compare of at most 32 bytes is one masked load of each
-//   range.  Up to two vectors take one at each end, up to four vectors take
-//   two at each end, up to eight vectors take four at each end, and a longer
-//   range takes a loop of four vectors with one test, then the four vectors
-//   at its end.  The first set bit of a mask is the first byte that differs.
-//   On aarch64 a loop of words takes a longer compare.
+//   range in a build with no AddressSanitizer and no ThreadSanitizer
+//   (MemoryProfile).  Up to two vectors take one at each end, up to four
+//   vectors take two at each end, up to eight vectors take four at each end,
+//   and a longer range takes a loop of four vectors with one test, then the
+//   four vectors at its end.  The first set bit of a mask is the first byte
+//   that differs.  On aarch64 a loop of words takes a longer compare.
 //
 // A chunk is the widest register of the level (CRUCIBLE_SIMD_TARGET of
 // foundation/Platform.h): 64 bytes with AVX-512F, 32 bytes with AVX, and 16
@@ -78,6 +79,71 @@ namespace foundation::os::detail {
 // step reads the largest count, so it stores through the caches, which gives
 // the same bytes.  The symbol is hidden, so each library has its own copy.
 [[gnu::visibility("hidden")]] extern std::size_t memory_stream_bytes_;
+
+// The checks that the C symbols of a build make, and the arms that its forms
+// take.  Each member is a constant of the build, and each arm that reads it
+// is an if constexpr, so the lean build, a build with no sanitizer, compiles
+// no branch of a check.
+//
+//   checks_overlap    memcpy ends the process when its two ranges overlap,
+//                     with two equal ranges allowed: GCC emits memcpy(p, p,
+//                     n) for a struct copied onto itself
+//   checks_shadow     each symbol compares each whole range with the shadow
+//                     of AddressSanitizer before its first access, so a
+//                     range past a block gives a report of its first bad
+//                     byte, also when memcmp stops at an earlier difference
+//   uses_masked_arms  the forms take the masked loads and stores of
+//                     AVX-512BW.  A sanitizer does not see a masked access,
+//                     so a build under AddressSanitizer or ThreadSanitizer
+//                     takes the arms of a level without them
+struct MemoryProfile {
+    bool checks_overlap = false;
+    bool checks_shadow = false;
+    bool uses_masked_arms = true;
+
+    [[nodiscard]] friend constexpr bool operator==(MemoryProfile const&, MemoryProfile const&) noexcept = default;
+};
+
+// The facts of a build that pick its profile: its sanitizers, and the test
+// oracles of foundation/Platform.h, which each build with a sanitizer runs,
+// also the build of the full UBSan, whose sanitizer has no macro.
+struct MemoryBuild {
+    bool has_address_sanitizer = false;
+    bool has_thread_sanitizer = false;
+    bool has_test_oracles = false;
+};
+
+[[nodiscard]] consteval MemoryProfile memory_profile_of(MemoryBuild build) noexcept {
+    return MemoryProfile{.checks_overlap = build.has_test_oracles,
+                         .checks_shadow = build.has_address_sanitizer,
+                         .uses_masked_arms = !build.has_address_sanitizer && !build.has_thread_sanitizer};
+}
+
+inline constexpr MemoryBuild kMemoryBuild{
+#if defined(__SANITIZE_ADDRESS__)
+    .has_address_sanitizer = true,
+#endif
+#if defined(__SANITIZE_THREAD__)
+    .has_thread_sanitizer = true,
+#endif
+    .has_test_oracles = ::foundation::has_test_oracles,
+};
+inline constexpr MemoryProfile kMemoryProfile = memory_profile_of(kMemoryBuild);
+
+// True when two ranges of size bytes overlap and do not start at the same
+// byte.  Each difference of the two addresses wraps, so one of them is the
+// distance and the other is a number past each size of a range.
+[[nodiscard, gnu::always_inline]] inline bool overlaps_(unsigned char const* to, unsigned char const* from,
+                                                        std::size_t size) noexcept {
+    std::uintptr_t const forward = __builtin_bit_cast(std::uintptr_t, to) - __builtin_bit_cast(std::uintptr_t, from);
+    std::uintptr_t const backward = __builtin_bit_cast(std::uintptr_t, from) - __builtin_bit_cast(std::uintptr_t, to);
+    return forward != 0 && (forward < size || backward < size);
+}
+
+// Ends the process with a report of two ranges of size bytes that overlap in
+// a copy whose contract is two ranges apart (src/foundation/os/MemoryReport.cpp).
+[[noreturn, gnu::cold, gnu::noinline]] void refuse_overlap_(unsigned char const* to, unsigned char const* from,
+                                                            std::size_t size) noexcept;
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 
@@ -504,18 +570,21 @@ template <std::size_t Width>
 // faults on no byte past the range.  A masked store that crosses a page costs
 // four times more, also for the bytes that its mask drops, so a target in the
 // last 63 bytes of a page of 4096 bytes takes the stores of a level with no
-// AVX-512BW, as glibc does.  A sanitizer sees no access of a masked store.
-// Without AVX-512BW, two units of 32 or 16 bytes at the two ends, or the
-// words of fill_small_, take it.
+// AVX-512BW, as glibc does.  A sanitizer sees no access of a masked store, so
+// a build under one takes no masked store (MemoryProfile).  Without the
+// masked store, two units of 32 or 16 bytes at the two ends, or the words of
+// fill_small_, take it.
 [[gnu::always_inline]] inline void fill_less_than_chunk_(unsigned char* to, MemoryChunk chunk,
                                                          std::size_t size) noexcept {
 #if defined(__AVX512BW__) && defined(__BMI2__)
-    if ((address_of_(to) & 4095U) <= 4096U - 64U) [[likely]] {
-        typedef char Chars __attribute__((vector_size(64)));
-        unsigned long long const keep = __builtin_ia32_bzhi_di(~0ULL, size);
-        __builtin_ia32_storedquqi512_mask(static_cast<char*>(static_cast<void*>(to)), __builtin_bit_cast(Chars, chunk),
-                                          keep);
-        return;
+    if constexpr (kMemoryProfile.uses_masked_arms) {
+        if ((address_of_(to) & 4095U) <= 4096U - 64U) [[likely]] {
+            typedef char Chars __attribute__((vector_size(64)));
+            unsigned long long const keep = __builtin_ia32_bzhi_di(~0ULL, size);
+            __builtin_ia32_storedquqi512_mask(static_cast<char*>(static_cast<void*>(to)),
+                                              __builtin_bit_cast(Chars, chunk), keep);
+            return;
+        }
     }
 #endif
 #if defined(__AVX512F__)
@@ -858,11 +927,14 @@ template <std::size_t Width>
                                                             std::size_t size) noexcept {
     constexpr std::size_t width = kCompareBytes;
 #if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__BMI2__)
-    if (size <= 32) return compare_masked_(left, right, size);
-#else
-    if (size <= 16) return compare_short_(left, right, size);
-    if (size <= 32) return compare_two_<16>(left, right, size);
+    if constexpr (kMemoryProfile.uses_masked_arms) {
+        if (size <= 32) return compare_masked_(left, right, size);
+    } else
 #endif
+    {
+        if (size <= 16) return compare_short_(left, right, size);
+        if (size <= 32) return compare_two_<16>(left, right, size);
+    }
     // Each class falls through after its own test, so a class takes one more
     // taken branch than the class before it, and the shortest classes take
     // the fewest.

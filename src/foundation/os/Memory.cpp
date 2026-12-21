@@ -25,7 +25,19 @@
 // bytes of the source at run time.  That is no permission to overlap them:
 // GCC treats each call of memcpy as a call with two ranges apart at the call
 // site, so a caller of the base passes no overlapping ranges to memcpy.
-// Where an overlap can occur, the base calls memmove.
+// Where an overlap can occur, the base calls memmove.  A build with the
+// test oracles, which is each build with a sanitizer, ends the process at a
+// memcpy whose two ranges overlap (MemoryProfile of MemoryForms.h), through
+// the report of src/foundation/os/MemoryReport.cpp.  Two equal ranges pass,
+// because GCC copies a struct onto itself with memcpy.
+//
+// Under AddressSanitizer each symbol also compares each whole range with the
+// shadow before its first access.  A bad byte then gets one access of one
+// byte, which the sanitizer checks, so its report names the first bad byte
+// and the kind of the access.  The vector loads of the forms would name the
+// start of a load, and memcmp stops at the first difference, so a range that
+// runs past its block after it would get no report.  The lean build compiles
+// none of these checks.
 //
 // The start step memory_facts of foundation/StartOrder.h reads the cache of
 // level 3 that CPUID names, and it writes three quarters of it as the count
@@ -79,6 +91,69 @@ load_memory_facts() noexcept {
 
 extern "C" {
 
+#if defined(__SANITIZE_ADDRESS__)
+
+extern "C" {
+
+// The door of the runtime of AddressSanitizer: the first poisoned byte of a
+// range, or null for a range with none.
+void* __asan_region_is_poisoned(void const volatile* start, std::size_t size);
+
+}  // extern "C"
+
+#endif
+
+namespace foundation::os::detail {
+
+namespace {
+
+#if defined(__SANITIZE_ADDRESS__)
+
+// One read of one byte, which AddressSanitizer checks.
+[[gnu::cold, gnu::noinline]] void read_byte_checked_(unsigned char const volatile* at) noexcept {
+    static_cast<void>(*at);
+}
+
+// One write of one byte, which AddressSanitizer checks before the store.
+[[gnu::cold, gnu::noinline]] void write_byte_checked_(unsigned char volatile* at) noexcept { *at = 0; }
+
+#endif
+
+// The checks of the ranges of one call of a symbol in a build with the shadow
+// (MemoryProfile::checks_shadow), and nothing in each other build.  A range
+// of no byte has no check.
+[[gnu::always_inline]] inline void check_read_range_(unsigned char const* from, std::size_t size) noexcept {
+#if defined(__SANITIZE_ADDRESS__)
+    if constexpr (kMemoryProfile.checks_shadow) {
+        if (size == 0) return;
+        void const* const poisoned = __asan_region_is_poisoned(from, size);
+        if (poisoned != nullptr) [[unlikely]]
+            read_byte_checked_(static_cast<unsigned char const*>(poisoned));
+    }
+#else
+    static_cast<void>(from);
+    static_cast<void>(size);
+#endif
+}
+
+[[gnu::always_inline]] inline void check_write_range_(unsigned char* to, std::size_t size) noexcept {
+#if defined(__SANITIZE_ADDRESS__)
+    if constexpr (kMemoryProfile.checks_shadow) {
+        if (size == 0) return;
+        void* const poisoned = __asan_region_is_poisoned(to, size);
+        if (poisoned != nullptr) [[unlikely]]
+            write_byte_checked_(static_cast<unsigned char*>(poisoned));
+    }
+#else
+    static_cast<void>(to);
+    static_cast<void>(size);
+#endif
+}
+
+}  // namespace
+
+}  // namespace foundation::os::detail
+
 [[gnu::visibility("hidden")]] void* memcpy(void* to, void const* from, std::size_t size) noexcept;
 [[gnu::visibility("hidden")]] void* memmove(void* to, void const* from, std::size_t size) noexcept;
 [[gnu::visibility("hidden")]] void* memset(void* to, int value, std::size_t size) noexcept;
@@ -87,14 +162,26 @@ extern "C" {
 }  // extern "C"
 
 void* memcpy(void* to, void const* from, std::size_t size) noexcept {
-    ::foundation::os::detail::copy_bytes_(static_cast<unsigned char*>(to), static_cast<unsigned char const*>(from),
-                                          size);
+    namespace memory = ::foundation::os::detail;
+    unsigned char* const target = static_cast<unsigned char*>(to);
+    unsigned char const* const source = static_cast<unsigned char const*>(from);
+    if constexpr (memory::kMemoryProfile.checks_overlap) {
+        if (memory::overlaps_(target, source, size)) [[unlikely]]
+            memory::refuse_overlap_(target, source, size);
+    }
+    memory::check_read_range_(source, size);
+    memory::check_write_range_(target, size);
+    memory::copy_bytes_(target, source, size);
     return to;
 }
 
 void* memmove(void* to, void const* from, std::size_t size) noexcept {
-    ::foundation::os::detail::copy_bytes_(static_cast<unsigned char*>(to), static_cast<unsigned char const*>(from),
-                                          size);
+    namespace memory = ::foundation::os::detail;
+    unsigned char* const target = static_cast<unsigned char*>(to);
+    unsigned char const* const source = static_cast<unsigned char const*>(from);
+    memory::check_read_range_(source, size);
+    memory::check_write_range_(target, size);
+    memory::copy_bytes_(target, source, size);
     return to;
 }
 
@@ -103,12 +190,16 @@ void* memmove(void* to, void const* from, std::size_t size) noexcept {
 // 8 bits, give the byte with no cast that drops bits in silence.
 void* memset(void* to, int value, std::size_t size) noexcept {
     unsigned const bits = __builtin_bit_cast(unsigned, value);
-    ::foundation::os::detail::fill_bytes_(static_cast<unsigned char*>(to), static_cast<unsigned char>(bits & 0xFFU),
-                                          size);
+    unsigned char* const target = static_cast<unsigned char*>(to);
+    ::foundation::os::detail::check_write_range_(target, size);
+    ::foundation::os::detail::fill_bytes_(target, static_cast<unsigned char>(bits & 0xFFU), size);
     return to;
 }
 
 int memcmp(void const* left, void const* right, std::size_t size) noexcept {
-    return ::foundation::os::detail::compare_bytes_(static_cast<unsigned char const*>(left),
-                                                    static_cast<unsigned char const*>(right), size);
+    unsigned char const* const left_bytes = static_cast<unsigned char const*>(left);
+    unsigned char const* const right_bytes = static_cast<unsigned char const*>(right);
+    ::foundation::os::detail::check_read_range_(left_bytes, size);
+    ::foundation::os::detail::check_read_range_(right_bytes, size);
+    return ::foundation::os::detail::compare_bytes_(left_bytes, right_bytes, size);
 }

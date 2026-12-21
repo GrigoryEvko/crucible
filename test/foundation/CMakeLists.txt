@@ -6332,15 +6332,22 @@ endif()
 # stores past the caches, each give the bytes of the source.
 foundation_test(test_os_memory_start)
 
+# The checks of the C symbols: a memcpy of an overlap ends the process in a
+# build with a sanitizer and gives the bytes of the source in the lean
+# build, and AddressSanitizer names the first bad byte of each range.  Each
+# violation runs in a child process, whose doors are in the library fixy.
+foundation_test(test_os_memory_checks)
+target_link_libraries(test_os_memory_checks PRIVATE fixy)
+
 # A copy past a block through the memmove of the base ends with the report of
-# AddressSanitizer, whose first frame is in the program and not in the
-# interceptor of libasan.  So the hidden symbol of the base wins over the
-# interceptor, and ASan checks each access of its forms.  ASan names an
-# unaligned read of 16 bytes that crosses into the red zone an unknown crash.
+# AddressSanitizer, whose first frame is in Memory.cpp of the program and not
+# in the interceptor of libasan.  So the hidden symbol of the base wins over
+# the interceptor, and its check of the whole range names the first byte past
+# the block.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   foundation_test(test_os_memory_overrun)
   set_tests_properties(test_os_memory_overrun PROPERTIES PASS_REGULAR_EXPRESSION
-                       "AddressSanitizer: (heap-buffer-overflow|unknown-crash)[^\n]*\n[^\n]*\n *#0 [^\n]*(test_os_memory_overrun|MemoryForms[.]h|Memory[.]cpp)")
+                       "AddressSanitizer: heap-buffer-overflow[^\n]*\nREAD of size 1[^\n]*\n *#0 [^\n]*Memory[.]cpp")
 endif()
 
 foundation_neg_compile_test(neg_core_view_windows_zero_width
