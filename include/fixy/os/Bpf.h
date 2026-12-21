@@ -1,0 +1,743 @@
+#pragma once
+
+// The bpf door of fixy: the objects of the BPF subsystem of the kernel, each
+// a descriptor that a Handle of fixy/os/Handle.h owns.
+//
+//   mint_bpf_type_info(ctx, records, log)   the type records (BTF) of an
+//                       object, which the kernel checks (BPF_BTF_LOAD)
+//   mint_bpf_map<Key, Value>(ctx, shape)    a map of the C++ types Key and
+//                       Value, whose sizes are the sizes of the types
+//   mint_untyped_bpf_map(ctx, shape)        a map of bytes of the sizes of
+//                       its shape, for a map that an object names
+//   mint_bpf_program(ctx, shape, log)       a program that the verifier of
+//                       the kernel accepts (BPF_PROG_LOAD)
+//   mint_bpf_raw_tracepoint_link(ctx, program)   the attach of a tracing
+//                       program to its raw tracepoint (BPF_RAW_TRACEPOINT_OPEN)
+//   lookup_bpf_map, update_bpf_map          the read and the write of one
+//                       entry of a typed map
+//   update_bpf_map_bytes                    the write of one entry of a map
+//                       of bytes, of the sizes of its shape
+//   freeze_bpf_map(ctx, map)                the end of each write of the
+//                       process (BPF_MAP_FREEZE)
+//   run_bpf_program(ctx, program, context)  one run of a program by the
+//                       process (BPF_PROG_TEST_RUN), for a syscall program
+//
+// Kinds and rights
+//   A map is a Handle of the kind BpfMap<Key, Value>, so a door that reads a
+//   map of one type takes no map of another type, no program and no link.  A
+//   map holds the rights read (a lookup), write (an update and a freeze) and
+//   map (an mmap of a mappable array).  A program holds attach (an attach and
+//   a run).  A link and the type records hold no right: the end of the link
+//   ends the attach, and a make of a map or of a program reads the records
+//   through their borrow.
+//
+// Logs
+//   A load of type records or of a program takes a FixedText of the caller
+//   for the log of the kernel, of at least kMinimumLogBytes characters.  The
+//   kernel writes the log of a refusal there, and the refusal of the door
+//   holds the error of the kernel and tells whether the log is whole.  The
+//   caller reports the text through the report of the base.  The door writes
+//   no log to a stream.
+//
+// The door file src/fixy/os/Bpf.cpp issues the calls with the raw primitive
+// of foundation/os/Syscall.h, so this header includes no system header.  The
+// records of detail hold the parts of union bpf_attr of the kernel that the
+// door fills, and the test of the door compares their bytes with
+// <linux/bpf.h>.  bpf is a feature call of foundation/os/KernelFloor.h, and
+// each command and type of the door has a row of flag_floor.  A kernel or a
+// process that refuses a call gives its error to the caller: eperm with no
+// CAP_BPF, with no CAP_PERFMON for a tracing program and with no
+// CAP_NET_ADMIN for a network program, einval for a type or a flag that the
+// kernel lacks, and enosys for a kernel with no bpf.  Each descriptor of the
+// kernel closes at execve.
+
+#include <fixy/Qtt.h>
+#include <fixy/atoms/Syscall.h>
+#include <fixy/os/Fd.h>
+#include <fixy/os/GrantKey.h>
+#include <fixy/os/Handle.h>
+#include <foundation/Lifetime.h>
+#include <foundation/NoObject.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Id.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
+#include <foundation/core/Text.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Lift.h>
+#include <foundation/os/Errno.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace fixy::bpf {
+
+namespace eff = ::foundation::effects;
+
+// The entry of a map of bytes, whose sizes the shape of its make gives.
+struct UntypedEntry final {};
+
+// A key or a value of a typed map: a type that the kernel copies as bytes,
+// whose each bit pattern is a value, so a copy from the kernel gives a value
+// of the type.
+template <class T>
+concept MapEntry = !std::is_same_v<T, UntypedEntry> && std::is_trivially_copyable_v<T>
+                && ::foundation::core::BitValid<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
+
+// The map types of the door: enum bpf_map_type of the kernel.
+enum class MapType : std::uint32_t {
+    hash = 1,
+    array = 2,
+    percpu_hash = 5,
+    percpu_array = 6,
+    stack_trace = 7,
+    lru_hash = 9,
+};
+
+// The flags of a map: the bits of map_flags of the kernel.
+enum class MapFlags : std::uint32_t {
+    none = 0,
+    // BPF_F_NO_PREALLOC: a hash map that takes the room of an element at its
+    // insert.
+    no_prealloc = std::uint32_t{1} << 0U,
+    // BPF_F_RDONLY_PROG: no program writes the map.
+    read_only_program = std::uint32_t{1} << 7U,
+    // BPF_F_MMAPABLE: an array map that the process can map.
+    mappable = std::uint32_t{1} << 10U,
+};
+
+// The union of two sets of flags.
+[[nodiscard]] constexpr MapFlags operator|(MapFlags left, MapFlags right) noexcept {
+    return static_cast<MapFlags>(std::to_underlying(left) | std::to_underlying(right));
+}
+
+// The program types of the door: enum bpf_prog_type of the kernel.
+enum class ProgramType : std::uint32_t {
+    sched_cls = 3,
+    tracepoint = 5,
+    xdp = 6,
+    perf_event = 7,
+    sock_ops = 13,
+    sk_msg = 16,
+    tracing = 26,
+    syscall = 31,
+};
+
+// The attach type that a program states at its load: enum bpf_attach_type
+// of the kernel.  A tracing program of a raw tracepoint states raw_tracepoint,
+// and each other program of the door states none.
+enum class ExpectedAttach : std::uint32_t {
+    none = 0,
+    raw_tracepoint = 23,
+};
+
+// The id of a type in the type records of an object or of the kernel.
+struct TypeIdTag final {};
+using TypeId = ::foundation::core::Id<TypeIdTag, std::uint32_t>;
+
+// The count of the entries of a map.
+using EntryCount = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint32_t>;
+
+// The name of a map or of a program: at most kMostNameCharacters characters.
+// The kernel takes the letters, the digits, the underscore and the period,
+// and a make with a longer name gives einval.
+using ObjectName = ::foundation::core::TextView;
+inline constexpr std::size_t kMostNameCharacters = 15;
+
+// The least and the most room of a log of the kernel: the kernel refuses a
+// smaller buffer for a log of the level 1, and a buffer of more than a
+// quarter of the 32-bit range.
+inline constexpr std::size_t kMinimumLogBytes = 128;
+inline constexpr std::size_t kMostLogBytes = std::size_t{UINT32_MAX} >> 2U;
+
+// The refusal of a load: the error of the kernel, and whether the log of the
+// caller holds the whole log of the kernel.
+struct LoadRefusal final {
+    ::foundation::os::Errno error = ::foundation::os::Errno::einval;
+    bool is_log_whole = true;
+};
+
+// The update flags of a map: BPF_ANY, BPF_NOEXIST and BPF_EXIST.
+enum class UpdateFlag : std::uint64_t {
+    any = 0,
+    only_new = 1,
+    only_existing = 2,
+};
+
+namespace detail {
+
+// The words of <linux/bpf.h> that the door uses.  The test of the door
+// compares each word with the word of the kernel header.
+inline constexpr std::uint32_t kMapCreate = 0;  // BPF_MAP_CREATE
+inline constexpr std::uint32_t kMapLookupElement = 1;  // BPF_MAP_LOOKUP_ELEM
+inline constexpr std::uint32_t kMapUpdateElement = 2;  // BPF_MAP_UPDATE_ELEM
+inline constexpr std::uint32_t kProgramLoad = 5;  // BPF_PROG_LOAD
+inline constexpr std::uint32_t kProgramTestRun = 10;  // BPF_PROG_TEST_RUN
+inline constexpr std::uint32_t kRawTracepointOpen = 17;  // BPF_RAW_TRACEPOINT_OPEN
+inline constexpr std::uint32_t kTypeInfoLoad = 18;  // BPF_BTF_LOAD
+inline constexpr std::uint32_t kMapFreeze = 22;  // BPF_MAP_FREEZE
+inline constexpr std::uint32_t kLogLevel = 1;  // the level of a log of the verifier
+// BPF_F_SLEEPABLE: the kernel loads a syscall program only with this flag.
+inline constexpr std::uint32_t kSleepable = std::uint32_t{1} << 4U;
+inline constexpr std::size_t kNameBytes = 16;  // BPF_OBJ_NAME_LEN
+
+// The part of union bpf_attr of BPF_MAP_CREATE that the door fills.
+struct MapCreateAttributes final {
+    std::uint32_t map_type = 0;
+    std::uint32_t key_size = 0;
+    std::uint32_t value_size = 0;
+    std::uint32_t max_entries = 0;
+    std::uint32_t map_flags = 0;
+    std::uint32_t inner_map_fd = 0;
+    std::uint32_t numa_node = 0;
+    ::foundation::core::FixedArray<char, kNameBytes> map_name{};
+    std::uint32_t map_ifindex = 0;
+    std::uint32_t btf_fd = 0;
+    std::uint32_t btf_key_type_id = 0;
+    std::uint32_t btf_value_type_id = 0;
+};
+
+// The part of union bpf_attr of BPF_MAP_LOOKUP_ELEM and BPF_MAP_UPDATE_ELEM.
+struct MapElementAttributes final {
+    std::uint32_t map_fd = 0;
+    std::uint32_t pad_after_map_fd = 0;
+    std::uint64_t key = 0;
+    std::uint64_t value = 0;
+    std::uint64_t flags = 0;
+};
+
+// The part of union bpf_attr of BPF_MAP_FREEZE.
+struct MapFreezeAttributes final {
+    std::uint32_t map_fd = 0;
+};
+
+// The part of union bpf_attr of BPF_BTF_LOAD.
+struct TypeInfoLoadAttributes final {
+    std::uint64_t btf = 0;
+    std::uint64_t btf_log_buf = 0;
+    std::uint32_t btf_size = 0;
+    std::uint32_t btf_log_size = 0;
+    std::uint32_t btf_log_level = 0;
+    std::uint32_t pad_after_log_level = 0;
+};
+
+// The part of union bpf_attr of BPF_PROG_LOAD.
+struct ProgramLoadAttributes final {
+    std::uint32_t prog_type = 0;
+    std::uint32_t insn_cnt = 0;
+    std::uint64_t insns = 0;
+    std::uint64_t license = 0;
+    std::uint32_t log_level = 0;
+    std::uint32_t log_size = 0;
+    std::uint64_t log_buf = 0;
+    std::uint32_t kern_version = 0;
+    std::uint32_t prog_flags = 0;
+    ::foundation::core::FixedArray<char, kNameBytes> prog_name{};
+    std::uint32_t prog_ifindex = 0;
+    std::uint32_t expected_attach_type = 0;
+    std::uint32_t prog_btf_fd = 0;
+    std::uint32_t func_info_rec_size = 0;
+    std::uint64_t func_info = 0;
+    std::uint32_t func_info_cnt = 0;
+    std::uint32_t line_info_rec_size = 0;
+    std::uint64_t line_info = 0;
+    std::uint32_t line_info_cnt = 0;
+    std::uint32_t attach_btf_id = 0;
+};
+
+// The part of union bpf_attr of BPF_RAW_TRACEPOINT_OPEN.  A tracing program
+// names its tracepoint at its load, so the name word stays zero.
+struct RawTracepointAttributes final {
+    std::uint64_t name = 0;
+    std::uint32_t prog_fd = 0;
+    std::uint32_t pad_after_prog_fd = 0;
+};
+
+// The part of union bpf_attr of BPF_PROG_TEST_RUN.
+struct TestRunAttributes final {
+    std::uint32_t prog_fd = 0;
+    std::uint32_t retval = 0;
+    std::uint32_t data_size_in = 0;
+    std::uint32_t data_size_out = 0;
+    std::uint64_t data_in = 0;
+    std::uint64_t data_out = 0;
+    std::uint32_t repeat = 0;
+    std::uint32_t duration = 0;
+    std::uint32_t ctx_size_in = 0;
+    std::uint32_t ctx_size_out = 0;
+    std::uint64_t ctx_in = 0;
+    std::uint64_t ctx_out = 0;
+};
+
+using CallKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
+
+// The make of an object of the kernel: the command and its attributes.  The
+// call gives the descriptor of the object.  BpfDoor is the one caller that
+// keeps a descriptor.  The key names the call (fixy/os/GrantKey.h).
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+make_object_(CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept;
+
+// A command that gives no descriptor: a lookup, an update, a freeze and a run.
+// The kernel writes the words that the command gives back, such as the value
+// of a lookup and the return of a run, into the object of each address.  Each
+// such object is a local of the door that is not const.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+issue_command_(CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept;
+
+// The address of the first byte of a run, as the kernel reads it in an
+// attribute word.
+[[nodiscard]] std::uint64_t address_of_bytes_(::foundation::core::View<std::byte const> bytes) noexcept;
+[[nodiscard]] std::uint64_t address_of_room_(::foundation::core::View<char> room) noexcept;
+[[nodiscard]] std::uint64_t address_of_text_(::foundation::core::CText text) noexcept;
+
+// The name of an object as the 16 bytes of the kernel, with a zero at its end.
+[[nodiscard]] ::foundation::core::FixedArray<char, kNameBytes> name_bytes_(ObjectName name) noexcept;
+
+// The count of the characters of a log before its first zero.
+[[nodiscard]] std::size_t log_length_(::foundation::core::View<char> room) noexcept;
+
+// The bytes of a record or of a value, for an address word of the kernel.  The
+// View borrows the object, so a temporary object binds to the deleted form.
+template <class Record>
+[[nodiscard]] ::foundation::core::View<std::byte const> bytes_of_(Record const& record
+                                                                  CRUCIBLE_LIFETIMEBOUND) noexcept {
+    return ::foundation::core::detail::storage_of_object_(record);
+}
+
+template <class Record>
+void bytes_of_(Record const&&) = delete("the bytes of a temporary object end at the end of the full expression");
+
+// A count as a word of the kernel, or e2big for a count past its 32 bits.
+[[nodiscard]] inline ::foundation::core::Result<std::uint32_t, ::foundation::os::Errno>
+kernel_count_(std::size_t count) noexcept {
+    using Word = ::foundation::core::Result<std::uint32_t, ::foundation::os::Errno>;
+    return ::foundation::core::narrow<std::uint32_t>(count).match(
+        [](std::uint32_t word) noexcept -> Word { return word; },
+        []() noexcept -> Word { return ::foundation::core::err(::foundation::os::Errno::e2big); });
+}
+
+}  // namespace detail
+
+// The rows of the call.  The catalog of fixy/atoms/Syscall.h puts bpf in the
+// privilege family, which lifts to IO and Block.
+using bpf_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::bpf>>;
+
+template <typename Ctx>
+concept CtxFitsBpfCall = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, bpf_row_t>;
+
+// The gate of a load with a log: a context of the call, and a log of
+// kMinimumLogBytes to kMostLogBytes characters.
+template <typename Ctx, std::size_t Capacity>
+concept CtxFitsBpfLoad = CtxFitsBpfCall<Ctx> && (Capacity >= kMinimumLogBytes) && (Capacity <= kMostLogBytes);
+
+// The gate of an attach and a run: a context of the call, and a borrow that
+// holds the right attach.
+template <typename Ctx, ::fixy::os::RightSet Rights>
+concept CtxFitsBpfAttach = CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::attach>;
+
+// The rights of each object (the kinds and rights).
+inline constexpr ::fixy::os::RightSet map_rights =
+    ::fixy::os::RightSet::read | ::fixy::os::RightSet::write | ::fixy::os::RightSet::map;
+inline constexpr ::fixy::os::RightSet program_rights = ::fixy::os::RightSet::attach;
+
+// The handles of the door, and their borrows.
+template <class Key, class Value>
+using MapHandle = ::fixy::os::Handle<::fixy::os::kind::BpfMap<Key, Value>, map_rights>;
+template <class Key, class Value, ::fixy::os::RightSet Rights>
+using MapRef = ::fixy::os::HandleRef<::fixy::os::kind::BpfMap<Key, Value>, Rights>;
+using UntypedMapHandle = MapHandle<UntypedEntry, UntypedEntry>;
+template <::fixy::os::RightSet Rights>
+using UntypedMapRef = MapRef<UntypedEntry, UntypedEntry, Rights>;
+using ProgramHandle = ::fixy::os::Handle<::fixy::os::kind::BpfProgram, program_rights>;
+template <::fixy::os::RightSet Rights>
+using ProgramRef = ::fixy::os::HandleRef<::fixy::os::kind::BpfProgram, Rights>;
+using LinkHandle = ::fixy::os::Handle<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>;
+using TypeInfoHandle = ::fixy::os::Handle<::fixy::os::kind::BpfTypeInfo, ::fixy::os::RightSet::none>;
+using TypeInfoRef = ::fixy::os::HandleRef<::fixy::os::kind::BpfTypeInfo, ::fixy::os::RightSet::none>;
+
+// The types of a key and of a value in the type records of an object, which
+// the kernel checks against the sizes of the map at its make.  A borrow has
+// no empty value, so the records have no initializer, and each MapTypeIds
+// names its records.
+struct MapTypeIds final {
+    TypeInfoRef records;
+    TypeId key{0};
+    TypeId value{0};
+};
+
+// What a map is, other than the types of its entries.
+struct MapShape final {
+    MapType type = MapType::array;
+    EntryCount entries{0};
+    MapFlags flags = MapFlags::none;
+    ObjectName name{};
+    ::foundation::core::Option<MapTypeIds> types{};
+};
+
+// The shape of a map of bytes: the shape and the sizes of a key and of a value.
+struct UntypedMapShape final {
+    MapShape shape{};
+    ::foundation::core::ByteCount key_bytes{0};
+    ::foundation::core::ByteCount value_bytes{0};
+};
+
+// One instruction of a program, as the kernel reads it: the opcode, the
+// registers, the offset and the immediate (struct bpf_insn).
+struct Instruction final {
+    std::uint8_t opcode = 0;
+    std::uint8_t registers = 0;
+    std::uint16_t offset = 0;
+    std::uint32_t immediate = 0;
+};
+
+// The records of the functions and of the lines of a program, as the type
+// records of its object give them (bpf_func_info and bpf_line_info).  Each
+// ProgramRecords names the type records of its object (the borrow of
+// MapTypeIds).
+struct ProgramRecords final {
+    TypeInfoRef records;
+    ::foundation::core::View<std::byte const> functions{};
+    std::uint32_t function_record_bytes = 0;
+    ::foundation::core::View<std::byte const> lines{};
+    std::uint32_t line_record_bytes = 0;
+};
+
+// What a program is: its type, its attach, its instructions, its license and
+// its name.  attach_type_id is the id in the types of the kernel of the
+// event of a tracing program, such as btf_trace_sched_switch, and zero for
+// each other program.  license is a text with a zero at its end.
+struct ProgramShape final {
+    ProgramType type = ProgramType::syscall;
+    ExpectedAttach attach = ExpectedAttach::none;
+    ::foundation::core::View<Instruction const> instructions{};
+    ::foundation::core::CText license{""};
+    ObjectName name{};
+    ::foundation::core::Option<ProgramRecords> records{};
+    TypeId attach_type_id{0};
+};
+
+// The result of a run of a program: the value of its return.
+struct RunResult final {
+    std::uint32_t returned = 0;
+};
+
+// The door to the makes of bpf.  No object of it exists.  Its member is
+// private, and its friend is the door of the handles below.  A Handle
+// befriends this class, so a handle of a BPF object comes only from a mint
+// of this header, after its gate.
+class BpfDoor final : ::foundation::NoObject<BpfDoor> {
+    template <class Kind, ::fixy::os::RightSet Rights>
+    friend struct MakeDoor_;
+
+    // A handle of the kind Kind of the descriptor that a make gave.
+    template <class Kind, ::fixy::os::RightSet Rights>
+    [[nodiscard]] static ::foundation::core::Result<::fixy::os::Handle<Kind, Rights>, ::foundation::os::Errno>
+    admit_(::foundation::core::Result<int, ::foundation::os::Errno> made) noexcept {
+        return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
+            std::move(made), [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> descriptor) noexcept {
+                return ::fixy::os::Handle<Kind, Rights>{std::move(descriptor)};
+            });
+    }
+};
+
+// The make of a handle of the kind Kind: a command of the door file, and the
+// admit of its descriptor.  Only the mints below call it, after their gate.
+template <class Kind, ::fixy::os::RightSet Rights>
+struct MakeDoor_ final : ::foundation::NoObject<MakeDoor_<Kind, Rights>> {
+    [[nodiscard]] static ::foundation::core::Result<Linear<::fixy::os::Handle<Kind, Rights>>, ::foundation::os::Errno>
+    make(detail::CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept {
+        return BpfDoor::admit_<Kind, Rights>(detail::make_object_(key, command, attributes))
+            .map([](::fixy::os::Handle<Kind, Rights> handle) noexcept {
+                return mint_linear<::fixy::os::Handle<Kind, Rights>>(std::move(handle));
+            });
+    }
+};
+
+namespace detail {
+
+// The number of the descriptor of a borrow, for a word of an attribute.  The
+// borrow of an empty or a closed handle gives ebadf.
+template <class Kind, ::fixy::os::RightSet Rights>
+[[nodiscard]] ::foundation::core::Result<std::uint32_t, ::foundation::os::Errno>
+descriptor_word_(::fixy::os::HandleRef<Kind, Rights> borrow) noexcept {
+    CRUCIBLE_TRY(number, ::fixy::os::detail::HandleDoor::number_of(borrow));
+    using Word = ::foundation::core::Result<std::uint32_t, ::foundation::os::Errno>;
+    return ::foundation::core::narrow<std::uint32_t>(number.raw())
+        .match([](std::uint32_t word) noexcept -> Word { return word; },
+               []() noexcept -> Word { return ::foundation::core::err(::foundation::os::Errno::ebadf); });
+}
+
+// The attributes of a map of the sizes key_bytes and value_bytes.  A size past
+// the word of the kernel gives e2big, and a long name einval.
+[[nodiscard]] inline ::foundation::core::Result<MapCreateAttributes, ::foundation::os::Errno>
+map_attributes_(MapShape const& shape, std::size_t key_bytes, std::size_t value_bytes) noexcept {
+    CRUCIBLE_TRY(key_size, kernel_count_(key_bytes));
+    CRUCIBLE_TRY(value_size, kernel_count_(value_bytes));
+    if (shape.name.size() > kMostNameCharacters) return ::foundation::core::err(::foundation::os::Errno::einval);
+    MapCreateAttributes attributes{.map_type = std::to_underlying(shape.type),
+                                   .key_size = key_size,
+                                   .value_size = value_size,
+                                   .max_entries = shape.entries.raw(),
+                                   .map_flags = std::to_underlying(shape.flags),
+                                   .map_name = name_bytes_(shape.name)};
+    using Filled = ::foundation::core::Result<MapCreateAttributes, ::foundation::os::Errno>;
+    return shape.types.match(
+        [&attributes](MapTypeIds const& types) noexcept -> Filled {
+            CRUCIBLE_TRY(records, descriptor_word_(types.records));
+            attributes.btf_fd = records;
+            attributes.btf_key_type_id = types.key.raw();
+            attributes.btf_value_type_id = types.value.raw();
+            return attributes;
+        },
+        [&attributes]() noexcept -> Filled { return attributes; });
+}
+
+// The result of a load: the log of the kernel up to its first zero in the
+// text of the caller, and the refusal of an error.  The kernel gives enospc
+// when the log is longer than its room, and the room then holds the start of
+// the log.
+template <class Handle, std::size_t Capacity>
+[[nodiscard]] ::foundation::core::Result<Linear<Handle>, LoadRefusal>
+settle_load_(::foundation::core::Result<Linear<Handle>, ::foundation::os::Errno> made,
+             ::foundation::core::FixedText<Capacity>& log) noexcept {
+    ::foundation::core::detail::text_resize_(log, log_length_(::foundation::core::detail::buffer_of_text_(log)));
+    return std::move(made).map_err([](::foundation::os::Errno error) noexcept {
+        return LoadRefusal{.error = error, .is_log_whole = error != ::foundation::os::Errno::enospc};
+    });
+}
+
+}  // namespace detail
+
+// Loads the type records of an object.  The kernel checks each record, and a
+// refusal holds the error and tells whether log holds the whole log of the
+// kernel.  Complexity: one call, and the check of the kernel is linear in the
+// records.
+template <eff::IsCtx Ctx, std::size_t Capacity>
+    requires CtxFitsBpfLoad<Ctx, Capacity>
+[[nodiscard]] inline ::foundation::core::Result<Linear<TypeInfoHandle>, LoadRefusal>
+mint_bpf_type_info(Ctx const& ctx, ::foundation::core::View<std::byte const> records,
+                   ::foundation::core::FixedText<Capacity>& log) noexcept {
+    ::foundation::core::detail::text_resize_(log, 0);
+    CRUCIBLE_LET_ELSE(size, detail::kernel_count_(records.size()).ok(),
+                      ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
+    detail::TypeInfoLoadAttributes const attributes{
+        .btf = detail::address_of_bytes_(records),
+        .btf_log_buf = detail::address_of_room_(::foundation::core::detail::buffer_of_text_(log)),
+        .btf_size = size,
+        .btf_log_size = std::uint32_t{Capacity},
+        .btf_log_level = detail::kLogLevel};
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return detail::settle_load_(MakeDoor_<::fixy::os::kind::BpfTypeInfo, ::fixy::os::RightSet::none>::make(
+                                    key, detail::kTypeInfoLoad, detail::bytes_of_(attributes)),
+                                log);
+}
+
+// Makes a map of the key Key and the value Value.  The kernel refuses a shape
+// whose type and flags do not go together, such as mappable for a hash map,
+// with einval.
+template <MapEntry Key, MapEntry Value, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<MapHandle<Key, Value>>, ::foundation::os::Errno>
+mint_bpf_map(Ctx const& ctx, MapShape const& shape) noexcept {
+    CRUCIBLE_TRY(attributes, detail::map_attributes_(shape, sizeof(Key), sizeof(Value)));
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return MakeDoor_<::fixy::os::kind::BpfMap<Key, Value>, map_rights>::make(key, detail::kMapCreate,
+                                                                             detail::bytes_of_(attributes));
+}
+
+// Makes a map of bytes of the sizes of shape.
+template <eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<UntypedMapHandle>, ::foundation::os::Errno>
+mint_untyped_bpf_map(Ctx const& ctx, UntypedMapShape const& shape) noexcept {
+    CRUCIBLE_TRY(attributes, detail::map_attributes_(shape.shape, shape.key_bytes.raw(), shape.value_bytes.raw()));
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return MakeDoor_<::fixy::os::kind::BpfMap<UntypedEntry, UntypedEntry>, map_rights>::make(
+        key, detail::kMapCreate, detail::bytes_of_(attributes));
+}
+
+// Loads a program.  The verifier of the kernel checks each path of it, and a
+// refusal holds the error and tells whether log holds the whole log of the
+// verifier.  Complexity: one call, and the check of the verifier is bounded by
+// its limit of instructions.
+template <eff::IsCtx Ctx, std::size_t Capacity>
+    requires CtxFitsBpfLoad<Ctx, Capacity>
+[[nodiscard]] inline ::foundation::core::Result<Linear<ProgramHandle>, LoadRefusal>
+mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::FixedText<Capacity>& log) noexcept {
+    ::foundation::core::detail::text_resize_(log, 0);
+    CRUCIBLE_LET_ELSE(count, detail::kernel_count_(shape.instructions.size()).ok(),
+                      ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
+    detail::ProgramLoadAttributes attributes{
+        .prog_type = std::to_underlying(shape.type),
+        .insn_cnt = count,
+        .insns = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(shape.instructions)),
+        .license = detail::address_of_text_(shape.license),
+        .log_level = detail::kLogLevel,
+        .log_size = std::uint32_t{Capacity},
+        .log_buf = detail::address_of_room_(::foundation::core::detail::buffer_of_text_(log)),
+        .prog_name = detail::name_bytes_(shape.name),
+        .expected_attach_type = std::to_underlying(shape.attach),
+        .attach_btf_id = shape.attach_type_id.raw()};
+    if (shape.type == ProgramType::syscall) attributes.prog_flags = detail::kSleepable;
+    using Filled = ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
+    Filled filled = shape.records.match(
+        [&attributes](ProgramRecords const& records) noexcept -> Filled {
+            CRUCIBLE_TRY(descriptor, detail::descriptor_word_(records.records));
+            attributes.prog_btf_fd = descriptor;
+            attributes.func_info_rec_size = records.function_record_bytes;
+            attributes.func_info = detail::address_of_bytes_(records.functions);
+            CRUCIBLE_TRY(functions,
+                         detail::kernel_count_(records.function_record_bytes == 0
+                                                   ? 0
+                                                   : records.functions.size() / records.function_record_bytes));
+            attributes.func_info_cnt = functions;
+            attributes.line_info_rec_size = records.line_record_bytes;
+            attributes.line_info = detail::address_of_bytes_(records.lines);
+            CRUCIBLE_TRY(lines, detail::kernel_count_(records.line_record_bytes == 0
+                                                          ? 0
+                                                          : records.lines.size() / records.line_record_bytes));
+            attributes.line_info_cnt = lines;
+            return ::foundation::core::Unit{};
+        },
+        []() noexcept -> Filled { return ::foundation::core::Unit{}; });
+    using Loaded = ::foundation::core::Result<Linear<ProgramHandle>, LoadRefusal>;
+    if (filled.is_err()) {
+        return std::move(filled).match(
+            [](::foundation::core::Unit) noexcept -> Loaded {
+                return ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::einval});
+            },
+            [](::foundation::os::Errno error) noexcept -> Loaded {
+                return ::foundation::core::err(LoadRefusal{.error = error});
+            });
+    }
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return detail::settle_load_(MakeDoor_<::fixy::os::kind::BpfProgram, program_rights>::make(
+                                    key, detail::kProgramLoad, detail::bytes_of_(attributes)),
+                                log);
+}
+
+// Attaches a tracing program to the raw tracepoint that its load named.  The
+// program runs at each event of the tracepoint while the link is open.
+template <eff::IsCtx Ctx, ::fixy::os::RightSet Rights>
+    requires CtxFitsBpfAttach<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<Linear<LinkHandle>, ::foundation::os::Errno>
+mint_bpf_raw_tracepoint_link(Ctx const& ctx, ProgramRef<Rights> program) noexcept {
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
+    detail::RawTracepointAttributes const attributes{.prog_fd = descriptor};
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return MakeDoor_<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>::make(key, detail::kRawTracepointOpen,
+                                                                                  detail::bytes_of_(attributes));
+}
+
+namespace detail {
+
+// The lookup of the bytes of key into value, or no value when the map holds no
+// such key (enoent).
+template <class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+[[nodiscard]] ::foundation::core::Result<bool, ::foundation::os::Errno>
+lookup_element_(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> map, ::foundation::core::View<std::byte const> key,
+                ::foundation::core::View<std::byte const> value) noexcept {
+    CRUCIBLE_TRY(descriptor, descriptor_word_(map));
+    MapElementAttributes attributes{
+        .map_fd = descriptor, .key = address_of_bytes_(key), .value = address_of_bytes_(value)};
+    auto const call = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    using Found = ::foundation::core::Result<bool, ::foundation::os::Errno>;
+    return issue_command_(call, kMapLookupElement, bytes_of_(attributes))
+        .match([](::foundation::core::Unit) noexcept -> Found { return true; },
+               [](::foundation::os::Errno error) noexcept -> Found {
+                   if (error == ::foundation::os::Errno::enoent) return false;
+                   return ::foundation::core::err(error);
+               });
+}
+
+// The update of the bytes of key with the bytes of value.
+template <class Kind, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+update_element_(Ctx const& ctx, ::fixy::os::HandleRef<Kind, Rights> map, ::foundation::core::View<std::byte const> key,
+                ::foundation::core::View<std::byte const> value, UpdateFlag flag) noexcept {
+    CRUCIBLE_TRY(descriptor, descriptor_word_(map));
+    MapElementAttributes attributes{.map_fd = descriptor,
+                                    .key = address_of_bytes_(key),
+                                    .value = address_of_bytes_(value),
+                                    .flags = std::to_underlying(flag)};
+    auto const call = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return issue_command_(call, kMapUpdateElement, bytes_of_(attributes));
+}
+
+}  // namespace detail
+
+// The value of key in a typed map, or no value when the map holds no such key.
+// The kernel copies the value into the result.
+template <MapEntry Key, MapEntry Value, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::read>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Option<Value>, ::foundation::os::Errno>
+lookup_bpf_map(Ctx const& ctx, MapRef<Key, Value, Rights> map, Key const& key) noexcept {
+    Value value{};
+    CRUCIBLE_TRY(is_found, detail::lookup_element_(ctx, map, detail::bytes_of_(key), detail::bytes_of_(value)));
+    if (!is_found) return ::foundation::core::Option<Value>{};
+    return ::foundation::core::some(value);
+}
+
+// Writes value at key in a typed map.
+template <MapEntry Key, MapEntry Value, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::write>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+update_bpf_map(Ctx const& ctx, MapRef<Key, Value, Rights> map, Key const& key, Value const& value,
+               UpdateFlag flag = UpdateFlag::any) noexcept {
+    return detail::update_element_(ctx, map, detail::bytes_of_(key), detail::bytes_of_(value), flag);
+}
+
+// Writes the bytes value at the bytes key in a map of bytes, such as the first
+// value of a data section of an object.  The kernel reads as many bytes as the
+// sizes of the map, so a run of another size gives einval and no call.
+template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::write>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+update_bpf_map_bytes(Ctx const& ctx, UntypedMapRef<Rights> map, UntypedMapShape const& shape,
+                     ::foundation::core::View<std::byte const> key, ::foundation::core::View<std::byte const> value,
+                     UpdateFlag flag = UpdateFlag::any) noexcept {
+    if (key.size() != shape.key_bytes.raw() || value.size() != shape.value_bytes.raw()) {
+        return ::foundation::core::err(::foundation::os::Errno::einval);
+    }
+    return detail::update_element_(ctx, map, key, value, flag);
+}
+
+// Ends each write of the process to a map.  The programs of the map keep their
+// writes unless the map has the flag read_only_program.
+template <class Key, class Value, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::write>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+freeze_bpf_map(Ctx const& ctx, MapRef<Key, Value, Rights> map) noexcept {
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(map));
+    detail::MapFreezeAttributes attributes{.map_fd = descriptor};
+    auto const call = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    return detail::issue_command_(call, detail::kMapFreeze, detail::bytes_of_(attributes));
+}
+
+// The context of a run of a syscall program: a record that the kernel copies
+// as bytes, of at most 65535 bytes, the limit of the kernel.
+template <class T>
+concept RunContext = MapEntry<T> && (sizeof(T) <= 65535);
+
+// Runs a syscall program one time with context as its context, and gives the
+// value of its return.  The kernel copies the context back into context, so
+// the program gives values to the process through it.  The kernel refuses a
+// run of each other program type with einval.
+template <RunContext Context, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfAttach<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<RunResult, ::foundation::os::Errno>
+run_bpf_program(Ctx const& ctx, ProgramRef<Rights> program, Context& context) noexcept {
+    CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
+    detail::TestRunAttributes attributes{.prog_fd = descriptor,
+                                         .ctx_size_in = std::uint32_t{sizeof(Context)},
+                                         .ctx_in = detail::address_of_bytes_(detail::bytes_of_(context))};
+    auto const call = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
+    CRUCIBLE_TRY(done, detail::issue_command_(call, detail::kProgramTestRun, detail::bytes_of_(attributes)));
+    static_cast<void>(done);
+    return RunResult{.returned = attributes.retval};
+}
+
+}  // namespace fixy::bpf

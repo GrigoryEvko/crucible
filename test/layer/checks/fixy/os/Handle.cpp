@@ -167,7 +167,7 @@ inline constexpr bool duplicates = CtxFitsDuplicate<CtxT, Kind, kEachCall, Fewer
 
 // The row of each kind states what its duplicate shares.
 consteval SharedState shared_state_of(std::meta::info kind) { return kind_table[kind_row_of_(kind)].shared; }
-static_assert(kind_count == 10, "a new row has a pin of its shared state below");
+static_assert(kind_count == 14, "a new row has a pin of its shared state below");
 static_assert(shared_state_of(^^kind::File) == SharedState::position
               && shared_state_of(^^kind::CharacterDevice) == SharedState::position
               && shared_state_of(^^kind::Directory) == SharedState::position
@@ -178,6 +178,12 @@ static_assert(shared_state_of(^^kind::Socket) == SharedState::socket);
 static_assert(shared_state_of(^^kind::PtpClock) == SharedState::none);
 static_assert(shared_state_of(^^kind::PerfEvent) == SharedState::owned
               && shared_state_of(^^kind::IoRing) == SharedState::owned);
+// A BPF object gives no duplicate: the kernel counts the references of a map
+// and of a program, and the end of a link ends its attach.
+static_assert(shared_state_of(^^kind::BpfMap) == SharedState::owned
+              && shared_state_of(^^kind::BpfProgram) == SharedState::owned
+              && shared_state_of(^^kind::BpfLink) == SharedState::owned
+              && shared_state_of(^^kind::BpfTypeInfo) == SharedState::owned);
 
 // The write of a socket can raise SIGPIPE, so a door of a write blocks the
 // signal for it.  The write of each other kind raises none.  A row that
@@ -191,7 +197,11 @@ static_assert(pipe_signal_of_(^^kind::File) == PipeSignal::raises_none
               && pipe_signal_of_(^^kind::IoRing) == PipeSignal::raises_none
               && pipe_signal_of_(^^kind::SealedMemory) == PipeSignal::raises_none
               && pipe_signal_of_(^^kind::VerityFile) == PipeSignal::raises_none
-              && pipe_signal_of_(^^kind::ImmutableMemory) == PipeSignal::raises_none);
+              && pipe_signal_of_(^^kind::ImmutableMemory) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::BpfMap) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::BpfProgram) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::BpfLink) == PipeSignal::raises_none
+              && pipe_signal_of_(^^kind::BpfTypeInfo) == PipeSignal::raises_none);
 static_assert(KindRow{}.pipe_signal == PipeSignal::can_raise);
 
 // A duplicate of a message socket and of a PTP clock holds each right of its

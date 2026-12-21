@@ -424,6 +424,8 @@ constexpr long kNoCall = -1;
             return __NR_gettid;
         case Syscall::perf_event_open:
             return __NR_perf_event_open;
+        case Syscall::bpf:
+            return __NR_bpf;
         case Syscall::openat2:
             return __NR_openat2;
         case Syscall::socket:
@@ -713,7 +715,8 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield and wait4 came before 2.6.0.
+// 4.14.  sched_yield and wait4 came before 2.6.0.  bpf came in 3.18, and the
+// release of each command and flag of the bpf door is a row of flag_floor.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -759,6 +762,9 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
             break;
         case Syscall::renameat2:
             added = KernelVersion{3, 15, 0};
+            break;
+        case Syscall::bpf:
+            added = KernelVersion{3, 18, 0};
             break;
         case Syscall::memfd_create:
         case Syscall::fcntl:
@@ -847,14 +853,14 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // that refuses an existing target, copy_file_range the copy between two
 // files, io_uring_setup the ring of io_uring, sched_setattr and sched_getattr
 // the scheduling attributes, mlock2 the lock of a page when it faults in,
-// perf_event_open a perf event, and membarrier the heavy side of an
-// asymmetric fence, whose caller takes a fenced light side when the process
-// cannot register.  The door gives the error enosys of an older kernel to
-// its caller.
+// perf_event_open a perf event, bpf a BPF object, and membarrier the heavy
+// side of an asymmetric fence, whose caller takes a fenced light side when
+// the process cannot register.  The door gives the error enosys of an older
+// kernel to its caller.
 [[nodiscard]] constexpr bool is_feature_call(Syscall call) noexcept {
     return call == Syscall::renameat2 || call == Syscall::copy_file_range || call == Syscall::io_uring_setup
         || call == Syscall::sched_setattr || call == Syscall::sched_getattr || call == Syscall::mlock2
-        || call == Syscall::perf_event_open || call == Syscall::membarrier;
+        || call == Syscall::perf_event_open || call == Syscall::bpf || call == Syscall::membarrier;
 }
 
 // True when the door of the call falls back to other calls on an older

@@ -158,10 +158,11 @@
 //
 // Doors
 //   The constructor of a Handle from a descriptor is private.  Its friends
-//   are the door classes that make the open, socket, perf_event_open, PTP open
-//   and duplicate calls, and each door admits only its gated mints.  The
-//   constructor takes an OpenedDescriptor of fixy/os/Fd.h, so each number of
-//   a Handle has a generation and a file of the type of its kind.  The doors
+//   are the door classes that make the open, socket, perf_event_open, PTP
+//   open, bpf and duplicate calls, and each door admits only its gated
+//   mints.  The constructor takes an OpenedDescriptor of fixy/os/Fd.h, so
+//   each number of a Handle has a generation and a file of the type of its
+//   kind.  The doors
 //   of the base read the descriptor of a borrow, and an owner reads the
 //   descriptor of its own Handle, through detail::HandleDoor.  A use of a
 //   namespace detail outside the base is a finding of the quarantine plugin.
@@ -216,6 +217,10 @@ namespace fixy::io {
 class IoRingDoor;
 }  // namespace fixy::io
 
+namespace fixy::bpf {
+class BpfDoor;
+}  // namespace fixy::bpf
+
 namespace fixy::os {
 
 class DuplicateDoor;
@@ -240,6 +245,9 @@ enum class RightSet : std::uint64_t {
     // of the directory and not the offset of the handle, so a duplicate of a
     // directory can hold the right.
     list = std::uint64_t{1} << 11U,
+    // The attach of a BPF program to an event of the kernel, and a run of it
+    // (fixy/os/Bpf.h).
+    attach = std::uint64_t{1} << 12U,
     ioctl_ptp = std::uint64_t{1} << 32U,
     ioctl_socket = std::uint64_t{1} << 33U,
     ioctl_perf = std::uint64_t{1} << 34U,
@@ -291,6 +299,18 @@ struct VerityFile final {};
 // A memory file with the seals of each write and each change of its size,
 // whose bytes and size never change (mint_immutable_memory of fixy/os/Fs.h).
 struct ImmutableMemory final {};
+// A BPF map whose keys are of the type Key and whose values are of the type
+// Value (fixy/os/Bpf.h).  A map of the key and the value UntypedEntry holds
+// bytes of the sizes of its make.
+template <class Key, class Value>
+struct BpfMap final {};
+// A loaded BPF program.
+struct BpfProgram final {};
+// The attach of a BPF program to an event: the program runs at each event
+// while the link is open.
+struct BpfLink final {};
+// The type records of a BPF object, which the kernel checks at the load (BTF).
+struct BpfTypeInfo final {};
 }  // namespace kind
 
 namespace detail {
@@ -349,6 +369,10 @@ inline constexpr KindRow kind_table[] = {
     {^^kind::SealedMemory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
     {^^kind::VerityFile, ::fixy::fs::OpenedType::verity_file, SharedState::position, PipeSignal::raises_none},
     {^^kind::ImmutableMemory, ::fixy::fs::OpenedType::of_call, SharedState::position, PipeSignal::raises_none},
+    {^^kind::BpfMap, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
+    {^^kind::BpfProgram, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
+    {^^kind::BpfLink, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
+    {^^kind::BpfTypeInfo, ::fixy::fs::OpenedType::of_call, SharedState::owned, PipeSignal::raises_none},
 };
 inline constexpr std::size_t kind_count = sizeof kind_table / sizeof kind_table[0];
 
@@ -677,6 +701,7 @@ class [[nodiscard]][[= ::foundation::transfer::thread_bound{}]][[= ::foundation:
     friend class ::fixy::time::PtpDeviceDoor;
     friend class ::fixy::perf::PerfEventDoor;
     friend class ::fixy::io::IoRingDoor;
+    friend class ::fixy::bpf::BpfDoor;
     friend class DuplicateDoor;
     friend struct detail::HandleDoor;
 

@@ -9275,6 +9275,52 @@ fixy_neg_compile_test(neg_net_foreign_socket_on_a_second_thread
   "the body captures .shared. \\(field __shared, type const fixy::net::ForeignSocketRef<fixy::net::socket_kind::TcpStream"
   "The value moves to another thread, and its type is not Sendable")
 
+# The bpf door: the words and the records of the door against <linux/bpf.h>,
+# and the makes of type records, maps and programs, a freeze, a refusal of
+# the verifier and a run.  The makes need CAP_BPF, and a process without it
+# prints one skip line for them.  The label bpf runs the test through
+# crucible-caps in loop nightly.
+fixy_test(test_os_bpf)
+set_property(TEST test_os_bpf APPEND PROPERTY LABELS bpf)
+# Each mint of the bpf door needs a context that admits the row of the bpf
+# syscall atom, IO and Block.  A load takes a log of at least kMinimumLogBytes
+# characters, a typed map takes entries whose each bit pattern is a value, an
+# attach takes a borrow with the right attach, and a lookup takes a key of the
+# type of the map.
+fixy_neg_compile_test(neg_os_bpf_type_info_ctx_lacks_block
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_type_info_log_too_small
+  "no matching function for call"
+  "the expression .Capacity >= fixy::bpf::kMinimumLogBytes .with Capacity = 64.. evaluated to .false.")
+fixy_neg_compile_test(neg_os_bpf_map_ctx_lacks_io
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_map_value_of_a_bool
+  "no matching function for call"
+  "required for the satisfaction of .MapEntry<Value>. .with Value = bool.")
+fixy_neg_compile_test(neg_os_bpf_untyped_map_ctx_lacks_block
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_untyped_map_ctx_lacks_io
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_program_ctx_lacks_io
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_program_log_too_small
+  "no matching function for call"
+  "the expression .Capacity >= fixy::bpf::kMinimumLogBytes .with Capacity = 127.. evaluated to .false.")
+fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_ctx_lacks_block
+  "no matching function for call"
+  "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
+fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_without_attach
+  "no matching function for call"
+  "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::attach>.")
+fixy_neg_compile_test(neg_os_bpf_lookup_with_a_key_of_another_type
+  "no matching function for call"
+  "deduced conflicting types for parameter .const Key.")
+
 # The perf event mint and the identity reads.  The first fixture is a
 # context without Block, and the second a context without IO: the row of
 # the perf_event_open syscall atom demands the two.  Each second regex holds

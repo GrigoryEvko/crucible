@@ -168,6 +168,10 @@ enum class Syscall : std::uint8_t {
     prctl,
     gettid,
     perf_event_open,
+    // The calls of a BPF object of the bpf door (fixy/os/Bpf.h): the make of a
+    // map, of a type record and of a program, the read and the write of a map,
+    // and the attach and the run of a program.
+    bpf,
     openat2,
     socket,
     pipe2,

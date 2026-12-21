@@ -279,6 +279,10 @@ that the axis does not apply to the row.
 | `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, foundation::core::ByteCount)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_affinity` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bounded_sleep` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
+| `mint_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_bpf_program` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_bpf_raw_tracepoint_link` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_bpf_type_info` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_character_device_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_clock_reader` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 9 |
 | `mint_duplicate` | `include/fixy/os/Handle.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
@@ -322,6 +326,7 @@ that the axis does not apply to the row.
 | `mint_thread_name` | `include/fixy/os/ThreadName.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_timing_sink` | `include/fixy/os/TimingSink.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_tsc_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
+| `mint_untyped_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_verity_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 
 ## include/fixy/session/
@@ -496,4 +501,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 246 | 97 | 145 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 251 | 102 | 145 | 4 | 0 | 0 |

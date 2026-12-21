@@ -18,8 +18,9 @@
 //   for the ring of io_uring, sched_setattr and sched_getattr for the
 //   scheduling attributes of fixy/os/Sched.h, mlock2 for the lock of a page
 //   when it faults in (fixy/os/Pages.h), perf_event_open for a perf
-//   event of fixy/os/PerfEvent.h, and membarrier for the heavy side of an
-//   asymmetric fence of fixy/os/Membarrier.h.  Its door gives the error enosys
+//   event of fixy/os/PerfEvent.h, bpf for a BPF object of fixy/os/Bpf.h,
+//   and membarrier for the heavy side of an asymmetric fence of
+//   fixy/os/Membarrier.h.  Its door gives the error enosys
 //   of an older kernel to its caller in the Result of the door.  An older
 //   kernel then refuses the feature and not the process, so the minimum does
 //   not count the release of a feature call.  A kernel with no perf events
@@ -235,6 +236,27 @@ enum class KernelFlag : std::uint8_t {
     // takes and gives a slot of a ring of records (the ring ticket of
     // fixy/os/OwnedMmap.h).  The load of the program passes them.
     bpf_atomics,
+    // The commands of the bpf door of fixy/os/Bpf.h that make a map and a
+    // program and that read and write a map, and the map types of the door.
+    bpf_objects,
+    // BPF_BTF_LOAD of the type records of a BPF object.
+    bpf_type_info,
+    // BPF_RAW_TRACEPOINT_OPEN of the attach of a raw tracepoint program.
+    bpf_raw_tracepoint,
+    // BPF_PROG_TEST_RUN of the run of a program.
+    bpf_test_run,
+    // BPF_MAP_FREEZE and BPF_F_RDONLY_PROG of a map that no program and no
+    // process writes after its load, such as the read-only data of an object.
+    bpf_map_freeze,
+    // BPF_F_MMAPABLE of an array map that the process maps.
+    bpf_mappable_map,
+    // The program types of the door other than tracing and syscall.
+    bpf_event_programs,
+    // BPF_PROG_TYPE_TRACING with the attach type BPF_TRACE_RAW_TP, the
+    // program of a tracepoint with BTF types.
+    bpf_tracing_program,
+    // BPF_PROG_TYPE_SYSCALL, a program that only a run of the process starts.
+    bpf_syscall_program,
     // MFD_CLOEXEC and MFD_ALLOW_SEALING of the sealed memory of fixy/os/Fs.h,
     // and the seals of its F_ADD_SEALS.
     memory_file_seals,
@@ -567,6 +589,62 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
                              .word = "BPF_CMPXCHG, BPF_XCHG",
                              .fallback = "The kernel refuses the load of the program. The loader reports that the "
                                          "ring of the program is unavailable, and the process has no such ring."};
+        case KernelFlag::bpf_objects:
+            return FlagFloor{.release = {4, 10, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_MAP_CREATE, BPF_MAP_LOOKUP_ELEM, BPF_MAP_UPDATE_ELEM, BPF_PROG_LOAD, "
+                                     "BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_PERCPU_HASH, "
+                                     "BPF_MAP_TYPE_PERCPU_ARRAY, BPF_MAP_TYPE_STACK_TRACE, BPF_MAP_TYPE_LRU_HASH",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable, and the process has no such facade."};
+        case KernelFlag::bpf_type_info:
+            return FlagFloor{.release = {4, 18, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_BTF_LOAD",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_raw_tracepoint:
+            return FlagFloor{.release = {4, 17, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_RAW_TRACEPOINT_OPEN",
+                             .fallback = "The bpf door gives the error of the kernel. The program does not attach."};
+        case KernelFlag::bpf_test_run:
+            return FlagFloor{.release = {4, 12, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_PROG_TEST_RUN",
+                             .fallback = "The bpf door gives the error of the kernel. The caller reads no value of "
+                                         "the program."};
+        case KernelFlag::bpf_map_freeze:
+            return FlagFloor{.release = {5, 2, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_MAP_FREEZE, BPF_F_RDONLY_PROG",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_mappable_map:
+            return FlagFloor{.release = {5, 5, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_F_MMAPABLE",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_event_programs:
+            return FlagFloor{.release = {4, 17, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_PROG_TYPE_TRACEPOINT, BPF_PROG_TYPE_PERF_EVENT, BPF_PROG_TYPE_XDP, "
+                                     "BPF_PROG_TYPE_SCHED_CLS, BPF_PROG_TYPE_SOCK_OPS, BPF_PROG_TYPE_SK_MSG",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_tracing_program:
+            return FlagFloor{.release = {5, 5, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_syscall_program:
+            return FlagFloor{.release = {5, 14, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_PROG_TYPE_SYSCALL",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
         case KernelFlag::memory_file_seals:
             return FlagFloor{
                 .release = {3, 17, 0}, .need = FlagNeed::each_call, .word = "MFD_ALLOW_SEALING, F_ADD_SEALS"};
