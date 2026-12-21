@@ -92,8 +92,22 @@ The instruction count
     gives None.  The function gives None also when the kernel or a seccomp
     filter refuses perf_event_open (a container, a virtual machine with no
     hardware counter), when the architecture is not in PERF_EVENT_OPEN, and
-    when the environment sets CRUCIBLE_COUNT_INSTRUCTIONS to 0.  A count is
-    exact or absent.
+    when the environment sets CRUCIBLE_COUNT_INSTRUCTIONS to 0.
+
+A lost count
+    The counter of a KVM guest can lose a part of a count with no sign: the
+    counter tells that it ran for the full time that it was on, and the count
+    is lower than the work of the run.  The loss was about 0.4 G each time in
+    the landing gate, 130 to 160 ms of a compile: in run-005084 the first
+    compile of test/compile_cost/check_door_cost.py counted 0.38 G (8.6 %)
+    less than in each other run, with the same object file, and a parse of
+    utils/tools/quarantine/moved_use_growth_test.py lost 0.38 G in run-004989.
+    No loss gave a count above the work.  A row of a step budget, such as
+    step-cost, judges a count of 65 G or more with a noise of 8 %, so a loss
+    of about 1 % at most cannot write a row that an honest build crosses.  A
+    check of a small count or of a small difference of counts can turn on one
+    loss, so such a check counts each run through stable_count(): the run
+    repeats until two of its counts agree, and the count is the larger one.
 
 A compile through ccache
     On a miss, ccache runs the preprocessor and then the compiler.  On a hit,
@@ -233,7 +247,7 @@ import time
 # The names are only for the types, and a step meter does not pay the import of typing.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from typing import Protocol
 
     class Supervisor(Protocol):
@@ -272,6 +286,15 @@ CI_DEMOTION =("The step demoted this time error to a warning on a CI runner (GIT
 SCHEDSTAT_FILE = "/proc/self/schedstat"
 # CRUCIBLE_COUNT_INSTRUCTIONS=0 opens no instruction counter, as on a host with no counter.
 INSTRUCTIONS_ENV = "CRUCIBLE_COUNT_INSTRUCTIONS"
+# Two counts of one run agree when they differ by at most this part of the larger one, or by at most
+# COUNT_AGREEMENT_FLOOR instructions (a lost count).  On 2026-12-21, 74 compiles of the probe of check_door_cost.py
+# alone and in a loaded suite spread by at most 0.06 %, 2.6 M instructions.  The noise of a small count is near a
+# fixed number of instructions: five parses of 0.38 G of moved_use_growth_test.py spread by 2.8 M (0.73 %).  A lost
+# count was about 380 M instructions each time.
+COUNT_AGREEMENT = 0.001
+COUNT_AGREEMENT_FLOOR = 10_000_000
+# The most runs of one stable count (a lost count).
+STABLE_COUNT_RUNS = 6
 # The number of the system call perf_event_open on each architecture of the tree.
 PERF_EVENT_OPEN = {"x86_64": 298, "aarch64": 241}
 # The fields of struct perf_event_attr that the counter sets, in the layout of
@@ -500,6 +523,41 @@ def read_instruction_counter(descriptor: int) -> int | None:
         return None
     value, enabled, running = (int.from_bytes(data[start:start + 8], "little") for start in (0, 8, 16))
     return value if running == enabled else None
+
+
+def stable_count(count_once: Callable[[], int | None]) -> tuple[int | None, tuple[int, ...]]:
+    """Run count_once until two of its counts agree, and give the larger of the two (a lost count).
+
+    A lost count is only lower than the work of its run, so the run repeats
+    until its two largest counts differ by at most COUNT_AGREEMENT of the
+    larger one or by COUNT_AGREEMENT_FLOOR instructions, and the stable
+    count is that larger one.  A row of a step
+    budget needs no stable count: its noise of 8 % holds a loss of about
+    1 % at most.  Each check of a small count, or of a small difference of
+    two counts, such as the cost of one call of a door or the plugin part
+    of a parse, takes the stable count of each run that it counts.
+
+    Args:
+        count_once: One counted run, which gives its count, or None on a host with no exact counter.  It raises the
+            error of a run that fails
+
+    Returns:
+        The stable count and the counts of the runs.  The count is None with no counts on a host with no exact
+        counter, and None with STABLE_COUNT_RUNS counts when no two of them agree
+
+    Complexity: two runs when the first two agree, and STABLE_COUNT_RUNS runs at most.
+    """
+    counts: list[int] = []
+    for _ in range(STABLE_COUNT_RUNS):
+        count = count_once()
+        if count is None:
+            return None, tuple(counts)
+        counts.append(count)
+        if len(counts) >= 2:
+            low, high = sorted(counts)[-2:]
+            if high - low <= max(COUNT_AGREEMENT * high, COUNT_AGREEMENT_FLOOR):
+                return high, tuple(counts)
+    return None, tuple(counts)
 
 
 def measure(command: list[str], environment: dict[str, str] | None = None, cpu_limit_s: float | None = None,

@@ -90,11 +90,6 @@ PLAIN_DROPPED = ("-fsanitize=", "-fno-sanitize-recover", "-D_GLIBCXX_ASSERTIONS"
                  "-DNDEBUG", "-UNDEBUG", "-fcontract-evaluation-semantic=", "-DCRUCIBLE_CONTRACT_SEMANTIC_IGNORE",
                  LIMIT_PREFIX)
 PLAIN_ADDED = "-D_GLIBCXX_NO_ASSERTIONS"
-# Two counts of one compile agree when they differ by at most this part of the larger one (the stable count).  On
-# 2026-12-21, 74 compiles of the probe of check_door_cost.py alone and in a loaded suite spread by at most 0.06 %.
-AGREEMENT = 0.001
-# The most compiles of one stable count (the stable count).
-MAX_COUNTED_COMPILES = 6
 
 
 def reference_command(build: Path) -> tuple[list[str], str, str] | None:
@@ -148,38 +143,43 @@ def counted_compile(command: list[str], directory: str) -> tuple[int | None, str
 CountOf = Callable[[list[str], str], tuple[int | None, str]]
 
 
-def stable_count(command: list[str], directory: str, count_of: CountOf = counted_compile) -> tuple[int | None, str]:
-    """Run one compile until two of its counts agree, and give the larger of the two (the stable count).
+class CompileFailure(Exception):
+    """A counted compile of a stable count that fails, with the error output of the compile (the stable count)."""
 
-    The counter of a KVM guest can lose counts with no sign: the counter
-    tells that it ran for each moment that it was on, and the count is
-    lower than the work.  In the land run-005084, the first compile of
-    check_door_cost.py counted 0.38 G (8.6 %) less than in each other run,
-    with the same object file, so each cost of one call rose by the same
-    0.012 G.  A lost count is only lower than the work, so the compile runs
-    until its two largest counts differ by at most AGREEMENT of the larger
-    one, and the stable count is that larger one.  count_of is the count of
-    one compile, counted_compile() by default.
+
+def stable_count(command: list[str], directory: str, count_of: CountOf = counted_compile) -> tuple[int | None, str]:
+    """Count one compile through stable_count() of assay.core.meter, and give the count and an error (the stable count).
+
+    The counter of a KVM guest can lose a part of a count with no sign (a
+    lost count of assay.core.meter), and a check of a small difference of
+    counts turns on one loss.  count_of is the count of one compile,
+    counted_compile() by default.
 
     Returns:
         The count and "", the count -1 and the error of a compile that fails,
         None and "" on a host with no exact counter, or None and the counts
-        when MAX_COUNTED_COMPILES compiles hold no two that agree
+        when the compiles hold no two counts that agree
 
-    Complexity: two compiles when the first two agree, and at most
-    MAX_COUNTED_COMPILES compiles.
+    Complexity: two compiles when the first two agree, and STABLE_COUNT_RUNS
+    of assay.core.meter at most.
     """
-    counts: list[int] = []
-    for _ in range(MAX_COUNTED_COMPILES):
+    from assay.core import meter
+
+    def count_once() -> int | None:
+        """Count one compile, and raise CompileFailure for a compile that fails."""
         count, error = count_of(command, directory)
-        if count is None or count < 0:
-            return count, error
-        counts.append(count)
-        if len(counts) >= 2:
-            low, high = sorted(counts)[-2:]
-            if high - low <= AGREEMENT * high:
-                return high, ""
-    return None, f"no two of {len(counts)} counts agree within {AGREEMENT:.1%}: {counts}"
+        if count is not None and count < 0:
+            raise CompileFailure(error)
+        return count
+
+    try:
+        count, counts = meter.stable_count(count_once)
+    except CompileFailure as failure:
+        return -1, str(failure)
+    if count is None and counts:
+        return None, (f"no two of {len(counts)} counts agree within {meter.COUNT_AGREEMENT:.1%} or "
+                      f"{meter.COUNT_AGREEMENT_FLOOR} instructions: {list(counts)}")
+    return count, ""
 
 
 class ProbeError(Exception):

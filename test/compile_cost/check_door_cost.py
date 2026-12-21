@@ -43,10 +43,12 @@ Stable count
     run-005084, the compile with no instantiation counted 0.38 G less than
     its work, so each cost of one call rose by the same 0.012 G, and the
     check failed in the suite and passed alone.  So each count is the stable
-    count of check_ceilings.py: the compile runs until two of its counts
-    agree within AGREEMENT, and the count is the larger one.  A lost count
-    then costs one more compile and no false verdict.  Counts that do not
-    agree in MAX_COUNTED_COMPILES compiles give the exit SKIPPED.
+    count of check_ceilings.py, through stable_count() of assay.core.meter
+    (a lost count): the compile runs until two of its counts agree within
+    COUNT_AGREEMENT or COUNT_AGREEMENT_FLOOR, and the count is the larger
+    one.  A lost count then costs one more compile and no false verdict.
+    Counts that do not agree in STABLE_COUNT_RUNS compiles give the exit
+    SKIPPED.
 
 Ceilings
     The kind of the build comes from the words of its compile (kind_of).
@@ -80,7 +82,7 @@ compiles nothing.  It checks the kind of the words of each preset, and the
 stable count on scripted counts.  Exit 0 when each door and each nest is at or
 below its ceiling, 1 when one is above it or a compile fails, 2 on a usage
 error, 77 for a skip.  Complexity: 1 + 2 x len(DOORS) + 2 x len(NESTS) stable
-counts at most, each of two compiles, and of MAX_COUNTED_COMPILES at most.
+counts at most, each of two compiles, and of STABLE_COUNT_RUNS at most.
 """
 
 from __future__ import annotations
@@ -172,7 +174,7 @@ STABLE_CASES = (
     ("two counts that agree", (4_462_350_476, 4_462_055_696), 4_462_350_476),
     ("a lost count, then two that agree", (4_078_000_000, 4_462_350_476, 4_462_055_696), 4_462_350_476),
     ("a lost count after the first", (4_462_350_476, 4_078_000_000, 4_462_055_696), 4_462_350_476),
-    ("counts that never agree", (1_000, 2_000, 3_000, 4_000, 5_000, 6_000), None),
+    ("counts that never agree", tuple(4_462_350_476 - step * 50_000_000 for step in range(6)), None),
     ("a host with no exact counter", (None,), None),
     ("a compile that fails", (-1,), -1),
 )
@@ -271,6 +273,7 @@ def scripted_count(counts: tuple[int | None, ...]) -> Callable[[list[str], str],
 
 def selftest() -> int:
     """Check the kind of the compile words of each preset (KIND_CASES) and the stable count (STABLE_CASES)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utils"))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from check_ceilings import stable_count
 
