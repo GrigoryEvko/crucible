@@ -996,11 +996,18 @@ if(CRUCIBLE_HAVE_BPF)
   crucible_test(test_bpf_core_offsets)
   set_tests_properties(test_bpf_core_offsets PROPERTIES SKIP_RETURN_CODE 77)
   # The verifier of the running kernel accepts each object of the gate, with
-  # no attach.  The test skips each object whose rights the process lacks.
-  # It has the label bpf of the smoke tests below.
+  # no attach.  One run loads the objects of one kind of rights, so a skip of
+  # the network objects hides no trace object.  The run with no argument
+  # loads the trace objects.  The runs have the label bpf of the smoke tests
+  # below.
   crucible_test(test_bpf_object_loads)
-  set_property(TEST test_bpf_object_loads APPEND PROPERTY LABELS bpf)
-  set_tests_properties(test_bpf_object_loads PROPERTIES SKIP_RETURN_CODE 77)
+  set(_bpf_load_tests test_bpf_object_loads)
+  foreach(_bpf_rights network steal_time)
+    add_test(NAME test_bpf_object_loads_${_bpf_rights} COMMAND test_bpf_object_loads ${_bpf_rights})
+    list(APPEND _bpf_load_tests test_bpf_object_loads_${_bpf_rights})
+  endforeach()
+  set_property(TEST ${_bpf_load_tests} APPEND PROPERTY LABELS bpf)
+  set_property(TEST ${_bpf_load_tests} PROPERTY SKIP_RETURN_CODE 77)
 endif()
 # warden::DeadlineWatchdog wires SchedSwitch context-
 # switch telemetry into Policy's miss-budget enforcement.  Smoke

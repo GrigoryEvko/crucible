@@ -11,10 +11,16 @@
 //   * steal time: the syscall program of steal_clock names the record
 //     steal_time, which only the kernel of a KVM guest whose host shares
 //     steal time has.
-// Each object whose rights the process holds must load, and a refused load
-// fails the test.  The test prints one skip line for each other object.  So
-// the gate, with no capabilities, skips each object.  The launcher
-// crucible-caps loads the trace objects, and root loads each object.
+//
+// ctest runs the binary one time for each of these rights, because one exit
+// code cannot say that a part of the objects loaded.  The argument names the
+// rights, and no argument names trace.  Each object of the run must load, and
+// a refused load fails the test.  When the process lacks the rights of the
+// run, the test prints the name of each object that it does not load, and it
+// ends with the exit code of a skip (skipped_test.h).  So a pass says that
+// each object of the run loaded.  The gate, with no capabilities, skips the
+// three runs.  The launcher crucible-caps gives no CAP_NET_ADMIN, so it loads
+// the trace objects and skips the network run.  Root loads each object.
 // SenseHub v2 is not in the list, because no configuration of the gate
 // compiles it.
 
@@ -27,8 +33,11 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Args.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Hypervisor.h>
+
+#include <utility>
 
 namespace {
 
@@ -50,11 +59,14 @@ struct HeldRights {
     bool has_steal_time = false;
 };
 
-// The count of the objects of each outcome.
+// The objects of one run: the rights that the run loads, and the count of the
+// objects of each outcome.  An object of other rights is of another run.
 struct LoadCounts {
+    LoadRights rights = LoadRights::trace;
     std::size_t loaded = 0;
     std::size_t skipped = 0;
     std::size_t refused = 0;
+    std::size_t of_another_run = 0;
 };
 
 // True on a KVM guest whose host shares steal time.  The facts of a
@@ -97,6 +109,10 @@ struct LoadCounts {
 // number of the kernel.
 void load_object(LoadCounts& counts, HeldRights const& held, detail::ForeignName name, detail::ForeignBytes bytes,
                  LoadRights rights) noexcept {
+    if (rights != counts.rights) {
+        ++counts.of_another_run;
+        return;
+    }
     bool const is_skipped = skip_reason(held, rights)
                                 .match(
                                     [&name](::fixy::TextView reason) noexcept {
@@ -197,22 +213,36 @@ void load_continuous_monitoring_stubs(LoadCounts& counts, HeldRights const& held
                 detail::cog_offload_cap_probe_bpf_object(), LoadRights::trace);
 }
 
+// The rights that the first argument names, trace with no argument, or no
+// value for another word.
+[[nodiscard]] ::fixy::Option<LoadRights> rights_of_the_run() noexcept {
+    ::fixy::CText const argument = ::fixy::os::args().get(1).value_or(::fixy::CText{"trace"});
+    ::fixy::TextView const word = argument.view();
+    if (word == ::fixy::TextView{"trace"}) return ::fixy::some(LoadRights::trace);
+    if (word == ::fixy::TextView{"network"}) return ::fixy::some(LoadRights::network);
+    if (word == ::fixy::TextView{"steal_time"}) return ::fixy::some(LoadRights::steal_time);
+    return ::fixy::none;
+}
+
 }  // namespace
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_bpf_object_loads:\n");
+    ::fixy::Option<LoadRights> rights = rights_of_the_run();
+    if (rights.is_none()) {
+        ::fixy::report(::fixy::Sink::Err, "the argument is trace, network or steal_time\n");
+        return 1;
+    }
     HeldRights const held = read_held_rights();
-    LoadCounts counts{};
+    LoadCounts counts{.rights = std::move(rights).expect("the argument names the rights")};
     load_perf_programs(counts, held);
     load_continuous_monitoring_stubs(counts, held);
     ::fixy::report(::fixy::Sink::Out, "test_bpf_object_loads: {} loaded, {} skipped, {} refused\n", counts.loaded,
                    counts.skipped, counts.refused);
-    CRUCIBLE_TEST_ASSERT(kTest, counts.loaded + counts.skipped + counts.refused == 35);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.loaded + counts.skipped + counts.refused + counts.of_another_run == 35);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.of_another_run != 35);
     CRUCIBLE_TEST_ASSERT(kTest, counts.refused == 0);
-    // A process that can load no object ran no part of the test.  A process
-    // with a part of the rights loads a part of the objects, and the line of
-    // the counts gives the rest.
-    if (counts.loaded == 0) return crucible::test::kSkippedExit;
+    if (counts.skipped != 0) return crucible::test::kSkippedExit;
     ::fixy::check::pass(kTest, "test_bpf_object_loads: all PASSED\n");
     return 0;
 }
