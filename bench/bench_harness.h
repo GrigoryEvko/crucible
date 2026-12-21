@@ -491,8 +491,15 @@ public:
         return static_cast<double>(cycles) * ns_per_cycle();
     }
 
+    // The least positive step of the TSC between two reads, in ticks.  A
+    // TSC that counts from a slower reference steps by more than one tick,
+    // such as 22 ticks for each 10 ns, so the time of a sample of a batch
+    // moves on a grid of that step over the calls of the batch.
+    [[nodiscard, gnu::pure]] static uint64_t grain_cycles() noexcept { return instance().grain_cycles_; }
+
 private:
-    Timer() noexcept : ns_per_cycle_{calibrate_()}, overhead_cycles_{measure_overhead_()} {}
+    Timer() noexcept
+        : ns_per_cycle_{calibrate_()}, overhead_cycles_{measure_overhead_()}, grain_cycles_{measure_grain_()} {}
 
     [[nodiscard]] static Timer& instance() noexcept {
         static Timer t;
@@ -539,8 +546,20 @@ private:
         return best;
     }
 
+    // The least positive difference of two reads of the TSC in a row.
+    [[nodiscard]] static uint64_t measure_grain_() noexcept {
+        uint64_t best = UINT64_MAX;
+        for (int i = 0; i < 10000; ++i) {
+            const uint64_t t0 = rdtsc_start();
+            const uint64_t t1 = rdtsc_start();
+            if (t1 > t0 && t1 - t0 < best) best = t1 - t0;
+        }
+        return best == UINT64_MAX ? 1 : best;
+    }
+
     double ns_per_cycle_;
     uint64_t overhead_cycles_;
+    uint64_t grain_cycles_;
 };
 
 // ── Environment ────────────────────────────────────────────────
@@ -5420,7 +5439,8 @@ private:
     const double nspc = Timer::ns_per_cycle();
     const auto tsc_khz = static_cast<std::uint64_t>(Timer::tsc_freq_hz() / 1e3);
     ::fixy::report(Sink::Out, "  TSC:       {} kHz\n", tsc_khz);
-    ::fixy::report(Sink::Out, "  RDTSC oh:  {} cycles\n", Timer::overhead_cycles());
+    ::fixy::report(Sink::Out, "  RDTSC oh:  {} cycles, the TSC steps by {}\n", Timer::overhead_cycles(),
+                   Timer::grain_cycles());
     if (nspc <= 0.0) {
         ::fixy::report(Sink::Err, "WARN bench: TSC calibration failed (ns_per_cycle == 0); cycles/op will read 0.\n");
     }

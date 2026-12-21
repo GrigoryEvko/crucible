@@ -56,10 +56,14 @@
 //   p50 in cycles of that clock.  With a profile that measured the ladders of
 //   one core, each row prints its floor in ns and in cycles, the working set
 //   of its point of the ladders, the clock, and the share of the floor in the
-//   p50 of each door (the floor of a row, FloorFacts below).  The floor is a
-//   measured column, and the verdict does not read it.  A row whose floor is
-//   above the p50 of a door prints a warning line, and the end gives their
-//   count, because such a floor is wrong.  `bench_memory check` tests the
+//   p50 of each door (the floor of a row, FloorFacts below).  A row whose
+//   floor is above the p50 of a door prints a warning line, and the end gives
+//   their count, because such a floor is wrong.  A floor above the p50 of a
+//   door by more than the noise of the door, the larger of its spread and of
+//   the step of its grid, makes the row miss (is_floor_beaten).  Each door
+//   line gives that step: the least step of the TSC (bench::Timer) over the
+//   calls of a sample, the least change of a p50.  `bench_memory check` tests
+//   the
 //   arithmetic of the floor on fixed ladders, at each point of a ladder and
 //   at two clocks, and prints each floor of the test.
 //
@@ -563,12 +567,14 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
     check_kind<Kind::Compare>(blocks, largest);
 }
 
-// The p50 and the p99 of each round of one door of a row, and its largest
-// time.
+// The p50 and the p99 of each round of one door of a row, its largest time,
+// and the largest step of the grid of a round: the least step of the TSC
+// over the calls of a sample, the least change of a time of the round.
 struct DoorRounds {
     ::fixy::FixedArray<double, kRounds> p50{};
     ::fixy::FixedArray<double, kRounds> p99{};
     double max = 0.0;
+    double step = 0.0;
 };
 
 struct RowRounds {
@@ -583,10 +589,13 @@ struct RowRounds {
     return row.glibc;
 }
 
-void record(DoorRounds& rounds, std::size_t round, bench::Percentiles const& times) noexcept {
-    rounds.p50.set(round_at(round), times.p50);
-    rounds.p99.set(round_at(round), times.p99);
-    if (times.max > rounds.max) rounds.max = times.max;
+void record(DoorRounds& rounds, std::size_t round, bench::Report const& report) noexcept {
+    rounds.p50.set(round_at(round), report.pct.p50);
+    rounds.p99.set(round_at(round), report.pct.p99);
+    if (report.pct.max > rounds.max) rounds.max = report.pct.max;
+    double const step = bench::Timer::to_ns(bench::Timer::grain_cycles())
+                      / static_cast<double>(::fixy::max(std::size_t{1}, report.batch));
+    if (step > rounds.step) rounds.step = step;
 }
 
 [[nodiscard]] bench::Percentiles percentiles_of(::fixy::FixedArray<double, kRounds> const& values) noexcept {
@@ -596,19 +605,21 @@ void record(DoorRounds& rounds, std::size_t round, bench::Percentiles const& tim
     return bench::Percentiles::compute(samples);
 }
 
-// The summary of the rounds of one door (the head comment).
+// The summary of the rounds of one door (the head comment), and the step of
+// its grid (DoorRounds).
 struct DoorSummary {
     double p50 = 0.0;
     double p99 = 0.0;
     double max = 0.0;
     double spread = 0.0;
+    double step = 0.0;
 };
 
 [[nodiscard]] DoorSummary summary_of(DoorRounds const& rounds) noexcept {
     bench::Percentiles const p50 = percentiles_of(rounds.p50);
     bench::Percentiles const p99 = percentiles_of(rounds.p99);
     if (!(p50.min > 0.0)) ::fixy::fatal("bench_memory: a round of a door gave no time");
-    return DoorSummary{p50.p50, p99.p50, rounds.max, p50.max - p50.min};
+    return DoorSummary{p50.p50, p99.p50, rounds.max, p50.max - p50.min, rounds.step};
 }
 
 // The floors of one core in MB/s of the bytes that a stream reads and
@@ -832,6 +843,8 @@ struct MissRow {
     bool is_slow_at_p50 = false;
     bool is_slow_at_p99 = false;
     bool is_below_floor = false;
+    // A door beat the floor of the row by more than its noise (is_floor_beaten).
+    bool is_floor_beaten = false;
 };
 
 inline constexpr std::size_t kRowCount = kKindCount * kSizeCount * kPairCount;
@@ -863,12 +876,20 @@ struct Tallies {
     return candidate > known ? candidate : known;
 }
 
-// The line of one door: its times in ns, and its p50 in cycles of the core
-// at the clock of its count.
+// The line of one door: its times in ns, the step of its grid, and its p50
+// in cycles of the core at the clock of its count.
 void print_door(::fixy::TextView name, DoorSummary const& summary, ::fixy::topology::Megahertz clock) noexcept {
-    bench::print("  {} p50={} p99={} max={} spread={} cyc={}", name, ::fixy::Fixed<2>{summary.p50},
+    bench::print("  {} p50={} p99={} max={} spread={} step={} cyc={}", name, ::fixy::Fixed<2>{summary.p50},
                  ::fixy::Fixed<2>{summary.p99}, ::fixy::Fixed<2>{summary.max}, ::fixy::Fixed<2>{summary.spread},
-                 ::fixy::Fixed<1>{cycles_in(summary.p50, clock)});
+                 ::fixy::Fixed<3>{summary.step}, ::fixy::Fixed<1>{cycles_in(summary.p50, clock)});
+}
+
+// True when a door beats the floor of its row by more than the noise of the
+// door: the larger of its spread and of the step of its grid.  Such a floor
+// is wrong, so the row misses.  A share above 1 within that noise gives only
+// the warning line.
+[[nodiscard]] constexpr bool is_floor_beaten(CallFloor const& floor, DoorSummary const& door) noexcept {
+    return floor.ns > door.p50 + ::fixy::max(door.spread, door.step);
 }
 
 // The line of the floor of a row: its ns, its cycles of the core, the
@@ -918,10 +939,14 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
                      ::fixy::Fixed<0>{rate_of(kind, spot.size, glibc.p50)}, ::fixy::Fixed<0>{floor},
                      ::fixy::Fixed<3>{rate / floor});
     }
-    bool const is_floor_above =
-        is_complete(judge.floor_facts)
-        && print_floor(floor_of_call(judge.floor_facts, kind, spot, is_through_plt, clock), ours, direct, glibc, clock);
-    bool const is_miss = row.is_slow_at_p50 || row.is_slow_at_p99 || row.is_below_floor;
+    bool is_floor_above = false;
+    if (is_complete(judge.floor_facts)) {
+        CallFloor const call_floor = floor_of_call(judge.floor_facts, kind, spot, is_through_plt, clock);
+        is_floor_above = print_floor(call_floor, ours, direct, glibc, clock);
+        row.is_floor_beaten = is_floor_beaten(call_floor, ours) || is_floor_beaten(call_floor, direct)
+                           || is_floor_beaten(call_floor, glibc);
+    }
+    bool const is_miss = row.is_slow_at_p50 || row.is_slow_at_p99 || row.is_below_floor || row.is_floor_beaten;
     bench::print("  {}\n", is_miss ? ::fixy::TextView{"miss"} : ::fixy::TextView{"pass"});
     if (is_floor_above) {
         bench::print("bench_memory: warning: the floor of {} {} B ({},{}) at {} MHz is above the p50 of a door, so "
@@ -960,7 +985,7 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies) {
                 for (std::size_t step = 0; step < kDoorCount; ++step) {
                     Door const door = kDoors.at(door_at((round + step) % kDoorCount));
                     bench::Report const report = measure_door<kind>(door, blocks, spot);
-                    record(rounds_of(rounds, door), round, report.pct);
+                    record(rounds_of(rounds, door), round, report);
                 }
             }
             judge_row(kind, spot, pair, clock, rounds, judge, tallies);
@@ -988,10 +1013,11 @@ void print_tallies(Tallies const& tallies) noexcept {
         }
     }
     for (MissRow const& row : tallies.misses) {
-        bench::print("miss {} {} B ({},{}):{}{}{}\n", name_of(row.kind), row.size, row.pair.target, row.pair.source,
+        bench::print("miss {} {} B ({},{}):{}{}{}{}\n", name_of(row.kind), row.size, row.pair.target, row.pair.source,
                      row.is_slow_at_p50 ? ::fixy::TextView{" p50"} : ::fixy::TextView{""},
                      row.is_slow_at_p99 ? ::fixy::TextView{" p99"} : ::fixy::TextView{""},
-                     row.is_below_floor ? ::fixy::TextView{" floor"} : ::fixy::TextView{""});
+                     row.is_below_floor ? ::fixy::TextView{" floor"} : ::fixy::TextView{""},
+                     row.is_floor_beaten ? ::fixy::TextView{" floor-beaten"} : ::fixy::TextView{""});
     }
     bench::print("bench_memory: {} of {} rows miss\n", misses, rows);
     if (tallies.floors_above != 0) {
@@ -1210,6 +1236,19 @@ void check_floor_arithmetic() noexcept {
                       "true and false",
                       is_above_ours, is_above_glibc, is_above_none);
     }
+    // A door beats a floor of 10 ns past its noise, the larger of its spread
+    // and its step, and a row misses.  A door within its noise gives only the
+    // warning line.
+    bool const is_beaten_past_step = is_floor_beaten(floor, DoorSummary{.p50 = 9.8, .step = 0.1});
+    bool const is_beaten_in_step = is_floor_beaten(floor, DoorSummary{.p50 = 9.95, .step = 0.1});
+    bool const is_beaten_past_spread = is_floor_beaten(floor, DoorSummary{.p50 = 9.5, .spread = 0.4, .step = 0.1});
+    bool const is_beaten_in_spread = is_floor_beaten(floor, DoorSummary{.p50 = 9.7, .spread = 0.4, .step = 0.1});
+    if (!is_beaten_past_step || is_beaten_in_step || !is_beaten_past_spread || is_beaten_in_spread) {
+        ::fixy::fatal("bench_memory: a floor of 10 ns is beaten as {}, {}, {} and {}, not as true, false, true and "
+                      "false",
+                      is_beaten_past_step, is_beaten_in_step, is_beaten_past_spread, is_beaten_in_spread);
+    }
+    bench::print("bench_memory: a floor beaten past the noise of a door makes its row miss\n");
 }
 
 // The facts of the verdict, and their line.  The load of the host facts is a
