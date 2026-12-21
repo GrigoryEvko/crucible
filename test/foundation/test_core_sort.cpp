@@ -301,8 +301,7 @@ void test_sort_stably_agrees_with_the_naive_sort() {
             test_alloc(),
             ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
             [&stream](std::size_t) noexcept { return draw_special_float(stream); });
-        HeapArray<float> expected =
-            ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{values.view()});
+        HeapArray<float> expected = ::foundation::core::mint_heap_array_copy(test_alloc(), values);
         expected =
             ::foundation::core::with_mut(std::move(expected), [](auto run) noexcept { naive_sort(std::move(run)); });
         HeapArray<float> scratch = ::foundation::core::mint_heap_array(
@@ -649,7 +648,7 @@ template <class T>
         HeapArray<T> radix = ::foundation::core::mint_heap_array_with<T>(
             test_alloc(), ::foundation::core::HeapCount<T>::expect_fits(count, "the count of the test fits a layout"),
             [&stream](std::size_t) noexcept { return draw_element<T>(stream); });
-        HeapArray<T> merged = ::foundation::core::mint_heap_array_copy<T>(test_alloc(), View<T const>{radix.view()});
+        HeapArray<T> merged = ::foundation::core::mint_heap_array_copy(test_alloc(), radix);
         HeapArray<T> scratch = ::foundation::core::mint_heap_array(
             test_alloc(), ::foundation::core::HeapCount<T>::expect_fits(count, "the count of the test fits a layout"),
             T{});
@@ -759,9 +758,8 @@ struct KeyedRecord {
 template <class Order, class Comparator>
 [[nodiscard]] std::uint64_t check_order_by_key(HeapArray<KeyedRecord> const& input, Order order,
                                                Comparator comparator) noexcept {
-    View<KeyedRecord const> const source{input.view()};
-    HeapArray<KeyedRecord> by_key = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
-    HeapArray<KeyedRecord> by_comparator = ::foundation::core::mint_heap_array_copy<KeyedRecord>(test_alloc(), source);
+    HeapArray<KeyedRecord> by_key = ::foundation::core::mint_heap_array_copy(test_alloc(), input);
+    HeapArray<KeyedRecord> by_comparator = ::foundation::core::mint_heap_array_copy(test_alloc(), input);
     HeapArray<KeyedRecord> scratch = ::foundation::core::mint_heap_array(
         test_alloc(),
         ::foundation::core::HeapCount<KeyedRecord>::expect_fits(input.size(), "the count of the test fits a layout"),
@@ -896,8 +894,7 @@ void check_runs_of_pattern(std::size_t count, RunPattern pattern, ::crucible::te
             ++position;
             return key;
         });
-    HeapArray<std::uint32_t> keys_by_order =
-        ::foundation::core::mint_heap_array_copy<std::uint32_t>(test_alloc(), View<std::uint32_t const>{keys.view()});
+    HeapArray<std::uint32_t> keys_by_order = ::foundation::core::mint_heap_array_copy(test_alloc(), keys);
     HeapArray<std::uint32_t> key_scratch = ::foundation::core::mint_heap_array(
         test_alloc(),
         ::foundation::core::HeapCount<std::uint32_t>::expect_fits(count, "the count of the test fits a layout"),
@@ -925,8 +922,7 @@ void check_runs_of_pattern(std::size_t count, RunPattern pattern, ::crucible::te
             ++position;
             return value;
         });
-    HeapArray<float> values_by_order =
-        ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{values.view()});
+    HeapArray<float> values_by_order = ::foundation::core::mint_heap_array_copy(test_alloc(), values);
     HeapArray<float> value_scratch = ::foundation::core::mint_heap_array(
         test_alloc(), ::foundation::core::HeapCount<float>::expect_fits(count, "the count of the test fits a layout"),
         0.0f);

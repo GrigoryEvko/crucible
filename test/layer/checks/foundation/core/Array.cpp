@@ -1043,6 +1043,11 @@ static_assert(!std::is_copy_assignable_v<Fresh> && !std::is_move_assignable_v<Fr
 static_assert(!std::is_trivially_destructible_v<Fresh> && std::is_nothrow_destructible_v<Fresh>);
 static_assert(!GivesStorage<Fresh>);
 static_assert(!std::is_constructible_v<Fresh, int*, std::size_t> && !std::is_default_constructible_v<Fresh>);
+static_assert(!std::is_constructible_v<Fresh, int*, ::foundation::core::HeapCount<int, 4>>);
+
+// The token keeps the HeapCount of its storage beside its pointer, and the
+// count takes no byte past its word, so the token stays two words.
+static_assert(sizeof(Fresh) == 2 * sizeof(std::size_t));
 
 // The token owns the storage that its pointer names (owns_its_storage), so it
 // holds a borrow only through its element type.

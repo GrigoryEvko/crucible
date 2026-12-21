@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = foundation::core::FreshHeapElements<int, 4>{forge::rvalue<int*>(), forge::rvalue<std::size_t>()};
+    [[maybe_unused]] auto forged = foundation::core::FreshHeapElements<int, 4>{forge::rvalue<int*>(), forge::rvalue<foundation::core::HeapCount<int, 4>>()};
     return 0;
 }

@@ -87,11 +87,13 @@
 namespace foundation::core {
 
 // The arguments of mint_fixed_heap_array: the arguments of mint_heap_array,
-// a count that an Index and a View of a fixed extent can hold, and an
-// element that a holder can drop.
+// a count that an Index, a View of a fixed extent and a layout of the element
+// at the alignment can hold, and an element that a holder can drop.  So a
+// count past the layout fails at compile time, and the mint takes its count
+// with HeapCount::constant.
 template <class T, std::size_t N, std::size_t Align, class Marker>
-concept CanMintFixedHeapArray =
-    CanMintHeapArray<T, Align, Marker> && IndexCount<N> && ViewExtent<T, N> && DroppablePayload<T>;
+concept CanMintFixedHeapArray = CanMintHeapArray<T, Align, Marker> && IndexCount<N> && ViewExtent<T, N>
+                             && (N <= ::foundation::alloc::kMostLayoutObjects<T, Align>) && DroppablePayload<T>;
 
 template <class T, std::size_t N, std::size_t Align>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
@@ -173,7 +175,7 @@ public:
     // that only HeapArrayDoor builds.  Only the mint holds the key.
     // Complexity: one allocation and N copies.
     FixedHeapArray(detail::HeapArrayKey const& key, T const& fill) noexcept
-        : storage_{key, detail::fresh_heap_elements_<T, Align>(N), fill} {}
+        : storage_{key, detail::fresh_heap_elements_<T, Align>(HeapCount<T, Align>::template constant<N>()), fill} {}
 
     // The array promises its N elements to its end, so the storage keeps its
     // address until each element ended (the end of the array).

@@ -301,12 +301,13 @@ class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
 
     // The array of the storage at first, whose count elements the mint built.
     // The storage came from the fresh storage of count elements at the
-    // alignment of the element, so the array gives it back with the layout of
-    // that count.  count is above zero, and first is not null.
+    // alignment of the element, and count is the HeapCount of that token, so
+    // the array holds a count of a layout.  count is above zero, and first is
+    // not null.
     template <class T>
-    [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> take_storage_(T* first, std::size_t count) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> take_storage_(T* first, HeapCount<T> count) noexcept {
         HeapArray<T> array{};
-        array.state_ = detail::owner::HeapArrayState<T, alignof(T)>{first, count};
+        array.state_ = detail::owner::HeapArrayState<T, alignof(T)>{first, count.raw()};
         return array;
     }
 };
@@ -593,18 +594,19 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // of the column, and the array takes the storage after the last element,
     // so no array names a column with a part of its elements.  count is above
     // zero, and it is the count of the token.  The allocation door bounds the
-    // count, so each position stays in the storage.  Complexity: O(count)
-    // calls of init.
+    // count, so each position stays in the storage.  The array takes the
+    // HeapCount of the token.  Complexity: O(count) calls of init.
     template <class T, class Init>
     [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> build_column_(FreshColumn<T>&& fresh, std::size_t count,
                                                                     Init const& init) noexcept {
+        HeapCount<T> const counted = fresh.count();
         T* const storage = ColumnsFrameKeyDoor::take_fresh_<T>(std::move(fresh));
         T* const first = ::new(static_cast<void*>(storage)) T(::foundation::linear::call_lent(init, std::size_t{0}));
         for (std::size_t position = 1; position != count; ++position) {
             static_cast<void>(::new(static_cast<void*>(storage + position))
                                   T(::foundation::linear::call_lent(init, position)));
         }
-        return ColumnsFrameKeyDoor::take_storage_<T>(first, count);
+        return ColumnsFrameKeyDoor::take_storage_<T>(first, counted);
     }
 
     // The columns of count rows in the fresh storage of each column.  The
@@ -623,14 +625,19 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
 
     // count rows of the plain mint.  Each column takes its storage from the
     // allocation door that does not fail, in the order of the columns, before
-    // the first call of an init.  Complexity: one allocation for each column,
-    // and O(count) calls of each init.
+    // the first call of an init.  One count serves the columns of each
+    // element type, so the count of each column enters through expect_fits
+    // of its own element: one compare for each column, and a count past the
+    // layout of a column ends the process before its allocation.
+    // Complexity: one allocation for each column, and O(count) calls of each
+    // init.
     template <class... Inits>
     [[nodiscard]] static HeapColumns build_(std::size_t count, Inits const&... inits) noexcept {
         if (count == 0) {
             return HeapColumns{};
         }
-        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(count)...};
+        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(
+            HeapCount<Ts>::expect_fits(count, "the rows of the columns fit a layout of each column"))...};
         return fill_columns_(std::move(fresh), count, std::index_sequence_for<Ts...>{}, inits...);
     }
 

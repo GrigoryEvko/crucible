@@ -950,6 +950,14 @@ using BrandedColumn = fixy::BrandedView<std::uint32_t const, BrandedProbeBrand>;
     return sum;
 }
 
+// The end of a HeapArray that the caller gives: the take of its two words,
+// the zero words in the source, and the test of the storage with a call of
+// the release door with no layout.  A word is trivially destructible, so
+// the release ends no element, and it builds and tests no layout.
+[[gnu::used]] void heap_array_end(::foundation::core::HeapArray<std::uint64_t>& held) noexcept {
+    ::foundation::core::HeapArray<std::uint64_t> const ended{std::move(held)};
+}
+
 // The sum of the elements of a FixedList: the loop of a raw pointer up to the
 // count, with no test of the address of the list.
 [[gnu::used]] std::uint32_t fixed_list_sum(fixy::FixedList<std::uint32_t, 64> const& list) noexcept {
@@ -2693,6 +2701,14 @@ struct RawWindowStack final {
         sum += *cursor;
     }
     return sum;
+}
+
+// The raw end of an array of words: the take of the two words, the zero
+// words in the source, and the test of the storage with a call of free.
+[[gnu::used]] void heap_array_end_raw(RawHeapWords& held) noexcept {
+    RawHeapWords const taken = held;
+    held = RawHeapWords{nullptr, 0};
+    if (taken.first != nullptr) __builtin_free(taken.first);
 }
 
 [[gnu::used]] bool bit_set_test_raw(std::uint64_t const* words, std::uint32_t position) noexcept {

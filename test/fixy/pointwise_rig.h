@@ -464,7 +464,7 @@ template <class E, Walker Under = Walker::Pointwise, class Op, std::size_t... Is
 [[nodiscard]] Written<E> write_case(Case<sizeof...(Is)> const& drawn, Op op, ::fixy::HeapArray<E> run,
                                     std::index_sequence<Is...> /*inputs*/) noexcept {
     auto const test = ::foundation::effects::testing::test();
-    ::fixy::HeapArray<E> expected = ::fixy::mint_heap_array_copy<E>(test.alloc, ::fixy::View<E const>{run.view()});
+    ::fixy::HeapArray<E> expected = ::fixy::mint_heap_array_copy(test.alloc, run);
 
     auto const input_of = [&drawn](::fixy::View<E const> whole, std::size_t input) noexcept {
         Layout const& layout = *drawn.inputs.get(input).expect("an input is below the count");

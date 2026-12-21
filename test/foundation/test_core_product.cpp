@@ -466,8 +466,7 @@ void test_the_errors_write_nothing() {
     ::crucible::test::fill_matrix(square, stream, 4);
     Matrix<float> other = make_matrix<float>(MatrixShape{4, 4}, Layout::ColumnMajor, 0);
     ::crucible::test::fill_matrix(other, stream, 4);
-    ::fixy::HeapArray<float> const before = ::fixy::mint_heap_array_copy<float>(
-        ::crucible::test::rig_alloc(), ::fixy::View<float const>{square.values.view()});
+    ::fixy::HeapArray<float> const before = ::fixy::mint_heap_array_copy(::crucible::test::rig_alloc(), square.values);
     FixedArray<std::size_t, 2> const sizes{4, 4};
     FixedArray<std::size_t, 2> const strides{4, 1};
     auto [overlap, back] = with_mut(std::move(square.values), [&](auto run) noexcept {

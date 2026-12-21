@@ -1499,7 +1499,7 @@ witness <foundation/core/Array.h> private | foundation::core::detail::HeapArrayK
 # The key of the read verbs to the run of an owner: only the base
 # RunReadVerbs builds one, so only the verbs call read_run_ and read_first_.
 witness <foundation/core/Array.h> private | foundation::core::RunReadKey | foundation::core::RunReadKey{}
-witness <foundation/core/Array.h> private | foundation::core::FreshHeapElements<int, 4> | foundation::core::FreshHeapElements<int, 4>{forge::rvalue<int*>(), forge::rvalue<std::size_t>()}
+witness <foundation/core/Array.h> private | foundation::core::FreshHeapElements<int, 4> | foundation::core::FreshHeapElements<int, 4>{forge::rvalue<int*>(), forge::rvalue<foundation::core::HeapCount<int, 4>>()}
 # A WriteLease has no constructor from a pointer and a count, so a lease
 # writes only the fresh elements of a mint.  Its constructor takes the key
 # of HeapArrayDoor, so each lease comes from mint_heap_array_written.

@@ -112,11 +112,9 @@ void test_the_products_of_the_first_model() {
         ::crucible::test::fill_matrix(gradient, stream, 30);
         // The transposed views as matrices of the rig, for the model.
         Matrix<float> weight_transposed = make_matrix<float>(MatrixShape{16, 24}, Layout::ColumnMajor, 0);
-        weight_transposed.values = ::fixy::mint_heap_array_copy<float>(::crucible::test::rig_alloc(),
-                                                                       ::fixy::View<float const>{weight.values.view()});
+        weight_transposed.values = ::fixy::mint_heap_array_copy(::crucible::test::rig_alloc(), weight.values);
         Matrix<float> gradient_transposed = make_matrix<float>(MatrixShape{24, 8}, Layout::ColumnMajor, 0);
-        gradient_transposed.values = ::fixy::mint_heap_array_copy<float>(
-            ::crucible::test::rig_alloc(), ::fixy::View<float const>{gradient.values.view()});
+        gradient_transposed.values = ::fixy::mint_heap_array_copy(::crucible::test::rig_alloc(), gradient.values);
         Matrix<float> forward = make_matrix<float>(MatrixShape{8, 24}, Layout::RowMajor, 0);
         Matrix<float> input_gradient = make_matrix<float>(MatrixShape{8, 16}, Layout::RowMajor, 0);
         Matrix<float> weight_gradient = make_matrix<float>(MatrixShape{24, 16}, Layout::RowMajor, 0);

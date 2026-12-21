@@ -194,8 +194,7 @@ template <KernelUnit Unit>
                                               ::fixy::side_as<cpu::side::Subtrahend>(gradient.view()),
                                               ::fixy::side_as<cpu::side::Scale>(0.0625f),
                                               ::fixy::side_as<cpu::side::Factor>(broadcast_row(bias, 8)));
-        updated.values =
-            ::fixy::mint_heap_array_copy<float>(rig_alloc(), ::fixy::View<float const>{weight.values.view()});
+        updated.values = ::fixy::mint_heap_array_copy(rig_alloc(), weight.values);
         run_into(ctx, updated, cpu::add_scaled_in_place, ::fixy::side_as<cpu::side::Scale>(-0.01f),
                  ::fixy::side_as<cpu::side::Other>(weight_gradient.view()));
         run_into(ctx, total, cpu::sum_all, squares.view());

@@ -8541,6 +8541,9 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_without_allocation_marker
 foundation_neg_compile_test(neg_core_fixed_heap_array_alignment_not_power
   "no matching function for call to .mint_fixed_heap_array<int, 4, 12>\\(foundation::core::Alloc, int\\)."
   "the expression .\\(Align & Align - 1\\) == 0 \\[with Align = 12\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_fixed_heap_array_past_layout
+  "no matching function for call to .mint_fixed_heap_array<uint64_t, \\(1 << 37\\)>\\(foundation::core::Alloc, uint64_t\\)."
+  "the expression .N <= \\(kMostLayoutObjects<T, Align>\\) \\[with N = 137438953472; T = long unsigned int; Align = 8\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_fixed_heap_array_moved
   "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")

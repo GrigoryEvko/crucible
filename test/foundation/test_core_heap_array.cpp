@@ -326,6 +326,79 @@ void test_too_long_aborts(::fixy::TestRunnerCtx const& test) {
         ::foundation::core::TextView{"foundation: fatal: a count of the words of a layout"});
 }
 
+// A View can hold more elements than a layout holds: a View of one byte past
+// the 2^40 bytes of the largest block.  Its copy takes the count through
+// expect_fits, which ends the process before the allocation and before a
+// read of an element.  The View names one byte of the test, and the copy
+// reads none of it.  The call runs in a child through expect_dies of the
+// Check family.
+void test_copy_past_layout_aborts(::fixy::TestRunnerCtx const& test) {
+    ::fixy::check::expect_dies(
+        test,
+        [] noexcept {
+            std::byte const anchor{0};
+            ::foundation::core::View<std::byte const> const long_view = ::foundation::core::mint_foreign_view(
+                &anchor, ElementCount{::foundation::core::HeapCount<std::byte>::kMostElements + 1});
+            HeapArray<std::byte> const copied =
+                mint_heap_array_copy<std::byte>(::foundation::effects::testing::test().alloc, long_view);
+            static_cast<void>(copied);
+        },
+        ::foundation::core::TextView{"foundation: fatal: a copied View fits a layout of its element"});
+}
+
+// A copy of a HeapArray takes the element, the alignment and the count of the
+// source, with no test of the count: a copy of a full array holds the same
+// elements at the same alignment, and a copy of the empty array is empty.
+void test_copy_of_array() {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    using WideCount = ::foundation::core::HeapCount<std::size_t, 64>;
+    HeapArray<std::size_t, 64> const source = mint_heap_array_with<std::size_t, 64>(
+        alloc, WideCount::constant<5>(), [](std::size_t position) noexcept { return position * 3; });
+    HeapArray<std::size_t, 64> const copied = mint_heap_array_copy(alloc, source);
+    CRUCIBLE_FATAL_INVARIANT(copied == source);
+    CRUCIBLE_FATAL_INVARIANT(WideCount::of(copied).raw() == 5);
+    auto const first = copied.get(0).expect("the copy holds 5 elements");
+    CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<64>());
+    HeapArray<std::size_t, 64> const empty{};
+    HeapArray<std::size_t, 64> const copied_empty = mint_heap_array_copy(alloc, empty);
+    CRUCIBLE_FATAL_INVARIANT(copied_empty.size() == 0);
+    {
+        HeapArray<CountedCopy> const counted =
+            mint_heap_array(alloc, ::foundation::core::HeapCount<CountedCopy>::constant<3>(), CountedCopy{7});
+        HeapArray<CountedCopy> const counted_copy = mint_heap_array_copy(alloc, counted);
+        CRUCIBLE_FATAL_INVARIANT(live_copies == 6 && counted_copy.size() == 3);
+        CRUCIBLE_FATAL_INVARIANT(counted_copy.get(2).expect("3 elements")->label() == 7);
+    }
+    CRUCIBLE_FATAL_INVARIANT(live_copies == 0);
+}
+
+// An element whose value is a secret.  The release of an array of it clears
+// each byte of its elements with the kept clear before the storage goes back.
+struct[[= ::foundation::core::secret_payload{}]] SecretWord final {
+    std::uint64_t value = 0;
+};
+
+// The end of a full, a moved-from and an empty array of a secret element
+// runs the clear and the release with no layout, one time for each storage:
+// AddressSanitizer reads a second release or a write past the storage, and
+// the leak check reads storage that no release gave back.
+void test_secret_elements_end() {
+    static_assert(::foundation::core::HoldsSecret<SecretWord>);
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    {
+        HeapArray<SecretWord> const full =
+            mint_heap_array(alloc, ::foundation::core::HeapCount<SecretWord>::constant<9>(), SecretWord{.value = 41});
+        CRUCIBLE_FATAL_INVARIANT(full.size() == 9);
+    }
+    {
+        HeapArray<SecretWord> source =
+            mint_heap_array(alloc, ::foundation::core::HeapCount<SecretWord>::constant<3>(), SecretWord{.value = 5});
+        HeapArray<SecretWord> const taker = std::move(source);
+        CRUCIBLE_FATAL_INVARIANT(taker.size() == 3);
+    }
+    { HeapArray<SecretWord> const empty{}; }
+}
+
 // The doors of a HeapCount that take a typed source test nothing: the count
 // of an array of the same element and alignment, the count of a slot count,
 // and an unsigned number whose type bounds it.  A count of zero mints the
@@ -435,9 +508,13 @@ void test_try_forms_refuse_counts(::fixy::TestRunnerCtx const& test) {
 // sanitizer ends the test at a second release.  A test reaches the token only
 // through the door of namespace detail that the mints call.
 void test_fresh_storage_ends_once() {
-    { [[maybe_unused]] auto const dropped = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(16); }
+    using Count = ::foundation::core::HeapCount<std::uint64_t, 8>;
     {
-        auto moved_from = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(16);
+        [[maybe_unused]] auto const dropped =
+            ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(Count::constant<16>());
+    }
+    {
+        auto moved_from = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(Count::constant<16>());
         [[maybe_unused]] auto const taker = std::move(moved_from);
     }
 }
@@ -956,6 +1033,9 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_agrees_with_plain_model(test, plan);
     test_with_builds_in_place();
     test_copy_of_view();
+    test_copy_of_array();
+    test_copy_past_layout_aborts(test);
+    test_secret_elements_end();
     test_zeroed();
     test_written();
     test_written_aborts(test);

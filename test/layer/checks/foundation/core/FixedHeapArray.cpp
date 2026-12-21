@@ -41,6 +41,15 @@ static_assert(!HasFixedHeapArray<std::uint64_t, 2, 4>);
 static_assert(CanMintFixedHeapArray<int, 4, alignof(int), ::foundation::effects::Alloc>);
 static_assert(!CanMintFixedHeapArray<int, 4, alignof(int), ::foundation::effects::IO>);
 
+// The mint takes a count that a layout of the element at the alignment
+// holds: 2^37 - 1 words of eight bytes, and no more.  An Index and a View of
+// the fixed extent hold both counts.
+static_assert(CanMintFixedHeapArray<std::uint64_t, (std::size_t{1} << 37) - 1, alignof(std::uint64_t),
+                                    ::foundation::effects::Alloc>);
+static_assert(
+    !CanMintFixedHeapArray<std::uint64_t, std::size_t{1} << 37, alignof(std::uint64_t), ::foundation::effects::Alloc>);
+static_assert(HasFixedHeapArray<std::uint64_t, std::size_t{1} << 37>);
+
 // The reads give const elements and a View of the fixed extent.
 static_assert(std::is_same_v<decltype(std::declval<FixedHeapArray<int, 8> const&>().view()), View<int const, 8>>);
 static_assert(std::is_same_v<decltype(std::declval<FixedHeapArray<int, 8>&>().view()), View<int const, 8>>);

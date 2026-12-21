@@ -899,8 +899,7 @@ constexpr std::size_t kShiftedRun = 3 * 64 + 5;
 template <class Scan>
 [[nodiscard]] bool is_shift_refused(Shift shift, Scan scan) noexcept {
     HeapArray<float> const drawn = draw_floats(kShiftedRun, 0x5CA40009u);
-    HeapArray<float> run =
-        ::foundation::core::mint_heap_array_copy<float>(test_alloc(), View<float const>{drawn.view()});
+    HeapArray<float> run = ::foundation::core::mint_heap_array_copy(test_alloc(), drawn);
     std::size_t const in_start = shift == Shift::InputFirst ? 0 : 1;
     auto [is_refused, back] = ::foundation::core::with_mut(std::move(run), [in_start, scan](auto whole) noexcept {
         View<float const> const all{whole.view()};

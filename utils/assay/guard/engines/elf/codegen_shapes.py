@@ -790,6 +790,13 @@ PROBES: tuple[Probe, ...] = (
         longer=2,
     ),
     Probe(
+        "heap_array_end",
+        "the end of a HeapArray of words that the caller gives is the raw take of two words, the zero words in the "
+        "source, and the test of the storage with a call of the release door with no layout in place of the raw "
+        "free.  The release builds and tests no layout, so the family side adds no check and no fatal exit",
+        calls=("foundation::core::detail::heap_release_storage_",),
+    ),
+    Probe(
         "fixed_list_sum",
         "a loop over a FixedList is the loop of a raw pointer up to the count, with no test of the address of the list",
     ),
