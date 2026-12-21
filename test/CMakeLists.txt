@@ -6171,6 +6171,26 @@ if(TARGET crucible_torch_headers)
   set_tests_properties(vessel_inline_copies PROPERTIES LABELS vessel)
 endif()
 
+# The check module of the copies of vessel/torch/thp_variable.h, which the
+# vessel test test_thp_variable.py loads from the folder test of the build.
+# The module includes the header of PyTorch beside the copies, so its build
+# stops when the layout of the copies differs from the pinned PyTorch.  As
+# the replay module of vessel/torch/CMakeLists.txt, it takes the symbols of
+# CPython from the interpreter that imports it.
+if(TARGET crucible_replay)
+  add_library(test_thp_variable_module MODULE vessel_thp_variable_module.cpp)
+  target_link_libraries(test_thp_variable_module PRIVATE fixy crucible_torch_headers crucible_python_headers
+    ${TORCH_PYTHON_LIB} ${C10_LIB} ${TORCH_CPU_LIB})
+  get_target_property(_thp_module_suffix crucible_replay SUFFIX)
+  set_target_properties(test_thp_variable_module PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "_crucible_thp_variable_check"
+    SUFFIX "${_thp_module_suffix}"
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+    BUILD_RPATH "${TORCH_DIR}/torch/lib")
+  add_dependencies(crucible_vessel_tests test_thp_variable_module)
+endif()
+
 # The self-test of the parse reader.  Exit 3 (the pinned kit is absent) is a
 # SKIP here.  A developer who has not run `python3 utils/bin/setup install
 # tree-sitter` gets the instruction rather than a failure.  CI installs the kit

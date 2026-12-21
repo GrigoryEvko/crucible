@@ -297,18 +297,17 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         string(REPLACE "\n" ";" _crucible_module_facts "${_crucible_module_facts}")
         list(GET _crucible_module_facts 0 _crucible_python_include)
         list(GET _crucible_module_facts 1 _crucible_module_suffix)
+        # The headers of the Python of TORCH_DIR, for each extension module of
+        # the build: this module, and the check module of the copies of
+        # thp_variable.h in test/CMakeLists.txt.
+        add_library(crucible_python_headers INTERFACE)
+        target_include_directories(crucible_python_headers SYSTEM INTERFACE "${_crucible_python_include}")
+        # The module reads the Python object of a tensor through the copies of
+        # thp_variable.h, so it includes no header of pybind11.
         add_library(crucible_replay MODULE replay_module.cpp)
-        target_include_directories(crucible_replay SYSTEM PRIVATE "${_crucible_python_include}")
-        target_link_libraries(crucible_replay PRIVATE crucible fixy crucible_torch_headers crucible_dispatch
-                                                      crucible_vessel ${TORCH_PYTHON_LIB} ${C10_LIB} ${TORCH_CPU_LIB})
-        # The module is the boundary of the vessel, and the headers of
-        # pybind11 give it thread-local cells that CRUCIBLE_THREAD_CELL does
-        # not mark.  The default model of a module reads them through
-        # __tls_get_addr.  The initial-exec model reads each one relative to
-        # the thread pointer, and costs no byte: the module already puts its
-        # whole TLS block into static TLS, because its contract flag has the
-        # same model.
-        target_compile_options(crucible_replay PRIVATE -ftls-model=initial-exec)
+        target_link_libraries(crucible_replay PRIVATE crucible fixy crucible_torch_headers crucible_python_headers
+                                                      crucible_dispatch crucible_vessel ${TORCH_PYTHON_LIB} ${C10_LIB}
+                                                      ${TORCH_CPU_LIB})
         # An extension module takes the symbols of CPython from the
         # interpreter that imports it, so its link leaves them undefined: the
         # dialect gives a MODULE_LIBRARY no -z defs.

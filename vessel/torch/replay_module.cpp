@@ -15,6 +15,8 @@
 //   replay(handle, *args) -> Tensor | int
 //       One forward through the plan: the first output of the last op, or
 //       the CRUCIBLE_REPLAY_* outcome that refused the call and ran no op.
+//       An argument whose isinstance with torch.Tensor fails raises its
+//       error, as THPVariable_Check of PyTorch.
 //   drop(handle) -> None
 //       Drops the plan of handle and its watch.
 //   counts() -> dict
@@ -49,14 +51,13 @@
 
 #include "dispatch_api.h"
 #include "replay_api.h"
+#include "thp_variable.h"
 #include "vessel_api.h"
 #include "vigil_handles.h"
 
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <fixy/Core.h>
-
-#include <torch/csrc/autograd/python_variable.h>
 
 #include <array>
 #include <cstddef>
@@ -357,20 +358,28 @@ static PyObject* raise_status(uint32_t handle_status) {
     return !(handle == ~CrucibleHandle{0} && PyErr_Occurred() != nullptr);
 }
 
-// The tensors of a tuple into tensors, or false with a TypeError.  Linear in
-// the tuple.
+// The tensors of a tuple into tensors, or false with a Python error: a
+// TypeError, or the error of a failed isinstance of an item.  Linear in the
+// tuple.
 [[nodiscard]] static bool read_tensors(PyObject* tuple, std::vector<at::Tensor>& tensors) {
     if (!PyTuple_Check(tuple)) {
         PyErr_SetString(PyExc_TypeError, "the tensors of a prepare come in a tuple");
         return false;
     }
     for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position) {
-        PyObject* const item = PyTuple_GET_ITEM(tuple, position);
-        if (!THPVariable_Check(item)) {
-            PyErr_SetString(PyExc_TypeError, "each item of the tensors of a prepare is a tensor");
-            return false;
-        }
-        tensors.push_back(THPVariable_Unpack(item));
+        const bool is_tensor =
+            crucible::vessel::read_thp_variable(PyTuple_GET_ITEM(tuple, position))
+                .match(
+                    [&tensors](at::Tensor const& tensor) {
+                        tensors.push_back(tensor);
+                        return true;
+                    },
+                    [] {
+                        PyErr_SetString(PyExc_TypeError, "each item of the tensors of a prepare is a tensor");
+                        return false;
+                    },
+                    [] { return false; });
+        if (!is_tensor) return false;
     }
     return true;
 }
@@ -478,9 +487,21 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
     if (count > kMaxArgs) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
     for (std::size_t position = 0; position < count; ++position) {
-        PyObject* const item = args[position + 1];
-        if (!THPVariable_Check(item)) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
-        tensors[position] = THPVariable_Unpack(item);
+        // The refusal of an argument: the outcome BINDING for an object that
+        // is no tensor, or null with the error of a failed isinstance.
+        PyObject* refusal = nullptr;
+        const bool is_tensor = crucible::vessel::read_thp_variable(args[position + 1])
+                                   .match(
+                                       [&tensors, position](at::Tensor const& tensor) {
+                                           tensors[position] = tensor;
+                                           return true;
+                                       },
+                                       [&refusal] {
+                                           refusal = PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+                                           return false;
+                                       },
+                                       [] { return false; });
+        if (!is_tensor) return refusal;
     }
     at::Tensor result;
     const crucible::vessel::replay::ReplayStatus status =
