@@ -15,8 +15,9 @@
 #
 # BILLING: the same rules as the billing block in ci.yml.  Standard runners
 # only, no cache limit change, no upload-artifact.  The install is
-# approximately 254 MB, and 90 MB after compression.  There is one cache
-# entry for each arch.
+# approximately 254 MB, and 90 MB after compression.  The BPF compiler in
+# /opt/crucible-gcc/bpf adds approximately 139 MB before compression.  There
+# is one cache entry for each arch.
 
 name: patched-gcc
 
@@ -90,6 +91,15 @@ jobs:
       - name: Build and install the patched GCC
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: python3 utils/bin/setup gcc /opt/crucible-gcc "$(nproc)"
+
+      # The BPF compiler of the BPF programs, in the same cached directory.
+      # The jobs of ci.yml name it with CRUCIBLE_GCC16_BPF_PREFIX.  The setup
+      # unpacks the packages of its pins with rpm2cpio and cpio.
+      - name: Build and install the patched GCC of the BPF target
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          dnf install -y --setopt=install_weak_deps=False rpm cpio
+          python3 utils/bin/setup gcc /opt/crucible-gcc/bpf "$(nproc)" --target bpf-unknown-none
 
       - name: Save the install
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}

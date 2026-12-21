@@ -65,7 +65,9 @@ Cross compiler
         BPF program reads /usr/include of the host.
     The sysroot holds no C library, and the configuration is BPF_CONFIGURE:
     the C compiler and libgcc, with no shared library and no thread.  The
-    driver is PREFIX/usr/bin/bpf-unknown-none-gcc-16p.  The BPF
+    driver is PREFIX/usr/bin/bpf-unknown-none-gcc-16p, and
+    cmake/CrucibleBpf.cmake finds it through CRUCIBLE_GCC16_BPF_PREFIX, or
+    below .local/gcc16-patched-bpf-p14 of the home directory.  The BPF
     compiler holds each of the fourteen patches: the patch 0014 maps the
     file names of the BTF line information through -fdebug-prefix-map.
 

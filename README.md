@@ -84,7 +84,7 @@ The host must have Linux on x86_64 or aarch64, Python 3.14 or a subsequent versi
 These notes apply to a new host:
 
 - `python3 utils/bin/setup check` tells you if an installed tool does not agree with its pin.
-- The preset `no-bpf` is the build for a host with no libbpf, no BPF clang or no `xxd`.
+- The preset `no-bpf` is the build for a host with no libbpf or no BPF compiler. `python3 utils/bin/setup gcc PREFIX --target bpf-unknown-none` builds the BPF compiler.
 - The PyTorch Vessel is a different build. The preset `vessel` needs the wheel of the patched PyTorch in the virtual environment `.venv-torch-gen` of the source root. The wheel carries the two patches of `patches/`. The base, the product library and their tests do not need PyTorch.
 - `cmake` and `ctest` are sufficient for a build and a test run. The `loop` commands of `utils/bin` add a slot pool and the landing gate for a host that many jobs share.
 

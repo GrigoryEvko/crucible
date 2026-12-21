@@ -233,6 +233,14 @@ def mirror_cases(expect: testing.Expect) -> None:
             f"the toolchain file {name} resolves {target.prefix_variable}, then {target.home_prefix}",
             f"$ENV{{{target.prefix_variable}}}" in text and f'"$ENV{{HOME}}/{target.home_prefix.as_posix()}"' in text,
         )
+    bpf = patched_gcc.CROSS_TARGETS["bpf-unknown-none"]
+    bpf_text = (cmake_directory / "CrucibleBpf.cmake").read_text(encoding="utf-8")
+    expect(
+        f"cmake/CrucibleBpf.cmake resolves {bpf.prefix_variable}, then {bpf.home_prefix}, and names the driver",
+        f"$ENV{{{bpf.prefix_variable}}}" in bpf_text
+        and f'"$ENV{{HOME}}/{bpf.home_prefix.as_posix()}"' in bpf_text
+        and patched_gcc.compiler_of(Path("PREFIX"), bpf).relative_to("PREFIX").as_posix() in bpf_text,
+    )
 
 
 def main(argv: list[str]) -> int:

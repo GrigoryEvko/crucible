@@ -92,8 +92,8 @@
 //     a base file of the language, and to each other base file in its
 //     sentinel unit (the base kinds).
 //     The plugin takes the build directory as build=PATH.  A file that the
-//     build writes there, such as a generated header or a unit that xxd
-//     writes, has the path kBuildPrefix and its path inside the build
+//     build writes there, such as a generated header or the embed unit of a
+//     BPF object, has the path kBuildPrefix and its path inside the build
 //     directory, such as @build/test/layer/walk_headers/walk_headers.h.  So a
 //     generated file has the same name in each build directory, also in one
 //     outside the source root, and a quarantine row with that prefix holds it.

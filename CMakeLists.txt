@@ -676,8 +676,8 @@ target_link_libraries(dump_row_hashes PRIVATE fixy)
 
 # ── eBPF observability substrate (crucible::perf::SenseHub etc.) ────
 #
-# Promoted from bench/ on 2026-05-03.  When libbpf + a
-# BPF-capable clang are available, we compile the kernel-side BPF
+# Promoted from bench/ on 2026-05-03.  When libbpf and the patched GCC
+# of the BPF target are available, we compile the kernel-side BPF
 # programs under include/crucible/perf/bpf/, embed each as a const
 # array, and bundle them with their userspace loaders into a
 # `crucible_perf` static library that crucible PUBLICly links.  Every

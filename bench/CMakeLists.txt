@@ -51,8 +51,8 @@ function(crucible_bench name)
   target_compile_options(${name} PRIVATE
     -O3 -march=native -mtune=native -fno-omit-frame-pointer -falign-loops=64)
   target_compile_definitions(${name} PRIVATE CRUCIBLE_BENCH)
-  # The CRUCIBLE_HAVE_BPF compile definition (1 when libbpf+clang+xxd
-  # are available, 0 otherwise) is set PUBLIC on the `crucible`
+  # The CRUCIBLE_HAVE_BPF compile definition (1 when libbpf and the BPF
+  # compiler are available, 0 otherwise) is set PUBLIC on the `crucible`
   # target by the root CMakeLists.txt and propagates here via the
   # link above.  Bench harness gates on it directly — no per-bench
   # macro definition needed.  `loop bench` reads the cache entry

@@ -14,8 +14,10 @@
 #   * build   — matrix(arch × preset) full compile + ctest, in a fedora:44
 #               container with the patched GCC 16.2.1
 #               (CRUCIBLE_CXX=/opt/crucible-gcc/usr/bin/g++-16p).
-#               BPF substrate ENABLED. aarch64 regenerates vmlinux.h from the
-#               runner kernel's BTF. Presets carry the sanitizer choice.
+#               BPF substrate ENABLED, with the BPF compiler of the same
+#               install (CRUCIBLE_GCC16_BPF_PREFIX=/opt/crucible-gcc/bpf).
+#               aarch64 regenerates vmlinux.h from the runner kernel's BTF.
+#               Presets carry the sanitizer choice.
 #   * bench   — release+bench preset, COMPILE gate only.
 #   * fuzz    — default+CRUCIBLE_FUZZ, build + run the Philox-seeded smoke.
 #
@@ -229,6 +231,7 @@ jobs:
           - { arch: aarch64, runner: ubuntu-24.04-arm, preset: ubsan-strict, jobs: 3, regen_btf: true, run_tests: true }
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
+      CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
       # ccache lives at an absolute path (survives the checkout wipe) and is
       # cached as a whole directory per arch+preset.
       CCACHE_DIR: /ccache
@@ -251,10 +254,12 @@ jobs:
           key: dnf-${{ matrix.arch }}-${{ github.run_id }}
           restore-keys: dnf-${{ matrix.arch }}-
 
-      # Full toolchain + BPF stack. clang+xxd+bpftool flip
-      # CRUCIBLE_HAVE_BPF=ON (cmake/CrucibleBpf.cmake); libbpf-devel provides
-      # bpf_helpers.h. gcc-c++ supplies binutils, the glibc files and the GMP,
-      # MPFR and MPC libraries that the patched GCC runs on, and isl is the
+      # Full toolchain + BPF stack.  libbpf-devel gives the libbpf of the
+      # link, and the BPF compiler of the patched-gcc job compiles the BPF
+      # programs with the libbpf headers of its pin (cmake/CrucibleBpf.cmake).
+      # bpftool dumps the BTF of the runner kernel.  gcc-c++ supplies
+      # binutils, the glibc files and the GMP, MPFR and MPC libraries that
+      # the patched GCC runs on, and isl is the
       # last library it needs.  The patched GCC carries its own sanitizer
       # runtimes and libstdc++.  gmp-devel gives gmp.h, which the GCC plugin
       # headers include when the configure step builds the quarantine plugin
@@ -266,7 +271,7 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
           gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
-          clang llvm clang-tools-extra xxd bpftool libbpf-devel python3-pip
+          clang llvm clang-tools-extra bpftool libbpf-devel python3-pip
 
       # The patched GCC that the patched-gcc job built.  CRUCIBLE_CXX names it.
       - name: Restore the patched GCC
@@ -337,12 +342,14 @@ jobs:
       # The committed vmlinux.h is an x86_64 BTF dump; on aarch64 the BPF
       # programs need the matching arm64 layout. Regenerate it from the runner
       # kernel's BTF (CO-RE: compile-time types, load-time relocation). Fails
-      # loudly if BTF is absent so the cause is unambiguous.
+      # loudly if BTF is absent so the cause is unambiguous.  `loop derive
+      # vmlinux` writes the header for the BPF target of GCC from the dump.
       - name: Regenerate vmlinux.h from runner BTF (aarch64)
         if: ${{ matrix.regen_btf }}
         run: |
           test -r /sys/kernel/btf/vmlinux || { echo "::error::/sys/kernel/btf/vmlinux not readable in container"; exit 1; }
-          bpftool btf dump file /sys/kernel/btf/vmlinux format c > include/crucible/perf/bpf/vmlinux.h
+          bpftool btf dump file /sys/kernel/btf/vmlinux format c > "$RUNNER_TEMP/vmlinux-dump.h"
+          python3 utils/bin/loop derive vmlinux --write --dump "$RUNNER_TEMP/vmlinux-dump.h"
           echo "regenerated $(wc -l < include/crucible/perf/bpf/vmlinux.h) lines for ${{ matrix.arch }}"
 
       # Presets carry the sanitizer/build-type choice; no -DCRUCIBLE_* overrides
@@ -482,6 +489,7 @@ jobs:
     continue-on-error: true
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
+      CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
       CCACHE_DIR: /ccache
       CCACHE_MAXSIZE: "2G"
       CCACHE_COMPRESS: "true"
@@ -493,7 +501,7 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False
           gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils patch
-          clang llvm xxd bpftool libbpf-devel
+          clang llvm bpftool libbpf-devel
           python3 python3-pip curl
 
       - name: Restore the patched GCC
@@ -624,6 +632,7 @@ jobs:
     container: fedora:44
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
+      CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
       CCACHE_DIR: /ccache
       CCACHE_MAXSIZE: "2G"
       CCACHE_COMPRESS: "true"
@@ -642,7 +651,7 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
           gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
-          clang llvm xxd bpftool libbpf-devel curl
+          clang llvm bpftool libbpf-devel curl
       - name: Restore the patched GCC
         uses: actions/cache/restore@v4
         with:
@@ -698,6 +707,7 @@ jobs:
     container: fedora:44
     env:
       CRUCIBLE_CXX: /opt/crucible-gcc/usr/bin/g++-16p
+      CRUCIBLE_GCC16_BPF_PREFIX: /opt/crucible-gcc/bpf
       CCACHE_DIR: /ccache
       CCACHE_MAXSIZE: "2G"
       CCACHE_COMPRESS: "true"
@@ -717,7 +727,7 @@ jobs:
         run: >
           dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=1
           gcc-c++ isl gmp-devel ninja-build git ripgrep ccache diffutils
-          clang llvm xxd bpftool libbpf-devel curl valgrind valgrind-devel
+          clang llvm bpftool libbpf-devel curl valgrind valgrind-devel
       - name: Restore the patched GCC
         uses: actions/cache/restore@v4
         with:

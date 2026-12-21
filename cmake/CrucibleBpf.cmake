@@ -1,16 +1,14 @@
-# cmake/CrucibleBpf.cmake — eBPF program compile + embed for the
-# crucible static library.  Provides one option, one cache var, and
-# one function:
+# cmake/CrucibleBpf.cmake — the compile and the embed of the BPF programs of
+# the crucible_perf library.  The module gives one option and one function:
 #
-#   option       CRUCIBLE_HAVE_BPF       (ON by default)
-#   cache var    CRUCIBLE_HAVE_BPF       (resolved after detection)
-#   function     crucible_bpf_program(<name> <source>)
+#   option       CRUCIBLE_HAVE_BPF       (ON by default, then the result of the discovery)
+#   function     crucible_bpf_program(<name> <source> [EXTRA_FLAGS <flag>...])
 #
-# Each call to crucible_bpf_program(NAME source.bpf.c):
-#   1. Compiles `source.bpf.c` with `clang -target bpf -O2 -g`.
-#   2. Writes the bytes of the object as a list of literals with
-#      `xxd -i`, and writes the embed unit that includes that list.  The
-#      embed unit defines the function
+# Each call of crucible_bpf_program(NAME source.bpf.c):
+#   1. Compiles `source.bpf.c` with the patched GCC of the BPF target into
+#      NAME.bpf.o.
+#   2. Writes the embed unit, which embeds the bytes of the object with
+#      #embed.  The embed unit defines the function
 #          crucible::perf::detail::ForeignBytes <name>_bpf_object() noexcept;
 #      which include/crucible/perf/detail/BpfLoader.h declares.  The
 #      facade of the program passes its result to the loader.
@@ -19,10 +17,20 @@
 #      calls finish, the parent CMakeLists pulls that property and
 #      adds it to the crucible target's source list.
 #
-# Discovery (libbpf, BPF-capable clang, xxd) runs
-# at module load.  If any required tool is missing, CRUCIBLE_HAVE_BPF
-# is forced OFF and crucible_bpf_program() becomes a no-op.  A consumer
-# puts each call of a facade load, such as load_sense_hub(), in an arm of
+# The discovery runs at the load of the module.  It needs libbpf and the
+# BPF compiler.  `python3 utils/bin/setup gcc PREFIX --target
+# bpf-unknown-none` builds the compiler PREFIX/usr/bin/bpf-unknown-none-gcc-16p
+# (the cross compiler of utils/assay/setup/gcc.py).  The order of the prefix:
+#   1. CRUCIBLE_GCC16_BPF_PREFIX, the install prefix of the BPF compiler
+#   2. $HOME/.local/gcc16-patched-bpf-p14, the install of the fourteen
+#      patches.
+# The patch 0014 of utils/toolchain/gcc/patches maps the file names of the
+# BTF line information through -fdebug-prefix-map.  The probe
+# cmake/probes/bpf_line_prefix_map.c compiles with the BPF compiler at each
+# configure, and the configure stops when the object holds the source root.
+# If a part is missing, CRUCIBLE_HAVE_BPF is forced OFF and
+# crucible_bpf_program() becomes a no-op.  A consumer puts each call of a
+# facade load, such as load_sense_hub(), in an arm of
 # `#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF`, and the Senses
 # aggregate then attaches nothing.
 #
@@ -35,6 +43,32 @@ include("${CMAKE_CURRENT_LIST_DIR}/JobPools.cmake")
 option(CRUCIBLE_HAVE_BPF
   "Compile + embed eBPF programs into the crucible static library" ON)
 
+# Stop the configure when the BPF compiler does not have the patch 0014: the
+# line information of the object of the probe must name the probe through
+# the map of the source root.  The probe reads no header.  Its object goes in
+# CMakeFiles of the build directory, and the function removes it.
+function(_crucible_probe_bpf_line_prefix_map compiler)
+  set(probe "${CMAKE_SOURCE_DIR}/cmake/probes/bpf_line_prefix_map.c")
+  set(object "${CMAKE_BINARY_DIR}/CMakeFiles/bpf_line_prefix_map.o")
+  execute_process(
+    COMMAND "${compiler}" -O2 -gbtf -mcpu=v3 "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=." -c "${probe}" -o "${object}"
+    RESULT_VARIABLE exit_code
+    ERROR_VARIABLE diagnostics
+    OUTPUT_QUIET)
+  if (NOT exit_code EQUAL 0)
+    message(FATAL_ERROR "crucible: the BPF compiler ${compiler} does not compile the probe ${probe}.  It gave the "
+                        "exit status '${exit_code}' and this output:\n${diagnostics}")
+  endif()
+  file(STRINGS "${object}" names REGEX "bpf_line_prefix_map\\.c")
+  file(REMOVE "${object}")
+  if (NOT "./cmake/probes/bpf_line_prefix_map.c" IN_LIST names)
+    message(FATAL_ERROR "crucible: the BPF compiler ${compiler} does not have the patch 0014 of "
+                        "utils/toolchain/gcc/patches.  The object of the probe names it as '${names}', and not as "
+                        "'./cmake/probes/bpf_line_prefix_map.c'.  Build the BPF compiler again with `python3 "
+                        "utils/bin/setup gcc PREFIX --target bpf-unknown-none`.")
+  endif()
+endfunction()
+
 set(_CRUCIBLE_BPF_AVAILABLE FALSE)
 
 if (CRUCIBLE_HAVE_BPF)
@@ -43,34 +77,28 @@ if (CRUCIBLE_HAVE_BPF)
     pkg_check_modules(LIBBPF QUIET IMPORTED_TARGET libbpf)
   endif()
 
-  # Prefer the system clang (/usr/bin, /usr/local/bin) for BPF because
-  # the user's personal toolchain under ~/.local/llvm/bin is a newer
-  # clang (22.x) that may reject the installed kernel's BTF or emit
-  # relocations libbpf doesn't yet understand.  The system clang is
-  # the version matched against the running kernel's BPF ABI.  Fall
-  # back to whatever's on PATH if no system clang is installed.
-  find_program(CLANG_BPF_COMPILER NAMES clang
-    PATHS /usr/bin /usr/local/bin NO_DEFAULT_PATH)
-  if (NOT CLANG_BPF_COMPILER)
-    find_program(CLANG_BPF_COMPILER NAMES clang)
-  endif()
-
-  find_program(XXD_EXECUTABLE NAMES xxd)
-
-  if (LIBBPF_FOUND AND CLANG_BPF_COMPILER AND XXD_EXECUTABLE)
-    set(_CRUCIBLE_BPF_AVAILABLE TRUE)
-    if (LIBBPF_VERSION)
-      message(STATUS
-        "crucible: eBPF substrate ENABLED (libbpf ${LIBBPF_VERSION}, ${CLANG_BPF_COMPILER})")
-    else()
-      message(STATUS
-        "crucible: eBPF substrate ENABLED (libbpf, ${CLANG_BPF_COMPILER})")
-    endif()
+  if(DEFINED ENV{CRUCIBLE_GCC16_BPF_PREFIX} AND NOT "$ENV{CRUCIBLE_GCC16_BPF_PREFIX}" STREQUAL "")
+    set(_crucible_bpf_prefix "$ENV{CRUCIBLE_GCC16_BPF_PREFIX}")
   else()
-    message(STATUS "crucible: eBPF substrate DISABLED — missing:"
-      "$<$<NOT:$<BOOL:${LIBBPF_FOUND}>>: libbpf>"
-      "$<$<NOT:$<BOOL:${CLANG_BPF_COMPILER}>>: clang>"
-      "$<$<NOT:$<BOOL:${XXD_EXECUTABLE}>>: xxd>")
+    set(_crucible_bpf_prefix "$ENV{HOME}/.local/gcc16-patched-bpf-p14")
+  endif()
+  set(CRUCIBLE_BPF_COMPILER "${_crucible_bpf_prefix}/usr/bin/bpf-unknown-none-gcc-16p")
+
+  set(_crucible_bpf_missing "")
+  if (NOT LIBBPF_FOUND)
+    string(APPEND _crucible_bpf_missing "  libbpf: pkg-config finds no libbpf.\n")
+  endif()
+  if (NOT EXISTS "${CRUCIBLE_BPF_COMPILER}")
+    string(APPEND _crucible_bpf_missing
+      "  the BPF compiler: ${CRUCIBLE_BPF_COMPILER} is not there.  Build it with `python3 utils/bin/setup gcc "
+      "PREFIX --target bpf-unknown-none`, and set CRUCIBLE_GCC16_BPF_PREFIX to PREFIX.\n")
+  endif()
+  if (_crucible_bpf_missing STREQUAL "")
+    _crucible_probe_bpf_line_prefix_map("${CRUCIBLE_BPF_COMPILER}")
+    set(_CRUCIBLE_BPF_AVAILABLE TRUE)
+    message(STATUS "crucible: eBPF substrate ENABLED (libbpf ${LIBBPF_VERSION}, ${CRUCIBLE_BPF_COMPILER})")
+  else()
+    message(STATUS "crucible: eBPF substrate DISABLED.  These parts are missing:\n${_crucible_bpf_missing}")
   endif()
 endif()
 
@@ -131,7 +159,7 @@ set_property(GLOBAL PROPERTY CRUCIBLE_BPF_EMBED_SOURCES "")
 # perf BPF directory so existing common.h/vmlinux.h consumers keep working
 # without forcing every networking program into perf/.
 #
-# Optional EXTRA_FLAGS <flag>... — additional clang flags to pass at
+# Optional EXTRA_FLAGS <flag>... — additional compiler flags to pass at
 # BPF compile time.  Used when a BPF program has a build-time switch
 # (e.g. SenseHub v2's `-DCRUCIBLE_SENSE_HUB_EXTENDED=1` selecting
 # 256-counter / 64-gauge debug hub vs the 128/32 default).  The same
@@ -156,77 +184,70 @@ function(crucible_bpf_program name source)
   get_filename_component(_BPF_SRC_DIR "${_BPF_SRC}" DIRECTORY)
   set(_BPF_OBJ          "${CMAKE_CURRENT_BINARY_DIR}/${name}.bpf.o")
   set(_BPF_DEPFILE      "${CMAKE_CURRENT_BINARY_DIR}/${name}.bpf.d")
-  set(_BPF_BYTES        "${CMAKE_CURRENT_BINARY_DIR}/${name}_bpf_bytecode.inc")
   set(_BPF_EMBED_C      "${CMAKE_CURRENT_BINARY_DIR}/${name}_bpf_bytecode.c")
 
-  # The compile uses clang with `-target bpf`.  It uses -O2, because the
-  # verifier rejects a large program that has no optimization.  It uses -g,
-  # because the CO-RE field relocations read the BTF debug information.
-  # -fdebug-prefix-map removes the absolute build path from .debug_str.  The
-  # same command gives the same object in each checkout.  A different command
-  # can give a different object: for sched_tp_btf, another flag list or
-  # another output path changes the .BTF section.
+  # The compile uses the patched GCC of the BPF target (the discovery).
+  # -O2: the verifier refuses a large program that has no optimization.
+  # -gbtf: the compile writes the BTF of the program, and -mco-re writes the
+  # CO-RE relocations of each field read of a record with the attribute
+  # preserve_access_index.  The header vmlinux.h gives each kernel record
+  # that attribute (`loop derive vmlinux`).  -mcpu=v3: the instruction set
+  # v3 needs Linux 5.1, and v4 needs Linux 6.6.  minimum_kernel() of the
+  # tree is 5.6, so the compile takes v3.  -std=gnu17: vmlinux.h declares
+  # the enumerators false and true, and C23 makes both names keywords.
+  #
+  # The line information of the BTF names the file of each source line.
+  # -fdebug-prefix-map changes the source root in those names to ".", so the
+  # same command gives the same object in each checkout.  The BPF compiler
+  # applies the map to those names with the patch 0014 of
+  # utils/toolchain/gcc/patches (the probe of the discovery).
   #
   # -MD -MF writes the depfile of the compile, and DEPFILE gives that file to
   # the generator.  The depfile names each header that the compile reads,
-  # also common.h, vmlinux.h and the libbpf headers.  Ninja moves the list
-  # into its dependency log, so an edit of a header compiles the object
-  # again.  The rule build-graph (utils/assay/guard/engines/buildsys/build_graph.py)
-  # holds this for each object that a custom command compiles.
+  # also common.h, vmlinux.h and the libbpf headers.
+  # Ninja moves the list into its dependency log, so an edit of a header
+  # compiles the object again.  The rule build-graph
+  # (utils/assay/guard/engines/buildsys/build_graph.py) holds this for each
+  # object that a custom command compiles.  The compile also depends on the
+  # driver, so a new install of the BPF compiler compiles each object again.
   #
   # The kernel compiles with -fms-extensions, so vmlinux.h has members such
   # as `struct ns_tree;` that put the fields of a named struct in place.
-  # Without the flag, clang drops each such member and gives a warning.
-  # -Wno-microsoft-anon-tag stops the warning that the flag itself gives.
-  # -Werror makes each other warning stop the build.
+  # -Werror makes each warning stop the build.
   #
   # The compile is in the Ninja pool of the compiles (cmake/JobPools.cmake).
   # The rule build-graph refuses a custom command that compiles an object and
   # is not in that pool.
   #
-  # The two commands read no file that a target of the build writes.  The
-  # compile reads its source and the headers that its depfile names, and the
-  # embed reads the object.  So each command takes DEPENDS_EXPLICIT_ONLY.
-  # Without it, the Ninja generator makes each command wait for each library
-  # that its target links, also libfoundation.a.  Each object of a target that
-  # links crucible waits for these commands.  In an edit build, each such
-  # compile then starts after the archive of foundation, approximately 2 s
-  # after the start.
+  # The compile reads no file that a target of the build writes.  It reads
+  # its source and the headers that its depfile names.  So the command takes
+  # DEPENDS_EXPLICIT_ONLY.  Without it, the Ninja generator makes the command
+  # wait for each library that its target links, also libfoundation.a.  Each
+  # object of a target that links crucible waits for these commands.  In an
+  # edit build, each such compile then starts after the archive of
+  # foundation, approximately 2 s after the start.
   add_custom_command(
     OUTPUT  ${_BPF_OBJ}
-    COMMAND ${CLANG_BPF_COMPILER}
-            -target bpf
+    COMMAND ${CRUCIBLE_BPF_COMPILER}
+            -std=gnu17
             ${_CRUCIBLE_BPF_ARCH_DEFINE}
             ${_CBP_EXTRA_FLAGS}
             -I${_BPF_SRC_DIR}
             -I${_BPF_COMMON_DIR}
-            -O2 -g
-            -fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.
-            -fms-extensions -Wno-microsoft-anon-tag
-            -Wall -Werror -Wno-unused-function -Wno-address-of-packed-member
+            -O2 -gbtf -mco-re -mcpu=v3
+            -fdebug-prefix-map=${CMAKE_SOURCE_DIR}=.
+            -fms-extensions
+            -Wall -Werror -Wno-unused-function
             -MD -MF ${_BPF_DEPFILE}
             -c ${_BPF_SRC}
             -o ${_BPF_OBJ}
-    DEPENDS ${_BPF_SRC}
+    DEPENDS ${_BPF_SRC} ${CRUCIBLE_BPF_COMPILER}
     DEPENDS_EXPLICIT_ONLY
     DEPFILE ${_BPF_DEPFILE}
     JOB_POOL ${CRUCIBLE_COMPILE_POOL}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     VERBATIM
     COMMENT "Compiling BPF ${source} → ${name}.bpf.o")
-
-  # The embed command writes the bytes of the object as a list of
-  # literals.  xxd reads the object from its standard input, so it writes
-  # no declaration and no name.
-  add_custom_command(
-    OUTPUT  ${_BPF_BYTES}
-    COMMAND sh -c "${XXD_EXECUTABLE} -i < ${_BPF_OBJ} > ${_BPF_BYTES}.tmp"
-    COMMAND ${CMAKE_COMMAND} -E rename ${_BPF_BYTES}.tmp ${_BPF_BYTES}
-    DEPENDS ${_BPF_OBJ}
-    DEPENDS_EXPLICIT_ONLY
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-    VERBATIM
-    COMMENT "Embedding BPF bytecode for ${name}")
 
   # The embed unit defines the function <name>_bpf_object that
   # include/crucible/perf/detail/BpfLoader.h declares.  The function gives
@@ -237,18 +258,19 @@ function(crucible_bpf_program name source)
   # constexpr, so the compiler puts it in .rodata and not in writable .data.
   # The array has the alignment 8, as the ELF object of a bpftool skeleton
   # has, because the ELF64 headers hold 8-byte words and libelf reads them
-  # in place.  The unit includes the list of the embed command, so the
-  # dependency file of its compile and the direct mode of ccache name the
-  # list.  The unit does not use an embed directive, because ccache 4.12
-  # hashes no file that the directive names.  A changed object then gets a
-  # hit on the stale array.
+  # in place.  #embed gives the bytes of the object, and the dependency file
+  # of the compile names the object.  ccache 4.12 hashes no file that #embed
+  # names, so a changed object would get a hit on the stale bytes.  The
+  # string ccache:disable in the first comment of the unit makes ccache run
+  # the compiler with no cache.
   #
   # The configure step writes the unit, and it writes the file again only
   # when its content changes.  The unit keeps the suffix .c, which is its
   # path in the ledger of the rule quarantine, and it compiles as C++.
-  # OBJECT_DEPENDS makes its compile wait for the list.
+  # OBJECT_DEPENDS makes its compile wait for the object.
   file(CONFIGURE OUTPUT ${_BPF_EMBED_C} @ONLY CONTENT
 "// The embed unit of the BPF object @name@.bpf.o.  cmake/CrucibleBpf.cmake writes it.
+// ccache:disable, because ccache hashes no file that #embed names.
 #include <crucible/perf/detail/BpfLoader.h>
 #include <foundation/Quarantine.h>
 
@@ -259,7 +281,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"ABI[bpf-object-open]: bpf_object__open_mem of li
 namespace {
 
 alignas(8) constexpr unsigned char object_bytes[] = {
-#include \"@name@_bpf_bytecode.inc\"
+#embed \"@name@.bpf.o\"
 };
 
 }  // namespace
@@ -272,7 +294,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 ")
   set_source_files_properties(${_BPF_EMBED_C} PROPERTIES
     LANGUAGE CXX
-    OBJECT_DEPENDS ${_BPF_BYTES})
+    OBJECT_DEPENDS ${_BPF_OBJ})
 
   set_property(GLOBAL APPEND PROPERTY CRUCIBLE_BPF_EMBED_SOURCES
     ${_BPF_EMBED_C})
