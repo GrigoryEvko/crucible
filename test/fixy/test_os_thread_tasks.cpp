@@ -24,6 +24,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PageSource.h>
 #include <foundation/os/PathText.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/Transfer.h>
@@ -122,6 +123,16 @@ namespace {
     ::rlimit limit{};
     limit.rlim_cur = pages * 4096ul + room;
     limit.rlim_max = RLIM_INFINITY;
+    return ::setrlimit(RLIMIT_AS, &limit) == 0;
+}
+
+// Sets the soft limit of the address space of the calling process to zero
+// and keeps the hard limit.  Each map after it fails on a host that honors
+// the limit.  The probe takes no door of the base.
+[[nodiscard]] bool limit_address_space_to_zero() noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_AS, &limit) != 0) return false;
+    limit.rlim_cur = 0;
     return ::setrlimit(RLIMIT_AS, &limit) == 0;
 }
 
@@ -752,6 +763,29 @@ void test_a_refused_start_gives_a_linear_body_back() {
     CRUCIBLE_FATAL_INVARIANT(ended_error == Errno::einval);
 }
 
+// The exit code of the probe child on a host that ignores the limit, and the
+// range that the probe reserves.
+constexpr std::uint8_t kLimitIgnored = 3;
+constexpr std::size_t kProbeReserve = std::size_t{4} << 20;
+
+// True when the host ignores a limit of the address space.  A child sets its
+// limit to zero through the C library, and a reserve of a small range then
+// fails on a host that honors the limit.
+[[nodiscard]] bool host_ignores_the_limit() {
+    auto const probe = [] noexcept {
+        CRUCIBLE_FATAL_INVARIANT(limit_address_space_to_zero());
+        auto const reserved = ::foundation::os::reserve(::foundation::core::ByteCount{kProbeReserve},
+                                                        ::foundation::os::ReserveAlignment::page);
+        if (reserved.is_ok()) ::fixy::process::exit_now(kTestRunner, kLimitIgnored);
+    };
+    ::fixy::process::Child child =
+        ::fixy::process::spawn_child(kTestRunner, probe).expect("the test starts the probe child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test waits for the probe child");
+    CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0) || report.is_exit_with(kLimitIgnored));
+    return report.is_exit_with(kLimitIgnored);
+}
+
 // A start that fails after other threads of the call started gives the
 // error of the start and each body back, and no body runs.  The child limits
 // its address space so that two stacks of 1 GiB fit and the third does not,
@@ -760,7 +794,16 @@ void test_a_refused_start_gives_a_linear_body_back() {
 // ends each one through end_unrun_body.  The child then ends with the text
 // that the parent expects.  A door that ends the process at the failed start
 // gives a different text, and the test fails.
+//
+// The case first probes the host.  qemu-user takes a limit of the address
+// space of its guest with no error and ignores it, because the limit would
+// also hold for qemu, so each of the four starts would pass there.  On such a
+// host the case writes its skip line.
 void test_a_partial_start_gives_each_body_back() {
+    if (host_ignores_the_limit()) {
+        ::fixy::check::pass(kTestRunner, "  [skipped] the host ignores a limit of the address space\n");
+        return;
+    }
     ::fixy::check::expect_dies(
         kTestRunner,
         [] noexcept {
