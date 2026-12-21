@@ -417,7 +417,7 @@ private:
     // (CrucibleContext::take_guard_region_), after the change, so the engine
     // binds the region of the lease that the guard holds then.  The check of the slot ids
     // reads each slot id of the region once: O(ops + slot ids).
-    void init_(HeldRegions const& held, HeldRegions::Holder const& guard, const PoolAllocator& pool)
+    void init_(HeldRegions const& held, HeldRegions::Holder const& guard, const PoolAllocator& pool) noexcept
         CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(pool.is_initialized());
         const DagRef<RegionNode const> region =
