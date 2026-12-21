@@ -1,22 +1,31 @@
 // The calls of the floor that go to the C library
-// (src/foundation/os/Intercepted.h): the process calls in each build, and the
-// routes of the raw system call primitive in a build with ThreadSanitizer or
-// AddressSanitizer, and of the signal door in a build with ThreadSanitizer.
+// (src/foundation/os/Intercepted.h): the fork in each build, the routes of
+// the raw system call primitive in a build with ThreadSanitizer or
+// AddressSanitizer, and the routes of the signal door and of the exit of the
+// child door in a build with ThreadSanitizer.
 // This file is the one door of <errno.h>, <unistd.h>, <sys/mman.h>,
 // <sys/wait.h> and <signal.h>.
 //
-// Process calls.  fork, waitpid and _exit stay in the C library (decision
-// D12 of misc/01_10_2026_quarantine.md).  The C library runs the fork hooks
-// and keeps the state of its threads in the child, and the sanitizers
-// intercept the three calls.  The deny rows of utils/rule-table.txt refuse a
-// raw clone, fork, exit and exit_group.
+// Process calls.  fork stays in the C library (decision D12 of
+// misc/01_10_2026_quarantine.md).  The C library runs the fork hooks and
+// keeps the state of its threads in the child.  The deny row of the starts
+// in utils/rule-table.txt refuses a raw clone and fork.  The child door
+// issues wait4 raw, and it ends a child through the exit door of
+// foundation/os/Syscall.h, so each build other than the one with
+// ThreadSanitizer calls neither wait4 nor _exit of the C library.
 //
 // Routes.  ThreadSanitizer delivers a signal only inside a call that it
 // intercepts, or inside a call that it knows to block.  A read or a write that
-// blocks on a pipe goes through read(2) or write(2) of the C library, which
-// the sanitizer intercepts.  The C library has no function for futex, so a
-// futex call stays raw, and this file tells the sanitizer of it through its
-// hooks.
+// blocks on a pipe, and a wait4 that blocks until a child ends, go through
+// read(2), write(2) or wait4(2) of the C library, which the sanitizer
+// intercepts.  The C library has no function for futex, so a futex call stays
+// raw, and this file tells the sanitizer of it through its hooks.
+//
+// The exit of the child door goes through _exit(2) of the C library.  The
+// interceptor of the sanitizer runs its exit steps: it waits for a report of
+// another thread, reports each thread that no one joined, gives its exit code
+// after a report, and flushes stdout and stderr.  A raw exit_group skips each
+// step.
 //
 // The sanitizer intercepts sleep, usleep and nanosleep, and not
 // clock_nanosleep.  The hooks of clock_nanosleep check the read of the
@@ -51,11 +60,11 @@
 
 #include <errno.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(__SANITIZE_THREAD__)
 #include <signal.h>
+#include <sys/wait.h>
 #endif
 
 namespace foundation::os::detail {
@@ -64,45 +73,6 @@ long fork_process() noexcept {
     ::pid_t const child = ::fork();
     return child < 0 ? -static_cast<long>(errno) : static_cast<long>(child);
 }
-
-ProcessStatus decode_process_status(std::int32_t word) noexcept {
-    if (WIFSIGNALED(word)) {
-        return ProcessStatus{ProcessEnd::signaled, static_cast<std::uint8_t>(WTERMSIG(word)), WCOREDUMP(word) != 0};
-    }
-    return ProcessStatus{ProcessEnd::exited, static_cast<std::uint8_t>(WEXITSTATUS(word)), false};
-}
-
-// waitpid is a cancellation point of the C library, and _exit has no
-// __THROW, so <unistd.h> and <sys/wait.h> declare them without __THROW.  The
-// attributes nothrow and no_sanitize_thread have the reason that
-// read_intercepted below gives.
-[[gnu::no_sanitize_thread]] long wait_process(std::int32_t child, ProcessStatus& status) {
-    int word = 0;
-    if (::waitpid(child, &word, 0) < 0) {
-        return -static_cast<long>(errno);
-    }
-    status = decode_process_status(word);
-    return 0;
-}
-
-[[gnu::no_sanitize_thread]] long wait_process_event(std::int32_t child, ProcessWait mode, ProcessEvent& event) {
-    int word = 0;
-    int const options = mode == ProcessWait::poll ? WNOHANG : 0;
-    ::pid_t const changed = ::waitpid(child, &word, options);
-    if (changed < 0) {
-        return -static_cast<long>(errno);
-    }
-    if (changed == 0) {
-        event = ProcessEvent{};
-    } else if (WIFSTOPPED(word)) {
-        event = ProcessEvent{ProcessChange::stopped, ProcessStatus{}, static_cast<std::uint8_t>(WSTOPSIG(word))};
-    } else {
-        event = ProcessEvent{ProcessChange::ended, decode_process_status(word), 0};
-    }
-    return 0;
-}
-
-[[gnu::no_sanitize_thread]] void exit_process(std::uint8_t code) { ::_exit(code); }
 
 }  // namespace foundation::os::detail
 
@@ -182,6 +152,15 @@ namespace {
     return done < 0 ? -static_cast<long>(errno) : static_cast<long>(done);
 }
 
+// The int of the word WORD of a raw call: its low four bytes, which the kernel
+// reads for an int argument.  The platform is little-endian, so the copy of
+// the first four bytes gives them with no narrowing cast.
+[[nodiscard]] int int_of_word(std::uint64_t word) noexcept {
+    int value = 0;
+    __builtin_memcpy(&value, &word, sizeof value);
+    return value;
+}
+
 }  // namespace
 
 // read(2) and write(2) are cancellation points of the C library.  A
@@ -213,6 +192,18 @@ namespace {
                                                    std::uint64_t count) {
     return kernel_word(::write(static_cast<int>(descriptor), __builtin_bit_cast(void const*, address), count));
 }
+
+// <sys/wait.h> declares wait4 with __THROWNL, so a noexcept route that calls
+// it needs no table of the exception path.
+long wait_intercepted(std::uint64_t child, std::uint64_t status, std::uint64_t options, std::uint64_t usage) noexcept {
+    return kernel_word(::wait4(int_of_word(child), __builtin_bit_cast(int*, status), int_of_word(options),
+                               __builtin_bit_cast(::rusage*, usage)));
+}
+
+// _exit has no __THROW, so <unistd.h> declares it without one.  The
+// attributes nothrow and no_sanitize_thread have the reason of
+// read_intercepted above.
+[[gnu::no_sanitize_thread]] void exit_intercepted(std::uint8_t code) { ::_exit(code); }
 
 void enter_futex(FutexCall const& call) noexcept {
     if (call.role == FutexRole::wake) {

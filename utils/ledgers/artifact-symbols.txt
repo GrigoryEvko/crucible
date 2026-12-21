@@ -191,9 +191,7 @@ rule artifact-symbols
 @build/libcrucible_level.so | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
 @build/libcrucible_level.so | libc-ratchet | 1 | __cxa_finalize | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | __errno_location | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
-@build/libcrucible_level.so | libc-ratchet | 1 | _exit | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | fork | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
-@build/libcrucible_level.so | libc-ratchet | 1 | waitpid | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_perf.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
 @build/libcrucible_perf.a | host-ratchet | 1 | bpf_link__destroy | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | host-ratchet | 1 | bpf_map__fd | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
@@ -276,7 +274,7 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | stderr | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | strlen | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | strnlen | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | waitpid | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
+@build/libcrucible_vessel.so | libc-ratchet | 1 | wait4 | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: in a build with ThreadSanitizer, the route of wait4 of the child door, which takes the place of waitpid, whose row falls in the same change (the owner decision of 2026-12-21)
 @build/libcrucible_vessel.so | libc-ratchet | 1 | write | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | ratchet | 1 | _ZSt9terminatev | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_vigil.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
@@ -316,6 +314,6 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | raise | -
 @build/libfoundation.a | libc-allow | 1 | read | -
 @build/libfoundation.a | libc-allow | 1 | sigaction | -
-@build/libfoundation.a | libc-allow | 1 | waitpid | -
+@build/libfoundation.a | libc-allow | 1 | wait4 | -
 @build/libfoundation.a | libc-allow | 1 | write | -
 @probe/x86-64/atomics | compiler-ratchet | 1 | __stack_chk_fail | the lock form of the cell of 16 bytes at x86-64, which has no compare-and-swap of 16 bytes, backs off through WaitEngine::back_off_with_the_core_counter, whose frame the stack protector of the build guards

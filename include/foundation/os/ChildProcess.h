@@ -6,12 +6,13 @@
 // limit the address space of a child.
 //
 // The door file src/foundation/os/ChildProcess.cpp issues pipe2, dup3, read,
-// write, close, close_range, execve, getrlimit, setrlimit and prctl through
-// the raw primitive of foundation/os/Syscall.h.  It opens /dev/null through
-// the door of the paths of the process (foundation/os/ProcessPath.h), and it
-// reads /proc/self/status through the file door of foundation/os/File.h.  It
-// calls fork, waitpid and _exit of the C library through the floor of
-// src/foundation/os/Intercepted.cpp (decision D12 of
+// write, close, close_range, execve, getrlimit, setrlimit, prctl and wait4
+// through the raw primitive of foundation/os/Syscall.h, and it ends a child
+// through the exit door of that header (detail::ChildExitDoor).  It opens
+// /dev/null through the door of the paths of the process
+// (foundation/os/ProcessPath.h), and it reads /proc/self/status through the
+// file door of foundation/os/File.h.  It calls fork of the C library through
+// the floor of src/foundation/os/Intercepted.cpp (decision D12 of
 // misc/01_10_2026_quarantine.md).  So this header includes no system header.
 //
 // The steps take and give raw descriptor words, so each one is in the
@@ -54,10 +55,11 @@ struct ChildEnd {
     bool has_core_dump = false;
 };
 
-// The end that a status word of waitpid tells.  A wait of the child door
-// gives the end of its word through the same decode.  The decode has no
-// effect, so a test can read the decode of a word that no child of the test
-// gives, such as a word with the bit of a core dump.
+// The end that a status word of wait4 tells, as the macros of <sys/wait.h>
+// read it.  A wait of the child door gives the end of its word through the
+// same decode.  The decode has no effect, so a test can read the decode of a
+// word that no child of the test gives, such as a word with the bit of a core
+// dump.
 [[nodiscard]] ChildEnd decode_child_end(std::int32_t status_word) noexcept;
 
 // The exit code of a child whose redirection of its standard error failed.
@@ -78,8 +80,18 @@ inline constexpr std::uint8_t kChildSetupFailed = 127;
 //   descriptor gives a lower one, and the start gives ebadf at the step pipe.
 //
 //   The child makes raw system calls only, through the keys that its caller
-//   gave: no allocation, no lock, no call of the C library other than _exit,
-//   and no read of a variable of the C library.  It runs these steps:
+//   gave, and a failed step ends it through the exit door of
+//   foundation/os/Syscall.h: no allocation, no lock, no call of the C library
+//   and no read of a variable of the C library.  A raw call is the system call
+//   instruction, so it takes no lock that another thread of the parent held at
+//   the fork.  In a build with ThreadSanitizer, the write of a failed step and
+//   the exit go through write and _exit of the C library, and each close goes
+//   between the hooks of the sanitizer (the sanitizers of
+//   foundation/os/Syscall.h).  POSIX lets the child of a process with threads
+//   call write and _exit, because each is async-signal-safe.  The interceptor
+//   of fork of the sanitizer holds the locks of its runtime across the fork,
+//   and it releases them in the child, so its interceptors and its hooks run
+//   there.  The child runs these steps:
 //   1. dup3 of the write end of the output pipe onto 1 and onto 2, and of
 //      /dev/null onto 0.  A program that reads its input reads its end at
 //      once, and a program never waits on the input of its parent.
@@ -286,7 +298,12 @@ struct ChildStart {
 // The child of a process with threads has only the thread that called the
 // start.  A lock that a different thread held at the fork stays held in the
 // child.  So the code that the child runs must use only what is safe after a
-// fork.
+// fork.  The start makes only raw calls in the child: dup3, the two closes
+// and prctl, and a failed step ends the child through the exit door of
+// foundation/os/Syscall.h.  A raw call takes no lock.  In a build with
+// ThreadSanitizer, each close goes between the hooks of the sanitizer, and
+// the exit goes through _exit of the C library, as at the start of a
+// program.
 [[nodiscard]] core::Result<ChildStart, Errno> start_child_() noexcept;
 
 // Makes the calling child dumpable again (PR_SET_DUMPABLE 1), after the
@@ -338,8 +355,12 @@ struct ChildEvent {
 // leaves the process table.
 [[nodiscard]] core::Result<ChildEvent, Errno> wait_child_event_(std::int32_t child, ChildWait mode) noexcept;
 
-// Ends the calling process with code, and runs no exit hook and no static
-// destructor.  The child of a start ends here when its body returns.
+// Ends the calling process with code through the exit door of
+// foundation/os/Syscall.h: a raw exit_group, which runs no exit hook, no
+// static destructor and no flush of a stream of the C library.  A build with
+// ThreadSanitizer goes through _exit of the C library, whose interceptor runs
+// the exit steps of the sanitizer and flushes stdout and stderr.  The child
+// of a start ends here when its body returns.
 [[noreturn]] void exit_child_(std::uint8_t code) noexcept;
 
 // Sets the soft limit of the address space of the calling process

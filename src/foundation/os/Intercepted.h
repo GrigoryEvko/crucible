@@ -11,11 +11,14 @@
 //   and only a build with one of the two sanitizers.
 //
 // Process calls
-//   fork, waitpid and _exit of the C library, in each build.  The deny rows
-//   of utils/rule-table.txt refuse a raw clone, fork, exit and exit_group: the
-//   C library runs the fork hooks, keeps the state of its threads, and the
-//   sanitizers intercept each of the three calls.  Only the child door
-//   src/foundation/os/ChildProcess.cpp calls them.
+//   fork of the C library, in each build.  The deny row of the starts in
+//   utils/rule-table.txt refuses a raw clone and fork: the C library runs the
+//   fork hooks and keeps the state of its threads in the child.  Only the
+//   child door src/foundation/os/ChildProcess.cpp calls it.  The child door
+//   issues wait4 raw, and it ends a child through the exit door of
+//   foundation/os/Syscall.h (detail::ChildExitDoor).  A build with
+//   ThreadSanitizer gives the two calls to wait_intercepted and
+//   exit_intercepted below.
 //
 // Signal routes
 //   The routes of the signal door of foundation/os/SignalWords.h in a build
@@ -29,89 +32,34 @@
 
 namespace foundation::os::detail {
 
-// How a child process ended: by an exit with a code, or by a signal.
-enum class ProcessEnd : std::uint8_t {
-    exited,
-    signaled,
-};
-
-// The end of a child process: the exit code or the number of the signal.
-// has_core_dump is true when a signal ended the child and the kernel wrote
-// its core dump.
-struct ProcessStatus {
-    ProcessEnd end = ProcessEnd::exited;
-    std::uint8_t number = 0;
-    bool has_core_dump = false;
-};
-
-// The end that a status word of waitpid tells, through the macros of
-// <sys/wait.h>.  wait_process passes no option that reports a stopped or a
-// continued child, so each word of a wait tells an exit or a signal.
-[[nodiscard]] ProcessStatus decode_process_status(std::int32_t word) noexcept;
-
 // fork of the C library.  In the parent, the id of the child, above zero.  In
 // the child, zero.  On an error, -E for the error number E.
 [[nodiscard]] long fork_process() noexcept;
 
-// waitpid of the C library for the child CHILD, with no option, so the call
-// waits until the child ends.  The word is zero, and STATUS holds the end
-// that decode_process_status gives, or -E for the error number E.  An eintr
-// comes back to the caller.  The function has the attribute nothrow and no
-// noexcept specifier, for the reason that src/foundation/os/Intercepted.cpp
-// gives at read_intercepted.
-[[nodiscard, gnu::nothrow]] long wait_process(std::int32_t child, ProcessStatus& status);
-
-// How a call of wait_process_event waits: until the child changes, or not at
-// all (WNOHANG).
-enum class ProcessWait : std::uint8_t {
-    block,
-    poll,
-};
-
-// What a wait of a child tells: the child still runs, it ended, or it stopped.
-// Only a child that the caller traces stops: the kernel gives each stop of a
-// tracee to its tracer, also with no WUNTRACED.
-enum class ProcessChange : std::uint8_t {
-    none,
-    ended,
-    stopped,
-};
-
-// The change of a child.  end holds the end of a child that ended, and
-// stop_signal the signal word of a stop, as WSTOPSIG gives it.  A stop of a
-// system call under PTRACE_O_TRACESYSGOOD has the word SIGTRAP | 0x80.
-struct ProcessEvent {
-    ProcessChange change = ProcessChange::none;
-    ProcessStatus end{};
-    std::uint8_t stop_signal = 0;
-};
-
-// waitpid of the C library for the child CHILD.  ProcessWait::poll adds
-// WNOHANG, so the call gives the change none for a child that runs.  The word
-// is zero, and EVENT holds the change, or -E for the error number E.  An
-// eintr comes back to the caller.  The attribute nothrow has the same reason
-// as at wait_process.
-[[nodiscard, gnu::nothrow]] long wait_process_event(std::int32_t child, ProcessWait mode, ProcessEvent& event);
-
-// _exit of the C library: the process ends with CODE, and no exit hook and
-// no static destructor runs.  The attribute nothrow has the same reason as
-// at wait_process.
-[[noreturn, gnu::nothrow]] void exit_process(std::uint8_t code);
-
-// Issues a read or a write through the function of the C library that
-// ThreadSanitizer intercepts, with the descriptor, the address and the count
-// of the raw call.  The result is the word of the kernel: a value, or -E for
-// the error number E.  These are the only calls of Syscall that can block and
-// that go through the C library.  The sanitizer does not intercept the
-// clock_nanosleep of the C library, so that call stays raw (enter_sleep).
+// Issues a read, a write or a wait4 through the function of the C library
+// that ThreadSanitizer intercepts, with the words of the raw call.  The
+// result is the word of the kernel: a value, or -E for the error number E.
+// These are the only calls of Syscall that can block and that go through the
+// C library.  The sanitizer does not intercept the clock_nanosleep of the C
+// library, so that call stays raw (enter_sleep).
 // src/foundation/os/Syscall.cpp refuses a blocking call with no route at
 // compile time.
 //
-// The two functions have the attribute nothrow and no noexcept specifier.
-// src/foundation/os/Intercepted.cpp tells why.
+// The read and the write have the attribute nothrow and no noexcept
+// specifier.  src/foundation/os/Intercepted.cpp tells why.  The C library
+// declares wait4 nothrow, so its route is noexcept.
 [[nodiscard, gnu::nothrow]] long read_intercepted(std::uint64_t descriptor, std::uint64_t address, std::uint64_t count);
 [[nodiscard, gnu::nothrow]] long write_intercepted(std::uint64_t descriptor, std::uint64_t address,
                                                    std::uint64_t count);
+[[nodiscard]] long wait_intercepted(std::uint64_t child, std::uint64_t status, std::uint64_t options,
+                                    std::uint64_t usage) noexcept;
+
+// _exit of the C library, the exit of the child door in a build with
+// ThreadSanitizer (detail::ChildExitDoor of foundation/os/Syscall.h).  The
+// interceptor of the sanitizer runs its exit steps, and the process then ends
+// with CODE, or with the exit code of the sanitizer after a report.  The
+// attribute nothrow has the reason of read_intercepted.
+[[noreturn, gnu::nothrow]] void exit_intercepted(std::uint8_t code);
 
 // Issues a map or an unmap through the function of the C library that
 // ThreadSanitizer or AddressSanitizer intercepts, with the words of the raw

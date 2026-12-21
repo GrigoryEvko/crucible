@@ -873,6 +873,7 @@ test/foundation/ | opted-out | 23 | ORACLE[std-chars] | The kind pointer-pair of
 test/foundation/ | opted-out | 2 | ORACLE[std-string-view] | -
 test/foundation/ | opted-out | 75 | ORACLE[std-types-choice] | the differential test of the sums runs each step on std::optional, std::expected and std::variant as its oracle, in one ORACLE region
 test/foundation/ | opted-out | 9 | ORACLE[text-operations-agree-std] | -
+test/foundation/ | opted-out | 12 | ORACLE[wait-and-exit-of-libc] | A test against the C library: the oracle decodes each status word with the macros of <sys/wait.h>, and probes wait4 and _exit of the C library, whose interceptors the routes of the child door take in a build with ThreadSanitizer (the owner decision of 2026-12-21)
 test/foundation/ | opted-out | 3 | PROBE[address-value-epoch] | a test of the poison of an ended epoch reads a value of the epoch through its address
 test/foundation/ | opted-out | 1 | PROBE[aligned-bytes-self-move] | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region
 test/foundation/ | opted-out | 4 | PROBE[attack-carries-view-out-door-std] | the read view attacks carry a view out of its door through a std type or a raw address.  The ledger attack stores the address of the view parameter of a body into a static, which the kinds static-borrow and stored-borrow of the rule view-escape refuse outside the region
@@ -984,6 +985,7 @@ test/foundation/ | region | 1 | ORACLE[std-chars] | -
 test/foundation/ | region | 1 | ORACLE[std-string-view] | -
 test/foundation/ | region | 1 | ORACLE[std-types-choice] | the differential test of the sums runs each step on std::optional, std::expected and std::variant as its oracle, in one ORACLE region
 test/foundation/ | region | 1 | ORACLE[text-operations-agree-std] | -
+test/foundation/ | region | 1 | ORACLE[wait-and-exit-of-libc] | A test against the C library: the oracle decodes each status word with the macros of <sys/wait.h>, and probes wait4 and _exit of the C library, whose interceptors the routes of the child door take in a build with ThreadSanitizer (the owner decision of 2026-12-21)
 test/foundation/ | region | 1 | PROBE[address-body-object] | -
 test/foundation/ | region | 1 | PROBE[address-value-epoch] | a test of the poison of an ended epoch reads a value of the epoch through its address
 test/foundation/ | region | 1 | PROBE[aligned-bytes-self-move] | the kind moved-use of the rule view-escape makes each use of an object after a move or a call that can move it a compile error, so a test of a moved-from object stands in a PROBE region

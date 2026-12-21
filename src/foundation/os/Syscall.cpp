@@ -1,7 +1,9 @@
 // The door of the raw system call primitive (foundation/os/Syscall.h), of
 // the kernel floor (foundation/os/KernelFloor.h), of the block of SIGPIPE
-// (foundation/os/PipeSignal.h) and of the floor of the signal door
-// (foundation/os/SignalWords.h), with the restorer of a handler on x86_64.
+// (foundation/os/PipeSignal.h), of the floor of the signal door
+// (foundation/os/SignalWords.h) and of the exit of the child door
+// (detail::ChildExitDoor of foundation/os/Syscall.h), with the restorer of a
+// handler on x86_64.
 //
 // This file is the one place of the base with the system call instruction,
 // and the one includer of <asm/unistd.h>, <asm-generic/errno-base.h>,
@@ -10,9 +12,10 @@
 // <linux/resource.h>, <linux/sched.h>, <linux/sched/types.h>,
 // <linux/time_types.h> and <linux/utsname.h>.  It includes no header of the
 // C library, because some declarations of the two kinds of header conflict.
-// In a build with ThreadSanitizer, the primitive gives a read or a write that
-// can block to src/foundation/os/Intercepted.cpp, which is the one door of
-// the floor that calls the C library.  It issues a futex call, a
+// In a build with ThreadSanitizer, the primitive gives a read, a write or a
+// wait4 that can block to src/foundation/os/Intercepted.cpp, which is the one
+// door of the floor that calls the C library, and the exit of the child door
+// goes there too.  It issues a futex call, a
 // clock_nanosleep, a close, an openat and an openat2 raw, between the hooks
 // of that file.  In a build with ThreadSanitizer or AddressSanitizer, it gives
 // a map and an unmap to that file too.
@@ -474,6 +477,8 @@ constexpr long kNoCall = -1;
             return __NR_membarrier;
         case Syscall::sched_yield:
             return __NR_sched_yield;
+        case Syscall::wait4:
+            return __NR_wait4;
         default:
             return kNoCall;
     }
@@ -495,14 +500,14 @@ static_assert(each_call_has_a_number(),
               "an enumerator of foundation::os::Syscall has no case in number_of: give it the __NR_ number of "
               "<asm/unistd.h>");
 
-// Each call that can block has a route of a build with ThreadSanitizer: read
-// and write go through the C library, and futex and clock_nanosleep go
+// Each call that can block has a route of a build with ThreadSanitizer: read,
+// write and wait4 go through the C library, and futex and clock_nanosleep go
 // between the hooks.  The walk reads each enumerator, so a new blocking call
 // with no route stops the build of each preset, and not only of the TSan
 // preset.
 [[nodiscard]] consteval bool has_a_route(Syscall call) noexcept {
-    return call == Syscall::read || call == Syscall::write || call == Syscall::futex
-        || call == Syscall::clock_nanosleep;
+    return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
+        || call == Syscall::wait4;
 }
 
 [[nodiscard]] consteval bool each_blocking_call_has_a_route() noexcept {
@@ -707,7 +712,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.  sched_yield came before 2.6.0.
+// 4.14.  sched_yield and wait4 came before 2.6.0.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -829,6 +834,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::execve:
         case Syscall::fstatfs:
         case Syscall::sched_yield:
+        case Syscall::wait4:
         default:
             break;
     }
@@ -1149,6 +1155,18 @@ void trap_then_exit_process_group_(SignalKey /*key*/, std::uint8_t code) noexcep
     __builtin_trap();
 }
 
+// The route of a build with ThreadSanitizer goes through _exit of the C
+// library, whose interceptor runs the exit steps of the sanitizer (the
+// sanitizers of foundation/os/Syscall.h).
+void ChildExitDoor::exit_(std::uint8_t code) noexcept {
+#if defined(__SANITIZE_THREAD__)
+    exit_intercepted(code);
+#else
+    static_cast<void>(issue(__NR_exit_group, code, 0, 0, 0, 0, 0));
+    __builtin_trap();
+#endif
+}
+
 }  // namespace detail
 
 std::uint64_t signal_restorer_address() noexcept {
@@ -1174,6 +1192,9 @@ long detail::PrimitiveDoor::issue_(Syscall call, Word first, Word second, Word t
     }
     if (call == Syscall::write) {
         return detail::write_intercepted(first.bits(), second.bits(), third.bits());
+    }
+    if (call == Syscall::wait4) {
+        return detail::wait_intercepted(first.bits(), second.bits(), third.bits(), fourth.bits());
     }
     if (call == Syscall::close) {
         return issue_watched_close(first.bits());

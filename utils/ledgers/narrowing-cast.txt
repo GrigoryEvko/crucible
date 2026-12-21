@@ -55,7 +55,7 @@ src/foundation/alloc/ | width-cut | 4 | - | the sources give integers to system 
 src/foundation/core/ | sign-change | 23 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/core/ | width-cut | 29 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/foundation/os/ | sign-change | 34 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
-src/foundation/os/ | width-cut | 12 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
+src/foundation/os/ | width-cut | 10 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/perf/ | sign-change | 1 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 src/topology/ | width-cut | 3 | - | the sources give integers to system calls and to the kernel interface, format numbers for a report, and keep the low bits of a hash
 test/ | float-to-integer | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle

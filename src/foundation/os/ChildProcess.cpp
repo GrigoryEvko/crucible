@@ -1,12 +1,13 @@
 // The child door of the base (foundation/os/ChildProcess.h).  pipe2, dup3,
-// read, write, close, close_range, execve, getrlimit, setrlimit and prctl go
-// through the raw primitive of foundation/os/Syscall.h, the open of the null
-// device beneath the dev root of a set goes through the door of the paths of
-// the process (foundation/os/ProcessPath.h), and fork, waitpid and _exit go
-// through the floor of src/foundation/os/Intercepted.cpp.  So this file
-// includes no system header.  The start of a program issues each of its calls
-// with a key or a tag of its caller, and each other step with a key of
-// ChildProcessKey.
+// read, write, close, close_range, execve, getrlimit, setrlimit, prctl and
+// wait4 go through the raw primitive of foundation/os/Syscall.h, and the exit
+// of a child goes through the exit door of that header
+// (detail::ChildExitDoor).  The open of the null device beneath the dev root
+// of a set goes through the door of the paths of the process
+// (foundation/os/ProcessPath.h), and fork goes through the floor of
+// src/foundation/os/Intercepted.cpp.  So this file includes no system header.
+// The start of a program issues each of its calls with a key or a tag of its
+// caller, and each other step with a key of ChildProcessKey.
 
 #include <foundation/os/ChildProcess.h>
 
@@ -19,6 +20,7 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Parse.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
@@ -37,19 +39,68 @@
 namespace foundation::os::detail {
 
 // The source of the keys of the calls of this file (SyscallKey of
-// foundation/os/Syscall.h).  The child door runs below each context, also in
-// a child after the fork, so no mint takes its keys from one.  The class is
-// defined only in this file, so only this file makes its keys.  No object of
-// the class exists.
+// foundation/os/Syscall.h), and of the exit of a child (ChildExitDoor of the
+// same header).  The child door runs below each context, also in a child
+// after the fork, so no mint takes its keys from one.  The class is defined
+// only in this file, so only this file makes its keys and ends a child.  No
+// object of the class exists.
 class ChildProcessKey final : ::foundation::NoObject<ChildProcessKey> {
 public:
     template <Syscall Call>
     [[nodiscard]] static constexpr SyscallKey<Call> make_() noexcept {
         return SyscallKey<Call>{};
     }
+
+    [[noreturn]] static void exit_(std::uint8_t code) noexcept { ChildExitDoor::exit_(code); }
 };
 
 namespace {
+
+// Ends the calling process with code.
+[[noreturn]] void exit_process(std::uint8_t code) noexcept { ChildProcessKey::exit_(code); }
+
+// The option WNOHANG of wait4: the call gives zero at once for a child that
+// runs.
+constexpr std::int32_t kWaitNoHang = 1;
+
+// The parts of a status word of wait4 (wait(2)).  The low 7 bits hold the
+// signal that ended the child: zero after an exit, and 0x7f for a stop.  Bit
+// 7 tells a core dump.  Bits 8 to 15 hold the exit code, or the signal word
+// of a stop.  The kernel writes no other bit.
+constexpr std::uint32_t kEndSignalBits = 0x7f;
+constexpr std::uint32_t kStopMark = 0x7f;
+constexpr std::uint32_t kCoreDumpBit = 0x80;
+constexpr std::uint32_t kLowByte = 0xff;
+constexpr std::uint32_t kHighByteShift = 8;
+
+// True when the word tells a stop, as WIFSTOPPED of <sys/wait.h> does.
+[[nodiscard]] constexpr bool is_stop_word(std::uint32_t word) noexcept { return (word & kLowByte) == kStopMark; }
+
+// Bits 8 to 15 of the word, as WEXITSTATUS and WSTOPSIG of <sys/wait.h> give
+// them.
+[[nodiscard]] constexpr std::uint8_t high_byte_of(std::uint32_t word) noexcept {
+    return static_cast<std::uint8_t>((word >> kHighByteShift) & kLowByte);
+}
+
+// The end that the word tells.  A signal from 1 to 0x7e ended the child, as
+// WIFSIGNALED of <sys/wait.h> tells, and each other word is an exit with the
+// code of bits 8 to 15.
+[[nodiscard]] constexpr ChildEnd end_of_word(std::uint32_t word) noexcept {
+    std::uint32_t const signal = word & kEndSignalBits;
+    if (signal != 0 && signal != kStopMark) {
+        return ChildEnd{ChildEndKind::signaled, static_cast<std::uint8_t>(word & kEndSignalBits),
+                        (word & kCoreDumpBit) != 0};
+    }
+    return ChildEnd{ChildEndKind::exited, high_byte_of(word), false};
+}
+
+// One wait4 for child with options and no record of use.  The kernel writes
+// the status word into status.  The word of the call is the id of the child
+// that changed, zero for WNOHANG and a child that runs, or -E for the error
+// number E.
+[[nodiscard]] long wait_for(std::int32_t child, std::int32_t options, std::int32_t& status) noexcept {
+    return raw_syscall(ChildProcessKey::make_<Syscall::wait4>(), child, static_cast<void const*>(&status), options, 0);
+}
 
 // The descriptor of the standard error of a process.
 constexpr std::int32_t kStandardError = 2;
@@ -63,11 +114,6 @@ struct PipeEnds {
 
 void close_descriptor(std::int32_t descriptor) noexcept {
     static_cast<void>(raw_syscall(ChildProcessKey::make_<Syscall::close>(), descriptor));
-}
-
-[[nodiscard]] ChildEnd child_end_of(ProcessStatus const& status) noexcept {
-    ChildEndKind const kind = status.end == ProcessEnd::signaled ? ChildEndKind::signaled : ChildEndKind::exited;
-    return ChildEnd{kind, status.number, status.has_core_dump};
 }
 
 // The status of a process holds about 1.5 KB, and the masks of the CPUs grow
@@ -378,24 +424,28 @@ core::Result<core::View<char>, Errno> read_child_output_(std::int32_t error_outp
 
 void close_child_output_(std::int32_t error_output) noexcept { close_descriptor(error_output); }
 
+// A wait with no option reports no stop of a child that the caller does not
+// trace, and no continue.  So each word of the wait of a child with no tracer
+// tells an exit or a signal.
 core::Result<ChildEnd, Errno> wait_child_(std::int32_t child) noexcept {
-    ProcessStatus status{};
-    CRUCIBLE_TRY(_, result_of_restarted([child, &status]() noexcept { return wait_process(child, status); }));
-    return child_end_of(status);
+    std::int32_t status = 0;
+    CRUCIBLE_TRY(_, result_of_restarted([child, &status]() noexcept { return wait_for(child, 0, status); }));
+    return end_of_word(core::bit_cast<std::uint32_t>(status));
 }
 
 core::Result<ChildEvent, Errno> wait_child_event_(std::int32_t child, ChildWait mode) noexcept {
-    ProcessWait const wait = mode == ChildWait::poll ? ProcessWait::poll : ProcessWait::block;
-    ProcessEvent event{};
-    CRUCIBLE_TRY(
-        _, result_of_restarted([child, wait, &event]() noexcept { return wait_process_event(child, wait, event); }));
-    if (event.change == ProcessChange::ended) {
-        return ChildEvent{ChildChange::ended, child_end_of(event.end), 0};
+    std::int32_t const options = mode == ChildWait::poll ? kWaitNoHang : 0;
+    std::int32_t status = 0;
+    CRUCIBLE_TRY(changed, result_of_restarted(
+                              [child, options, &status]() noexcept { return wait_for(child, options, status); }));
+    if (changed == 0) {
+        return ChildEvent{};
     }
-    if (event.change == ProcessChange::stopped) {
-        return ChildEvent{ChildChange::stopped, ChildEnd{}, event.stop_signal};
+    std::uint32_t const word = core::bit_cast<std::uint32_t>(status);
+    if (is_stop_word(word)) {
+        return ChildEvent{ChildChange::stopped, ChildEnd{}, high_byte_of(word)};
     }
-    return ChildEvent{};
+    return ChildEvent{ChildChange::ended, end_of_word(word), 0};
 }
 
 void exit_child_(std::uint8_t code) noexcept { exit_process(code); }
@@ -421,7 +471,7 @@ core::Result<core::Unit, Errno> limit_address_space_(core::ByteCount margin) noe
 namespace foundation::os {
 
 ChildEnd decode_child_end(std::int32_t status_word) noexcept {
-    return detail::child_end_of(detail::decode_process_status(status_word));
+    return detail::end_of_word(core::bit_cast<std::uint32_t>(status_word));
 }
 
 }  // namespace foundation::os

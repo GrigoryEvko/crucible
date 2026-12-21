@@ -671,7 +671,7 @@ syscall sched_setaffinity sched_getaffinity pthread_setaffinity_np sched_setattr
 syscall epoll_create1 epoll_ctl epoll_wait eventfd timerfd_create poll select pselect futex | a call that waits for an event, or makes a descriptor of an event or a timer
 syscall open openat close read write pread pwrite readv writev fsync fdatasync stat fstat lstat statx ioctl fcntl flock dup dup2 dup3 pipe pipe2 ftruncate fallocate copy_file_range sendfile splice | a call that opens, reads, writes, syncs, controls or copies a file descriptor
 syscall unlink unlinkat rename renameat renameat2 mkdir mkdirat rmdir linkat chmod fchmod chown fchown access faccessat | a call that changes or reads the file system tree or the mode of a file
-syscall fork vfork clone execve waitpid kill sigaction signal sigprocmask getpid gettid bpf | a call that makes, replaces, waits for or signals a process, reads its identity, or loads a program of the kernel
+syscall fork vfork clone execve waitpid wait4 kill sigaction signal sigprocmask getpid gettid bpf | a call that makes, replaces, waits for or signals a process, reads its identity, or loads a program of the kernel
 syscall clock_gettime clock_settime nanosleep clock_nanosleep gettimeofday getrandom | a call that reads or sets a clock of the kernel, sleeps, or reads random bytes of the kernel
 
 # The raw system call primitive of the base, and the system calls that the
@@ -682,7 +682,7 @@ deny clone clone3 fork vfork | a start of a thread or of a process: the C librar
 deny set_robust_list set_tid_address arch_prctl set_thread_area rseq | a call that changes the thread state that the C library keeps for each thread: the robust list, the clear of the thread id, the TLS register and the restartable sequence
 deny setuid setgid setreuid setregid setresuid setresgid setgroups setfsuid setfsgid | a change of the credentials: the C library gives the change to each thread of the process, and a raw call changes one thread
 deny brk | a change of the program break, which the allocator of the C library owns
-deny exit exit_group | an exit with no run of the exit handlers of the C library and no flush of its streams.  The one stated exception is src/foundation/os/Syscall.cpp, which issues exit_group with no enumerator of foundation::os::Syscall for the abort door of foundation/os/Abort.h, after its trap, only with a SignalKey (the owner decision of 2026-12-20).  No enumerator names a call of this row, so this row refuses each raw exit in each other file
+deny exit exit_group | an exit with no run of the exit handlers of the C library and no flush of its streams.  The one stated exception is src/foundation/os/Syscall.cpp, which issues exit_group with no enumerator of foundation::os::Syscall for two floors (the owner decision of 2026-12-20): the abort door of foundation/os/Abort.h, after its trap, only with a SignalKey, and the exit of the child door of foundation/os/ChildProcess.h, only through ChildExitDoor, whose one friend is the source of the keys of that door.  No enumerator names a call of this row, so this row refuses each raw exit in each other file
 
 # The doors that take a size or an index of the rule quarantine.  A raw sum or
 # product of two unsigned words as such an argument can wrap with no report,

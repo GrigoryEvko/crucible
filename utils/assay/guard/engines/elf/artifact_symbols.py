@@ -214,9 +214,10 @@ Doors
     read of fixy/os/Time.h in an object of crucible.  A read or a write of
     the door src/foundation/os/Intercepted.cpp is a door call only in a
     build kind with the word tsan, because only a build with
-    ThreadSanitizer compiles the routes (rule R18).  Its mmap and munmap,
-    which a build with ThreadSanitizer or AddressSanitizer compiles, and its
-    fork, waitpid, _exit and __errno_location are door calls in each build.  The plan names
+    ThreadSanitizer compiles the routes (rule R18).  Its wait4 and _exit
+    are door calls only there too.  Its mmap and munmap, which a build with
+    ThreadSanitizer or AddressSanitizer compiles, and its fork and
+    __errno_location are door calls in each build.  The plan names
     each door call in decision D12.  The change that adds a door adds its
     calls to DOOR_CALLS and to D12.
 
@@ -527,10 +528,13 @@ TSAN_WORD = "tsan"
 #     functions reset the shadow of a range, and the system call hooks of the two calls are empty.  The kind words of
 #     the two sanitizer builds differ, so the two calls are door calls in each build, and a build with no sanitizer
 #     imports neither.
-#   * In each build, the same door forks, waits for and ends a child process for the child door of
-#     foundation/os/ChildProcess.h.  The C library runs the fork hooks and keeps the state of its threads, and the
-#     deny rows of the rule table refuse a raw clone, fork, exit and exit_group.  The door reads errno through
-#     __errno_location after a fork, a wait or a route.
+#   * In each build, the same door forks a child process for the child door of foundation/os/ChildProcess.h.  The
+#     C library runs the fork hooks and keeps the state of its threads, and the deny row of the starts refuses a raw
+#     clone and fork.  The door reads errno through __errno_location after a fork or a route.
+#   * In a build with ThreadSanitizer, the same door gives the child door the routes of wait4 and _exit.  The
+#     interceptor of wait4 marks a blocking call, so a handler of a signal runs while the wait blocks, and the
+#     interceptor of _exit runs the exit steps of the sanitizer.  Each other build issues wait4 and exit_group raw,
+#     so a release archive imports neither.
 #   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, and names it.
 #     The C library starts the thread and holds its TLS.  The door joins through an end word of its own and then
 #     through pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of
@@ -557,7 +561,8 @@ DOOR_CALLS = (
     DoorCall("mmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("munmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("__errno_location", FOUNDATION, "Intercepted.cpp.o"),
-    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o") for symbol in ("fork", "waitpid", "_exit")),
+    DoorCall("fork", FOUNDATION, "Intercepted.cpp.o"),
+    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("wait4", "_exit")),
     *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("sigaction", "raise", "kill")),
     DoorCall("pthread_atfork", FOUNDATION, "Fork.cpp.o"),
     *(

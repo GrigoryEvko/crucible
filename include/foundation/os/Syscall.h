@@ -32,11 +32,14 @@
 //   no door of raw_syscall issues one.  The rule syscalls refuses a call of
 //   syscall() with the number of one (denied-syscall).  The one stated
 //   exception is the door file src/foundation/os/Syscall.cpp, which issues
-//   such calls with no enumerator for two floors: the block of SIGPIPE of
-//   foundation/os/PipeSignal.h, which issues rt_sigprocmask and
-//   rt_sigtimedwait with a set that holds only SIGPIPE, and the signal door of
-//   foundation/os/SignalWords.h, which issues rt_sigaction, rt_sigprocmask,
-//   sigaltstack, tgkill and kill only with a SignalKey.
+//   such calls with no enumerator for three floors:
+//     - the block of SIGPIPE of foundation/os/PipeSignal.h, which issues
+//       rt_sigprocmask and rt_sigtimedwait with a set that holds only SIGPIPE
+//     - the signal door of foundation/os/SignalWords.h, which issues
+//       rt_sigaction, rt_sigprocmask, sigaltstack, tgkill, kill, and the
+//       exit_group after the trap of the abort door, only with a SignalKey
+//     - the exit of the child door (detail::ChildExitDoor below), which
+//       issues exit_group only for the source of the keys of the child door.
 //
 // Sanitizers
 //   ThreadSanitizer delivers a signal only inside a call that it intercepts,
@@ -44,8 +47,9 @@
 //   (can_block) is out of its sight, and no handler of a signal then runs
 //   while the call waits.  So in a build with ThreadSanitizer, the primitive
 //   tells the sanitizer of each such call, in one of two forms:
-//     - read and write go to the function of the C library in
+//     - read, write and wait4 go to the function of the C library in
 //       src/foundation/os/Intercepted.cpp, which the sanitizer intercepts
+//       and marks as a blocking call
 //     - futex stays raw, between the two system call hooks of the sanitizer
 //       for futex.  The C library has no function for futex.  The hooks
 //       mark the thread as in a blocking call, so a handler runs at once.
@@ -80,6 +84,15 @@
 //   and then it clears the state.  The hooks of the two opens check the read
 //   of the path.  The sanitizer intercepts neither open of the *at family,
 //   and no hook gives the state of a new descriptor.
+//   The exit of the child door (detail::ChildExitDoor) goes to _exit of the
+//   C library in src/foundation/os/Intercepted.cpp.  The interceptor of the
+//   sanitizer runs its exit steps there: it waits for a report of another
+//   thread, reports each thread that no one joined, gives its exit code
+//   after a report, and flushes stdout and stderr.  A raw exit_group skips
+//   each step.  AddressSanitizer intercepts _exit too, but its interceptor
+//   changes only the exit code, and only after a leak check that a caller
+//   ran before the exit.  No door runs such a check, so the exit stays raw
+//   in a build with AddressSanitizer.
 //   Each other build and each other call takes the raw path.  This is rule
 //   R18 of misc/01_10_2026_quarantine.md.
 //
@@ -211,11 +224,16 @@ enum class Syscall : std::uint8_t {
     // thread door of fixy/os/ThreadTasks.h issues between two tries of the
     // end of a thread.
     sched_yield,
+    // The wait for the end or the stop of a child, which the child door of
+    // foundation/os/ChildProcess.h issues with no record of the use of the
+    // child.
+    wait4,
 };
 
 // True when the call can wait for a long time: for another thread or process
 // with no bound, for example a read of an empty pipe, a write to a full one,
-// or a futex wait, or to a deadline, as clock_nanosleep does.  In a build
+// a futex wait or a wait4 for a child, or to a deadline, as clock_nanosleep
+// does.  In a build
 // with ThreadSanitizer, the primitive tells the sanitizer of such a call (the
 // sanitizers).  A clock_gettime does not wait.  An ioctl waits only for a
 // request that waits, and the doors of fixy/os/Fd.h and fixy/os/Socket.h send
@@ -223,8 +241,8 @@ enum class Syscall : std::uint8_t {
 // fixy/os/Socket.h passes MSG_DONTWAIT to each sendto, recvfrom and recvmsg,
 // so none of them waits.
 [[nodiscard]] constexpr bool can_block(Syscall call) noexcept {
-    return call == Syscall::read || call == Syscall::write || call == Syscall::futex
-        || call == Syscall::clock_nanosleep;
+    return call == Syscall::read || call == Syscall::write || call == Syscall::futex || call == Syscall::clock_nanosleep
+        || call == Syscall::wait4;
 }
 
 // One argument word of a system call: an integer, or the address of memory
@@ -326,6 +344,21 @@ class PrimitiveDoor final : ::foundation::NoObject<PrimitiveDoor> {
 
     [[nodiscard]] static long issue_(Syscall call, Word first, Word second, Word third, Word fourth, Word fifth,
                                      Word sixth) noexcept;
+};
+
+// The door of the exit of a child of the child door
+// (foundation/os/ChildProcess.h).  Its member ends the calling process with
+// code, with no run of an exit hook, of a static destructor or of a flush of
+// the C library.  Its one friend is the source of the keys of the child
+// door, which is defined only in src/foundation/os/ChildProcess.cpp.  The
+// member issues exit_group with no enumerator, the stated exception of the
+// deny row of the exits, and a build with ThreadSanitizer goes to _exit of
+// the C library (the sanitizers).  The member is defined in
+// src/foundation/os/Syscall.cpp.  No object of the class exists.
+class ChildExitDoor final : ::foundation::NoObject<ChildExitDoor> {
+    friend class ChildProcessKey;
+
+    [[noreturn]] static void exit_(std::uint8_t code) noexcept;
 };
 
 }  // namespace detail

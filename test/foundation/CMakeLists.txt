@@ -9172,6 +9172,15 @@ target_link_libraries(test_os_signal_door PRIVATE fixy)
 foundation_test(test_os_abort_door)
 target_link_libraries(test_os_abort_door PRIVATE fixy)
 
+# The wait and the exit of the child door of foundation/os/ChildProcess.h,
+# each in a child of the child door of fixy/os/Process.h: a wait that only a
+# handler of the parent ends, and an exit that flushes no stream.  Against
+# the C library: the decode of each status word, and the probes of the
+# interceptors of wait4 and _exit, whose routes a build with ThreadSanitizer
+# takes.
+foundation_test(test_os_child_door)
+target_link_libraries(test_os_child_door PRIVATE fixy)
+
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of
 # a child for a number out of the range, so the test links fixy.
