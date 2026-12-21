@@ -131,4 +131,18 @@ Args args() noexcept {
     return ::foundation::core::none;
 }
 
+::foundation::core::Option<::foundation::core::ByteCount> reserved_heap_pad() noexcept {
+    using Pad = ::foundation::core::Option<::foundation::core::ByteCount>;
+    return reserved_argument(ReservedArgument::heap_pad)
+        .match([](::foundation::core::TextView value) noexcept { return check_test_heap_pad(value); },
+               [] noexcept -> Pad { return ::foundation::core::none; });
+}
+
+::foundation::core::Option<DirectoryPath> reserved_directory(ReservedArgument which) noexcept {
+    using Directory = ::foundation::core::Option<DirectoryPath>;
+    return reserved_argument(which).match(
+        [](::foundation::core::TextView value) noexcept { return check_directory_path(value); },
+        [] noexcept -> Directory { return ::foundation::core::none; });
+}
+
 }  // namespace fixy::os

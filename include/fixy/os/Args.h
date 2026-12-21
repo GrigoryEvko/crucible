@@ -126,21 +126,13 @@ enum class ReservedArgument : std::uint8_t {
 reserved_argument(ReservedArgument which) noexcept;
 
 // The heap pad of the reserved argument --crucible-heap-pad, or no value.
-[[nodiscard]] inline ::foundation::core::Option<::foundation::core::ByteCount> reserved_heap_pad() noexcept {
-    using Pad = ::foundation::core::Option<::foundation::core::ByteCount>;
-    return reserved_argument(ReservedArgument::heap_pad)
-        .match([](::foundation::core::TextView value) noexcept { return check_test_heap_pad(value); },
-               [] noexcept -> Pad { return ::foundation::core::none; });
-}
+// The body is in src/fixy/os/Args.cpp, so no includer compiles the check.
+[[nodiscard]] ::foundation::core::Option<::foundation::core::ByteCount> reserved_heap_pad() noexcept;
 
 // The checked path of the reserved argument of which, a directory, or no
-// value.
-[[nodiscard]] inline ::foundation::core::Option<DirectoryPath> reserved_directory(ReservedArgument which) noexcept {
-    using Directory = ::foundation::core::Option<DirectoryPath>;
-    return reserved_argument(which).match(
-        [](::foundation::core::TextView value) noexcept { return check_directory_path(value); },
-        [] noexcept -> Directory { return ::foundation::core::none; });
-}
+// value.  The body is in src/fixy/os/Args.cpp, so no includer compiles the
+// checks of the path.
+[[nodiscard]] ::foundation::core::Option<DirectoryPath> reserved_directory(ReservedArgument which) noexcept;
 
 // The temporary directory of the reserved argument
 // --crucible-temporary-directory, or no value.
