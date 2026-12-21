@@ -194,6 +194,7 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | malloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | mmap | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | munmap | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
+@build/libcrucible_vessel.so | libc-ratchet | 1 | prctl | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: in a build with ThreadSanitizer or AddressSanitizer, the route of the name of a thread, which takes the place of pthread_self and pthread_setname_np, whose rows fall in the same change (the owner decision of 2026-12-21)
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_destroy | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_init | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_setaffinity_np | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -203,8 +204,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_setschedpolicy | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_attr_setstacksize | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_create | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_self | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_setname_np | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | pthread_tryjoin_np | the door joins each thread with pthread_tryjoin_np after its end word, in place of pthread_join and pthread_attr_setdetachstate, so the libc import moves from one call to the other
 @build/libcrucible_vessel.so | libc-ratchet | 1 | raise | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | read | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -232,8 +231,6 @@ rule artifact-symbols
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setschedpolicy | -
 @build/libfixy.a | libc-allow | 1 | pthread_attr_setstacksize | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_create | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libfixy.a | libc-allow | 1 | pthread_self | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libfixy.a | libc-allow | 1 | pthread_setname_np | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libfixy.a | libc-allow | 1 | pthread_tryjoin_np | the door joins each thread with pthread_tryjoin_np after its end word, in place of pthread_join and pthread_attr_setdetachstate, so the libc import moves from one call to the other
 @build/libfoundation.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
 @build/libfoundation.a | libc-allow | 1 | __cxa_thread_atexit_impl | -
@@ -247,6 +244,7 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | malloc | -
 @build/libfoundation.a | libc-allow | 1 | mmap | -
 @build/libfoundation.a | libc-allow | 1 | munmap | -
+@build/libfoundation.a | libc-allow | 1 | prctl | -
 @build/libfoundation.a | libc-allow | 1 | pthread_atfork | -
 @build/libfoundation.a | libc-allow | 1 | raise | -
 @build/libfoundation.a | libc-allow | 1 | read | -
