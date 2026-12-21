@@ -15,7 +15,11 @@
 //     ring with the same pushes, in the same order.  A batch that fills its
 //     run leaves the cursor on its lane.  A batch shares the quota of a visit
 //     with the single pops, and it calls the callable of the room one time
-//     for each lane whose tail it published.
+//     for each lane whose tail it published.  A batch goes on past the copy of
+//     the head of the consumer.
+//   - A batch returns with each cell published, after a full run and after a
+//     short run, so a producer that waits for room goes on while the consumer
+//     waits for its answer.
 //   - Producers on threads of their own, 1, 2, 4, 16 and 64 of them, push one
 //     set of values in parts.  The consumer receives each value one time, the
 //     values of each producer in the order of their pushes, and the same set
@@ -362,10 +366,13 @@ inline constexpr std::size_t kMostBatch = 13;
 // items, after one single pop at the start of each third round, until a batch
 // gives no item.  After each batch, the row takes as many items as the batch
 // gave, and each item is the same.  A batch that empties a lane moves the
-// cursor on at once, and the row moves it at its next pop.  Within a round no
-// push comes between the two, so both take the same items.  A drain of both
-// empty rings at the end of each round puts each cursor at lane 0, so each
-// round starts from the same state.
+// cursor on at once, and the row moves it at its next pop.  So the two states
+// differ after a batch that ended short, and no push comes then.  After a batch
+// that filled its run, the two states are the same.  After the first such batch
+// of a round, both rings take more items, so a later batch finds a lane with
+// more items than the copy of its head shows.  A drain of both empty rings at
+// the end of each round puts each cursor at lane 0, so each round starts from
+// the same state.
 void a_batch_is_a_prefix_of_a_row_of_pops(TestRunnerCtx const& test) {
     CompareRing rows{};
     CompareRing batches{};
@@ -380,14 +387,21 @@ void a_batch_is_a_prefix_of_a_row_of_pops(TestRunnerCtx const& test) {
     std::uint64_t pushed = 0;
     std::uint64_t compared = 0;
     std::size_t size = 1;
-    drained_count = 0;
-    for (std::size_t round = 0; round < kCompareRounds; ++round) {
+    std::size_t second_pushes = 0;
+    // Pushes the items of one round into both rings, and counts them.
+    auto const push_both = [&](std::size_t round) noexcept {
+        std::size_t const before = rows.size_approx(kNondet);
         bool const are_rows_pushed =
             push_round(row_first, round) && push_round(row_second, round) && push_round(row_third, round);
         bool const are_batches_pushed =
             push_round(batch_first, round) && push_round(batch_second, round) && push_round(batch_third, round);
         is_same = is_same && are_rows_pushed && are_batches_pushed;
-        pushed += rows.size_approx(kNondet);
+        pushed += rows.size_approx(kNondet) - before;
+    };
+    drained_count = 0;
+    for (std::size_t round = 0; round < kCompareRounds; ++round) {
+        push_both(round);
+        bool is_pushed_again = false;
         if (round % 3 == 0) {
             std::uint64_t const single = pop_value(batches);
             std::uint64_t const row_single = pop_value(rows);
@@ -404,6 +418,12 @@ void a_batch_is_a_prefix_of_a_row_of_pops(TestRunnerCtx const& test) {
                 is_same = is_same && row_value == value;
             }
             compared += count;
+            if (count == size && !is_pushed_again) {
+                // The items of another round, so each value stays unique.
+                push_both(kCompareRounds + round);
+                is_pushed_again = true;
+                ++second_pushes;
+            }
             size = 1 + (size * 7) % kMostBatch;
         }
         std::uint64_t const row_end = pop_value(rows);
@@ -413,6 +433,7 @@ void a_batch_is_a_prefix_of_a_row_of_pops(TestRunnerCtx const& test) {
     }
     CRUCIBLE_TEST_ASSERT(test, is_same);
     CRUCIBLE_TEST_ASSERT(test, compared == pushed && pushed > 1000);
+    CRUCIBLE_TEST_ASSERT(test, second_pushes > kCompareRounds / 2);
     CRUCIBLE_TEST_ASSERT(test, drained_count == 0);
     std::move(row_first).release();
     std::move(row_second).release();
@@ -497,6 +518,119 @@ void a_batch_shares_the_quota_with_single_pops(TestRunnerCtx const& test) {
     std::move(first).release();
     std::move(second).release();
     pass(test, "  a_batch_shares_the_quota_with_single_pops: PASSED\n");
+}
+
+// A batch goes on past the copy of the head that the consumer holds.  The
+// first batch leaves one item behind that copy, and the producer then pushes
+// more items into the same lane.  The next batch takes them all before the item
+// of the second lane, as a row of single pops does.
+void a_batch_reads_past_its_copy_of_the_head(TestRunnerCtx const& test) {
+    TinyRing ring{};
+    TinyRing::LaneLease first = claim(ring);
+    TinyRing::LaneLease second = claim(ring);
+    CRUCIBLE_TEST_ASSERT(test, first.try_push(1) && first.try_push(2) && first.try_push(3));
+    CRUCIBLE_TEST_ASSERT(test, second.try_push(100));
+    {
+        auto [taken, items] = pop_batch<8>(ring, 2);
+        CRUCIBLE_TEST_ASSERT(test, holds_in_order(taken, items, ::fixy::FixedArray<std::uint64_t, 2>{1, 2}));
+    }
+    CRUCIBLE_TEST_ASSERT(test, first.try_push(4) && first.try_push(5) && first.try_push(6));
+    {
+        auto [taken, items] = pop_batch<8>(ring, 3);
+        CRUCIBLE_TEST_ASSERT(test, holds_in_order(taken, items, ::fixy::FixedArray<std::uint64_t, 3>{3, 4, 5}));
+    }
+    CRUCIBLE_TEST_ASSERT(test, first.try_push(7));
+    {
+        auto [taken, items] = pop_batch<8>(ring, 8);
+        CRUCIBLE_TEST_ASSERT(test, holds_in_order(taken, items, ::fixy::FixedArray<std::uint64_t, 3>{6, 7, 100}));
+    }
+    std::move(first).release();
+    std::move(second).release();
+    pass(test, "  a_batch_reads_past_its_copy_of_the_head: PASSED\n");
+}
+
+// The ring of the waits: a quota above the cells of a lane, so no quota ends a
+// visit, and a full run leaves the cursor on its lane.
+using RoomRing = c::MergeRing<std::uint64_t, c::LaneCells{16}, c::LaneCount{2}, TestOwner>;
+
+// The words of a wait: the producer filled its lane, the consumer took its
+// batch, and the producer answered.
+struct RoomWords {
+    ::fixy::Atomic<bool> is_lane_full{false};
+    ::fixy::Atomic<bool> is_batch_taken{false};
+    ::fixy::Atomic<bool> is_answered{false};
+};
+
+void wait_for(::fixy::Atomic<bool> const& word) noexcept {
+    while (!word.load_acquire()) {
+        CRUCIBLE_SPIN_PAUSE;
+    }
+}
+
+// The producer fills its lane, and its next batch of Freed items finds no room.
+// The consumer takes one batch of at most Size items, and it then waits for an
+// answer of the producer with no other receive.  The producer pushes its batch
+// before it answers.  So the two go on only when the batch returned with each
+// cell published.  The push comes after the acquire of the word of the
+// consumer, so its first try sees the room, and a hidden cell fails the test in
+// place of a wait with no end.  It gives true when the whole batch went in at
+// that try and the consumer received each item in order.
+template <std::size_t Size, std::size_t Freed>
+[[nodiscard]] bool frees_the_waiting_producer() noexcept {
+    constexpr std::size_t cells = RoomRing::lane_capacity;
+    static_assert(Freed <= cells && Size <= 2 * cells);
+    RoomRing ring{};
+    RoomWords words{};
+    auto const results =
+        ::fixy::thread::run_joined_raw_probe(
+            ::fixy::BgLoadCtx{eff::testing::bg()}, TestRunnerCtx{eff::testing::test()},
+            "the ring and the words are the state of the wait", ::fixy::thread::ThreadOptions{},
+            [&ring, &words]() noexcept {
+                RoomRing::LaneLease lease = claim(ring);
+                bool is_expected = true;
+                for (std::uint64_t value = 0; value < cells; ++value)
+                    is_expected = is_expected && lease.try_push(value);
+                ::fixy::FixedArray<std::uint64_t, Freed> batch{};
+                for (::fixy::Index<Freed> const index : batch.indices())
+                    batch.set(index, cells + index.raw());
+                ::fixy::View<std::uint64_t const> rest = batch.view();
+                is_expected = is_expected && lease.try_push_batch(rest) == 0;
+                words.is_lane_full.store_release(true);
+                wait_for(words.is_batch_taken);
+                is_expected = is_expected && lease.try_push_batch(rest) == Freed && rest.size() == 0;
+                words.is_answered.store_release(true);
+                std::move(lease).release();
+                return is_expected;
+            },
+            [&ring, &words]() noexcept {
+                wait_for(words.is_lane_full);
+                auto [taken, items] = pop_batch<2 * cells>(ring, Size);
+                words.is_batch_taken.store_release(true);
+                wait_for(words.is_answered);
+                std::uint64_t next = 0;
+                bool is_expected = taken == Freed;
+                for (std::uint64_t const value :
+                     items.view().window(0, taken).expect("a batch fills a prefix of its run")) {
+                    is_expected = is_expected && value == next;
+                    ++next;
+                }
+                for (std::uint64_t value = pop_value(ring); value != kNoValue; value = pop_value(ring)) {
+                    is_expected = is_expected && value == next;
+                    ++next;
+                }
+                return is_expected;
+            })
+            .expect("the producer and the consumer start and join");
+    return results.at(::fixy::index<0>()) && results.at(::fixy::index<1>()) && ring.empty_approx(kNondet)
+        && ring.claimed_lanes_approx(kNondet) == 0;
+}
+
+// No batch returns with a cell that its producer cannot see (the room).  A run
+// of 5 items ends full on its lane, and a run of 32 items ends short.
+void a_batch_hides_no_cell_from_a_waiting_producer(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, (frees_the_waiting_producer<5, 5>()));
+    CRUCIBLE_TEST_ASSERT(test, (frees_the_waiting_producer<32, RoomRing::lane_capacity>()));
+    pass(test, "  a_batch_hides_no_cell_from_a_waiting_producer: PASSED\n");
 }
 
 // Runs producers on threads of their own and the consumer on the calling
@@ -609,6 +743,8 @@ int main() {
     a_batch_is_a_prefix_of_a_row_of_pops(test);
     a_full_batch_keeps_the_cursor_on_its_lane(test);
     a_batch_shares_the_quota_with_single_pops(test);
+    a_batch_reads_past_its_copy_of_the_head(test);
+    a_batch_hides_no_cell_from_a_waiting_producer(test);
     producers_keep_their_order_and_the_set(test);
     pass(test, "test_merge_ring: PASSED\n");
     return 0;

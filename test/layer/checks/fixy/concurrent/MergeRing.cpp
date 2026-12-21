@@ -28,9 +28,9 @@ static_assert(MergeRing<std::uint64_t, LaneCells{2}, LaneCount{1}, MergeOwner>::
 
 // A lane holds no padding byte, so a ring of more lanes than padded_list_limit
 // compiles (foundation/core/Scalar.h): one line of the set of the claimed
-// lanes, one line of the cursor, and the lanes of five lines each.
+// lanes, one line of the cursor, and the lanes of six lines each.
 using WideRing = MergeRing<std::uint64_t, LaneCells{8}, LaneCount{256}, MergeOwner>;
-static_assert(sizeof(WideRing) == (256 * 5 + 1 + 1) * 64);
+static_assert(sizeof(WideRing) == (256 * 6 + 1 + 1) * 64);
 
 // A lease moves with its holder, and it does not copy or take an assignment:
 // it names one lane of one ring for its life.  A lease and a proof do not

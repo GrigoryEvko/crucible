@@ -14,10 +14,10 @@
 //
 // Memory
 //   The lanes hold Lanes x Cells items.  Each lane is one SPSC ring of
-//   fixy/concurrent/SpscRing.h: four lines of its indexes and the lines of
-//   its cells, which are its own, so no two lanes share a line.  The set of
-//   the claimed lanes takes a line, and the state of the consumer takes a
-//   line.
+//   fixy/concurrent/SpscRing.h: four lines of its indexes, one empty line and
+//   the lines of its cells, which are its own, so no two lanes share a line.
+//   The set of the claimed lanes takes a line, and the state of the consumer
+//   takes a line.
 //
 // Lanes
 //   claim_lane() takes the first free lane of the set of the claimed lanes
@@ -49,9 +49,11 @@
 //   program the ring is a merge agent.  The multiset of the items does not
 //   depend on the schedule.
 //   A batch receive (try_pop_batch) takes the items of the same rule, and the
-//   bulk pop of the SPSC ring takes the items of each visit.  The batch is a
-//   prefix of the items that a row of single pops would give at the same
-//   time, in the same order.  It visits each lane at most one time.
+//   batch pop of the deferred tail of the SPSC ring takes the items of each
+//   visit.  A visit takes the items that the copy of the head shows, and it
+//   reads the head again when they are used up, as a row of single pops does.
+//   So the batch is a prefix of the items that a row of single pops would give
+//   at the same time, in the same order.  It visits each lane at most one time.
 //
 // Room
 //   A pop moves only the copy of the tail of its lane (the deferred tail of
@@ -61,6 +63,15 @@
 //   item comes after the publish of each tail.  A door that parks producers
 //   takes try_pop_freeing, which calls its callable with the index of each
 //   lane after it published the tail of that lane.
+//   A batch publishes the tail of a lane one time, at the end of its visit of
+//   the lane, and it publishes the tail of the lane of the cursor before it
+//   returns.  So no batch returns with a cell that its producer cannot see,
+//   after a short run and after a full run.  A consumer that takes a batch and
+//   then waits for the producer of a full lane thus holds no cell back.
+//   During a visit, the producer of the lane sees no free cell for at most
+//   Quota items.  In the bench of the merge consumer, a tail for each 256 items
+//   in place of 64 costs a push of 16 items up to 10 ns at p50 and 20 ns at p99
+//   (the rows push of bench/bench_merge_consumer.cpp).
 //
 // Writers
 //   Each part of the ring has its writer in a type, so two threads can write
@@ -81,11 +92,16 @@
 //
 // Costs
 //   A push is the push of one SPSC ring.  A pop is the deferred pop of one
-//   SPSC ring.  A visit of a batch is one bulk pop of one SPSC ring, with one
-//   publish of its tail.  A change of lane publishes one tail.  A walk that
-//   finds no item reads the head of each lane, so it is linear in the lanes.
-//   A claim and a release are one read-modify-write each on the line of the
-//   set.
+//   SPSC ring.  A visit of a batch is one deferred batch pop of one SPSC ring
+//   for each read of its head, with one publish of its tail.  So a run of Quota
+//   items stores one tail for each visit, and a shorter run stores one tail for
+//   each run.  A run of Quota items is thus the fast size: with 7 full lanes in
+//   one L3 group, a run of 256 items gave 2074 to 2172 million items in one
+//   second, and a run of 64 items gave 1636 to 1702 (the rows tails of
+//   bench/bench_merge_consumer.cpp).  A change of lane publishes one tail.  A
+//   walk that finds no item reads the head of each lane, so it is linear in the
+//   lanes.  A claim and a release are one read-modify-write each on the line of
+//   the set.
 
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/RingValue.h>
@@ -411,14 +427,15 @@ public:
     // As try_pop_batch, and it calls freed with the index of each lane after it
     // published the tail of that lane (the room), at most one time for each
     // visit.  A visit takes at most the rest of the quota of the lane of the
-    // cursor through the bulk pop of the SPSC ring of the lane.  The bulk pop
-    // publishes the tail, so the batch leaves no deferred pop.  The cursor
-    // moves to the next lane when the lane gives fewer items than the visit
-    // asked for, because the lane is then empty, or when the quota is used.
-    // When the run is full first, the cursor stays on its lane, and the next
-    // receive continues there.  The callable has the limits of the callable of
-    // try_pop_freeing.  The defaults of the brand and of the extent serve the
-    // probe, as in try_pop_batch.
+    // cursor through the deferred batch pop of the SPSC ring of the lane, and
+    // it ends when the lane gives no item, when the quota is used or when the
+    // run is full.  Each visit ends with a publish of the tail, so the batch
+    // leaves no deferred pop.  The cursor moves to the next lane after a visit
+    // that found the lane empty or that used the quota.  When the run is full
+    // first, the cursor stays on its lane, and the next receive continues
+    // there.  The callable has the limits of the callable of try_pop_freeing.
+    // The defaults of the brand and of the extent serve the probe, as in
+    // try_pop_batch.
     template <class Freed, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand,
               std::size_t Extent = ::foundation::core::dynamic_extent>
         requires MergeFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
@@ -430,21 +447,31 @@ public:
         run_type rest{static_cast<::foundation::core::ViewMut<T, Brand, Extent>&&>(out)};
         std::size_t written = 0;
         for (std::size_t visit = 0; visit < lane_count && rest.size() != 0; ++visit) {
-            std::size_t const room = quota - taken_ < rest.size() ? quota - taken_ : rest.size();
-            // The lane writes a prefix of at most room cells of the rest, and the
-            // rest then starts after the cells that the lane wrote.
-            std::size_t count = 0;
-            run_type back = ::foundation::core::reborrow(
-                static_cast<run_type&&>(rest), [this, room, &freed, &count](run_type lent) noexcept {
-                    count = pop_cursor_lane_batch_(
-                        ::foundation::core::take_prefix_up_to(static_cast<run_type&&>(lent), room), freed);
-                });
-            std::size_t const left = back.size() - count;
-            rest = ::foundation::core::take_window(static_cast<run_type&&>(back), count, left)
-                       .expect("a lane writes at most the room of its visit");
-            written += count;
-            taken_ += count;
-            if (count < room || taken_ >= quota) leave_cursor_lane_(freed);
+            lane_type& lane = lane_of_(cursor_);
+            bool is_visit_over = false;
+            while (!is_visit_over && rest.size() != 0) {
+                std::size_t const room = quota - taken_ < rest.size() ? quota - taken_ : rest.size();
+                // The lane writes a prefix of at most room cells of the rest, and
+                // the rest then starts after the cells that the lane wrote.
+                std::size_t count = 0;
+                run_type back = ::foundation::core::reborrow(
+                    static_cast<run_type&&>(rest), [&lane, room, &count](run_type lent) noexcept {
+                        count = lane.ring.try_pop_batch_deferred_proven(
+                            prove_lane_consumer_(),
+                            ::foundation::core::take_prefix_up_to(static_cast<run_type&&>(lent), room));
+                    });
+                std::size_t const left = back.size() - count;
+                rest = ::foundation::core::take_window(static_cast<run_type&&>(back), count, left)
+                           .expect("a lane writes at most the room of its visit");
+                written += count;
+                taken_ += count;
+                is_visit_over = count == 0 || taken_ >= quota;
+            }
+            if (is_visit_over) {
+                leave_cursor_lane_(freed);
+            } else {
+                publish_cursor_lane_(freed);
+            }
         }
         return written;
     }
@@ -547,23 +574,6 @@ private:
         return lane_of_(cursor_).ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_());
     }
 
-    // The bulk pop of the lane of the cursor into part (the room).  The lane
-    // publishes its deferred pops first, as the deferred tail of
-    // fixy/concurrent/SpscRing.h asks before a pop of another form.  Then the
-    // bulk pop publishes the whole tail, and freed takes the lane when either
-    // step published it.
-    template <::foundation::brand::IsBrand Brand, class Freed>
-    [[nodiscard, gnu::always_inline]] std::size_t pop_cursor_lane_batch_(::foundation::core::ViewMut<T, Brand> part,
-                                                                         Freed& freed) noexcept {
-        lane_type& lane = lane_of_(cursor_);
-        bool const had_deferred_pops = lane.ring.has_deferred_pops_proven(prove_lane_consumer_());
-        lane.ring.publish_tail_proven(prove_lane_consumer_());
-        std::size_t const count = lane.ring.try_pop_batch_proven(
-            prove_lane_consumer_(), static_cast<::foundation::core::ViewMut<T, Brand>&&>(part));
-        if (had_deferred_pops || count != 0) ::foundation::linear::call_lent(freed, cursor_);
-        return count;
-    }
-
     // Calls freed with the lane of the cursor when the deferred pop before the
     // call published its tail (the room).
     template <class Freed>
@@ -573,16 +583,23 @@ private:
         }
     }
 
-    // The cursor leaves its lane: the lane publishes its tail when it holds
-    // deferred pops, freed takes the lane, and the cursor moves to the next
-    // lane with no item of the visit taken (the order of a receive).
+    // The lane of the cursor publishes its tail when it holds deferred pops, and
+    // freed then takes the lane (the room).
     template <class Freed>
-    void leave_cursor_lane_(Freed& freed) noexcept {
+    [[gnu::always_inline]] void publish_cursor_lane_(Freed& freed) noexcept {
         lane_type& lane = lane_of_(cursor_);
         if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_())) {
             lane.ring.publish_tail_proven(prove_lane_consumer_());
             ::foundation::linear::call_lent(freed, cursor_);
         }
+    }
+
+    // The cursor leaves its lane: the lane publishes its tail, and the cursor
+    // moves to the next lane with no item of the visit taken (the order of a
+    // receive).
+    template <class Freed>
+    void leave_cursor_lane_(Freed& freed) noexcept {
+        publish_cursor_lane_(freed);
         cursor_ = cursor_.next_cyclic();
         taken_ = 0;
     }

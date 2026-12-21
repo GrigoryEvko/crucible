@@ -84,6 +84,25 @@
 //   waits for its publish (has_deferred_pops_proven), and whether a pop gives
 //   an item (has_item_proven).  So a consumer that wakes a parked producer
 //   wakes it only after a publish, and one that parks publishes first.
+//   try_pop_batch_deferred_proven is the batch form.  It counts each of its
+//   items as a deferred pop, and it never publishes, so its caller publishes.
+//   It takes the items that the cached head shows, and it reads the head only
+//   when the cached head shows no item.  So a row of batches reads the head one
+//   time for all the items that one read found.
+//
+// Empty line
+//   One empty line lies between the published tail and the private line of the
+//   consumer.  The producer polls the tail of a full ring.  In a bench of 7
+//   full lanes with one consumer on an EPYC 9754, the private line of the
+//   consumer beside the tail took 19 to 26% of the rate, and one empty line
+//   between the two gave the rate back (bench/bench_merge_consumer.cpp, the
+//   rows lines).  The cause is open.  Without the empty line, the counters gave
+//   0.31 to 0.33 upgrades of a shared line of the consumer for each 64 items
+//   against 0.06 to 0.08, and 0.54 to 0.62 prefetches of a producer against
+//   0.27 to 0.39.  So another core takes a copy of the private line.  Two cores
+//   with one word each show no such loss at 64 bytes (bench/
+//   bench_line_interference.cpp), so the base keeps 64 bytes as the distance of
+//   two shared words.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
@@ -227,6 +246,35 @@ public:
             deferred_pops_ = deferred;
         }
         return ::foundation::core::Option<T>::some(result);
+    }
+
+    // The batch pop of the deferred tail, into the run of a frame.  It takes at
+    // most the items that the cached head shows, and it reads the head again
+    // only when the cached head shows no item.  So a count below the run does
+    // not say that the ring is empty, and only the count zero of a run with
+    // room does.  It moves only the copy of the tail, and it counts its items
+    // as deferred pops, so the producer sees no cell before the consumer runs
+    // publish_tail_proven.  Complexity: linear in the items.
+    template <::foundation::brand::IsBrand Brand, std::size_t Extent>
+    [[nodiscard, gnu::hot]] std::size_t
+    try_pop_batch_deferred_proven(consumer_proof const& /*proof*/,
+                                  ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
+        const ::foundation::core::View<T> run{::foundation::core::detail::run_of_(out)};
+        if (run.size() == 0) [[unlikely]]
+            return 0;
+        const std::uint64_t t = own_tail_.get();
+        std::uint64_t available = cached_head_.get() - t;
+        if (available == 0) {
+            available = items_after_head_load_();
+            if (available == 0) return 0;
+        }
+        const std::size_t count = available < run.size() ? available : run.size();
+        // The check of the step comes before the copy, as in the batch push.
+        const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
+        cells_.load_run(cell_of_(t), run.prefix_up_to(count));
+        own_tail_.advance(step);
+        deferred_pops_ += count;
+        return count;
     }
 
     // Publishes the copy of the tail, when a deferred pop moved it since the
@@ -415,6 +463,8 @@ private:
                                                      - sizeof(::fixy::Monotonic<std::uint64_t>)> const producer_pad_{};
     ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
+    // No side reads or writes this line (the empty line).
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const empty_line_{};
     // The consumer is the one reader and the one writer of the three.  The
     // count of the deferred pops is the copy of the tail minus the published
     // tail, while the consumer takes no pop of another form (the deferred

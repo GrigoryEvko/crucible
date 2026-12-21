@@ -214,6 +214,10 @@ template <class Ring, class Cells>
 [[nodiscard]] std::size_t pop_batch_from(Ring& ring, Cells&& cells) noexcept {
     return ring.try_pop_batch_proven(SpscOwner::consumer<Ring>(), std::forward<Cells>(cells));
 }
+template <class Ring, class Cells>
+[[nodiscard]] std::size_t pop_batch_deferred_from(Ring& ring, Cells&& cells) noexcept {
+    return ring.try_pop_batch_deferred_proven(SpscOwner::consumer<Ring>(), std::forward<Cells>(cells));
+}
 
 using Spsc = c::SpscRing<Plain, 8, SpscOwner>;
 using Mpsc = c::MpscRing<Plain, 8, MpscOwner>;
@@ -448,6 +452,65 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
     for (int i = 0; i < 4; ++i) {
         if (!push_into(ring, 30 + i)) return fail(fixy::TextView{"a pop past its interval did not publish the tail"});
     }
+    return 0;
+}
+
+// The batch pop of the deferred tail takes the items of its copy of the head
+// first, and it reads the head only when that copy shows no item.  It counts
+// each item as a deferred pop, so the producer sees no cell before the publish.
+// A single deferred pop after a batch continues the count, and the pop that
+// passes the interval publishes the cells of both.
+[[nodiscard]] int spsc_deferred_batch_follows_its_publishes() {
+    c::SpscRing<int, 8, SpscOwner> ring{};
+    const auto fail = [](fixy::TextView what) {
+        fixy::report(fixy::Sink::Err, "SPSC deferred batch: {}\n", what);
+        return 1;
+    };
+    Run<int, 8> run{};
+    const auto pop_run = [&ring, &run]() noexcept {
+        return run.with_each([&ring](auto cells) noexcept { return pop_batch_deferred_from(ring, std::move(cells)); });
+    };
+    if (pop_run() != 0) return fail(fixy::TextView{"an empty ring gave an item"});
+    for (int i = 0; i < 3; ++i) {
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push below capacity was refused"});
+    }
+    if (pop_deferred_from<8>(ring).value_or(-1) != 0) return fail(fixy::TextView{"a deferred pop"});
+    for (int i = 3; i < 8; ++i) {
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push below capacity was refused"});
+    }
+    // The copy of the head shows two items, and the ring holds seven.
+    if (pop_run() != 2 || run.at(0) != 1 || run.at(1) != 2) return fail(fixy::TextView{"the items of the copy"});
+    if (pop_run() != 5 || run.at(0) != 3 || run.at(4) != 7) return fail(fixy::TextView{"the items of a new read"});
+    if (pop_run() != 0) return fail(fixy::TextView{"a drained ring gave an item"});
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push saw a cell before the publish of the tail"});
+    publish_tail_of(ring);
+    for (int i = 8; i < 16; ++i) {
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push missed a cell of publish_tail"});
+    }
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
+
+    // The batch wraps at the end of the cells, and the single pop after it
+    // passes the interval and publishes the four cells.
+    Run<int, 3> three{};
+    if (three.with_each([&ring](auto cells) noexcept { return pop_batch_deferred_from(ring, std::move(cells)); }) != 3
+        || three.at(0) != 8 || three.at(2) != 10) {
+        return fail(fixy::TextView{"a batch below the items of the ring"});
+    }
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push saw a cell before the publish of the pop"});
+    if (pop_deferred_from<4>(ring).value_or(-1) != 11) return fail(fixy::TextView{"a deferred pop after a batch"});
+    for (int i = 16; i < 20; ++i) {
+        if (!push_into(ring, i)) return fail(fixy::TextView{"a push missed a cell of the publish at the interval"});
+    }
+    if (push_into(ring, 99)) return fail(fixy::TextView{"a push into a ring full again was accepted"});
+    int next = 12;
+    for (std::size_t count = pop_run(); count != 0; count = pop_run()) {
+        for (std::size_t position = 0; position < count; ++position) {
+            if (run.at(position) != next) return fail(fixy::TextView{"an item came back out of order"});
+            ++next;
+        }
+    }
+    publish_tail_of(ring);
+    if (next != 20 || !ring.empty_approx(kNondet)) return fail(fixy::TextView{"the ring lost an item"});
     return 0;
 }
 
@@ -1177,6 +1240,7 @@ int main() {
     if (const int rc = spsc_single_threaded(); rc != 0) return rc;
     if (const int rc = spsc_caches_follow_the_other_side(); rc != 0) return rc;
     if (const int rc = spsc_deferred_tail_follows_its_publishes(); rc != 0) return rc;
+    if (const int rc = spsc_deferred_batch_follows_its_publishes(); rc != 0) return rc;
     if (const int rc = spsc_roles_move_between_threads(); rc != 0) return rc;
     if (const int rc = spsc_deferred_two_threads(); rc != 0) return rc;
     if (const int rc = spsc_single_and_batch_calls_share_one_ring(); rc != 0) return rc;
