@@ -998,6 +998,12 @@ if(CRUCIBLE_HAVE_BPF)
   # Each of these relocations gives its known answer against a fixed set of
   # type records.  The test reads no kernel file, so it runs on each host.
   crucible_test(test_bpf_core_known_answers)
+  # The instruction that the CO-RE resolver patches at each relocation is the
+  # one that libbpf gives.  The prepare of libbpf creates the maps of an
+  # object, so the test has the label bpf of the smoke tests below.
+  crucible_test(test_bpf_core_against_libbpf)
+  set_property(TEST test_bpf_core_against_libbpf APPEND PROPERTY LABELS bpf)
+  set_property(TEST test_bpf_core_against_libbpf PROPERTY SKIP_RETURN_CODE 77)
   # The verifier of the running kernel accepts each object of the gate, with
   # no attach.  One run loads the objects of one kind of rights, so a skip of
   # the network objects hides no trace object.  The run with no argument
