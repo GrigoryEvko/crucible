@@ -26,8 +26,40 @@ static_assert(kFloorsForCheck.copy_floor() == MegabytesPerSecond{47000});
 static_assert(StreamBandwidth{.write = MegabytesPerSecond{5}, .write_past_caches = MegabytesPerSecond{5}}.write_floor()
               == MegabytesPerSecond{5});
 
-// Each scope and each arm has a slot.
+// A ladder holds its count of points, its count of cache points and a rate
+// of 32 bits at each point with no padding, and the empty ladder names no
+// measure.  Point i is a set of 4 KiB times two to the power i, and the most
+// points reach 64 GiB.
+static_assert(sizeof(RateLadder) == (2 + ladder_most_points) * sizeof(std::uint32_t));
+static_assert(RateLadder{}.points == 0 && RateLadder{}.cache_points == 0 && RateLadder{}.raw_at(0) == 0);
+static_assert(RateLadder::set_of_point(0) == 4096 && RateLadder::set_of_point(10) == 4096 * 1024);
+static_assert(RateLadder::set_of_point(ladder_most_points - 1) == std::uint64_t{64} << 30);
+
+// The point of a set is the last point whose set is at most the set, so a
+// set rounds down to a power of two.  A set below the first point takes the
+// first point, and a set past the last point takes the last point.  A cache
+// point gives its bytes for each 1000 cycles at the clock, and a memory
+// point gives its MB/s at each clock.
+inline constexpr RateLadder kLadderForCheck = [] {
+    RateLadder ladder{.points = 3, .cache_points = 2};
+    ladder.set_cache_rate(0, BytesPerKilocycle{300});
+    ladder.set_cache_rate(1, BytesPerKilocycle{200});
+    ladder.set_memory_rate(2, MegabytesPerSecond{100});
+    return ladder;
+}();
+static_assert(kLadderForCheck.is_cache_point(1) && !kLadderForCheck.is_cache_point(2));
+static_assert(kLadderForCheck.point_of_set(0) == 0 && kLadderForCheck.point_of_set(4096) == 0);
+static_assert(kLadderForCheck.point_of_set(8191) == 0 && kLadderForCheck.point_of_set(8192) == 1);
+static_assert(kLadderForCheck.point_of_set(16383) == 1 && kLadderForCheck.point_of_set(16384) == 2);
+static_assert(kLadderForCheck.point_of_set(std::uint64_t{1} << 40) == 2);
+static_assert(kLadderForCheck.rate_of_set(12000, Megahertz{1000}) == MegabytesPerSecond{200});
+static_assert(kLadderForCheck.rate_of_set(12000, Megahertz{3000}) == MegabytesPerSecond{600});
+static_assert(kLadderForCheck.rate_of_set(std::uint64_t{1} << 40, Megahertz{1000}) == MegabytesPerSecond{100});
+static_assert(kLadderForCheck.rate_of_set(std::uint64_t{1} << 40, Megahertz{3000}) == MegabytesPerSecond{100});
+
+// Each scope, each ladder and each arm has a slot.
 static_assert(static_cast<std::size_t>(BandwidthScope::Node) + 1 == bandwidth_scope_count);
+static_assert(static_cast<std::size_t>(LadderKind::FillPastCaches) + 1 == ladder_kind_count);
 static_assert(static_cast<std::size_t>(WaitArm::Wfe) + 1 == wait_arm_count);
 
 // A pair that hands off as two cores and keeps its speed shares no core.  A

@@ -21,11 +21,14 @@ namespace {
 namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
-// The version of the text of a profile.  Version 5 measures the write and
-// the copy streams with loops of the calibration in two forms, with plain
-// stores and with stores past the caches.  Version 4 measured only the plain
-// stores, and version 3 measured the memset and the memcpy of the program.
-constexpr TextView kHeader{"crucible-host-profile 5"};
+// The version of the text of a profile.  Version 6 adds the ladders of the
+// rates of one core for each access pattern of a memory symbol and the
+// load-to-use latency of its cache of level 1, in cycles of the core for the
+// caches.  Version 5 measured the write and the
+// copy streams with loops of the calibration in two forms, with plain stores
+// and with stores past the caches.  Version 4 measured only the plain stores,
+// and version 3 measured the memset and the memcpy of the program.
+constexpr TextView kHeader{"crucible-host-profile 6"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -57,6 +60,8 @@ constexpr StreamBandwidth kNodeBandwidth{.read = MegabytesPerSecond{60000},
 // The names of the scopes and of the wait arms in the text, in the order of
 // their enumerators.
 constexpr FixedArray<TextView, bandwidth_scope_count> kScopeNames{"core", "die", "node"};
+constexpr FixedArray<TextView, ladder_kind_count> kLadderNames{"two-reads", "copy", "copy-past-caches", "fill",
+                                                               "fill-past-caches"};
 constexpr FixedArray<TextView, wait_arm_count> kArmNames{"pause", "mwaitx", "umwait", "wfe"};
 
 // The names of the levels and of the confidences of a trust in the text, in
@@ -349,6 +354,44 @@ void HostProfile::set_bandwidth(BandwidthScope scope, StreamBandwidth bandwidth)
         bandwidth);
 }
 
+RateLadder HostProfile::ladder(LadderKind kind) const noexcept {
+    return ladders_.at(
+        Index<ladder_kind_count>::check(static_cast<std::size_t>(kind)).expect("a kind of the enumeration"));
+}
+
+void HostProfile::set_ladder(LadderKind kind, RateLadder const& ladder) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(ladder.points <= ladder_most_points);
+    ladders_.set(Index<ladder_kind_count>::check(static_cast<std::size_t>(kind)).expect("a kind of the enumeration"),
+                 ladder);
+}
+
+std::size_t HostProfile::keep_faster_ladders(HostProfile const& kept) noexcept {
+    if (kept.origin() != ProfileOrigin::Measured) return 0;
+    std::size_t taken = 0;
+    for (Index<ladder_kind_count> const at : IndexRange<ladder_kind_count>{}) {
+        RateLadder ladder = ladders_.at(at);
+        RateLadder const& kept_ladder = kept.ladders_.at(at);
+        if (kept_ladder.points != ladder.points || kept_ladder.cache_points != ladder.cache_points) continue;
+        for (std::size_t point = 0; point < ladder.points; ++point) {
+            if (kept_ladder.raw_at(point) <= ladder.raw_at(point)) continue;
+            ladder.set_raw(point, kept_ladder.raw_at(point));
+            ++taken;
+        }
+        ladders_.set(at, ladder);
+    }
+    return taken;
+}
+
+Option<Millicycles> HostProfile::load_to_use() const noexcept {
+    if (load_to_use_mc_ == 0) return none;
+    return Option<Millicycles>::some(Millicycles{load_to_use_mc_});
+}
+
+void HostProfile::set_load_to_use(Millicycles latency) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(latency.raw() > 0);
+    load_to_use_mc_ = latency.raw();
+}
+
 Option<Nanoseconds> HostProfile::wait_turn(WaitArm arm) const noexcept {
     std::uint32_t const cost =
         wait_ns_.at(Index<wait_arm_count>::check(static_cast<std::size_t>(arm)).expect("an arm of the enumeration"));
@@ -437,6 +480,25 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
         out.add_number(bandwidth.copy_past_caches.raw());
         ++scope;
     }
+    std::size_t ladder_kind = 0;
+    for (TextView const name : kLadderNames) {
+        RateLadder const ladder = profile.ladder(static_cast<LadderKind>(ladder_kind));
+        out.add(TextView{"\nladder "});
+        out.add(name);
+        out.add(TextView{" "});
+        out.add_number(ladder.points);
+        out.add(TextView{" "});
+        out.add_number(ladder.cache_points);
+        for (std::size_t point = 0; point < ladder.points; ++point) {
+            out.add(TextView{" "});
+            out.add_number(ladder.raw_at(point));
+        }
+        ++ladder_kind;
+    }
+    for (Millicycles const latency : profile.load_to_use()) {
+        out.add(TextView{"\nload-to-use "});
+        out.add_number(latency.raw());
+    }
     std::size_t arm = 0;
     for (TextView const name : kArmNames) {
         for (Nanoseconds const cost : profile.wait_turn(static_cast<WaitArm>(arm))) {
@@ -515,6 +577,41 @@ void read_handoff_row(ParseState& state, HostProfile& profile, TextView tail) no
     ++state.rows_read;
 }
 
+// Reads a ladder line into the profile: the access pattern, the count of
+// its points, the count of its cache points, and one rate for each point in
+// the unit of the point.  A count past ladder_most_points, more cache points
+// than points, a rate that is missing, and a number after the last rate are
+// malformed.  Complexity: linear in the points.
+void read_ladder_line(ParseState& state, HostProfile& profile, TextView tail) noexcept {
+    Split const kind = split_word(tail);
+    Option<std::size_t> const position = position_of(kLadderNames, kind.head);
+    ParsedNumber const count = number_of(kind.tail);
+    Option<std::uint32_t> const points = small_number(count.value, std::uint64_t{ladder_most_points} + 1);
+    ParsedNumber cached = number_of(count.tail);
+    std::uint32_t const point_count = Option<std::uint32_t>{points}.value_or(0);
+    Option<std::uint32_t> const cache_points = small_number(cached.value, std::uint64_t{point_count} + 1);
+    if (position.is_none() || points.is_none() || cache_points.is_none()) {
+        state.is_malformed = true;
+        return;
+    }
+    RateLadder ladder{.points = point_count, .cache_points = Option<std::uint32_t>{cache_points}.value_or(0)};
+    for (std::size_t point = 0; point < ladder.points; ++point) {
+        ParsedNumber const cell = number_of(cached.tail);
+        Option<std::uint32_t> const rate = small_number(cell.value, std::uint64_t{1} << 32);
+        if (rate.is_none()) {
+            state.is_malformed = true;
+            return;
+        }
+        ladder.set_raw(point, Option<std::uint32_t>{rate}.value_or(0));
+        cached.tail = cell.tail;
+    }
+    if (cached.tail.size() != 0) {
+        state.is_malformed = true;
+        return;
+    }
+    profile.set_ladder(static_cast<LadderKind>(Option<std::size_t>{position}.value_or(0)), ladder);
+}
+
 // Reads one line of a measure into the profile.
 void read_measure_line(ParseState& state, HostProfile& profile, Split const& split) noexcept {
     if (split.head == TextView{"handoff"}) {
@@ -557,6 +654,16 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
         }
         profile.set_wait_turn(static_cast<WaitArm>(Option<std::size_t>{position}.value_or(0)),
                               Nanoseconds{Option<std::uint32_t>{cost}.value_or(1)});
+    } else if (split.head == TextView{"ladder"}) {
+        read_ladder_line(state, profile, split.tail);
+    } else if (split.head == TextView{"load-to-use"}) {
+        Option<std::uint32_t> const latency =
+            small_number(base_core::parse<std::uint64_t>(split.tail).ok(), 1ULL << 32);
+        if (latency.is_none() || latency == Option<std::uint32_t>::some(std::uint32_t{0})) {
+            state.is_malformed = true;
+            return;
+        }
+        profile.set_load_to_use(Millicycles{Option<std::uint32_t>{latency}.value_or(1)});
     } else if (split.head == TextView{"futex-wake"}) {
         Option<std::uint32_t> const latency =
             small_number(base_core::parse<std::uint64_t>(split.tail).ok(), 1ULL << 32);

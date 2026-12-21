@@ -1,9 +1,10 @@
 // The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
 // planted tree, the round trip of a measured profile through its text, the
-// refusal of a text of another identity, of version 4 or of a cut text, the
+// refusal of a text of another identity, of version 5 or of a cut text, the
 // load of a kept file, the identity of a host, which moves with each fact,
-// the trust of a profile, the L3 group level of a matrix, and the load of a
-// profile in the directory of a caller.  Each file lives in a temporary tree,
+// the trust of a profile, the fold of the ladders of a kept profile, the L3
+// group level of a matrix, and the load of a profile in the directory of a
+// caller.  Each file lives in a temporary tree,
 // and no case reads the cache of the machine.
 
 #include <fixy/Core.h>
@@ -83,6 +84,16 @@ void test_defaults_follow_the_facts() {
     profile.set_bandwidth(BandwidthScope::Node, StreamBandwidth{StreamThreads{32}, MegabytesPerSecond{300000},
                                                                 MegabytesPerSecond{1}, MegabytesPerSecond{180000},
                                                                 MegabytesPerSecond{2}, MegabytesPerSecond{170000}});
+    RateLadder reads{.points = 3, .cache_points = 2};
+    reads.set_cache_rate(0, BytesPerKilocycle{62700});
+    reads.set_cache_rate(1, BytesPerKilocycle{32000});
+    reads.set_memory_rate(2, MegabytesPerSecond{58831});
+    profile.set_ladder(LadderKind::TwoReads, reads);
+    RateLadder fills{.points = 2, .cache_points = 2};
+    fills.set_cache_rate(0, BytesPerKilocycle{31700});
+    fills.set_cache_rate(1, BytesPerKilocycle{25900});
+    profile.set_ladder(LadderKind::Fill, fills);
+    profile.set_load_to_use(Millicycles{4000});
     profile.set_wait_turn(WaitArm::Pause, Nanoseconds{31});
     profile.set_wait_turn(WaitArm::Mwaitx, Nanoseconds{900});
     profile.set_futex_wake(Nanoseconds{4200});
@@ -109,13 +120,20 @@ void test_defaults_follow_the_facts() {
     constexpr ::fixy::FixedArray<BandwidthScope, 3> kScopes{BandwidthScope::Core, BandwidthScope::Die,
                                                             BandwidthScope::Node};
     constexpr ::fixy::FixedArray<WaitArm, 4> kArms{WaitArm::Pause, WaitArm::Mwaitx, WaitArm::Umwait, WaitArm::Wfe};
+    constexpr ::fixy::FixedArray<LadderKind, 5> kLadders{LadderKind::TwoReads, LadderKind::Copy,
+                                                         LadderKind::CopyPastCaches, LadderKind::Fill,
+                                                         LadderKind::FillPastCaches};
     for (BandwidthScope const scope : kScopes) {
         if (left.bandwidth(scope) != right.bandwidth(scope)) return false;
+    }
+    for (LadderKind const kind : kLadders) {
+        if (left.ladder(kind) != right.ladder(kind)) return false;
     }
     for (WaitArm const arm : kArms) {
         if (left.wait_turn(arm) != right.wait_turn(arm)) return false;
     }
-    return left.futex_wake() == right.futex_wake() && left.interference_bytes() == right.interference_bytes()
+    return left.futex_wake() == right.futex_wake() && left.load_to_use() == right.load_to_use()
+        && left.interference_bytes() == right.interference_bytes()
         && left.clock_under_load() == right.clock_under_load() && left.trust() == right.trust();
 }
 
@@ -199,11 +217,44 @@ void test_round_trip_and_refusals() {
         with_line_replaced(text.view(), "bandwidth core ", "bandwidth core 1 20000 15000 12000\n");
     CRUCIBLE_TEST_ASSERT(kTest, plain_only.size() + 12 == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, plain_only.view(), identity).is_none());
-    // A file of version 4 reads as no profile, so the load gives the defaults.
+    // The text states each ladder with the count of its points, the count of
+    // its cache points and its rates, and the latency, and a ladder with no
+    // measure states 0 points.  A ladder line with a rate less than its count,
+    // with a count past the most points, or with more cache points than
+    // points reads as no profile.  The rate of a set takes the point of the
+    // set rounded down to a power of two, the first point below it and the
+    // last point past it.  A cache point gives its rate at the clock, and a
+    // memory point gives its rate at each clock.
+    CRUCIBLE_TEST_ASSERT(
+        kTest, ::fixy::find(text.view(), ::fixy::TextView{"\nladder two-reads 3 2 62700 32000 58831\n"}).is_some()
+                   && ::fixy::find(text.view(), ::fixy::TextView{"\nladder copy 0 0\n"}).is_some()
+                   && ::fixy::find(text.view(), ::fixy::TextView{"\nladder fill 2 2 31700 25900\n"}).is_some()
+                   && ::fixy::find(text.view(), ::fixy::TextView{"\nload-to-use 4000\n"}).is_some());
+    ProfileText const cut_ladder =
+        with_line_replaced(text.view(), "ladder two-reads ", "ladder two-reads 3 2 62700 32000\n");
+    CRUCIBLE_TEST_ASSERT(kTest, cut_ladder.size() + 6 == text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, cut_ladder.view(), identity).is_none());
+    ProfileText const long_ladder = with_line_replaced(text.view(), "ladder copy ", "ladder copy 26 0\n");
+    CRUCIBLE_TEST_ASSERT(kTest, long_ladder.size() == text.view().size() + 1);
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, long_ladder.view(), identity).is_none());
+    ProfileText const cached_ladder = with_line_replaced(text.view(), "ladder copy ", "ladder copy 0 1\n");
+    CRUCIBLE_TEST_ASSERT(kTest, cached_ladder.size() == text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, cached_ladder.view(), identity).is_none());
+    RateLadder const reads = profile.ladder(LadderKind::TwoReads);
+    Megahertz const clock{2000};
+    CRUCIBLE_TEST_ASSERT(kTest, reads.rate_of_set(1, clock) == MegabytesPerSecond{125400}
+                                    && reads.rate_of_set(8191, clock) == MegabytesPerSecond{125400}
+                                    && reads.rate_of_set(8192, clock) == MegabytesPerSecond{64000}
+                                    && reads.rate_of_set(16383, clock) == MegabytesPerSecond{64000}
+                                    && reads.rate_of_set(8192, Megahertz{3000}) == MegabytesPerSecond{96000}
+                                    && reads.rate_of_set(std::uint64_t{1} << 30, clock) == MegabytesPerSecond{58831}
+                                    && reads.rate_of_set(std::uint64_t{1} << 30, Megahertz{3000})
+                                           == MegabytesPerSecond{58831});
+    // A file of version 5 reads as no profile, so the load gives the defaults.
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 4"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 5"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 5"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 6"}.size()))
         .expect("a profile of two groups fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
@@ -238,6 +289,46 @@ void test_trust_of_a_profile() {
     CRUCIBLE_TEST_ASSERT(kTest, trust_of(defaults, SmtDeclaration::trusted).trust_of_core(topo, CpuIndex{2})
                                     == LevelTrust::of_declaration(SmtDeclaration::trusted));
     ::fixy::check::pass(kTest, "  the trust of a profile is its measure on its CPUs, and else the declaration\n");
+}
+
+// A ladder takes the faster rate of a kept measured profile at each point,
+// in the unit of the point, where the kept ladder has the same points and
+// the same cache points, and keeps its own faster rates.  A kept ladder of
+// other points, a kept ladder of other cache points, and a kept profile of
+// the defaults give no rate.
+void test_keep_faster_ladders() {
+    HostIdentity const identity = fixed_identity("6.17.9");
+    HostProfile profile = measured_profile(identity);
+    HostProfile kept = measured_profile(identity);
+    RateLadder kept_reads{.points = 3, .cache_points = 2};
+    kept_reads.set_cache_rate(0, BytesPerKilocycle{63000});
+    kept_reads.set_cache_rate(1, BytesPerKilocycle{30000});
+    kept_reads.set_memory_rate(2, MegabytesPerSecond{59000});
+    kept.set_ladder(LadderKind::TwoReads, kept_reads);
+    RateLadder kept_fills{.points = 2, .cache_points = 1};
+    kept_fills.set_cache_rate(0, BytesPerKilocycle{99000});
+    kept_fills.set_memory_rate(1, MegabytesPerSecond{99000});
+    kept.set_ladder(LadderKind::Fill, kept_fills);
+    RateLadder kept_copies{.points = 1, .cache_points = 1};
+    kept_copies.set_cache_rate(0, BytesPerKilocycle{99000});
+    kept.set_ladder(LadderKind::Copy, kept_copies);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.keep_faster_ladders(kept) == 2);
+    RateLadder const reads = profile.ladder(LadderKind::TwoReads);
+    CRUCIBLE_TEST_ASSERT(kTest, reads.points == 3 && reads.raw_at(0) == 63000 && reads.raw_at(1) == 32000
+                                    && reads.raw_at(2) == 59000);
+    RateLadder const fills = profile.ladder(LadderKind::Fill);
+    CRUCIBLE_TEST_ASSERT(kTest, fills.points == 2 && fills.cache_points == 2 && fills.raw_at(0) == 31700
+                                    && fills.raw_at(1) == 25900);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.ladder(LadderKind::Copy).points == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, profile.keep_faster_ladders(kept) == 0);
+    ShapeTree const tree{};
+    plant_two_nodes(tree, "32768K");
+    Topology const topo = probe(tree);
+    HostProfile defaults = HostProfile::defaults_of(kTest.cap().alloc, topo, host_identity_of(topo, "6.17.9"));
+    CRUCIBLE_TEST_ASSERT(kTest, defaults.keep_faster_ladders(kept) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         profile.keep_faster_ladders(defaults) == 0 && profile.ladder(LadderKind::TwoReads) == reads);
+    ::fixy::check::pass(kTest, "  a ladder keeps the faster rate of a kept measured profile at each point\n");
 }
 
 // The load of a kept file gives the measures for its own identity, and the
@@ -342,8 +433,8 @@ void test_load_of_a_profile_in_a_directory() {
 
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 4"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 5"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 5"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 6"}.size()))
         .expect("a profile of two groups fits its capacity");
     tree.write(relative.view(), old->view().prefix_up_to(old->view().size() - 1));
     HostProfile const refused =
@@ -382,6 +473,7 @@ int main() {
     test_load_ignores_a_stale_file();
     test_identity_moves_with_the_facts();
     test_trust_of_a_profile();
+    test_keep_faster_ladders();
     test_group_level_of_the_matrix();
     test_load_of_a_profile_in_a_directory();
     ::fixy::check::pass(kTest, "test_host_profile: ALL PASSED\n");

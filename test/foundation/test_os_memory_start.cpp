@@ -43,7 +43,7 @@ using Block = ::foundation::AlignedBytes<64>;
 // from the cache of level 3 that CPUID names, or 64 KiB with no such cache.
 [[nodiscard]] std::size_t copy_bytes_of_core() noexcept {
 #if defined(__x86_64__)
-    std::uint64_t const level3 = ::foundation::os::read_level3_cache_bytes();
+    std::uint64_t const level3 = ::foundation::os::read_cache_bytes(::foundation::os::CoreCache::Level3);
     if (level3 != 0) return level3 / 4 * 3 + kPastTheCountBytes;
 #endif
     return kSmallCopyBytes;

@@ -2659,6 +2659,13 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::topology::ProfileGroupTag, "the tag of a group of a host profile: it holds no value and makes no claim"},
     {^^::fixy::topology::StreamThreadsTag,
      "the tag of a count of the threads of a bandwidth: it holds no value and makes no claim"},
+    {^^::fixy::topology::BytesPerKilocycleTag,
+     "the tag of a rate in bytes for each 1000 cycles of a core: it holds no value and makes no claim"},
+    {^^::fixy::topology::MillicyclesTag,
+     "the tag of a latency in thousandths of a cycle of a core: it holds no value and makes no claim"},
+    {^^::fixy::topology::RateLadder,
+     "the rate of one core for one access pattern at each working set of a power of two, and the count of its "
+     "points: a plain value that makes no claim"},
     {^^::fixy::topology::StreamBandwidth,
      "the bandwidth of five streams of a host profile and the count of its threads: a plain value that makes no "
      "claim"},

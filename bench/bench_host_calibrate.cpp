@@ -33,6 +33,20 @@
 //               lowers a rate.  The run prints each round: its rate, the most
 //               steal of a core of the scope, and the most run delay of a
 //               thread, as loop bench reads them.
+//   ladders     the rate of the first core of the run for each access
+//               pattern of a memory symbol: two reads, a copy and a fill, the
+//               copy and the fill with plain stores and with stores past the
+//               caches.  Each ladder measures each power of two of the
+//               working set from 4 KiB to four times the cache of level 3
+//               that CPUID names, with the minimal loop of its pattern, the
+//               fastest of its samples.  A point whose set fits in the
+//               caches holds its rate in bytes for each 1000 cycles of the
+//               core, from the clock of the core at that point, and a later
+//               point in MB/s.  Each point keeps the faster rate of the run
+//               and of the kept profile of the host.  Then the load-to-use
+//               latency of the cache of level 1, in cycles of the core: a
+//               chase of addresses in 4 KiB, where each load gives the
+//               address of the next one.
 //   wait        the time of one PAUSE on x86_64 (one YIELD on aarch64), and
 //               for each word arm that the core offers, the median wake
 //               latency of a handoff in one group that waits with the arm.
@@ -96,10 +110,12 @@
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Time.h>
 #include <fixy/os/Topology.h>
+#include <foundation/Simd.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/Cpuid.h>
 #include <foundation/os/File.h>
 #include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PathText.h>
@@ -577,6 +593,320 @@ template <std::size_t Bound>
     return measure_threads(scope, list);
 }
 
+// The least bytes of one sample of a point of a ladder, and the bytes of the
+// samples of a point in all, so a point takes at least kLeastSamples samples.
+// A sample of 4 MiB takes at least 30 us, so the reads of the clock at its
+// ends cost less than 0.1 % of it.
+constexpr std::uint64_t kSampleBytes = std::uint64_t{4} << 20;
+constexpr std::uint64_t kPointBytes = std::uint64_t{2} << 30;
+constexpr std::uint64_t kLeastSamples = 16;
+
+// The rate of the fastest of the samples of a point, of the bytes of one
+// sample.  Complexity: samples calls of sample.
+template <class Sample>
+[[nodiscard]] MegabytesPerSecond fastest_rate_of_samples(std::uint64_t sample_bytes, std::uint64_t samples,
+                                                         Sample sample) noexcept {
+    std::uint64_t fastest_ns = ~std::uint64_t{0};
+    for (std::uint64_t index = 0; index < samples; ++index) {
+        std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+        sample(index);
+        fastest_ns = ::fixy::min(fastest_ns, bench::detail::read_monotonic_ns() - started_ns);
+    }
+    return rate_of(sample_bytes, fastest_ns);
+}
+
+// The lanes of one load of the loop of two reads: four words, 32 bytes.
+using ReadLanes = ::foundation::simd::vec<std::uint64_t, 4>;
+
+// The lines of a page of 4 KiB, and the lines between the end of the source
+// range, rounded up to a page, and the first line of the target range in the
+// room of a point: 6 KiB (measure_point).
+constexpr std::size_t kPageLines = 4096 / sizeof(os::MemoryLine);
+constexpr std::size_t kTargetGapLines = 96;
+
+// The first line of the target range in the room of a point.
+[[nodiscard]] constexpr std::size_t target_start_of(std::size_t range_lines) noexcept {
+    return ::fixy::strict_add(::fixy::strict_align_up(range_lines, kPageLines), kTargetGapLines);
+}
+
+// The four registers of a fold of two reads.
+struct ReadFolds {
+    ReadLanes first{};
+    ReadLanes second{};
+    ReadLanes third{};
+    ReadLanes fourth{};
+};
+
+// The fold of one line of each of the two ranges of two reads into four
+// registers: two loads of 32 bytes of each line, with no chain between the
+// four registers.
+[[gnu::always_inline]] inline void fold_line_pair(os::MemoryLine const& left, os::MemoryLine const& right,
+                                                  ReadFolds& folds) noexcept {
+    ::fixy::View<std::uint64_t const, os::MemoryLine::word_count> const left_words = left.words();
+    ::fixy::View<std::uint64_t const, os::MemoryLine::word_count> const right_words = right.words();
+    auto left_parts = left_words.chunks<ReadLanes::size()>();
+    auto right_parts = right_words.chunks<ReadLanes::size()>();
+    auto left_part = left_parts.begin();
+    auto right_part = right_parts.begin();
+    folds.first = folds.first ^ ::foundation::simd::load<ReadLanes>(*left_part);
+    ++left_part;
+    folds.second = folds.second ^ ::foundation::simd::load<ReadLanes>(*left_part);
+    folds.third = folds.third ^ ::foundation::simd::load<ReadLanes>(*right_part);
+    ++right_part;
+    folds.fourth = folds.fourth ^ ::foundation::simd::load<ReadLanes>(*right_part);
+}
+
+// The rate of the calling thread on its core for an access pattern at one
+// working set: the fastest of the samples of the minimal loop of the
+// pattern, in loops of this unit, as the streams do, over one room of lines
+// that the thread allocates and touches on its core.  Two reads fold the
+// lines of two ranges, each of half the set, into four registers of 32
+// bytes with xor: two loads in each cycle with no chain between them.  A copy
+// stores each line of one range of half the set into the other, and a fill
+// stores a line into each line of the set, with plain stores or with a run
+// of stores past the caches.
+//
+// The rate is the best that the core does, so a floor of a call from it is
+// a lower bound of the time of the call.  Four choices serve that:
+// - A sample is a count of traversals of the set of at least kSampleBytes,
+//   so the start of a traversal costs nothing at a small set.
+// - The rate is that of the fastest sample, and a call of a bench is no
+//   longer than a sample.  So a tick or an exit to the hypervisor that a
+//   long round would hold slows neither.
+// - The target range starts 6 KiB past the end of the source range, rounded
+//   up to a page.  Then a load and each store before it differ in their low
+//   12 bits, so no load waits on a store for a false dependence of 4K
+//   aliasing, which the best case of a call does not pay either.
+// - Each traversal ends in a barrier of the compiler, so no traversal folds
+//   into another.
+//
+// The rate counts each byte that the loop reads and writes, so each
+// traversal moves the bytes of the set.  Only the cold main body calls the
+// function, so GCC would compile it as cold code, for size and with no
+// vector: it is not inline and hot.  Complexity: kPointBytes bytes, or
+// kLeastSamples traversals of a set larger than kPointBytes / kLeastSamples.
+[[nodiscard, gnu::noinline, gnu::hot]] MegabytesPerSecond measure_point(LadderKind kind,
+                                                                        std::uint64_t set_bytes) noexcept {
+    bool const is_fill = kind == LadderKind::Fill || kind == LadderKind::FillPastCaches;
+    std::size_t const range_lines = (is_fill ? set_bytes : set_bytes / 2) / sizeof(os::MemoryLine);
+    std::size_t const target_start = is_fill ? 0 : target_start_of(range_lines);
+    std::uint64_t const traversals = ::fixy::max(std::uint64_t{1}, kSampleBytes / set_bytes);
+    std::uint64_t const sample_bytes = ::fixy::strict_mul(set_bytes, traversals);
+    std::uint64_t const samples = ::fixy::max(kLeastSamples, kPointBytes / sample_bytes);
+    ::fixy::HeapArray<os::MemoryLine> room = ::fixy::mint_heap_array(
+        kTest.cap().alloc,
+        ::fixy::HeapCount<os::MemoryLine>::expect_fits(::fixy::strict_add(target_start, range_lines),
+                                                       "the room of a point of a ladder fits a layout"),
+        os::MemoryLine{1});
+    if (kind == LadderKind::TwoReads) {
+        ::fixy::View<os::MemoryLine const> const lefts =
+            room.view().window(0, range_lines).expect("the room holds the source range");
+        ::fixy::View<os::MemoryLine const> const rights =
+            room.view().window(target_start, range_lines).expect("the room holds the target range");
+        ReadLanes folded{};
+        return fastest_rate_of_samples(
+            sample_bytes, samples, [lefts, rights, traversals, &folded](std::uint64_t) noexcept {
+                for (std::uint64_t traversal = 0; traversal < traversals; ++traversal) {
+                    ReadFolds folds{};
+                    for (auto const [left, right] :
+                         lefts.walk().try_zip(rights.walk()).expect("the two ranges have one count")) {
+                        fold_line_pair(*left, *right, folds);
+                    }
+                    folded = folded ^ folds.first ^ folds.second ^ folds.third ^ folds.fourth;
+                    bench::clobber_memory();
+                }
+                bench::do_not_optimize(folded);
+            });
+    }
+    return fastest_rate_of_samples(
+        sample_bytes, samples, [kind, &room, range_lines, target_start, traversals](std::uint64_t sample) noexcept {
+            os::MemoryLine const pattern{sample};
+            room = ::fixy::with_mut(std::move(room), [kind, range_lines, target_start, traversals,
+                                                      &pattern](auto whole) noexcept {
+                // The source range of a copy is the first range_lines lines of
+                // sources, and a fill has no source.
+                auto [sources, rest] =
+                    split_at(std::move(whole), target_start).expect("the room holds the target start");
+                ::fixy::View<os::MemoryLine const> const reads = sources.view();
+                auto targets = take_window(std::move(rest), 0, range_lines).expect("the room holds the target range");
+                for (std::uint64_t traversal = 0; traversal < traversals; ++traversal) {
+                    auto read = reads.begin();
+                    if (kind == LadderKind::Copy) {
+                        for (os::MemoryLine& line : targets) {
+                            line = *read;
+                            ++read;
+                        }
+                    } else if (kind == LadderKind::CopyPastCaches) {
+                        os::PastCacheStores stores{};
+                        for (os::MemoryLine& line : targets) {
+                            stores.store(line, *read);
+                            ++read;
+                        }
+                    } else if (kind == LadderKind::Fill) {
+                        for (os::MemoryLine& line : targets) {
+                            line = pattern;
+                        }
+                    } else {
+                        os::PastCacheStores stores{};
+                        for (os::MemoryLine& line : targets) {
+                            stores.store(line, pattern);
+                        }
+                    }
+                    bench::clobber_memory();
+                }
+            });
+            bench::do_not_optimize(room);
+        });
+}
+
+// The chase of the load-to-use latency: kChaseLines lines of 64 bytes, 4 KiB,
+// which the cache of level 1 of each core of the bench hosts holds, linked
+// in a cycle of a stride of kChaseStride lines, which is prime to the count.
+// Each sample takes kChaseSteps steps, and the latency is the median step
+// over kChaseSamples samples.
+constexpr std::size_t kChaseLines = 64;
+constexpr std::size_t kChaseStride = 17;
+constexpr std::size_t kChaseSteps = 4096;
+constexpr std::size_t kChaseSamples = 1024;
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[l1-pointer-chase]: a chase of raw addresses in one buffer of the core measures the load-to-use latency of its L1 cache")
+// kChaseSteps loads, each from the address that the load before it gave:
+// `mov (%rax), %rax` on x86_64, one load-to-use latency of the cache of
+// level 1 for each step.  A load of a scaled index, as in a chase of
+// indexes, takes one cycle more (AMD 57647), so the chase holds raw
+// addresses.  The counter of the loop runs on other ports than the chain.
+// The function is hot, as measure_point is.
+[[gnu::noinline, gnu::hot]] std::uint64_t chase_steps(std::uint64_t address) noexcept {
+    for (std::size_t step = 0; step < kChaseSteps; ++step) {
+        address = *__builtin_bit_cast(std::uint64_t const*, address);
+    }
+    return address;
+}
+
+// The median load-to-use latency of the calling thread on its core, in
+// thousandths of a cycle of the core, from the clock of the core just after
+// the samples.  Each line holds the address of the next line of the cycle in
+// each of its words.  Complexity: kChaseSamples times kChaseSteps loads.
+[[nodiscard]] Millicycles measure_load_to_use() noexcept {
+    ::fixy::HeapArray<os::MemoryLine> lines = ::fixy::mint_heap_array(
+        kTest.cap().alloc, ::fixy::HeapCount<os::MemoryLine>::constant<kChaseLines>(), os::MemoryLine{});
+    std::uint64_t const first = __builtin_bit_cast(std::uint64_t, ::foundation::core::foreign_first(lines.view()));
+    lines = ::fixy::with_mut(std::move(lines), [first](auto run) noexcept {
+        std::size_t index = 0;
+        for (os::MemoryLine& line : run) {
+            std::size_t const next = (index + kChaseStride) % kChaseLines;
+            line = os::MemoryLine{first + next * sizeof(os::MemoryLine)};
+            ++index;
+        }
+    });
+    std::uint64_t address = first;
+    ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
+        kTest.cap().alloc, ::fixy::HeapCount<double>::constant<kChaseSamples>(), [&address](std::size_t) noexcept {
+            std::uint64_t const started = bench::rdtsc_start();
+            address = chase_steps(address);
+            std::uint64_t const ended = bench::rdtsc_end();
+            return bench::Timer::to_ns(ended - started) / static_cast<double>(kChaseSteps);
+        });
+    bench::do_not_optimize(address);
+    bench::do_not_optimize(lines);
+    bench::Percentiles const pct = bench::Percentiles::compute(samples);
+    double const clock = bench::CoreClock::measure_now();
+    return Millicycles{
+        ::fixy::max(std::uint32_t{1}, ::fixy::saturating_narrow<std::uint32_t>(pct.p50 * clock * 1000.0 + 0.5))};
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The access patterns of the ladders, in the order of their enumerators, and
+// their names in the lines of the run.
+inline constexpr ::fixy::FixedArray<LadderKind, ladder_kind_count> kLadderKinds{
+    LadderKind::TwoReads, LadderKind::Copy, LadderKind::CopyPastCaches, LadderKind::Fill, LadderKind::FillPastCaches};
+inline constexpr ::fixy::FixedArray<::fixy::TextView, ladder_kind_count> kLadderKindNames{
+    "two reads", "copy", "copy past the caches", "fill", "fill past the caches"};
+
+// The cache of level 3 of a host whose CPUID names none, for the top of the
+// ladders.
+constexpr std::uint64_t kDefaultLevel3Bytes = std::uint64_t{32} << 20;
+
+// The count of the points of the ladders of a host: from ladder_first_bytes
+// to four times its cache of level 3, rounded up to a power of two, and at
+// most ladder_most_points.
+[[nodiscard]] std::uint32_t ladder_points_of(std::uint64_t level3_bytes) noexcept {
+    std::uint64_t const top = 4 * level3_bytes;
+    std::uint32_t points = 1;
+    while (points < ladder_most_points && RateLadder::set_of_point(points - 1) < top) {
+        ++points;
+    }
+    return points;
+}
+
+// The count of the cache points of the ladders of a host: the points whose
+// set is at most its cache of level 3, and at most the points.
+[[nodiscard]] std::uint32_t cache_points_of(std::uint64_t level3_bytes, std::uint32_t points) noexcept {
+    std::uint32_t cache_points = 0;
+    while (cache_points < points && RateLadder::set_of_point(cache_points) <= level3_bytes) {
+        ++cache_points;
+    }
+    return cache_points;
+}
+
+// The rate of a cache point in bytes for each 1000 cycles of the core, from
+// its rate in MB/s and the cycles of the core in one ns: bytes in one us
+// over cycles in one ns is bytes for each 1000 cycles.
+[[nodiscard]] BytesPerKilocycle cache_rate_of(MegabytesPerSecond rate, double cycles_per_ns) noexcept {
+    if (cycles_per_ns <= 0.0) return BytesPerKilocycle{0};
+    return BytesPerKilocycle{
+        ::fixy::saturating_narrow<std::uint32_t>(static_cast<double>(rate.raw()) / cycles_per_ns + 0.5)};
+}
+
+// The ladder of each access pattern of the first core of the run, and the
+// load-to-use latency of its cache of level 1, on the calling thread, which
+// runs on that core.  Each ladder measures each power of two of the working
+// set from 4 KiB to four times the cache of level 3 that CPUID names, with
+// the minimal loop of its pattern (measure_point), so the floor of a call
+// reads the rate at its own set and no model of the levels.  A cache point
+// takes the clock of the core just after its samples (CoreClock::measure_now
+// of bench/bench_harness.h), and the ladder holds its rate in bytes for each
+// 1000 cycles.  The run prints each ladder in MB/s with the clock of each
+// cache point, and the time that the ladders took.  Complexity: the samples
+// of measure_point at each point of each ladder, and the chase.
+void measure_core_ladders(HostProfile& profile) noexcept {
+    std::uint64_t level3_bytes = kDefaultLevel3Bytes;
+#if defined(__x86_64__)
+    if (std::uint64_t const read = os::read_cache_bytes(os::CoreCache::Level3); read != 0) level3_bytes = read;
+#endif
+    std::uint32_t const points = ladder_points_of(level3_bytes);
+    std::uint32_t const cache_points = cache_points_of(level3_bytes, points);
+    std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    double slowest_clock = 1.0e9;
+    double fastest_clock = 0.0;
+    for (::fixy::Index<ladder_kind_count> const at : ::fixy::IndexRange<ladder_kind_count>{}) {
+        RateLadder ladder{.points = points, .cache_points = cache_points};
+        bench::print("  ladder {} of one core, from {} bytes in powers of two, MB/s, {} cache points:",
+                     kLadderKindNames.at(at), ladder_first_bytes, cache_points);
+        for (std::size_t point = 0; point < points; ++point) {
+            MegabytesPerSecond const rate = measure_point(kLadderKinds.at(at), RateLadder::set_of_point(point));
+            bench::print(" {}", rate.raw());
+            if (!ladder.is_cache_point(point)) {
+                ladder.set_memory_rate(point, rate);
+                continue;
+            }
+            double const clock = bench::CoreClock::measure_now();
+            ladder.set_cache_rate(point, cache_rate_of(rate, clock));
+            slowest_clock = ::fixy::min(slowest_clock, clock);
+            fastest_clock = ::fixy::max(fastest_clock, clock);
+        }
+        bench::print("\n");
+        profile.set_ladder(kLadderKinds.at(at), ladder);
+    }
+    bench::print("  the ladders took {} ms, and the core ran {} to {} cycles in a ns at the cache points\n",
+                 (bench::detail::read_monotonic_ns() - started_ns) / 1000000, ::fixy::Fixed<3>{slowest_clock},
+                 ::fixy::Fixed<3>{fastest_clock});
+    Millicycles const latency = measure_load_to_use();
+    profile.set_load_to_use(latency);
+    bench::print("  load-to-use of the cache of level 1 of one core: {} cycles of the core\n",
+                 ::fixy::Fixed<3>{static_cast<double>(latency.raw()) / 1000.0});
+}
+
 // The cores of the die of the CPU, or each core when the topology gives the
 // CPU no die or its die holds no core of the run.
 [[nodiscard]] AffinityMask die_cores_of(Topology const& topology, AffinityMask const& cores,
@@ -890,33 +1220,50 @@ void print_host_load(::fixy::TextView moment) noexcept {
         []() noexcept { return bench::host_profiles_of_run(); });
 }
 
-// The levels of the trust of the kept profile of the identity in the
-// directory, when that trust covered the same CPUs as this run, else the
-// declaration of a trusted SMT level.  A measure of other CPUs does not fold
-// into this run, because a trust speaks only for the CPUs that it covered.
-// Complexity: one read of a file and its parse.
-[[nodiscard]] LevelTrust kept_levels_in(::fixy::Option<ProfileDirectory> const& directory, Topology const& topology,
-                                        HostIdentity const& identity, AffinityMask const& covered) noexcept {
-    LevelTrust const declared = LevelTrust::of_declaration(SmtDeclaration::trusted);
+// The kept profile of the identity in the directory, or the defaults of the
+// facts of the topology for no directory, no file, or a file of another
+// identity or version.  Complexity: one read of a file and its parse.
+[[nodiscard]] HostProfile kept_profile_in(::fixy::Option<ProfileDirectory> const& directory, Topology const& topology,
+                                          HostIdentity const& identity) noexcept {
     return directory.match(
-        [&topology, &identity, &covered, declared](ProfileDirectory const& kept) noexcept {
+        [&topology, &identity](ProfileDirectory const& kept) noexcept {
             ::fixy::FixedText<32> const name = profile_file_name(identity);
             ProfileDirectory path = kept;
             path.append(::fixy::TextView{"/"}).expect("a directory and a name fit a path");
             path.append(name.view()).expect("a directory and a name fit a path");
             return os::mint_absolute_path_text(path).match(
-                [&topology, &identity, &covered, declared](auto absolute) noexcept {
-                    HostProfile const kept_profile = load_host_profile(
-                        kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(), topology, identity);
-                    return kept_profile.trust().match(
-                        [&covered, declared](MeasuredTrust measured) noexcept {
-                            return measured.covered == covered ? measured.levels : declared;
-                        },
-                        [declared]() noexcept { return declared; });
+                [&topology, &identity](auto absolute) noexcept {
+                    return load_host_profile(kTest.cap().io, kTest.cap().block, kTest.cap().alloc, absolute.c_text(),
+                                             topology, identity);
                 },
-                [declared](os::Errno) noexcept { return declared; });
+                [&topology, &identity](os::Errno) noexcept {
+                    return HostProfile::defaults_of(kTest.cap().alloc, topology, identity);
+                });
+        },
+        [&topology, &identity]() noexcept { return HostProfile::defaults_of(kTest.cap().alloc, topology, identity); });
+}
+
+// The levels of the trust of the kept profile, when that trust covered the
+// same CPUs as this run, else the declaration of a trusted SMT level.  A
+// measure of other CPUs does not fold into this run, because a trust speaks
+// only for the CPUs that it covered.
+[[nodiscard]] LevelTrust kept_levels_of(HostProfile const& kept, AffinityMask const& covered) noexcept {
+    LevelTrust const declared = LevelTrust::of_declaration(SmtDeclaration::trusted);
+    return kept.trust().match(
+        [&covered, declared](MeasuredTrust measured) noexcept {
+            return measured.covered == covered ? measured.levels : declared;
         },
         [declared]() noexcept { return declared; });
+}
+
+// The ladders of the run take the faster rate of the kept profile at each
+// point (HostProfile::keep_faster_ladders), and the line of the count of the
+// points that took a kept rate.  A run on a busier host, or at a slower clock
+// of the core, then keeps the rate of a quieter run, so a floor of a call
+// from a ladder stays a lower bound.
+void keep_faster_ladders(HostProfile& profile, HostProfile const& kept) noexcept {
+    std::size_t const taken = profile.keep_faster_ladders(kept);
+    bench::print("  the ladders keep the faster rate of the kept profile at {} points\n", taken);
 }
 
 }  // namespace
@@ -968,6 +1315,8 @@ int main() {
         cores, topology.cores_on_node(topology.numa_node_of_cpu(first_core).value_or(NumaNodeId::constant<0>())));
     profile.set_bandwidth(BandwidthScope::Node,
                           measure_scope(::fixy::TextView{"node"}, node.is_empty() ? cores : node, kNodeThreads));
+    pin_to(first_core);
+    measure_core_ladders(profile);
 
     AffinityMask const& first_group = *groups.view().get(0).expect("the profile holds a group");
     ::fixy::Option<::fixy::CpuIndex> const partner = partner_in(topology, first_group, first_core);
@@ -989,15 +1338,18 @@ int main() {
         profile.set_futex_wake(Nanoseconds{::fixy::max(std::uint32_t{1}, measure_futex_wake(first_core, other))});
     }
 
-    // The trust: the measures of the SMT level and of the L3 group level fold
-    // into the trust of the kept profile of the host (the drift), and the
-    // trust covers the CPUs of the groups of the run (the coverage).
+    // The kept profile of the host: each ladder keeps its faster rates
+    // (keep_faster_ladders), the measures of the SMT level and of the L3
+    // group level fold into its trust (the drift), and the trust covers the
+    // CPUs of the groups of the run (the coverage).
     AffinityMask covered{};
     for (AffinityMask const& group : groups.view()) {
         covered = AffinityLattice::join(covered, group);
     }
     ::fixy::Option<ProfileDirectory> const directory = profile_directory_of_run();
-    LevelTrust const levels = kept_levels_in(directory, topology, identity, covered)
+    HostProfile const kept_profile = kept_profile_in(directory, topology, identity);
+    keep_faster_ladders(profile, kept_profile);
+    LevelTrust const levels = kept_levels_of(kept_profile, covered)
                                   .observe(TopologyLevel::l3_group, group_confidence_of(profile))
                                   .observe(TopologyLevel::sibling, measure_sibling_level(topology, groups.view()));
     profile.set_trust(MeasuredTrust{.levels = levels, .covered = covered});

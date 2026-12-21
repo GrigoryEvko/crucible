@@ -2745,11 +2745,15 @@ struct Percentiles {
 // its thread before it reads the door, so the first call of a pinned bench
 // runs on the core of its rows.  Each report gives its cycles in cycles of
 // this clock, and each bench that states cycles of the core reads this door.
+// The door measure_now reads the clock again at a moment, from
+// kClockNowSamples samples, for a bench whose rows run while the clock
+// moves.
 namespace detail {
 
 inline constexpr std::uint32_t kClockAdds = 64;
 inline constexpr std::size_t kClockBatch = 256;
 inline constexpr std::size_t kClockSamples = 2048;
+inline constexpr std::size_t kClockNowSamples = 64;
 
 }  // namespace detail
 
@@ -2775,8 +2779,16 @@ public:
     // calibration.
     [[nodiscard, gnu::pure]] static double cycles_per_ns() noexcept { return instance().cycles_per_ns_; }
 
+    // The cycles of the core in one nanosecond at this moment on the core of
+    // the calling thread, from kClockNowSamples samples of the same chain,
+    // about 0.4 ms at 3 GHz.  The clock of a core moves with the load of its
+    // host, so a bench that turns cycles into time at a moment reads this
+    // door at that moment.  Each door reads the clock in the same way, so the
+    // ratio of two of its reads is the ratio of the two clocks.
+    [[nodiscard]] static double measure_now() noexcept { return measure_(detail::kClockNowSamples); }
+
 private:
-    CoreClock() noexcept : cycles_per_ns_{calibrate_()} {}
+    CoreClock() noexcept : cycles_per_ns_{measure_(detail::kClockSamples)} {}
 
     [[nodiscard]] static CoreClock& instance() noexcept {
         static CoreClock clock;
@@ -2785,12 +2797,13 @@ private:
 
     // The median time of one call of the chain over the samples, as
     // kClockAdds over that time.  The loop of the batch runs on other ports
-    // than the chain, so it adds no cycle to it.  Complexity: kClockSamples
-    // times kClockBatch calls of the chain, about 11 ms at 3 GHz.
-    [[nodiscard]] static double calibrate_() noexcept {
+    // than the chain, so it adds no cycle to it.  Complexity: count times
+    // kClockBatch calls of the chain, about 11 ms at 3 GHz for kClockSamples.
+    [[nodiscard]] static double measure_(std::size_t count) noexcept {
         std::uint64_t value = 0;
         ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
-            ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<detail::kClockSamples>(),
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<double>::expect_fits(count, "the count of the samples of the clock fits a layout"),
             [&value](std::size_t) noexcept {
                 uint64_t const started = rdtsc_start();
                 for (std::size_t call = 0; call < detail::kClockBatch; ++call) {

@@ -67,7 +67,7 @@ namespace {
   gnu::no_stack_protector]] void
 load_memory_facts() noexcept {
 #if defined(__x86_64__)
-    std::uint64_t const level3 = read_level3_cache_bytes();
+    std::uint64_t const level3 = read_cache_bytes(CoreCache::Level3);
     if (level3 == 0) return;
     __atomic_store_n(&memory_stream_bytes_, level3 / 4 * 3, __ATOMIC_RELEASE);
 #endif

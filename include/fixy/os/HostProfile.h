@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 5
+//       crucible-host-profile 6
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -57,6 +57,12 @@
 //       bandwidth core 1 20000 15000 12000 18000 16000
 //       bandwidth die 16 60000 40000 35000 50000 45000
 //       bandwidth node 32 300000 200000 180000 250000 220000
+//       ladder two-reads 3 2 64000 32000 35000
+//       ladder copy 3 2 64000 32000 30000
+//       ladder copy-past-caches 3 2 10000 25000 42000
+//       ladder fill 3 2 32000 31000 29000
+//       ladder fill-past-caches 3 2 7000 20000 43000
+//       load-to-use 4000
 //       wait pause 31
 //       futex-wake 4200
 //       interference 128
@@ -68,13 +74,18 @@
 //       trust node measured
 //       end
 //
-//   The units are nanoseconds, megabytes per second, bytes and megahertz.  A
+//   The units are nanoseconds, megabytes per second, bytes and megahertz,
+//   and thousandths of a cycle of the core for the load-to-use latency.  A
 //   bandwidth line gives the count of its threads before its five rates: the
 //   read, the plain write, the plain copy, the write past the caches and the
-//   copy past the caches.  A
-//   calibration on fewer CPUs than a scope holds measures the CPUs that it
-//   has, so the count tells which measure a rate is.  A wait arm, the futex
-//   wake, the clock and the trust are optional lines.  The
+//   copy past the caches.  A calibration on fewer CPUs than a scope holds
+//   measures the CPUs that it has, so the count tells which measure a rate
+//   is.  A ladder line gives the access pattern, the count of its points and
+//   the count of its cache points, then the rate of one core at each point,
+//   from a working set of 4 KiB in powers of two.  A cache point gives bytes
+//   for each 1000 cycles of the core, and each later point gives megabytes
+//   per second (RateLadder).  A wait arm, the futex wake, the load-to-use
+//   latency, the clock and the trust are optional lines.  The
 //   trust is the line covered, the CPUs that the calibration measured, and a
 //   line for each level that it measured.  A level that the file omits stays
 //   declared.  The trust speaks only for the covered CPUs (the coverage of
@@ -89,7 +100,10 @@
 //   copy streams with the memset and the memcpy of the program, so its
 //   bandwidth names no floor of the host, and it reads as no profile too.  A
 //   file of version 4 measured them with plain stores only, so a copy past
-//   the caches went faster than its floor, and it reads as no profile too.
+//   the caches went faster than its floor, and it reads as no profile too.  A
+//   file of version 5 holds no ladder of rates and no load-to-use latency, so
+//   it gives no floor of a row of the bench of the memory, and it reads as no
+//   profile too.
 
 #include <fixy/Core.h>
 #include <fixy/os/MachineModel.h>
@@ -152,6 +166,113 @@ enum class BandwidthScope : std::uint8_t {
     Node,
 };
 inline constexpr std::size_t bandwidth_scope_count = 3;
+
+// The access pattern of a ladder of rates: the pattern of a call of a memory
+// symbol on one core.  Two reads is the pattern of a compare, which reads
+// two ranges.  A copy reads one range and writes another, with plain stores
+// or with stores past the caches.  A fill writes one range in the two forms.
+enum class LadderKind : std::uint8_t {
+    TwoReads,
+    Copy,
+    CopyPastCaches,
+    Fill,
+    FillPastCaches,
+};
+inline constexpr std::size_t ladder_kind_count = 5;
+
+// The working set of the first point of a ladder, and the most points: each
+// point holds two times the set of the point before it, so 25 points reach
+// 64 GiB.
+inline constexpr std::uint64_t ladder_first_bytes = 4096;
+inline constexpr std::size_t ladder_most_points = 25;
+
+// A rate of one core in the bytes that it moves in 1000 of its cycles, and a
+// latency in thousandths of a cycle of the core.  The rate of a cache and
+// the latency of a load from it follow the clock of the core, so they take
+// these units, and a time from them takes the clock of the moment.
+struct BytesPerKilocycleTag final {};
+using BytesPerKilocycle = ::foundation::core::Id<BytesPerKilocycleTag, std::uint32_t>;
+struct MillicyclesTag final {};
+using Millicycles = ::foundation::core::Id<MillicyclesTag, std::uint32_t>;
+
+// The rate of one core for one access pattern at each working set of a
+// ladder: the bytes that the minimal loop of the pattern reads and writes,
+// at the set of ladder_first_bytes times two to the power of the point.  The
+// working set of a point is each byte that the loop touches: the two ranges
+// of two reads, the two ranges of a copy, the range of a fill.  A ladder of
+// 0 points has no measure.
+//
+// The first cache_points points are the sets that fit in the caches of the
+// core, at most the bytes of its L3.  The clock of the core bounds their
+// rate, so each holds its rate in bytes for each 1000 cycles of the core.
+// Each point past them streams from the memory, whose rate does not follow
+// the clock of the core, so it holds its rate in megabytes per second.
+struct RateLadder {
+    std::uint32_t points = 0;
+    std::uint32_t cache_points = 0;
+    FixedArray<std::uint32_t, ladder_most_points> rates{};
+
+    // True when the set of a point fits in the caches of the core, so its
+    // rate is in bytes for each 1000 cycles.
+    [[nodiscard]] constexpr bool is_cache_point(std::size_t point) const noexcept { return point < cache_points; }
+
+    // The value of a point in its own unit, and its write: the text of a
+    // profile and the fold of two ladders of the same points read it.
+    [[nodiscard]] constexpr std::uint32_t raw_at(std::size_t point) const noexcept {
+        return rates.at(Index<ladder_most_points>::check(point).expect("a point below the most points"));
+    }
+    constexpr void set_raw(std::size_t point, std::uint32_t value) noexcept {
+        rates.set(Index<ladder_most_points>::check(point).expect("a point below the most points"), value);
+    }
+
+    // The write of the rate of a cache point and of a memory point, each in
+    // its own unit.  A rate of the other unit ends the process.
+    constexpr void set_cache_rate(std::size_t point, BytesPerKilocycle rate) noexcept {
+        CRUCIBLE_PRE(point < cache_points);
+        set_raw(point, rate.raw());
+    }
+    constexpr void set_memory_rate(std::size_t point, MegabytesPerSecond rate) noexcept {
+        CRUCIBLE_PRE(point >= cache_points);
+        set_raw(point, rate.raw());
+    }
+
+    // The rate at a point for a core at a clock, in megabytes per second: a
+    // cache point at that clock, and a memory point as it is.  Bytes for each
+    // 1000 cycles times millions of cycles in a second, over 1000, is
+    // megabytes in a second.
+    [[nodiscard]] constexpr MegabytesPerSecond rate_at(std::size_t point, Megahertz clock) const noexcept {
+        if (!is_cache_point(point)) return MegabytesPerSecond{raw_at(point)};
+        std::uint64_t const rate = std::uint64_t{raw_at(point)} * clock.raw() / 1000;
+        return MegabytesPerSecond{saturating_narrow<std::uint32_t>(rate)};
+    }
+
+    // The working set of a point.
+    [[nodiscard]] static constexpr std::uint64_t set_of_point(std::size_t point) noexcept {
+        return ladder_first_bytes << point;
+    }
+
+    // The point of a working set: the last point whose set is at most the
+    // set, which rounds the set down to a power of two, or the first point
+    // for a smaller set.  A smaller set stays in the same or a nearer cache,
+    // so the rate at the point is at least the rate at the set, and a floor
+    // of a time from it stays a lower bound.  The ladder holds a point.
+    // Complexity: at most one step for each point.
+    [[nodiscard]] constexpr std::size_t point_of_set(std::uint64_t set_bytes) const noexcept {
+        std::size_t point = 0;
+        while (point + 1 < points && set_of_point(point + 1) <= set_bytes) {
+            ++point;
+        }
+        return point;
+    }
+
+    // The rate at the point of a working set for a core at a clock.  The
+    // ladder holds a point.
+    [[nodiscard]] constexpr MegabytesPerSecond rate_of_set(std::uint64_t set_bytes, Megahertz clock) const noexcept {
+        return rate_at(point_of_set(set_bytes), clock);
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(RateLadder const&, RateLadder const&) noexcept = default;
+};
 
 // An arm of a wait: the pause of a spin, the timed waits of AMD and of Intel,
 // and the wait for an event of an aarch64 core.
@@ -236,6 +357,26 @@ public:
     [[nodiscard]] StreamBandwidth bandwidth(BandwidthScope scope) const noexcept;
     void set_bandwidth(BandwidthScope scope, StreamBandwidth bandwidth) noexcept;
 
+    // The ladder of the rates of one core for an access pattern.
+    [[nodiscard]] RateLadder ladder(LadderKind kind) const noexcept;
+    void set_ladder(LadderKind kind, RateLadder const& ladder) noexcept;
+
+    // Each ladder takes the faster rate of a kept profile at each point,
+    // where the kept ladder has the same points and the same cache points,
+    // and the count of the points that took a kept rate.  Each point keeps
+    // its own unit, so a run at a faster clock cannot raise a cache point in
+    // megabytes per second.  A kept profile that no calibration measured
+    // gives no rate.  A rate that the core reached is a rate that it can
+    // reach, so the faster of the two is still at most the best of the core.
+    // Complexity: one step for each point of each ladder.
+    [[nodiscard]] std::size_t keep_faster_ladders(HostProfile const& kept) noexcept;
+
+    // The load-to-use latency of the cache of level 1 of one core, in
+    // thousandths of a cycle of the core: a chase of addresses, where each
+    // load gives the address of the next one.
+    [[nodiscard]] Option<Millicycles> load_to_use() const noexcept;
+    void set_load_to_use(Millicycles latency) noexcept;
+
     // The cost of a wait arm, or no value for an arm with no measure, such as
     // an arm that the CPU lacks.  For the plain arm Pause it is the time of
     // one turn.  For a word arm it is the wake latency of a store from
@@ -272,9 +413,12 @@ private:
     HeapArray<AffinityMask> groups_{};
     HeapArray<std::uint32_t> handoff_ns_{};
     FixedArray<StreamBandwidth, bandwidth_scope_count> bandwidth_{};
-    // A wait arm, the futex wake and the clock keep 0 for no measure.
+    FixedArray<RateLadder, ladder_kind_count> ladders_{};
+    // A wait arm, the futex wake, the load-to-use latency and the clock keep
+    // 0 for no measure.
     FixedArray<std::uint32_t, wait_arm_count> wait_ns_{};
     std::uint32_t futex_wake_ns_ = 0;
+    std::uint32_t load_to_use_mc_ = 0;
     std::uint32_t interference_ = kDefaultInterference;
     std::uint32_t clock_mhz_ = 0;
     Option<MeasuredTrust> trust_{};

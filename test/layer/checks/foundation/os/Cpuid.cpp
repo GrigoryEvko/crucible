@@ -27,6 +27,14 @@ static_assert(cache_bytes_of(kLargestCountsForCheck) == 0);
 inline constexpr CpuidWords kHalfLargestForCheck{.eax = 3U, .ebx = ~0U, .ecx = 0x7FFFFFFFU, .edx = 0};
 static_assert(cache_bytes_of(kHalfLargestForCheck) == std::uint64_t{1} << 63);
 
+// The data cache of level 1 is the subleaf of level 1 and kind 1, and the
+// caches of level 2 and 3 are the subleaves of kind 3 for data and code.
+static_assert(cache_level_of(CoreCache::Level1Data) == 1 && cache_kind_of(CoreCache::Level1Data) == 1);
+static_assert(cache_level_of(CoreCache::Level2) == 2 && cache_kind_of(CoreCache::Level2) == 3);
+static_assert(cache_level_of(CoreCache::Level3) == 3 && cache_kind_of(CoreCache::Level3) == 3);
+static_assert(cache_level_of(kZen4Level3ForCheck) == cache_level_of(CoreCache::Level3)
+              && cache_kind_of(kZen4Level3ForCheck) == cache_kind_of(CoreCache::Level3));
+
 #endif
 
 }  // namespace foundation::os

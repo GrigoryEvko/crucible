@@ -14,7 +14,8 @@
 // foundation/os/X86Level.h reads the features of each x86-64 level, and the
 // word XCR0 of XGETBV, which tells the register states that the OS saves.
 // The memory symbols of src/foundation/os/Memory.cpp read the bytes of the
-// cache of level 3 of the leaf of the deterministic cache parameters.
+// cache of level 3 of the leaf of the deterministic cache parameters, and the
+// calibration of the host reads the bytes of each cache of one core.
 // The two instructions need no system header and no system call.  On aarch64
 // the header declares nothing, and the auxiliary vector of
 // foundation/os/Auxiliary.h gives the features.
@@ -90,12 +91,29 @@ inline constexpr std::uint32_t kMostCacheSubleaves = 16;
     return bytes;
 }
 
-// The bytes of the cache of level 3 for data and code that the leaf of the
-// deterministic cache parameters of the core names, or 0 when it names none.
-// On AMD the cache of level 3 is the cache of one complex of cores.  A
-// hypervisor can give other words than the host.  Complexity: at most 20
-// reads of CPUID.
-[[nodiscard]] inline std::uint64_t read_level3_cache_bytes() noexcept {
+// A cache of the core that the leaf of the deterministic cache parameters
+// names: the data cache of level 1, and the caches of level 2 and 3 for data
+// and code.
+enum class CoreCache : std::uint8_t {
+    Level1Data,
+    Level2,
+    Level3,
+};
+
+// The level and the kind of the subleaf of a cache of the core: the kind 1
+// for data, and 3 for data and code.
+[[nodiscard]] constexpr std::uint32_t cache_level_of(CoreCache cache) noexcept {
+    return cache == CoreCache::Level1Data ? 1 : (cache == CoreCache::Level2 ? 2 : 3);
+}
+[[nodiscard]] constexpr std::uint32_t cache_kind_of(CoreCache cache) noexcept {
+    return cache == CoreCache::Level1Data ? 1 : 3;
+}
+
+// The bytes of a cache of the core that the leaf of the deterministic cache
+// parameters names, or 0 when it names none.  On AMD the cache of level 3 is
+// the cache of one complex of cores.  A hypervisor can give other words than
+// the host.  Complexity: at most 20 reads of CPUID.
+[[nodiscard]] inline std::uint64_t read_cache_bytes(CoreCache cache) noexcept {
     std::uint32_t leaf = 0;
     if (read_cpuid(0x80000000U, 0).eax >= kLeafOfAmdCaches
         && (read_cpuid(0x80000001U, 0).ecx & kTopologyExtensionsBit) != 0) {
@@ -108,7 +126,9 @@ inline constexpr std::uint32_t kMostCacheSubleaves = 16;
     for (std::uint32_t subleaf = 0; subleaf < kMostCacheSubleaves; ++subleaf) {
         CpuidWords const words = read_cpuid(leaf, subleaf);
         if (cache_kind_of(words) == 0) return 0;
-        if (cache_level_of(words) == 3 && cache_kind_of(words) == 3) return cache_bytes_of(words);
+        if (cache_level_of(words) == cache_level_of(cache) && cache_kind_of(words) == cache_kind_of(cache)) {
+            return cache_bytes_of(words);
+        }
     }
     return 0;
 }
