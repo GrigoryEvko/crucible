@@ -50,6 +50,19 @@
 //   and writes, as the streams do.  The bench prints the verdict of each
 //   class of counts of each function, and each row that misses.
 //
+// Floor
+//   Before the rows of each count, the bench reads the clock of the core
+//   (bench::CoreClock::measure_now), and each door of a row also gives its
+//   p50 in cycles of that clock.  With a profile that measured the ladders of
+//   one core, each row prints its floor in ns and in cycles, the working set
+//   of its point of the ladders, the clock, and the share of the floor in the
+//   p50 of each door (the floor of a row, FloorFacts below).  The floor is a
+//   measured column, and the verdict does not read it.  A row whose floor is
+//   above the p50 of a door prints a warning line, and the end gives their
+//   count, because such a floor is wrong.  `bench_memory check` tests the
+//   arithmetic of the floor on fixed ladders, at each point of a ladder and
+//   at two clocks, and prints each floor of the test.
+//
 // Check
 //   Before the rows, each door of each function runs one time at each count
 //   up to 1 MiB and each pair of offsets.  The bench compares the bytes of
@@ -636,11 +649,167 @@ struct Floors {
     return static_cast<double>(traffic_of(kind, size)) * 1000.0 / nanoseconds;
 }
 
-// The facts of the verdict: the smallest count of a large row, and the
-// floors of one core.
+// The floor of a row: the speed of light of one call on one core, from the
+// measures of the calibration in the host profile.  A call moves its bytes:
+// a compare reads 2n, a copy and a move read n and write n, and a fill writes
+// n.  Its working set is each byte that it touches: 2n for a compare and a
+// copy, n for a fill, and the span of the two ranges of a move in its one
+// block, at most 2n.  The ladder of its access pattern gives the rate of one
+// core at that set, rounded down to a power of two: two reads for a compare,
+// and the faster of the plain form and of the form past the caches for a
+// copy, a move and a fill.  A smaller set is at least as fast, so the rate
+// of the point is at least the rate of the call.  Each ladder is a measure of
+// bench_host_calibrate with the minimal loop of its pattern (the ladders of
+// fixy/os/HostProfile.h), and no number comes from a table or from a body of
+// the memory symbols.  The floor is the larger of the time of the bytes at
+// that rate and, for a small row that loads, one load-to-use latency of the
+// cache of level 1.  The latency comes from a chase of integer loads, and a
+// vector load of Zen 4 takes more cycles (AMD 57647), so the latency is a
+// lower bound of the vector path of a compare, as a floor must be, and not
+// the latency of a vector load.
+//
+// The clock of the core bounds the rate of a set in the caches and the
+// latency, and the clock moves with the load of the host.  So a cache point
+// and the latency are in cycles of the core, and a row takes them at the
+// clock that the bench reads before the rows of its count
+// (CoreClock::measure_now of bench/bench_harness.h).  A point past the
+// caches is in MB/s, because the clock of the core does not bound the
+// memory.  The bench prints the floor in ns and in cycles of the core, the
+// set of its point, the clock, and the share of the floor in the time of
+// each door.  A share above 1 names a wrong floor, and a warning line says
+// so.  The bench judges no verdict on the floor.
+struct FloorFacts {
+    ::fixy::FixedArray<::fixy::topology::RateLadder, ::fixy::topology::ladder_kind_count> ladders{};
+    std::uint32_t load_to_use_mc = 0;
+};
+
+// The access patterns of the ladders, in the order of their enumerators.
+inline constexpr ::fixy::FixedArray<::fixy::topology::LadderKind, ::fixy::topology::ladder_kind_count> kLadderKinds{
+    ::fixy::topology::LadderKind::TwoReads, ::fixy::topology::LadderKind::Copy,
+    ::fixy::topology::LadderKind::CopyPastCaches, ::fixy::topology::LadderKind::Fill,
+    ::fixy::topology::LadderKind::FillPastCaches};
+
+// The ladder of an access pattern.
+[[nodiscard]] constexpr ::fixy::topology::RateLadder ladder_of(FloorFacts const& facts,
+                                                               ::fixy::topology::LadderKind kind) noexcept {
+    return facts.ladders.at(::fixy::Index<::fixy::topology::ladder_kind_count>::check(static_cast<std::size_t>(kind))
+                                .expect("a kind of the enumeration"));
+}
+
+// True when each ladder holds the same points and the same cache points,
+// each with a rate, and the latency has a measure, so each row has a floor.
+[[nodiscard]] constexpr bool is_complete(FloorFacts const& facts) noexcept {
+    ::fixy::topology::RateLadder const reads = ladder_of(facts, ::fixy::topology::LadderKind::TwoReads);
+    if (reads.points == 0) return false;
+    for (::fixy::topology::RateLadder const& ladder : facts.ladders) {
+        if (ladder.points != reads.points || ladder.cache_points != reads.cache_points) return false;
+        for (std::size_t point = 0; point < ladder.points; ++point) {
+            if (ladder.raw_at(point) == 0) return false;
+        }
+    }
+    return facts.load_to_use_mc > 0;
+}
+
+// The bytes that one call of a kind on a count reads and writes: n for a
+// fill, and 2n for each other kind.
+[[nodiscard]] constexpr std::uint64_t traffic_of_call(Kind kind, std::size_t size) noexcept {
+    return kind == Kind::Fill ? std::uint64_t{size} : ::fixy::strict_mul(std::uint64_t{2}, std::uint64_t{size});
+}
+
+// The working set of one call at a spot: each byte that it touches.  A move
+// reads and writes in one block, so its set is the span of its two ranges,
+// at most its traffic.  The set of each other kind is its traffic.
+[[nodiscard]] constexpr std::uint64_t set_of_call(Kind kind, Spot spot) noexcept {
+    std::uint64_t const traffic = traffic_of_call(kind, spot.size);
+    if (!is_move(kind)) return traffic;
+    std::size_t const apart =
+        ::fixy::strict_sub(::fixy::max(spot.target, spot.source), ::fixy::min(spot.target, spot.source));
+    return ::fixy::min(traffic, ::fixy::strict_add(std::uint64_t{spot.size}, std::uint64_t{apart}));
+}
+
+// The floor of one call in ns, and the working set of its point.
+struct CallFloor {
+    double ns = 0.0;
+    std::uint64_t point_set = 0;
+};
+
+// The ns of bytes at a rate in MB/s, which is a count of bytes in each
+// microsecond.
+[[nodiscard]] constexpr double ns_of(std::uint64_t bytes, ::fixy::topology::MegabytesPerSecond rate) noexcept {
+    return static_cast<double>(bytes) * 1000.0 / static_cast<double>(rate.raw());
+}
+
+// The faster rate of two ladders at a working set for a core at a clock.
+[[nodiscard]] constexpr ::fixy::topology::MegabytesPerSecond faster_of(::fixy::topology::RateLadder const& plain,
+                                                                       ::fixy::topology::RateLadder const& past,
+                                                                       std::uint64_t set,
+                                                                       ::fixy::topology::Megahertz clock) noexcept {
+    ::fixy::topology::MegabytesPerSecond const plain_rate = plain.rate_of_set(set, clock);
+    ::fixy::topology::MegabytesPerSecond const past_rate = past.rate_of_set(set, clock);
+    return plain_rate.raw() < past_rate.raw() ? past_rate : plain_rate;
+}
+
+// The floor of one call of a kind at a spot for a core at a clock, from
+// complete facts (the floor of a row).  Thousandths of a cycle over millions
+// of cycles in a second is ns.  Complexity: at most one step for each point
+// of a ladder.
+[[nodiscard]] constexpr CallFloor floor_of_call(FloorFacts const& facts, Kind kind, Spot spot, bool is_small,
+                                                ::fixy::topology::Megahertz clock) noexcept {
+    using ::fixy::topology::LadderKind;
+    std::uint64_t const set = set_of_call(kind, spot);
+    ::fixy::topology::RateLadder const reads = ladder_of(facts, LadderKind::TwoReads);
+    ::fixy::topology::MegabytesPerSecond rate = reads.rate_of_set(set, clock);
+    if (kind == Kind::Fill) {
+        rate = faster_of(ladder_of(facts, LadderKind::Fill), ladder_of(facts, LadderKind::FillPastCaches), set, clock);
+    } else if (kind != Kind::Compare) {
+        rate = faster_of(ladder_of(facts, LadderKind::Copy), ladder_of(facts, LadderKind::CopyPastCaches), set, clock);
+    }
+    bool const is_load = kind != Kind::Fill;
+    double const latency_ns =
+        is_small && is_load ? static_cast<double>(facts.load_to_use_mc) / static_cast<double>(clock.raw()) : 0.0;
+    return CallFloor{.ns = ::fixy::max(ns_of(traffic_of_call(kind, spot.size), rate), latency_ns),
+                     .point_set = ::fixy::topology::RateLadder::set_of_point(reads.point_of_set(set))};
+}
+
+// The facts of the floors of the rows from the host profile, or facts with
+// no measure for no measured profile.
+[[nodiscard]] FloorFacts floor_facts_of_host() noexcept {
+    using ::fixy::topology::HostProfile;
+    return ::fixy::concurrent::ParallelismRule::with_host_profile(
+        [](HostProfile const& profile) noexcept {
+            if (profile.origin() != ::fixy::topology::ProfileOrigin::Measured) return FloorFacts{};
+            FloorFacts facts{};
+            for (::fixy::Index<::fixy::topology::ladder_kind_count> const at :
+                 ::fixy::IndexRange<::fixy::topology::ladder_kind_count>{}) {
+                facts.ladders.set(at, profile.ladder(kLadderKinds.at(at)));
+            }
+            facts.load_to_use_mc = profile.load_to_use().match(
+                [](::fixy::topology::Millicycles latency) noexcept { return latency.raw(); },
+                []() noexcept { return std::uint32_t{0}; });
+            return facts;
+        },
+        []() noexcept { return FloorFacts{}; });
+}
+
+// The clock of the core of the calling thread at this moment, in MHz
+// (CoreClock::measure_now of bench/bench_harness.h), at least 1.
+[[nodiscard]] ::fixy::topology::Megahertz clock_now() noexcept {
+    double const cycles_per_ns = bench::CoreClock::measure_now();
+    return ::fixy::topology::Megahertz{
+        ::fixy::max(std::uint32_t{1}, ::fixy::saturating_narrow<std::uint32_t>(cycles_per_ns * 1000.0 + 0.5))};
+}
+
+// The cycles of the core in ns at a clock in MHz.
+[[nodiscard]] constexpr double cycles_in(double ns, ::fixy::topology::Megahertz clock) noexcept {
+    return ns * static_cast<double>(clock.raw()) / 1000.0;
+}
+
+// The facts of the verdict: the smallest count of a large row, the floors
+// of one core, and the facts of the floor of a row.
 struct Judge {
     std::size_t large_from = 0;
     Floors floors{};
+    FloorFacts floor_facts{};
 };
 
 // The verdict of each class of one function: its count of rows and of rows
@@ -670,6 +839,8 @@ inline constexpr std::size_t kRowCount = kKindCount * kSizeCount * kPairCount;
 struct Tallies {
     ::fixy::FixedArray<ClassTally, kKindCount * kClassCount> classes{};
     ::fixy::FixedList<MissRow, kRowCount> misses{};
+    // The rows whose floor is above the p50 of a door: a wrong floor.
+    std::size_t floors_above = 0;
 };
 
 [[nodiscard]] std::size_t class_of(std::size_t size) noexcept {
@@ -692,14 +863,33 @@ struct Tallies {
     return candidate > known ? candidate : known;
 }
 
-void print_door(::fixy::TextView name, DoorSummary const& summary) noexcept {
-    bench::print("  {} p50={} p99={} max={} spread={}", name, ::fixy::Fixed<2>{summary.p50},
-                 ::fixy::Fixed<2>{summary.p99}, ::fixy::Fixed<2>{summary.max}, ::fixy::Fixed<2>{summary.spread});
+// The line of one door: its times in ns, and its p50 in cycles of the core
+// at the clock of its count.
+void print_door(::fixy::TextView name, DoorSummary const& summary, ::fixy::topology::Megahertz clock) noexcept {
+    bench::print("  {} p50={} p99={} max={} spread={} cyc={}", name, ::fixy::Fixed<2>{summary.p50},
+                 ::fixy::Fixed<2>{summary.p99}, ::fixy::Fixed<2>{summary.max}, ::fixy::Fixed<2>{summary.spread},
+                 ::fixy::Fixed<1>{cycles_in(summary.p50, clock)});
 }
 
-// The verdict of one row, its line, and its part of the tallies.
-void judge_row(Kind kind, Spot spot, OffsetPair pair, RowRounds const& rounds, Judge const& judge,
-               Tallies& tallies) noexcept {
+// The line of the floor of a row: its ns, its cycles of the core, the
+// working set of its point, the clock of its count, and the share of the
+// floor in the p50 of each door.  The line gives true when a share is above
+// 1, which names a wrong floor.
+[[nodiscard]] bool print_floor(CallFloor const& floor, DoorSummary const& ours, DoorSummary const& direct,
+                               DoorSummary const& glibc, ::fixy::topology::Megahertz clock) noexcept {
+    double const ours_share = floor.ns / ours.p50;
+    double const direct_share = floor.ns / direct.p50;
+    double const glibc_share = floor.ns / glibc.p50;
+    bench::print("  floor={} ns {} cyc set {} B clock {} MHz share ours={} direct={} glibc={}",
+                 ::fixy::Fixed<2>{floor.ns}, ::fixy::Fixed<1>{cycles_in(floor.ns, clock)}, floor.point_set, clock.raw(),
+                 ::fixy::Fixed<3>{ours_share}, ::fixy::Fixed<3>{direct_share}, ::fixy::Fixed<3>{glibc_share});
+    return ours_share > 1.0 || direct_share > 1.0 || glibc_share > 1.0;
+}
+
+// The verdict of one row at the clock of its count, its line, and its part
+// of the tallies.
+void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahertz clock, RowRounds const& rounds,
+               Judge const& judge, Tallies& tallies) noexcept {
     DoorSummary const direct = summary_of(rounds.direct);
     DoorSummary const ours = summary_of(rounds.ours);
     DoorSummary const glibc = summary_of(rounds.glibc);
@@ -715,9 +905,9 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, RowRounds const& rounds, J
                 .is_slow_at_p99 = judged.p99 > kP99Margin * glibc.p99,
                 .is_below_floor = false};
     bench::print("{} {} B ({},{})", name_of(kind), spot.size, pair.target, pair.source);
-    print_door(::fixy::TextView{"direct"}, direct);
-    print_door(::fixy::TextView{"ours"}, ours);
-    print_door(::fixy::TextView{"glibc"}, glibc);
+    print_door(::fixy::TextView{"direct"}, direct, clock);
+    print_door(::fixy::TextView{"ours"}, ours, clock);
+    print_door(::fixy::TextView{"glibc"}, glibc, clock);
     bench::print("  {}/glibc p50={} p99={}", is_through_plt ? ::fixy::TextView{"ours"} : ::fixy::TextView{"direct"},
                  ::fixy::Fixed<3>{p50_ratio}, ::fixy::Fixed<3>{p99_ratio});
     double const floor = floor_of(kind, judge.floors);
@@ -728,8 +918,17 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, RowRounds const& rounds, J
                      ::fixy::Fixed<0>{rate_of(kind, spot.size, glibc.p50)}, ::fixy::Fixed<0>{floor},
                      ::fixy::Fixed<3>{rate / floor});
     }
+    bool const is_floor_above =
+        is_complete(judge.floor_facts)
+        && print_floor(floor_of_call(judge.floor_facts, kind, spot, is_through_plt, clock), ours, direct, glibc, clock);
     bool const is_miss = row.is_slow_at_p50 || row.is_slow_at_p99 || row.is_below_floor;
     bench::print("  {}\n", is_miss ? ::fixy::TextView{"miss"} : ::fixy::TextView{"pass"});
+    if (is_floor_above) {
+        bench::print("bench_memory: warning: the floor of {} {} B ({},{}) at {} MHz is above the p50 of a door, so "
+                     "the floor is wrong\n",
+                     name_of(kind), spot.size, pair.target, pair.source, clock.raw());
+        ++tallies.floors_above;
+    }
     TallyIndex const index = tally_at(kind, spot.size);
     ClassTally tally = tallies.classes.at(index);
     tally.rows += 1;
@@ -748,6 +947,7 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, RowRounds const& rounds, J
 template <Kind kind>
 void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies) {
     for (std::size_t const size : kSizes) {
+        ::fixy::topology::Megahertz const clock = clock_now();
         for (OffsetPair const pair : kPairs) {
             Spot const spot = spot_of(kind, size, pair);
             if constexpr (kind == Kind::Compare) {
@@ -763,7 +963,7 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies) {
                     record(rounds_of(rounds, door), round, report.pct);
                 }
             }
-            judge_row(kind, spot, pair, rounds, judge, tallies);
+            judge_row(kind, spot, pair, clock, rounds, judge, tallies);
         }
     }
 }
@@ -794,6 +994,11 @@ void print_tallies(Tallies const& tallies) noexcept {
                      row.is_below_floor ? ::fixy::TextView{" floor"} : ::fixy::TextView{""});
     }
     bench::print("bench_memory: {} of {} rows miss\n", misses, rows);
+    if (tallies.floors_above != 0) {
+        bench::print("bench_memory: warning: {} rows have a floor above the p50 of a door, so their floors are "
+                     "wrong\n",
+                     tallies.floors_above);
+    }
 }
 
 // The argument that selects the rows of one kind.
@@ -832,6 +1037,181 @@ struct Selection {
                                 []() noexcept { return true; });
 }
 
+// The names of the access patterns of the ladders, in the order of their
+// enumerators.
+inline constexpr ::fixy::FixedArray<::fixy::TextView, ::fixy::topology::ladder_kind_count> kLadderNames{
+    "two-reads", "copy", "copy-past-caches", "fill", "fill-past-caches"};
+
+// The line of the facts of the floors from a source: the rates of each
+// ladder, and the latency, or the line that no row has a floor.
+void print_floor_facts(::fixy::TextView source, FloorFacts const& facts) noexcept {
+    if (!is_complete(facts)) {
+        bench::print("bench_memory: {} gives no ladder of the rates of one core and no load-to-use latency, so no "
+                     "row prints a floor\n",
+                     source);
+        return;
+    }
+    bench::print("bench_memory: the floor of a row comes from {}, from a set of {} B in powers of two, in bytes for "
+                 "each 1000 cycles of the core at a cache point and in MB/s at a later point:",
+                 source, ::fixy::topology::ladder_first_bytes);
+    for (::fixy::Index<::fixy::topology::ladder_kind_count> const at :
+         ::fixy::IndexRange<::fixy::topology::ladder_kind_count>{}) {
+        ::fixy::topology::RateLadder const& ladder = facts.ladders.at(at);
+        bench::print(" {} of {} cache points", kLadderNames.at(at), ladder.cache_points);
+        for (std::size_t point = 0; point < ladder.points; ++point) {
+            bench::print(" {}", ladder.raw_at(point));
+        }
+    }
+    bench::print(" load-to-use={} cycles\n", ::fixy::Fixed<3>{static_cast<double>(facts.load_to_use_mc) / 1000.0});
+}
+
+// The points of the ladders of the test, 4 KiB to 64 MiB, and their cache
+// points, 4 KiB to 16 MiB.  The clock of the test is 2000 MHz.
+inline constexpr std::uint32_t kTestPoints = 15;
+inline constexpr std::uint32_t kTestCachePoints = 13;
+inline constexpr ::fixy::topology::Megahertz kTestClock{2000};
+
+// The forms of the rates of a ladder of the test, in MB/s at the clock of
+// the test.  Halving gives 1000 times two to the power of the points above a
+// point, so each point has its own rate and the floor of a set at point i is
+// a quarter of four to the power i, in ns.  PastLarge gives two times the
+// halving rate from point 10 and 1000 below it.  PastFlat gives 4000 at
+// each point.  A cache point holds its rate in bytes for each 1000 cycles of
+// the clock of the test, the half of its rate in MB/s.
+enum class TestRates : std::uint8_t {
+    Halving,
+    PastLarge,
+    PastFlat,
+};
+
+[[nodiscard]] constexpr ::fixy::topology::RateLadder test_ladder_of(TestRates rates) noexcept {
+    ::fixy::topology::RateLadder ladder{.points = kTestPoints, .cache_points = kTestCachePoints};
+    for (std::size_t point = 0; point < kTestPoints; ++point) {
+        std::uint32_t const halving = 1000U << (kTestPoints - 1 - point);
+        std::uint32_t rate = halving;
+        if (rates == TestRates::PastLarge) rate = point >= 10 ? 2 * halving : 1000;
+        if (rates == TestRates::PastFlat) rate = 4000;
+        if (ladder.is_cache_point(point)) {
+            ladder.set_cache_rate(point, ::fixy::topology::BytesPerKilocycle{rate / (kTestClock.raw() / 1000)});
+        } else {
+            ladder.set_memory_rate(point, ::fixy::topology::MegabytesPerSecond{rate});
+        }
+    }
+    return ladder;
+}
+
+// The facts of the test of the floor arithmetic: fixed ladders, in the order
+// of the access patterns, and a latency of 3.6 cycles, 1.8 ns at the clock
+// of the test.  They are no measure of a host.
+inline constexpr FloorFacts kTestFloorFacts{
+    .ladders = {test_ladder_of(TestRates::Halving), test_ladder_of(TestRates::Halving),
+                test_ladder_of(TestRates::PastLarge), test_ladder_of(TestRates::Halving),
+                test_ladder_of(TestRates::PastFlat)},
+    .load_to_use_mc = 3600};
+
+// One case of the test: a call at a clock, its floor on the facts of the
+// test, and the working set of its point.
+struct FloorCase {
+    Kind kind = Kind::Copy;
+    Spot spot{};
+    ::fixy::topology::Megahertz clock{kTestClock};
+    double ns = 0.0;
+    std::uint64_t point_set = 0;
+};
+
+// The cases other than the compare at each point.  A copy at point 3 takes
+// the plain rate, and at point 12 the rate past the caches, which is two
+// times faster there.  A fill at point 12 takes either form at 4000 MB/s,
+// and at point 14 the form past the caches.  A copy of 12 KiB has a set of
+// 24 KiB, which rounds down to point 2 at 4096000 MB/s.  A move of 16 KiB
+// whose target starts 8 KiB past its source has a set of 24 KiB too, and it
+// moves 32 KiB at that rate.  A compare of 64 MiB has a set past the last
+// point, which takes it.  A compare of 16 B takes the latency.  A fill of
+// 100 B takes the first point and no latency, because it loads nothing.  At
+// two times the clock, a copy at point 3, a fill at the last cache point and
+// the latency take half the time, and a compare at a memory point takes the
+// same time.
+inline constexpr ::fixy::topology::Megahertz kDoubleClock{4000};
+inline constexpr ::fixy::FixedArray<FloorCase, 13> kFloorCases{
+    FloorCase{.kind = Kind::Copy, .spot = Spot{.size = 2048 << 3}, .ns = 16.0, .point_set = 4096 << 3},
+    FloorCase{.kind = Kind::Copy, .spot = Spot{.size = 2048 << 12}, .ns = 2097152.0, .point_set = 4096 << 12},
+    FloorCase{.kind = Kind::Fill, .spot = Spot{.size = 4096 << 12}, .ns = 4194304.0, .point_set = 4096 << 12},
+    FloorCase{
+        .kind = Kind::Fill, .spot = Spot{.size = std::size_t{4096} << 14}, .ns = 16777216.0, .point_set = 4096 << 14},
+    FloorCase{.kind = Kind::Copy, .spot = Spot{.size = 12288}, .ns = 6.0, .point_set = 16384},
+    FloorCase{
+        .kind = Kind::MoveUp, .spot = Spot{.target = 8192, .source = 0, .size = 16384}, .ns = 8.0, .point_set = 16384},
+    FloorCase{
+        .kind = Kind::Compare, .spot = Spot{.size = std::size_t{64} << 20}, .ns = 134217728.0, .point_set = 4096 << 14},
+    FloorCase{.kind = Kind::Compare, .spot = Spot{.size = 16}, .ns = 1.8, .point_set = 4096},
+    FloorCase{.kind = Kind::Fill, .spot = Spot{.size = 100}, .ns = 0.006103515625, .point_set = 4096},
+    FloorCase{
+        .kind = Kind::Copy, .spot = Spot{.size = 2048 << 3}, .clock = kDoubleClock, .ns = 8.0, .point_set = 4096 << 3},
+    FloorCase{.kind = Kind::Fill,
+              .spot = Spot{.size = 4096 << 12},
+              .clock = kDoubleClock,
+              .ns = 2097152.0,
+              .point_set = 4096 << 12},
+    FloorCase{.kind = Kind::Compare,
+              .spot = Spot{.size = std::size_t{64} << 20},
+              .clock = kDoubleClock,
+              .ns = 134217728.0,
+              .point_set = 4096 << 14},
+    FloorCase{.kind = Kind::Compare, .spot = Spot{.size = 16}, .clock = kDoubleClock, .ns = 0.9, .point_set = 4096}};
+
+// The floor of one case, against its value: a floor off its value by more
+// than one part in 10^12, or at another point, ends the process.  The line of
+// the floor follows.
+void check_floor_case(FloorCase const& test) noexcept {
+    CallFloor const floor =
+        floor_of_call(kTestFloorFacts, test.kind, test.spot, test.spot.size <= kPltEdge, test.clock);
+    double const error = floor.ns > test.ns ? floor.ns - test.ns : test.ns - floor.ns;
+    if (floor.point_set != test.point_set || !(error <= test.ns * 1e-12)) {
+        ::fixy::fatal("bench_memory: the floor of a {} of {} B at {} MHz on the facts of the test is {} ns at a set of "
+                      "{} B, not {} ns at a set of {} B",
+                      name_of(test.kind), test.spot.size, test.clock.raw(), ::fixy::Fixed<6>{floor.ns}, floor.point_set,
+                      ::fixy::Fixed<6>{test.ns}, test.point_set);
+    }
+    bench::print("bench_memory: the floor of a {} of {} B at {} MHz on the facts of the test is {} ns at a set of {} "
+                 "B\n",
+                 name_of(test.kind), test.spot.size, test.clock.raw(), ::fixy::Fixed<6>{floor.ns}, floor.point_set);
+}
+
+// The test of the floor arithmetic on the facts of the test, and the line of
+// each floor, for the check: a compare at each point of the ladders, whose
+// floor is a quarter of four to the power of its point in ns, and the other
+// cases.
+void check_floor_arithmetic() noexcept {
+    print_floor_facts(::fixy::TextView{"the facts of the test"}, kTestFloorFacts);
+    double quarter_power = 0.25;
+    for (std::size_t point = 0; point < kTestPoints; ++point) {
+        check_floor_case(FloorCase{.kind = Kind::Compare,
+                                   .spot = Spot{.size = std::size_t{2048} << point},
+                                   .ns = quarter_power,
+                                   .point_set = ::fixy::topology::RateLadder::set_of_point(point)});
+        quarter_power *= 4.0;
+    }
+    for (FloorCase const& test : kFloorCases) {
+        check_floor_case(test);
+    }
+    // The line of a floor names a share above 1 of each door, and a floor at
+    // or below each p50 names none.
+    CallFloor const floor{.ns = 10.0, .point_set = 4096};
+    DoorSummary const slower{.p50 = 10.0};
+    DoorSummary const faster{.p50 = 9.0};
+    bool const is_above_ours = print_floor(floor, faster, slower, slower, kTestClock);
+    bench::print("\n");
+    bool const is_above_glibc = print_floor(floor, slower, slower, faster, kTestClock);
+    bench::print("\n");
+    bool const is_above_none = print_floor(floor, slower, slower, slower, kTestClock);
+    bench::print("\n");
+    if (!is_above_ours || !is_above_glibc || is_above_none) {
+        ::fixy::fatal("bench_memory: the line of a floor of 10 ns names a share above 1 as {}, {} and {}, not as true, "
+                      "true and false",
+                      is_above_ours, is_above_glibc, is_above_none);
+    }
+}
+
 // The facts of the verdict, and their line.  The load of the host facts is a
 // cold function, and a cold call on each path to the rows makes GCC compile
 // the rows for size.  This function is noipa, so its calls stay out of main,
@@ -839,12 +1219,16 @@ struct Selection {
 [[gnu::noipa]] Judge load_judge() noexcept {
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     ::fixy::concurrent::HostFacts const host = ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
-    Judge const judge{.large_from = host.l3_bytes > 0 ? 2 * host.l3_bytes : kLargest + 1, .floors = floors_of_host()};
+    Judge const judge{.large_from = host.l3_bytes > 0 ? 2 * host.l3_bytes : kLargest + 1,
+                      .floors = floors_of_host(),
+                      .floor_facts = floor_facts_of_host()};
     bench::print("bench_memory: {} rounds of each door in each row, in ns of one call.  The L3 is {} B, so a row of "
                  "{} B or more is large.  The floors of one core in MB/s: read={} write={} copy={}, where 0 is no "
-                 "measured profile\n",
+                 "measured profile.  The core runs {} cycles in a ns\n",
                  kRounds, host.l3_bytes, judge.large_from, ::fixy::Fixed<0>{judge.floors.read},
-                 ::fixy::Fixed<0>{judge.floors.write}, ::fixy::Fixed<0>{judge.floors.copy});
+                 ::fixy::Fixed<0>{judge.floors.write}, ::fixy::Fixed<0>{judge.floors.copy},
+                 ::fixy::Fixed<3>{bench::CoreClock::cycles_per_ns()});
+    print_floor_facts(::fixy::TextView{"one core of the host profile"}, judge.floor_facts);
     return judge;
 }
 
@@ -857,7 +1241,10 @@ int main() {
     check_doors(blocks, checked);
     bench::print("bench_memory: each door of each function gives the bytes of its definition up to {} bytes\n",
                  checked);
-    if (selection.is_check) return 0;
+    if (selection.is_check) {
+        check_floor_arithmetic();
+        return 0;
+    }
 
     bench::print_system_info();
     Judge const judge = load_judge();
