@@ -7,9 +7,7 @@
 // ELF reader of the base (foundation/os/Elf.h) reads its sections and its
 // symbols.  The reader here gives a word at a byte offset of the bytes of a
 // section, the image of an object, the bytes of a section by its name, and
-// the offset of each function of a section.  The C structs of the programs
-// name their padding _pad, so the compare of a name drops one leading
-// underscore of the object.
+// the offset of each function of a section.
 
 #include <fixy/Core.h>
 #include <foundation/os/Elf.h>
@@ -50,22 +48,6 @@ public:
     }
 
     [[nodiscard]] constexpr ObjectBytes bytes() const noexcept { return bytes_; }
-
-    // True when the zero-terminated name at offset is name.  A name that
-    // starts with an underscore compares without it.
-    [[nodiscard]] bool is_named(std::size_t offset, ::fixy::TextView name) const noexcept {
-        if (word<1>(offset) == '_') {
-            ++offset;
-        }
-        std::size_t index = 0;
-        for (char const character : name) {
-            if (word<1>(offset + index) != static_cast<unsigned char>(character)) {
-                return false;
-            }
-            ++index;
-        }
-        return word<1>(offset + index) == 0;
-    }
 
 private:
     ObjectBytes bytes_;

@@ -561,6 +561,7 @@ add_library(fixy STATIC
   src/fixy/concurrent/StageCpus.cpp
   src/fixy/os/Args.cpp
   src/fixy/os/Bpf.cpp
+  src/fixy/os/Btf.cpp
   src/fixy/os/Cgroup.cpp
   src/fixy/os/ChunkPurger.cpp
   src/fixy/os/CpuPinned.cpp

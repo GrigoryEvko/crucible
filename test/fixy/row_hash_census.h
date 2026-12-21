@@ -514,6 +514,8 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                                "names at compile time, and no value"},
     {^^::foundation::os::elf, "the records of the ELF format, the ids of its tables and the checked image of its "
                               "bytes: words of a format of the ABI that carry no grade"},
+    {^^::fixy::btf, "the records of the BPF Type Format, the ids of its types, the type records that a read owns "
+                    "and the difference of a layout: words of a format of the kernel that carry no grade"},
     // The memory doors of a level are in the target namespace of their
     // header, whose name follows the target (foundation/os/MemoryLevel.h).
     {std::meta::parent_of(^^::foundation::os::MemoryLine),
@@ -2507,7 +2509,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::bpf::MakeDoor_, kDescriptorDoor},
     {^^::fixy::bpf::UntypedEntry,
      "the entry type of a map of bytes: it holds no value, and only names the kind of the map"},
-    {^^::fixy::bpf::TypeIdTag, "the tag of the id of a type of the type records: it holds no value and makes no claim"},
     {^^::fixy::bpf::LoadRefusal, kPayload},
     {^^::fixy::bpf::MapTypeIds, kPayload},
     {^^::fixy::bpf::MapShape, kPayload},

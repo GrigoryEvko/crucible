@@ -53,13 +53,13 @@
 
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Syscall.h>
+#include <fixy/os/Btf.h>
 #include <fixy/os/Fd.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <foundation/Lifetime.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Id.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -133,10 +133,6 @@ enum class ExpectedAttach : std::uint32_t {
     none = 0,
     raw_tracepoint = 23,
 };
-
-// The id of a type in the type records of an object or of the kernel.
-struct TypeIdTag final {};
-using TypeId = ::foundation::core::Id<TypeIdTag, std::uint32_t>;
 
 // The count of the entries of a map.
 using EntryCount = ::foundation::core::Quantity<::foundation::core::unit::Element, std::uint32_t>;
@@ -364,8 +360,8 @@ using TypeInfoRef = ::fixy::os::HandleRef<::fixy::os::kind::BpfTypeInfo, ::fixy:
 // names its records.
 struct MapTypeIds final {
     TypeInfoRef records;
-    TypeId key{0};
-    TypeId value{0};
+    ::fixy::btf::TypeId key{0};
+    ::fixy::btf::TypeId value{0};
 };
 
 // What a map is, other than the types of its entries.
@@ -416,7 +412,7 @@ struct ProgramShape final {
     ::foundation::core::CText license{""};
     ObjectName name{};
     ::foundation::core::Option<ProgramRecords> records{};
-    TypeId attach_type_id{0};
+    ::fixy::btf::TypeId attach_type_id{0};
 };
 
 // The result of a run of a program: the value of its return.

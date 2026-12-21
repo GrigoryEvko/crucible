@@ -9285,6 +9285,12 @@ fixy_neg_compile_test(neg_net_foreign_socket_on_a_second_thread
   "the body captures .shared. \\(field __shared, type const fixy::net::ForeignSocketRef<fixy::net::socket_kind::TcpStream"
   "The value moves to another thread, and its type is not Sendable")
 
+# The BTF reader and its layout compare: the reads of each kind, the chains
+# and the sizes of types, the refusal of each broken rule of the format, and
+# the first difference of each broken mirror, on records that the test
+# builds.
+fixy_test(test_os_btf)
+
 # The bpf door: the words and the records of the door against <linux/bpf.h>,
 # and the makes of type records, maps and programs, a freeze, a refusal of
 # the verifier and a run.  The makes need CAP_BPF, and a process without it

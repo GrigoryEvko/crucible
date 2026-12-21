@@ -3,14 +3,15 @@
 //
 // A program of the dataplane writes a record of bpf/net_common.h or of its own
 // source into a map, and userspace reads the same bytes through a mirror of
-// cntp/dataplane/NetTimeline.h or cntp/dataplane/TcEbpf.h.  clang writes the
-// layout of each record that a map or a program names into the section .BTF
-// of the object (cmake/CrucibleBpf.cmake compiles with -g).  The test reads
-// that section of each of the 27 stub objects, finds each struct that has a
-// mirror, and compares the size of the struct, the count of its members, and
-// the name, the byte offset and the byte size of each member with the mirror
-// that reflection reads.  Each mirror must be in at least one object, so a
-// rename of a C struct fails the test and does not skip it.
+// cntp/dataplane/NetTimeline.h or cntp/dataplane/TcEbpf.h.  The BPF compiler
+// writes the layout of each record that a map or a program names into the
+// section .BTF of the object (cmake/CrucibleBpf.cmake compiles with -g).  The
+// test reads that section of each of the 27 stub objects with the BTF reader
+// of fixy/os/Btf.h, finds each struct that has a mirror, and compares it with
+// the mirror through find_layout_difference of fixy/os/BtfLayout.h: the size
+// of the struct, the count of its members, and the name, the byte offset and
+// the byte size of each member.  Each mirror must be in at least one object,
+// so a rename of a C struct fails the test and does not skip it.
 //
 // The 7 perf programs of include/crucible/perf/bpf/ share their records with
 // the facades of crucible/perf.  Each object of a ring must hold the header,
@@ -20,8 +21,8 @@
 // the counters of crucible/perf/SenseHub.h and words of 8 bytes.
 //
 // The C structs name their padding _pad, and the mirrors name it pad or _pad,
-// so each name compares without one leading underscore.  The test loads no
-// program, so it needs no capability.
+// so the compare of a member name drops one leading underscore on each side.
+// The test loads no program, so it needs no capability.
 
 #include <crucible/cntp/dataplane/NetTimeline.h>
 #include <crucible/cntp/dataplane/TcEbpf.h>
@@ -36,13 +37,15 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Btf.h>
+#include <fixy/os/BtfLayout.h>
 #include <foundation/effects/Effect.h>
 
 #include "bpf_object_reader.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <meta>
+#include <utility>
 
 namespace {
 
@@ -57,243 +60,43 @@ namespace perf = crucible::perf::detail;
 
 namespace {
 
-using Bytes = ::crucible::test::ObjectBytes;
-using ::crucible::test::LittleEndian;
+namespace btf = ::fixy::btf;
 
-// The kinds of a BTF type (include/uapi/linux/btf.h).
-enum class BtfKind : std::uint8_t {
-    integer = 1,
-    pointer = 2,
-    array = 3,
-    structure = 4,
-    union_kind = 5,
-    enumeration = 6,
-    forward = 7,
-    type_alias = 8,
-    volatile_kind = 9,
-    const_kind = 10,
-    restrict_kind = 11,
-    function = 12,
-    function_prototype = 13,
-    variable = 14,
-    data_section = 15,
-    floating = 16,
-    declaration_tag = 17,
-    type_tag = 18,
-    enumeration64 = 19,
-};
+// The allocation capability of the reads of the type records.
+[[nodiscard]] auto allocation() noexcept { return ::foundation::effects::testing::test().alloc; }
 
-// The part of the section .BTF after its header that the words at bytes
-// Field and Field + 4 of the header bound: the type section for 8 and the
-// string section for 16.  The header holds the magic 0xEB9F at byte 0 and
-// its own size at byte 4.
-template <std::size_t Field>
-[[nodiscard]] LittleEndian btf_part(Bytes section) noexcept {
-    LittleEndian const header{section};
-    CRUCIBLE_TEST_ASSERT(kTest, header.word<2>(0) == 0xEB9Fu);
-    return LittleEndian{section.window(header.word<4>(4) + header.word<4>(Field), header.word<4>(Field + 4))
-                            .expect("the part is inside the section .BTF")};
+// The type records of the section .BTF of an embedded object.  Each embedded
+// object holds such records, so an object without them ends the test.
+[[nodiscard]] btf::TypeRecords btf_types_of(perf::ForeignBytes bytes) noexcept {
+    ::crucible::test::ObjectBytes const section =
+        ::crucible::test::section_named(::crucible::test::object_image(perf::view_bytes(bytes)), ".BTF")
+            .expect("each embedded object holds a section .BTF");
+    return btf::TypeRecords::read(allocation(), section).expect("the section .BTF of each object follows the format");
 }
 
-// The type section and the string section of the BTF of one object.
-struct BtfParts {
-    LittleEndian types;
-    LittleEndian strings;
-};
-
-// One record of a struct: the words of its name, its type and its offset.
-// With the kind flag of the struct, the low 24 bits of the offset hold the
-// offset in bits, and the high 8 bits the size of a bit field.
-struct BtfMember {
-    BtfParts parts;
-    std::size_t offset = 0;
-    bool is_bit_field_layout = false;
-
-    [[nodiscard]] bool is_named(::fixy::TextView name) const noexcept {
-        return parts.strings.is_named(parts.types.word<4>(offset), name);
-    }
-    [[nodiscard]] std::uint64_t type() const noexcept { return parts.types.word<4>(offset + 4); }
-    [[nodiscard]] std::uint64_t bit_offset() const noexcept {
-        std::uint64_t const word = parts.types.word<4>(offset + 8);
-        return is_bit_field_layout ? (word & 0xFFFFFFu) : word;
-    }
-};
-
-// One type: the 12 bytes of struct btf_type at its offset, and the records
-// after them.
-struct BtfType {
-    BtfParts parts;
-    std::size_t offset = 0;
-
-    [[nodiscard]] std::uint64_t info() const noexcept { return parts.types.word<4>(offset + 4); }
-    [[nodiscard]] BtfKind kind() const noexcept { return static_cast<BtfKind>((info() >> 24) & 0x1Fu); }
-    [[nodiscard]] std::size_t record_count() const noexcept { return info() & 0xFFFFu; }
-    [[nodiscard]] std::uint64_t size_or_type() const noexcept { return parts.types.word<4>(offset + 8); }
-    [[nodiscard]] bool is_named(::fixy::TextView name) const noexcept {
-        return parts.strings.is_named(parts.types.word<4>(offset), name);
-    }
-
-    [[nodiscard]] BtfMember member(std::size_t index) const noexcept {
-        return BtfMember{
-            .parts = parts, .offset = offset + 12 + index * 12, .is_bit_field_layout = (info() >> 31) != 0};
-    }
-
-    // struct btf_array after the type: the element type at byte 12 and the
-    // count at byte 20.
-    [[nodiscard]] std::uint64_t array_element() const noexcept { return parts.types.word<4>(offset + 12); }
-    [[nodiscard]] std::uint64_t array_count() const noexcept { return parts.types.word<4>(offset + 20); }
-
-    // The bytes after the 12 bytes of the type.
-    [[nodiscard]] std::size_t extra_bytes() const noexcept {
-        switch (kind()) {
-            case BtfKind::integer:
-            case BtfKind::variable:
-            case BtfKind::declaration_tag:
-                return 4;
-            case BtfKind::array:
-                return 12;
-            case BtfKind::structure:
-            case BtfKind::union_kind:
-            case BtfKind::data_section:
-            case BtfKind::enumeration64:
-                return 12 * record_count();
-            case BtfKind::enumeration:
-            case BtfKind::function_prototype:
-                return 8 * record_count();
-            // A kind that holds only its 12 bytes.
-            case BtfKind::pointer:
-            case BtfKind::forward:
-            case BtfKind::type_alias:
-            case BtfKind::volatile_kind:
-            case BtfKind::const_kind:
-            case BtfKind::restrict_kind:
-            case BtfKind::function:
-            case BtfKind::floating:
-            case BtfKind::type_tag:
-            default:
-                return 0;
-        }
-    }
-};
-
-// The largest count of the types of one embedded object that the walk holds.
-// A perf program that reads a kernel struct through CO-RE takes the types of
-// that struct into its BTF, so the object of sched_tp_btf holds about 500.
-inline constexpr std::size_t kMaxTypes = 2048;
-
-// The types of the BTF of one object, by id from 1.
-class BtfTypes {
-public:
-    explicit BtfTypes(Bytes section) noexcept
-        : parts_{.types = btf_part<8>(section), .strings = btf_part<16>(section)} {
-        std::size_t offset = 0;
-        while (offset < parts_.types.bytes().size()) {
-            static_cast<void>(offsets_.append(offset).expect("a stub object holds at most kMaxTypes types"));
-            offset += 12 + BtfType{.parts = parts_, .offset = offset}.extra_bytes();
-        }
-        CRUCIBLE_TEST_ASSERT(kTest, offset == parts_.types.bytes().size());
-    }
-
-    [[nodiscard]] std::size_t count() const noexcept { return offsets_.size(); }
-
-    // The type of id, from 1.
-    [[nodiscard]] BtfType type(std::uint64_t id) const noexcept {
-        std::size_t const offset =
-            offsets_.view()
-                .window<1>(id - 1)
-                .map([](::fixy::View<std::size_t const, 1> one) noexcept { return one.at(::fixy::index<0>()); })
-                .expect("the id names a type of the walk");
-        return BtfType{.parts = parts_, .offset = offset};
-    }
-
-    // The size in bytes of the type of id.  An alias, a qualifier and a tag
-    // give the size of their type, and an array the size of its element times
-    // its count.  Complexity: linear in the length of the chain of the type.
-    [[nodiscard]] std::uint64_t size_of_type(std::uint64_t id) const noexcept {
-        BtfType const found = type(id);
-        switch (found.kind()) {
-            case BtfKind::integer:
-            case BtfKind::structure:
-            case BtfKind::union_kind:
-            case BtfKind::enumeration:
-            case BtfKind::enumeration64:
-            case BtfKind::floating:
-                return found.size_or_type();
-            case BtfKind::pointer:
-                return 8;
-            case BtfKind::array:
-                return size_of_type(found.array_element()) * found.array_count();
-            case BtfKind::type_alias:
-            case BtfKind::volatile_kind:
-            case BtfKind::const_kind:
-            case BtfKind::restrict_kind:
-            case BtfKind::type_tag:
-                return size_of_type(found.size_or_type());
-            // A kind with no size of its own.
-            case BtfKind::forward:
-            case BtfKind::function:
-            case BtfKind::function_prototype:
-            case BtfKind::variable:
-            case BtfKind::data_section:
-            case BtfKind::declaration_tag:
-            default:
-                return 0;
-        }
-    }
-
-private:
-    BtfParts parts_;
-    ::fixy::FixedList<std::size_t, kMaxTypes> offsets_{};
-};
-
-// The data members of a mirror, as a constant array, so the walk reads no
-// container of a query.  Each member of a mirror is public.
-template <class Mirror>
-inline constexpr std::meta::info kMembersOf = std::meta::reflect_constant_array(
-    std::meta::nonstatic_data_members_of(^^Mirror, std::meta::access_context::unprivileged()));
-
-// The name without one leading underscore (the note at the top).  The walk of
-// a BTF name drops the same underscore.
-[[nodiscard]] constexpr ::fixy::TextView without_leading_underscore(::fixy::TextView name) noexcept {
-    if (!::fixy::starts_with(name, "_")) {
-        return name;
-    }
-    return name.window(1, name.size() - 1).value_or(name);
+// The type of id.  Each id that the records name names a type of the
+// records, so an id with no type ends the test.
+[[nodiscard]] btf::Type type_of(btf::TypeRecords const& types, std::uint32_t id) noexcept {
+    return types.type(btf::TypeId{id}).expect("each id of the records names a type");
 }
 
-// True when the struct has the layout of Mirror: its size, the count of its
-// members, and the name, the byte offset and the byte size of each member in
-// order.  Reports the first difference.
+// The size of the type of id, or zero for a type of no size.
+[[nodiscard]] std::uint64_t size_of_type(btf::TypeRecords const& types, std::uint32_t id) noexcept {
+    return types.size_of(btf::TypeId{id}).value_or(0);
+}
+
+// True when the struct has the layout of Mirror (find_layout_difference).
+// Reports the first difference.
 template <class Mirror>
-[[nodiscard]] bool has_layout_of(BtfTypes const& types, BtfType found, ::fixy::TextView name) noexcept {
-    if (found.size_or_type() != sizeof(Mirror)) {
-        ::fixy::report(::fixy::Sink::Err, "  {}: the struct has {} bytes, and the mirror {}\n", name,
-                       found.size_or_type(), sizeof(Mirror));
-        return false;
-    }
-    std::size_t index = 0;
-    bool is_same = true;
-    template for (constexpr std::meta::info member : [:kMembersOf<Mirror>:]) {
-        constexpr ::fixy::TextView member_name = without_leading_underscore(
-            ::fixy::TextView{[:std::meta::reflect_constant_string(std::meta::identifier_of(member)):]});
-        constexpr std::size_t member_offset = static_cast<std::size_t>(std::meta::offset_of(member).bytes);
-        constexpr std::size_t member_size = std::meta::size_of(std::meta::type_of(member));
-        bool const is_member_same = index < found.record_count() && found.member(index).is_named(member_name)
-                                 && found.member(index).bit_offset() == member_offset * 8
-                                 && types.size_of_type(found.member(index).type()) == member_size;
-        if (is_same && !is_member_same) {
-            ::fixy::report(::fixy::Sink::Err, "  {}: the member {} at byte {} of {} bytes differs\n", name, member_name,
-                           member_offset, member_size);
-            is_same = false;
-        }
-        ++index;
-    }
-    if (index != found.record_count()) {
-        ::fixy::report(::fixy::Sink::Err, "  {}: the struct has {} members, and the mirror {}\n", name,
-                       found.record_count(), index);
-        return false;
-    }
-    return is_same;
+[[nodiscard]] bool has_layout_of(btf::TypeRecords const& types, btf::Type found, ::fixy::TextView name) noexcept {
+    return btf::find_layout_difference<Mirror>(types, found.id)
+        .match(
+            [name](btf::LayoutDifference difference) noexcept {
+                ::fixy::report(::fixy::Sink::Err, "  {}: the layout differs at the part {} of the member {}\n", name,
+                               std::to_underlying(difference.part), difference.member);
+                return false;
+            },
+            [] noexcept { return true; });
 }
 
 // The count of the objects that hold the struct of each mirror.
@@ -307,31 +110,20 @@ struct MirrorCounts {
 
 // The first struct of name in the object, or no value.  Complexity: linear in
 // the types of the object.
-[[nodiscard]] ::fixy::Option<BtfType> find_struct(BtfTypes const& types, ::fixy::TextView name) noexcept {
-    for (std::size_t id = 1; id <= types.count(); ++id) {
-        BtfType const found = types.type(id);
-        if (found.kind() == BtfKind::structure && found.is_named(name)) {
-            return ::fixy::some(found);
-        }
-    }
-    return ::fixy::none;
-}
-
-// The types of the BTF of an embedded object.
-[[nodiscard]] BtfTypes btf_types_of(perf::ForeignBytes bytes) noexcept {
-    return BtfTypes{::crucible::test::section_named(::crucible::test::object_image(perf::view_bytes(bytes)), ".BTF")
-                        .expect("each embedded object holds a section .BTF")};
+[[nodiscard]] ::fixy::Option<btf::Type> find_struct(btf::TypeRecords const& types, ::fixy::TextView name) noexcept {
+    CRUCIBLE_LET_ELSE(id, types.find(btf::Kind::structure, name), ::fixy::none);
+    return types.type(id);
 }
 
 // The count of the objects that hold the struct of Mirror, after a compare of
 // the struct of one object when the object holds it.  Complexity: linear in
 // the types of the object.
 template <class Mirror>
-[[nodiscard]] std::size_t count_after_compare(BtfTypes const& types, ::fixy::TextView struct_name,
+[[nodiscard]] std::size_t count_after_compare(btf::TypeRecords const& types, ::fixy::TextView struct_name,
                                               std::size_t objects) noexcept {
     return find_struct(types, struct_name)
         .match(
-            [&types, struct_name, objects](BtfType found) noexcept {
+            [&types, struct_name, objects](btf::Type found) noexcept {
                 CRUCIBLE_TEST_ASSERT(kTest, has_layout_of<Mirror>(types, found, struct_name));
                 return objects + 1;
             },
@@ -340,7 +132,7 @@ template <class Mirror>
 
 // Compares each mirror in the BTF of the object of name.
 void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, MirrorCounts& counts) noexcept {
-    BtfTypes const types = btf_types_of(bytes);
+    btf::TypeRecords const types = btf_types_of(bytes);
     counts.flow_key = count_after_compare<dataplane::NetFlowKey>(types, "crucible_net_flow_key", counts.flow_key);
     counts.flow_class =
         count_after_compare<dataplane::TcFlowClassRecord>(types, "crucible_tc_flow_class", counts.flow_class);
@@ -424,9 +216,9 @@ inline constexpr ::fixy::TextView kRingName<facade::PmuSampleEvent>{"pmu_sample_
 // True when the object holds the struct of Mirror with the layout of Mirror.
 // Reports a missing struct.
 template <class Mirror>
-[[nodiscard]] bool holds_struct_of(BtfTypes const& types) noexcept {
+[[nodiscard]] bool holds_struct_of(btf::TypeRecords const& types) noexcept {
     return find_struct(types, kStructName<Mirror>)
-        .match([&types](BtfType found) noexcept { return has_layout_of<Mirror>(types, found, kStructName<Mirror>); },
+        .match([&types](btf::Type found) noexcept { return has_layout_of<Mirror>(types, found, kStructName<Mirror>); },
                [] noexcept {
                    ::fixy::report(::fixy::Sink::Err, "  the object holds no struct {}\n", kStructName<Mirror>);
                    return false;
@@ -438,21 +230,23 @@ template <class Mirror>
 // byte 0, then the array events of Capacity events, and no other member.
 // Reports the first difference.
 template <class Header, class Event, std::uint32_t Capacity>
-[[nodiscard]] bool has_ring_layout(BtfTypes const& types, BtfType found) noexcept {
+[[nodiscard]] bool has_ring_layout(btf::TypeRecords const& types, btf::Type found) noexcept {
     using Ring = perf::RingLayout<Header, Event, Capacity>;
-    if (found.record_count() != 2 || found.size_or_type() != Ring::bytes) {
+    if (found.record_count != 2 || found.size_or_type != Ring::bytes) {
         ::fixy::report(::fixy::Sink::Err, "  {}: the struct has {} members of {} bytes, and the ring 2 of {} bytes\n",
-                       kRingName<Event>, found.record_count(), found.size_or_type(), Ring::bytes);
+                       kRingName<Event>, found.record_count, found.size_or_type, Ring::bytes);
         return false;
     }
-    BtfMember const header = found.member(0);
-    BtfMember const events = found.member(1);
-    BtfType const array = types.type(events.type());
-    bool const is_header_same =
-        header.is_named("hdr") && header.bit_offset() == 0 && types.size_of_type(header.type()) == sizeof(Header);
-    bool const is_events_same = events.is_named("events") && events.bit_offset() == sizeof(Header) * 8
-                             && array.kind() == BtfKind::array && array.array_count() == Capacity
-                             && types.size_of_type(array.array_element()) == sizeof(Event);
+    btf::Member const header = types.member(found, 0).expect("the ring holds two members");
+    btf::Member const events = types.member(found, 1).expect("the ring holds two members");
+    btf::Type const array = type_of(types, events.type);
+    btf::ArrayRecord const shape = types.array(array).value_or(btf::ArrayRecord{});
+    bool const is_header_same = types.has_name(header.name, "hdr") && btf::bit_offset_of(found, header) == 0
+                             && size_of_type(types, header.type) == sizeof(Header);
+    bool const is_events_same = types.has_name(events.name, "events")
+                             && btf::bit_offset_of(found, events) == sizeof(Header) * 8
+                             && array.kind == btf::Kind::array && shape.count == Capacity
+                             && size_of_type(types, shape.element) == sizeof(Event);
     if (!is_header_same || !is_events_same) {
         ::fixy::report(::fixy::Sink::Err, "  {}: the struct is not a header of {} bytes and {} events of {} bytes\n",
                        kRingName<Event>, sizeof(Header), Capacity, sizeof(Event));
@@ -466,16 +260,17 @@ template <class Header, class Event, std::uint32_t Capacity>
 // object.
 template <class Header, class Event, std::uint32_t Capacity>
 void compare_ring_object(::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
-    BtfTypes const types = btf_types_of(bytes);
+    btf::TypeRecords const types = btf_types_of(bytes);
     CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<Header>(types));
     CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<Event>(types));
     bool const is_ring_same =
         find_struct(types, kRingName<Event>)
-            .match([&types](BtfType found) noexcept { return has_ring_layout<Header, Event, Capacity>(types, found); },
-                   [] noexcept {
-                       ::fixy::report(::fixy::Sink::Err, "  the object holds no struct {}\n", kRingName<Event>);
-                       return false;
-                   });
+            .match(
+                [&types](btf::Type found) noexcept { return has_ring_layout<Header, Event, Capacity>(types, found); },
+                [] noexcept {
+                    ::fixy::report(::fixy::Sink::Err, "  the object holds no struct {}\n", kRingName<Event>);
+                    return false;
+                });
     CRUCIBLE_TEST_ASSERT(kTest, is_ring_same);
     ::fixy::check::pass(kTest, "  {}: {} types\n", name, types.count());
 }
@@ -485,20 +280,20 @@ void compare_ring_object(::fixy::TextView name, perf::ForeignBytes bytes) noexce
 // bpf_helpers.h write each member of the definition of a map as a pointer:
 // __uint(max_entries, N) as a pointer to an array of N, and __type(value, T)
 // as a pointer to T.  Complexity: linear in the types of the object.
-[[nodiscard]] ::fixy::Option<std::uint64_t> counters_member_target(BtfTypes const& types,
+[[nodiscard]] ::fixy::Option<std::uint32_t> counters_member_target(btf::TypeRecords const& types,
                                                                    ::fixy::TextView member_name) noexcept {
-    for (std::size_t id = 1; id <= types.count(); ++id) {
-        BtfType const variable = types.type(id);
-        if (variable.kind() != BtfKind::variable || !variable.is_named("counters")) {
+    for (std::uint32_t id = 1; id <= types.count(); ++id) {
+        btf::Type const variable = type_of(types, id);
+        if (variable.kind != btf::Kind::variable || !types.has_name(variable.name, "counters")) {
             continue;
         }
-        BtfType const definition = types.type(variable.size_or_type());
-        for (std::size_t index = 0; definition.kind() == BtfKind::structure && index < definition.record_count();
+        btf::Type const definition = type_of(types, variable.size_or_type);
+        for (std::uint32_t index = 0; definition.kind == btf::Kind::structure && index < definition.record_count;
              ++index) {
-            BtfMember const member = definition.member(index);
-            BtfType const pointer = types.type(member.type());
-            if (member.is_named(member_name) && pointer.kind() == BtfKind::pointer) {
-                return ::fixy::some(pointer.size_or_type());
+            btf::Member const member = types.member(definition, index).expect("a struct holds its members");
+            btf::Type const pointer = type_of(types, member.type);
+            if (types.has_name(member.name, member_name) && pointer.kind == btf::Kind::pointer) {
+                return ::fixy::some(pointer.size_or_type);
             }
         }
     }
@@ -508,16 +303,19 @@ void compare_ring_object(::fixy::TextView name, perf::ForeignBytes bytes) noexce
 // The map counters of the object of sense_hub holds NUM_COUNTERS words of 8
 // bytes, as the Snapshot of crucible/perf/SenseHub.h reads them.
 void compare_sense_hub_object() noexcept {
-    BtfTypes const types = btf_types_of(perf::sense_hub_bpf_object());
-    std::uint64_t const entries = counters_member_target(types, "max_entries")
-                                      .map([&types](std::uint64_t target) noexcept {
-                                          BtfType const array = types.type(target);
-                                          return array.kind() == BtfKind::array ? array.array_count() : 0;
-                                      })
-                                      .expect("the map counters of sense_hub states its max_entries");
+    btf::TypeRecords const types = btf_types_of(perf::sense_hub_bpf_object());
+    std::uint64_t const entries =
+        counters_member_target(types, "max_entries")
+            .map([&types](std::uint32_t target) noexcept {
+                btf::Type const array = type_of(types, target);
+                return types.array(array)
+                    .map([](btf::ArrayRecord shape) noexcept { return std::uint64_t{shape.count}; })
+                    .value_or(0);
+            })
+            .expect("the map counters of sense_hub states its max_entries");
     std::uint64_t const word_bytes =
         counters_member_target(types, "value")
-            .map([&types](std::uint64_t target) noexcept { return types.size_of_type(target); })
+            .map([&types](std::uint32_t target) noexcept { return size_of_type(types, target); })
             .expect("the map counters of sense_hub states its value");
     if (entries != std::uint64_t{facade::NUM_COUNTERS} || word_bytes != sizeof(std::uint64_t)) {
         ::fixy::report(::fixy::Sink::Err, "  counters: the map has {} entries of {} bytes, and the facade {} of {}\n",
