@@ -1,0 +1,15 @@
+# The unit holds four raw memory calls outside the floor file, and the tree
+# holds no ledger row, so each call is an error of the rule.  The compile
+# itself passes, because only the module of the rule judges the kind.
+
+compile copy src/copy.cpp stage=c
+exit copy pass
+judge copy
+finding copy owners memory-call src/copy.cpp:9:63 | planted::copy_builtin(unsigned int&, const unsigned int&): __builtin_memcpy
+finding copy quarantine c-library-call src/copy.cpp:9:79 | memcpy (__builtin_memcpy)
+finding copy owners memory-call src/copy.cpp:11:64 | planted::copy_std(unsigned int&, const unsigned int&): memcpy
+finding copy quarantine c-library-call src/copy.cpp:11:70 | memcpy
+finding copy owners memory-call src/copy.cpp:15:5 | planted::move_pattern(T0_0&, const T0_0&): __builtin_memmove
+finding copy quarantine c-library-call src/copy.cpp:15:22 | memmove (__builtin_memmove)
+finding copy owners memory-call src/copy.cpp:18:49 | planted::count_folded(): __builtin_strlen
+finding copy quarantine c-library-call src/copy.cpp:18:65 | strlen (__builtin_strlen)

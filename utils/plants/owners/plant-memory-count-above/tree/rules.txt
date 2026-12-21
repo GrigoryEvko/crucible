@@ -1,0 +1,9 @@
+# The rule table of this plant.  The files of src/foundation/ are base files,
+# and each other file is quarantined.  The owner row names the raw copy, with
+# the floor file as its one site.
+
+layer floor 0 src/foundation/
+
+quarantine src/
+
+owner owners memory-call __builtin_memcpy src/foundation/os/Memory.cpp | only the floor of the plant spells the raw copy

@@ -17,6 +17,10 @@ Rule
       * testing-use: a use of the testing door foundation::effects::testing
       * detail-use: a use of a detail namespace of foundation or fixy outside
         the base and the check files of its headers
+      * memory-call: a name of a function of the C library or of a builtin
+        of GCC that reads or writes memory as bytes, such as memcpy,
+        std::memset or __builtin_memcpy, outside the floor files of memory
+        (the memory calls)
       * unchecked-use and the five kinds that the row of the unchecked
         function gives (the unchecked walks).
     The walk of a body gives the kind lifetime-start: a call, an address, or
@@ -52,6 +56,25 @@ Proofs
     does not spell, such as a constructor or a member function of a stage that
     decltype or a template parameter gives, is the kind detail-use with the
     shape "deduced HEAD" (the deduced uses of owner.cpp).
+
+Memory calls
+    The floor files of memory hold the raw forms of each copy, fill, compare
+    and scan of bytes, and the C symbols that GCC calls for its own copies.
+    Each other file goes through a typed door of the base, whose types give
+    the element kind, the extent and the relation of the two ranges.  The
+    owner rows of the kind memory-call name each such function of the C
+    library, its wide form, its __builtin_ form and its _chk form, with the
+    floor files as their paths.  The parser gives a name for each spelling,
+    so a call in a template that no instantiation runs, in a consteval body
+    and in an operand that the compiler folds counts too.  A use in a base
+    header counts in the sentinel unit of the header.  The ledger holds the
+    count of each file, holder and name, and each count only falls.  The text
+    of a finding names the door of its name (MEMORY_DOORS).
+
+    The compile of a file with a new memory call passes, and this rule refuses
+    the call when it reads the objects of the build.  A unit that the build
+    does not compile gives no line.  So a build with no vessel units does not
+    count the calls in vessel/.
 
 Unchecked walks
     In GCC 16, a splice of a nonstatic data member has no access check, and
@@ -164,6 +187,31 @@ ACTIONS = {
     "object.  Make the member const or constexpr, or move it into the object",
     "walked-return": "a function that uses unchecked() and gives its caller a member that a walk found, which the "
     "caller can splice with no door of its own",
+    "memory-call": "a memory call outside the floor files of memory, which only the floor spells.  Use the typed door "
+    "of its name, or give the use a ledger row with the reason",
+}
+MEMORY_KIND = KINDS.kind(RULE, "memory-call")
+# The typed door of each memory call, by the name of the function of the C library (memory_door).
+MEMORY_DOORS = {
+    **dict.fromkeys(("memcpy", "mempcpy"), "fixy::copy of a view into a view of the same extent"),
+    **dict.fromkeys(("memmove", "bcopy"), "fixy::copy_within in one run, or fixy::copy of two views that can overlap"),
+    **dict.fromkeys(("memset", "bzero"), "fixy::fill, or foundation::core::clear_value for a clear that must stay"),
+    **dict.fromkeys(("memcmp", "bcmp"), "fixy::equal or fixy::compare of two views"),
+    **dict.fromkeys(
+        ("strcmp", "strncmp", "strcasecmp", "strncasecmp"), "fixy::equal or fixy::compare of two fixy::TextView"
+    ),
+    **dict.fromkeys(
+        ("memchr", "strchr", "strrchr", "index", "rindex", "strstr", "strspn", "strcspn", "strpbrk"),
+        "fixy::find or fixy::find_if",
+    ),
+    **dict.fromkeys(
+        ("strlen", "strnlen"),
+        "the size of a fixy::TextView, or fixy::mint_foreign_c_text with a bound for a text from outside",
+    ),
+    **dict.fromkeys(
+        ("strcpy", "strncpy", "strcat", "strncat", "stpcpy", "stpncpy", "strdup", "strndup"),
+        "fixy::FixedText or fixy::format",
+    ),
 }
 
 
@@ -178,9 +226,27 @@ def is_test_path(path: str) -> bool:
     return tested.startswith(TEST_TREE) and not tested.startswith(FUZZ_TREE)
 
 
+def memory_door(entity: str) -> str:
+    """Return the typed door of the memory call of a finding, from the name after the holder of its entity.
+
+    A _chk form, a __builtin_ form and a wide form, such as __builtin___memcpy_chk, __builtin_memcpy and
+    wmemcpy, take the door of their name of the C library.  A name with no row in MEMORY_DOORS takes the
+    advice of the kind.
+    """
+    name = entity.rpartition(": ")[2]
+    if name.startswith("__builtin___"):
+        name = name.removeprefix("__builtin___").removesuffix("_chk")
+    name = name.removeprefix("__builtin_")
+    if name.startswith("wmem"):
+        name = name.removeprefix("w")
+    return MEMORY_DOORS.get(name, "the typed door of the base for the operation")
+
+
 def message(item: plugin_sections.Finding) -> str:
     """Return the text of one finding line of the rule."""
     action = ACTIONS.get(item.kind, "a use of a name outside the sites of its owner row")
+    if item.kind == MEMORY_KIND:
+        action = f"{action}.  The door is {memory_door(item.entity)}"
     return f"{action} ({item.entity})"
 
 

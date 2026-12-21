@@ -1,0 +1,4 @@
+# The ledger of the control.  The row admits the one raw copy of the unit.
+format 1
+rule owners
+src/copy.cpp | memory-call | 1 | planted::copy_admitted(unsigned int&, const unsigned int&): __builtin_memcpy | the one raw copy that the control admits

@@ -1,0 +1,20 @@
+// A quarantined unit with one raw copy that a ledger row admits.  This comment
+// names memcpy, and a literal names it too.  A local variable and a member
+// function with the name of a memory call are no such call.
+namespace planted {
+
+static_assert(sizeof(unsigned) == 4, "memcpy and __builtin_memcpy copy one word");
+
+struct Table {
+    int first{};
+    int memcpy(int position) const { return first + position; }
+};
+
+int read_cell(Table const& table) {
+    int memcpy = 2;
+    return table.memcpy(memcpy);
+}
+
+void copy_admitted(unsigned& target, unsigned const& source) { __builtin_memcpy(&target, &source, sizeof(unsigned)); }
+
+}  // namespace planted

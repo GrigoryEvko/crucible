@@ -1,0 +1,14 @@
+# The floor file is the site of the raw copy, so its call gives no line.  The
+# unit outside the floor holds one raw copy, which its row admits.  A comment,
+# a literal, a local variable and a member function with the name of a memory
+# call are no use.
+
+compile floor src/foundation/os/Memory.cpp stage=c
+exit floor pass
+judge floor
+
+compile copy src/copy.cpp stage=c
+exit copy pass
+judge copy
+finding copy owners memory-call src/copy.cpp:18:64 | planted::copy_admitted(unsigned int&, const unsigned int&): __builtin_memcpy
+finding copy quarantine c-library-call src/copy.cpp:18:80 | memcpy (__builtin_memcpy)

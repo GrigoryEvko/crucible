@@ -1,0 +1,5 @@
+# The ledger of the plant.  The row admits one raw copy of the function, and
+# the function holds two.
+format 1
+rule owners
+src/copy.cpp | memory-call | 1 | planted::copy_pair(unsigned int&, unsigned int&, const unsigned int&): __builtin_memcpy | the one raw copy that the plant admits

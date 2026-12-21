@@ -1,0 +1,9 @@
+// A quarantined unit whose one function holds two raw copies.
+namespace planted {
+
+void copy_pair(unsigned& first, unsigned& second, unsigned const& source) {
+    __builtin_memcpy(&first, &source, sizeof(unsigned));
+    __builtin_memcpy(&second, &source, sizeof(unsigned));
+}
+
+}  // namespace planted

@@ -1,0 +1,11 @@
+# One function holds two raw copies, and its row admits one.  The count of
+# the file, the function and the name is more than its row, so each call is an
+# error.
+
+compile copy src/copy.cpp stage=c
+exit copy pass
+judge copy
+finding copy owners memory-call src/copy.cpp:5:5 | planted::copy_pair(unsigned int&, unsigned int&, const unsigned int&): __builtin_memcpy
+finding copy quarantine c-library-call src/copy.cpp:5:21 | memcpy (__builtin_memcpy)
+finding copy owners memory-call src/copy.cpp:6:5 | planted::copy_pair(unsigned int&, unsigned int&, const unsigned int&): __builtin_memcpy
+finding copy quarantine c-library-call src/copy.cpp:6:21 | memcpy (__builtin_memcpy)

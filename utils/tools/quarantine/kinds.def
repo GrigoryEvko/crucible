@@ -550,6 +550,11 @@ CRUCIBLE_KIND(testing_use, "testing-use", owners, by_rule, entity, directory, ow
 CRUCIBLE_KIND(detail_use, "detail-use", owners, by_rule, entity, directory, owner_names)
 // A use of access_context::unchecked.
 CRUCIBLE_KIND(unchecked_use, "unchecked-use", owners, by_rule, entity, directory, owner_names)
+// A name of a function of the C library or of a builtin of GCC that reads or
+// writes memory as bytes, such as memcpy, std::memset or __builtin_memcpy, in
+// a file outside the floor files of memory.  An owner row names each such
+// function, and its paths are the floor files.
+CRUCIBLE_KIND(memory_call, "memory-call", owners, by_rule, entity, directory, owner_names)
 // A using-declaration, an alias or a typedef of the class of access_context.
 CRUCIBLE_KIND(access_alias, "access-alias", owners, by_rule, entity, directory, no_owner)
 // A reflection of that class or of a namespace that holds it.

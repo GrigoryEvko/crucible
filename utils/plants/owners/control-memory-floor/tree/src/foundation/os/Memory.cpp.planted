@@ -1,0 +1,6 @@
+// The floor file of the control, the one site of the raw copy.
+namespace foundation::os {
+
+void copy_word(unsigned& target, unsigned const& source) { __builtin_memcpy(&target, &source, sizeof(unsigned)); }
+
+}  // namespace foundation::os

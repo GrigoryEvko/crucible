@@ -1,0 +1,20 @@
+// A quarantined unit of production code with four raw memory calls and no
+// ledger row: the builtin, the name of the library in std, a call in a
+// template that no code instantiates, and a call that the compiler folds in a
+// consteval function.
+#include <cstring>
+
+namespace planted {
+
+void copy_builtin(unsigned& target, unsigned const& source) { __builtin_memcpy(&target, &source, sizeof(unsigned)); }
+
+void copy_std(unsigned& target, unsigned const& source) { std::memcpy(&target, &source, sizeof(unsigned)); }
+
+template <typename Element>
+void move_pattern(Element& target, Element const& source) {
+    __builtin_memmove(&target, &source, sizeof(Element));
+}
+
+consteval unsigned long count_folded() { return __builtin_strlen("planted"); }
+
+}  // namespace planted
