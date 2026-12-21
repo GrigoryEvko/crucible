@@ -34,7 +34,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-ARCHIVES = ("libfoundation.a", "libfixy.a")
+ARCHIVES = ("libfoundation.a", "libfoundation_memory.a", "libfixy.a")
 DEFAULT_SECTION = ".init_array"
 PRIORITY_PATTERN = re.compile(r"^\.init_array\.(\d{5})$")
 STEP_PATTERN = re.compile(r"^\s+([a-z_]+) = (\d+),$", re.MULTILINE)

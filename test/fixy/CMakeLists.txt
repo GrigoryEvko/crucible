@@ -5740,6 +5740,11 @@ if(CRUCIBLE_TSAN)
                        "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(MemoryForms[.]h|Memory[.]cpp)")
 endif()
 
+# A copy past the caches in one thread, which a release store publishes, gives
+# the bytes of the source to a second thread that reads the flag with acquire
+# loads.  The store fence of the copy keeps the order of a plain copy.
+fixy_test(test_os_memory_publish)
+
 # The ring of lanes gives the same merged stream under each schedule.  Each
 # run starts four producer threads and a consumer thread.
 fixy_test(test_lane_ring)

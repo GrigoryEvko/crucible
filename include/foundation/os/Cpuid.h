@@ -13,6 +13,8 @@
 // vendor, to know if a vector move of 16 bytes is one access.  The level door of
 // foundation/os/X86Level.h reads the features of each x86-64 level, and the
 // word XCR0 of XGETBV, which tells the register states that the OS saves.
+// The memory symbols of src/foundation/os/Memory.cpp read the bytes of the
+// cache of level 3 of the leaf of the deterministic cache parameters.
 // The two instructions need no system header and no system call.  On aarch64
 // the header declares nothing, and the auxiliary vector of
 // foundation/os/Auxiliary.h gives the features.
@@ -55,6 +57,60 @@ struct CpuidWords {
     std::uint32_t high = 0;
     asm volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0U));
     return (std::uint64_t{high} << 32) | low;
+}
+
+// The leaves of the deterministic cache parameters: leaf 4 of Intel, and
+// leaf 0x8000001D of AMD, which the bit TOPOEXT (bit 22 of the word ECX of
+// leaf 0x80000001) states.  The two leaves share one layout: each subleaf
+// describes one cache, and the first subleaf of the kind 0 ends the list.
+inline constexpr std::uint32_t kLeafOfIntelCaches = 4;
+inline constexpr std::uint32_t kLeafOfAmdCaches = 0x8000001DU;
+inline constexpr std::uint32_t kTopologyExtensionsBit = 1U << 22;
+inline constexpr std::uint32_t kMostCacheSubleaves = 16;
+
+// The kind of the cache of a subleaf: 0 for no cache, 1 for data, 2 for
+// code, and 3 for data and code.
+[[nodiscard]] constexpr std::uint32_t cache_kind_of(CpuidWords words) noexcept { return words.eax & 0x1FU; }
+
+// The level of the cache of a subleaf, 1 to 3.
+[[nodiscard]] constexpr std::uint32_t cache_level_of(CpuidWords words) noexcept { return (words.eax >> 5) & 0x7U; }
+
+// The bytes of the cache of a subleaf: its ways, its partitions, the bytes of
+// its line and its sets, each of which the subleaf gives as a count less one.
+// A subleaf of no cache gives 0.  The four largest counts give 2^64, so a
+// product that does not fit 64 bits names no real cache, and it gives 0.
+[[nodiscard]] constexpr std::uint64_t cache_bytes_of(CpuidWords words) noexcept {
+    if (cache_kind_of(words) == 0) return 0;
+    std::uint64_t const ways = ((words.ebx >> 22) & 0x3FFU) + 1U;
+    std::uint64_t const partitions = ((words.ebx >> 12) & 0x3FFU) + 1U;
+    std::uint64_t const line = (words.ebx & 0xFFFU) + 1U;
+    std::uint64_t const sets = std::uint64_t{words.ecx} + 1U;
+    std::uint64_t bytes = 0;
+    if (__builtin_mul_overflow(ways * partitions, line * sets, &bytes)) return 0;
+    return bytes;
+}
+
+// The bytes of the cache of level 3 for data and code that the leaf of the
+// deterministic cache parameters of the core names, or 0 when it names none.
+// On AMD the cache of level 3 is the cache of one complex of cores.  A
+// hypervisor can give other words than the host.  Complexity: at most 20
+// reads of CPUID.
+[[nodiscard]] inline std::uint64_t read_level3_cache_bytes() noexcept {
+    std::uint32_t leaf = 0;
+    if (read_cpuid(0x80000000U, 0).eax >= kLeafOfAmdCaches
+        && (read_cpuid(0x80000001U, 0).ecx & kTopologyExtensionsBit) != 0) {
+        leaf = kLeafOfAmdCaches;
+    } else if (read_cpuid(0, 0).eax >= kLeafOfIntelCaches) {
+        leaf = kLeafOfIntelCaches;
+    } else {
+        return 0;
+    }
+    for (std::uint32_t subleaf = 0; subleaf < kMostCacheSubleaves; ++subleaf) {
+        CpuidWords const words = read_cpuid(leaf, subleaf);
+        if (cache_kind_of(words) == 0) return 0;
+        if (cache_level_of(words) == 3 && cache_kind_of(words) == 3) return cache_bytes_of(words);
+    }
+    return 0;
 }
 
 #endif

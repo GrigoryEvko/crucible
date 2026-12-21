@@ -70,6 +70,15 @@
 
 namespace foundation::os::detail {
 
+// The count of bytes from which a copy of two ranges apart stores past the
+// caches, the start fact of the memory forms: three quarters of the cache of
+// level 3, as in the memmove of glibc.  The start step memory_facts of
+// src/foundation/os/Memory.cpp writes it one time, at the load of the
+// library, and each copy reads it with an acquire load.  A copy before the
+// step reads the largest count, so it stores through the caches, which gives
+// the same bytes.  The symbol is hidden, so each library has its own copy.
+[[gnu::visibility("hidden")]] extern std::size_t memory_stream_bytes_;
+
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 #if defined(__AVX512F__)
@@ -124,6 +133,9 @@ struct MemoryUnit<64> final {
 // multiple of the width.
 using MemoryChunk = MemoryUnit<kMemoryChunkBytes>::type;
 typedef std::uint64_t MemoryAlignedChunk __attribute__((vector_size(kMemoryChunkBytes), may_alias));
+// The type of a store past the caches, whose builtin takes lanes of long
+// long.
+typedef long long MemoryStreamChunk __attribute__((vector_size(kMemoryChunkBytes), may_alias));
 
 // The load and the store of Width bytes at any address.  Each helper names
 // the type of MemoryUnit through its width, and never takes the type as a
@@ -154,6 +166,27 @@ template <std::size_t Width>
 // The store of a chunk at an address that is a multiple of the width.
 [[gnu::always_inline]] inline void store_aligned_chunk_(unsigned char* at, MemoryChunk value) noexcept {
     *static_cast<MemoryAlignedChunk*>(static_cast<void*>(at)) = value;
+}
+
+// The store of a chunk at an address that is a multiple of the width, past
+// the caches: a non-temporal store, which writes the line to memory through a
+// buffer of write combining and reads no line first.  The stores of a copy
+// are weakly ordered, so the copy ends them with a fence.  On aarch64 no copy
+// stores past the caches, and the helper stores through them.
+[[gnu::always_inline]] inline void stream_aligned_chunk_(unsigned char* at, MemoryChunk value) noexcept {
+#if defined(__x86_64__)
+    MemoryStreamChunk* const target = static_cast<MemoryStreamChunk*>(static_cast<void*>(at));
+    MemoryStreamChunk const lanes = __builtin_bit_cast(MemoryStreamChunk, value);
+#if defined(__AVX512F__)
+    __builtin_ia32_movntdq512(target, lanes);
+#elif defined(__AVX__)
+    __builtin_ia32_movntdq256(target, lanes);
+#else
+    __builtin_ia32_movntdq(target, lanes);
+#endif
+#else
+    store_aligned_chunk_(at, value);
+#endif
 }
 
 // The address of a byte as an integer, for the test of an overlap and for
@@ -242,7 +275,15 @@ template <std::size_t Width>
 // block starts before the four chunks at the end.  The four chunks at the
 // end, then the first chunk, take the rest.  Each load of the loop reads
 // bytes that no store has covered yet, also when the target is below an
-// overlapping source.
+// overlapping source.  With IsStreaming, the loop stores past the caches, for
+// two ranges apart only, and a store fence ends the stores of the loop
+// before the stores of the ends.  A store past the caches is weakly ordered:
+// with no fence, a later store of the caller could reach another thread
+// before it.  The fence orders each of them before each later store, so a
+// release store of the caller after the copy publishes its bytes, and the
+// copy keeps the memory model of a plain copy
+// (test/fixy/test_os_memory_publish.cpp).
+template <bool IsStreaming>
 [[gnu::always_inline]] inline void copy_up_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
@@ -258,12 +299,22 @@ template <std::size_t Width>
         MemoryChunk const second = load_chunk_(from + offset + width);
         MemoryChunk const third = load_chunk_(from + offset + 2 * width);
         MemoryChunk const fourth = load_chunk_(from + offset + 3 * width);
-        store_aligned_chunk_(to + offset, first);
-        store_aligned_chunk_(to + offset + width, second);
-        store_aligned_chunk_(to + offset + 2 * width, third);
-        store_aligned_chunk_(to + offset + 3 * width, fourth);
+        if constexpr (IsStreaming) {
+            stream_aligned_chunk_(to + offset, first);
+            stream_aligned_chunk_(to + offset + width, second);
+            stream_aligned_chunk_(to + offset + 2 * width, third);
+            stream_aligned_chunk_(to + offset + 3 * width, fourth);
+        } else {
+            store_aligned_chunk_(to + offset, first);
+            store_aligned_chunk_(to + offset + width, second);
+            store_aligned_chunk_(to + offset + 2 * width, third);
+            store_aligned_chunk_(to + offset + 3 * width, fourth);
+        }
         offset += block;
     } while (offset < end);
+#if defined(__x86_64__)
+    if constexpr (IsStreaming) __builtin_ia32_sfence();
+#endif
     store_chunk_(to + end, tail_first);
     store_chunk_(to + end + width, tail_second);
     store_chunk_(to + end + 2 * width, tail_third);
@@ -317,14 +368,24 @@ template <std::size_t Width>
 // store of the block before it, and the core waits for each such store,
 // which the match of 12 bits of the two addresses makes it take for a store
 // to the bytes of the load.  A copy down loads each block below the stores.
+// On x86-64, two ranges apart of at least memory_stream_bytes_ run up with
+// stores past the caches, as in the memmove of glibc: a store past the caches
+// reads no line of the target, and it leaves the caches to the other data
+// of the program.
 [[gnu::always_inline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     std::uintptr_t const target = address_of_(to);
     std::uintptr_t const source = address_of_(from);
     bool const is_apart = target - source >= size && source - target >= size;
+#if defined(__x86_64__)
+    if (is_apart && size >= __atomic_load_n(&memory_stream_bytes_, __ATOMIC_ACQUIRE)) [[unlikely]] {
+        copy_up_<true>(to, from, size);
+        return;
+    }
+#endif
     bool const is_up = is_apart ? ((target - source) & (4096U - 8U * width)) != 0 : target < source;
     if (is_up) {
-        copy_up_(to, from, size);
+        copy_up_<false>(to, from, size);
     } else {
         copy_down_(to, from, size);
     }

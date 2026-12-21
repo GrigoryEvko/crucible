@@ -7,9 +7,9 @@
 // that is not constant.  Each such call binds to the hidden symbol of the
 // base in this program.  The suite then runs on the forms of the level of
 // this unit, which give the difference of the bytes of a compare too.  On
-// x86_64 the units of x86-64, x86-64-v2 and x86-64-v4 run the suite on the
-// forms of their levels (memory_units.h), the last one only on a host with
-// x86-64-v4.
+// x86_64 the units of x86-64, x86-64-v2, x86-64-v3 and x86-64-v4 run the
+// suite on the forms of their levels (memory_units.h), the last two only on
+// a host of their level or a higher one.
 
 #include "memory_checks.h"
 #include "memory_units.h"

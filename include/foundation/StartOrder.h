@@ -45,6 +45,11 @@
 //   wait_facts             fixy/os: the facts of the waits of the host
 //                          (SpinBudget.h), after the vDSO, whose clock it
 //                          reads
+//   memory_facts           foundation/os: the facts of the memory symbols
+//                          (Memory.cpp): the count from which a copy stores
+//                          past the caches.  Each copy of a step before it
+//                          stores through the caches, which gives the same
+//                          bytes
 //   heap_pad               fixy/check: the pad of the heap of a test
 //                          (Digest.h), after each step of the base, so the
 //                          switches of the environment are read
@@ -63,7 +68,8 @@ enum class StartStep : int {
     spin_arms = 108,
     span_cache = 109,
     wait_facts = 110,
-    heap_pad = 111,
+    memory_facts = 111,
+    heap_pad = 112,
 };
 
 // The priority of step in the constructor attribute of GCC.

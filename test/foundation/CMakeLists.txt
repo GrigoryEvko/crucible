@@ -6322,6 +6322,10 @@ else()
   target_compile_definitions(test_os_memory PRIVATE CRUCIBLE_TEST_HAS_LEVEL_UNITS=0)
 endif()
 
+# A copy before the start step memory_facts and the same copy after it, which
+# stores past the caches, each give the bytes of the source.
+foundation_test(test_os_memory_start)
+
 # A copy past a block through the memmove of the base ends with the report of
 # AddressSanitizer, whose first frame is in the program and not in the
 # interceptor of libasan.  So the hidden symbol of the base wins over the

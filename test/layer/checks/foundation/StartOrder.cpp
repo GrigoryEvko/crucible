@@ -22,8 +22,9 @@ static_assert(start_priority_of(StartStep::kernel_floor) < start_priority_of(Sta
               && start_priority_of(StartStep::vector_moves) < start_priority_of(StartStep::spin_arms)
               && start_priority_of(StartStep::spin_arms) < start_priority_of(StartStep::span_cache)
               && start_priority_of(StartStep::span_cache) < start_priority_of(StartStep::wait_facts)
-              && start_priority_of(StartStep::wait_facts) < start_priority_of(StartStep::heap_pad));
-static_assert(::foundation::reflect::enum_count<StartStep> == 11);
+              && start_priority_of(StartStep::wait_facts) < start_priority_of(StartStep::memory_facts)
+              && start_priority_of(StartStep::memory_facts) < start_priority_of(StartStep::heap_pad));
+static_assert(::foundation::reflect::enum_count<StartStep> == 12);
 
 // The stated dependencies: the vDSO comes after the auxiliary vector, the
 // switches after the three reads of the process, the arms of the spin hint
@@ -36,6 +37,7 @@ static_assert(start_priority_of(StartStep::environment_switches) > start_priorit
               && start_priority_of(StartStep::environment_switches) > start_priority_of(StartStep::auxiliary_vector));
 static_assert(start_priority_of(StartStep::spin_arms) > start_priority_of(StartStep::auxiliary_vector));
 static_assert(start_priority_of(StartStep::heap_pad) > start_priority_of(StartStep::wait_facts)
-              && start_priority_of(StartStep::heap_pad) > start_priority_of(StartStep::span_cache));
+              && start_priority_of(StartStep::heap_pad) > start_priority_of(StartStep::span_cache)
+              && start_priority_of(StartStep::heap_pad) > start_priority_of(StartStep::memory_facts));
 
 }  // namespace foundation::detail::start_order_checks

@@ -9,6 +9,12 @@
 //   compare_bytes_of_level(left, right)  the int of memcmp of two runs of one
 //                                        count: the difference of the first
 //                                        two different bytes, or 0
+//   memory_stream_bytes()                the count from which a copy of two
+//                                        runs apart stores past the caches,
+//                                        the start fact of the memory forms,
+//                                        or the largest count before its
+//                                        start step and with no cache of
+//                                        level 3
 //
 // The C symbols memcpy, memmove, memset and memcmp of a program run the forms
 // of the level of its build (src/foundation/os/Memory.cpp).  These doors run
@@ -25,6 +31,12 @@
 #include <cstdint>
 
 namespace foundation::os {
+
+// The start fact of the memory forms of the library of the caller.  One
+// acquire load.
+[[nodiscard]] inline std::size_t memory_stream_bytes() noexcept {
+    return __atomic_load_n(&detail::memory_stream_bytes_, __ATOMIC_ACQUIRE);
+}
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 

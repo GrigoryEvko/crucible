@@ -187,7 +187,7 @@ endif()
 # ── The start steps of the base ──────────────────────────────────────
 #
 # test/start_order/check_start_order.py reads the start functions of
-# libfoundation.a and libfixy.a.  Each one sits in the section of the
+# libfoundation.a, libfoundation_memory.a and libfixy.a.  Each one sits in the section of the
 # priority that its step of include/foundation/StartOrder.h states, and no
 # start function sits in the section of no priority, where GCC puts a start
 # function whose attribute stands on a later declaration.  The self-test
