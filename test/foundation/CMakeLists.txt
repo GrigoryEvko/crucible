@@ -6194,6 +6194,10 @@ foundation_neg_compile_test(neg_byte_view_drops_const
 foundation_test(test_core_array)
 crucible_property_test(test_core_array)
 foundation_test(test_core_window_stack)
+# The arm of a foreign door raises, as an operator of PyTorch raises in a
+# vessel unit.  So the test keeps exceptions and RTTI, as a vessel unit does.
+foundation_test(test_core_window_stack_raise)
+target_compile_options(test_core_window_stack_raise PRIVATE -fexceptions -frtti)
 foundation_test(test_core_lap_sealed)
 foundation_test(test_core_algorithms)
 crucible_property_test(test_core_algorithms)
@@ -9426,6 +9430,6 @@ foreach(_death_test
     test_core_masked_array test_core_one_of test_core_report test_core_ring_cells test_core_run_set test_core_scalar_arith test_core_text test_diag
     test_core_live_list test_core_segment_list test_core_slot_map test_core_small_list test_core_sort test_core_walk test_lattice_closure test_moved_from_token test_os_x86_level test_platform test_report_sink_pipe
     test_singleton_root test_swiss_table_buffer test_swiss_table_buffer_ignore test_thread_local_ref
-    test_core_window_stack)
+    test_core_window_stack test_core_window_stack_raise)
   target_link_libraries(${_death_test} PRIVATE fixy)
 endforeach()

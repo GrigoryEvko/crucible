@@ -1,9 +1,9 @@
 // The window stack of foundation/core/WindowStack.h: window doors that open
 // and end in order, nested windows that do not overlap, also when a closure
-// that the arm calls opens them, a window that does not fit, a window of a
-// fixed extent, and a foreign door whose arm raises or gives a reference.
+// that the arm calls opens them, a window that does not fit, and a window of a
+// fixed extent.  test_core_window_stack_raise.cpp holds the foreign door,
+// whose arm raises, because that test keeps exceptions.
 
-#include <foundation/Quarantine.h>
 #include <foundation/core/WindowStack.h>
 
 #include <fixy/Core.h>
@@ -107,37 +107,12 @@ void test_a_full_stack_runs_the_closed_arm() {
     CRUCIBLE_TEST_ASSERT(kTest, code == 2 + 10 + 600 && stack.held() == 0);
 }
 
-// An arm of a foreign door that raises ends its window on the unwind, and a
-// foreign door gives the reference that its arm gives.
-void test_a_foreign_door_ends_its_window_on_a_raise() {
-    Stack stack{};
-    std::uint32_t caught = 0;
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[arm-raises-foreign]: an arm raises through a foreign door, as an operator of PyTorch raises")
-    try {
-        static_cast<void>(stack.with_foreign_window(
-            count_of(4),
-            [](auto window) -> std::uint32_t {
-                if (window.size() == 4) throw std::uint32_t{7};
-                return 0;
-            },
-            [] noexcept { return std::uint32_t{0}; }));
-    } catch (std::uint32_t const& thrown) {
-        caught = thrown;
-    }
-    std::uint32_t held = 9;
-    std::uint32_t& given = stack.with_foreign_window<2>([&held](auto) noexcept -> std::uint32_t& { return held; },
-                                                        [&held]() noexcept -> std::uint32_t& { return held; });
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    CRUCIBLE_TEST_ASSERT(kTest, caught == 7 && stack.held() == 0 && &given == &held);
-}
-
 }  // namespace
 
 int main() {
     test_a_window_door_opens_and_ends_in_order();
     test_nested_window_doors_do_not_overlap();
     test_a_full_stack_runs_the_closed_arm();
-    test_a_foreign_door_ends_its_window_on_a_raise();
     ::fixy::check::pass(kTest, "test_core_window_stack: PASSED\n");
     return 0;
 }
