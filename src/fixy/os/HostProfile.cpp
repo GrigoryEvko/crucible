@@ -21,8 +21,10 @@ namespace {
 namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
-// The version of the text of a profile.
-constexpr TextView kHeader{"crucible-host-profile 3"};
+// The version of the text of a profile.  Version 4 measures the write and
+// the copy streams with loops of the calibration, where version 3 measured
+// the memset and the memcpy of the program.
+constexpr TextView kHeader{"crucible-host-profile 4"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;

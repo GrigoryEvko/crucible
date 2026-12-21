@@ -1,6 +1,6 @@
 // The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
 // planted tree, the round trip of a measured profile through its text, the
-// refusal of a text of another identity, of version 2 or of a cut text, the
+// refusal of a text of another identity, of version 3 or of a cut text, the
 // load of a kept file, the identity of a host, which moves with each fact,
 // the trust of a profile, the L3 group level of a matrix, and the directory
 // and the load of the profile of a user.  Each file lives in a temporary
@@ -187,11 +187,11 @@ void test_round_trip_and_refusals() {
         with_line_replaced(text.view(), "bandwidth core ", "bandwidth core 20000 15000 12000\n");
     CRUCIBLE_TEST_ASSERT(kTest, uncounted.size() + 2 == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, uncounted.view(), identity).is_none());
-    // A file of version 2 reads as no profile, so the load gives the defaults.
+    // A file of version 3 reads as no profile, so the load gives the defaults.
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 2"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 3"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 3"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 4"}.size()))
         .expect("a profile of two groups fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
@@ -349,8 +349,8 @@ void test_load_of_the_user_profile() {
 
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 2"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 3"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 3"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 4"}.size()))
         .expect("a profile of two groups fits its capacity");
     tree.write(relative.view(), old->view().prefix_up_to(old->view().size() - 1));
     HostProfile const refused =

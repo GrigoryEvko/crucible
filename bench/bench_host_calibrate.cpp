@@ -327,17 +327,29 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
     bench::do_not_optimize(sum);
     times.read = bench::detail::read_monotonic_ns() - started_ns;
     arrive(arrivals, 2 * count);
+    // The write and the copy streams are loops of this unit, as the read
+    // stream is, so they measure the host and not the memset or the memcpy
+    // of the program.  The unit compiles with -fno-tree-loop-distribute-
+    // patterns (bench/CMakeLists.txt), so GCC turns neither loop into a call
+    // of those symbols.
     started_ns = bench::detail::read_monotonic_ns();
     for (std::size_t pass = 0; pass < kPasses; ++pass) {
-        target = ::fixy::with_mut(std::move(target),
-                                  [pass](auto run) noexcept { ::foundation::core::fill(std::move(run), pass); });
+        target = ::fixy::with_mut(std::move(target), [pass](auto run) noexcept {
+            for (std::uint64_t& word : run) {
+                word = pass;
+            }
+        });
     }
     times.write = bench::detail::read_monotonic_ns() - started_ns;
     arrive(arrivals, 3 * count);
     started_ns = bench::detail::read_monotonic_ns();
     for (std::size_t pass = 0; pass < kPasses; ++pass) {
         target = ::fixy::with_mut(std::move(target), [&source](auto run) noexcept {
-            ::foundation::core::copy(std::move(run), source.view()).expect("two buffers of one count");
+            auto read = source.view().begin();
+            for (std::uint64_t& word : run) {
+                word = *read;
+                ++read;
+            }
         });
     }
     times.copy = bench::detail::read_monotonic_ns() - started_ns;

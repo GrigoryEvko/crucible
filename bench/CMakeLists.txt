@@ -450,8 +450,12 @@ crucible_bench(bench_spin_wake CORES 2)
 # The calibration of the profile of the host (fixy/os/HostProfile.h): the
 # handoff matrix of the groups, the stream bandwidth of a core, a die and a
 # node, the wait arms and the interference size.  It pins a thread to each
-# CPU that it measures, so it runs with no claim.
+# CPU that it measures, so it runs with no claim.  Its write and copy streams
+# are loops of its own unit, which compiles with
+# -fno-tree-loop-distribute-patterns, so the floors of the profile measure
+# the host and not the memset and the memcpy of the program.
 crucible_bench(bench_host_calibrate)
+set_source_files_properties(bench_host_calibrate.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-loop-distribute-patterns)
 # The calibration on one CPU, as on a claim of one core.  The driver
 # test/host_calibrate/check_one_core.py runs it on the last CPU of its
 # affinity with a temporary directory of the profiles, and it refuses a run

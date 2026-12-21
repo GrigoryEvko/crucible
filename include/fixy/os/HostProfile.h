@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 3
+//       crucible-host-profile 4
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -83,7 +83,9 @@
 //   The first line names the version of the format.  A file of another
 //   version, such as a file of version 2 with no count of threads in its
 //   bandwidth lines, reads as no profile, so the load gives the defaults and
-//   never misreads a file.
+//   never misreads a file.  A file of version 3 measured the write and the
+//   copy streams with the memset and the memcpy of the program, so its
+//   bandwidth names no floor of the host, and it reads as no profile too.
 
 #include <fixy/Core.h>
 #include <fixy/os/Environment.h>
