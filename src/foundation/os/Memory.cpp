@@ -19,7 +19,9 @@
 // its own form, with no call: at -march=native on a core with fast short rep
 // movsb, code that GCC compiles for size, such as cold code, holds an inline
 // rep movsb or rep stosb.  Such a site runs no body of this file, so a count
-// of the calls of these symbols does not count it.
+// of the calls of these symbols does not count it.  GCC emits no check of
+// ThreadSanitizer for it, so a build with a sanitizer compiles each such site
+// as a call of the symbol (-mstringop-strategy=libcall of CMakeLists.txt).
 //
 // memcpy runs the body of memmove, so an overlap of its two ranges gives the
 // bytes of the source at run time.  That is no permission to overlap them:
@@ -89,8 +91,6 @@ load_memory_facts() noexcept {
 
 }  // namespace foundation::os::detail
 
-extern "C" {
-
 #if defined(__SANITIZE_ADDRESS__)
 
 extern "C" {
@@ -153,6 +153,8 @@ namespace {
 }  // namespace
 
 }  // namespace foundation::os::detail
+
+extern "C" {
 
 [[gnu::visibility("hidden")]] void* memcpy(void* to, void const* from, std::size_t size) noexcept;
 [[gnu::visibility("hidden")]] void* memmove(void* to, void const* from, std::size_t size) noexcept;

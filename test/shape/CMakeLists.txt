@@ -74,3 +74,17 @@ target_link_libraries(hot_frame_probes PRIVATE crucible)
 crucible_script_test(NAME hot_path_frames
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 set_tests_properties(hot_path_frames PROPERTIES SKIP_RETURN_CODE 77)
+
+# The inline string instructions of a build with a sanitizer.  A memcpy or a
+# memset that GCC expands into rep movs or rep stos has no check of
+# ThreadSanitizer and no check of the memory symbols, so no object of such a
+# build holds one (test/shape/check_string_instructions.py).  The control
+# string_instructions.cpp holds one in an asm statement, and the check must
+# find it.
+if(_crucible_sanitizers)
+  add_library(string_instruction_control OBJECT string_instructions.cpp)
+  target_include_directories(string_instruction_control PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  target_link_libraries(string_instruction_control PRIVATE crucible_dialect)
+  crucible_script_test(NAME sanitizer_string_instructions
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_string_instructions.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+endif()

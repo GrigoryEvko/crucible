@@ -162,7 +162,8 @@ set(_CRUCIBLE_NOT_CODE_PREFIXES
   -fvar-tracking -fno-var-tracking)
 set(_CRUCIBLE_PER_BUILD_PREFIXES
   -O -march= -mtune= -mcpu= -fPIC -fPIE -fpic -fpie -fsanitize -fno-sanitize -fprofile- -fno-profile-
-  -fbranch-probabilities -fauto-profile -fanalyzer -fcontract-evaluation-semantic= -ftrivial-auto-var-init=)
+  -fbranch-probabilities -fauto-profile -fanalyzer -fcontract-evaluation-semantic= -ftrivial-auto-var-init=
+  -mstringop-strategy=)
 # A build with a sanitizer arms the consume tracker of fixy/Qtt.h on each unit
 # of the tree, and a target of the Release code keeps the Release form.
 set(_CRUCIBLE_PER_BUILD_DEFINITIONS

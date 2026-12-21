@@ -5743,10 +5743,13 @@ set_tests_properties(test_concurrent_barrier PROPERTIES PROCESSORS 25)
 # base.  ThreadSanitizer reports the race with its first frame in the form
 # of the base, and not in the interceptor of libtsan.  So the hidden symbol of
 # the base wins over the interceptor, and TSan checks each access of its
-# forms.
+# forms.  The cold copy of a count that is not constant gives the same
+# report, because GCC compiles it as a call of the symbol and not as an
+# inline rep movsb.
 if(CRUCIBLE_TSAN)
   fixy_test(test_os_memory_race)
-  set_tests_properties(test_os_memory_race PROPERTIES PASS_REGULAR_EXPRESSION
+  fixy_test(test_os_memory_cold_race)
+  set_tests_properties(test_os_memory_race test_os_memory_cold_race PROPERTIES PASS_REGULAR_EXPRESSION
                        "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(MemoryForms[.]h|Memory[.]cpp)")
 endif()
 
