@@ -281,10 +281,12 @@ void test_a_join_returns_after_the_slot_of_the_thread_is_free() {
 
 // Two rounds of starts and joins for each slot of the table, each body with
 // a slot of its own, run with no full table: each join frees the slot of its
-// thread before the next start.
+// thread before the next start.  Each thread takes a small stack of 128 KiB,
+// the least stack that glibc takes on aarch64 (PTHREAD_STACK_MIN).  glibc
+// refuses a smaller stack there with EINVAL, and x86_64 takes 16 KiB.
 void test_starts_and_joins_past_the_count_of_the_slots() {
     ThreadOptions options{};
-    options.stack_bytes = std::size_t{64} * 1024;
+    options.stack_bytes = std::size_t{128} * 1024;
     for (std::uint32_t round = 0; round < 2 * ::foundation::kMaxThreadSlots; ++round) {
         auto [slot] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, options, []() noexcept {
                           return ::foundation::current_thread_slot().raw();
