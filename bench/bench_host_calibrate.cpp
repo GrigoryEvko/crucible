@@ -97,7 +97,9 @@
 //   each missing directory of the path first.  With neither, the run writes
 //   no profile.  It prints the load of the
 //   host at its start and at its end, so a reader can judge the measures of a
-//   busy host.
+//   busy host.  The argument check runs the test of the placements of the
+//   edge point of the L1 and measures nothing (the test
+//   bench_host_calibrate_check).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -618,15 +620,42 @@ template <class Sample>
 // The lanes of one load of the loop of two reads: four words, 32 bytes.
 using ReadLanes = ::foundation::simd::vec<std::uint64_t, 4>;
 
-// The lines of a page of 4 KiB, and the lines between the end of the source
-// range, rounded up to a page, and the first line of the target range in the
-// room of a point: 6 KiB (measure_point).
+// The lines of a page of 4 KiB.
 constexpr std::size_t kPageLines = 4096 / sizeof(os::MemoryLine);
-constexpr std::size_t kTargetGapLines = 96;
 
-// The first line of the target range in the room of a point.
-[[nodiscard]] constexpr std::size_t target_start_of(std::size_t range_lines) noexcept {
-    return ::fixy::strict_add(::fixy::strict_align_up(range_lines, kPageLines), kTargetGapLines);
+// A placement of the target range in the room of a point: the gap between
+// the end of the source range, rounded up to a page, and the first line of
+// the target range (measure_point).  A gap of 6 KiB is the placement of each
+// point, and the point at two times the L1 takes each placement
+// (placements_of).
+enum class TargetPlacement : std::uint8_t {
+    AfterSixKiB,
+    SamePageOffset,
+    AfterTwoKiB,
+    AfterTenKiB,
+};
+inline constexpr std::size_t kPlacementCount = 4;
+inline constexpr ::fixy::FixedArray<TargetPlacement, kPlacementCount> kPlacements{
+    TargetPlacement::AfterSixKiB, TargetPlacement::SamePageOffset, TargetPlacement::AfterTwoKiB,
+    TargetPlacement::AfterTenKiB};
+inline constexpr ::fixy::FixedArray<std::size_t, kPlacementCount> kPlacementGapLines{96, 64, 32, 160};
+
+// The first line of the target range in the room of a point at a placement.
+[[nodiscard]] constexpr std::size_t target_start_of(std::size_t range_lines, TargetPlacement placement) noexcept {
+    std::size_t const gap =
+        kPlacementGapLines.at(::fixy::Index<kPlacementCount>::check(static_cast<std::size_t>(placement))
+                                  .expect("a placement of the enumeration"));
+    return ::fixy::strict_add(::fixy::strict_align_up(range_lines, kPageLines), gap);
+}
+
+// The count of the placements of a point, the first ones of kPlacements: each
+// placement for the point whose set is two times the L1, and the first one
+// for each other point.  At that edge, half of the set stays in the L1 for
+// some placements of the two ranges in the sets of the L1, and not for
+// others, so a call of a bench can be faster than one placement of the
+// ladder.  The point then keeps the fastest of its placements.
+[[nodiscard]] constexpr std::size_t placements_of(std::uint64_t set_bytes, std::uint64_t level1_bytes) noexcept {
+    return set_bytes == ::fixy::strict_mul(std::uint64_t{2}, level1_bytes) ? kPlacementCount : 1;
 }
 
 // The four registers of a fold of two reads.
@@ -673,10 +702,11 @@ struct ReadFolds {
 // - The rate is that of the fastest sample, and a call of a bench is no
 //   longer than a sample.  So a tick or an exit to the hypervisor that a
 //   long round would hold slows neither.
-// - The target range starts 6 KiB past the end of the source range, rounded
-//   up to a page.  Then a load and each store before it differ in their low
-//   12 bits, so no load waits on a store for a false dependence of 4K
-//   aliasing, which the best case of a call does not pay either.
+// - The target range starts a gap of the placement past the end of the
+//   source range, rounded up to a page.  The gap of each point is 6 KiB.
+//   Then a load and each store before it differ in their low 12 bits, so no
+//   load waits on a store for a false dependence of 4K aliasing, which the
+//   best case of a call does not pay either.
 // - Each traversal ends in a barrier of the compiler, so no traversal folds
 //   into another.
 //
@@ -685,11 +715,11 @@ struct ReadFolds {
 // function, so GCC would compile it as cold code, for size and with no
 // vector: it is not inline and hot.  Complexity: kPointBytes bytes, or
 // kLeastSamples traversals of a set larger than kPointBytes / kLeastSamples.
-[[nodiscard, gnu::noinline, gnu::hot]] MegabytesPerSecond measure_point(LadderKind kind,
-                                                                        std::uint64_t set_bytes) noexcept {
+[[nodiscard, gnu::noinline, gnu::hot]] MegabytesPerSecond measure_point(LadderKind kind, std::uint64_t set_bytes,
+                                                                        TargetPlacement placement) noexcept {
     bool const is_fill = kind == LadderKind::Fill || kind == LadderKind::FillPastCaches;
     std::size_t const range_lines = (is_fill ? set_bytes : set_bytes / 2) / sizeof(os::MemoryLine);
-    std::size_t const target_start = is_fill ? 0 : target_start_of(range_lines);
+    std::size_t const target_start = is_fill ? 0 : target_start_of(range_lines, placement);
     std::uint64_t const traversals = ::fixy::max(std::uint64_t{1}, kSampleBytes / set_bytes);
     std::uint64_t const sample_bytes = ::fixy::strict_mul(set_bytes, traversals);
     std::uint64_t const samples = ::fixy::max(kLeastSamples, kPointBytes / sample_bytes);
@@ -827,8 +857,24 @@ inline constexpr ::fixy::FixedArray<LadderKind, ladder_kind_count> kLadderKinds{
 inline constexpr ::fixy::FixedArray<::fixy::TextView, ladder_kind_count> kLadderKindNames{
     "two reads", "copy", "copy past the caches", "fill", "fill past the caches"};
 
-// The cache of level 3 of a host whose CPUID names none, for the top of the
-// ladders.
+// The fastest rate of a point over its placements (placements_of), from the
+// measure of one placement.  Complexity: one measure for each placement.
+template <class Measure>
+[[nodiscard]] MegabytesPerSecond fastest_of_placements(std::uint64_t set_bytes, std::uint64_t level1_bytes,
+                                                       Measure measure) noexcept {
+    ::fixy::View<TargetPlacement const> const placements =
+        kPlacements.view().window(0, placements_of(set_bytes, level1_bytes)).expect("the placements of a point");
+    MegabytesPerSecond fastest{0};
+    for (TargetPlacement const placement : placements) {
+        MegabytesPerSecond const placed = measure(placement);
+        if (fastest.raw() < placed.raw()) fastest = placed;
+    }
+    return fastest;
+}
+
+// The caches of level 1 and 3 of a host whose CPUID names none, for the
+// edge point of the L1 and the top of the ladders.
+constexpr std::uint64_t kDefaultLevel1Bytes = std::uint64_t{32} << 10;
 constexpr std::uint64_t kDefaultLevel3Bytes = std::uint64_t{32} << 20;
 
 // The count of the points of the ladders of a host: from ladder_first_bytes
@@ -874,8 +920,10 @@ constexpr std::uint64_t kDefaultLevel3Bytes = std::uint64_t{32} << 20;
 // cache point, and the time that the ladders took.  Complexity: the samples
 // of measure_point at each point of each ladder, and the chase.
 void measure_core_ladders(HostProfile& profile) noexcept {
+    std::uint64_t level1_bytes = kDefaultLevel1Bytes;
     std::uint64_t level3_bytes = kDefaultLevel3Bytes;
 #if defined(__x86_64__)
+    if (std::uint64_t const read = os::read_cache_bytes(os::CoreCache::Level1Data); read != 0) level1_bytes = read;
     if (std::uint64_t const read = os::read_cache_bytes(os::CoreCache::Level3); read != 0) level3_bytes = read;
 #endif
     std::uint32_t const points = ladder_points_of(level3_bytes);
@@ -888,7 +936,12 @@ void measure_core_ladders(HostProfile& profile) noexcept {
         bench::print("  ladder {} of one core, from {} bytes in powers of two, MB/s, {} cache points:",
                      kLadderKindNames.at(at), ladder_first_bytes, cache_points);
         for (std::size_t point = 0; point < points; ++point) {
-            MegabytesPerSecond const rate = measure_point(kLadderKinds.at(at), RateLadder::set_of_point(point));
+            std::uint64_t const set_bytes = RateLadder::set_of_point(point);
+            LadderKind const kind = kLadderKinds.at(at);
+            MegabytesPerSecond const rate =
+                fastest_of_placements(set_bytes, level1_bytes, [kind, set_bytes](TargetPlacement placement) noexcept {
+                    return measure_point(kind, set_bytes, placement);
+                });
             bench::print(" {}", rate.raw());
             if (!ladder.is_cache_point(point)) {
                 ladder.set_memory_rate(point, rate);
@@ -1270,9 +1323,51 @@ void keep_faster_ladders(HostProfile& profile, HostProfile const& kept) noexcept
     bench::print("  the ladders keep the faster rate of the kept profile at {} points\n", taken);
 }
 
+// The test of the edge point of the L1 for the check: the point at two
+// times the L1 takes each placement and keeps the fastest, and each other
+// point takes the first placement only.  The measure of the test gives a
+// fixed rate for each placement and counts its calls.  A wrong count or
+// rate ends the process.
+void check_placements() noexcept {
+    constexpr ::fixy::FixedArray<std::uint32_t, kPlacementCount> kRates{100, 400, 200, 300};
+    constexpr std::uint64_t kLevel1Bytes = std::uint64_t{32} << 10;
+    std::size_t calls = 0;
+    auto const measure = [&calls, &kRates](TargetPlacement placement) noexcept {
+        ++calls;
+        return MegabytesPerSecond{kRates.at(::fixy::Index<kPlacementCount>::check(static_cast<std::size_t>(placement))
+                                                .expect("a placement of the enumeration"))};
+    };
+    MegabytesPerSecond const edge = fastest_of_placements(2 * kLevel1Bytes, kLevel1Bytes, measure);
+    std::size_t const edge_calls = calls;
+    calls = 0;
+    MegabytesPerSecond const inside = fastest_of_placements(kLevel1Bytes, kLevel1Bytes, measure);
+    std::size_t const inside_calls = calls;
+    if (edge != MegabytesPerSecond{400} || edge_calls != kPlacementCount || inside != MegabytesPerSecond{100}
+        || inside_calls != 1) {
+        ::fixy::fatal("bench_host_calibrate: the edge point of the L1 gives {} MB/s in {} measures and a point in the "
+                      "L1 {} MB/s in {}, not 400 in {} and 100 in 1",
+                      edge.raw(), edge_calls, inside.raw(), inside_calls, kPlacementCount);
+    }
+    bench::print("bench_host_calibrate: the edge point of the L1 keeps the fastest of {} placements, and a point in "
+                 "the L1 takes one\n",
+                 kPlacementCount);
+}
+
+// True when the first argument is check: the run tests its arithmetic and
+// measures nothing.
+[[nodiscard]] bool is_check_run() noexcept {
+    return ::fixy::os::args().get(1).match(
+        [](::fixy::CText argument) noexcept { return argument.view() == ::fixy::TextView{"check"}; },
+        []() noexcept { return false; });
+}
+
 }  // namespace
 
 int main() {
+    if (is_check_run()) {
+        check_placements();
+        return 0;
+    }
     bench::elevate_priority();
     ::fixy::InitLoadCtx const init{eff::testing::init()};
     Topology const topology = Topology::load(init);

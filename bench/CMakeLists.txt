@@ -466,6 +466,13 @@ crucible_script_test(NAME bench_host_calibrate_one_core
 set_tests_properties(bench_host_calibrate_one_core PROPERTIES
   TIMEOUT 600
   ENVIRONMENT "CRUCIBLE_BENCH_JSON=0")
+# The test of the arithmetic of the calibration: the edge point of the L1
+# keeps the fastest of its placements.  It measures nothing.
+add_test(NAME bench_host_calibrate_check COMMAND bench_host_calibrate check)
+set_tests_properties(bench_host_calibrate_check PROPERTIES
+  TIMEOUT 60
+  ENVIRONMENT "CRUCIBLE_BENCH_JSON=0"
+  LABELS "bench")
 # The cell of 128 bits beside libatomic of the compiler, the reference of
 # each atomic operation of 16 bytes, which GCC does not put in line.
 crucible_bench(bench_wide_atomic CORES 2)
