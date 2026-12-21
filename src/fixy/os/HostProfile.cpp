@@ -21,14 +21,16 @@ namespace {
 namespace base_core = ::foundation::core;
 using Alloc = ::foundation::effects::cap::Alloc;
 
-// The version of the text of a profile.  Version 6 adds the ladders of the
+// The version of the text of a profile.  Version 7 holds the load of the host
+// in each calibration of the ladders, and its calibration drains the stores
+// of each sample before the end read.  Version 6 had the ladders of the
 // rates of one core for each access pattern of a memory symbol and the
 // load-to-use latency of its cache of level 1, in cycles of the core for the
-// caches.  Version 5 measured the write and the
-// copy streams with loops of the calibration in two forms, with plain stores
-// and with stores past the caches.  Version 4 measured only the plain stores,
-// and version 3 measured the memset and the memcpy of the program.
-constexpr TextView kHeader{"crucible-host-profile 6"};
+// caches, with no such drain and no load.  Version 5 measured the write and
+// the copy streams with loops of the calibration in two forms, with plain
+// stores and with stores past the caches.  Version 4 measured only the plain
+// stores, and version 3 measured the memset and the memcpy of the program.
+constexpr TextView kHeader{"crucible-host-profile 7"};
 
 // The most groups of a profile: one for each CPU of a mask.
 constexpr std::size_t kMostGroups = ::foundation::algebra::lattices::cpu_capacity;
@@ -236,6 +238,7 @@ struct ParseState {
     std::size_t group_count = 0;
     std::size_t groups_read = 0;
     std::size_t rows_read = 0;
+    bool has_loads = false;
     // The trust lines read, and the CPUs of the line covered.
     Option<LevelTrust> levels{};
     Option<AffinityMask> covered{};
@@ -379,7 +382,20 @@ std::size_t HostProfile::keep_faster_ladders(HostProfile const& kept) noexcept {
         }
         ladders_.set(at, ladder);
     }
+    FixedList<HostLoad, calibration_loads_most> const own = calibration_loads_;
+    calibration_loads_ = kept.calibration_loads_;
+    for (HostLoad const load : own) {
+        add_calibration_load(load);
+    }
     return taken;
+}
+
+void HostProfile::add_calibration_load(HostLoad load) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(load.raw() <= host_load_most);
+    if (calibration_loads_.size() == calibration_loads_most) {
+        static_cast<void>(calibration_loads_.remove(index<0>()).expect("a full list holds its oldest load"));
+    }
+    static_cast<void>(calibration_loads_.append(load).expect("the list has room for one load more"));
 }
 
 Option<Millicycles> HostProfile::load_to_use() const noexcept {
@@ -494,6 +510,12 @@ Result<base_core::HeapText, Full<char>> format_host_profile(Alloc alloc, HostPro
             out.add_number(ladder.raw_at(point));
         }
         ++ladder_kind;
+    }
+    out.add(TextView{"\ncalibration-loads "});
+    out.add_number(profile.calibration_loads().size());
+    for (HostLoad const load : profile.calibration_loads()) {
+        out.add(TextView{" "});
+        out.add_number(load.raw());
     }
     for (Millicycles const latency : profile.load_to_use()) {
         out.add(TextView{"\nload-to-use "});
@@ -612,6 +634,33 @@ void read_ladder_line(ParseState& state, HostProfile& profile, TextView tail) no
     profile.set_ladder(static_cast<LadderKind>(Option<std::size_t>{position}.value_or(0)), ladder);
 }
 
+// Reads the line of the calibration loads into the profile: the count of the
+// loads, and one load for each calibration.  A second such line, a count
+// past calibration_loads_most, a load past host_load_most, a load that is
+// missing, and a number after the last load are malformed.  Complexity:
+// linear in the loads.
+void read_loads_line(ParseState& state, HostProfile& profile, TextView tail) noexcept {
+    ParsedNumber cell = number_of(tail);
+    Option<std::uint32_t> const count = small_number(cell.value, std::uint64_t{calibration_loads_most} + 1);
+    if (state.has_loads || count.is_none()) {
+        state.is_malformed = true;
+        return;
+    }
+    state.has_loads = true;
+    for (std::uint32_t position = 0; position < Option<std::uint32_t>{count}.value_or(0); ++position) {
+        cell = number_of(cell.tail);
+        Option<std::uint32_t> const load = small_number(cell.value, std::uint64_t{host_load_most} + 1);
+        if (load.is_none()) {
+            state.is_malformed = true;
+            return;
+        }
+        // The limit of small_number fits 16 bits.
+        profile.add_calibration_load(
+            HostLoad{base_core::wrapping_narrow<std::uint16_t>(Option<std::uint32_t>{load}.value_or(0))});
+    }
+    state.is_malformed = state.is_malformed || cell.tail.size() != 0;
+}
+
 // Reads one line of a measure into the profile.
 void read_measure_line(ParseState& state, HostProfile& profile, Split const& split) noexcept {
     if (split.head == TextView{"handoff"}) {
@@ -656,6 +705,8 @@ void read_measure_line(ParseState& state, HostProfile& profile, Split const& spl
                               Nanoseconds{Option<std::uint32_t>{cost}.value_or(1)});
     } else if (split.head == TextView{"ladder"}) {
         read_ladder_line(state, profile, split.tail);
+    } else if (split.head == TextView{"calibration-loads"}) {
+        read_loads_line(state, profile, split.tail);
     } else if (split.head == TextView{"load-to-use"}) {
         Option<std::uint32_t> const latency =
             small_number(base_core::parse<std::uint64_t>(split.tail).ok(), 1ULL << 32);
@@ -763,7 +814,7 @@ Option<HostProfile> parse_host_profile(Alloc alloc, TextView text, HostIdentity 
     for (line = lines.next(); line.is_some() && !state.is_end && !state.is_malformed; line = lines.next()) {
         read_measure_line(state, profile, split_word(Option<TextView>{line}.value_or(TextView{})));
     }
-    bool const is_whole = state.is_end && !state.is_malformed && state.rows_read == state.group_count
+    bool const is_whole = state.is_end && !state.is_malformed && state.has_loads && state.rows_read == state.group_count
                        && (line.is_none() || Option<TextView>{line}.value_or(TextView{}).size() == 0);
     // A trust speaks only for the CPUs that it names, so a trust with no
     // covered CPUs, and covered CPUs with no trust, refuse the text.

@@ -45,7 +45,7 @@
 //   One field on each line, with the identity first, so a reader refuses a
 //   file of another host before it reads a measure:
 //
-//       crucible-host-profile 6
+//       crucible-host-profile 7
 //       host-facts 0123456789abcdef
 //       host-kernel 6.17.9-300.fc44.x86_64
 //       host-model AMD EPYC 9754 128-Core Processor
@@ -62,6 +62,7 @@
 //       ladder copy-past-caches 3 2 10000 25000 42000
 //       ladder fill 3 2 32000 31000 29000
 //       ladder fill-past-caches 3 2 7000 20000 43000
+//       calibration-loads 2 591 43
 //       load-to-use 4000
 //       wait pause 31
 //       futex-wake 4200
@@ -84,13 +85,17 @@
 //   the count of its cache points, then the rate of one core at each point,
 //   from a working set of 4 KiB in powers of two.  A cache point gives bytes
 //   for each 1000 cycles of the core, and each later point gives megabytes
-//   per second (RateLadder).  A wait arm, the futex wake, the load-to-use
-//   latency, the clock and the trust are optional lines.  The
-//   trust is the line covered, the CPUs that the calibration measured, and a
-//   line for each level that it measured.  A level that the file omits stays
+//   per second (RateLadder).  The line of the calibration loads gives the
+//   count of the calibrations whose loads the profile keeps, then the load
+//   of the host in each of them, the oldest first, in thousandths of the CPU
+//   time of the host (HostLoad).  A wait arm, the futex wake, the load-to-use
+//   latency, the clock and the trust are optional lines.  The trust is the
+//   line covered, the CPUs that the calibration measured, and a line for
+//   each level that it measured.  A level that the file omits stays
 //   declared.  The trust speaks only for the covered CPUs (the coverage of
-//   fixy/os/MachineModel.h).  A file with trust lines and no line covered, or
-//   with a line covered and no trust line, reads as no profile.
+//   fixy/os/MachineModel.h).  A file with trust lines and no line covered,
+//   with a line covered and no trust line, or with no line of the
+//   calibration loads, reads as no profile.
 //
 // Version
 //   The first line names the version of the format.  A file of another
@@ -103,7 +108,10 @@
 //   the caches went faster than its floor, and it reads as no profile too.  A
 //   file of version 5 holds no ladder of rates and no load-to-use latency, so
 //   it gives no floor of a row of the bench of the memory, and it reads as no
-//   profile too.
+//   profile too.  A file of version 6 measured its ladders with an end read
+//   that left the stores of a sample in flight, so its rates of the stores
+//   are above the rates of the core, and it holds no load of the host.  It
+//   reads as no profile too, so the fold of the ladders keeps no such rate.
 
 #include <fixy/Core.h>
 #include <fixy/os/MachineModel.h>
@@ -194,6 +202,18 @@ struct BytesPerKilocycleTag final {};
 using BytesPerKilocycle = ::foundation::core::Id<BytesPerKilocycleTag, std::uint32_t>;
 struct MillicyclesTag final {};
 using Millicycles = ::foundation::core::Id<MillicyclesTag, std::uint32_t>;
+
+// The load of the host while one calibration measured its ladders: the share
+// of the CPU time of the host that the processes other than the calibration
+// used, in thousandths, from 0 to host_load_most.  The L3 cache and the
+// memory are shared, so a rate of a point past the L2 falls with the load.
+struct HostLoadTag final {};
+using HostLoad = ::foundation::core::Id<HostLoadTag, std::uint16_t>;
+inline constexpr std::uint16_t host_load_most = 1000;
+
+// The most calibrations whose loads a profile keeps.  A profile of more
+// calibrations keeps the loads of the last ones.
+inline constexpr std::size_t calibration_loads_most = 64;
 
 // The rate of one core for one access pattern at each working set of a
 // ladder: the bytes that the minimal loop of the pattern reads and writes,
@@ -377,8 +397,18 @@ public:
     // megabytes per second.  A kept profile that no calibration measured
     // gives no rate.  A rate that the core reached is a rate that it can
     // reach, so the faster of the two is still at most the best of the core.
-    // Complexity: one step for each point of each ladder.
+    // The loads of the kept calibrations then stand before the loads of this
+    // profile, because each of them can hold a rate of the ladders.
+    // Complexity: one step for each point of each ladder and for each load.
     [[nodiscard]] std::size_t keep_faster_ladders(HostProfile const& kept) noexcept;
+
+    // The load of the host in each calibration of the ladders, the oldest
+    // first: one for each run that the fold of the ladders read, at most the
+    // last calibration_loads_most.  A profile whose least load is high holds
+    // no rate of a quiet host.  A load is at most host_load_most.
+    [[nodiscard]] View<HostLoad const> calibration_loads() const& noexcept { return calibration_loads_.view(); }
+    void calibration_loads() const&& = delete("the View names the storage of a temporary profile");
+    void add_calibration_load(HostLoad load) noexcept;
 
     // The load-to-use latency of the cache of level 1 of one core, in
     // thousandths of a cycle of the core: a chase of addresses, where each
@@ -423,6 +453,7 @@ private:
     HeapArray<std::uint32_t> handoff_ns_{};
     FixedArray<StreamBandwidth, bandwidth_scope_count> bandwidth_{};
     FixedArray<RateLadder, ladder_kind_count> ladders_{};
+    FixedList<HostLoad, calibration_loads_most> calibration_loads_{};
     // A wait arm, the futex wake, the load-to-use latency and the clock keep
     // 0 for no measure.
     FixedArray<std::uint32_t, wait_arm_count> wait_ns_{};

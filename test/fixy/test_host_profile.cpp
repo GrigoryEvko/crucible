@@ -1,6 +1,6 @@
 // The host profile of fixy/os/HostProfile.h: the defaults of the facts of a
 // planted tree, the round trip of a measured profile through its text, the
-// refusal of a text of another identity, of version 5 or of a cut text, the
+// refusal of a text of another identity, of version 6 or of a cut text, the
 // load of a kept file, the identity of a host, which moves with each fact,
 // the trust of a profile, the fold of the ladders of a kept profile, the L3
 // group level of a matrix, and the load of a profile in the directory of a
@@ -93,6 +93,8 @@ void test_defaults_follow_the_facts() {
     fills.set_cache_rate(0, BytesPerKilocycle{31700});
     fills.set_cache_rate(1, BytesPerKilocycle{25900});
     profile.set_ladder(LadderKind::Fill, fills);
+    profile.add_calibration_load(HostLoad{591});
+    profile.add_calibration_load(HostLoad{43});
     profile.set_load_to_use(Millicycles{4000});
     profile.set_wait_turn(WaitArm::Pause, Nanoseconds{31});
     profile.set_wait_turn(WaitArm::Mwaitx, Nanoseconds{900});
@@ -132,6 +134,7 @@ void test_defaults_follow_the_facts() {
     for (WaitArm const arm : kArms) {
         if (left.wait_turn(arm) != right.wait_turn(arm)) return false;
     }
+    if (!::fixy::equal(left.calibration_loads(), right.calibration_loads())) return false;
     return left.futex_wake() == right.futex_wake() && left.load_to_use() == right.load_to_use()
         && left.interference_bytes() == right.interference_bytes()
         && left.clock_under_load() == right.clock_under_load() && left.trust() == right.trust();
@@ -250,11 +253,29 @@ void test_round_trip_and_refusals() {
                                     && reads.rate_of_set(std::uint64_t{1} << 30, clock) == MegabytesPerSecond{58831}
                                     && reads.rate_of_set(std::uint64_t{1} << 30, Megahertz{3000})
                                            == MegabytesPerSecond{58831});
-    // A file of version 5 reads as no profile, so the load gives the defaults.
+    // The text states the load of the host in each calibration.  A file with
+    // no such line, with a load less than its count, with a load past the
+    // most or with two such lines reads as no profile.
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         ::fixy::find(text.view(), ::fixy::TextView{"\ncalibration-loads 2 591 43\n"}).is_some());
+    ProfileText const unloaded = without_lines(text.view(), "calibration-loads ");
+    CRUCIBLE_TEST_ASSERT(kTest, unloaded.size() < text.view().size());
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, unloaded.view(), identity).is_none());
+    constexpr ::fixy::FixedArray<::fixy::TextView, 4> kBadLoads{
+        "calibration-loads 2 591\n", "calibration-loads 2 591 1001\n", "calibration-loads 1 591 43\n",
+        "calibration-loads 1 591\ncalibration-loads 1 43\n"};
+    for (::fixy::TextView const line : kBadLoads) {
+        ProfileText const bad = with_line_replaced(text.view(), "calibration-loads ", line);
+        CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, bad.view(), identity).is_none());
+    }
+    ProfileText const quiet = with_line_replaced(text.view(), "calibration-loads ", "calibration-loads 1 1000\n");
+    CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, quiet.view(), identity).is_some());
+    // A file of version 6, whose calibration left the stores of a sample in
+    // flight, reads as no profile, so the load gives the defaults.
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 5"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 6"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 6"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 7"}.size()))
         .expect("a profile of two groups fits its capacity");
     CRUCIBLE_TEST_ASSERT(kTest, old->view().size() == text.view().size());
     CRUCIBLE_TEST_ASSERT(kTest, parse_host_profile(kTest.cap().alloc, old->view(), identity).is_none());
@@ -295,7 +316,8 @@ void test_trust_of_a_profile() {
 // in the unit of the point, where the kept ladder has the same points and
 // the same cache points, and keeps its own faster rates.  A kept ladder of
 // other points, a kept ladder of other cache points, and a kept profile of
-// the defaults give no rate.
+// the defaults give no rate.  The loads of the kept calibrations stand
+// before the loads of the profile, and a profile keeps the last loads.
 void test_keep_faster_ladders() {
     HostIdentity const identity = fixed_identity("6.17.9");
     HostProfile profile = measured_profile(identity);
@@ -312,7 +334,11 @@ void test_keep_faster_ladders() {
     RateLadder kept_copies{.points = 1, .cache_points = 1};
     kept_copies.set_cache_rate(0, BytesPerKilocycle{99000});
     kept.set_ladder(LadderKind::Copy, kept_copies);
+    kept.add_calibration_load(HostLoad{7});
     CRUCIBLE_TEST_ASSERT(kTest, profile.keep_faster_ladders(kept) == 2);
+    constexpr ::fixy::FixedArray<HostLoad, 5> kFolded{HostLoad{591}, HostLoad{43}, HostLoad{7}, HostLoad{591},
+                                                      HostLoad{43}};
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::equal(profile.calibration_loads(), kFolded.view()));
     RateLadder const reads = profile.ladder(LadderKind::TwoReads);
     CRUCIBLE_TEST_ASSERT(kTest, reads.points == 3 && reads.raw_at(0) == 63000 && reads.raw_at(1) == 32000
                                     && reads.raw_at(2) == 59000);
@@ -328,6 +354,14 @@ void test_keep_faster_ladders() {
     CRUCIBLE_TEST_ASSERT(kTest, defaults.keep_faster_ladders(kept) == 0);
     CRUCIBLE_TEST_ASSERT(kTest,
                          profile.keep_faster_ladders(defaults) == 0 && profile.ladder(LadderKind::TwoReads) == reads);
+    // The profile keeps the loads of the last calibrations when it has more
+    // than the most.
+    HostProfile many = measured_profile(identity);
+    for (std::uint16_t load = 0; load < calibration_loads_most; ++load) {
+        many.add_calibration_load(HostLoad{load});
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, many.calibration_loads().size() == calibration_loads_most
+                                    && *many.calibration_loads().get(0).expect("the oldest load") == HostLoad{0});
     ::fixy::check::pass(kTest, "  a ladder keeps the faster rate of a kept measured profile at each point\n");
 }
 
@@ -433,8 +467,8 @@ void test_load_of_a_profile_in_a_directory() {
 
     ::foundation::core::Box<::fixy::FixedText<host_profile_capacity>> old =
         ::foundation::core::mint_box<::fixy::FixedText<host_profile_capacity>>(kTest.cap().alloc);
-    old->append(::fixy::TextView{"crucible-host-profile 5"}).expect("a header fits the capacity");
-    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 6"}.size()))
+    old->append(::fixy::TextView{"crucible-host-profile 6"}).expect("a header fits the capacity");
+    old->append(text.view().suffix_after(::fixy::TextView{"crucible-host-profile 7"}.size()))
         .expect("a profile of two groups fits its capacity");
     tree.write(relative.view(), old->view().prefix_up_to(old->view().size() - 1));
     HostProfile const refused =

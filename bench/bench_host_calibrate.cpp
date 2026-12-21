@@ -43,7 +43,8 @@
 //               caches holds its rate in bytes for each 1000 cycles of the
 //               core, from the clock of the core at that point, and a later
 //               point in MB/s.  Each point keeps the faster rate of the run
-//               and of the kept profile of the host.  Then the load-to-use
+//               and of the kept profile of the host, and the profile keeps
+//               the load of the host in each of the runs.  Then the load-to-use
 //               latency of the cache of level 1, in cycles of the core: a
 //               chase of addresses in 4 KiB, where each load gives the
 //               address of the next one.
@@ -95,10 +96,11 @@
 //   the host facts.  With no argument, the run takes the reserved argument
 //   --crucible-host-profile-directory that loop bench gives it.  The run makes
 //   each missing directory of the path first.  With neither, the run writes
-//   no profile.  It prints the load of the
-//   host at its start and at its end, so a reader can judge the measures of a
-//   busy host.  The argument check runs the test of the placements of the
-//   edge point of the L1 and measures nothing (the test
+//   no profile.  It prints the load of the host at its start and at its end,
+//   so a reader can judge the measures of a busy host, and the profile holds
+//   the load of the host in each of its calibrations.  The argument check
+//   runs the test of the placements of the edge point of the L1 and the test
+//   of the load of the host, and measures nothing (the test
 //   bench_host_calibrate_check).
 
 #include <fixy/Core.h>
@@ -908,6 +910,116 @@ constexpr std::uint64_t kDefaultLevel3Bytes = std::uint64_t{32} << 20;
         ::fixy::saturating_narrow<std::uint32_t>(static_cast<double>(rate.raw()) / cycles_per_ns + 0.5)};
 }
 
+// The CPU time of the calling thread (ThreadCpu) or of each thread of the
+// process (ProcessCpu) in nanoseconds, or 0 when the clock does not read.
+// The clock counts only the time that a thread ran, so a preemption of a
+// thread moves no sample.
+template <::fixy::ClockSource_v Source>
+[[nodiscard]] std::uint64_t read_cpu_time_ns() noexcept {
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    auto const clock = ::fixy::time::mint_clock_reader<Source>(startup);
+    return clock.read(eff::testing::test().nondet)
+        .match([](auto reading) noexcept { return reading.peek(); },
+               [](os::Errno) noexcept { return std::uint64_t{0}; });
+}
+
+// The CPU time of the host since its start, in the ticks of /proc/stat: the
+// busy ticks of all CPUs, and all their ticks, the idle ones too.
+struct HostTicks {
+    std::uint64_t busy = 0;
+    std::uint64_t all = 0;
+};
+
+// The columns of the line of all CPUs that count the time of the host: user,
+// nice, system, idle, iowait, irq, softirq and steal.  The time of a guest,
+// in the columns after them, is part of user.  Idle and iowait are the time
+// with no work, as sample_host of utils/assay/loop/history.py counts it.
+constexpr std::size_t kHostColumns = 8;
+constexpr std::size_t kIdleColumn = 3;
+constexpr std::size_t kIowaitColumn = 4;
+
+// A tick of /proc/stat in nanoseconds: USER_HZ is 100 on each platform.
+constexpr std::uint64_t kHostTickNs = 10000000;
+
+// The ticks of the line of all CPUs, the first line of the text of
+// /proc/stat, or no value for a text with no such line or with a number that
+// is missing.  Complexity: linear in the line.
+[[nodiscard]] ::fixy::Option<HostTicks> host_ticks_of(::fixy::TextView text) noexcept {
+    constexpr ::fixy::TextView kName{"cpu "};
+    if (!::fixy::starts_with(text, kName)) return ::fixy::none;
+    ::fixy::TextView rest =
+        text.prefix_up_to(::fixy::find(text, '\n').value_or(text.size())).suffix_after(kName.size());
+    HostTicks ticks{};
+    for (std::size_t column = 0; column < kHostColumns; ++column) {
+        while (::fixy::starts_with(rest, ::fixy::TextView{" "})) {
+            rest = rest.suffix_after(1);
+        }
+        ::fixy::Option<std::uint64_t> const number = bench::detail::leading_number(rest);
+        if (number.is_none()) return ::fixy::none;
+        std::uint64_t const read = ::fixy::Option<std::uint64_t>{number}.value_or(0);
+        ticks.all += read;
+        if (column != kIdleColumn && column != kIowaitColumn) ticks.busy += read;
+        rest = rest.suffix_after(::fixy::find(rest, ' ').value_or(rest.size()));
+    }
+    return ::fixy::Option<HostTicks>::some(ticks);
+}
+
+// The use of the CPUs at a moment: the ticks of the host, and the CPU time of
+// this process in nanoseconds.
+struct HostUse {
+    HostTicks host{};
+    std::uint64_t own_ns = 0;
+};
+
+// The use of the CPUs now, or the end of the process when /proc/stat gives
+// no ticks: a calibration with no load of the host cannot tell whether its
+// rates of the shared caches are the rates of a quiet host.
+[[nodiscard]] HostUse read_host_use() noexcept {
+    ::fixy::FixedText<512> text{};
+    os::read_file(kTest.cap().io, kTest.cap().block, "/proc/stat", text).expect("a calibration reads /proc/stat");
+    return HostUse{.host = host_ticks_of(text.view()).expect("/proc/stat starts with the ticks of all CPUs"),
+                   .own_ns = read_cpu_time_ns<::fixy::ClockSource_v::ProcessCpu>()};
+}
+
+// The share of the CPU time of the host between two moments that the other
+// processes used, in thousandths: the busy ticks less the CPU time of this
+// process, over all ticks.  Two moments with no tick between them give no
+// value.
+[[nodiscard]] ::fixy::Option<HostLoad> load_between(HostUse const& before, HostUse const& after) noexcept {
+    std::uint64_t const all = ::fixy::saturating_sub(after.host.all, before.host.all);
+    if (all == 0) return ::fixy::none;
+    std::uint64_t const own = ::fixy::saturating_sub(after.own_ns, before.own_ns) / kHostTickNs;
+    std::uint64_t const others = ::fixy::saturating_sub(::fixy::saturating_sub(after.host.busy, before.host.busy), own);
+    std::uint64_t const share = (::fixy::strict_mul(others, std::uint64_t{host_load_most}) + all / 2) / all;
+    return ::fixy::Option<HostLoad>::some(
+        HostLoad{::fixy::saturating_narrow<std::uint16_t>(::fixy::min(share, std::uint64_t{host_load_most}))});
+}
+
+// The test of the load of the host for the check: two planted texts of
+// /proc/stat, between which the host was busy for 800 of 1800 ticks and this
+// process ran for 80 of them, give a load of 400, and a text with no line of
+// all CPUs or with a missing number gives no ticks.  A wrong load ends the
+// process.
+void check_host_load() noexcept {
+    HostUse const before{
+        .host = host_ticks_of("cpu  100 0 100 1000 50 0 0 0 7 0\ncpu0 9 9 9 9 9 9 9 9 9 9\n").expect("a whole line"),
+        .own_ns = 5 * kHostTickNs};
+    HostUse const after{
+        .host =
+            host_ticks_of("cpu  700 10 200 2000 50 20 10 60 9 0\ncpu0 9 9 9 9 9 9 9 9 9 9\n").expect("a whole line"),
+        .own_ns = 85 * kHostTickNs};
+    std::uint16_t const load =
+        load_between(before, after).map([](HostLoad held) noexcept { return held.raw(); }).value_or(0);
+    bool const is_refused = host_ticks_of("cpu  1 2 3\ncpu0 4 5 6 7 8 9\n").is_none()
+                         && host_ticks_of("cpu0 1 2 3 4 5 6 7 8\n").is_none() && load_between(after, after).is_none();
+    if (load != 400 || !is_refused) {
+        ::fixy::fatal("bench_host_calibrate: the planted ticks give a load of {} thousandths and not 400, or a text "
+                      "with no whole line of all CPUs gives ticks",
+                      load);
+    }
+    bench::print("bench_host_calibrate: the load of the host is the busy time of the other processes over all time\n");
+}
+
 // The ladder of each access pattern of the first core of the run, and the
 // load-to-use latency of its cache of level 1, on the calling thread, which
 // runs on that core.  Each ladder measures each power of two of the working
@@ -916,8 +1028,11 @@ constexpr std::uint64_t kDefaultLevel3Bytes = std::uint64_t{32} << 20;
 // reads the rate at its own set and no model of the levels.  A cache point
 // takes the clock of the core just after its samples (CoreClock::measure_now
 // of bench/bench_harness.h), and the ladder holds its rate in bytes for each
-// 1000 cycles.  The run prints each ladder in MB/s with the clock of each
-// cache point, and the time that the ladders took.  Complexity: the samples
+// 1000 cycles.  The profile takes the load of the host while the ladders
+// ran (HostLoad), because the other processes share the cache of level 3 and
+// the memory with the core.  The run prints each ladder in MB/s with the
+// clock of each cache point, the time that the ladders took and the load of
+// the host.  Complexity: the samples
 // of measure_point at each point of each ladder, and the chase.
 void measure_core_ladders(HostProfile& profile) noexcept {
     std::uint64_t level1_bytes = kDefaultLevel1Bytes;
@@ -929,6 +1044,7 @@ void measure_core_ladders(HostProfile& profile) noexcept {
     std::uint32_t const points = ladder_points_of(level3_bytes);
     std::uint32_t const cache_points = cache_points_of(level3_bytes, points);
     std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    HostUse const started_use = read_host_use();
     double slowest_clock = 1.0e9;
     double fastest_clock = 0.0;
     for (::fixy::Index<ladder_kind_count> const at : ::fixy::IndexRange<ladder_kind_count>{}) {
@@ -958,6 +1074,11 @@ void measure_core_ladders(HostProfile& profile) noexcept {
     bench::print("  the ladders took {} ms, and the core ran {} to {} cycles in a ns at the cache points\n",
                  (bench::detail::read_monotonic_ns() - started_ns) / 1000000, ::fixy::Fixed<3>{slowest_clock},
                  ::fixy::Fixed<3>{fastest_clock});
+    HostLoad const load =
+        load_between(started_use, read_host_use()).expect("the ladders take more than a tick of /proc/stat");
+    profile.add_calibration_load(load);
+    bench::print("  the other processes used {} % of the CPU time of the host during the ladders\n",
+                 ::fixy::Fixed<1>{static_cast<double>(load.raw()) / 10.0});
     Millicycles const latency = measure_load_to_use();
     profile.set_load_to_use(latency);
     bench::print("  load-to-use of the cache of level 1 of one core: {} cycles of the core\n",
@@ -1090,17 +1211,6 @@ struct alignas(256) InterferenceBlock {
 constexpr std::size_t kMultiplierRounds = std::size_t{1} << 23;
 constexpr std::size_t kCoRunRepeats = 3;
 
-// The CPU time of the calling thread in nanoseconds (CLOCK_THREAD_CPUTIME_ID),
-// or 0 when the clock does not read.  The clock counts only the time that the
-// thread ran, so a preemption of the thread moves no sample.
-[[nodiscard]] std::uint64_t read_thread_cpu_ns() noexcept {
-    ::fixy::InitLoadCtx const startup{eff::testing::init()};
-    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(startup);
-    return clock.read(eff::testing::test().nondet)
-        .match([](auto reading) noexcept { return reading.peek(); },
-               [](os::Errno) noexcept { return std::uint64_t{0}; });
-}
-
 // The CPU time of a loop bound on the multiplier of the core of the CPU:
 // eight chains of multiplies with no dependence between them, so the loop
 // fills the multiplier, and a second thread on the same core makes the loop
@@ -1109,7 +1219,7 @@ constexpr std::size_t kCoRunRepeats = 3;
                                            std::uint64_t target) noexcept {
     pin_to(cpu);
     arrive(arrivals, target);
-    std::uint64_t const started_ns = read_thread_cpu_ns();
+    std::uint64_t const started_ns = read_cpu_time_ns<::fixy::ClockSource_v::ThreadCpu>();
     ::fixy::FixedArray<std::uint64_t, 8> chains{1, 2, 3, 4, 5, 6, 7, 8};
     for (std::size_t round = 0; round < kMultiplierRounds; ++round) {
         for (::fixy::Index<8> const chain : ::foundation::core::IndexRange<8>{}) {
@@ -1117,7 +1227,7 @@ constexpr std::size_t kCoRunRepeats = 3;
         }
     }
     bench::do_not_optimize(chains);
-    return read_thread_cpu_ns() - started_ns;
+    return read_cpu_time_ns<::fixy::ClockSource_v::ThreadCpu>() - started_ns;
 }
 
 // The CPU time of one loop on the multiplier alone, over the CPU time of the
@@ -1366,6 +1476,7 @@ void check_placements() noexcept {
 int main() {
     if (is_check_run()) {
         check_placements();
+        check_host_load();
         return 0;
     }
     bench::elevate_priority();

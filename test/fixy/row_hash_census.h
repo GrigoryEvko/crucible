@@ -2667,6 +2667,8 @@ inline constexpr StatedZero kZeros[] = {
      "the tag of a rate in bytes for each 1000 cycles of a core: it holds no value and makes no claim"},
     {^^::fixy::topology::MillicyclesTag,
      "the tag of a latency in thousandths of a cycle of a core: it holds no value and makes no claim"},
+    {^^::fixy::topology::HostLoadTag,
+     "the tag of a share of the CPU time of a host in thousandths: it holds no value and makes no claim"},
     {^^::fixy::topology::RateLadder,
      "the rate of one core for one access pattern at each working set of a power of two, and the count of its "
      "points: a plain value that makes no claim"},

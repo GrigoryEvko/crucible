@@ -467,7 +467,8 @@ set_tests_properties(bench_host_calibrate_one_core PROPERTIES
   TIMEOUT 600
   ENVIRONMENT "CRUCIBLE_BENCH_JSON=0")
 # The test of the arithmetic of the calibration: the edge point of the L1
-# keeps the fastest of its placements.  It measures nothing.
+# keeps the fastest of its placements, and the load of the host comes from two
+# planted texts of /proc/stat.  It measures nothing.
 add_test(NAME bench_host_calibrate_check COMMAND bench_host_calibrate check)
 set_tests_properties(bench_host_calibrate_check PROPERTIES
   TIMEOUT 60
