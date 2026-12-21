@@ -98,7 +98,8 @@ CROSS_CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c,c++,lto", "--d
                    "--disable-libquadmath", "--disable-libssp", "--disable-libvtv")
 COMPILER = Path("usr") / "bin" / "g++-16p"
 # The install prefix of the patched GCC below the home directory, when the environment names none.  The name holds
-# the count of the patches, as the default of cmake/Toolchain-gcc16.cmake does.
+# the count of the patches that change the compiler of the host, as the default of cmake/Toolchain-gcc16.cmake does.
+# The patch 0014 changes only the BPF back end, so the compiler of the host is the same with it and without it.
 HOME_PREFIX = Path(".local") / "gcc16-patched-p13"
 # The time limit of one step of the build (run), in seconds.  With 8 jobs the build takes approximately 8 minutes,
 # but with one job on a slow host it can take some hours.
