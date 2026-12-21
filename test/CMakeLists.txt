@@ -198,6 +198,18 @@ crucible_script_test(NAME start_order_sections_self_test
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/start_order/check_start_order.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}
           --self-test)
 
+# ── The inline copies of the vessel boundary ─────────────────────────
+#
+# test/vessel_boundary/check_inline_copies.py refuses an inline function that
+# a vessel object and an archive of the base both hold, when its copies can
+# unwind in two ways.  The preset vessel runs the check (vessel_inline_copies
+# below).  The self-test compiles a probe with and with no exceptions, and the
+# check must refuse a cleanup and a copy of libstdc++ and accept a noexcept
+# copy.
+crucible_script_test(NAME vessel_inline_copies_self_test
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/vessel_boundary/check_inline_copies.py ${CMAKE_BINARY_DIR}
+          ${CMAKE_SOURCE_DIR} --self-test)
+
 # ── The timed windows of the bench harness ───────────────────────────
 #
 # The harness times a loop of calls of the body of a row.  A body that reads
@@ -6147,6 +6159,16 @@ if(TARGET crucible_torch_headers)
     set_tests_properties(test_vessel_record_unwind PROPERTIES DISABLED TRUE)
   endif()
   add_dependencies(crucible_vessel_tests test_vessel_record_unwind)
+
+  # test/vessel_boundary/check_inline_copies.py reads the objects of the
+  # vessel targets and the archives of the base.  A link of the vessel keeps
+  # one copy of an inline function that both sides hold.  So no copy runs a
+  # cleanup on a raise, which a copy with no exceptions would skip, and no
+  # function of libstdc++ has a copy on each side.
+  crucible_script_test(NAME vessel_inline_copies
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/vessel_boundary/check_inline_copies.py ${CMAKE_BINARY_DIR}
+            ${CMAKE_SOURCE_DIR})
+  set_tests_properties(vessel_inline_copies PROPERTIES LABELS vessel)
 endif()
 
 # The self-test of the parse reader.  Exit 3 (the pinned kit is absent) is a

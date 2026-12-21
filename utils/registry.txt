@@ -106,6 +106,7 @@ path test/shape/check_frames.py | a test of the frames of the entry blocks of th
 path test/shape/check_session_send.py | a test of the steady loop of a session send on a local handle, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_spsc_pop.py | a test of the steady loop of an empty pop of the SPSC ring, as a C++ test executable is.  It is outside the utils system
 path test/start_order/check_start_order.py | a test of the sections of the start functions of the base archives, one for each step of foundation/StartOrder.h, as a C++ test executable is.  It is outside the utils system
+path test/vessel_boundary/check_inline_copies.py | a test of the inline functions that a vessel object and a base archive both hold, which must unwind alike, as a C++ test executable is.  It is outside the utils system
 path utils/admitted-audit.txt | the audit table of the admitted list: one row for each admit row of the rule table and for each candidate of the plan
 path utils/assay/**/*.py | the modules of the package
 path utils/assay/loop/evidence/admitted-gates.txt | the admitted gates of the coverage runner of loop evidence, data beside its reader
