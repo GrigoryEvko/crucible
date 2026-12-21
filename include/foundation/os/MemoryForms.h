@@ -734,11 +734,15 @@ template <std::size_t Width>
 // bytes, of which one or more holds a difference.  Each unit shares only
 // equal bytes with the units before it when those hold no difference, so the
 // first set bit of the first unit with a difference is the first byte that
-// differs.
+// differs.  The search loads the four units again.  An empty asm hides the
+// two addresses from GCC first, so GCC keeps no load of the test of the four
+// units for the search: each load of the test then has one use, and GCC
+// folds it into the xor of the test, as the memcmp of glibc does.
 template <std::size_t Width>
 [[nodiscard, gnu::always_inline]] inline int first_difference_in_four_(unsigned char const* left,
                                                                        unsigned char const* right, std::size_t low,
                                                                        std::size_t high) noexcept {
+    asm("" : "+r"(left), "+r"(right));
     std::uint64_t mask = difference_mask_<Width>(left + low, right + low);
     if (mask != 0) return masked_difference_(left, right, low, mask);
     mask = difference_mask_<Width>(left + low + Width, right + low + Width);
@@ -842,11 +846,15 @@ template <std::size_t Width>
     if (size <= 16) return compare_short_(left, right, size);
     if (size <= 32) return compare_two_<16>(left, right, size);
 #endif
-    if (size <= 2 * width) return compare_two_<width>(left, right, size);
-    // The shorter class comes first in the code, so its path takes no jump.
+    // Each class falls through after its own test, so a class takes one more
+    // taken branch than the class before it, and the shortest classes take
+    // the fewest.
+    if (size <= 2 * width) [[likely]]
+        return compare_two_<width>(left, right, size);
     if (size <= 4 * width) [[likely]]
         return compare_four_<width>(left, right, size);
-    if (size <= 8 * width) return compare_eight_<width>(left, right, size);
+    if (size <= 8 * width) [[likely]]
+        return compare_eight_<width>(left, right, size);
     return compare_long_(left, right, size);
 }
 
