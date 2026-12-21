@@ -27,7 +27,12 @@
 //               The writes and the copies run two times: with plain stores,
 //               and with stores past the caches, which read no line first
 //               (foundation/os/MemoryLevel.h).  The profile records both, and
-//               the floor of each stream is the larger.
+//               the floor of each stream is the larger.  Each stream runs
+//               five rounds after a barrier of its threads, and the profile
+//               keeps the best round, because the load of the host only
+//               lowers a rate.  The run prints each round: its rate, the most
+//               steal of a core of the scope, and the most run delay of a
+//               thread, as loop bench reads them.
 //   wait        the time of one PAUSE on x86_64 (one YIELD on aarch64), and
 //               for each word arm that the core offers, the median wake
 //               latency of a handoff in one group that waits with the arm.
@@ -296,14 +301,86 @@ void pin_to(::fixy::CpuIndex cpu) noexcept {
     return groups;
 }
 
-// The times of the five streams of one thread, in nanoseconds.
-struct StreamTimes {
-    std::uint64_t read = 0;
-    std::uint64_t write = 0;
-    std::uint64_t copy = 0;
-    std::uint64_t write_past_caches = 0;
-    std::uint64_t copy_past_caches = 0;
+// The streams of the bandwidth, in the order of their runs.  Each stream runs
+// kRounds rounds of kPasses passes.  The load of the host only lowers a rate,
+// so the profile keeps the best round of each stream.
+enum class Stream : std::uint8_t {
+    Read,
+    Write,
+    Copy,
+    WritePastCaches,
+    CopyPastCaches,
 };
+inline constexpr std::size_t kStreamCount = 5;
+inline constexpr std::size_t kRounds = 5;
+inline constexpr ::fixy::FixedArray<Stream, kStreamCount> kStreams{Stream::Read, Stream::Write, Stream::Copy,
+                                                                   Stream::WritePastCaches, Stream::CopyPastCaches};
+inline constexpr ::fixy::FixedArray<::fixy::TextView, kStreamCount> kStreamNames{
+    "read", "write", "copy", "write past the caches", "copy past the caches"};
+using StreamSlot = ::fixy::Index<kStreamCount>;
+using RoundIndex = ::fixy::Index<kRounds>;
+
+// The nanoseconds of one tick of the steal column of /proc/stat (USER_HZ).
+inline constexpr std::uint64_t kTickNs = 10000000;
+
+// True for a stream that reads and writes each byte, whose traffic is two
+// times its bytes.
+[[nodiscard]] constexpr bool is_copy(Stream stream) noexcept {
+    return stream == Stream::Copy || stream == Stream::CopyPastCaches;
+}
+
+// The facts of one round of one stream over each thread: the time of the
+// slowest thread, the most steal of the core of a thread and the most run
+// delay of a thread, in nanoseconds.  Each thread folds its own values into
+// the maxima, so no thread writes a value that another thread writes.
+struct RoundMaxima {
+    ::fixy::Atomic<std::uint64_t> time_ns{0};
+    ::fixy::Atomic<std::uint64_t> steal_ns{0};
+    ::fixy::Atomic<std::uint64_t> delay_ns{0};
+};
+using StreamRounds = ::fixy::FixedArray<RoundMaxima, kRounds>;
+using Rounds = ::fixy::FixedArray<StreamRounds, kStreamCount>;
+
+// The run delay of the calling thread and the steal of its core so far, in
+// nanoseconds.
+struct ThreadFacts {
+    std::uint64_t steal_ns = 0;
+    std::uint64_t delay_ns = 0;
+};
+
+// The facts of the calling thread on the CPU at one reading, as loop bench
+// and its harness read them: the run delay from the schedstat of the thread,
+// and the steal of the core from the steal clock of the host when it loaded,
+// else from the ticks of /proc/stat.  A file that does not read gives 0, as
+// loop bench counts no steal for a core with no reading.
+[[nodiscard]] ThreadFacts read_thread_facts(bench::detail::PauseFiles const& files, ::fixy::CpuIndex cpu) noexcept {
+    ThreadFacts facts{};
+    ::fixy::FixedText<128> schedstat{};
+    if (bench::detail::read_proc_file_again(files.schedstat, schedstat).is_ok()) {
+        ::fixy::Option<bench::ThreadDelay> const delay = bench::detail::schedstat_of_text(schedstat.view());
+        facts.delay_ns = delay.match([](bench::ThreadDelay const& held) noexcept { return held.run_delay_ns; },
+                                     []() noexcept { return std::uint64_t{0}; });
+    }
+    std::uint32_t const number = std::uint32_t{cpu.raw()};
+    if (bench::detail::has_steal_clock(files)) {
+        ::fixy::FixedList<bench::ClockSteal, bench::kStealCores> clock{};
+        bench::detail::read_clock_steals(files, 0, clock);
+        for (bench::ClockSteal const& core : clock) {
+            if (core.cpu == number && core.is_whole) facts.steal_ns = core.ns;
+        }
+        return facts;
+    }
+    ::fixy::FixedText<bench::detail::kStatBytes> stat{};
+    if (bench::detail::read_proc_file_again(files.stat, stat).is_ok()) {
+        facts.steal_ns = bench::detail::steal_ticks_of_stat(stat.view(), number).value_or(0) * kTickNs;
+    }
+    return facts;
+}
+
+// One round of a stream over the buffers of a thread (defined after
+// run_streams).
+void run_round(Stream stream, ::fixy::HeapArray<os::MemoryLine> const& source,
+               ::fixy::HeapArray<os::MemoryLine>& target) noexcept;
 
 // Waits until each of count threads arrived at the barrier of a phase.
 void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexcept {
@@ -313,72 +390,98 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
     }
 }
 
-// The five streams of one thread on the CPU, over buffers of lines of its
-// own, each phase after a barrier of count threads.
-[[nodiscard]] StreamTimes run_streams(::fixy::CpuIndex cpu, std::size_t lines, ::fixy::Atomic<std::uint64_t>& arrivals,
-                                      std::uint64_t count) noexcept {
+// The rounds of each stream of one thread on the CPU, over buffers of lines
+// of its own, each round after a barrier of count threads.  The thread reads
+// its facts before and after the time of each round, and it folds the time,
+// the steal and the run delay of the round into rounds.  Complexity:
+// kStreamCount times kRounds rounds of kPasses passes over the buffers.
+void run_streams(::fixy::CpuIndex cpu, std::size_t lines, ::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t count,
+                 Rounds& rounds) noexcept {
     pin_to(cpu);
     ::fixy::HeapArray<os::MemoryLine> source =
         ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{lines}, os::MemoryLine{1});
     ::fixy::HeapArray<os::MemoryLine> target =
         ::fixy::mint_heap_array(kTest.cap().alloc, ::fixy::ElementCount{lines}, os::MemoryLine{});
-    StreamTimes times{};
-    arrive(arrivals, count);
-    std::uint64_t started_ns = bench::detail::read_monotonic_ns();
-    std::uint64_t sum = 0;
-    for (std::size_t pass = 0; pass < kPasses; ++pass) {
-        for (os::MemoryLine const& line : source.view()) {
-            for (std::uint64_t const word : line.words()) {
-                sum += word;
-            }
+    bench::detail::PauseFiles const files = bench::detail::open_pause_files();
+    std::uint64_t phase = 0;
+    for (StreamSlot const stream_slot : ::fixy::IndexRange<kStreamCount>{}) {
+        Stream const stream = kStreams.at(stream_slot);
+        for (RoundIndex const round : ::fixy::IndexRange<kRounds>{}) {
+            ++phase;
+            arrive(arrivals, phase * count);
+            ThreadFacts const before = read_thread_facts(files, cpu);
+            std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+            run_round(stream, source, target);
+            std::uint64_t const time_ns = bench::detail::read_monotonic_ns() - started_ns;
+            ThreadFacts const after = read_thread_facts(files, cpu);
+            rounds.with_element(stream_slot, [round, time_ns, &before, &after](StreamRounds& stream_rounds) noexcept {
+                stream_rounds.with_element(round, [time_ns, &before, &after](RoundMaxima& maxima) noexcept {
+                    static_cast<void>(maxima.time_ns.fetch_max_acq_rel(time_ns));
+                    static_cast<void>(maxima.steal_ns.fetch_max_acq_rel(after.steal_ns - before.steal_ns));
+                    static_cast<void>(maxima.delay_ns.fetch_max_acq_rel(after.delay_ns - before.delay_ns));
+                });
+            });
         }
     }
-    bench::do_not_optimize(sum);
-    times.read = bench::detail::read_monotonic_ns() - started_ns;
-    arrive(arrivals, 2 * count);
-    // The write and the copy streams are loops of this unit, as the read
-    // stream is, so they measure the host and not the memset or the memcpy
-    // of the program.  The unit compiles with -fno-tree-loop-distribute-
-    // patterns (bench/CMakeLists.txt), so GCC turns neither loop into a call
-    // of those symbols.
-    started_ns = bench::detail::read_monotonic_ns();
-    for (std::size_t pass = 0; pass < kPasses; ++pass) {
-        os::MemoryLine const pattern{pass};
-        target = ::fixy::with_mut(std::move(target), [&pattern](auto run) noexcept {
-            for (os::MemoryLine& line : run) {
-                line = pattern;
+    bench::do_not_optimize(target);
+}
+
+// One round of a stream over the buffers of a thread: kPasses passes.  The
+// write and the copy streams are loops of this unit, as the read stream is,
+// so they measure the host and not the memset or the memcpy of the program.
+// The unit compiles with -fno-tree-loop-distribute-patterns
+// (bench/CMakeLists.txt), so GCC turns no loop into a call of those symbols.
+// The run of each pass past the caches fences its stores at its end, inside
+// the time of the round.
+void run_round(Stream stream, ::fixy::HeapArray<os::MemoryLine> const& source,
+               ::fixy::HeapArray<os::MemoryLine>& target) noexcept {
+    if (stream == Stream::Read) {
+        std::uint64_t sum = 0;
+        for (std::size_t pass = 0; pass < kPasses; ++pass) {
+            for (os::MemoryLine const& line : source.view()) {
+                for (std::uint64_t const word : line.words()) {
+                    sum += word;
+                }
             }
-        });
+        }
+        bench::do_not_optimize(sum);
+        return;
     }
-    times.write = bench::detail::read_monotonic_ns() - started_ns;
-    arrive(arrivals, 3 * count);
-    started_ns = bench::detail::read_monotonic_ns();
-    for (std::size_t pass = 0; pass < kPasses; ++pass) {
-        target = ::fixy::with_mut(std::move(target), [&source](auto run) noexcept {
-            auto read = source.view().begin();
-            for (os::MemoryLine& line : run) {
-                line = *read;
-                ++read;
-            }
-        });
+    if (stream == Stream::Write) {
+        for (std::size_t pass = 0; pass < kPasses; ++pass) {
+            os::MemoryLine const pattern{pass};
+            target = ::fixy::with_mut(std::move(target), [&pattern](auto run) noexcept {
+                for (os::MemoryLine& line : run) {
+                    line = pattern;
+                }
+            });
+        }
+        return;
     }
-    times.copy = bench::detail::read_monotonic_ns() - started_ns;
-    arrive(arrivals, 4 * count);
-    // The same write and copy with stores past the caches.  The run of each
-    // pass fences its stores at its end, inside the time of the stream.
-    started_ns = bench::detail::read_monotonic_ns();
-    for (std::size_t pass = 0; pass < kPasses; ++pass) {
-        os::MemoryLine const pattern{pass + kPasses};
-        target = ::fixy::with_mut(std::move(target), [&pattern](auto run) noexcept {
-            os::PastCacheStores stores{};
-            for (os::MemoryLine& line : run) {
-                stores.store(line, pattern);
-            }
-        });
+    if (stream == Stream::Copy) {
+        for (std::size_t pass = 0; pass < kPasses; ++pass) {
+            target = ::fixy::with_mut(std::move(target), [&source](auto run) noexcept {
+                auto read = source.view().begin();
+                for (os::MemoryLine& line : run) {
+                    line = *read;
+                    ++read;
+                }
+            });
+        }
+        return;
     }
-    times.write_past_caches = bench::detail::read_monotonic_ns() - started_ns;
-    arrive(arrivals, 5 * count);
-    started_ns = bench::detail::read_monotonic_ns();
+    if (stream == Stream::WritePastCaches) {
+        for (std::size_t pass = 0; pass < kPasses; ++pass) {
+            os::MemoryLine const pattern{pass + kPasses};
+            target = ::fixy::with_mut(std::move(target), [&pattern](auto run) noexcept {
+                os::PastCacheStores stores{};
+                for (os::MemoryLine& line : run) {
+                    stores.store(line, pattern);
+                }
+            });
+        }
+        return;
+    }
     for (std::size_t pass = 0; pass < kPasses; ++pass) {
         target = ::fixy::with_mut(std::move(target), [&source](auto run) noexcept {
             os::PastCacheStores stores{};
@@ -389,9 +492,6 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
             }
         });
     }
-    times.copy_past_caches = bench::detail::read_monotonic_ns() - started_ns;
-    bench::do_not_optimize(target);
-    return times;
 }
 
 // The megabytes per second of the bytes over the time.
@@ -400,35 +500,51 @@ void arrive(::fixy::Atomic<std::uint64_t>& arrivals, std::uint64_t target) noexc
     return MegabytesPerSecond{::fixy::narrow<std::uint32_t>(bytes * 1000 / nanoseconds).value_or(0xFFFFFFFF)};
 }
 
+// The best rate of one stream over its rounds, of the bytes of each thread of
+// a round, and a line for each round: its rate, the most steal of a core and
+// the most run delay of a thread.  The slowest thread of a round gives the
+// time of the round.  Complexity: linear in kRounds.
+[[nodiscard]] MegabytesPerSecond best_rate_of(Rounds const& rounds, ::fixy::TextView scope, std::size_t stream_number,
+                                              std::uint64_t bytes) noexcept {
+    StreamSlot const stream_slot = StreamSlot::check(stream_number).expect("a stream of the list");
+    Stream const stream = kStreams.at(stream_slot);
+    ::fixy::TextView const name = kStreamNames.at(stream_slot);
+    std::uint64_t const traffic = is_copy(stream) ? 2 * bytes : bytes;
+    StreamRounds const& stream_rounds = rounds.at(stream_slot);
+    MegabytesPerSecond best{0};
+    for (RoundIndex const round : ::fixy::IndexRange<kRounds>{}) {
+        RoundMaxima const& maxima = stream_rounds.at(round);
+        MegabytesPerSecond const rate = rate_of(traffic, maxima.time_ns.load_acquire());
+        bench::print("  bandwidth {} {} round {}: {} MB/s, steal {} us, run delay {} us\n", scope, name, round.raw(),
+                     rate.raw(), maxima.steal_ns.load_acquire() / 1000, maxima.delay_ns.load_acquire() / 1000);
+        if (best.raw() < rate.raw()) best = rate;
+    }
+    bench::print("  bandwidth {} {} keeps {} MB/s\n", scope, name, best.raw());
+    return best;
+}
+
 // The bandwidth of one thread on each CPU of the list, each with its part of
-// kScopeBytes, at most kThreadBytes.  The slowest thread of each stream gives
-// the time of the stream.  Bound bounds the storage of the threads, and the
-// list gives their count, so a list of fewer CPUs measures the CPUs that it
-// holds, and the bandwidth states that count.  Complexity: one start and one
-// join for each CPU of the list.
+// kScopeBytes, at most kThreadBytes: the best round of each stream.  Bound
+// bounds the storage of the threads, and the list gives their count, so a
+// list of fewer CPUs measures the CPUs that it holds, and the bandwidth
+// states that count.  Complexity: one start and one join for each CPU of the
+// list.
 template <std::size_t Bound>
-[[nodiscard]] StreamBandwidth measure_threads(::fixy::FixedList<::fixy::CpuIndex, Bound> const& cpus) noexcept {
+[[nodiscard]] StreamBandwidth measure_threads(::fixy::TextView scope,
+                                              ::fixy::FixedList<::fixy::CpuIndex, Bound> const& cpus) noexcept {
     CRUCIBLE_PRE(cpus.size() > 0);
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
     std::size_t const count = cpus.size();
     std::size_t const lines = ::fixy::min(kScopeBytes / count, kThreadBytes) / sizeof(os::MemoryLine);
     ::fixy::Atomic<std::uint64_t> arrivals{0};
-    ::fixy::Atomic<std::uint64_t> slowest_read{0};
-    ::fixy::Atomic<std::uint64_t> slowest_write{0};
-    ::fixy::Atomic<std::uint64_t> slowest_copy{0};
-    ::fixy::Atomic<std::uint64_t> slowest_write_past_caches{0};
-    ::fixy::Atomic<std::uint64_t> slowest_copy_past_caches{0};
-    // Each thread folds its times into the maxima, so no thread writes a value
-    // that another thread writes.
-    auto const stream = [&arrivals, &slowest_read, &slowest_write, &slowest_copy, &slowest_write_past_caches,
-                         &slowest_copy_past_caches, cpus, lines, count](::fixy::thread::BesideIndex index) noexcept {
+    Rounds rounds{};
+    bench::detail::PauseFiles const files = bench::detail::open_pause_files();
+    bench::print("  bandwidth {}: the steal of a round comes from the {}\n", scope,
+                 bench::detail::has_steal_clock(files) ? ::fixy::TextView{"steal clock of the host"}
+                                                       : ::fixy::TextView{"steal ticks of /proc/stat"});
+    auto const stream = [&arrivals, &rounds, cpus, lines, count](::fixy::thread::BesideIndex index) noexcept {
         ::fixy::CpuIndex const cpu = *cpus.view().get(index.raw()).expect("a thread of each CPU of the list");
-        StreamTimes const times = run_streams(cpu, lines, arrivals, count);
-        static_cast<void>(slowest_read.fetch_max_acq_rel(times.read));
-        static_cast<void>(slowest_write.fetch_max_acq_rel(times.write));
-        static_cast<void>(slowest_copy.fetch_max_acq_rel(times.copy));
-        static_cast<void>(slowest_write_past_caches.fetch_max_acq_rel(times.write_past_caches));
-        static_cast<void>(slowest_copy_past_caches.fetch_max_acq_rel(times.copy_past_caches));
+        run_streams(cpu, lines, arrivals, count, rounds);
     };
     using Count = ::fixy::thread::BesideCount<Bound>;
     static_cast<void>(::fixy::thread::run_beside_each(ctx, ::fixy::thread::ThreadOptions{},
@@ -437,22 +553,23 @@ template <std::size_t Bound>
                           .expect("the threads of a stream start and join"));
     std::uint64_t const bytes = std::uint64_t{lines} * sizeof(os::MemoryLine) * count * kPasses;
     return StreamBandwidth{.threads = StreamThreads{::fixy::narrow<std::uint32_t>(count).value_or(0)},
-                           .read = rate_of(bytes, slowest_read.load_acquire()),
-                           .write = rate_of(bytes, slowest_write.load_acquire()),
-                           .copy = rate_of(2 * bytes, slowest_copy.load_acquire()),
-                           .write_past_caches = rate_of(bytes, slowest_write_past_caches.load_acquire()),
-                           .copy_past_caches = rate_of(2 * bytes, slowest_copy_past_caches.load_acquire())};
+                           .read = best_rate_of(rounds, scope, 0, bytes),
+                           .write = best_rate_of(rounds, scope, 1, bytes),
+                           .copy = best_rate_of(rounds, scope, 2, bytes),
+                           .write_past_caches = best_rate_of(rounds, scope, 3, bytes),
+                           .copy_past_caches = best_rate_of(rounds, scope, 4, bytes)};
 }
 
-// The bandwidth of the CPUs: one thread on each of the first CPUs of the
-// mask, at most most of them.  The mask holds a CPU.
-[[nodiscard]] StreamBandwidth measure_scope(AffinityMask const& cpus, std::size_t most) noexcept {
+// The bandwidth of the CPUs of a scope: one thread on each of the first CPUs
+// of the mask, at most most of them.  The mask holds a CPU.
+[[nodiscard]] StreamBandwidth measure_scope(::fixy::TextView scope, AffinityMask const& cpus,
+                                            std::size_t most) noexcept {
     CRUCIBLE_PRE(!cpus.is_empty());
     ::fixy::FixedList<::fixy::CpuIndex, kNodeThreads> list{};
     for (::fixy::CpuIndex const cpu : cpus) {
         if (list.size() == most || list.append(cpu).is_err()) break;
     }
-    return measure_threads(list);
+    return measure_threads(scope, list);
 }
 
 // The cores of the die of the CPU, or each core when the topology gives the
@@ -838,11 +955,14 @@ int main() {
     ::fixy::CpuIndex const first_core = cores.first().expect("the host has a CPU");
     profile.set_bandwidth(
         BandwidthScope::Core,
-        measure_scope(::foundation::algebra::lattices::mask_of_cpu(first_core).value_or(AffinityMask{}), 1));
-    profile.set_bandwidth(BandwidthScope::Die, measure_scope(die_cores_of(topology, cores, first_core), kDieThreads));
+        measure_scope(::fixy::TextView{"core"},
+                      ::foundation::algebra::lattices::mask_of_cpu(first_core).value_or(AffinityMask{}), 1));
+    profile.set_bandwidth(BandwidthScope::Die, measure_scope(::fixy::TextView{"die"},
+                                                             die_cores_of(topology, cores, first_core), kDieThreads));
     AffinityMask const node = AffinityLattice::meet(
         cores, topology.cores_on_node(topology.numa_node_of_cpu(first_core).value_or(NumaNodeId::constant<0>())));
-    profile.set_bandwidth(BandwidthScope::Node, measure_scope(node.is_empty() ? cores : node, kNodeThreads));
+    profile.set_bandwidth(BandwidthScope::Node,
+                          measure_scope(::fixy::TextView{"node"}, node.is_empty() ? cores : node, kNodeThreads));
 
     AffinityMask const& first_group = *groups.view().get(0).expect("the profile holds a group");
     ::fixy::Option<::fixy::CpuIndex> const partner = partner_in(topology, first_group, first_core);
