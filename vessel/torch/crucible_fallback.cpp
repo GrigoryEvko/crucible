@@ -1395,12 +1395,18 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // CRUCIBLE_HANDLE_FOREIGN_ERROR, and crucible_dispatch_last_error gives the
 // text to the caller.  The record paths of an op run under the dispatcher of
 // PyTorch, which catches the errors of PyTorch itself, so they need no catch.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[pytorch-reports-error]: PyTorch reports an error with a C++ exception, and a C entry gives a status")
+// The slot and its writer hold only base types, so only the reads of the text
+// of an exception and the catch stand in the region of the class ABI.
 namespace crucible::vessel {
 
 // The most bytes of the text of the slot.  The slot lives in the static TLS
 // of the library, whose limit is 256 bytes (the rule static-tls).
 inline constexpr std::size_t kForeignErrorBytes = 224;
+
+// The most characters of the text of an exception that a catch arm reads
+// before the zero of the text.  A text that passes it keeps its first
+// characters, and its full length reads as kForeignErrorTextBound + 1.
+inline constexpr ::fixy::ElementCount kForeignErrorTextBound{65536};
 
 // The last error of PyTorch on one thread: the first kForeignErrorBytes bytes
 // of its text, and the full length of the text that PyTorch gave.  Only the
@@ -1422,22 +1428,62 @@ namespace {
 
 using crucible::vessel::foreign_error;
 using crucible::vessel::ForeignErrorSlot;
+using crucible::vessel::kForeignErrorTextBound;
 
-// The text of an exception, which ends at its zero.
-[[nodiscard]] ::fixy::TextView text_of_exception(const char* text) noexcept {
-    return ::fixy::mint_foreign_text(text, ::fixy::ElementCount{__builtin_strlen(text)}).characters();
+// The text of an error, and the full length of the text that PyTorch gave.
+// A full length past the size of the text names a text that the read cut.
+struct ForeignErrorText {
+    ::fixy::TextView text{};
+    std::size_t full_length = 0;
+};
+
+// The error text of a text that no read cut.
+[[nodiscard]] constexpr ForeignErrorText make_whole_error_text(::fixy::TextView text) noexcept {
+    return ForeignErrorText{.text = text, .full_length = text.size()};
 }
 
 // Keeps the text of an error in the slot of the calling thread, cut to
 // kForeignErrorBytes bytes, with the full length of the text.  Linear in the
 // bytes that the slot keeps.
-void remember_foreign_error(::fixy::TextView text) noexcept {
+void remember_foreign_error(ForeignErrorText error) noexcept {
     ForeignErrorSlot& slot = foreign_error;
     slot.text.clear();
-    for (const char character : text) {
+    for (const char character : error.text) {
         if (slot.text.append(character).is_err()) break;
     }
-    slot.full_length = static_cast<uint32_t>(::fixy::min(text.size(), std::size_t{UINT32_MAX}));
+    slot.full_length = ::fixy::saturating_narrow<uint32_t>(error.full_length);
+}
+
+}  // namespace
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[pytorch-reports-error]: PyTorch reports an error with a C++ exception, and a C entry gives a status")
+namespace {
+
+// The text of an exception, which ends at its zero.  The door of a foreign C
+// text (mint_foreign_c_text of foundation/core/Region.h) reads at most
+// kForeignErrorTextBound characters and then one more.  A refusal proves that
+// the door read each of them and found no zero, so the first
+// kForeignErrorTextBound characters are a run that the read can keep.  Then
+// the full length is kForeignErrorTextBound + 1.  A null text, which no
+// exception of the standard library gives, reads as a fixed text.
+// Complexity: one read of each character up to the zero, at most
+// kForeignErrorTextBound + 1 reads.
+[[nodiscard]] ForeignErrorText text_of_exception(const char* text) noexcept {
+    const ::fixy::ForeignCText read = ::fixy::mint_foreign_c_text(text, kForeignErrorTextBound);
+    return read.match(
+        [](::fixy::Option<::fixy::ForeignText> const& found) noexcept {
+            return found.match(
+                [](::fixy::ForeignText const& characters) noexcept {
+                    return make_whole_error_text(characters.characters());
+                },
+                [] noexcept {
+                    return make_whole_error_text(::fixy::mint_static_text("an exception with a null text"));
+                });
+        },
+        [text](::fixy::ForeignCTextRefusal) noexcept {
+            return ForeignErrorText{.text = ::fixy::mint_foreign_text(text, kForeignErrorTextBound).characters(),
+                                    .full_length = kForeignErrorTextBound.raw() + 1};
+        });
 }
 
 // The status that body gives, or FOREIGN_ERROR when PyTorch raised an error
@@ -1451,7 +1497,8 @@ template <class Body>
     } catch (const std::exception& error) {
         remember_foreign_error(text_of_exception(error.what()));
     } catch (...) {
-        remember_foreign_error(::fixy::mint_static_text("an exception that is not a std::exception"));
+        remember_foreign_error(
+            make_whole_error_text(::fixy::mint_static_text("an exception that is not a std::exception")));
     }
     return CRUCIBLE_HANDLE_FOREIGN_ERROR;
 }

@@ -68,8 +68,9 @@ CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexc
 // The text of the last error of PyTorch on the calling thread, which an entry
 // gave as FOREIGN_ERROR.  The entry writes at most capacity - 1 bytes and a
 // zero, and out_length gets the full length of the text of PyTorch, so a
-// length above the bytes written shows a cut.  REFUSED for a null pointer or a
-// capacity of 0.
+// length above the bytes written shows a cut.  The library reads at most 65536
+// bytes of the text, so a longer text gives the length 65537.  REFUSED for a
+// null pointer or a capacity of 0.
 CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity, uint32_t* out_length) noexcept;
 // The open of a session (CrucibleSession of vessel_api.h) in one call: the
 // read of the eager word of the thread, the create of the Vigil under it, and
