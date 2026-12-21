@@ -1,3 +1,13 @@
+# ── Two libraries with no exceptions ─────────────────────────────────
+#
+# crucible_vessel and the level probe crucible_level include no header of
+# PyTorch, so their units take the -fno-exceptions and -fno-rtti of the root
+# CMakeLists.txt.  A raise that passes a frame with no exceptions runs no
+# cleanup of that frame, so neither library calls code that can raise.  Two
+# checks hold the fact.  The link of each library takes -z defs and names no
+# library of PyTorch or of Python, so a call into such a library does not
+# link.  The rule artifact-symbols reads both libraries in the vessel build,
+# and it refuses an import of libstdc++ that its ledger does not hold.
 add_library(crucible_vessel SHARED vessel_api.cpp level_note.cpp layout_note.cpp)
 target_link_libraries(crucible_vessel PRIVATE crucible)
 
@@ -154,6 +164,11 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         "${TORCH_DIR}/torch/include"
         "${TORCH_DIR}/torch/include/torch/csrc/api/include"
     )
+    # A unit that includes the headers of PyTorch keeps exceptions and RTTI,
+    # because PyTorch raises c10::Error through its API.  The options of an
+    # interface come after the -fno-exceptions -fno-rtti of the root
+    # CMakeLists.txt, and the later flag wins.
+    target_compile_options(crucible_torch_headers INTERFACE -fexceptions -frtti)
 
     # crucible is INTERFACE (header-only) — compiles into this target's ABI.
     # foundation is the sibling substrate's runtime: record_kernel.h binds the

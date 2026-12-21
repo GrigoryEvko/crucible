@@ -83,12 +83,13 @@ extern "C" {
 
 // Exception transparency for the C ABI boundary.  Every extern "C"
 // function is noexcept, because a throw across a C ABI is undefined
-// behavior.  If a callee of a thunk throws, the noexcept specification
-// calls std::terminate before the exception goes across the boundary.
-// The build has no -fno-exceptions.  Nothing in the tree throws, and
-// the rule artifact-symbols does that check on the crucible and foundation
-// artifacts, but not on this library.  The macro is empty
-// under a C compiler, because `noexcept` is C++-only syntax.
+// behavior.  A unit that includes the headers of PyTorch compiles with
+// exceptions, and there the noexcept specification calls std::terminate
+// before a raise of a callee goes across the boundary.  Each other unit,
+// such as vessel_api.cpp, compiles with no exceptions, and the head of
+// vessel/torch/CMakeLists.txt tells why no callee of such an entry raises.
+// The macro is empty under a C compiler, because `noexcept` is C++-only
+// syntax.
 #ifdef __cplusplus
 #define CRUCIBLE_VESSEL_NOEXCEPT noexcept
 #else

@@ -81,7 +81,15 @@ endfunction()
 # install command, and TARGET builds with no DEFINITION and with no SOURCE, so
 # the bench omits the rows of that reference.  Only the bench presets build
 # a bench, so the product links none of the code of a reference.
+#
+# With RAISES before the sources, the source of the reference raises a C++
+# exception, such as the pinned MPMCQueue of Erik Rigtorp on a capacity of
+# zero, and it does not compile with no exceptions.  TARGET then compiles with
+# -fexceptions, as a unit that includes PyTorch does.  Each timed op of a bench
+# is noexcept and calls only noexcept code, so the flag adds no landing pad to
+# a timed loop, and the archives of the base stay as the product builds them.
 function(crucible_bench_reference target tool definition)
+  cmake_parse_arguments(PARSE_ARGV 3 reference "RAISES" "" "")
   execute_process(
     COMMAND "${CRUCIBLE_PYTHON3}" -S "${CMAKE_SOURCE_DIR}/utils/bin/setup" install --print-bin "${tool}"
     RESULT_VARIABLE status
@@ -95,7 +103,10 @@ function(crucible_bench_reference target tool definition)
   endif()
   target_include_directories(${target} SYSTEM PRIVATE "${directory}")
   target_compile_definitions(${target} PRIVATE ${definition}=1)
-  target_sources(${target} PRIVATE ${ARGN})
+  target_sources(${target} PRIVATE ${reference_UNPARSED_ARGUMENTS})
+  if(reference_RAISES)
+    target_compile_options(${target} PRIVATE -fexceptions)
+  endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${directory}")
 endfunction()
 
@@ -157,7 +168,7 @@ crucible_bench(bench_parallel_pointwise CORES 9)
 # references of the two rings.
 crucible_bench(bench_thread_scaling CORES 9)
 crucible_bench_reference(bench_thread_scaling rigtorp-spscqueue CRUCIBLE_BENCH_RIGTORP_SPSC)
-crucible_bench_reference(bench_thread_scaling rigtorp-mpmcqueue CRUCIBLE_BENCH_RIGTORP_MPMC)
+crucible_bench_reference(bench_thread_scaling rigtorp-mpmcqueue CRUCIBLE_BENCH_RIGTORP_MPMC RAISES)
 crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBLE_BENCH_MOODYCAMEL)
 
 # ── The reference allocators of bench_alloc_scaling ──────────────────

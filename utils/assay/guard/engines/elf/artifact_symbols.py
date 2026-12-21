@@ -1,9 +1,10 @@
 """artifact-symbols — a library of the tree throws nothing, has no polymorphic type, and gets no new import.
 
 Two properties
-    -fno-exceptions and -fno-rtti are not in this build, and the opt-out
-    table of section III of misc/GUIDE.md tells why.  The properties of the two
-    flags hold all the same, and the artifact is the guarantee.  The rule
+    Each C++ unit compiles with -fno-exceptions and -fno-rtti, other than a
+    unit that includes the headers of PyTorch (section V of misc/GUIDE.md).
+    A flag reads only the units of the tree, so the artifact is the
+    guarantee of the two properties.  The rule
     reads each static library of the root CMakeLists.txt
     (assay.guard.engines.elf.runner, the build), and it refuses:
       throw     a reference to __cxa_throw, to __cxa_rethrow or to a throw

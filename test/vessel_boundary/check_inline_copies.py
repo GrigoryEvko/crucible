@@ -3,12 +3,14 @@
 usage: check_inline_copies.py BUILD_DIR SOURCE_ROOT [--self-test]
 
 The boundary
-    A vessel unit compiles with exceptions, because PyTorch raises through its
-    API, and the units of the archives of the base compile with no exceptions.
-    A vessel object and a member of an archive can each hold a copy of one
-    inline function, and a link keeps one of the two copies.  A raise from
+    A unit of the vessel that includes the headers of PyTorch compiles with
+    exceptions, because PyTorch raises through its API, and each other unit
+    compiles with no exceptions, such as the units of the archives of the
+    base.  A vessel object and a member of an archive can each hold a copy of
+    one inline function, and a link keeps one of the two copies.  A raise from
     PyTorch that passes through the copy with no exceptions runs no cleanup of
-    that copy.
+    that copy.  The check reads each object of the vessel targets, and an
+    object with no exceptions holds no exception table, so it adds no refusal.
 Refusals
     The check reads each object of VESSEL_OBJECTS and each member of the
     archives of the build root (lib*.a), and it refuses:

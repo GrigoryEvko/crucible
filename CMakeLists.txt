@@ -45,6 +45,20 @@ cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2 CACHE 2 CMAKEFILES 1 TOOLCHAINS 1
 # first target, so each target of each directory takes the flags.
 add_compile_options(-fno-var-tracking -fno-var-tracking-assignments)
 
+# No unit of the tree throws an exception or reads the type of an object at
+# run time, so each C++ unit compiles with no exceptions and no RTTI.  Then
+# no unit holds a landing pad, and no library holds a typeinfo or a call of
+# the unwinder.  A unit that includes the headers of PyTorch keeps both,
+# because PyTorch raises c10::Error through its API: the target
+# crucible_torch_headers of vessel/torch/CMakeLists.txt gives -fexceptions and
+# -frtti, and the later flag wins.  A test that stands for such a unit gives
+# them itself, such as test_core_window_stack_raise, and so does a bench whose
+# pinned reference raises (RAISES of crucible_bench_reference of
+# bench/CMakeLists.txt).  The test
+# vessel_inline_copies refuses an inline copy at that boundary that can unwind
+# in two ways.
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+
 # The compiler must have each fix in utils/toolchain/gcc/patches.  A configure
 # without cmake/Toolchain-gcc16.cmake takes the compiler that CMake finds,
 # for example the stock Fedora GCC 16.2.1 behind /usr/lib64/ccache/c++,

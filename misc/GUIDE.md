@@ -901,8 +901,8 @@ At the end of the migration, the families of §XXII replace each row of these ta
 
 | Feature | Ban via | Reason |
 |---|---|---|
-| Exceptions | **not a flag** — the rule `artifact-symbols` | `-fno-exceptions` is NOT in this build and never was. No code of the tree throws through `__cxa_throw`: error paths are a `fixy::Result` (`std::expected` in code that does not use the base yet) or a cold `[[noreturn]]` helper that calls `std::abort()` (§XII). The guard reads each static library of the tree, and it refuses a reference to `__cxa_throw` or `__cxa_rethrow`, also one that a library header makes. It admits a throw of `std::bad_alloc` or `std::bad_array_new_length`, and a row `throw` of `utils/ledgers/artifact-symbols.txt` admits the function of each other such throw, with its reason. Each throw helper of libstdc++, such as `std::__throw_length_error`, is a finding too. The base admits one only with a row `throw`, and each other library holds its helpers on a count that only falls (§XII) |
-| RTTI | **not a flag** — the rule `artifact-symbols` | `-fno-rtti` is NOT in this build either, and on this tree it is a no-op: zero `dynamic_cast`, zero `typeid`, zero `std::type_info`, and every `virtual` lives in a planning document. Dispatch is a `kind` enum plus `static_cast`. The guard checks that the artifact references no `__dynamic_cast` and defines no typeinfo or vtable, other than those of a class that a row `vtable` of `utils/ledgers/artifact-symbols.txt` admits: the `std::thread::_State_impl` classes that `std::jthread` uses |
+| Exceptions | `-fno-exceptions`, and the rule `artifact-symbols` | Each C++ unit compiles with `-fno-exceptions`, other than a unit that includes the headers of PyTorch (§V). No code of the tree throws through `__cxa_throw`: error paths are a `fixy::Result` (`std::expected` in code that does not use the base yet) or a cold `[[noreturn]]` helper that calls `std::abort()` (§XII). The guard reads each static library of the tree, and it refuses a reference to `__cxa_throw` or `__cxa_rethrow`, also one that a library header makes. It admits a throw of `std::bad_alloc` or `std::bad_array_new_length`, and a row `throw` of `utils/ledgers/artifact-symbols.txt` admits the function of each other such throw, with its reason. Each throw helper of libstdc++, such as `std::__throw_length_error`, is a finding too. The base admits one only with a row `throw`, and each other library holds its helpers on a count that only falls (§XII) |
+| RTTI | `-fno-rtti`, and the rule `artifact-symbols` | Each C++ unit compiles with `-fno-rtti`, other than a unit that includes the headers of PyTorch (§V). The tree holds zero `dynamic_cast`, zero `typeid`, zero `std::type_info`, and every `virtual` lives in a planning document. Dispatch is a `kind` enum plus `static_cast`. The guard checks that the artifact references no `__dynamic_cast` and defines no typeinfo or vtable, other than those of a class that a row `vtable` of `utils/ledgers/artifact-symbols.txt` admits: the `std::thread::_State_impl` classes that `std::jthread` uses |
 | Coroutines on hot path | discipline | Heap allocation, unpredictable latency |
 | `volatile` for concurrency | P1152R4 deprecated | `volatile` does not order; use `std::atomic` |
 | `[=]` capturing `this` | P0806R2 deprecated; `-Werror=deprecated-this-capture` | Lifetime footgun |
@@ -1006,20 +1006,28 @@ These C++26 library features are spec'd and the project will adopt them, but lib
 
 ### Common (every build)
 
-**Neither `-fno-exceptions` nor `-fno-rtti` is in this build.** Both were listed
-here as common flags and neither has ever been on a compile line. Measured
-2026-09-20: zero `__cxa_throw` references and zero typeinfo or vtable
-definitions in `libcrucible.a` in every preset. The rule `artifact-symbols`
-holds these facts on the artifact, where a throw that an instantiated library
-header gives is also visible. A container or a view of the standard library
-still throws inside libstdc++, through a throw helper such as
-`std::__throw_length_error`. The rule holds each such reference too (§XII).
-Adding the flags is the wrong repair; the opt-out table in §III says why for each.
+**Each C++ unit compiles with `-fno-exceptions` and `-fno-rtti`, other than a
+unit that includes the headers of PyTorch.** The root `CMakeLists.txt` gives
+the two flags. PyTorch raises `c10::Error` through its API, so the target
+`crucible_torch_headers` of `vessel/torch/CMakeLists.txt` gives `-fexceptions`
+and `-frtti` to each unit that includes its headers, and the later flag wins.
+A test that stands for such a unit gives the flags itself, and so does a bench
+whose pinned reference raises (`RAISES` of `crucible_bench_reference`).
+A raise that passes a frame with no exceptions runs no cleanup of that frame.
+So `libcrucible_vessel.so` and `libcrucible_level.so`, which include no header
+of PyTorch, call no code that can raise. The test `vessel_inline_copies`
+refuses an inline copy at the boundary that can unwind in two ways. A
+container or a view of the standard library still raises inside libstdc++,
+through a throw helper such as `std::__throw_length_error`. The rule
+`artifact-symbols` holds each such reference on the artifact, where a throw of
+an instantiated library header is also visible (§XII).
 
 ```
 -std=c++26                           C++26, with no GNU dialect
 -fcontracts                          P2900 contracts
 -freflection                         P2996 reflection
+-fno-exceptions                      no landing pad, no unwind call (not in a unit with PyTorch)
+-fno-rtti                            no typeinfo (not in a unit with PyTorch)
 -fno-strict-overflow                 signed overflow wraps (not in the ubsan-strict preset)
 -fno-delete-null-pointer-checks      the optimizer keeps each null check
 -ftrivial-auto-var-init=zero         P2795R5: zero fill of each uninitialized stack variable
@@ -2106,7 +2114,7 @@ CRUCIBLE_HOT void scan(
 
 ## XII. Error Handling and Debug Assertions
 
-No code of the tree throws through `__cxa_throw`. Not because a flag forbids it — `-fno-exceptions` is not in this build — but because every error path is one of the three tiers below. The ci_guard test `guard_artifact_symbols` (`guard check --rule artifact-symbols`, `utils/assay/guard/engines/elf/artifact_symbols.py`) reads each static library that the root `CMakeLists.txt` defines. It finds them in the code model of the CMake file API, so a new library joins with no edit. It fails when a library references `__cxa_throw` or `__cxa_rethrow` in a function that a link can keep. It admits a throw of `std::bad_alloc` or `std::bad_array_new_length`, and their two throw helpers, the failure of an allocation inside libstdc++, which ends the process as an exhausted memory does. A row `throw` of `utils/ledgers/artifact-symbols.txt` admits each other throw that a library header makes, with its reason. A container or a view of the standard library also throws inside libstdc++, through a throw helper: a function of the scope `std` with a name that starts with `__throw_`, such as `std::__throw_length_error`. In the base libraries foundation and fixy, each reference to a throw helper is a throw, and only a row `throw` with its reason admits it. Each other library holds a count of its references to each helper in one row of the ledger, the largest count of the builds, and the count can only fall. The test reads no shared library, no test executable and not the vessel. Three tiers of error response:
+No code of the tree throws through `__cxa_throw`. Each C++ unit other than a unit that includes the headers of PyTorch compiles with `-fno-exceptions` (§V), and every error path is one of the three tiers below. The ci_guard test `guard_artifact_symbols` (`guard check --rule artifact-symbols`, `utils/assay/guard/engines/elf/artifact_symbols.py`) reads each static library that the root `CMakeLists.txt` defines. It finds them in the code model of the CMake file API, so a new library joins with no edit. It fails when a library references `__cxa_throw` or `__cxa_rethrow` in a function that a link can keep. It admits a throw of `std::bad_alloc` or `std::bad_array_new_length`, and their two throw helpers, the failure of an allocation inside libstdc++, which ends the process as an exhausted memory does. A row `throw` of `utils/ledgers/artifact-symbols.txt` admits each other throw that a library header makes, with its reason. A container or a view of the standard library also throws inside libstdc++, through a throw helper: a function of the scope `std` with a name that starts with `__throw_`, such as `std::__throw_length_error`. In the base libraries foundation and fixy, each reference to a throw helper is a throw, and only a row `throw` with its reason admits it. Each other library holds a count of its references to each helper in one row of the ledger, the largest count of the builds, and the count can only fall. The test reads no shared library, no test executable and not the vessel. Three tiers of error response:
 
 | Class | Mechanism | Runtime cost | Example |
 |---|---|---|---|

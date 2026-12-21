@@ -954,11 +954,11 @@ foundation_neg_compile_test(neg_post_violated_at_consteval
 # regex gives the place and the specifier, the second the macro that replaces
 # it, and the last the reason.
 foundation_neg_compile_test(neg_contract_specifier_pre
-  "neg_contract_specifier_pre\\.cpp:9:[0-9]+: error: the .pre. contract specifier is not permitted in this tree"
+  "neg_contract_specifier_pre\\.cpp:13:[0-9]+: error: the .pre. contract specifier is not permitted in this tree"
   "write .CRUCIBLE_PRE\\(condition\\). of .foundation/contracts/Pre\\.h. as the first statement"
   "does not keep the contract specifier of a template in a header unit or in a precompiled header")
 foundation_neg_compile_test(neg_contract_specifier_post
-  "neg_contract_specifier_post\\.cpp:8:[0-9]+: error: the .post. contract specifier is not permitted in this tree"
+  "neg_contract_specifier_post\\.cpp:12:[0-9]+: error: the .post. contract specifier is not permitted in this tree"
   "write .CRUCIBLE_POST\\(result, condition\\). of .foundation/contracts/Post\\.h. before each return statement"
   "does not keep the contract specifier of a template in a header unit or in a precompiled header")
 foundation_neg_compile_test(neg_contract_specifier_template_member
