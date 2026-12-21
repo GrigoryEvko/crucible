@@ -28,12 +28,28 @@
 // value out of a buffer.  They look for a byte of the key pattern in the
 // buffer, because the consume state of a tracked wrapper is one more byte of
 // 0 or 1 beside the key.
+//
+// Holder in raw bytes
+// A HandoffSlot, a Lazy, a ProcessLazy and an Immortal keep a value in an array
+// of bytes, with no member of its type.  The end of a full slot and the end of
+// a Lazy end the value, so the Secret clears its bytes.  A ProcessLazy and an
+// Immortal never end their value, so the release door of their block clears it
+// (HoldsSecret of foundation/core/Zeroize.h).  The probe of such a holder reads
+// the pages of a PageBox after its end: the cache of the process keeps the
+// span mapped, and the test makes sure of that with the counts of the cache.
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <fixy/Qtt.h>
 #include <fixy/Secret.h>
+#include <fixy/handle/Once.h>
 #include <fixy/session/Classified.h>
 #include <foundation/Quarantine.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/alloc/PageOwners.h>
+#include <foundation/alloc/SpanCache.h>
+#include <foundation/core/HandoffSlot.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/core/Zeroize.h>
 
 #include <bit>
@@ -232,6 +248,103 @@ enum class AffineHazard : unsigned char {
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The context of the build of a lazy value and of the counts of the cache.
+constexpr auto kTest =
+    ::fixy::TestRunnerCtx{::foundation::effects::testing::test()}
+        .in_row<::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Div>>();
+
+// The holders that keep a Secret in raw bytes, each with a fill.  The one
+// filler of the slot is the class itself.
+class SlotHolder final {
+    struct Role final {};
+
+public:
+    static constexpr ::fixy::TextView name{"HandoffSlot of a Secret"};
+    ::foundation::core::HandoffSlot<SecretKind::Carrier, SlotHolder, Role> slot{};
+
+    void fill() noexcept {
+        slot.fill(::foundation::SoleWriterProof<SlotHolder, Role>{}, SecretKind::make())
+            .expect_none("the slot of the probe is empty before its fill");
+    }
+};
+
+struct LazyHolder final {
+    static constexpr ::fixy::TextView name{"Lazy of a Secret"};
+    ::fixy::handle::Lazy<SecretKind::Carrier> lazy{};
+
+    void fill() noexcept {
+        static_cast<void>(lazy.get_or_init(kTest, []() noexcept { return SecretKind::make(); }));
+    }
+};
+
+struct ProcessLazyHolder final {
+    static constexpr ::fixy::TextView name{"ProcessLazy of a Secret"};
+    ::fixy::handle::ProcessLazy<SecretKind::Carrier> lazy{};
+
+    void fill() noexcept {
+        static_cast<void>(lazy.get_or_init(kTest, []() noexcept { return SecretKind::make(); }));
+    }
+};
+
+struct ImmortalHolder final {
+    static constexpr ::fixy::TextView name{"Immortal of a Secret"};
+    ::foundation::core::Immortal<SecretKind::Carrier> immortal{};
+
+    void fill() noexcept { static_cast<void>(immortal.fill(SecretKind::make())); }
+};
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[secret-holder-leaves]: a holder of a secret in raw bytes leaves no byte of it in its storage after its end")
+// True when the bytes hold the first and the second byte of the key pattern
+// side by side.  A holder also keeps a state word and the address of its value,
+// so one byte at or above the pattern tells nothing.
+[[nodiscard]] bool holds_pattern(volatile unsigned char const* bytes, std::size_t count) noexcept {
+    for (std::size_t index = 0; index + 1 < count; ++index) {
+        if (bytes[index] == kFirstPatternByte && bytes[index + 1] == kFirstPatternByte + 1) return true;
+    }
+    return false;
+}
+
+// The buffer of a holder that ends its value: 1 when no byte of the key stays
+// after the end, 0 when one stays, and 2 when the buffer did not hold the key.
+template <class Holder>
+[[nodiscard]] int buffer_after_end() noexcept {
+    alignas(Holder) unsigned char storage[sizeof(Holder)] = {};
+    Holder* const holder = ::new(static_cast<void*>(storage)) Holder();
+    holder->fill();
+    if (!holds_pattern(storage, sizeof(Holder))) return 2;
+    holder->~Holder();
+    return holds_pattern(storage, sizeof(Holder)) ? 0 : 1;
+}
+
+// The pages of a holder that never ends its value, after the end of the box
+// that owns them: the results of buffer_after_end, and 3 when the cache of the
+// process does not hold the span, so its pages are not there to read.
+template <class Holder>
+[[nodiscard]] int pages_after_release() noexcept {
+    namespace alloc = ::foundation::alloc;
+    std::size_t const held = alloc::released_span_counts(kTest).held;
+    unsigned char const* pages = nullptr;
+    {
+        alloc::PageBox<Holder> box =
+            alloc::mint_page_box<Holder>(::foundation::effects::testing::test().alloc,
+                                         ::foundation::os::ReserveAlignment::page, alloc::value_init_build<Holder>)
+                .expect("the host gives the pages of one holder");
+        box->fill();
+        pages = static_cast<unsigned char const*>(static_cast<void const*>(&*box));
+        if (!holds_pattern(pages, sizeof(Holder))) return 2;
+    }
+    if (alloc::released_span_counts(kTest).held != held + 1) return 3;
+    return holds_pattern(pages, sizeof(Holder)) ? 0 : 1;
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+void check_holder(int after_end, ::fixy::TextView name) noexcept {
+    ::fixy::report(::fixy::Sink::Err, "[{}]\n", name);
+    expect(after_end != 2, "the storage of the holder holds the secret before the end");
+    expect(after_end != 3, "the cache of the process holds the span of the holder after the end");
+    expect(after_end != 0, "the storage of the holder holds no byte of the secret after the end");
+}
+
 // The facts of one transform of a Secret in a buffer of bytes.
 struct TransformFacts {
     bool is_payload = false;
@@ -349,6 +462,10 @@ int main() {
     int const affine_end = affine_after(AffineHazard::end);
     expect(affine_end != 2, "the buffer of a Secret of an Affine holds the key before its end");
     expect(affine_end == 1, "a Secret of an Affine holds no byte of the key after its end");
+    check_holder(buffer_after_end<SlotHolder>(), SlotHolder::name);
+    check_holder(buffer_after_end<LazyHolder>(), LazyHolder::name);
+    check_holder(pages_after_release<ProcessLazyHolder>(), ProcessLazyHolder::name);
+    check_holder(pages_after_release<ImmortalHolder>(), ImmortalHolder::name);
     if (failures != 0) {
         ::fixy::report(::fixy::Sink::Err, "test_secret_carrier_zeroize: {} failed\n", failures);
         return 1;

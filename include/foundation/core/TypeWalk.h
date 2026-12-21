@@ -349,6 +349,19 @@ public:
         return HeldRun{std::meta::extract<TypeParts const&>(kept_held_parts_of(node.type)), 0};
     }
 
+    // True when a base or a member of the class of the node holds raw words
+    // (holds_raw_words of TypeParts), also for a borrow and an owner, whose
+    // kept parts read no member.  A closure states no type argument, so its
+    // captures tell what it holds.  Only a borrow and an owner read their kept
+    // held parts here, so the read makes no second kept variable of another
+    // class.
+    [[nodiscard]] consteval bool holds_raw_words(WalkNode const& node) {
+        if (!is_class_or_union_(node.type) || is_closure_class_(node.type)) return false;
+        TypeParts const& parts = kept_parts_(node);
+        if (!parts.hides_members) return parts.holds_raw_words;
+        return std::meta::extract<TypeParts const&>(kept_held_parts_of(node.type)).holds_raw_words;
+    }
+
     // The bases and the members of the class of the node by the one step of
     // foundation/reflect/TypeComponents.h, each member of a leaf type too.  A
     // predicate that judges the direct members alone reads them here, because
@@ -600,6 +613,50 @@ template <class Predicate, class... Given>
 [[nodiscard]] consteval bool is_clear_named_root_(std::meta::info root, WalkRegion region) {
     KeptTests tests = KeptTests::named<Predicate, Given...>();
     return ::foundation::core::detail::is_clear_root_(Predicate{std::meta::dealias(^^Given)...}, root, region, tests);
+}
+
+// What the list of the held values of a class does with a plain part: a class
+// whose parts at each depth are values, with no borrow, no owner and no secret
+// (foundation/core/TypeParts.h).  A predicate that asks for one of those skips
+// it, and a predicate that reads the places of the members lists it.
+enum class PlainPartRule : unsigned char {
+    lists,
+    skips,
+};
+
+// Lists, in the region of the node, each value that the class of the node
+// holds in its own bytes: each base, each member, and each element that the
+// bytes of the class can hold with no member that names it, such as the value
+// of a HandoffSlot (holds_raw_words of TypeParts).  The rule tells whether the
+// list takes a plain part.
+// So an owner names its elements in one way for each predicate: by a member of
+// their type, as the union of a FixedList does, or by its type arguments.  The
+// marks by_arguments and payload_cell of foundation/Transfer.h tell which
+// arguments are elements, and each other class gives all of them.  A class with
+// raw words that names no element stops the build when the walk reads its parts
+// (refuse_unstated_raw_words_ of foundation/core/TypeParts.h).  A reference and
+// a tag, which is an incomplete class, hold no value.
+consteval void list_held_values_(TypeWalk& walk, WalkNode const& node, PlainPartRule rule) {
+    HeldRun const held = walk.held_parts(node);
+    for (std::size_t index = 0; index < held.size(); ++index) {
+        TypePart const part = held[index];
+        if (part.has(PartFact::was_reference)) continue;
+        if (rule == PlainPartRule::skips && part.has(PartFact::is_plain)) continue;
+        walk.push_held(part, node.region);
+    }
+    if (!walk.holds_raw_words(node)) return;
+    TypeParts const parts = walk.open(node);
+    PartRun const run = parts.run();
+    bool const is_payload_cell =
+        ::foundation::reflect::carries_annotation(node.type, ^^::foundation::transfer::payload_cell);
+    for (std::size_t index = 0; index < parts.argument_count; ++index) {
+        TypePart const argument = run[index];
+        if (argument.has(PartFact::was_reference)) continue;
+        if (parts.states_by_arguments && !argument.has(PartFact::is_owned)) continue;
+        if (is_payload_cell && !argument.has(PartFact::is_first)) continue;
+        WalkNode const reached = reached_node_(argument.type, node.region);
+        if (!is_class_or_union_(reached.type) || reached.may_read) walk.push(reached);
+    }
 }
 
 // The mark of a class template of the base with two type arguments, whose

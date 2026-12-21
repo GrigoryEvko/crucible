@@ -42,10 +42,10 @@
 //   reference to one is a part, because an object with such a member borrows
 //   its target.  A part that the class holds by value and that is plain holds a
 //   borrow at no depth.  A plain class gives each object of it only values: no
-//   pointer to an object, no reference, no mark of a borrow or of an owner, and
-//   no raw storage that a type argument can fill.  A class holds each part by
-//   value, so the read of a part that it holds by value ends with the depth of
-//   the class.
+//   pointer to an object, no reference, no mark of a borrow, of an owner or of a
+//   secret, and no raw storage that a type argument can fill.  A class holds
+//   each part by value, so the read of a part that it holds by value ends with
+//   the depth of the class.
 
 #include <foundation/Brand.h>
 #include <foundation/Transfer.h>
@@ -300,6 +300,11 @@ struct TypeParts {
     // whose parts end with each member class of its family.  Such a class is
     // no plain class.
     bool states_class_family = false;
+    // A class that states secret_payload{} of foundation/core/Equatable.h.
+    // Such a class is no plain class, so a plain class holds no secret at a
+    // depth, and the walk of HoldsSecret (foundation/core/Zeroize.h) reads no
+    // plain class.
+    bool states_secret = false;
     bool is_plain = false;
 
     // The parts in their order.  The parts of a class with more than
@@ -912,8 +917,8 @@ consteval void check_refers_number_statement_(std::meta::info type) {
 // Reads the marks of the class that a walk reads: is_borrow, borrow_target
 // and gives_const_access, is_storage_owner and the marks of an owner, the key
 // mark, keeps_own_borrows, filled_by_frame, refers_static, is_share, the
-// statement of synchronized_by_proof, owner_brand, states_stated_address and
-// states_class_family.
+// statement of synchronized_by_proof, owner_brand, states_stated_address,
+// states_class_family and states_secret.
 consteval void read_marks_(TypeParts& parts, std::meta::info type) {
     namespace tr = ::foundation::transfer;
     bool states_owner = false;
@@ -960,6 +965,8 @@ consteval void read_marks_(TypeParts& parts, std::meta::info type) {
             states_address = true;
         } else if (mark == ^^family_base) {
             parts.states_class_family = true;
+        } else if (mark == ^^secret_payload) {
+            parts.states_secret = true;
         }
     }
     if (parts.is_borrow) {
@@ -1679,7 +1686,7 @@ consteval void list_parts_(TypeParts& parts, PartList<Room>& list, std::meta::in
     // walk that reaches it runs the check of the mark.
     parts.is_plain = has_plain_bases && has_plain_members && !parts.is_unreadable && !parts.hides_members
                   && (!parts.holds_bytes || parts.argument_count == 0) && !parts.states_synchronized_by_proof
-                  && !parts.states_class_family;
+                  && !parts.states_class_family && !parts.states_secret;
 }
 
 template <std::size_t Room, PartRead Read>

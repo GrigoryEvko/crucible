@@ -376,6 +376,15 @@ void test_copy_of_array() {
 // each byte of its elements with the kept clear before the storage goes back.
 struct[[= ::foundation::core::secret_payload{}]] SecretWord final {
     std::uint64_t value = 0;
+
+    constexpr explicit SecretWord(std::uint64_t word) noexcept : value{word} {}
+    SecretWord(SecretWord const&) = delete("a secret has one holder");
+    SecretWord& operator=(SecretWord const&) = delete("a secret has one holder");
+    constexpr SecretWord(SecretWord&& other) noexcept : value{other.value} {
+        ::foundation::core::zeroize_bytes(other.value);
+    }
+    SecretWord& operator=(SecretWord&&) = delete("the word is built once");
+    constexpr ~SecretWord() { ::foundation::core::zeroize_bytes(value); }
 };
 
 // The end of a full, a moved-from and an empty array of a secret element
@@ -385,14 +394,15 @@ struct[[= ::foundation::core::secret_payload{}]] SecretWord final {
 void test_secret_elements_end() {
     static_assert(::foundation::core::HoldsSecret<SecretWord>);
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    constexpr auto word_at = [](std::size_t position) noexcept { return SecretWord{std::uint64_t{position} + 41}; };
     {
-        HeapArray<SecretWord> const full =
-            mint_heap_array(alloc, ::foundation::core::HeapCount<SecretWord>::constant<9>(), SecretWord{.value = 41});
+        HeapArray<SecretWord> const full = ::foundation::core::mint_heap_array_with<SecretWord>(
+            alloc, ::foundation::core::HeapCount<SecretWord>::constant<9>(), word_at);
         CRUCIBLE_FATAL_INVARIANT(full.size() == 9);
     }
     {
-        HeapArray<SecretWord> source =
-            mint_heap_array(alloc, ::foundation::core::HeapCount<SecretWord>::constant<3>(), SecretWord{.value = 5});
+        HeapArray<SecretWord> source = ::foundation::core::mint_heap_array_with<SecretWord>(
+            alloc, ::foundation::core::HeapCount<SecretWord>::constant<3>(), word_at);
         HeapArray<SecretWord> const taker = std::move(source);
         CRUCIBLE_FATAL_INVARIANT(taker.size() == 3);
     }

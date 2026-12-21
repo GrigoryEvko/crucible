@@ -3913,6 +3913,16 @@ foundation_neg_compile_test(neg_core_equal_parts_outside_base
 foundation_neg_compile_test(neg_core_quantity_float_equality
   "no match for .operator==. \\(operand types are .Seconds. \\{aka .foundation::core::Quantity<foundation::core::unit::Second, double>.\\}"
   "the expression .!\\(Float<Rep>\\) \\[with Rep = double\\]. evaluated to .false.")
+# The secret rule: a value and an element that hold a secret have no equal and
+# no order, also with an own == or <=>, and the refusal names ct::eq.  A class
+# of a secret with a trivial copy stops the build at the first walk.
+foundation_neg_compile_test(neg_core_equal_secret_value
+  "use of deleted function .void foundation::core::equal\\(const T&, const T&\\) \\[with T = Key\\]."
+  "compare the bytes of the two secrets with ct::eq of foundation/core/ConstantTime\\.h")
+foundation_neg_compile_test(neg_core_secret_payload_trivial_copy
+  "constexpr message: secret_payload: a class carries the annotation secret_payload and has a trivial copy"
+  "constexpr message: Key"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 
 foundation_neg_compile_test(neg_core_record_reference_part
   "template constraint failure for .template<class ... Ts>  requires \\(... && RecordElement<Ts>\\) struct foundation::core::Record."

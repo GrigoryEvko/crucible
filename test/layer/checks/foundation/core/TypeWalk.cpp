@@ -13,6 +13,8 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DataAddress.h>
 #include <foundation/core/Frame.h>
+#include <foundation/core/HandoffSlot.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/core/Link.h>
 #include <foundation/core/List.h>
 #include <foundation/core/OneOf.h>
@@ -983,6 +985,49 @@ static_assert(class_that_stops<HoldsNeedle>() == std::meta::info{} && class_that
 static_assert(kept_walk_v<ReadsEachMember, WalkRegion::first, DeclaredOnly>);
 static_assert(!is_clear_named_root_<ReadsEachMember>(^^HoldsShowsNoState, WalkRegion::first));
 static_assert(is_clear_named_root_<ReadsEachMember>(^^HoldsNeedle, WalkRegion::first));
+
+// The values that a class holds in its own bytes: a member, a base, the element
+// of an array and of a union, and the value of a class that keeps it in an array
+// of bytes.  A pointer and a reference hold none.
+struct HoldsNeedleValue {
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        if (node.type == ^^Needle) return true;
+        if (std::meta::is_array_type(node.type)) {
+            walk.push_reached(std::meta::remove_all_extents(node.type), node.region);
+        } else if (is_class_or_union_(node.type)) {
+            list_held_values_(walk, node, PlainPartRule::lists);
+        }
+        return false;
+    }
+};
+template <class Root>
+inline constexpr bool holds_needle_value = !is_clear_named_root_<HoldsNeedleValue>(^^Root, WalkRegion::first);
+// The rule skips leaves a plain part out: Needle and Holds<Needle> are plain
+// classes, and a class that states secret_payload is none.
+struct HoldsSecretMark {
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        if (!is_class_or_union_(node.type)) return false;
+        if (node.type == ^^Needle || ::foundation::reflect::carries_annotation(node.type, ^^secret_payload))
+            return true;
+        list_held_values_(walk, node, PlainPartRule::skips);
+        return false;
+    }
+};
+struct[[= secret_payload{}]] MarkedNeedle {
+    int value = 0;
+};
+static_assert(is_clear_named_root_<HoldsSecretMark>(^^Holds<Holds<Needle>>, WalkRegion::first));
+static_assert(!is_clear_named_root_<HoldsSecretMark>(^^Holds<Holds<MarkedNeedle>>, WalkRegion::first));
+static_assert(!is_clear_named_root_<HoldsSecretMark>(^^Immortal<MarkedNeedle>, WalkRegion::first));
+class SlotRole final {};
+static_assert(holds_needle_value<Holds<Needle>> && holds_needle_value<Holds<Holds<Needle>[2]>>);
+static_assert(holds_needle_value<FixedArray<Needle, 2>> && holds_needle_value<FixedList<Needle, 2>>);
+static_assert(holds_needle_value<Option<Needle>> && holds_needle_value<OneOf<Other, Needle>>);
+static_assert(holds_needle_value<HandoffSlot<Needle, Other, SlotRole>> && holds_needle_value<Immortal<Needle>>);
+static_assert(!holds_needle_value<Holds<Needle*>> && !holds_needle_value<Holds<Needle&>>);
+static_assert(!holds_needle_value<Box<Needle>> && !holds_needle_value<Immortal<Other>>);
+// The owner that a payload_cell names beside its value is no value of the cell.
+static_assert(!holds_needle_value<HandoffSlot<Other, Needle, SlotRole>>);
 
 }  // namespace detail::type_walk_checks
 

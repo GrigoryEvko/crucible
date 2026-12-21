@@ -56,6 +56,17 @@ static_assert(is_plain<Scalars>() && is_plain<PlainBase>() && is_plain<PlainWrap
 static_assert(is_plain<Counter<int>>() && is_plain<Counter<UndeclaredTag>>() && is_plain<FixedList<int, 3>>());
 static_assert(is_plain<FixedArray<unsigned char, 7>>() && is_plain<FixedArray<Scalars, 3>>());
 
+// A class of a secret is not plain, and neither is a class that holds one at a
+// depth, so a walk that skips a plain class misses no secret.
+struct[[= secret_payload{}]] MarkedKey {
+    unsigned long word = 0;
+};
+struct HoldsMarkedKey {
+    FixedArray<MarkedKey, 2> keys{};
+};
+static_assert(type_parts_v<MarkedKey>.states_secret && !type_parts_v<Scalars>.states_secret);
+static_assert(!is_plain<MarkedKey>() && !is_plain<HoldsMarkedKey>() && is_plain<Counter<MarkedKey>>());
+
 // A reference to a class or to a scalar, a borrow, an owner, raw storage that a
 // type argument can fill, and a class that holds one of them by value are not
 // plain.  A reference to a scalar is a part.

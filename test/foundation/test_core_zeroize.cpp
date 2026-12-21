@@ -104,10 +104,24 @@ constexpr std::size_t kBlockBytes = 4096;
 // the block goes back (heap_release_of_ of foundation/core/Heap.h).  A read
 // of a free block is no read that a test can make, so the test runs the clear
 // on each end under the sanitizers, and the kept clear itself is the clear of
-// zeroize_range above.
+// zeroize_range above.  The test of the secret carriers in test/fixy reads the
+// pages of a holder after its release.
 struct[[= core::secret_payload{}]] SecretWords final {
     std::uint64_t first = 0;
     std::uint64_t second = 0;
+
+    constexpr SecretWords(std::uint64_t left, std::uint64_t right) noexcept : first{left}, second{right} {}
+    SecretWords(SecretWords const&) = delete("a secret has one holder");
+    SecretWords& operator=(SecretWords const&) = delete("a secret has one holder");
+    constexpr SecretWords(SecretWords&& other) noexcept : first{other.first}, second{other.second} { other.clear(); }
+    SecretWords& operator=(SecretWords&&) = delete("the record is built once");
+    constexpr ~SecretWords() { clear(); }
+
+private:
+    constexpr void clear() noexcept {
+        core::zeroize_bytes(first);
+        core::zeroize_bytes(second);
+    }
 };
 
 [[nodiscard]] int check_secret_boxes() noexcept {

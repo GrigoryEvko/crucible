@@ -418,6 +418,47 @@ static_assert(!EqualsByBytes<Padded> && !EqualsByBytes<WithEmptyByte> && !Equals
 static_assert(EqualsByBytes<WithEmptyNoAddress>);
 static_assert(!detail::equals_by_bytes_at(^^WithFloat, 0));
 
+// The secret rule: a class of a secret with its own == and <=>, a class that
+// holds one and has its own operators, and a class that takes its operations
+// from its parts are no types of the family.  An Option of a secret is none
+// either, because its == asks for an Equatable payload.
+struct[[= secret_payload{}]] SecretWord {
+    std::uint64_t word = 0;
+
+    constexpr SecretWord() noexcept = default;
+    SecretWord(SecretWord const&) = delete;
+    SecretWord& operator=(SecretWord const&) = delete;
+    constexpr SecretWord(SecretWord&& other) noexcept : word{other.word} { other.word = 0; }
+    constexpr SecretWord& operator=(SecretWord&& other) noexcept {
+        word = other.word;
+        other.word = 0;
+        return *this;
+    }
+    constexpr ~SecretWord() { word = 0; }
+
+    constexpr bool operator==(SecretWord const& other) const noexcept { return word == other.word; }
+    constexpr std::strong_ordering operator<=>(SecretWord const& other) const noexcept { return word <=> other.word; }
+};
+struct HoldsSecretWord {
+    std::uint32_t count = 0;
+    SecretWord key{};
+    constexpr bool operator==(HoldsSecretWord const& other) const noexcept { return key == other.key; }
+    constexpr std::strong_ordering operator<=>(HoldsSecretWord const& other) const noexcept {
+        return key <=> other.key;
+    }
+};
+struct[[= derive_protocol{}]] DerivesFromSecretWord {
+    std::uint32_t count = 0;
+    SecretWord key{};
+};
+static_assert(HasOwnEquality<SecretWord> && HasOwnStrongOrder<SecretWord>);
+static_assert(!Equatable<SecretWord> && !Orderable<SecretWord>);
+static_assert(!Equatable<HoldsSecretWord> && !Orderable<HoldsSecretWord>);
+static_assert(!Equatable<DerivesFromSecretWord> && !Orderable<DerivesFromSecretWord>);
+static_assert(!Equatable<SecretWord[2]> && !Orderable<SecretWord[2]>);
+static_assert(!Equatable<Option<SecretWord>> && !Equatable<FixedArray<SecretWord, 2>>);
+static_assert(ComparesSecret<HoldsSecretWord> && !ComparesSecret<WithFloat> && !ComparesSecret<SecretWord*>);
+
 }  // namespace detail::equatable_checks
 
 }  // namespace foundation::core

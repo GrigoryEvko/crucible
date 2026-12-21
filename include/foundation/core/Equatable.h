@@ -21,6 +21,7 @@
 //   local_part        the annotation of a member whose value is local to one
 //                     process, such as an address or a count of an allocator
 //   pad_part          the annotation of a member of explicit padding
+//   secret_payload    the annotation of a class whose value is a secret
 //
 // foundation/core/Protocol.h gives the other operations of the family: hash,
 // encode, decode and format.  This header is below the sums and the records,
@@ -79,6 +80,14 @@
 //   from -0 and that the canonical NaN equals itself.
 //   The walk reads the parts of a class outside the base with the mark, as
 //   the parts of a class with no mark.
+//
+// Secret rule
+//   A class with the mark secret_payload, and each class that holds one by
+//   value, is no Equatable type and no Orderable type, with or without an own
+//   == or <=>.  equal and order stop at the first difference, so their time
+//   tells how far two secrets agree.  The compare of two secrets is ct::eq of
+//   foundation/core/ConstantTime.h, whose time tells only the count of the
+//   bytes.
 //
 // Marks of a member
 //   equal and order read each part, a local part and a pad part too.  hash,
@@ -141,6 +150,17 @@ struct ieee_equality final {};
 // beside the mark.  A test pins that its == agrees with the identity of its
 // bytes over fixed and Philox values.
 struct equal_bytes final {};
+
+// The annotation of a class whose value is a secret, such as fixy::Secret.
+// The class states it on its definition:
+//
+//     class [[= ::foundation::core::secret_payload{}]] Key { ... };
+//
+// Such a class has no equal and no order (the secret rule), and HoldsSecret of
+// foundation/core/Zeroize.h finds it in each class that holds it.  Its copy is
+// deleted, its move clears the source, and its end clears its value: that
+// header refuses a class of a secret with a trivial copy.
+struct secret_payload final {};
 
 namespace detail {
 
@@ -236,37 +256,41 @@ enum class CompareKind : std::uint8_t {
     return !std::meta::annotations_of_with_type(type, mark).empty();
 }
 
-// True when an own == of a class that holds the type compares a float by
-// the == of IEEE 754: the type is a floating type (float, double, long
-// double or an extended type such as std::float16_t), or it holds one by
-// value at a depth of its parts.  The walk stops at a class of the base with
-// the mark equal_parts, whose == compares its parts by the float rule, and it
-// reads a class with the mark ieee_equality as such a compare.  A class
-// outside the base can state equal_parts with an == that compares a float by
-// IEEE 754, so the walk reads its parts as if it had no mark.  The walk reads
-// each member of a union too, because an own == can read a float member of a
-// union part.  Option, Result and OneOf keep their unions inside a class of
-// the base with the mark, so the walk stops before them.  A class cannot hold
-// itself by value, so the walk ends.  The walk reads the list of parts of
-// each class one time, so it is linear in the number of parts that it
+// True when an own compare of a class that holds the type reads a part that the
+// family refuses.  Each own compare refuses a secret (the secret rule): a class
+// with the mark secret_payload.  An own == also refuses a float, which it
+// compares by the == of IEEE 754: a floating type (float, double, long double
+// or an extended type such as std::float16_t), or a class with the mark
+// ieee_equality.  The type is such a part, or it holds one by value at a depth
+// of its parts.  The walk stops at a class of the base with the mark
+// equal_parts, whose own compares ask for Equatable or Orderable parts.  A
+// class outside the base can state equal_parts with an == that compares a
+// float by IEEE 754, so the walk reads its parts as if it had no mark.  The
+// walk reads each member of a union too, because an own == can read a float
+// member of a union part.  Option, Result and OneOf keep their unions inside a
+// class of the base with the mark, so the walk stops before them.  A class
+// cannot hold itself by value, so the walk ends.  The walk reads the list of
+// parts of each class one time, so it is linear in the number of parts that it
 // reaches.
-[[nodiscard]] consteval bool compares_float_by_ieee_at(std::meta::info spelled) {
+[[nodiscard]] consteval bool compares_refused_part_at(std::meta::info spelled, CompareKind kind) {
     std::meta::info const type = std::meta::remove_cv(std::meta::dealias(spelled));
-    if (std::meta::is_floating_point_type(type)) return true;
-    if (std::meta::is_array_type(type)) return compares_float_by_ieee_at(std::meta::remove_all_extents(type));
+    if (std::meta::is_floating_point_type(type)) return kind == CompareKind::equality;
+    if (std::meta::is_array_type(type)) return compares_refused_part_at(std::meta::remove_all_extents(type), kind);
     bool const is_union = std::meta::is_union_type(type);
     if ((!std::meta::is_class_type(type) && !is_union) || !std::meta::is_complete_type(type)) return false;
     if (carries_mark_at(type, ^^equal_parts) && ::foundation::reflect::is_class_of_the_base_(type)) return false;
-    if (carries_mark_at(type, ^^ieee_equality)) return true;
+    if (carries_mark_at(type, ^^secret_payload)) return true;
+    if (kind == CompareKind::equality && carries_mark_at(type, ^^ieee_equality)) return true;
     if (!is_union) {
         auto const bases = std::meta::bases_of(type, std::meta::access_context::unchecked());
         for (std::size_t index = 0; index < bases.size(); ++index) {
-            if (compares_float_by_ieee_at(std::meta::type_of(bases[index]))) return true;
+            if (compares_refused_part_at(std::meta::type_of(bases[index]), kind)) return true;
         }
     }
     auto const members = std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked());
     for (std::size_t index = 0; index < members.size(); ++index) {
-        if (!std::meta::is_bit_field(members[index]) && compares_float_by_ieee_at(std::meta::type_of(members[index]))) {
+        if (!std::meta::is_bit_field(members[index])
+            && compares_refused_part_at(std::meta::type_of(members[index]), kind)) {
             return true;
         }
     }
@@ -285,7 +309,8 @@ enum class CompareKind : std::uint8_t {
 // True when the type is a leaf, an array or a class that the compare of the
 // kind takes.  The concept of an own operator is read only for a class with
 // no annotation.  A class or a union whose own == compares a float by IEEE
-// 754 is no type of the equality (the float rule).  Linear in the number of
+// 754 is no type of the equality (the float rule), and a class that holds a
+// secret is no type of the family (the secret rule).  Linear in the number of
 // parts that the walk reaches.
 [[nodiscard]] consteval bool compares_at(std::meta::info spelled, CompareKind kind, int depth) {
     if (depth > max_protocol_depth) return false;
@@ -304,10 +329,11 @@ enum class CompareKind : std::uint8_t {
     }
     if (kind == CompareKind::equality && (std::meta::is_class_type(type) || std::meta::is_union_type(type))
         && std::meta::extract<bool>(std::meta::substitute(^^HasOwnEquality, {type}))
-        && compares_float_by_ieee_at(type)) {
+        && compares_refused_part_at(type, kind)) {
         return false;
     }
     if (derives_protocol_at(type)) {
+        if (carries_mark_at(type, ^^secret_payload)) return false;
         std::size_t const bases = base_count(type);
         std::size_t const members = member_count(type);
         for (std::size_t index = 0; index < bases; ++index) {
@@ -321,8 +347,9 @@ enum class CompareKind : std::uint8_t {
         return true;
     }
     if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return false;
-    std::meta::info const own = kind == CompareKind::equality ? ^^HasOwnEquality : ^^HasOwnStrongOrder;
-    return std::meta::extract<bool>(std::meta::substitute(own, {type}));
+    if (kind == CompareKind::equality) return std::meta::extract<bool>(std::meta::substitute(^^HasOwnEquality, {type}));
+    return std::meta::extract<bool>(std::meta::substitute(^^HasOwnStrongOrder, {type}))
+        && !compares_refused_part_at(type, kind);
 }
 
 // True when the class declares a public member operator== that is
@@ -463,6 +490,31 @@ template <class T>
 template <class T>
     requires Orderable<T>
 [[nodiscard]] constexpr std::strong_ordering order(T const& left, T const& right) noexcept;
+
+namespace detail {
+
+// A type that the family refuses because of the secret rule: a class of a
+// secret, or a type that holds one by value.
+template <class T>
+concept ComparesSecret = compares_refused_part_at(^^T, CompareKind::order);
+
+}  // namespace detail
+
+// The reason of the deleted equal and of the deleted order of a secret (the
+// secret rule).
+#define CRUCIBLE_SECRET_COMPARE_REFUSAL                                                                         \
+    "the value holds a secret, and a compare that stops at the first difference tells by its time how far two " \
+    "secrets agree: compare the bytes of the two secrets with ct::eq of foundation/core/ConstantTime.h, whose " \
+    "time tells only their count"
+
+// A value that holds a secret binds to these two overloads, so the refusal
+// gives its reason.
+template <class T>
+    requires(!Equatable<T>) && detail::ComparesSecret<T>
+void equal(T const& left, T const& right) = delete(CRUCIBLE_SECRET_COMPARE_REFUSAL);
+template <class T>
+    requires(!Orderable<T>) && detail::ComparesSecret<T>
+void order(T const& left, T const& right) = delete(CRUCIBLE_SECRET_COMPARE_REFUSAL);
 
 namespace detail {
 

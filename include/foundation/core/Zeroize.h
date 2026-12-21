@@ -25,9 +25,12 @@
 // with zeroize_storage_ before the block goes back, in an if constexpr, so
 // each other type pays nothing.
 
+#include <foundation/core/Equatable.h>
+#include <foundation/core/TypeParts.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
-#include <foundation/reflect/HoldsAnnotated.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <meta>
@@ -128,22 +131,75 @@ constexpr void clear_value(T& object) noexcept {
     }
 }
 
-// The annotation of a class whose value is a secret, such as fixy::Secret.
-// The class states it on its definition:
-//
-//     class [[= ::foundation::core::secret_payload{}]] Key { ... };
-struct secret_payload final {};
+namespace detail {
+
+// True for a class that carries the annotation secret_payload of
+// foundation/core/Equatable.h.  Such a class has the shape of a holder of a
+// secret: no copy and no move of it is a plain copy of its bytes, and its end
+// clears its value.  A class of a secret with a trivial copy, a trivial
+// assignment or the trivial copy of its bytes stops the build here, as a
+// linear class with no linear shape does (foundation/Linear.h).  So no reader
+// of HoldsSecret gets an answer for it.  Complexity: constant.
+[[nodiscard]] consteval bool is_secret_class_(std::meta::info type) {
+    if (!::foundation::reflect::carries_annotation(type, ^^secret_payload)) return false;
+    if (std::meta::is_trivially_copyable_type(type) || std::meta::is_trivially_copy_constructible_type(type)
+        || std::meta::is_trivially_copy_assignable_type(type)) {
+        ::foundation::reflect::refuse_at_compile_time(
+            u8"secret_payload: a class carries the annotation secret_payload and has a trivial copy, so a copy of its "
+            u8"bytes leaves a second secret in memory that no holder clears.  Delete its copy, and give it a move that "
+            u8"clears the source and a destructor that clears the value, as fixy::Secret does.",
+            type);
+    }
+    return true;
+}
+
+// The predicate "a value of the type holds a secret in its own bytes" on the
+// walk engine of foundation/core/TypeWalk.h: a hit is a class of a secret, and
+// the walk lists each value that a class holds (list_held_values_).  A pointer
+// holds no secret by value.  A plain class holds none at a depth (states_secret
+// of TypeParts), so it is clear with no walk and no kept answer.
+struct HoldsSecretValue {
+    static constexpr WalkRegion region = WalkRegion::first;
+
+    [[nodiscard]] consteval bool is_free(WalkNode const& node) const {
+        return node.may_read && is_class_or_union_(node.type) && is_plain_class_(node.type);
+    }
+
+    [[nodiscard]] consteval bool visit(TypeWalk& walk, WalkNode const& node) const {
+        if (std::meta::is_array_type(node.type)) {
+            walk.push_reached(std::meta::remove_all_extents(node.type), node.region);
+            return false;
+        }
+        if (!is_class_or_union_(node.type)) return false;
+        if (is_secret_class_(node.type)) return true;
+        list_held_values_(walk, node, PlainPartRule::skips);
+        return false;
+    }
+};
+
+// True when a value of the type holds a secret, from the kept answers of the
+// walk engine.  A reference holds none, and neither does a class that the unit
+// only declares.  It is a function that is no template, so no unit can
+// specialize what a gate admits.
+[[nodiscard]] consteval bool holds_secret_(std::meta::info type) {
+    if (std::meta::is_reference_type(type)) return false;
+    std::meta::info const bare = std::meta::dealias(std::meta::remove_cv(std::meta::remove_all_extents(type)));
+    if (!is_class_or_union_(bare) || !std::meta::is_complete_type(bare)) return false;
+    return !is_clear_named_root_<HoldsSecretValue>(bare, HoldsSecretValue::region);
+}
+
+}  // namespace detail
 
 // A type that holds a secret by value: a class that carries secret_payload,
 // or a type with a base or a member, private ones too, that holds one, or an
-// array of such elements (HoldsAnnotated of foundation/reflect/HoldsAnnotated.h).
-// A pointer and a reference hold no secret by value.  Each typed release door
-// of the base clears the bytes of a block of such a type before the block
-// goes back, so no byte of a secret stays in a free block.  The walk runs one
-// time for each type in a unit, and in test/test_crucible_context.cpp the
-// walks of the typed release doors cost 0.98 G of 174.18 G compile
-// instructions.
+// array of such elements, or an owner that keeps such an element in its own
+// bytes.  A pointer and a reference hold no secret by value.  Each typed
+// release door of the base clears the bytes of a block of such a type before
+// the block goes back, so no byte of a secret stays in a free block.  The byte
+// doors and the compares of the base refuse such a type
+// (foundation/core/CopyElement.h, foundation/core/Equatable.h).  The walk runs
+// one time for each type in a unit.
 template <class T>
-concept HoldsSecret = ::foundation::reflect::HoldsAnnotated<T, secret_payload>;
+concept HoldsSecret = detail::holds_secret_(^^T);
 
 }  // namespace foundation::core
