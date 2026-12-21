@@ -3377,6 +3377,42 @@ VESSEL_COUNTED_REGISTRY = VESSEL_REGISTRY + (
     "mark it\n"
     "rule definition-home engine=plugin scope=base ledger=count kinds=elsewhere doc=XXII | a definition | move it\n"
 )
+# The words of a scope that hold the paths of the vessel (the vessel).
+VESSEL_SCOPE_WORDS = frozenset({"quarantined", "tracked"})
+
+
+def is_scope_of_vessel(scope: tuple[str, ...]) -> bool:
+    """Tell if a scope of a rule reaches a path of the vessel.  Complexity: linear in the items of the scope."""
+    return any(
+        item in VESSEL_SCOPE_WORDS or item.startswith(gate.VESSEL_PREFIX) or gate.VESSEL_PREFIX.startswith(item)
+        for item in scope
+    )
+
+
+def vessel_rule_cases(expect: testing.Expect) -> None:
+    """Hold the choice of the counted plugin rules of the vessel step against the registry of this tree (the vessel).
+
+    A counted plugin rule whose scope reaches the vessel is in VESSEL_COUNTED_RULES, or in VESSEL_WHOLE_RULES with
+    the reason that it judges the whole target all.  So a rule that a commit adds cannot leave the vessel unread with
+    no decision.  Complexity: linear in the rules of the registry.
+    """
+    root = Path(__file__).resolve().parents[4]
+    registry = rule_registry.load(root / rule_registry.REGISTRY_PATH)
+    counted = {
+        rule_id: rule
+        for rule_id, rule in registry.rules.items()
+        if rule.engine == rule_registry.Engine.PLUGIN and rule.policy != rule_registry.Policy.NONE
+    }
+    read, whole = frozenset(gate.VESSEL_COUNTED_RULES), frozenset(gate.VESSEL_WHOLE_RULES)
+    undecided = sorted(
+        rule_id
+        for rule_id, rule in counted.items()
+        if is_scope_of_vessel(rule.scope) and rule_id not in read and rule_id not in whole
+    )
+    expect(f"each counted plugin rule whose scope reaches the vessel has a decision: {undecided}", not undecided)
+    expect(f"no rule is in both tuples of the vessel: {sorted(read & whole)}", not read & whole)
+    unknown = sorted((read | whole) - counted.keys())
+    expect(f"each rule of the two tuples of the vessel is a counted plugin rule: {unknown}", not unknown)
 
 
 def vessel_check_cases(expect: testing.Expect) -> None:
@@ -3402,14 +3438,15 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         build = tree / vessel.build
         expect(
             "the vessel step checks each plugin rule with no ledger, and no counted rule out of VESSEL_COUNTED_RULES",
-            gate.vessel_rules(root) == ("lifetime-twin", "narrowing-cast", "quarantine"),
+            gate.vessel_rules(root) == ("door-unit", "lifetime-twin", "narrowing-cast", "quarantine"),
         )
         counted_root = work / "counted"
         planted_repository(counted_root, {rule_registry.REGISTRY_PATH: VESSEL_COUNTED_REGISTRY})
         expect(
             "the vessel step also checks a counted rule of VESSEL_COUNTED_RULES, and not a counted rule that needs "
             f"the target all: {gate.vessel_rules(counted_root)}",
-            gate.vessel_rules(counted_root) == ("lifetime-twin", "narrowing-cast", "process-wide-state", "quarantine"),
+            gate.vessel_rules(counted_root)
+            == ("door-unit", "lifetime-twin", "narrowing-cast", "process-wide-state", "quarantine"),
         )
 
         def checked(mode: str) -> tuple[gate.Verdict, str]:
@@ -3426,13 +3463,14 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         targets = " ".join(gate.VESSEL_TARGETS)
         checked_lines = sorted(read.splitlines())
         holds = clean.is_accepted and checked_lines == [
+            f"door-unit {targets}",
             f"lifetime-twin {targets}",
             f"narrowing-cast {targets}",
             f"quarantine {targets}",
         ]
         label = (
-            f"a clean vessel build passes the check of lifetime-twin and of the counted rules narrowing-cast and "
-            f"quarantine over the vessel targets: {read!r}, {clean.problems}"
+            f"a clean vessel build passes the check of lifetime-twin and of the counted rules door-unit, "
+            f"narrowing-cast and quarantine over the vessel targets: {read!r}, {clean.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         found, printed = checked("vessel-finding")
@@ -3744,6 +3782,7 @@ def main(argv: list[str]) -> int:
             vessel_select_cases,
             torch_venv_cases,
             vessel_run_cases,
+            vessel_rule_cases,
             vessel_check_cases,
             careful_cases,
             lock_cases,

@@ -996,11 +996,28 @@ ON_REQUEST = frozenset({"release"})
 VESSEL = "vessel"
 VESSEL_TARGETS = ("crucible_vessel", "crucible_dispatch", "crucible_vessel_tests", "crucible_vessel_modules")
 # The counted plugin rules that the vessel step checks over VESSEL_TARGETS, and whose reduce reads the vessel build
-# (the vessel).  Each one counts the findings of each unit, so the objects of two targets give a correct part of its
-# counts.  The counted rules definition-home, home, must-consume and syscalls are not here: each one judges the whole
-# target all (a header that no unit read, a row of the rule table with no site, a grant set that no unit compared),
-# so a build of two targets gives errors that are no findings of the vessel.
-VESSEL_COUNTED_RULES = ("abi-boundary", "narrowing-cast", "process-wide-state", "proof-routes", "quarantine")
+# (the vessel).  Each one counts the findings of each unit, so the objects of some targets give a correct part of its
+# counts.
+VESSEL_COUNTED_RULES = (
+    "abi-boundary",
+    "brand-escape",
+    "brand-reentry",
+    "door-unit",
+    "drop-door",
+    "linear-capture",
+    "linear-containment",
+    "narrowing-cast",
+    "owners",
+    "process-wide-state",
+    "proof-routes",
+    "quarantine",
+    "specialization-home",
+)
+# The counted plugin rules that the vessel step does not check.  Each one judges the whole target all (a header that
+# no unit read, a row of the rule table with no site, a grant set that no unit compared), so a build of some targets
+# gives errors that are no findings of the vessel.  Each counted plugin rule whose scope reaches VESSEL_PREFIX is in
+# one of the two tuples, and the test of the gate holds that.
+VESSEL_WHOLE_RULES = ("definition-home", "home", "must-consume", "syscalls")
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
 TORCH_VENVS = (".venv-torch", ".venv-torch-gen")
