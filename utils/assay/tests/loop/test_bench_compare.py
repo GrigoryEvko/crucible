@@ -31,6 +31,11 @@ def profiled(record: bench_record.RunRecord, text: str) -> bench_record.RunRecor
     return replace(record, reports=tuple({**report, "host_profile": text} for report in record.reports))
 
 
+def drained(record: bench_record.RunRecord) -> bench_record.RunRecord:
+    """Return the record with the end read of a harness that drains the stores of each sample in each report."""
+    return replace(record, reports=tuple({**report, "end_read": "drained"} for report in record.reports))
+
+
 def refusal_cases(expect: testing.Expect) -> None:
     """Hold the refusals: a run that is not valid, and two runs of different kinds."""
     first = record_of("a", 10.0)
@@ -69,6 +74,13 @@ def refusal_cases(expect: testing.Expect) -> None:
         f"a pair with a run of a build that gives no host profile is refused with both: {lines[0]}",
         status == 1 and "two host profiles or trusts, 'host-1.profile measured sibling=declared' and ''" in lines[0],
     )
+    status, lines = bench_compare.compared(first, drained(record_of("b", 9.0)))
+    expect(
+        f"a pair of a run with no drain of the stores and a run with it is refused with both end reads: {lines[0]}",
+        status == 1 and "the samples of the runs ended with two end reads, '' and 'drained'" in lines[0],
+    )
+    status, lines = bench_compare.compared(drained(first), drained(record_of("b", 9.0)))
+    expect(f"a pair whose two runs drain the stores compares: {lines[0]}", status == 0)
 
 
 def change_cases(expect: testing.Expect) -> None:
@@ -214,6 +226,23 @@ def ab_cases(expect: testing.Expect) -> None:
         and said[0].startswith(
             "loop bench: the pair run1 and run2 counts for no report: the runs placed their threads"
         ),
+    )
+    order.clear()
+    said.clear()
+
+    def run_undrained(label: str) -> bench_record.RunRecord:
+        """Give a record of a planted run: each B drains the stores of its samples, and each A does not."""
+        record = run_one(label)
+        return drained(record) if label == "B" else record
+
+    result = bench_compare.ab_runs(run_undrained, 2, said.append)
+    status, lines = bench_compare.ab_lines(result, 2)
+    expect(
+        f"an A/B of a program with no drain of the stores and one with it counts no pair and refuses: {lines[0]}",
+        len(result.clean_pairs("push")) == 0
+        and status == 1
+        and "push (0 of 2 clean pairs)" in lines[0]
+        and "counts for no report: the samples of the runs ended with two end reads" in said[0],
     )
 
 

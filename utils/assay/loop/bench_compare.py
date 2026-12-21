@@ -8,14 +8,16 @@ The compare
     two counts of cores or two sets of report names.  The host profile of a
     report is the text of the trust that the placement of its run read
     (assay.readers.bench), so the rows of two placements never compare as
-    equal.  A busy host is only a note of a run on fenced
-    cores (the judgment of assay.loop.bench_record), so the compare also
-    refuses a pair whose shares of the other processes of the host are more
-    than OTHERS_GAP_PCT points apart, or not known.  For a valid pair it gives one line for each
-    report: the p50, the p99 and the max of A and of B, the change of the
-    p50 in percent, and the cv of each run.  A change of the p50 inside the
-    larger cv of the two runs gives no decision, because one run of each
-    cannot tell such a change from noise.
+    equal.  It also refuses a pair of two end reads: a run whose end read of
+    each sample drains the stores first, and a run of a harness with no such
+    drain, whose rows of calls that store read fast.  A busy host is only a
+    note of a run on fenced cores (the judgment of assay.loop.bench_record),
+    so the compare also refuses a pair whose shares of the other processes of
+    the host are more than OTHERS_GAP_PCT points apart, or not known.  For a
+    valid pair it gives one line for each report: the p50, the p99 and the max
+    of A and of B, the change of the p50 in percent, and the cv of each run.
+    A change of the p50 inside the larger cv of the two runs gives no
+    decision, because one run of each cannot tell such a change from noise.
 
 The A/B
     ab_runs() runs two programs on one claim of cores in the order A B, B
@@ -23,12 +25,11 @@ The A/B
     sides alike.  A pair counts for a report when the two copies of the
     report are clean: each run is usable, and neither drops the report (the
     judgment of assay.loop.bench_record).  A pair whose two runs give two
-    host profiles counts for no report.  A run that does not count, a pair
-    of two host profiles and each drop of a report are said with their
-    reasons.  The A/B stops when
-    each report has `pairs` clean pairs, after pairs * AB_RUN_FACTOR
-    pairs, or when a report cannot reach its clean pairs in the pairs that
-    are left.  ab_lines() refuses a report with fewer than `pairs` clean
+    host profiles or two end reads counts for no report.  A run that does
+    not count, such a pair and each drop of a report are said with their
+    reasons.  The A/B stops when each report has `pairs` clean pairs, after
+    pairs * AB_RUN_FACTOR pairs, or when a report cannot reach its clean
+    pairs in the pairs that are left.  ab_lines() refuses a report with fewer than `pairs` clean
     pairs, and it names each such report.  For each report it gives the
     median p50 of A and of B over its clean pairs, the change of the
     medians, and the range of the change of each pair.  It decides only
@@ -89,18 +90,32 @@ def change_pct(before: float, after: float) -> float:
     return (after - before) / before * PERCENT if before else 0.0
 
 
-def host_profiles(record: bench_record.RunRecord) -> tuple[str, ...]:
-    """Return each text of the host profile of the reports of a record, sorted, with "" for a report with none."""
-    return tuple(sorted({str(report.get(bench_reader.HOST_PROFILE, "")) for report in record.reports}))
+def texts_of(record: bench_record.RunRecord, field: str) -> tuple[str, ...]:
+    """Return each text of a field of the reports of a record, sorted, with "" for a report with none."""
+    return tuple(sorted({str(report.get(field, "")) for report in record.reports}))
 
 
-def profile_refusal(first: bench_record.RunRecord, second: bench_record.RunRecord) -> str | None:
-    """Return the reason why two records ran under two host profiles, or None when the profiles are the same."""
-    profiles = (host_profiles(first), host_profiles(second))
-    if profiles[0] == profiles[1]:
+def texts_apart(first: bench_record.RunRecord, second: bench_record.RunRecord, field: str) -> str | None:
+    """Return the texts of a field of two records as one text, or None when the two records give the same texts."""
+    texts = (texts_of(first, field), texts_of(second, field))
+    if texts[0] == texts[1]:
         return None
-    shown = " and ".join(", ".join(repr(text) for text in found) or "none" for found in profiles)
-    return f"the runs placed their threads under two host profiles or trusts, {shown}"
+    return " and ".join(", ".join(repr(text) for text in found) or "none" for found in texts)
+
+
+def kind_refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
+    """Return each reason why two records measured in two ways: two host profiles or trusts, or two end reads."""
+    found: list[str] = []
+    profiles = texts_apart(first, second, bench_reader.HOST_PROFILE)
+    if profiles is not None:
+        found.append(f"the runs placed their threads under two host profiles or trusts, {profiles}")
+    end_reads = texts_apart(first, second, bench_reader.END_READ)
+    if end_reads is not None:
+        found.append(
+            f"the samples of the runs ended with two end reads, {end_reads}: a harness with no drain of the stores "
+            "reads a row of a call that stores fast"
+        )
+    return found
 
 
 def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
@@ -115,9 +130,7 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
         found.append(f"the runs are of two targets, {first.target} and {second.target}")
     if first.host != second.host:
         found.append(f"the runs are on two hosts, {first.host} and {second.host}")
-    profiled = profile_refusal(first, second)
-    if profiled is not None:
-        found.append(profiled)
+    found.extend(kind_refusals(first, second))
     if len(first.cores) != len(second.cores):
         found.append(f"the runs have {len(first.cores)} and {len(second.cores)} cores")
     if sorted(first.report_map()) != sorted(second.report_map()):
@@ -213,10 +226,11 @@ class AbResult:
         return bench_record.report_names([record for pair in self.pairs for record in pair])
 
     def clean_pairs(self, name: str) -> list[ReportPair]:
-        """Return the reports of a name of each pair whose two copies are clean, under one host profile (the A/B)."""
+        """Return the reports of a name of each pair whose two copies are clean, under one host profile and one end
+        read (the A/B)."""
         kept: list[ReportPair] = []
         for first, second in self.pairs:
-            if profile_refusal(first, second) is not None:
+            if kind_refusals(first, second):
                 continue
             before, after = first.clean_report(name), second.clean_report(name)
             if before is not None and after is not None:
@@ -236,10 +250,10 @@ def ab_runs(
 
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
-    assay.loop.bench_record), and a pair of two host profiles counts for no report (profile_refusal).  A run that does
-    not count, a pair of two host profiles and each drop of a report are said with their reasons.  The
-    runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final (is_final of assay.loop.bench_record), or when a
-    report cannot reach its clean pairs in the pairs that are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
+    assay.loop.bench_record), and a pair of two host profiles or two end reads counts for no report (kind_refusals).  A
+    run that does not count, such a pair and each drop of a report are said with their reasons.  The runs stop at
+    pairs * AB_RUN_FACTOR pairs, at a run that is final (is_final of assay.loop.bench_record), or when a report cannot
+    reach its clean pairs in the pairs that are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
     ran: list[Pair] = []
     while len(ran) < pairs * AB_RUN_FACTOR:
@@ -260,9 +274,10 @@ def ab_runs(
                 say(f"{VOICE}: the run {record.run} does not count: {'; '.join(record.reasons)}")
             for line in record.drop_lines():
                 say(f"{VOICE}: in the run {record.run}, {line}")
-        profiled = profile_refusal(records["A"], records["B"])
-        if profiled is not None and all(record.is_usable for record in records.values()):
-            say(f"{VOICE}: the pair {records['A'].run} and {records['B'].run} counts for no report: {profiled}")
+        kinds = kind_refusals(records["A"], records["B"])
+        if kinds and all(record.is_usable for record in records.values()):
+            named = f"{records['A'].run} and {records['B'].run}"
+            say(f"{VOICE}: the pair {named} counts for no report: {'; '.join(kinds)}")
         ran.append((records["A"], records["B"]))
         result = AbResult(tuple(ran))
         if result.is_done(pairs):

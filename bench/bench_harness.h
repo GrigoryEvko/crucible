@@ -144,6 +144,13 @@ namespace detail {
 // before the start read is not in the TSC reader of fixy/os/Time.h, and the
 // timed loop must keep each instruction that it had.
 
+// The text of the end read of each sample, which the JSON of each report
+// gives as its field end_read: rdtsc_end drains the stores of the sample
+// before its read.  A program built before that field ended its samples with
+// stores in flight, so loop bench compares no run of it with a run of this
+// harness (utils/assay/loop/bench_compare.py).
+inline constexpr ::fixy::TextView kEndReadText{"drained"};
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[fenced-reads-tsc]: the fenced reads of the TSC and the compiler barrier bracket each sample")
 
 [[nodiscard, gnu::always_inline]] inline uint64_t rdtsc_start() noexcept {
@@ -3677,8 +3684,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     // a JSON string (detail::json_name_of), each percentile and time with
     // three decimals, the variation and the spread with five, the wall time
     // with none, each count and each flag as an integer, the host profile of
-    // the run as a string (detail::host_profile_text), and the BPF counters
-    // when BPF is attached.  It is noipa, as print_text() is.
+    // the run as a string (detail::host_profile_text), the end read of the
+    // samples as a string (kEndReadText), and the BPF counters when BPF is
+    // attached.  It is noipa, as print_text() is.
     [[gnu::noipa]] void print_json() const noexcept {
         using ::fixy::Fixed;
         using ::fixy::Sink;
@@ -3728,7 +3736,7 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         print_window_steal_json_();
         // The text of the host profile needs no escape (detail::host_profile_text).
         const detail::HostProfileText host_profile = detail::host_profile_text();
-        ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\"", host_profile.view());
+        ::fixy::report(Sink::Out, ",\"host_profile\":\"{}\",\"end_read\":\"{}\"", host_profile.view(), kEndReadText);
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
         print_bpf_json_();
 #endif

@@ -70,6 +70,13 @@ Report
     built before that field reads with an empty text.  A compare takes two
     runs with two texts as two kinds of run (assay.loop.bench_compare).
 
+    The field end_read is an optional text: "drained" for a harness whose end
+    read of each sample drains the stores first (the fenced RDTSC primitives
+    of bench/bench_harness.h).  A report of a program built before that field
+    reads with an empty text, and its samples ended with stores in flight, so
+    its row of a call that stores reads fast.  A compare takes two runs with
+    two texts as two kinds of run.
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
@@ -113,6 +120,9 @@ OPTIONAL_NUMBERS = (
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
+# The optional text field of the end read of each sample, "drained" when it drains the stores first, and empty when the
+# report does not give it (the report).
+END_READ = "end_read"
 # The optional text fields of the source of the steal of a report ("clock", "ticks" or "none") and of the rule of its
 # windows ("spin", "park" or "none"), each empty when the report does not give it (the report).
 STEAL_SOURCE = "steal_source"
@@ -127,7 +137,7 @@ class BenchError(ValueError):
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
     pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads, the
-    judgment of each of its windows and the host profile of its run."""
+    judgment of each of its windows, the host profile of its run and the end read of its samples."""
 
     name: str
     n: float
@@ -169,6 +179,7 @@ class Report:
     host_profile: str = ""
     steal_source: str = ""
     window_rule: str = ""
+    end_read: str = ""
 
     @property
     def is_paused(self) -> bool:
@@ -204,14 +215,14 @@ def report_of(value: object) -> Report:
 
     Raises:
         BenchError: If the object has no name, a field of NUMBERS or a given field of OPTIONAL_NUMBERS is no number, or
-            a given field HOST_PROFILE is no text
+            a given field of the texts HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE and END_READ is no text
     """
     if not isinstance(value, dict) or not isinstance(value.get("name"), str):
         raise BenchError(f"a report of the JSON tail has no name: {str(value)[:200]}")
     numbers = [number_of(value, field) for field in NUMBERS]
     optional = [number_of(value, field) if field in value else 0.0 for field in OPTIONAL_NUMBERS]
     texts = {}
-    for field in (HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE):
+    for field in (HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE, END_READ):
         text = value.get(field, "")
         if not isinstance(text, str):
             raise BenchError(f"the field {field} of the report {value['name']!r} is no text")
@@ -223,6 +234,7 @@ def report_of(value: object) -> Report:
         host_profile=texts[HOST_PROFILE],
         steal_source=texts[STEAL_SOURCE],
         window_rule=texts[WINDOW_RULE],
+        end_read=texts[END_READ],
     )
 
 

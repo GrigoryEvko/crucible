@@ -100,6 +100,12 @@ def read_cases(expect: testing.Expect) -> None:
         "a report gives the text of its host profile, and a report of an older build gives an empty text",
         first is not None and second is not None and first.host_profile == text and second.host_profile == "",
     )
+    drained = json.dumps([dict(REPORT, end_read="drained"), REPORT])
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{drained}\n") or (None, None)
+    expect(
+        "a report gives the end read of its samples, and a report of an older build gives an empty text",
+        first is not None and second is not None and first.end_read == "drained" and second.end_read == "",
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:
@@ -120,6 +126,10 @@ def refusal_cases(expect: testing.Expect) -> None:
         (
             "a report with a source of steal that is no text",
             f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, steal_source=1)])}\n",
+        ),
+        (
+            "a report with an end read that is no text",
+            f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, end_read=True)])}\n",
         ),
     ):
         try:
