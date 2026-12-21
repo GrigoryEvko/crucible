@@ -82,6 +82,14 @@ endfunction()
 # the bench omits the rows of that reference.  Only the bench presets build
 # a bench, so the product links none of the code of a reference.
 #
+# Each SOURCE compiles with no _FORTIFY_SOURCE, as the authors of a reference
+# ship it.  With the macro, a copy of the reference reaches __memcpy_chk of the
+# C library, and that check is no work of the reference.  With no macro, the
+# copy runs the hidden memcpy of foundation_memory, as each other copy of the
+# program does, and not the memcpy of glibc.  A reference with no SOURCE is
+# only headers.  Its code compiles in the unit of the bench, with the flags of
+# that unit.
+#
 # With RAISES before the sources, the source of the reference raises a C++
 # exception, such as the pinned MPMCQueue of Erik Rigtorp on a capacity of
 # zero, and it does not compile with no exceptions.  TARGET then compiles with
@@ -104,6 +112,9 @@ function(crucible_bench_reference target tool definition)
   target_include_directories(${target} SYSTEM PRIVATE "${directory}")
   target_compile_definitions(${target} PRIVATE ${definition}=1)
   target_sources(${target} PRIVATE ${reference_UNPARSED_ARGUMENTS})
+  foreach(source IN LISTS reference_UNPARSED_ARGUMENTS)
+    set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS -U_FORTIFY_SOURCE)
+  endforeach()
   if(reference_RAISES)
     target_compile_options(${target} PRIVATE -fexceptions)
   endif()
@@ -147,7 +158,7 @@ crucible_bench_reference(bench_core_sort fluxsort CRUCIBLE_BENCH_FLUXSORT bench_
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   crucible_bench_reference(bench_core_sort x86-simd-sort CRUCIBLE_BENCH_X86_SIMD_SORT bench_core_sort_simd.cpp
                            bench_core_sort_simd_avx2.cpp)
-  set_source_files_properties(bench_core_sort_simd_avx2.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v3)
+  set_property(SOURCE bench_core_sort_simd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -march=x86-64-v3)
 endif()
 # fp::fma at three levels in one program: two units at x86-64 and x86-64-v2
 # run the exact form, and the main unit at the host runs the instruction.

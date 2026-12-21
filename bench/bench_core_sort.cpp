@@ -52,6 +52,10 @@
 //                                   values: the roof of the rows of records.
 //                                   It takes the keys and the payloads of the
 //                                   records as two runs, and it is not stable
+//   Each reference copies with the memcpy of the base, the hidden symbol of
+//   src/foundation/os/Memory.cpp, and not with the memcpy of glibc.  Its unit
+//   compiles with no _FORTIFY_SOURCE, so no copy of it carries the check of
+//   __memcpy_chk (crucible_bench_reference of bench/CMakeLists.txt).
 //   The rows of a pinned reference need its source in the tools directory
 //   (python3 utils/bin/setup install fluxsort x86-simd-sort).  With no
 //   source, the configure prints the command, and the bench omits the rows.
@@ -743,5 +747,6 @@ int main() {
     bench_records<65536>(record_pool, raw_records);
     bench_records<kShared>(record_pool, raw_records);
     bench_search(pool);
+    bench::print("Each reference sort copies with the memcpy of the base, and not with the memcpy of glibc.\n");
     return 0;
 }
