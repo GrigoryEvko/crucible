@@ -497,7 +497,9 @@ endforeach()
 # the writer and the reader.  The block of the plant has 64 times that size.
 # glibc 2.43 keeps 1664 bytes of static TLS free for dlopen with the default
 # tunables, so dlopen refuses the plant.  The test clears GLIBC_TUNABLES, so
-# a tunable cannot make more static TLS free.
+# a tunable cannot make more static TLS free.  The two libraries take only the
+# flags of the tree and no library of the base, so the block is their one
+# thread-local variable.
 crucible_rule_limit(static-tls _static_tls_limit)
 math(EXPR _static_tls_plant_bytes "${_static_tls_limit} * 64")
 add_library(test_static_tls_control SHARED static_tls_block.cpp)
@@ -505,7 +507,7 @@ target_compile_definitions(test_static_tls_control PRIVATE STATIC_TLS_BLOCK_BYTE
 add_library(test_static_tls_plant SHARED static_tls_block.cpp)
 target_compile_definitions(test_static_tls_plant PRIVATE STATIC_TLS_BLOCK_BYTES=${_static_tls_plant_bytes})
 foreach(_static_tls_library test_static_tls_control test_static_tls_plant)
-  target_link_libraries(${_static_tls_library} PRIVATE foundation)
+  target_link_libraries(${_static_tls_library} PRIVATE crucible_dialect)
 endforeach()
 crucible_test(test_process_wide_across_libraries)
 add_dependencies(test_process_wide_across_libraries test_process_wide_writer test_process_wide_reader
