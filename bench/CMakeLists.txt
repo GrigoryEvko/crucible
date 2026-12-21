@@ -636,6 +636,28 @@ if(NOT _sleef_directory STREQUAL "")
   target_compile_definitions(bench_fp_elementary PRIVATE CRUCIBLE_BENCH_SLEEF=1)
 endif()
 
+# The bench of record of memcpy, memmove, memset and memcmp of the base
+# against glibc (bench/bench_memory.cpp).  Two shared libraries give two of
+# its doors in one call shape.  bench_memory_glibc links no part of the base,
+# so each call of the four names in it binds to the body that the IFUNC of
+# glibc picks.  bench_memory_ours links foundation_memory as a whole archive,
+# so each call of the four names in it binds to the hidden symbols of the
+# base in the library.  The test bench_memory_check runs the check of each
+# door, with no row.
+add_library(bench_memory_glibc SHARED memory_glibc.cpp)
+target_include_directories(bench_memory_glibc PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(bench_memory_glibc PRIVATE crucible_dialect)
+add_library(bench_memory_ours SHARED memory_ours.cpp)
+target_include_directories(bench_memory_ours PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(bench_memory_ours PRIVATE crucible_dialect "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
+crucible_bench(bench_memory)
+target_link_libraries(bench_memory PRIVATE bench_memory_glibc bench_memory_ours)
+add_test(NAME bench_memory_check COMMAND bench_memory check)
+set_tests_properties(bench_memory_check PROPERTIES
+  TIMEOUT 120
+  ENVIRONMENT "CRUCIBLE_BENCH_JSON=0"
+  LABELS "bench")
+
 # The sweep of exp, log and erf of fixy/fp against its oracles
 # (bench/fp_sweep.cpp): each float input against the pinned CORE-MATH, and a
 # sample of double inputs against the pinned MPFR.  Only the preset bench
