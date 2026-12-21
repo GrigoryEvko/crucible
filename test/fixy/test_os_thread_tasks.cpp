@@ -8,6 +8,8 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/Pipeline.h>
+#include <fixy/os/Fs.h>
+#include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
@@ -22,6 +24,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
 #include <foundation/os/SchedWords.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Region.h>
@@ -79,6 +82,14 @@ ThreadFacts read_calling_thread_facts() noexcept {
         }
     }
     return facts;
+}
+
+// The frame address of this function on the stack of the calling thread: the
+// address of the machine, not the address of a local, which a sanitizer can
+// move onto a stack of its own.  The function is not inlined, so each call
+// from one body has the same depth.
+[[nodiscard, gnu::noinline]] std::uint64_t frame_address() noexcept {
+    return __builtin_bit_cast(std::uint64_t, __builtin_frame_address(0));
 }
 
 }  // namespace
@@ -271,8 +282,8 @@ void test_starts_and_joins_past_the_count_of_the_slots() {
     }
 }
 
-// A thread of the door starts detached, so the C library frees its stack at
-// its end, and no join holds it.  64 rounds of threads with 8 MiB stacks grow
+// The join of a thread of the door frees its stack into the stack cache of
+// glibc, which unmaps the stacks past its size.  64 rounds of threads with 8 MiB stacks grow
 // the address space by less than the stack cache of glibc, 40 MiB, and two
 // stacks more.  A thread that no call frees would keep 512 MiB.
 void test_the_stacks_of_ended_threads_are_freed() {
@@ -921,6 +932,54 @@ void test_an_ordinary_starter_keeps_its_policy() {
     expect_starter_keeps_policy(kPolicyIdle);
 }
 
+// The rounds of each case of the tail of a thread.  A probe of a join that
+// returned at the end word found the tail of the thread in most rounds.
+constexpr std::uint32_t kTailRounds = 64;
+
+// A fork right after a join forks a process of one thread, because the join
+// waits for the tail of the thread (the end of a thread of
+// fixy/os/ThreadTasks.h).  Each child starts a thread.  ThreadSanitizer ends
+// that start with the exit code 66 in the child of a process that held two
+// threads at its fork.
+void test_a_fork_after_a_join_holds_no_ended_thread() {
+    for (std::uint32_t round = 0; round < kTailRounds; ++round) {
+        CRUCIBLE_FATAL_INVARIANT(
+            ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {}).is_ok());
+        ::fixy::process::ChildReport const report = run_policy_child([] noexcept {
+            bool const is_started =
+                ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {}).is_ok();
+            ::fixy::process::exit_now(kTestRunner, is_started ? std::uint8_t{0} : std::uint8_t{1});
+        });
+        CRUCIBLE_FATAL_INVARIANT(!report.is_ended_at_limit());
+        CRUCIBLE_FATAL_INVARIANT(report.is_exit_with(0));
+    }
+}
+
+// The rounds of the case of the stack of a joined thread.  A probe of a join
+// that returned at the end word ran 2 % of its rounds on a stack other than
+// the stack of the round before.
+constexpr std::uint32_t kStackRounds = 1024;
+
+// A join returns after the kernel cleared the thread id of the thread (the
+// end of a thread of fixy/os/ThreadTasks.h), so its stack is free in the
+// stack cache of glibc at the next start.  So each round runs its body on the
+// stack of the round before.  The case reads a policy of glibc, not a rule of
+// the base: the join puts the stack of the thread at the front of the stack
+// cache (queue_stack), and pthread_create gives back the first free stack of
+// its size there (get_cached_stack), where a stack is free only after the
+// kernel cleared the thread id of its thread.  A glibc with another policy
+// of the cache fails this case for that cause.
+void test_a_join_frees_the_stack_for_the_next_start() {
+    std::uint64_t first_frame = 0;
+    for (std::uint32_t round = 0; round < kStackRounds; ++round) {
+        auto [frame] = ::fixy::thread::run_joined(WorkerCtx{eff::testing::bg()}, ThreadOptions{}, []() noexcept {
+                           return frame_address();
+                       }).expect("the host starts the thread of the round");
+        if (round == 0) first_frame = frame;
+        CRUCIBLE_FATAL_INVARIANT(frame == first_frame);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -947,5 +1006,7 @@ int main() {
     test_a_join_returns_after_the_slot_of_the_thread_is_free();
     test_starts_and_joins_past_the_count_of_the_slots();
     test_the_stacks_of_ended_threads_are_freed();
+    test_a_fork_after_a_join_holds_no_ended_thread();
+    test_a_join_frees_the_stack_for_the_next_start();
     return 0;
 }

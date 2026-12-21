@@ -6,11 +6,11 @@
 // that frame.  run_thread_tasks starts one thread for each task, runs the task
 // on its thread, and joins each thread before it returns.  The door calls
 // pthread_create directly, in src/fixy/os/ThreadTasks.cpp, which is the one
-// owner of <pthread.h>, and it joins through the end word of each task (the
-// end of a thread).  It uses no std::thread, no mutex, no condition variable,
-// no cancellation, no pthread_join and no thread key, so no call of the door
-// is a cancellation point.  The list of the caller holds each task, so the
-// door allocates nothing.
+// owner of <pthread.h>, and it joins through the end word of each task and
+// pthread_tryjoin_np (the end of a thread).  It uses no std::thread, no
+// mutex, no condition variable, no cancellation, no pthread_join and no
+// thread key, so no call of the door is a cancellation point.  The list of
+// the caller holds each task, so the door allocates nothing.
 //
 // Options
 //     Each thread of one call gets the options of the call: the size of its
@@ -86,15 +86,8 @@
 //     is cold, so the wait is on no hot path.
 //
 // End of a thread
-//     Each thread starts detached, so the C library frees its stack and its
-//     record at its end, and no call joins it.  The stack goes to the stack
-//     cache of glibc, which takes a stack for a new thread only after the
-//     kernel cleared the thread id of the ended one, so no new thread runs on
-//     a stack that an old thread still uses.  The cache holds at most the
-//     tunable glibc.pthread.stack_cache_size, 40 MiB, and glibc unmaps the
-//     stacks past it.
-//
-//     Each task holds an end word: running, then exited.  A new thread first
+//     Each thread starts joinable, and the task holds its handle.  Each task
+//     also holds an end word: running, then exited.  A new thread first
 //     registers the hook of its end through run_at_thread_exit of
 //     foundation/os/ThreadExit.h, before any other hook and any destructor of
 //     its thread storage.  The record of the hook lives in the task, beside
@@ -117,12 +110,38 @@
 //     under a thread that has not ended.  After the hook, only code of the C
 //     library runs on the thread.
 //
+//     That code is the tail of the thread: the destructors of the thread keys,
+//     such as the end of a thread of ThreadSanitizer, and the exit of the
+//     thread in the kernel.  The process holds the thread until the tail
+//     ends, so a fork in the tail is the fork of a process of two threads,
+//     and /proc/self/task, the count of RLIMIT_NPROC and the stack cache of
+//     glibc still hold the thread.  So the join waits for the tail too: after
+//     the end word, it calls pthread_tryjoin_np until the call gives 0.  The
+//     call never blocks and is no cancellation point.  It gives 0 only after
+//     the kernel cleared the thread id of the thread at its exit, as
+//     pthread_join waits for, and it then frees the record of the thread and
+//     puts its stack into the stack cache of glibc.  The cache takes a stack
+//     for a new thread only after the kernel cleared the thread id of the
+//     ended one, so no new thread runs on a stack that an old thread still
+//     uses.  It holds at most the tunable glibc.pthread.stack_cache_size,
+//     40 MiB, and glibc unmaps the stacks past it.
+//
+//     When the base starts its threads with a clone of its own, the kernel
+//     clears a thread id word of the base at the exit of a thread and wakes
+//     its futex.  That form needs neither glibc nor a pidfd, and it replaces
+//     the wait on pthread_tryjoin_np then.
+//
 // Wait of the caller
 //     A start calls pthread_create.  A join spins by the wait budget of the
 //     process (foundation/os/WaitBudget.h), one wake cost, so a thread that
 //     ended costs no call of the kernel.  Then it moves the end word from
 //     running to parked and sleeps on it with a futex wait (fixy/os/Futex.h)
-//     until the hook of the end wakes it.  run_joined holds the caller from
+//     until the hook of the end wakes it.  The wait for the tail spins by the
+//     same budget on pthread_tryjoin_np, and then yields the CPU between two
+//     tries, so a tail on the CPU of the joiner runs.  A tail past
+//     kTailYields yields ends the process with the name of the thread.  A
+//     tail takes some microseconds, and the bound is some seconds of yields
+//     at the least.  run_joined holds the caller from
 //     the first start to the last join.  So the caller
 //     cannot open a gate of its bodies between the starts and the joins, and
 //     bodies that wait for each other need a wait of their own.  run_beside
@@ -492,6 +511,10 @@ struct thread_task {
     // The record of the hook that writes the end word, which the thread
     // writes at its start (the end of a thread).
     ::foundation::os::ThreadExitRecord end_record{};
+    // The pthread_t of the thread, which the start writes and the join gives
+    // to pthread_tryjoin_np.  The door file holds that the two types have one
+    // size.
+    std::uint64_t handle = 0;
 };
 
 // Starts one thread for each task with the options, runs each task on its

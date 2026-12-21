@@ -158,6 +158,11 @@ sched_setattr_sys(::fixy::GrantKey<sc::SyscallId::sched_setattr> key,
 [[nodiscard]] ::foundation::core::Result<::foundation::os::KernelSchedAttr, ::foundation::os::Errno>
 sched_getattr_sys(::fixy::GrantKey<sc::SyscallId::sched_getattr> key) noexcept;
 
+// Gives the CPU of the calling thread to another thread that can run there,
+// such as the thread that a cold wait waits for (the join of
+// fixy/os/ThreadTasks.h).
+void sched_yield_sys(::fixy::GrantKey<sc::SyscallId::sched_yield> key) noexcept;
+
 // The attributes of the policy SCHED_DEADLINE, with its budget in
 // nanoseconds.
 [[nodiscard]] constexpr ::foundation::os::KernelSchedAttr

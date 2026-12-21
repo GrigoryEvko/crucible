@@ -59,6 +59,13 @@ sched_getattr_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_getat
     return ::foundation::os::result_of(word).map([&attributes](std::uint64_t) noexcept { return attributes; });
 }
 
+// The kernel puts the calling thread at the end of the run queue of its
+// policy, so another thread of the CPU can run first.  The call gives no
+// error.
+void sched_yield_sys(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::sched_yield> key) noexcept {
+    static_cast<void>(::foundation::os::raw_syscall(::fixy::granted_call(key)));
+}
+
 // The thread id zero names the calling thread, and the kernel sets the nice
 // value of that thread only.
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>

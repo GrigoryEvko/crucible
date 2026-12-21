@@ -532,9 +532,10 @@ TSAN_WORD = "tsan"
 #     foundation/os/ChildProcess.h.  The C library runs the fork hooks and keeps the state of its threads, and the
 #     deny rows of the rule table refuse a raw clone, fork, exit and exit_group.  The door reads errno through
 #     __errno_location after a fork, a wait or a route.
-#   * The thread door of fixy/os/ThreadTasks.h starts each thread detached with the attributes of the call, and
-#     names it.  The C library starts the thread, holds its TLS and frees its stack at its end.  The door joins
-#     through an end word of its own, so it calls no pthread_join.
+#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, and names it.
+#     The C library starts the thread and holds its TLS.  The door joins through an end word of its own and then
+#     through pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of
+#     the thread at that join.
 #   * The fork door of foundation/os/Fork.h makes the one registration of the base with pthread_atfork, and runs
 #     the hooks of its owners at each fork, the fork hook of the thread door among them.  The C library keeps the
 #     list of the fork handlers of the process, and runs them under its own lock around fork.
@@ -567,8 +568,8 @@ DOOR_CALLS = (
         DoorCall(symbol, FIXY, "ThreadTasks.cpp.o")
         for symbol in (
             "pthread_create",
+            "pthread_tryjoin_np",
             "pthread_attr_init",
-            "pthread_attr_setdetachstate",
             "pthread_attr_destroy",
             "pthread_attr_setstacksize",
             "pthread_attr_setguardsize",

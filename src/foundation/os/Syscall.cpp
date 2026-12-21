@@ -472,6 +472,8 @@ constexpr long kNoCall = -1;
             return __NR_fstatfs;
         case Syscall::membarrier:
             return __NR_membarrier;
+        case Syscall::sched_yield:
+            return __NR_sched_yield;
         default:
             return kNoCall;
     }
@@ -705,7 +707,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
 // AT_EMPTY_PATH, which came in 2.6.39.  execve came before 2.6.0, and
 // close_range came in 5.9.  membarrier came in 4.3, and the membarrier door
 // uses MEMBARRIER_CMD_PRIVATE_EXPEDITED and its registration, which came in
-// 4.14.
+// 4.14.  sched_yield came before 2.6.0.
 // The file door opens
 // each path under a directory with openat2 and RESOLVE_BENEATH, and an open
 // with openat would follow a path out of the directory with no error.  So
@@ -826,6 +828,7 @@ constexpr KernelVersion kFirstRelease{3, 7, 0};
         case Syscall::mremap:
         case Syscall::execve:
         case Syscall::fstatfs:
+        case Syscall::sched_yield:
         default:
             break;
     }

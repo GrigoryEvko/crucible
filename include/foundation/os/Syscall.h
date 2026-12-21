@@ -207,6 +207,10 @@ enum class Syscall : std::uint8_t {
     // The barrier on each running thread of the process, which the heavy
     // side of the asymmetric fence of fixy/os/Membarrier.h issues.
     membarrier,
+    // The yield of the CPU of the calling thread, which the join of the
+    // thread door of fixy/os/ThreadTasks.h issues between two tries of the
+    // end of a thread.
+    sched_yield,
 };
 
 // True when the call can wait for a long time: for another thread or process

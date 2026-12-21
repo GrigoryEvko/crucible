@@ -32,12 +32,14 @@
 namespace fixy::thread::detail {
 
 // The calls that the door issues with no context: the read of the policy of
-// the starter at each start, and the wait and the wake of a start gate (the
-// wait at a start gate of fixy/os/ThreadTasks.h).  The keys come from this
-// grant set.
+// the starter at each start, the wait and the wake of a start gate (the wait
+// at a start gate of fixy/os/ThreadTasks.h), and the yield of the wait for
+// the tail of a thread (the end of a thread).  The keys come from this grant
+// set.
 using start_syscall_atoms =
     ::foundation::reflect::Pack<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_getattr>,
-                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>>;
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::futex>,
+                                ::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::sched_yield>>;
 
 }  // namespace fixy::thread::detail
 
@@ -246,19 +248,18 @@ void* start_task(void* argument) noexcept {
 
 // The attributes of each thread of one call, or the code of the call that
 // refused an option.  The destructor ends the attributes in each case.  Each
-// thread starts detached, so the C library frees its stack and its record at
-// its end, and no call joins it (the end of a thread of
-// fixy/os/ThreadTasks.h).  An ordinary start policy sets SCHED_OTHER and the
-// priority 0 in the attributes.  The C library takes the policy and the
-// priority of the starter unless the attributes set both.
+// thread starts joinable, the default of the attributes, and the join frees
+// its stack and its record (the end of a thread of fixy/os/ThreadTasks.h).
+// An ordinary start policy sets SCHED_OTHER and the priority 0 in the
+// attributes.  The C library takes the policy and the priority of the starter
+// unless the attributes set both.
 class StartAttributes {
 public:
     StartAttributes(ThreadOptions const& options, StartPolicy policy) noexcept {
         code_ = ::pthread_attr_init(&attributes_);
         if (code_ != 0) return;
         is_initialized_ = true;
-        code_ = ::pthread_attr_setdetachstate(&attributes_, PTHREAD_CREATE_DETACHED);
-        if (code_ == 0) code_ = ::pthread_attr_setstacksize(&attributes_, options.stack_bytes);
+        code_ = ::pthread_attr_setstacksize(&attributes_, options.stack_bytes);
         if (code_ == 0) code_ = ::pthread_attr_setguardsize(&attributes_, options.guard_bytes);
         if (code_ == 0 && options.affinity != ::foundation::algebra::lattices::AffinityMask{}) {
             ::cpu_set_t set{};
@@ -318,10 +319,10 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
         if (task.name == nullptr) task.name = &options.name;
         task.start_gate.store_release(StartGate::wait);
         task.end_word.store_release(EndState::running);
-        // The thread is detached, so the door keeps no handle of it.
         ::pthread_t handle{};
         int code = attributes.place_task(options, TaskPosition{started});
         if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
+        task.handle = handle;
         if (code != 0) [[unlikely]] {
             cancel_started_tasks(
                 tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"));
@@ -359,13 +360,71 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     // One thread has no peer that can fail to start, so its gate is open.
     task.start_gate.store_release(StartGate::run);
     task.end_word.store_release(EndState::running);
-    // The thread is detached, so the door keeps no handle of it.
     ::pthread_t handle{};
     int code = attributes.place_task(options, TaskPosition{0});
     if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
+    task.handle = handle;
     if (code != 0) return ::foundation::core::err(error_of(code));
     return ::foundation::core::Unit{};
 }
+
+namespace {
+
+// The handle of a task holds a pthread_t.
+static_assert(sizeof(::pthread_t) == sizeof(std::uint64_t), "the handle of a task holds the pthread_t of its thread");
+
+// The most yields of the wait for the tail of one thread (the end of a
+// thread of fixy/os/ThreadTasks.h).  A yield is a system call of 100 ns or
+// more, so the bound is 6 s or more of yields, and a tail takes some
+// microseconds.
+constexpr std::uint64_t kTailYields = std::uint64_t{1} << 26U;
+
+// The wait for the tail of the thread of task, after its end word: the
+// joiner spins by the wait budget of the process on pthread_tryjoin_np, which
+// never blocks, and then yields the CPU between two tries, so a tail on the
+// CPU of the joiner runs.  The call gives 0 after the kernel cleared the
+// thread id of the thread, and it frees the thread then.  EBUSY tells that
+// the tail runs.  Each other code, and a tail past kTailYields yields, end
+// the process with the name of the thread.
+void wait_for_tail(thread_task& task) noexcept {
+    ::pthread_t const handle = task.handle;
+    ::foundation::core::TextView const name =
+        task.name == nullptr || !task.name->is_named()
+            ? ::foundation::core::TextView{"(no name)"}
+            : ::foundation::core::mint_foreign_text(task.name->c_str(),
+                                                    ::foundation::core::ElementCount{task.name->visible_length()})
+                  .characters();
+    bool is_joined = false;
+    auto const has_exited = [handle, name, &is_joined]() noexcept {
+        if (is_joined) return true;
+        int const code = ::pthread_tryjoin_np(handle, nullptr);
+        if (code == 0) {
+            is_joined = true;
+            return true;
+        }
+        if (error_of(code) != ::foundation::os::Errno::ebusy) [[unlikely]] {
+            ::foundation::core::fatal("the join of the thread {} of the thread door failed with the error {} of "
+                                      "pthread_tryjoin_np after its end word",
+                                      name, code);
+        }
+        return false;
+    };
+    std::uint64_t yields = 0;
+    auto const yield = [&yields, name]() noexcept {
+        if (++yields > kTailYields) [[unlikely]] {
+            ::foundation::core::fatal("the thread {} of the thread door wrote its end word, but the kernel did not end "
+                                      "the thread after {} yields of its joiner",
+                                      name, kTailYields);
+        }
+        ::fixy::sched::detail::sched_yield_sys(
+            ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::sched_yield, start_syscall_atoms>());
+        return ::foundation::os::ParkOutcome::woke;
+    };
+    static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
+        ::foundation::os::detail::process_wait_facts.read_budget(), has_exited, yield));
+}
+
+}  // namespace
 
 // The wait of the join (the end of a thread of fixy/os/ThreadTasks.h).  The
 // joiner first spins by the wait budget of the process on the engine of
@@ -374,7 +433,8 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
 // on it until the hook of the end of the thread writes exited and wakes it.
 // A wake, a changed word and a handler of a signal each lead to a read of
 // the word again.  The acquire read of exited orders each write of the
-// thread before the end of the join.
+// thread before the end of the join.  The join then waits for the tail of the
+// thread (wait_for_tail).
 void join_thread_task(thread_task& task) noexcept {
     auto const has_ended = [&task]() noexcept { return task.end_word.load_acquire() == EndState::exited; };
     auto const park = [&task]() noexcept {
@@ -390,6 +450,7 @@ void join_thread_task(thread_task& task) noexcept {
     };
     static_cast<void>(::foundation::os::WaitEngine::spin_then_park(
         ::foundation::os::detail::process_wait_facts.read_budget(), has_ended, park));
+    wait_for_tail(task);
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
