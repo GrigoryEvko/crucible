@@ -113,6 +113,26 @@ constexpr fp::SyscallNumber kWriteNumber{SYS_write};
 }  // namespace
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[limit-of-the-host]: the test sets a limit of the address space through the C library, to find a host that ignores it, such as qemu-user")
+#include <sys/resource.h>
+
+namespace {
+
+// Sets the soft limit of the address space of the calling process to zero
+// through setrlimit of the C library, and keeps the hard limit.  Each map
+// after it fails on a host that honors the limit.  The probe takes no door
+// of the base, so a defect of the door of the limit does not read as a host
+// that ignores the limit.
+[[nodiscard]] bool limit_address_space_to_zero() noexcept {
+    ::rlimit limit{};
+    if (::getrlimit(RLIMIT_AS, &limit) != 0) return false;
+    limit.rlim_cur = 0;
+    return ::setrlimit(RLIMIT_AS, &limit) == 0;
+}
+
+}  // namespace
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 namespace {
 
 template <class Body>
@@ -304,11 +324,38 @@ void child_writes_more_than_the_report(::fixy::TestRunnerCtx const& test) {
 // still succeeds.  The parent keeps its own limit, so its reserve of the same
 // size succeeds after the child.  Each reserve maps no page with access, and
 // each range that the test ends is small.
+//
+// The case first probes the host.  qemu-user takes a limit of the address
+// space of its guest with no error and ignores it, because the limit would
+// also hold for qemu.  On such a host the case writes its skip line, as the
+// traced cases do on a host that refuses the trace.
 constexpr std::size_t kLimitMargin = std::size_t{64} << 20;
 constexpr std::size_t kSmallReserve = std::size_t{4} << 20;
 
+// The exit code of the probe child on a host that ignores the limit.
+constexpr std::uint8_t kLimitIgnored = 3;
+
+// True when the host ignores a limit of the address space.  A child sets its
+// limit to zero through the C library, and a reserve of a small range then
+// fails on a host that honors the limit.
+[[nodiscard]] bool host_ignores_the_limit(::fixy::TestRunnerCtx const& test) {
+    fp::ChildReport const report = run_child(test, [&test] noexcept {
+        CRUCIBLE_TEST_ASSERT(test, limit_address_space_to_zero());
+        if (::foundation::os::reserve(::fixy::ByteCount{kSmallReserve}, ::foundation::os::ReserveAlignment::page)
+                .is_ok()) {
+            fp::exit_now(test, kLimitIgnored);
+        }
+    });
+    CRUCIBLE_TEST_ASSERT(test, report.is_exit_with(0) || report.is_exit_with(kLimitIgnored));
+    return report.is_exit_with(kLimitIgnored);
+}
+
 void child_limits_its_address_space(::fixy::TestRunnerCtx const& test) {
     namespace os = ::foundation::os;
+    if (host_ignores_the_limit(test)) {
+        ::fixy::check::pass(test, "  [skipped] the host ignores a limit of the address space\n");
+        return;
+    }
     fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& child) noexcept {
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, child, ::fixy::ByteCount{kLimitMargin}).is_ok());
         auto const refused = os::reserve(::fixy::ByteCount{4 * kLimitMargin}, os::ReserveAlignment::page);
