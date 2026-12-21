@@ -228,6 +228,20 @@ inline constexpr std::size_t kNameTableBytes = 16;
     return object;
 }
 
+// True when found holds the bytes of the characters of text.
+[[nodiscard]] bool is_bytes_of(core::Option<core::View<std::uint8_t const>> found, core::TextView text) noexcept {
+    CRUCIBLE_LET_ELSE(bytes, std::move(found), false);
+    if (bytes.size() != text.size()) return false;
+    std::size_t index = 0;
+    for (char const character : text) {
+        if (os::read_record<std::uint8_t>(bytes, index).value_or(0) != core::bit_cast<std::uint8_t>(character)) {
+            return false;
+        }
+        ++index;
+    }
+    return true;
+}
+
 // The image of a whole built object, or the end of the test.
 [[nodiscard]] elf::ElfImage image_of(BuiltObject const& object CRUCIBLE_LIFETIMEBOUND) noexcept {
     return elf::ElfImage::read(view_of(object, kObjectBytes), elf::FileType::relocatable, elf::Machine::bpf)
@@ -291,6 +305,8 @@ void test_reads_a_built_object() {
     CRUCIBLE_FATAL_INVARIANT(!image.has_section_prefix(program, "tracepoint/"));
     CRUCIBLE_FATAL_INVARIANT(!image.is_section_named(program, "tp_btf/"));
     CRUCIBLE_FATAL_INVARIANT(image.is_section_named(program, "tp_btf/sched_switch"));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(image.section_name(program), "tp_btf/sched_switch"));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(image.section_name(section_at(image, 0)), ""));
 
     elf::SectionHeader const symbols = section_at(image, 4);
     CRUCIBLE_FATAL_INVARIANT(image.symbol_count(symbols) == kSymbolCount);
@@ -388,6 +404,11 @@ void test_reads_names_and_records_inside_the_bytes() {
     CRUCIBLE_FATAL_INVARIANT(!os::has_name_prefix_at(cut, kNameAt, "kprobe/"));
     CRUCIBLE_FATAL_INVARIANT(!os::has_name_at(strings, kNameTableBytes, ""));
     CRUCIBLE_FATAL_INVARIANT(!os::has_name_at(strings, ~std::uint64_t{0}, ""));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(os::name_bytes_at(strings, kNameAt), "kprobe/do_exit"));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(os::name_bytes_at(strings, kNameAt + 7), "do_exit"));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(os::name_bytes_at(strings, 0), ""));
+    CRUCIBLE_FATAL_INVARIANT(os::name_bytes_at(cut, kNameAt).is_none());
+    CRUCIBLE_FATAL_INVARIANT(os::name_bytes_at(strings, kNameTableBytes).is_none());
 
     // The word at byte 1 spans the bytes 1 to 4, at no alignment.
     BuiltObject const word = build_word();

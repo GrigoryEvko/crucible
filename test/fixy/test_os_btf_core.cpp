@@ -1,0 +1,502 @@
+// The reader of .BTF.ext of fixy/os/BtfExt.h and the CO-RE resolver of
+// fixy/os/BtfCore.h, on records that the test builds.
+//
+// The resolver tests give a local struct and a target struct whose members
+// moved, and read the offsets of the members, of an element of an array and
+// of a second object of the root.  A flavor of the local name matches the
+// target, a member inside an embedded struct of the target matches, two
+// candidates with different offsets are ambiguous, and each broken access,
+// root, type and kind gives its refusal.  The patch tests change the offset of
+// a load, the immediate of an arithmetic instruction and of a load of a 64-bit
+// immediate, and refuse each instruction that holds another offset or none.
+// The reader tests read the three parts of built records, and refuse each
+// broken header, part and block.  The relocations of the embedded objects
+// against the running kernel are the subject of
+// test/test_bpf_core_offsets.cpp.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Bpf.h>
+#include <fixy/os/Btf.h>
+#include <fixy/os/BtfCore.h>
+#include <fixy/os/BtfExt.h>
+#include <foundation/effects/Effect.h>
+
+#include "btf_records_builder.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+namespace btf = ::fixy::btf;
+namespace bpf = ::fixy::bpf;
+
+using Bytes = ::fixy::View<std::uint8_t const>;
+using ::crucible::test::BtfBlob;
+using ::crucible::test::RecordsBuilder;
+
+// The allocation capability of the reads.
+[[nodiscard]] auto allocation() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// The encoding words of a signed integer of 32 and of 64 bits.
+inline constexpr std::uint32_t kSigned32 = (1U << 24U) | 32U;
+inline constexpr std::uint32_t kSigned64 = (1U << 24U) | 64U;
+
+// The records of a builder.  A refusal ends the test.
+[[nodiscard]] btf::TypeRecords records_of(RecordsBuilder const& builder) noexcept {
+    BtfBlob const blob = builder.bytes();
+    return btf::TypeRecords::read(allocation(), blob.view()).expect("the built records follow the format");
+}
+
+// The local records: the struct task {int pid; int tgid;}, with its root
+// name root, and the struct box {int items[4];}.  The ids and the access
+// strings of the builder.
+struct LocalIds {
+    std::uint32_t task = 0;
+    std::uint32_t box = 0;
+    std::uint32_t unnamed = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t pid = 0;
+    std::uint32_t tgid = 0;
+    std::uint32_t second_tgid = 0;
+    std::uint32_t third_item = 0;
+    std::uint32_t fifth_item = 0;
+    std::uint32_t low = 0;
+};
+
+[[nodiscard]] RecordsBuilder local_records(::fixy::TextView root, LocalIds& ids) noexcept {
+    RecordsBuilder local{};
+    std::uint32_t const integer = local.type(local.name("int"), btf::Kind::integer, 0, 4);
+    local.word(kSigned32);
+    ids.task = local.type(local.name(root), btf::Kind::structure, 2, 8);
+    local.member(local.name("pid"), integer, 0);
+    local.member(local.name("tgid"), integer, 32);
+    std::uint32_t const items = local.type(0, btf::Kind::array, 0, 0);
+    local.word(integer);
+    local.word(integer);
+    local.word(4);
+    ids.box = local.type(local.name("box"), btf::Kind::structure, 1, 16);
+    local.member(local.name("items"), items, 0);
+    ids.unnamed = local.type(0, btf::Kind::structure, 1, 4);
+    local.member(local.name("pid"), integer, 0);
+    ids.flags = local.type(local.name("flags"), btf::Kind::structure, 1, 4, 1);
+    local.member(local.name("low"), integer, (3U << 24U) | 0U);
+    ids.pid = local.name("0:0");
+    ids.tgid = local.name("0:1");
+    ids.second_tgid = local.name("1:1");
+    ids.third_item = local.name("0:0:2");
+    ids.fifth_item = local.name("0:0:4");
+    ids.low = local.name("0:0");
+    return local;
+}
+
+// The target records: the struct task {long x; int tgid; int pid;}, and the
+// struct box {long pad; int items[4];}.
+[[nodiscard]] RecordsBuilder target_records() noexcept {
+    RecordsBuilder target{};
+    std::uint32_t const wide = target.type(target.name("long"), btf::Kind::integer, 0, 8);
+    target.word(kSigned64);
+    std::uint32_t const integer = target.type(target.name("int"), btf::Kind::integer, 0, 4);
+    target.word(kSigned32);
+    target.type(target.name("task"), btf::Kind::structure, 3, 16);
+    target.member(target.name("x"), wide, 0);
+    target.member(target.name("tgid"), integer, 64);
+    target.member(target.name("pid"), integer, 96);
+    std::uint32_t const items = target.type(0, btf::Kind::array, 0, 0);
+    target.word(integer);
+    target.word(integer);
+    target.word(4);
+    target.type(target.name("box"), btf::Kind::structure, 2, 24);
+    target.member(target.name("pad"), wide, 0);
+    target.member(target.name("items"), items, 64);
+    return target;
+}
+
+// The relocation of the kind byte_offset of the access at access on root.
+[[nodiscard]] btf::CoreRelocation relocation_of(std::uint32_t root, std::uint32_t access) noexcept {
+    return btf::CoreRelocation{.instruction_offset = 0, .type = root, .access = access};
+}
+
+// The offsets of relocation, or the end of the test.
+[[nodiscard]] btf::FieldOffset offset_of(btf::TypeRecords const& local, btf::CoreRelocation const& relocation,
+                                         btf::TypeRecords const& target) noexcept {
+    return btf::resolve_field_offset(local, relocation, target).expect("the relocation resolves");
+}
+
+// True when the resolve of relocation gives refusal.
+[[nodiscard]] bool is_refused_with(btf::TypeRecords const& local, btf::CoreRelocation const& relocation,
+                                   btf::TypeRecords const& target, btf::CoreRefusal refusal) noexcept {
+    return btf::resolve_field_offset(local, relocation, target)
+        .match([](btf::FieldOffset) noexcept { return false; },
+               [refusal](btf::CoreRefusal found) noexcept { return found == refusal; });
+}
+
+// Each member, element and root object reads its offset in both records.
+void test_resolves_moved_fields() {
+    LocalIds ids{};
+    btf::TypeRecords const local = records_of(local_records("task", ids));
+    btf::TypeRecords const target = records_of(target_records());
+    btf::FieldOffset const pid = offset_of(local, relocation_of(ids.task, ids.pid), target);
+    CRUCIBLE_TEST_ASSERT(kTest, pid.local == 0 && pid.target == 12 && pid.local_size == 4 && pid.target_size == 4);
+    btf::FieldOffset const tgid = offset_of(local, relocation_of(ids.task, ids.tgid), target);
+    CRUCIBLE_TEST_ASSERT(kTest, tgid.local == 4 && tgid.target == 8);
+    btf::FieldOffset const second = offset_of(local, relocation_of(ids.task, ids.second_tgid), target);
+    CRUCIBLE_TEST_ASSERT(kTest, second.local == 12 && second.target == 24);
+    btf::FieldOffset const item = offset_of(local, relocation_of(ids.box, ids.third_item), target);
+    CRUCIBLE_TEST_ASSERT(kTest, item.local == 8 && item.target == 16 && item.target_size == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, relocation_of(ids.box, ids.fifth_item), target,
+                                                btf::CoreRefusal::access_past_the_type));
+
+    // A flavor of the local name matches the target struct.
+    LocalIds flavored_ids{};
+    btf::TypeRecords const flavored = records_of(local_records("task___old", flavored_ids));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         offset_of(flavored, relocation_of(flavored_ids.task, flavored_ids.pid), target).target == 12);
+    ::fixy::check::pass(kTest, "  test_resolves_moved_fields: PASSED\n");
+}
+
+// A member inside an embedded struct of the target matches, two candidates
+// of one offset are one match, and two of different offsets are ambiguous.
+void test_matches_embedded_and_ambiguous_candidates() {
+    LocalIds ids{};
+    btf::TypeRecords const local = records_of(local_records("task", ids));
+
+    RecordsBuilder embedded{};
+    std::uint32_t const integer = embedded.type(embedded.name("int"), btf::Kind::integer, 0, 4);
+    embedded.word(kSigned32);
+    std::uint32_t const inner = embedded.type(0, btf::Kind::structure, 2, 8);
+    embedded.member(embedded.name("a"), integer, 0);
+    embedded.member(embedded.name("pid"), integer, 32);
+    embedded.type(embedded.name("task"), btf::Kind::structure, 2, 16);
+    embedded.member(embedded.name("tgid"), integer, 0);
+    embedded.member(0, inner, 64);
+    btf::TypeRecords const embedded_target = records_of(embedded);
+    CRUCIBLE_TEST_ASSERT(kTest, offset_of(local, relocation_of(ids.task, ids.pid), embedded_target).target == 12);
+    CRUCIBLE_TEST_ASSERT(kTest, offset_of(local, relocation_of(ids.task, ids.tgid), embedded_target).target == 0);
+
+    RecordsBuilder same{};
+    std::uint32_t const same_integer = same.type(same.name("int"), btf::Kind::integer, 0, 4);
+    same.word(kSigned32);
+    same.type(same.name("task"), btf::Kind::structure, 2, 8);
+    same.member(same.name("pid"), same_integer, 0);
+    same.member(same.name("tgid"), same_integer, 32);
+    same.type(same.name("task___v2"), btf::Kind::structure, 2, 8);
+    same.member(same.name("pid"), same_integer, 0);
+    same.member(same.name("tgid"), same_integer, 32);
+    btf::TypeRecords const same_target = records_of(same);
+    CRUCIBLE_TEST_ASSERT(kTest, offset_of(local, relocation_of(ids.task, ids.tgid), same_target).target == 4);
+
+    RecordsBuilder ambiguous{};
+    std::uint32_t const ambiguous_integer = ambiguous.type(ambiguous.name("int"), btf::Kind::integer, 0, 4);
+    ambiguous.word(kSigned32);
+    ambiguous.type(ambiguous.name("task"), btf::Kind::structure, 2, 8);
+    ambiguous.member(ambiguous.name("pid"), ambiguous_integer, 0);
+    ambiguous.member(ambiguous.name("tgid"), ambiguous_integer, 32);
+    ambiguous.type(ambiguous.name("task___v2"), btf::Kind::structure, 2, 8);
+    ambiguous.member(ambiguous.name("tgid"), ambiguous_integer, 0);
+    ambiguous.member(ambiguous.name("pid"), ambiguous_integer, 32);
+    btf::TypeRecords const ambiguous_target = records_of(ambiguous);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, relocation_of(ids.task, ids.pid), ambiguous_target,
+                                                btf::CoreRefusal::ambiguous_target));
+    ::fixy::check::pass(kTest, "  test_matches_embedded_and_ambiguous_candidates: PASSED\n");
+}
+
+// Each broken access, root, type and kind gives its refusal.
+void test_refuses_each_broken_relocation() {
+    LocalIds ids{};
+    RecordsBuilder local_builder = local_records("task", ids);
+    std::uint32_t const empty = 0;
+    std::uint32_t const trailing = local_builder.name("0:");
+    std::uint32_t const leading = local_builder.name(":0");
+    std::uint32_t const letter = local_builder.name("0:a");
+    std::uint32_t const doubled = local_builder.name("0::1");
+    std::uint32_t const huge = local_builder.name("0:99999999999");
+    btf::TypeRecords const local = records_of(local_builder);
+    btf::TypeRecords const target = records_of(target_records());
+    ::fixy::FixedArray<std::uint32_t, 6> const broken{empty, trailing, leading, letter, doubled, huge};
+    for (std::uint32_t const access : broken.view()) {
+        CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, relocation_of(ids.task, access), target,
+                                                    btf::CoreRefusal::bad_access_string));
+    }
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_with(local, relocation_of(ids.unnamed, ids.pid), target, btf::CoreRefusal::unnamed_root));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_with(local, relocation_of(ids.flags, ids.low), target, btf::CoreRefusal::bit_field));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_with(local, relocation_of(500, ids.pid), target, btf::CoreRefusal::access_past_the_type));
+    btf::CoreRelocation size_kind = relocation_of(ids.task, ids.pid);
+    size_kind.kind = btf::CoreKind::byte_size;
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, size_kind, target, btf::CoreRefusal::kind_not_supported));
+
+    // A target with no struct of the name, and a target whose member of the
+    // name has a type of another kind, give no target.
+    RecordsBuilder other{};
+    std::uint32_t const integer = other.type(other.name("int"), btf::Kind::integer, 0, 4);
+    other.word(kSigned32);
+    other.type(other.name("other"), btf::Kind::structure, 1, 4);
+    other.member(other.name("pid"), integer, 0);
+    std::uint32_t const inner = other.type(other.name("inner"), btf::Kind::structure, 0, 4);
+    other.type(other.name("task"), btf::Kind::structure, 2, 8);
+    other.member(other.name("pid"), inner, 0);
+    other.member(other.name("tgid"), integer, 32);
+    btf::TypeRecords const other_target = records_of(other);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_refused_with(local, relocation_of(ids.task, ids.pid), other_target, btf::CoreRefusal::no_target));
+    CRUCIBLE_TEST_ASSERT(kTest, offset_of(local, relocation_of(ids.task, ids.tgid), other_target).target == 4);
+    ::fixy::check::pass(kTest, "  test_refuses_each_broken_relocation: PASSED\n");
+}
+
+// The patch of pair with offset, or the end of the test.
+[[nodiscard]] btf::InstructionPair patched(btf::InstructionPair pair, btf::FieldOffset const& offset) noexcept {
+    return btf::patch_field_offset(pair, offset).expect("the instruction holds the local offset");
+}
+
+// True when the patch of pair with offset gives refusal.
+[[nodiscard]] bool is_patch_refused_with(btf::InstructionPair pair, btf::FieldOffset const& offset,
+                                         btf::CoreRefusal refusal) noexcept {
+    return btf::patch_field_offset(pair, offset)
+        .match([](btf::InstructionPair) noexcept { return false; },
+               [refusal](btf::CoreRefusal found) noexcept { return found == refusal; });
+}
+
+// A load, an arithmetic instruction and a load of a 64-bit immediate take
+// the target offset, and each instruction of another offset or of none is
+// refused.
+void test_patches_instructions() {
+    btf::FieldOffset const offset{.local = 4, .target = 8, .local_size = 4, .target_size = 4};
+    bpf::Instruction const load{.opcode = 0x61, .registers = 0x21, .offset = 4, .immediate = 0};
+    btf::InstructionPair const loaded = patched(btf::InstructionPair{.first = load}, offset);
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         loaded.first.offset == 8 && loaded.first.opcode == 0x61 && loaded.first.registers == 0x21);
+    bpf::Instruction const add{.opcode = 0x07, .registers = 0x01, .offset = 0, .immediate = 4};
+    CRUCIBLE_TEST_ASSERT(kTest, patched(btf::InstructionPair{.first = add}, offset).first.immediate == 8);
+    bpf::Instruction const wide{.opcode = 0x18, .registers = 0x01, .offset = 0, .immediate = 4};
+    bpf::Instruction const high{};
+    btf::InstructionPair const widened = patched(btf::InstructionPair{.first = wide, .second = high}, offset);
+    CRUCIBLE_TEST_ASSERT(kTest, widened.first.immediate == 8 && widened.second.immediate == 0);
+
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
+                                     btf::FieldOffset{.local = 5, .target = 8, .local_size = 4, .target_size = 4},
+                                     btf::CoreRefusal::local_offset_differs));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
+                                     btf::FieldOffset{.local = 4, .target = 8, .local_size = 4, .target_size = 8},
+                                     btf::CoreRefusal::field_size_differs));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
+                                     btf::FieldOffset{.local = 4, .target = 0x8000, .local_size = 4, .target_size = 4},
+                                     btf::CoreRefusal::offset_past_the_word));
+    bpf::Instruction const map_load{.opcode = 0x18, .registers = 0x11, .offset = 0, .immediate = 4};
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = map_load}, offset,
+                                                      btf::CoreRefusal::instruction_of_no_offset));
+    bpf::Instruction const add_register{.opcode = 0x0f, .registers = 0x21, .offset = 0, .immediate = 4};
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = add_register}, offset,
+                                                      btf::CoreRefusal::instruction_of_no_offset));
+    bpf::Instruction const jump{.opcode = 0x05, .registers = 0, .offset = 4, .immediate = 0};
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = jump}, offset,
+                                                      btf::CoreRefusal::instruction_of_no_offset));
+    ::fixy::check::pass(kTest, "  test_patches_instructions: PASSED\n");
+}
+
+// The bytes of a built .BTF.ext: a header of header_bytes, then the parts of
+// the functions, of the lines and of the relocations, each with one block of
+// the section of the name section.
+struct ExtShape {
+    std::uint16_t magic = btf::kMagic;
+    std::uint8_t version = btf::kVersion;
+    std::uint32_t header_bytes = 32;
+    std::uint32_t function_record_bytes = 8;
+    std::uint32_t function_count = 1;
+    std::uint32_t function_bytes_cut = 0;
+};
+
+[[nodiscard]] BtfBlob ext_bytes(ExtShape const& shape, std::uint32_t section, std::uint32_t task,
+                                std::uint32_t access) noexcept {
+    namespace builder = ::crucible::test;
+    BtfBlob functions{};
+    builder::push_word(functions, shape.function_record_bytes);
+    builder::push_word(functions, section);
+    builder::push_word(functions, shape.function_count);
+    builder::push_word(functions, 0);
+    builder::push_word(functions, 3);
+    BtfBlob lines{};
+    builder::push_word(lines, 16);
+    builder::push_word(lines, section);
+    builder::push_word(lines, 1);
+    builder::push_word(lines, 8);
+    builder::push_word(lines, 0);
+    builder::push_word(lines, 0);
+    builder::push_word(lines, (5U << 10U) | 2U);
+    BtfBlob relocations{};
+    builder::push_word(relocations, 16);
+    builder::push_word(relocations, section);
+    builder::push_word(relocations, 1);
+    builder::push_word(relocations, 16);
+    builder::push_word(relocations, task);
+    builder::push_word(relocations, access);
+    builder::push_word(relocations, 0);
+
+    auto const function_bytes = ::fixy::wrapping_narrow<std::uint32_t>(functions.size()) - shape.function_bytes_cut;
+    auto const line_bytes = ::fixy::wrapping_narrow<std::uint32_t>(lines.size());
+    auto const relocation_bytes = ::fixy::wrapping_narrow<std::uint32_t>(relocations.size());
+    BtfBlob blob{};
+    builder::push_byte(blob, ::fixy::wrapping_narrow<std::uint8_t>(shape.magic));
+    builder::push_byte(blob, ::fixy::wrapping_narrow<std::uint8_t>(shape.magic >> 8U));
+    builder::push_byte(blob, shape.version);
+    builder::push_byte(blob, 0);
+    builder::push_word(blob, shape.header_bytes);
+    builder::push_word(blob, 0);
+    builder::push_word(blob, function_bytes);
+    builder::push_word(blob, function_bytes);
+    builder::push_word(blob, line_bytes);
+    if (shape.header_bytes >= 32) {
+        builder::push_word(blob, function_bytes + line_bytes);
+        builder::push_word(blob, relocation_bytes);
+    }
+    std::size_t index = 0;
+    for (std::uint8_t const byte : functions.view()) {
+        if (index++ < function_bytes) builder::push_byte(blob, byte);
+    }
+    for (std::uint8_t const byte : lines.view())
+        builder::push_byte(blob, byte);
+    if (shape.header_bytes >= 32) {
+        for (std::uint8_t const byte : relocations.view())
+            builder::push_byte(blob, byte);
+    }
+    return blob;
+}
+
+// True when the read of the built records of shape gives refusal.
+[[nodiscard]] bool is_ext_refused_with(ExtShape const& shape, btf::ExtRefusal refusal) noexcept {
+    BtfBlob const blob = ext_bytes(shape, 1, 2, 3);
+    return btf::ExtRecords::read(blob.view())
+        .match([](btf::ExtRecords) noexcept { return false; },
+               [refusal](btf::ExtRefusal found) noexcept { return found == refusal; });
+}
+
+// The three parts read back for their section, and each broken header, part
+// and block gives its refusal.
+void test_reads_the_records_of_programs() {
+    LocalIds ids{};
+    RecordsBuilder names_builder = local_records("task", ids);
+    std::uint32_t const text = names_builder.name(".text");
+    btf::TypeRecords const names = records_of(names_builder);
+    BtfBlob const blob = ext_bytes(ExtShape{}, text, ids.task, ids.tgid);
+    btf::ExtRecords const records = btf::ExtRecords::read(blob.view()).expect("the built records follow the format");
+
+    btf::RecordRun const functions =
+        records.run_of(btf::ExtPart::functions, names, ".text").expect("the section has its functions");
+    CRUCIBLE_TEST_ASSERT(kTest, functions.count == 1 && functions.record_bytes == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, btf::record_at<btf::FunctionRecord>(functions, 0).expect("one function").type == 3);
+    CRUCIBLE_TEST_ASSERT(kTest, btf::record_at<btf::FunctionRecord>(functions, 1).is_none());
+    btf::RecordRun const lines =
+        records.run_of(btf::ExtPart::lines, names, ".text").expect("the section has its lines");
+    btf::LineRecord const line = btf::record_at<btf::LineRecord>(lines, 0).expect("one line");
+    CRUCIBLE_TEST_ASSERT(kTest, line.instruction_offset == 8 && line.line_column == ((5U << 10U) | 2U));
+    btf::RecordRun const relocations =
+        records.run_of(btf::ExtPart::relocations, names, ".text").expect("the section has its relocations");
+    btf::CoreRelocation const relocation = btf::record_at<btf::CoreRelocation>(relocations, 0).expect("one relocation");
+    CRUCIBLE_TEST_ASSERT(kTest, relocation.instruction_offset == 16 && relocation.type == ids.task
+                                    && relocation.access == ids.tgid && relocation.kind == btf::CoreKind::byte_offset);
+    CRUCIBLE_TEST_ASSERT(kTest, records.run_of(btf::ExtPart::functions, names, ".tex").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, btf::record_at<btf::LineRecord>(functions, 0).is_none());
+
+    // A header of 24 bytes holds no part of relocations.
+    BtfBlob const short_blob = ext_bytes(ExtShape{.header_bytes = 24}, text, ids.task, ids.tgid);
+    btf::ExtRecords const short_records = btf::ExtRecords::read(short_blob.view()).expect("a header of 24 bytes");
+    CRUCIBLE_TEST_ASSERT(kTest, short_records.run_of(btf::ExtPart::relocations, names, ".text").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, short_records.run_of(btf::ExtPart::functions, names, ".text").is_some());
+
+    CRUCIBLE_TEST_ASSERT(kTest, is_ext_refused_with(ExtShape{.magic = 0x9FEB}, btf::ExtRefusal::bad_magic));
+    CRUCIBLE_TEST_ASSERT(kTest, is_ext_refused_with(ExtShape{.version = 2}, btf::ExtRefusal::bad_version));
+    CRUCIBLE_TEST_ASSERT(kTest, is_ext_refused_with(ExtShape{.header_bytes = 20}, btf::ExtRefusal::bad_header_size));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_ext_refused_with(ExtShape{.function_record_bytes = 4}, btf::ExtRefusal::bad_record_size));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_ext_refused_with(ExtShape{.function_count = 9}, btf::ExtRefusal::block_past_the_part));
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         is_ext_refused_with(ExtShape{.function_bytes_cut = 2}, btf::ExtRefusal::block_past_the_part));
+    BtfBlob const whole = ext_bytes(ExtShape{}, text, ids.task, ids.tgid);
+    Bytes const cut = whole.view().window(0, 10).expect("the records hold ten bytes");
+    CRUCIBLE_TEST_ASSERT(kTest, btf::ExtRecords::read(cut).is_err());
+    ::fixy::check::pass(kTest, "  test_reads_the_records_of_programs: PASSED\n");
+}
+
+}  // namespace
+
+namespace {
+
+// The records of a target task of rungs structs.  Each struct holds two
+// embedded members of the next one, and the last one holds last_member, or
+// embeds the first struct again when last_member is empty.
+[[nodiscard]] btf::TypeRecords ladder_records(std::uint32_t rungs, ::fixy::TextView last_member) noexcept {
+    RecordsBuilder target{};
+    std::uint32_t const integer = target.type(target.name("int"), btf::Kind::integer, 0, 4);
+    target.word(kSigned32);
+    std::uint32_t const first = integer + 1;
+    for (std::uint32_t rung = 0; rung < rungs; ++rung) {
+        bool const is_last = rung + 1 == rungs;
+        std::uint32_t const name = rung == 0 ? target.name("task") : 0;
+        if (is_last && last_member.size() != 0) {
+            target.type(name, btf::Kind::structure, 1, 8);
+            target.member(target.name(last_member), integer, 0);
+            continue;
+        }
+        std::uint32_t const next = is_last ? first : first + rung + 1;
+        target.type(name, btf::Kind::structure, 2, 8);
+        target.member(0, next, 0);
+        target.member(0, next, 32);
+    }
+    return records_of(target);
+}
+
+// A search that doubles at each level ends at the bound on its total steps,
+// with a refusal of its own.  A bound on the depth alone does not end it: two
+// embedded members at each of 64 levels are 2^64 steps.
+void test_ends_the_search_of_a_cycle() {
+    LocalIds ids{};
+    btf::TypeRecords const local = records_of(local_records("task", ids));
+    btf::CoreRelocation const pid = relocation_of(ids.task, ids.pid);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, pid, ladder_records(1, ""), btf::CoreRefusal::search_too_long));
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, pid, ladder_records(3, ""), btf::CoreRefusal::search_too_long));
+
+    // Ten levels are 2046 steps, inside the bound.  A field of the last level
+    // resolves, and an absent field is absent and not a search too long.
+    CRUCIBLE_TEST_ASSERT(kTest, offset_of(local, pid, ladder_records(10, "pid")).target == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, pid, ladder_records(10, "other"), btf::CoreRefusal::no_target));
+
+    // One embedded member of its own type does not double, and the bound on
+    // the depth ends its search.
+    RecordsBuilder single{};
+    single.type(single.name("task"), btf::Kind::structure, 1, 8);
+    single.member(0, 1, 0);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, pid, records_of(single), btf::CoreRefusal::search_too_long));
+
+    // An embedded member whose type is a cycle of aliases is no struct.
+    RecordsBuilder aliases{};
+    aliases.type(aliases.name("task"), btf::Kind::structure, 1, 8);
+    aliases.member(0, 2, 0);
+    aliases.type(aliases.name("one"), btf::Kind::type_alias, 0, 3);
+    aliases.type(aliases.name("two"), btf::Kind::type_alias, 0, 2);
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(local, pid, records_of(aliases), btf::CoreRefusal::no_target));
+    ::fixy::check::pass(kTest, "  test_ends_the_search_of_a_cycle: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    test_resolves_moved_fields();
+    test_ends_the_search_of_a_cycle();
+    test_matches_embedded_and_ambiguous_candidates();
+    test_refuses_each_broken_relocation();
+    test_patches_instructions();
+    test_reads_the_records_of_programs();
+    ::fixy::check::pass(kTest, "test_os_btf_core: all PASSED\n");
+    return 0;
+}

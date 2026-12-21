@@ -254,6 +254,12 @@ public:
     [[nodiscard]] bool has_section_prefix(SectionHeader const& section,
                                           ::foundation::core::TextView prefix) const noexcept;
 
+    // The bytes of the name of section, without its zero, or no value when
+    // the table of the names of the sections holds no such name.  The bytes
+    // borrow the image.
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t const>>
+    section_name(SectionHeader const& section) const noexcept;
+
     // The first section of name, or no value.  Complexity: linear in the
     // sections.
     [[nodiscard]] ::foundation::core::Option<SectionIndex>

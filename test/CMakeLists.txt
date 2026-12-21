@@ -988,6 +988,13 @@ if(CRUCIBLE_HAVE_BPF)
   # program reads an element that it deleted.  The test reads the instructions
   # of each object.
   crucible_test(test_bpf_ring_writers)
+  # Each CO-RE relocation of each perf object resolves against the type
+  # records of the running kernel, and its instruction takes the offset of the
+  # kernel.  The test reads /sys/kernel/btf/vmlinux and loads no program, so
+  # it needs no capability.  A host with no such file, or with one that the
+  # process cannot open, skips the test (test/skipped_test.h).
+  crucible_test(test_bpf_core_offsets)
+  set_tests_properties(test_bpf_core_offsets PROPERTIES SKIP_RETURN_CODE 77)
   # The verifier of the running kernel accepts each object of the gate, with
   # no attach.  The test skips each object whose rights the process lacks.
   # It has the label bpf of the smoke tests below.

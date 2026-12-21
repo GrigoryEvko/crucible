@@ -11,6 +11,11 @@
 //   has_name_prefix_at(strings, offset, prefix)
 //       true when the name at offset starts with prefix and ends with a zero
 //       inside the table
+//   has_bytes_at(strings, offset, start)
+//       true when the table holds the bytes start at offset, with no read of
+//       the rest of the name
+//   name_bytes_at(strings, offset)
+//       the bytes of the name at offset, without its zero
 //
 // The ELF reader (foundation/os/Elf.h) and the BTF reader (fixy/os/Btf.h)
 // read their records and their names with these reads.  No read reads a
@@ -49,5 +54,16 @@ template <class Record>
 // or after their end.  Complexity: linear in the characters of the name.
 [[nodiscard]] bool has_name_prefix_at(::foundation::core::View<std::uint8_t const> strings, std::uint64_t offset,
                                       ::foundation::core::TextView prefix) noexcept;
+
+// True when strings holds the bytes of start at offset.  Complexity: linear in
+// the bytes of start, whatever the length of the name at offset.
+[[nodiscard]] bool has_bytes_at(::foundation::core::View<std::uint8_t const> strings, std::uint64_t offset,
+                                ::foundation::core::View<std::uint8_t const> start) noexcept;
+
+// The bytes of the name at offset of strings, without its zero, or no value
+// when the name has no zero inside strings.  The bytes borrow strings.
+// Complexity: linear in the bytes of the name.
+[[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t const>>
+name_bytes_at(::foundation::core::View<std::uint8_t const> strings, std::uint64_t offset) noexcept;
 
 }  // namespace foundation::os

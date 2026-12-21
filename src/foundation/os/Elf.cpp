@@ -79,6 +79,11 @@ bool ElfImage::has_section_prefix(SectionHeader const& section, core::TextView p
     return has_name_prefix_at(strings, section.name, prefix);
 }
 
+core::Option<core::View<std::uint8_t const>> ElfImage::section_name(SectionHeader const& section) const noexcept {
+    CRUCIBLE_LET_ELSE(strings, strings_of(header_.section_names), core::none);
+    return name_bytes_at(strings, section.name);
+}
+
 core::Option<SectionIndex> ElfImage::find_section(core::TextView name) const noexcept {
     for (std::uint32_t index = 0; index < section_count(); ++index) {
         CRUCIBLE_LET_ELSE(found, section(SectionIndex{index}), core::none);

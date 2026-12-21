@@ -40,9 +40,13 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Id.h>
+#include <foundation/core/IoTag.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/PathText.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -200,6 +204,12 @@ public:
     template <::foundation::core::AllocationCapability Marker>
     [[nodiscard]] static auto read(Marker alloc, ::foundation::core::View<std::uint8_t const> bytes) noexcept;
 
+    // The type records of the characters of text, one byte for each
+    // character, as read gives them: the read of a file through the text of
+    // the base.
+    template <::foundation::core::AllocationCapability Marker>
+    [[nodiscard]] static auto read(Marker alloc, ::foundation::core::TextView text) noexcept;
+
     TypeRecords(TypeRecords&&) noexcept = default;
     TypeRecords& operator=(TypeRecords&&) noexcept = default;
     TypeRecords(TypeRecords const&) = delete("a TypeRecords owns the storage of its records");
@@ -221,6 +231,19 @@ public:
     [[nodiscard]] bool has_name(std::uint32_t name, ::foundation::core::TextView text) const noexcept;
     [[nodiscard]] bool has_name_prefix(std::uint32_t name, ::foundation::core::TextView prefix) const noexcept;
 
+    // True when the name at the offset name is the bytes text, or starts with
+    // the bytes start.  Complexity: linear in text or in start, whatever the
+    // length of the name.
+    [[nodiscard]] bool has_name(std::uint32_t name, ::foundation::core::View<std::uint8_t const> text) const noexcept;
+    [[nodiscard]] bool has_name_start(std::uint32_t name,
+                                      ::foundation::core::View<std::uint8_t const> start) const noexcept;
+
+    // The bytes of the name at the offset name of the string part, without
+    // its zero, or no value for an offset past the string part.  The bytes
+    // borrow the records.
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t const>>
+    name_bytes(std::uint32_t name) const noexcept;
+
     // The first type of kind and name, or no value.  Complexity: linear in
     // the types.
     [[nodiscard]] ::foundation::core::Option<TypeId> find(Kind kind, ::foundation::core::TextView name) const noexcept;
@@ -229,6 +252,9 @@ public:
     // another kind or an index past its records.
     [[nodiscard]] ::foundation::core::Option<Member> member(Type const& owner, std::uint32_t index) const noexcept;
     [[nodiscard]] ::foundation::core::Option<ArrayRecord> array(Type const& owner) const noexcept;
+    // The encoding word of an integer: the encoding in bits 24 to 27, the
+    // offset in bits in bits 16 to 23, and the count of bits in bits 0 to 7.
+    [[nodiscard]] ::foundation::core::Option<std::uint32_t> integer_encoding(Type const& owner) const noexcept;
     [[nodiscard]] ::foundation::core::Option<VariableRecord> variable(Type const& owner) const noexcept;
     [[nodiscard]] ::foundation::core::Option<SectionEntry> section_entry(Type const& owner,
                                                                          std::uint32_t index) const noexcept;
@@ -263,8 +289,14 @@ private:
     explicit TypeRecords(Parts&& parts) noexcept
         : bytes_{std::move(parts.bytes)}, offsets_{std::move(parts.offsets)}, header_{parts.header} {}
 
+    // The parts of a copy of bytes or of text, and the checks and the table of
+    // offsets of a copy.
     [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
     read_parts_(::foundation::core::Alloc alloc, ::foundation::core::View<std::uint8_t const> bytes) noexcept;
+    [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
+    read_text_parts_(::foundation::core::Alloc alloc, ::foundation::core::TextView text) noexcept;
+    [[nodiscard]] static ::foundation::core::Result<Parts, BtfRefusal>
+    check_parts_(::foundation::core::Alloc alloc, ::foundation::core::HeapArray<std::uint8_t> copy) noexcept;
 
     // The type part and the string part of the bytes.
     [[nodiscard]] ::foundation::core::View<std::uint8_t const> types_() const noexcept;
@@ -279,5 +311,42 @@ template <::foundation::core::AllocationCapability Marker>
 auto TypeRecords::read(Marker alloc, ::foundation::core::View<std::uint8_t const> bytes) noexcept {
     return read_parts_(alloc, bytes).map([](Parts parts) noexcept { return TypeRecords{std::move(parts)}; });
 }
+
+template <::foundation::core::AllocationCapability Marker>
+auto TypeRecords::read(Marker alloc, ::foundation::core::TextView text) noexcept {
+    return read_text_parts_(alloc, text).map([](Parts parts) noexcept { return TypeRecords{std::move(parts)}; });
+}
+
+// The step of a read of the type records of the kernel that failed: the open
+// or a read of the file, the growth of its text, or the check of its records.
+enum class KernelRecordsStep : std::uint8_t {
+    open = 1,
+    read,
+    growth,
+    records,
+};
+
+// The error of a read of the type records of the kernel: the step, the
+// Errno of an open or a read, and the refusal of a check.
+struct KernelRecordsError {
+    KernelRecordsStep step = KernelRecordsStep::open;
+    ::foundation::os::Errno error = ::foundation::os::Errno::eio;
+    BtfRefusal refusal = BtfRefusal::header_past_the_bytes;
+};
+
+// The most bytes of the type records of the kernel that the read takes.  A
+// kernel of the host of the project gives about 6 MiB.
+inline constexpr std::size_t kMostKernelRecordBytes = std::size_t{256} << 20U;
+
+// The path of the type records of the running kernel.
+inline constexpr ::foundation::os::AbsoluteCText kKernelRecordsPath{"/sys/kernel/btf/vmlinux"};
+
+// The type records of the running kernel, from kKernelRecordsPath: the
+// target records of the CO-RE relocations of fixy/os/BtfCore.h.  A kernel
+// with no CONFIG_DEBUG_INFO_BTF has no such file, and the open gives enoent.
+// Complexity: linear in the size of the file, with two copies of its bytes.
+[[nodiscard]] ::foundation::core::Result<TypeRecords, KernelRecordsError>
+read_kernel_type_records(::foundation::core::IO io, ::foundation::core::Block block,
+                         ::foundation::core::Alloc alloc) noexcept;
 
 }  // namespace fixy::btf

@@ -3,6 +3,7 @@
 
 #include <foundation/os/AbiRecords.h>
 
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Convert.h>
 
 #include <cstddef>
@@ -40,6 +41,22 @@ bool has_name_prefix_at(core::View<std::uint8_t const> strings, std::uint64_t of
         if (first[at] == 0) return true;
     }
     return false;
+}
+
+bool has_bytes_at(core::View<std::uint8_t const> strings, std::uint64_t offset,
+                  core::View<std::uint8_t const> start) noexcept {
+    CRUCIBLE_LET_ELSE(found, strings.window(offset, start.size()), false);
+    return core::equal(found, start);
+}
+
+core::Option<core::View<std::uint8_t const>> name_bytes_at(core::View<std::uint8_t const> strings,
+                                                           std::uint64_t offset) noexcept {
+    if (offset >= strings.size()) return core::none;
+    std::uint8_t const* const first = first_of_(core::detail::BaseLayerRead{}, strings);
+    for (std::uint64_t at = offset; at < strings.size(); ++at) {
+        if (first[at] == 0) return strings.window(offset, at - offset);
+    }
+    return core::none;
 }
 
 }  // namespace foundation::os

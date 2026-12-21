@@ -9291,6 +9291,12 @@ fixy_neg_compile_test(neg_net_foreign_socket_on_a_second_thread
 # builds.
 fixy_test(test_os_btf)
 
+# The reader of .BTF.ext and the CO-RE resolver: the parts of built records
+# and the refusal of each broken one, the offsets of moved members, elements
+# and root objects, a flavor, an embedded member, an ambiguous match, each
+# refused relocation, and the patch of each instruction of an offset.
+fixy_test(test_os_btf_core)
+
 # The bpf door: the words and the records of the door against <linux/bpf.h>,
 # and the makes of type records, maps and programs, a freeze, a refusal of
 # the verifier and a run.  The makes need CAP_BPF, and a process without it

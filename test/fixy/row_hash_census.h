@@ -514,8 +514,9 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                                "names at compile time, and no value"},
     {^^::foundation::os::elf, "the records of the ELF format, the ids of its tables and the checked image of its "
                               "bytes: words of a format of the ABI that carry no grade"},
-    {^^::fixy::btf, "the records of the BPF Type Format, the ids of its types, the type records that a read owns "
-                    "and the difference of a layout: words of a format of the kernel that carry no grade"},
+    {^^::fixy::btf, "the records of the BPF Type Format and of its section .BTF.ext, the ids of its types, the type "
+                    "records that a read owns, the field offsets of a CO-RE relocation and the difference of a "
+                    "layout: words of a format of the kernel that carry no grade"},
     // The memory doors of a level are in the target namespace of their
     // header, whose name follows the target (foundation/os/MemoryLevel.h).
     {std::meta::parent_of(^^::foundation::os::MemoryLine),
