@@ -63,11 +63,19 @@ inline constexpr std::uint64_t kPreemptions = 16;
 // milliseconds in Debug.
 inline constexpr std::uint32_t kSpinLoads = std::uint32_t{1} << 18;
 
-// The bounds of the rounds of the two busy phases.  A thread that shares its
-// CPU with a busy thread loses the CPU at the end of each slice of some
-// milliseconds, so each phase ends far below its bound.
-inline constexpr std::uint32_t kMaxUserRounds = std::uint32_t{1} << 13;
-inline constexpr std::uint32_t kMaxKernelRounds = std::uint32_t{1} << 10;
+// The CPU time of the loading thread between two reads of the counts of the
+// kernel, and the bound of the CPU time of one busy phase.  A thread that
+// shares its CPU with a busy thread loses the CPU at the end of each slice of
+// some milliseconds, so a span holds several slices, and a phase ends far
+// below its bound.  The read of the counts opens the status file.  The
+// launcher of a test (assay.loop.tracer) stops each open of the test until it
+// answers, so the thread sleeps there, and the busy thread takes the CPU.  A
+// thread that slept starts a new slice, so a read after each round of some
+// tenths of a millisecond left the thread with no preemption.  A span far
+// above one slice keeps the preemptions between two reads.  The phase reads
+// the CPU clock of the thread after each round, which stops at no tracer.
+inline constexpr std::uint64_t kSpanNs = std::uint64_t{20} * 1000 * 1000;
+inline constexpr std::uint64_t kMaxPhaseNs = std::uint64_t{4} * 1000 * 1000 * 1000;
 
 // The bytes that one round of the kernel phase faults in with
 // MADV_POPULATE_WRITE and then gives back: 8192 pages of 4 KiB, which keep
@@ -175,36 +183,52 @@ constinit ::foundation::core::Atomic<bool> may_competitor_stop{false};
 }
 
 // Runs rounds until the kernel counts kPreemptions involuntary switches of
-// the calling thread, or until max_rounds.  A round gives false when its work
-// failed, and it reports the failure.  Gives 0 when the hub agrees with the
-// kernel over the rounds, and 1 otherwise.
+// the calling thread, or until the thread used kMaxPhaseNs of CPU time.  The
+// phase reads the counts of the kernel after the first round past each span
+// of kSpanNs.  A round gives false when its work failed, and it reports the
+// failure.  Gives 0 when the hub agrees with the kernel over the rounds, and
+// 1 otherwise.
 template <class Round>
-[[nodiscard]] int run_busy_phase(crucible::perf::SenseHub const& hub, ::fixy::TextView phase, std::uint32_t max_rounds,
+[[nodiscard]] int run_busy_phase(crucible::perf::SenseHub const& hub, ::fixy::TextView phase,
                                  Round const& run_round) noexcept {
+    auto const clock = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::ThreadCpu>(kTest);
+    auto const read_cpu_ns = [&clock]() noexcept {
+        return clock.read(::foundation::effects::testing::test().nondet)
+            .expect("the read of the CPU time of the loading thread")
+            .peek();
+    };
     CRUCIBLE_LET_ELSE(start, read_bracketed(hub), report_unread_status(phase));
-    std::uint64_t preemptions = 0;
-    for (std::uint32_t round = 0; round < max_rounds && preemptions < kPreemptions; ++round) {
+    std::uint64_t const first_ns = read_cpu_ns();
+    std::uint64_t next_read_ns = first_ns + kSpanNs;
+    std::uint64_t used_ns = 0;
+    SwitchCounts seen = start.kernel;
+    while (seen.involuntary - start.kernel.involuntary < kPreemptions && used_ns < kMaxPhaseNs) {
         if (!run_round()) return 1;
+        std::uint64_t const now_ns = read_cpu_ns();
+        used_ns = now_ns - first_ns;
+        if (now_ns < next_read_ns && used_ns < kMaxPhaseNs) continue;
         CRUCIBLE_LET_ELSE(now, read_kernel_switches(), report_unread_status(phase));
-        preemptions = now.involuntary - start.kernel.involuntary;
+        seen = now;
+        next_read_ns = now_ns + kSpanNs;
     }
     CRUCIBLE_LET_ELSE(end, read_bracketed(hub), report_unread_status(phase));
+    std::uint64_t const preemptions = seen.involuntary - start.kernel.involuntary;
     if (preemptions < kPreemptions) {
         ::fixy::report(::fixy::Sink::Err,
-                       "perf::SenseHub {}: the kernel counted {} involuntary switches of the loading thread in {} "
-                       "rounds beside a busy thread on its CPU, fewer than {}\n",
-                       phase, preemptions, max_rounds, kPreemptions);
+                       "perf::SenseHub {}: the kernel counted {} involuntary and {} voluntary switches of the loading "
+                       "thread in {} ms of its CPU time beside a busy thread on its CPU, fewer than {} involuntary\n",
+                       phase, preemptions, seen.voluntary - start.kernel.voluntary, used_ns / 1000000, kPreemptions);
         return 1;
     }
     return does_window_agree(phase, start, end) ? 0 : 1;
 }
 
 // The user phase: the thread loads one cell in user mode, and makes no system
-// call apart from the read of its status after each round.  A tick that ends
-// its slice there takes it off the CPU on the return to user mode, with the
-// state 0.
+// call apart from the read of its CPU clock after each round and the read of
+// its status after each span.  A tick that ends its slice in the loads takes
+// it off the CPU on the return to user mode, with the state 0.
 [[nodiscard]] int run_user_phase(crucible::perf::SenseHub const& hub) noexcept {
-    return run_busy_phase(hub, "user phase", kMaxUserRounds, []() noexcept {
+    return run_busy_phase(hub, "user phase", []() noexcept {
         for (std::uint32_t load = 0; load < kSpinLoads; ++load) {
             static_cast<void>(may_competitor_stop.load_acquire());
         }
@@ -232,7 +256,7 @@ template <class Round>
                                           "MADV_POPULATE_WRITE\n");
         return 0;
     }
-    return run_busy_phase(hub, "kernel phase", kMaxKernelRounds, [&reservation, &range]() noexcept {
+    return run_busy_phase(hub, "kernel phase", [&reservation, &range]() noexcept {
         bool const is_populated = reservation.populate_by_kernel(range).is_ok();
         bool const is_given_back = reservation.decommit(range, ::foundation::os::PurgeKind::dont_need).is_ok();
         if (!is_populated || !is_given_back) {
