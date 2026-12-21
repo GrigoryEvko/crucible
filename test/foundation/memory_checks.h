@@ -360,6 +360,50 @@ void check_page_distance_copies() noexcept {
     }
 }
 
+// The stores of lines past the caches of the level of the unit: a run writes
+// a word of its own to each line of an array, and a second run copies those
+// lines to a second array.  After the end of each run, each word of each line
+// holds its value, and the source of the copy keeps its words.
+inline constexpr std::size_t kStoredLines = 1024;
+
+void check_lines_past_caches() noexcept {
+    using ::foundation::os::MemoryLine;
+    using ::foundation::os::PastCacheStores;
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::ElementCount const count{kStoredLines};
+    ::foundation::core::HeapArray<MemoryLine> source = ::foundation::core::mint_heap_array(alloc, count, MemoryLine{});
+    source = ::foundation::core::with_mut(std::move(source), [](auto run) noexcept {
+        PastCacheStores stores{};
+        std::uint64_t word = 1;
+        for (MemoryLine& line : run) {
+            stores.store(line, MemoryLine{word});
+            ++word;
+        }
+    });
+    ::foundation::core::HeapArray<MemoryLine> target =
+        ::foundation::core::mint_heap_array(alloc, count, MemoryLine{0xFFFFFFFFFFFFFFFFULL});
+    target = ::foundation::core::with_mut(std::move(target), [&source](auto run) noexcept {
+        PastCacheStores stores{};
+        auto read = source.view().begin();
+        for (MemoryLine& line : run) {
+            stores.store(line, *read);
+            ++read;
+        }
+    });
+    std::uint64_t expected = 1;
+    auto copied = target.view().begin();
+    for (MemoryLine const& line : source.view()) {
+        for (std::uint64_t const word : line.words()) {
+            CRUCIBLE_FATAL_INVARIANT(word == expected);
+        }
+        for (std::uint64_t const word : (*copied).words()) {
+            CRUCIBLE_FATAL_INVARIANT(word == expected);
+        }
+        ++copied;
+        ++expected;
+    }
+}
+
 // The whole suite on the doors.
 template <class Doors>
 void run_suite() noexcept {
@@ -374,6 +418,7 @@ void run_suite() noexcept {
     check_compares<Doors>(left, right);
     check_page_ends<Doors>();
     check_page_distance_copies<Doors>();
+    check_lines_past_caches();
 }
 
 }  // namespace memory_checks

@@ -15,6 +15,10 @@
 //                                        or the largest count before its
 //                                        start step and with no cache of
 //                                        level 3
+//   MemoryLine                           a line of eight words at an address
+//                                        that is a multiple of 64
+//   PastCacheStores                      a run of stores of lines past the
+//                                        caches, which fences them at its end
 //
 // The C symbols memcpy, memmove, memset and memcmp of a program run the forms
 // of the level of its build (src/foundation/os/Memory.cpp).  These doors run
@@ -58,6 +62,58 @@ compare_bytes_of_level(core::View<std::uint8_t const> left, core::View<std::uint
     return detail::compare_bytes_(first_of_(core::detail::BaseLayerRead{}, left),
                                   first_of_(core::detail::BaseLayerRead{}, right), left.size());
 }
+
+class PastCacheStores;
+
+// A line of 64 bytes at an address that is a multiple of 64, as eight words:
+// the unit of a store past the caches.  A line copies as a plain value.
+class alignas(64) MemoryLine {
+public:
+    static constexpr std::size_t word_count = 8;
+
+    // The line of eight zero words.
+    constexpr MemoryLine() noexcept = default;
+
+    // The line with each word equal to word.
+    explicit constexpr MemoryLine(std::uint64_t word) noexcept {
+        for (std::uint64_t& slot : words_) {
+            slot = word;
+        }
+    }
+
+    // The eight words of the line.  The view borrows the line, so a view of a
+    // temporary line is refused: it would dangle at the end of the full
+    // expression.
+    [[nodiscard]] constexpr core::View<std::uint64_t const, word_count> words() const& noexcept {
+        return core::detail::view_of_array_(words_);
+    }
+    core::View<std::uint64_t const, word_count>
+    words() const&& = delete("a view of a temporary MemoryLine points into an object that the full expression ends");
+
+private:
+    friend class PastCacheStores;
+
+    std::uint64_t words_[word_count]{};
+};
+
+// A run of stores of lines past the caches: non-temporal stores, which write
+// each line to memory through a buffer of write combining and read no line
+// first.  Those stores are weakly ordered.  The end of the run fences them,
+// so a release store after the run orders after each store of the run, as
+// after a plain store.  The run has no copy and no move, so each of its
+// stores ends in the scope that holds it.  On aarch64 each store goes
+// through the caches, and the end fences nothing.
+class PastCacheStores {
+public:
+    PastCacheStores() noexcept = default;
+    PastCacheStores(PastCacheStores const&) = delete("the end of the run fences its stores in the scope of the run");
+    PastCacheStores&
+    operator=(PastCacheStores const&) = delete("the end of the run fences its stores in the scope of the run");
+    ~PastCacheStores() { detail::fence_stores_past_caches_(); }
+
+    // The words of value in the line to, past the caches.
+    void store(MemoryLine& to, MemoryLine const& value) noexcept { detail::stream_line_(to.words_, value.words_); }
+};
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 

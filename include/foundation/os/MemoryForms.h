@@ -189,6 +189,25 @@ template <std::size_t Width>
 #endif
 }
 
+// The fence after the stores past the caches of a copy or of a run of lines.
+// The fence orders each of them before each later store.  On aarch64 no
+// store goes past the caches, and the fence is nothing.
+[[gnu::always_inline]] inline void fence_stores_past_caches_() noexcept {
+#if defined(__x86_64__)
+    __builtin_ia32_sfence();
+#endif
+}
+
+// The store of the line of eight words at from to the line at to, past the
+// caches.  Each line starts at an address that is a multiple of 64.
+[[gnu::always_inline]] inline void stream_line_(std::uint64_t* to, std::uint64_t const* from) noexcept {
+    unsigned char* const target = static_cast<unsigned char*>(static_cast<void*>(to));
+    unsigned char const* const source = static_cast<unsigned char const*>(static_cast<void const*>(from));
+    for (std::size_t offset = 0; offset < 64; offset += kMemoryChunkBytes) {
+        stream_aligned_chunk_(target + offset, load_chunk_(source + offset));
+    }
+}
+
 // The address of a byte as an integer, for the test of an overlap and for
 // the alignment of the loop.
 [[nodiscard, gnu::always_inline]] inline std::uintptr_t address_of_(unsigned char const* at) noexcept {
@@ -312,9 +331,7 @@ template <bool IsStreaming>
         }
         offset += block;
     } while (offset < end);
-#if defined(__x86_64__)
-    if constexpr (IsStreaming) __builtin_ia32_sfence();
-#endif
+    if constexpr (IsStreaming) fence_stores_past_caches_();
     store_chunk_(to + end, tail_first);
     store_chunk_(to + end + width, tail_second);
     store_chunk_(to + end + 2 * width, tail_third);

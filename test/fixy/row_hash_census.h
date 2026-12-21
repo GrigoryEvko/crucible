@@ -511,6 +511,11 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                          "interface that carry no grade"},
     {^^::foundation::os::side, "the role of the offset of a range of the page source: an empty tag that a Side "
                                "names at compile time, and no value"},
+    // The memory doors of a level are in the target namespace of their
+    // header, whose name follows the target (foundation/os/MemoryLevel.h).
+    {std::meta::parent_of(^^::foundation::os::MemoryLine),
+     "the line of a store past the caches and the run that fences such stores: memory of the hardware interface "
+     "that carries no grade"},
     {^^::foundation::alloc, "the layout of an allocation: a count of bytes and an alignment that the allocation door "
                             "takes, words of a request that carry no grade.  Also the epoch arenas: an arena holds "
                             "storage and makes no claim about the objects in it, an epoch lives in the frame of "
