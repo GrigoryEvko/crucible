@@ -276,6 +276,53 @@ void check_compares(AlignedBytes& left_block, AlignedBytes& right_block) noexcep
     });
 }
 
+// A block of two pages that starts a page, for the ranges at the end of a
+// page.  The forms of AVX-512BW take another path for a range there.
+inline constexpr std::size_t kPageBytes = 4096;
+inline constexpr std::size_t kPageEndBytes = 64;
+using PageBytes = ::foundation::AlignedBytes<kPageBytes>;
+
+[[nodiscard]] PageBytes mint_page_block(std::uint8_t value) noexcept {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    return ::foundation::mint_aligned_bytes(
+               alloc, ::foundation::alloc::BlockBytes<kPageBytes>::template constant<2 * kPageBytes>())
+        .fill(value);
+}
+
+[[nodiscard]] std::uint8_t page_byte_at(PageBytes const& block, std::size_t position) noexcept {
+    return *block.view().get(position).expect("the position is in the block");
+}
+
+// Each fill that starts in the last 64 bytes of a page, and each compare of
+// two ranges that start there, of each count up to 64 bytes, also one that
+// crosses into the next page.  A fill writes the bytes of its range and no
+// byte beside it.  A compare of two equal ranges gives 0, and a last byte
+// that differs gives its sign.
+template <class Doors>
+void check_page_ends() noexcept {
+    PageBytes target = mint_page_block(kGuard);
+    PageBytes left = mint_page_block(0);
+    PageBytes right = mint_page_block(0);
+    for (std::size_t first = kPageBytes - kPageEndBytes; first < kPageBytes; ++first) {
+        for (std::size_t size = 0; size <= kPageEndBytes; ++size) {
+            Doors::fill(target.view().window(first, size).expect("the window fits"), 0x5A);
+            CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first - 1) == kGuard);
+            CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first + size) == kGuard);
+            for (std::size_t index = 0; index < size; ++index) {
+                CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first + index) == 0x5A);
+                *target.view().get(first + index).expect("the position is in the block") = kGuard;
+            }
+            SourceBytes const left_window = left.view().window(first, size).expect("the window fits");
+            SourceBytes const right_window = right.view().window(first, size).expect("the window fits");
+            CRUCIBLE_FATAL_INVARIANT(Doors::compare(left_window, right_window) == 0);
+            if (size == 0) continue;
+            *right.view().get(first + size - 1).expect("the position is in the block") = 0x80;
+            CRUCIBLE_FATAL_INVARIANT(sign_of(Doors::compare(left_window, right_window)) == -1);
+            *right.view().get(first + size - 1).expect("the position is in the block") = 0;
+        }
+    }
+}
+
 // The whole suite on the doors.
 template <class Doors>
 void run_suite() noexcept {
@@ -288,6 +335,7 @@ void run_suite() noexcept {
     AlignedBytes left = mint_block(0);
     AlignedBytes right = mint_block(0);
     check_compares<Doors>(left, right);
+    check_page_ends<Doors>();
 }
 
 }  // namespace memory_checks

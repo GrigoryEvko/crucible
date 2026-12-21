@@ -341,27 +341,101 @@ template <std::size_t Width>
     }
 }
 
-// A word of 8 bytes, each byte the value.
-[[nodiscard, gnu::always_inline]] inline std::uint64_t spread_byte_(unsigned char value) noexcept {
-    return std::uint64_t{value} * 0x0101010101010101ULL;
+// A chunk with the value in each byte, through one broadcast of the byte and
+// no multiply.
+[[nodiscard, gnu::always_inline]] inline MemoryChunk spread_chunk_(unsigned char value) noexcept {
+    typedef unsigned char Bytes __attribute__((vector_size(kMemoryChunkBytes)));
+    Bytes const bytes = Bytes{} + value;
+    return __builtin_bit_cast(MemoryChunk, bytes);
 }
 
-// The fill of more than half and at most all of two units of Width bytes of
-// 16 or more: one at each end.
+// The low Width bytes of a chunk, as a unit of Width bytes.  A unit of 16 or
+// 32 bytes is the low part of the register of the chunk, so it costs no
+// instruction.
 template <std::size_t Width>
-[[gnu::always_inline]] inline void fill_two_(unsigned char* to, std::uint64_t word, std::size_t size) noexcept {
-    typename MemoryUnit<Width>::type chunk{};
-    chunk += word;
-    store_unit_<Width>(to, chunk);
-    store_unit_<Width>(to + size - Width, chunk);
+[[nodiscard, gnu::always_inline]] inline typename MemoryUnit<Width>::type low_unit_(MemoryChunk chunk) noexcept {
+    if constexpr (Width == kMemoryChunkBytes) {
+        return chunk;
+    } else if constexpr (Width == 32) {
+        return __builtin_shufflevector(chunk, chunk, 0, 1, 2, 3);
+    } else if constexpr (Width == 16) {
+        return __builtin_shufflevector(chunk, chunk, 0, 1);
+    } else if constexpr (Width == 8) {
+        return chunk[0];
+    } else if constexpr (Width == 4) {
+        return static_cast<std::uint32_t>(chunk[0] & 0xFFFFFFFFU);
+    } else {
+        return static_cast<std::uint16_t>(chunk[0] & 0xFFFFU);
+    }
+}
+
+// The fill of more than half and at most all of two units of Width bytes:
+// one at each end.
+template <std::size_t Width>
+[[gnu::always_inline]] inline void fill_two_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
+    typename MemoryUnit<Width>::type const unit = low_unit_<Width>(chunk);
+    store_unit_<Width>(to, unit);
+    store_unit_<Width>(to + size - Width, unit);
+}
+
+// The fill of fewer than 16 bytes: two words, one at each end, or one byte.
+// Each test of a word jumps out of the path, as in the memset of glibc.
+[[gnu::always_inline]] inline void fill_small_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
+    if (size >= 8) [[unlikely]] {
+        fill_two_<8>(to, chunk, size);
+    } else if (size >= 4) [[unlikely]] {
+        fill_two_<4>(to, chunk, size);
+    } else if (size >= 2) [[unlikely]] {
+        fill_two_<2>(to, chunk, size);
+    } else if (size == 1) {
+        to[0] = static_cast<unsigned char>(chunk[0] & 0xFFU);
+    }
+}
+
+// The fill of fewer bytes than one chunk.  With AVX-512BW it is one masked
+// store of the chunk, as in the memset of glibc: the mask keeps the bytes of
+// the range, and a masked store writes no byte that its mask drops, so it
+// faults on no byte past the range.  A masked store that crosses a page costs
+// four times more, also for the bytes that its mask drops, so a target in the
+// last 63 bytes of a page of 4096 bytes takes the stores of a level with no
+// AVX-512BW, as glibc does.  A sanitizer sees no access of a masked store.
+// Without AVX-512BW, two units of 32 or 16 bytes at the two ends, or the
+// words of fill_small_, take it.
+[[gnu::always_inline]] inline void fill_less_than_chunk_(unsigned char* to, MemoryChunk chunk,
+                                                         std::size_t size) noexcept {
+#if defined(__AVX512BW__) && defined(__BMI2__)
+    if ((address_of_(to) & 4095U) <= 4096U - 64U) [[likely]] {
+        typedef char Chars __attribute__((vector_size(64)));
+        unsigned long long const keep = __builtin_ia32_bzhi_di(~0ULL, size);
+        __builtin_ia32_storedquqi512_mask(static_cast<char*>(static_cast<void*>(to)), __builtin_bit_cast(Chars, chunk),
+                                          keep);
+        return;
+    }
+#endif
+#if defined(__AVX512F__)
+    if (size >= 32) [[unlikely]] {
+        fill_two_<32>(to, chunk, size);
+        return;
+    }
+#endif
+#if defined(__AVX__)
+    if (size >= 16) [[unlikely]] {
+        fill_two_<16>(to, chunk, size);
+        return;
+    }
+#endif
+    fill_small_(to, chunk, size);
 }
 
 // The fill of more than eight chunks: an unaligned chunk at the start, a
 // loop of four aligned chunks up to the block of the end, and four unaligned
-// chunks at the end.
-[[gnu::noinline]] inline void fill_long_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
+// chunks at the end.  The value comes as a word in a general register, so no
+// vector register crosses the call.
+[[gnu::noinline]] inline void fill_long_(unsigned char* to, std::uint64_t word, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
+    MemoryChunk chunk{};
+    chunk += word;
     store_chunk_(to, chunk);
     for (std::size_t offset = width - (address_of_(to) & (width - 1)); offset < size - block; offset += block) {
         store_aligned_chunk_(to + offset, chunk);
@@ -376,51 +450,37 @@ template <std::size_t Width>
     store_chunk_(target_end + 3 * width, chunk);
 }
 
+// The classes of the fill come in the order of the memset of glibc: the
+// broadcast of the byte comes first, a fill of one to two chunks tests two
+// counts and takes no jump, a shorter fill jumps to fill_less_than_chunk_,
+// and a longer fill jumps to four, eight or more chunks.
 [[gnu::always_inline]] inline void fill_bytes_(unsigned char* to, unsigned char value, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
-    std::uint64_t const word = spread_byte_(value);
-    if (size >= 8 && size <= 16) {
-        store_unit_<8>(to, word);
-        store_unit_<8>(to + size - 8, word);
-    } else if (size >= 4 && size < 8) {
-        auto const half = static_cast<std::uint32_t>(word & 0xFFFFFFFFU);
-        store_unit_<4>(to, half);
-        store_unit_<4>(to + size - 4, half);
-    } else if (size >= 2 && size < 4) {
-        auto const quarter = static_cast<std::uint16_t>(word & 0xFFFFU);
-        store_unit_<2>(to, quarter);
-        store_unit_<2>(to + size - 2, quarter);
-    } else if (size == 1) {
-        to[0] = value;
-    } else if (size == 0) {
-        return;
-    } else if (size <= 32) {
-        fill_two_<16>(to, word, size);
-#if defined(__AVX__)
-    } else if (size <= 64) {
-        fill_two_<32>(to, word, size);
-#endif
-#if defined(__AVX512F__)
-    } else if (size <= 128) {
-        fill_two_<64>(to, word, size);
-#endif
+    MemoryChunk const chunk = spread_chunk_(value);
+    if (size < width) {
+        fill_less_than_chunk_(to, chunk, size);
+    } else if (size <= 2 * width) [[likely]] {
+        store_chunk_(to, chunk);
+        store_chunk_(to + size - width, chunk);
+    } else if (size <= 4 * width) {
+        store_chunk_(to, chunk);
+        store_chunk_(to + width, chunk);
+        store_chunk_(to + size - 2 * width, chunk);
+        store_chunk_(to + size - width, chunk);
+    } else if (size <= 8 * width) {
+        // The four chunks at the start, then the four at the end, in the
+        // order of the addresses, as in the memset of glibc.
+        unsigned char* const target_end = to + size - 4 * width;
+        store_chunk_(to, chunk);
+        store_chunk_(to + width, chunk);
+        store_chunk_(to + 2 * width, chunk);
+        store_chunk_(to + 3 * width, chunk);
+        store_chunk_(target_end, chunk);
+        store_chunk_(target_end + width, chunk);
+        store_chunk_(target_end + 2 * width, chunk);
+        store_chunk_(target_end + 3 * width, chunk);
     } else {
-        MemoryChunk chunk{};
-        chunk += word;
-        if (size <= 4 * width) {
-            store_chunk_(to, chunk);
-            store_chunk_(to + width, chunk);
-            store_chunk_(to + size - 2 * width, chunk);
-            store_chunk_(to + size - width, chunk);
-        } else if (size <= 8 * width) {
-            unsigned char* const target_end = to + size - 4 * width;
-            for (std::size_t chunk_index = 0; chunk_index < 4; ++chunk_index) {
-                store_chunk_(to + chunk_index * width, chunk);
-                store_chunk_(target_end + chunk_index * width, chunk);
-            }
-        } else {
-            fill_long_(to, chunk, size);
-        }
+        fill_long_(to, chunk[0], size);
     }
 }
 
