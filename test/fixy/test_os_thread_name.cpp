@@ -193,20 +193,20 @@ void describe_named_threads(::fixy::thread::ThreadName const& name) noexcept {
     }
 }
 
-// The body of a probe thread: the name through prctl of the C library, then
-// the mark of the thread.
-void* run_probe_thread(void* index) noexcept {
+// The body of a probe thread of INDEX: the name through prctl of the C
+// library, then the mark of the thread.
+template <std::uint8_t Index>
+void* run_probe_thread(void* /*argument*/) noexcept {
     CRUCIBLE_FATAL_INVARIANT(::prctl(PR_SET_NAME, kProbeName) == 0);
-    mark_named_thread(static_cast<std::uint8_t>(__builtin_bit_cast(std::uintptr_t, index)));
+    mark_named_thread(Index);
     return nullptr;
 }
 
 void start_probe_threads() noexcept {
     ::pthread_t first{};
     ::pthread_t second{};
-    CRUCIBLE_FATAL_INVARIANT(::pthread_create(&first, nullptr, &run_probe_thread, nullptr) == 0);
-    CRUCIBLE_FATAL_INVARIANT(
-        ::pthread_create(&second, nullptr, &run_probe_thread, __builtin_bit_cast(void*, std::uintptr_t{1})) == 0);
+    CRUCIBLE_FATAL_INVARIANT(::pthread_create(&first, nullptr, &run_probe_thread<0>, nullptr) == 0);
+    CRUCIBLE_FATAL_INVARIANT(::pthread_create(&second, nullptr, &run_probe_thread<1>, nullptr) == 0);
     CRUCIBLE_FATAL_INVARIANT(::pthread_join(first, nullptr) == 0);
     CRUCIBLE_FATAL_INVARIANT(::pthread_join(second, nullptr) == 0);
 }
