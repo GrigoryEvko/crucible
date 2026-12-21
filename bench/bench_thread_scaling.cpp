@@ -60,6 +60,15 @@
 //                      Desrochers (utils/pins.txt): one sub-queue for each
 //                      producer token, which the consumer reads in turn, the
 //                      reference of the merge form
+//   merge batch push   try_push_batch of kBatch items through the lease of
+//                      the lane of each producer of fixy/concurrent/
+//                      MergeRing.h, and try_pop_batch of up to kPopBatch
+//                      items on the consumer: the greedy batch of the merge
+//                      (the merge ring)
+//   merge reference    try_enqueue_bulk of kBatch items with the producer
+//   batch push         token of the slot, and try_dequeue_bulk of up to
+//                      kPopBatch items with the consumer token, of the pinned
+//                      ConcurrentQueue: the reference of the merge batch
 //   lanes push         try_push of fixy/concurrent/LaneRing.h into the lane
 //                      of each producer, and try_pop on the last thread, which
 //                      takes one item of each lane in turn (the lanes)
@@ -96,6 +105,12 @@
 //   producers before its threads start.  The consumer waits for the lane of
 //   its turn, so each producer of a row pushes at the pace of the slowest one.
 //   A row of more producers than lanes gives no row of a lanes op.
+//
+// Merge ring
+//   The merge ring has kBenchLanes lanes of kLaneCapacity cells, as the ring
+//   of lanes.  Each producer claims a lane before it counts itself ready, so
+//   the claim is outside the windows, and it gives the lane back at its end.
+//   A row of more producers than lanes gives no row of the op.
 //
 // Slow producer
 //   In a row of a slow op, the producer of the last slot before the consumer
@@ -217,6 +232,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/channels/SwmrSession.h>
 #include <fixy/concurrent/LaneRing.h>
+#include <fixy/concurrent/MergeRing.h>
 #include <fixy/concurrent/MpmcRing.h>
 #include <fixy/concurrent/MpscRing.h>
 #include <fixy/concurrent/PermissionedChannel.h>
@@ -254,9 +270,9 @@ using Item = std::uint64_t;
 
 // The threads of one row, at most.  The command of the owner runs 224.
 constexpr std::size_t kMaxThreads = 256;
-// The rows of one op, at most, and the latency reports of the 31 ops.
+// The rows of one op, at most, and the latency reports of the 33 ops.
 constexpr std::size_t kMaxRows = 16;
-constexpr std::size_t kMaxReports = 31 * kMaxRows;
+constexpr std::size_t kMaxReports = 33 * kMaxRows;
 constexpr std::uint64_t kWindowNs = 500000000;
 constexpr std::size_t kLatencySamples = 1000000;
 constexpr std::size_t kLatencyWarmup = 10000;
@@ -385,21 +401,28 @@ inline constexpr bool kHasConcurrentQueueReference = true;
 // a row of its op, with the blocks of kRingCapacity items for each producer
 // of the row, so a push with a token never allocates, and a push into a full
 // sub-queue fails as a push into a full ring does.  Each producer slot holds
-// its own token, and the one consumer holds the consumer token.
+// its own token, and the one consumer holds the consumer token.  The bulk
+// calls take the batch of the reference, which holds the values of the batch
+// of a row, and the consumer writes each bulk pop into its own cells.
 struct ConcurrentQueueReference {
     std::optional<moodycamel::ConcurrentQueue<Item>> queue{};
     std::optional<moodycamel::ConsumerToken> consumer{};
     std::array<std::optional<moodycamel::ProducerToken>, kMaxThreads> producers{};
+    std::array<Item, kBatch> batch{};
+    std::array<Item, kPopBatch> popped{};
 
     // Builds the queue for `count` producers, a token for each producer
-    // slot from 0, and the token of the consumer.  The main thread calls it
-    // before the workers of the row start.
+    // slot from 0, the token of the consumer and the batch.  The main thread
+    // calls it before the workers of the row start.
     void prepare(std::size_t count) noexcept {
         queue.emplace(kRingCapacity, count, std::size_t{0});
         for (std::size_t slot = 0; slot < count && slot < kMaxThreads; ++slot) {
             producers[slot].emplace(*queue);
         }
         consumer.emplace(*queue);
+        for (std::size_t index = 0; index < kBatch; ++index) {
+            batch[index] = Item{index + 1};
+        }
     }
 
     [[nodiscard, gnu::always_inline]] bool try_push(std::size_t slot, Item const& item) noexcept {
@@ -410,6 +433,22 @@ struct ConcurrentQueueReference {
         Item item = 0;
         if (!queue->try_dequeue(*consumer, item)) return ::fixy::none;
         return ::fixy::some(item);
+    }
+
+    // The bulk push of the batch with the token of the slot: all or nothing.
+    [[nodiscard, gnu::always_inline]] bool try_push_batch(std::size_t slot) noexcept {
+        return queue->try_enqueue_bulk(*producers[slot], batch.data(), kBatch);
+    }
+
+    // The bulk pop of up to kPopBatch items with the consumer token.  It adds
+    // each item into sum, as the consumer of a ring of the base does, and it
+    // gives the count of the items.
+    [[nodiscard, gnu::always_inline]] std::size_t try_pop_batch(std::uint64_t& sum) noexcept {
+        std::size_t const count = queue->try_dequeue_bulk(*consumer, popped.data(), kPopBatch);
+        for (std::size_t index = 0; index < count; ++index) {
+            sum += popped[index];
+        }
+        return count;
     }
 };
 
@@ -425,6 +464,8 @@ struct ConcurrentQueueReference {
     void prepare(std::size_t /*count*/) noexcept {}
     [[nodiscard]] bool try_push(std::size_t /*slot*/, Item const& /*item*/) noexcept { return true; }
     [[nodiscard]] ::fixy::Option<Item> try_pop() noexcept { return ::fixy::none; }
+    [[nodiscard]] bool try_push_batch(std::size_t /*slot*/) noexcept { return true; }
+    [[nodiscard]] std::size_t try_pop_batch(std::uint64_t& /*sum*/) noexcept { return 0; }
 };
 
 }  // namespace
@@ -451,6 +492,8 @@ enum class OpKind : std::uint8_t {
     MpscReferencePush,
     MergePermissionedPush,
     MergeReferencePush,
+    MergeBatchPush,
+    MergeReferenceBatchPush,
     LanesPush,
     LanesPermissionedPush,
     MpscSlowPush,
@@ -500,6 +543,17 @@ struct LanesOwner final {
     [[nodiscard]] static Ring::ConsumerProof consumer() noexcept { return Ring::ConsumerProof{}; }
 };
 
+// The owner of the merge ring of the rows (the writers of
+// fixy/concurrent/MergeRing.h).  A row runs one consumer of the ring, so the
+// bench mints the proof of the consumer for each pop, as the merge channel
+// mints it for its handle.  Each producer claims the lease of its lane.
+struct MergeOwner final {
+    using Ring =
+        ::fixy::concurrent::MergeRing<Item, ::fixy::concurrent::LaneCells{kLaneCapacity}, kBenchLanes, MergeOwner>;
+
+    [[nodiscard]] static Ring::ConsumerProof consumer() noexcept { return Ring::ConsumerProof{}; }
+};
+
 // True for an op with one consumer on the thread of a slot.
 template <OpKind Kind>
 inline constexpr bool kHasConsumer =
@@ -515,8 +569,9 @@ inline constexpr bool kIsSpsc =
 
 // True for an op of a pinned reference.
 template <OpKind Kind>
-inline constexpr bool kIsReference = Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush
-                                  || Kind == OpKind::MpmcReferencePush || Kind == OpKind::MergeReferencePush;
+inline constexpr bool kIsReference =
+    Kind == OpKind::MpscReferencePush || Kind == OpKind::SpscReferencePush || Kind == OpKind::MpmcReferencePush
+    || Kind == OpKind::MergeReferencePush || Kind == OpKind::MergeReferenceBatchPush;
 
 // True for an op with as many consumers as producers (the mpmc rows).
 template <OpKind Kind>
@@ -532,10 +587,18 @@ inline constexpr bool kIsLanes =
 template <OpKind Kind>
 inline constexpr bool kHasSlowProducer = Kind == OpKind::MpscSlowPush || Kind == OpKind::LanesSlowPush;
 
+// True for an op whose producers hold a lane of the merge ring (the merge
+// ring).
+template <OpKind Kind>
+inline constexpr bool kIsMergeRing = Kind == OpKind::MergeBatchPush;
+
 // The items of one op.
 template <OpKind Kind>
 inline constexpr std::uint64_t kItemsPerOp =
-    Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::MpmcBatchPush ? kBatch : 1;
+    Kind == OpKind::MpscBatchPush || Kind == OpKind::SpscBatchPush || Kind == OpKind::MpmcBatchPush
+            || Kind == OpKind::MergeBatchPush || Kind == OpKind::MergeReferenceBatchPush
+        ? kBatch
+        : 1;
 
 // Where the consumer of a row runs (the places of the consumer).  LastSlot
 // and AcrossL3 both run the consumer on the last slot of the row: AcrossL3
@@ -655,6 +718,7 @@ struct RowState : RowControl {
     ::fixy::concurrent::MpmcRing<Item, kRingCapacity> mpmc{};
     ::fixy::concurrent::MpmcRing<Item, kRingCapacity, ::fixy::concurrent::CellSpacing::packed> mpmc_packed{};
     LanesOwner::Ring lanes{};
+    MergeOwner::Ring merge{};
     SpscOwner::Ring spsc{};
     // The items of each batch push.  No thread writes them after the start.
     ::fixy::FixedArray<Item, kBatch> batch{};
@@ -715,6 +779,21 @@ template <class Push>
         if (read_phase(state) == Phase::Stop) return;
         CRUCIBLE_SPIN_PAUSE;
     }
+}
+
+// The lease of a lane of the merge ring of a row, for one producer (the merge
+// ring).  A row has at most one producer for each lane, so the claim finds a
+// free lane.  Which lane it takes depends on the schedule, so the claim takes
+// the tag of Nondet.
+[[nodiscard]] MergeOwner::Ring::LaneLease claim_merge_lane(RowState& state) noexcept {
+    return state.merge.claim_lane(eff::testing::test().nondet)
+        .expect("a row of the merge ring has a lane for each producer");
+}
+
+// The batch push of a producer of the merge ring into the lane of its lease.
+// The batch of a lane is all or nothing.
+[[gnu::always_inline]] inline void push_merge_batch(RowState& state, MergeOwner::Ring::LaneLease& lease) noexcept {
+    push_waiting(state, [&state, &lease]() noexcept { return lease.try_push_batch(state.batch.view()) == kBatch; });
 }
 
 // The delay of the slow producer before each push (the slow producer).
@@ -778,6 +857,7 @@ template <std::size_t Place>
 // outside each frame (RowReferences).
 template <OpKind Kind, class Line>
 [[gnu::always_inline]] inline void run_op(RowHome& home, Line line, Seat const& seat) noexcept {
+    static_assert(!kIsMergeRing<Kind>, "a producer of the merge ring pushes through its lease (push_merge_batch)");
     RowState& state = home.state;
     if constexpr (Kind == OpKind::SharedAdd) {
         static_cast<void>(state.shared.value.fetch_add_acq_rel(1));
@@ -852,6 +932,11 @@ template <OpKind Kind, class Line>
         // Each producer pushes with the token of its own slot.
         push_waiting(state,
                      [&home, line]() noexcept { return home.references.merge.try_push(slot_of_line(line), Item{1}); });
+    } else if constexpr (Kind == OpKind::MergeReferenceBatchPush) {
+        // Each producer pushes the batch with the token of its own slot.  The
+        // bulk push is all or nothing.
+        push_waiting(state,
+                     [&home, line]() noexcept { return home.references.merge.try_push_batch(slot_of_line(line)); });
     } else if constexpr (Kind == OpKind::SpscPush) {
         push_waiting(state, [&state]() noexcept { return state.spsc.try_push_proven(SpscOwner::producer(), Item{1}); });
     } else if constexpr (Kind == OpKind::SpscBatchPush) {
@@ -897,10 +982,23 @@ void run_producer_loop(RowControl& control, Op const& op, LineIndex line) noexce
     }
 }
 
+// A producer of the merge ring claims its lane before the loop counts it
+// ready, so the claim is outside the windows, and the lane goes back at the
+// end of the loop (the merge ring).
 template <OpKind Kind>
 void run_producer(RowHome& home, LineIndex line, Seat const& seat) noexcept {
-    run_producer_loop<Kind>(
-        home.state, [&home, line, &seat] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat); }, line);
+    if constexpr (kIsMergeRing<Kind>) {
+        static_cast<void>(seat);
+        MergeOwner::Ring::LaneLease lease = claim_merge_lane(home.state);
+        run_producer_loop<Kind>(
+            home.state, [&home, &lease] [[gnu::always_inline]] () noexcept { push_merge_batch(home.state, lease); },
+            line);
+        std::move(lease).release();
+    } else {
+        run_producer_loop<Kind>(
+            home.state, [&home, line, &seat] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat); },
+            line);
+    }
 }
 
 // The sum of the items that a pop took: one item, or each item of a batch.
@@ -956,6 +1054,12 @@ template <OpKind Kind, class Items>
         });
         out = std::move(back);
         return take_batch(count);
+    } else if constexpr (Kind == OpKind::MergeBatchPush) {
+        auto [count, back] = ::fixy::reborrow(std::move(out), [&state, merge](auto lent) noexcept {
+            return state.merge.try_pop_batch(MergeOwner::consumer(), merge, std::move(lent));
+        });
+        out = std::move(back);
+        return take_batch(count);
     } else if constexpr (Kind == OpKind::SpscPush) {
         return take_one(state.spsc.try_pop_proven(SpscOwner::consumer()));
     } else {
@@ -979,6 +1083,8 @@ template <OpKind Kind>
         return take_one(references.mpsc.try_pop());
     } else if constexpr (Kind == OpKind::MergeReferencePush) {
         return take_one(references.merge.try_pop());
+    } else if constexpr (Kind == OpKind::MergeReferenceBatchPush) {
+        return references.merge.try_pop_batch(sum) != 0;
     } else if constexpr (Kind == OpKind::MpmcReferencePush) {
         return take_one(references.mpmc.try_pop());
     } else {
@@ -1134,6 +1240,8 @@ template <OpKind Kind>
     if constexpr (Kind == OpKind::MpscReferencePush) return ::fixy::TextView{"mpsc reference push"};
     if constexpr (Kind == OpKind::MergePermissionedPush) return ::fixy::TextView{"merge permissioned push"};
     if constexpr (Kind == OpKind::MergeReferencePush) return ::fixy::TextView{"merge reference push"};
+    if constexpr (Kind == OpKind::MergeBatchPush) return ::fixy::TextView{"merge batch push"};
+    if constexpr (Kind == OpKind::MergeReferenceBatchPush) return ::fixy::TextView{"merge reference batch push"};
     if constexpr (Kind == OpKind::LanesPush) return ::fixy::TextView{"lanes push"};
     if constexpr (Kind == OpKind::LanesPermissionedPush) return ::fixy::TextView{"lanes permissioned push"};
     if constexpr (Kind == OpKind::MpscSlowPush) return ::fixy::TextView{"mpsc slow push"};
@@ -1342,7 +1450,9 @@ template <OpKind Kind>
         // The producers of a merge reference row are the slots before the
         // last one, the consumer, and each gets its token before its thread
         // starts.
-        if constexpr (Kind == OpKind::MergeReferencePush) home.references.merge.prepare(threads.raw() - 1);
+        if constexpr (Kind == OpKind::MergeReferencePush || Kind == OpKind::MergeReferenceBatchPush) {
+            home.references.merge.prepare(threads.raw() - 1);
+        }
         RawWorkers workers{};
         workers.start<Kind>(home, spread, threads, place);
         while (state.ready.value.load_acquire() + 1 < threads.raw())
@@ -1351,11 +1461,22 @@ template <OpKind Kind>
         Seat const own_seat = seat_of<Kind>(bench::kMeasuringSlot, threads);
         ::fixy::CpuIndex const main_cpu =
             spread.of_slot(bench::kMeasuringSlot).expect("a row has the slot of the main thread");
-        result =
-            finish_row<Kind>(state, threads, place, main_cpu, [&home, &own_seat] [[gnu::always_inline]] () noexcept {
-                run_op<Kind>(home, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat);
-            });
-        workers.join();
+        if constexpr (kIsMergeRing<Kind>) {
+            // The main thread holds its lane until each worker has joined.
+            MergeOwner::Ring::LaneLease lease = claim_merge_lane(state);
+            result =
+                finish_row<Kind>(state, threads, place, main_cpu, [&state, &lease] [[gnu::always_inline]] () noexcept {
+                    push_merge_batch(state, lease);
+                });
+            workers.join();
+            std::move(lease).release();
+        } else {
+            result = finish_row<Kind>(state, threads, place, main_cpu,
+                                      [&home, &own_seat] [[gnu::always_inline]] () noexcept {
+                                          run_op<Kind>(home, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat);
+                                      });
+            workers.join();
+        }
     });
     return result;
 }
@@ -1758,9 +1879,12 @@ void run_op_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> co
             // consumers, and a consumer beside its producers.
             if (producers_of<Kind>(threads) == 0) continue;
             if (kHasConsumer<Kind> && consumers_of<Kind>(threads) == 0) continue;
-            // A lanes op has a lane for each producer (the lanes), and a slow
-            // op has a slow producer beside the main thread (the slow producer).
-            if (kIsLanes<Kind> && producers_of<Kind>(threads) > static_cast<std::uint64_t>(kBenchLanes)) continue;
+            // A lanes op and an op of the merge ring have a lane for each
+            // producer (the lanes and the merge ring), and a slow op has a
+            // slow producer beside the main thread (the slow producer).
+            if ((kIsLanes<Kind> || kIsMergeRing<Kind>)
+                && producers_of<Kind>(threads) > static_cast<std::uint64_t>(kBenchLanes))
+                continue;
             if (kHasSlowProducer<Kind> && producers_of<Kind>(threads) < 2) continue;
             static_cast<void>(rows.append(run_row<Kind>(spread, threads, last_slot_place_of(spread, threads)))
                                   .expect("an op has at most kMaxRows rows"));
@@ -1870,6 +1994,9 @@ int run_bench(::fixy::os::Args const& arguments) {
     if (spread.source() == bench::SpreadSource::Claim) {
         bench::print("  slots: the {} claimed cores, slot k on core k, from cpu{}\n", spread.count(),
                      bench::printed_cpu(spread.of_slot(bench::kMeasuringSlot)));
+        bench::print("  the rows stop at {} threads, the claimed cores: a row on cores outside the claim would "
+                     "measure the work of the other programs on them, not the op\n",
+                     spread.count());
     } else {
         bench::print("  NOTE: no claimed core.  The {} slots take one CPU of each core of the affinity, then the "
                      "SMT siblings, and other work can use them, so each row is noisy\n",
@@ -1935,6 +2062,16 @@ void run_groups(bench::Spread const& spread, ::fixy::View<ThreadCount const> cou
         }
         run_op_rows<OpKind::MpscBatchPush>(spread, counts, "mpsc batch push: batches of 16, and batch pops of up to 64",
                                            reports);
+        run_op_rows<OpKind::MergeBatchPush>(
+            spread, counts,
+            "merge batch push: a lane of the merge ring for each producer, batches of 16, batch pops of up to 64",
+            reports);
+        if (kHasConcurrentQueueReference) {
+            run_op_rows<OpKind::MergeReferenceBatchPush>(
+                spread, counts,
+                "merge reference batch push: the bulk calls of the pinned ConcurrentQueue, a token for each producer",
+                reports);
+        }
         if (kHasMpmcQueueReference) {
             run_op_rows<OpKind::MpscReferencePush>(
                 spread, counts, "mpsc reference push: the pinned MPMCQueue of Erik Rigtorp", reports);
