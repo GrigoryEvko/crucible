@@ -48,6 +48,8 @@
 //            and a merge pull take the cores of each tier together
 //   lines    lane pulls with each order of the lines, with and without the visit
 //            kept, on tier 1, and with the visit kept on tier 2
+//   tails    lane pulls with one empty line and each rule of the tail (TailRule),
+//            with runs of 64 and of 256 items, beside the merge ring
 //   push     the latency of a push with its wait for room, while the reader and
 //            the other writers of tier 1 run
 //   groups   one reader in each of two groups of cores with the writers of its
@@ -515,11 +517,25 @@ struct alignas(64) PlainLane<LaneLines::spaced> : SharedLines, EmptyLine, Reader
 template <>
 struct alignas(64) PlainLane<LaneLines::reader_first> : ReaderLine, SharedLines, CellLines {};
 
-// The kind of the lane pull.  With IsVisitKept, the reader stays on its copy of
-// the head and publishes the tail when it leaves the lane.
-template <LaneLines Lines, bool IsVisitKept>
+// When the reader publishes the tail of a lane, and when it reads the head.
+//   each_pop      it publishes after each pop, and it reads the head when its
+//                 copy gives fewer items than the pop asks for
+//   each_receive  it publishes when it leaves the lane and at the end of the
+//                 run, so no run returns with a cell that the writer cannot
+//                 see.  It reads the head when its copy gives no item
+//   each_visit    as each_receive, with no publish at the end of a run, so a
+//                 run can return with hidden cells
+enum class TailRule : std::uint8_t {
+    each_pop,
+    each_receive,
+    each_visit,
+};
+
+// The kind of the lane pull with runs of RunItems items.
+template <LaneLines Lines, TailRule Rule, std::size_t RunItems = kPop>
 struct LanePull {
     using Lane = PlainLane<Lines>;
+    static constexpr bool is_visit_kept = Rule != TailRule::each_pop;
 
     struct State {
         RowControl control{};
@@ -552,44 +568,54 @@ struct LanePull {
     }
 
     // Fills the front of the run across the lanes, and gives the count of the
-    // items.  Each lane gets at most one visit.  Complexity: linear in the
-    // items and in the lanes.
+    // items.  Each lane gets at most one visit.  A visit ends when the lane
+    // gives fewer items than a pop asks for (each_pop) or no item (the other
+    // rules), when the quota is used, or when the run is full.  Complexity:
+    // linear in the items and in the lanes.
     template <::foundation::brand::IsBrand Brand, std::size_t Extent>
     [[nodiscard, gnu::always_inline]] static std::size_t fill_run(State& state, Cursor& cursor,
                                                                   ::fixy::ViewMut<Item, Brand, Extent> out) noexcept {
         using Run = ::fixy::ViewMut<Item, Brand>;
         Run rest{std::move(out)};
         std::size_t written = 0;
+        // The items of the lane of the cursor whose cells the writer cannot see.
+        std::size_t hidden = Rule == TailRule::each_visit ? cursor.taken : 0;
         for (std::size_t visit = 0; visit < kMaxWriters && rest.size() != 0; ++visit) {
             Lane& lane = state.lanes.at(cursor.lane);
-            std::size_t const room = ::fixy::min(kQuota - cursor.taken, rest.size());
-            std::uint64_t const cached = lane.reader.cached - lane.reader.own;
-            if (IsVisitKept ? cached == 0 : cached < room) lane.reader.cached = lane.head.load_acquire();
-            std::uint64_t const available = lane.reader.cached - lane.reader.own;
-            std::size_t const count = available < room ? available : room;
-            if (count != 0) {
-                Run back = ::fixy::reborrow(std::move(rest), [&lane, count](Run lent) noexcept {
-                    lane.cells.load_run(CellIndex::mask(lane.reader.own),
-                                        ::fixy::take_prefix_up_to(std::move(lent), count));
-                });
-                std::size_t const left = back.size() - count;
-                rest = ::fixy::take_window(std::move(back), count, left).expect("a lane writes at most its room");
-                lane.reader.own += count;
-                if (!IsVisitKept) lane.tail.store_release(lane.reader.own);
+            bool is_left = false;
+            while (!is_left && rest.size() != 0) {
+                std::size_t const room = ::fixy::min(kQuota - cursor.taken, rest.size());
+                std::uint64_t const cached = lane.reader.cached - lane.reader.own;
+                if (is_visit_kept ? cached == 0 : cached < room) lane.reader.cached = lane.head.load_acquire();
+                std::uint64_t const available = lane.reader.cached - lane.reader.own;
+                std::size_t const count = available < room ? available : room;
+                if (count != 0) {
+                    Run back = ::fixy::reborrow(std::move(rest), [&lane, count](Run lent) noexcept {
+                        lane.cells.load_run(CellIndex::mask(lane.reader.own),
+                                            ::fixy::take_prefix_up_to(std::move(lent), count));
+                    });
+                    std::size_t const left = back.size() - count;
+                    rest = ::fixy::take_window(std::move(back), count, left).expect("a lane writes at most its room");
+                    lane.reader.own += count;
+                    hidden += count;
+                }
+                written += count;
+                cursor.taken += count;
+                is_left = (is_visit_kept ? count == 0 : count < room) || cursor.taken == kQuota;
             }
-            written += count;
-            cursor.taken += count;
-            if ((IsVisitKept ? count == 0 : count < room) || cursor.taken == kQuota) {
-                if (IsVisitKept && cursor.taken != 0) lane.tail.store_release(lane.reader.own);
-                cursor = Cursor{.lane = cursor.lane.next_cyclic()};
+            // The run is full here when the reader stays on the lane.
+            if (hidden != 0 && (is_left || Rule != TailRule::each_visit)) {
+                lane.tail.store_release(lane.reader.own);
+                hidden = 0;
             }
+            if (is_left) cursor = Cursor{.lane = cursor.lane.next_cyclic()};
         }
         return written;
     }
 
     template <class Body>
     static void read(State& state, std::size_t /*writers*/, Body const& body) noexcept {
-        auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, kPop>);
+        auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, RunItems>);
         Cursor cursor{};
         std::uint64_t sum = 0;
         out.with_mut([&state, &cursor, &sum, &body](auto run) noexcept {
@@ -680,8 +706,8 @@ struct MergePull {
 
 // The logic of the merge ring, and the logic with the visit kept on lanes with
 // one empty line.
-using RingLogicPull = LanePull<LaneLines::spsc, false>;
-using KeptPull = LanePull<LaneLines::spaced, true>;
+using RingLogicPull = LanePull<LaneLines::spsc, TailRule::each_pop>;
+using KeptPull = LanePull<LaneLines::spaced, TailRule::each_visit>;
 
 // ── The rows ───────────────────────────────────────────────────────────
 
@@ -960,17 +986,42 @@ void run_floor_rows(RowPlace const& place, Reports& reports) {
 // The rows of lines: each order of the lines of a lane.
 void run_line_rows(RowPlace const& place, Reports& reports) {
     CpuList const near = cores_of_tier(place.cores, 1);
-    run_full_row<LanePull<LaneLines::spsc, false>>(place, "lane pull", "tier 1", near, ", spsc order", reports);
-    run_full_row<LanePull<LaneLines::spaced, false>>(place, "lane pull", "tier 1", near, ", spaced", reports);
-    run_full_row<LanePull<LaneLines::reader_first, false>>(place, "lane pull", "tier 1", near, ", reader first",
-                                                           reports);
+    constexpr TailRule each_pop = TailRule::each_pop;
+    constexpr TailRule each_visit = TailRule::each_visit;
+    run_full_row<LanePull<LaneLines::spsc, each_pop>>(place, "lane pull", "tier 1", near, ", spsc order", reports);
+    run_full_row<LanePull<LaneLines::spaced, each_pop>>(place, "lane pull", "tier 1", near, ", spaced", reports);
+    run_full_row<LanePull<LaneLines::reader_first, each_pop>>(place, "lane pull", "tier 1", near, ", reader first",
+                                                              reports);
     for (std::size_t tier = 1; tier <= ::fixy::min(place.tiers, std::size_t{2}); ++tier) {
         CpuList const cpus = cores_of_tier(place.cores, tier);
         ::fixy::TextView const scope = tier == 1 ? ::fixy::TextView{"tier 1"} : ::fixy::TextView{"tier 2"};
-        run_full_row<LanePull<LaneLines::spsc, true>>(place, "kept pull", scope, cpus, ", spsc order", reports);
-        run_full_row<LanePull<LaneLines::spaced, true>>(place, "kept pull", scope, cpus, ", spaced", reports);
-        run_full_row<LanePull<LaneLines::reader_first, true>>(place, "kept pull", scope, cpus, ", reader first",
-                                                              reports);
+        run_full_row<LanePull<LaneLines::spsc, each_visit>>(place, "kept pull", scope, cpus, ", spsc order", reports);
+        run_full_row<LanePull<LaneLines::spaced, each_visit>>(place, "kept pull", scope, cpus, ", spaced", reports);
+        run_full_row<LanePull<LaneLines::reader_first, each_visit>>(place, "kept pull", scope, cpus, ", reader first",
+                                                                    reports);
+    }
+}
+
+// The rows of tails: each rule of the tail on lanes with one empty line, with
+// runs of 64 and of 256 items, beside the merge ring with the same runs.
+void run_tail_rows(RowPlace const& place, Reports& reports) {
+    constexpr LaneLines spaced = LaneLines::spaced;
+    for (std::size_t tier = 1; tier <= ::fixy::min(place.tiers, std::size_t{2}); ++tier) {
+        CpuList const cpus = cores_of_tier(place.cores, tier);
+        ::fixy::TextView const scope = tier == 1 ? ::fixy::TextView{"tier 1"} : ::fixy::TextView{"tier 2"};
+        run_full_row<LanePull<spaced, TailRule::each_pop>>(place, "tail each pop", scope, cpus, ", run 64", reports);
+        run_full_row<LanePull<spaced, TailRule::each_receive>>(place, "tail each receive", scope, cpus, ", run 64",
+                                                               reports);
+        run_full_row<LanePull<spaced, TailRule::each_visit>>(place, "tail each visit", scope, cpus, ", run 64",
+                                                             reports);
+        run_full_row<LanePull<spaced, TailRule::each_pop, kQuota>>(place, "tail each pop", scope, cpus, ", run 256",
+                                                                   reports);
+        run_full_row<LanePull<spaced, TailRule::each_receive, kQuota>>(place, "tail each receive", scope, cpus,
+                                                                       ", run 256", reports);
+        run_full_row<LanePull<spaced, TailRule::each_visit, kQuota>>(place, "tail each visit", scope, cpus, ", run 256",
+                                                                     reports);
+        run_full_row<MergePull<kPop>>(place, "merge pull", scope, cpus, ", run 64", reports);
+        run_full_row<MergePull<kQuota>>(place, "merge pull", scope, cpus, ", run 256", reports);
     }
 }
 
@@ -1164,6 +1215,7 @@ enum class Rows : std::uint8_t {
     floor_and_cost,
     floor,
     lines,
+    tails,
     push,
     groups,
     cost,
@@ -1182,9 +1234,10 @@ struct RowsName {
 };
 
 [[nodiscard]] Rows rows_of(::fixy::os::Args const& arguments) noexcept {
-    ::fixy::FixedArray<RowsName, 11> const names{
+    ::fixy::FixedArray<RowsName, 12> const names{
         RowsName{"floor", Rows::floor},
         RowsName{"lines", Rows::lines},
+        RowsName{"tails", Rows::tails},
         RowsName{"push", Rows::push},
         RowsName{"groups", Rows::groups},
         RowsName{"cost", Rows::cost},
@@ -1235,6 +1288,9 @@ void run_writer_rows(Rows rows, bench::Spread const& spread, ::fixy::CpuIndex re
             break;
         case Rows::lines:
             run_line_rows(place, reports);
+            break;
+        case Rows::tails:
+            run_tail_rows(place, reports);
             break;
         case Rows::push:
             run_push_rows(place, reports);
