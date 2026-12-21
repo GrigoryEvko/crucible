@@ -25,6 +25,9 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Scalar.h>
+#include <foundation/effects/Effect.h>
+
+#include "../damaged_bytes.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -421,9 +424,66 @@ void test_reads_names_and_records_inside_the_bytes() {
     core::report(core::Sink::Out, "  test_reads_names_and_records_inside_the_bytes: PASSED\n");
 }
 
+// Reads each section, its name and its bytes, and each symbol of image, and
+// gives the count of the reads that gave a value.  A damaged count can pass
+// the table, so each walk ends at the first record that the image does not
+// hold.
+[[nodiscard]] std::size_t read_everything(elf::ElfImage const& image) noexcept {
+    std::size_t values = 0;
+    for (std::uint32_t index = 0; index < image.program_count(); ++index) {
+        if (image.program(elf::ProgramIndex{index}).is_none()) break;
+        ++values;
+    }
+    for (std::uint32_t index = 0; index < image.section_count(); ++index) {
+        CRUCIBLE_LET_ELSE(section, image.section(elf::SectionIndex{index}), values);
+        values += image.section_name(section).is_some() ? 1U : 0U;
+        values += image.has_section_prefix(section, "tp_btf/") ? 1U : 0U;
+        values += image.contents(section)
+                      .map([](core::View<std::uint8_t const> bytes) noexcept {
+                          std::size_t sum = 1;
+                          for (std::uint8_t const byte : bytes)
+                              sum += byte;
+                          return sum;
+                      })
+                      .value_or(0);
+        for (std::uint32_t place = 0; place < image.symbol_count(section); ++place) {
+            core::Option<elf::Symbol> found = image.symbol(section, elf::SymbolIndex{place});
+            if (found.is_none()) break;
+            values += image.is_symbol_named(section, std::move(found).expect("the symbol was read"), "entry") ? 1U : 0U;
+        }
+    }
+    values += image.find_section(".absent").is_some() ? 1U : 0U;
+    return values;
+}
+
+// Each cut and each damaged word of the object gives no image, or an image
+// whose each read ends inside the bytes.
+void test_reads_damaged_objects() {
+    BuiltObject const object = build_object(Defect::none);
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    std::size_t images = 0;
+    std::size_t refused = 0;
+    std::size_t values = 0;
+    auto const read = [&images, &refused, &values](core::View<std::uint8_t const> bytes) noexcept {
+        core::Option<elf::ElfImage> found = elf::ElfImage::read(bytes, elf::FileType::relocatable, elf::Machine::bpf);
+        if (found.is_none()) {
+            ++refused;
+            return;
+        }
+        ++images;
+        values += read_everything(std::move(found).expect("the image was read"));
+    };
+    ::crucible::test::for_each_cut(alloc, object.view(), read);
+    CRUCIBLE_FATAL_INVARIANT(refused == sizeof(elf::FileHeader));
+    ::crucible::test::for_each_damaged_word(alloc, object.view(), read);
+    CRUCIBLE_FATAL_INVARIANT(images != 0 && refused > sizeof(elf::FileHeader) && values != 0);
+    core::report(core::Sink::Out, "  test_reads_damaged_objects: {} images read, {} refused\n", images, refused);
+}
+
 }  // namespace
 
 int main() {
+    test_reads_damaged_objects();
     test_reads_a_built_object();
     test_refuses_a_broken_header();
     test_refuses_each_read_past_the_bytes();

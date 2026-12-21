@@ -19,6 +19,7 @@
 #include <fixy/os/BtfLayout.h>
 #include <foundation/effects/Effect.h>
 
+#include "../damaged_bytes.h"
 #include "btf_records_builder.h"
 
 #include <cstddef>
@@ -240,6 +241,66 @@ void test_follows_chains_and_sizes() {
     ::fixy::check::pass(kTest, "  test_follows_chains_and_sizes: PASSED\n");
 }
 
+// Reads each record, each name, each chain and each layout of records, and
+// gives the count of the reads that gave a value.
+[[nodiscard]] std::size_t read_everything(btf::TypeRecords const& records) noexcept {
+    std::size_t values = 0;
+    auto const count_value = [&values](bool has_value) noexcept { values += has_value ? 1U : 0U; };
+    // The ids go one past the table.
+    for (std::uint32_t id = 0; id <= records.count() + 1; ++id) {
+        btf::TypeId const type_id{id};
+        count_value(records.skip_qualifiers(type_id).is_some());
+        count_value(records.size_of(type_id).is_some());
+        count_value(btf::find_layout_difference<Ids>(records, type_id).is_some());
+        ::fixy::Option<btf::Type> found = records.type(type_id);
+        if (found.is_none()) continue;
+        btf::Type const type = std::move(found).expect("the record was read");
+        count_value(records.name_bytes(type.name).is_some());
+        count_value(records.has_name(type.name, "pair") || records.has_name_prefix(type.name, "p"));
+        count_value(records.array(type).is_some() || records.variable(type).is_some());
+        count_value(records.integer_encoding(type).is_some());
+        // The indexes go one past the records of the type.
+        for (std::uint32_t index = 0; index <= type.record_count; ++index) {
+            count_value(records.member(type, index).is_some());
+            count_value(records.section_entry(type, index).is_some());
+            count_value(records.enum_value(type, index).is_some());
+            count_value(records.parameter(type, index).is_some());
+        }
+    }
+    count_value(records.find(btf::Kind::structure, "absent").is_some());
+    return values;
+}
+
+// Each cut of the records gives a refusal.  Records with one damaged word give
+// a refusal, or records whose each read ends inside the bytes.
+void test_reads_damaged_records() {
+    Ids ids{};
+    Blob const blob = full_records(ids).bytes();
+    std::size_t cuts = 0;
+    ::crucible::test::for_each_cut(allocation(), blob.view(), [&cuts](Bytes bytes) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, btf::TypeRecords::read(allocation(), bytes).is_err());
+        ++cuts;
+    });
+    std::size_t refused = 0;
+    std::size_t accepted = 0;
+    std::size_t values = 0;
+    ::crucible::test::for_each_damaged_word(allocation(), blob.view(),
+                                            [&refused, &accepted, &values](Bytes bytes) noexcept {
+                                                btf::TypeRecords::read(allocation(), bytes)
+                                                    .match(
+                                                        [&accepted, &values](btf::TypeRecords records) noexcept {
+                                                            ++accepted;
+                                                            values += read_everything(records);
+                                                        },
+                                                        [&refused](btf::BtfRefusal) noexcept { ++refused; });
+                                            });
+    // The sweep reaches both arms, so it reads damaged records and not only
+    // refuses them.
+    CRUCIBLE_TEST_ASSERT(kTest, cuts == blob.size() && refused != 0 && accepted != 0 && values != 0);
+    ::fixy::check::pass(kTest, "  test_reads_damaged_records: {} cuts, {} words refused, {} words read\n", cuts,
+                        refused, accepted);
+}
+
 // True when the read of the bytes of builder with header, with the last cut
 // bytes cut, gives refusal.
 [[nodiscard]] bool is_refused_with(RecordsBuilder const& builder, btf::Header const& header, std::size_t cut,
@@ -364,6 +425,7 @@ int main() {
     test_follows_chains_and_sizes();
     test_refuses_each_broken_rule();
     test_compares_layouts();
+    test_reads_damaged_records();
     ::fixy::check::pass(kTest, "test_os_btf: all PASSED\n");
     return 0;
 }

@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "../damaged_bytes.h"
 #include "../door_keys.h"
 
 namespace {
@@ -384,6 +385,24 @@ void test_refuses_a_broken_image() {
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kSecondFunctionOffset);
 }
 
+// Each cut and each damaged word of an image gives no function, or an offset
+// of the parse, and each read ends inside the bytes.
+void test_reads_damaged_images() {
+    BuiltImage const image = build_image(Defect::none);
+    core::View<std::uint8_t const> const whole = view_of(image, kImageBytes);
+    std::size_t found = 0;
+    std::size_t absent = 0;
+    auto const read = [&found, &absent](core::View<std::uint8_t const> bytes) noexcept {
+        static_cast<void>(os::read_vdso_extent(bytes));
+        bool const has_function = os::find_vdso_function(bytes, "second", "V_TWO").is_some();
+        ++(has_function ? found : absent);
+    };
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    ::crucible::test::for_each_cut(alloc, whole, read);
+    ::crucible::test::for_each_damaged_word(alloc, whole, read);
+    CRUCIBLE_FATAL_INVARIANT(found != 0 && absent != 0);
+}
+
 // The vDSO of the process gives its clock function of its version, and no
 // function of another version.
 void test_parses_the_vdso_of_the_process() {
@@ -570,6 +589,7 @@ void test_reads_the_cpu_of_a_pinned_thread() {
 int main() {
     test_reads_a_built_image();
     test_refuses_a_broken_image();
+    test_reads_damaged_images();
     test_parses_the_vdso_of_the_process();
     test_reads_the_clock_of_the_vdso();
     test_reads_the_kernel_clock();

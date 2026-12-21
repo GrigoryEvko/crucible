@@ -23,6 +23,7 @@
 #include <fixy/os/BtfExt.h>
 #include <foundation/effects/Effect.h>
 
+#include "../damaged_bytes.h"
 #include "btf_records_builder.h"
 
 #include <cstddef>
@@ -488,11 +489,80 @@ void test_ends_the_search_of_a_cycle() {
     ::fixy::check::pass(kTest, "  test_ends_the_search_of_a_cycle: PASSED\n");
 }
 
+// Resolves each access of ids from the records local to the records target,
+// and gives the count of the accesses that resolve.
+[[nodiscard]] std::size_t resolve_each(btf::TypeRecords const& local, LocalIds const& ids,
+                                       btf::TypeRecords const& target) noexcept {
+    std::size_t resolved = 0;
+    auto const resolve = [&](std::uint32_t root, std::uint32_t access) noexcept {
+        if (btf::resolve_field_offset(local, relocation_of(root, access), target).is_ok()) ++resolved;
+    };
+    resolve(ids.task, ids.pid);
+    resolve(ids.task, ids.second_tgid);
+    resolve(ids.box, ids.third_item);
+    resolve(ids.flags, ids.low);
+    return resolved;
+}
+
+// A damaged word in the local records, in the target records and in the
+// relocations gives a refusal or an answer, and each read ends inside the
+// bytes.  Each cut of .BTF.ext gives a refusal.
+void test_reads_damaged_relocations() {
+    LocalIds ids{};
+    RecordsBuilder local_builder = local_records("task", ids);
+    std::uint32_t const text = local_builder.name(".text");
+    BtfBlob const local_blob = local_builder.bytes();
+    BtfBlob const target_blob = target_records().bytes();
+    btf::TypeRecords const local = records_of(local_builder);
+    btf::TypeRecords const target = records_of(target_records());
+    std::size_t resolved = 0;
+    std::size_t runs = 0;
+    ::crucible::test::for_each_damaged_word(allocation(), local_blob.view(), [&](Bytes bytes) noexcept {
+        ::fixy::Option<btf::TypeRecords> damaged = btf::TypeRecords::read(allocation(), bytes).ok();
+        if (damaged.is_none()) return;
+        ++runs;
+        resolved += resolve_each(std::move(damaged).expect("the records were read"), ids, target);
+    });
+    ::crucible::test::for_each_damaged_word(allocation(), target_blob.view(), [&](Bytes bytes) noexcept {
+        ::fixy::Option<btf::TypeRecords> damaged = btf::TypeRecords::read(allocation(), bytes).ok();
+        if (damaged.is_none()) return;
+        ++runs;
+        resolved += resolve_each(local, ids, std::move(damaged).expect("the records were read"));
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, runs != 0 && resolved != 0);
+
+    BtfBlob const ext_blob = ext_bytes(ExtShape{}, text, ids.task, ids.tgid);
+    ::crucible::test::for_each_cut(allocation(), ext_blob.view(), [](Bytes bytes) noexcept {
+        CRUCIBLE_TEST_ASSERT(kTest, btf::ExtRecords::read(bytes).is_err());
+    });
+    std::size_t relocations = 0;
+    ::crucible::test::for_each_damaged_word(allocation(), ext_blob.view(), [&](Bytes bytes) noexcept {
+        ::fixy::Option<btf::ExtRecords> damaged = btf::ExtRecords::read(bytes).ok();
+        if (damaged.is_none()) return;
+        btf::ExtRecords const records = std::move(damaged).expect("the records were read");
+        static_cast<void>(records.run_of(btf::ExtPart::functions, local, ".text"));
+        static_cast<void>(records.run_of(btf::ExtPart::lines, local, ".text"));
+        ::fixy::Option<btf::RecordRun> found = records.run_of(btf::ExtPart::relocations, local, ".text");
+        if (found.is_none()) return;
+        btf::RecordRun const run = std::move(found).expect("the run was found");
+        for (std::uint32_t index = 0; index < run.count; ++index) {
+            btf::CoreRelocation const relocation =
+                btf::record_at<btf::CoreRelocation>(run, index).expect("the check of read bounds each run");
+            static_cast<void>(btf::resolve_field_offset(local, relocation, target));
+            ++relocations;
+        }
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, relocations != 0);
+    ::fixy::check::pass(kTest, "  test_reads_damaged_relocations: {} records, {} offsets, {} relocations\n", runs,
+                        resolved, relocations);
+}
+
 }  // namespace
 
 int main() {
     test_resolves_moved_fields();
     test_ends_the_search_of_a_cycle();
+    test_reads_damaged_relocations();
     test_matches_embedded_and_ambiguous_candidates();
     test_refuses_each_broken_relocation();
     test_patches_instructions();
