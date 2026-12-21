@@ -84,14 +84,14 @@ constexpr std::size_t kLongestValue = static_cast<std::size_t>(__PTRDIFF_MAX__);
 
 // The heap pad that the variable name holds (check_test_heap_pad).
 [[nodiscard]] core::Option<core::ByteCount> read_test_heap_pad(core::CText name) noexcept {
-    return read_value(name).match([](core::TextView value) noexcept { return check_test_heap_pad(value); },
+    return read_value(name).match([](core::TextView value) noexcept { return ::fixy::os::check_test_heap_pad(value); },
                                   [] noexcept -> core::Option<core::ByteCount> { return core::none; });
 }
 
 // The checked path that the variable name holds (check_directory_path).
-[[nodiscard]] core::Option<DirectoryPath> read_directory_path(core::CText name) noexcept {
-    return read_value(name).match([](core::TextView value) noexcept { return check_directory_path(value); },
-                                  [] noexcept -> core::Option<DirectoryPath> { return core::none; });
+[[nodiscard]] core::Option<::fixy::os::DirectoryPath> read_directory_path(core::CText name) noexcept {
+    return read_value(name).match([](core::TextView value) noexcept { return ::fixy::os::check_directory_path(value); },
+                                  [] noexcept -> core::Option<::fixy::os::DirectoryPath> { return core::none; });
 }
 
 // The switches of the process.  The hook below writes the record one time,

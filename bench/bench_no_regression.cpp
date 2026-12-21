@@ -680,7 +680,8 @@ int main() {
     // library loads, so the placement pin below does not change it.  The
     // load of the host facts lets each decision of the bench read the host.
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    const ::fixy::concurrent::HostFacts host = ::fixy::concurrent::ParallelismRule::load_host_facts(startup);
+    const ::fixy::concurrent::HostFacts host =
+        ::fixy::concurrent::ParallelismRule::load_host_facts(startup, bench::host_profiles_of_run());
     const std::size_t default_forced_workers =
         ::fixy::max(std::size_t{2}, ::fixy::min(std::size_t{1024}, host.process_cpus * 32));
     const std::size_t forced_workers = env_usize("CRUCIBLE_NO_REGRESSION_FORCED_WORKERS", default_forced_workers);

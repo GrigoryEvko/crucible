@@ -185,10 +185,10 @@ run_program(::fixy::TextView path, fp::ProgramArguments const& arguments, fp::Pr
     ::fixy::env::Switches switches = *::fixy::env::switches();
     switches.is_warden_quiet = true;
     switches.pmu_period_software = ::fixy::some(std::uint64_t{4000});
-    switches.temporary_directory = ::fixy::env::check_directory_path("/scratch/tmp");
-    switches.cache_home = ::fixy::env::check_directory_path("/scratch/cache");
-    switches.home = ::fixy::env::check_directory_path("/scratch/home");
-    switches.host_profile_directory = ::fixy::env::check_directory_path("/scratch/profiles");
+    switches.temporary_directory = ::fixy::os::check_directory_path("/scratch/tmp");
+    switches.cache_home = ::fixy::os::check_directory_path("/scratch/cache");
+    switches.home = ::fixy::os::check_directory_path("/scratch/home");
+    switches.host_profile_directory = ::fixy::os::check_directory_path("/scratch/profiles");
     fp::ProgramEnvironment environment{};
     if (fp::add_switches(environment, switches).is_err()) return 71;
     if (!holds_value(environment, fp::EnvironmentName{"CRUCIBLE_WARDEN_QUIET"}, "1")) return 72;

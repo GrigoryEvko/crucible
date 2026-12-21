@@ -1,7 +1,9 @@
 // The sweep of the temporary trees of fixy/os/Fs.h (the sweep).
 //
 // The setup test test_os_temporary_sweep_setup makes the directory
-// temporary_sweep_fixture, and CMake sets TMPDIR to it.  The fixture holds a
+// temporary_sweep_fixture, and CMake sets TMPDIR to it, which the test
+// launcher gives as the reserved argument --crucible-temporary-directory.  The
+// fixture holds a
 // tree of an ended process of the pid namespace of the test, a tree of another
 // namespace, a tree of a name of two numbers, a link of the form to a
 // directory, a file of the form, and directories of names that do not have the
@@ -20,7 +22,7 @@
 #include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
-#include <fixy/os/Environment.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
@@ -75,14 +77,18 @@ constexpr ::fixy::FixedArray<::fixy::CText, 4> kKeptPlainNames{
         .value_or(false);
 }
 
-// The path of the fixture directory, which CMake gives as TMPDIR.
+// The path of the fixture directory, which CMake gives as TMPDIR, and the
+// test launcher as the reserved argument --crucible-temporary-directory.
 [[nodiscard]] Path fixture_path() {
     Path host{};
-    fixy::env::switches()->temporary_directory.match(
-        [&host](fixy::env::DirectoryPath checked) {
-            host.append(checked.c_text()).expect("the path of TMPDIR fits a path");
+    fixy::os::reserved_temporary_directory().match(
+        [&host](fixy::os::DirectoryPath checked) {
+            host.append(checked.c_text()).expect("the path of the reserved argument fits a path");
         },
-        [] { fixy::fatal("test_os_temporary_sweep: CMake sets TMPDIR to the fixture directory"); });
+        [] {
+            fixy::fatal("test_os_temporary_sweep: the test launcher gives the fixture directory as the reserved "
+                        "argument --crucible-temporary-directory");
+        });
     return host;
 }
 
@@ -185,7 +191,8 @@ constexpr std::size_t kPlainEntries = 600;
 }
 
 [[nodiscard]] int check_sweep() {
-    // The tmp root of the set is the fixture, because CMake sets TMPDIR to it.
+    // The tmp root of the set is the fixture, the reserved argument of the
+    // temporary directory.
     ::foundation::os::RootSet const set = fs::mint_test_root_set(kCtx, fs::RootPlan{});
     ::foundation::os::RootSetRef const roots = set.ref();
     fp::PidNamespaceId const space = fs::read_pid_namespace(kCtx, roots).expect("the test reads its pid namespace");

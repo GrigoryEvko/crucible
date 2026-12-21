@@ -1,7 +1,7 @@
 // The calibration of the profile of a host (fixy/os/HostProfile.h).  The run
 // measures the host one time and writes the profile into the directory of its
-// first argument, under the name of the identity of the host, and it prints
-// the text of the profile.
+// first argument or of the reserved argument of loop bench, under the name of
+// the identity of the host, and it prints the text of the profile.
 //
 // Measures
 //   handoff     the median one-way latency of a cache line between a CPU of
@@ -69,8 +69,10 @@
 //
 //   The argument names the directory of the host profiles, such as the
 //   directory of the user that the vessel and loop bench give each load of
-//   the host facts.  The run makes each missing directory of the path first.
-//   With no argument, the run writes no profile.  It prints the load of the
+//   the host facts.  With no argument, the run takes the reserved argument
+//   --crucible-host-profile-directory that loop bench gives it.  The run makes
+//   each missing directory of the path first.  With neither, the run writes
+//   no profile.  It prints the load of the
 //   host at its start and at its end, so a reader can judge the measures of a
 //   busy host.
 
@@ -710,8 +712,9 @@ void print_host_load(::fixy::TextView moment) noexcept {
     bench::print("  the load of the host at the {}: {}\n", moment, line);
 }
 
-// The directory of the profile of the run: the first argument, else no
-// directory.
+// The directory of the profile of the run: the first argument, else the
+// reserved argument --crucible-host-profile-directory of loop bench
+// (host_profiles_of_run of bench/bench_harness.h), else no directory.
 [[nodiscard]] ::fixy::Option<ProfileDirectory> profile_directory_of_run() noexcept {
     return ::fixy::os::args().get(1).match(
         [](::fixy::CText argument) noexcept -> ::fixy::Option<ProfileDirectory> {
@@ -719,7 +722,7 @@ void print_host_load(::fixy::TextView moment) noexcept {
             if (directory.append(argument.view()).is_err()) return ::fixy::none;
             return ::fixy::Option<ProfileDirectory>::some(directory);
         },
-        []() noexcept -> ::fixy::Option<ProfileDirectory> { return ::fixy::none; });
+        []() noexcept { return bench::host_profiles_of_run(); });
 }
 
 // The levels of the trust of the kept profile of the identity in the

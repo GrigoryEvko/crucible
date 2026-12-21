@@ -54,8 +54,10 @@ endif()
 # The dudect timing harness is evidence, not a test: a timing result
 # depends on the host and its load.  Build it on request with
 # `cmake --build <dir> --target ct_dudect` and run it on an isolated core.
-# It builds with the Release optimization for this host.
-add_executable(ct_dudect EXCLUDE_FROM_ALL dudect.cpp ${CRUCIBLE_HANDLER_SOURCES})
+# It builds with the Release optimization for this host.  It reads its
+# arguments through the argument door, so it compiles src/fixy/os/Args.cpp.
+add_executable(ct_dudect EXCLUDE_FROM_ALL dudect.cpp ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp
+               ${CRUCIBLE_HANDLER_SOURCES})
 target_include_directories(ct_dudect PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_options(ct_dudect PRIVATE
   -O3 -march=native -DNDEBUG -fno-sanitize=all

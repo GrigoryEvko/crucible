@@ -7564,11 +7564,17 @@ fixy_neg_compile_test(neg_check_property_plan_dropped
   "ignoring return value of .fixy::check::PropertyPlan fixy::check::mint_property_plan"
   "nodiscard")
 
-# The argument door of fixy/os/Args.h, run with no argument and with three
-# arguments, one of them empty.
+# The argument door of fixy/os/Args.h and its reserved arguments, run with no
+# argument, with three arguments, one of them empty, with an argument and two
+# reserved arguments, and with a reserved form before an ordinary argument.
+# The run with no argument also starts the test as a child with no reserved
+# argument, and the child reads the defaults of the absent arguments.
 fixy_test(test_os_args)
 add_test(NAME test_os_args_given COMMAND test_os_args one "" "three four")
-set_tests_properties(test_os_args_given PROPERTIES LABELS "fixy")
+add_test(NAME test_os_args_reserved
+  COMMAND test_os_args one --crucible-heap-pad=64 --crucible-temporary-directory=/tmp/crucible-reserved)
+add_test(NAME test_os_args_inner COMMAND test_os_args --crucible-heap-pad=64 two)
+set_tests_properties(test_os_args_given test_os_args_reserved test_os_args_inner PROPERTIES LABELS "fixy")
 
 # ── The publication handles ───────────────────────────────────────────
 #

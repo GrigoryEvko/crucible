@@ -139,7 +139,7 @@ int main() {
     // of claim_pool_cores: one CPU of each core that holds no claimed CPU, by
     // the trust of the host.
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
-    static_cast<void>(cc::ParallelismRule::load_host_facts(startup));
+    static_cast<void>(cc::ParallelismRule::load_host_facts(startup, bench::host_profiles_of_run()));
     cc::CpuClaims claims{};
     ::fixy::FixedArray<::fixy::CpuIndex, 1> const spin_cpu{producer};
     cc::CpuSetClaim const spin = claims.claim_each(spin_cpu.view(), 1);

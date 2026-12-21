@@ -114,9 +114,14 @@ class Planted:
         return path
 
     def launch(self, program: Path, script: str) -> int:
-        """Run the launcher on one planted program with a script for sh, and return the exit code of the launcher."""
+        """Run the launcher on one planted program with a script for sh, and return the exit code of the launcher.
+
+        The program is an ELF file beneath the build directory, so the launcher puts the reserved arguments at the end
+        of its command (assay.loop.teststep, the reserved arguments).  The command gives the path of the program as
+        the $0 of the script, so each reserved argument is a positional parameter that the script does not read.
+        """
         launcher = [sys.executable, "-S", cost_meter.LOOP_MASTER, "test-step", "--build-dir", str(self.build)]
-        done = proc.run(proc.Command([*launcher, str(program), "-c", script], timeout_s=proc.TOOL_S))
+        done = proc.run(proc.Command([*launcher, str(program), "-c", script, str(program)], timeout_s=proc.TOOL_S))
         return done.exit
 
     def read_set(self, name: str) -> readset.ReadSet | None:

@@ -280,7 +280,7 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -313,6 +313,15 @@ ENV_PROGRAM = "/usr/bin/env"
 ORDER_VARIABLE = "CRUCIBLE_BENCH_CORE_ORDER"
 # The directory of the lock file of each core, relative to the main work tree (the cores of a run).
 CORE_LOCK_DIR = Path(".worktrees/.grun/bench-cores")
+# The reserved argument of include/fixy/os/Args.h that gives a bench the directory of the host profiles of the user,
+# which each load of the host facts of the bench reads (host_profiles_of_run of bench/bench_harness.h), and the
+# variables of that directory, as host_profiles_of of vessel/torch/crucible_native.py reads them.
+HOST_PROFILES_ARGUMENT = "--crucible-host-profile-directory="
+HOST_PROFILES_VARIABLE = "CRUCIBLE_HOST_PROFILE_DIR"
+CACHE_HOME_VARIABLE = "XDG_CACHE_HOME"
+HOME_VARIABLE = "HOME"
+# The most characters of the value of a directory variable, kDirectoryPathBytes of include/fixy/os/Args.h.
+DIRECTORY_CHARACTERS = 1024
 # The compile definition of a bench target that states the count of its cores, as NAME=COUNT (the cores of a run).
 CORES_DEFINE = "CRUCIBLE_BENCH_CORES"
 # The level of the cache whose groups of CPUs a claim keeps together, in the file level of a cache of sysfs.
@@ -1041,6 +1050,43 @@ def lock_dir_of(root: Path = REPO_ROOT) -> Path:
     return heavy.main_work_tree(root) / CORE_LOCK_DIR
 
 
+def directory_of(value: str | None) -> str | None:
+    """Return the checked path of the value of a directory variable, or None.
+
+    The path is absolute, holds no ".." part, has at most DIRECTORY_CHARACTERS characters, and loses its trailing
+    slashes, so "/" stays "/".  check_directory_path of include/fixy/os/Args.h refuses the same values.
+    """
+    if not value or not value.startswith("/") or len(value) > DIRECTORY_CHARACTERS:
+        return None
+    if ".." in value.split("/"):
+        return None
+    return value.rstrip("/") or "/"
+
+
+def host_profiles_of(environment: Mapping[str, str]) -> str | None:
+    """Return the directory of the host profiles of the user, or None (the host profiles of a bench).
+
+    The directory is CRUCIBLE_HOST_PROFILE_DIR, else crucible/host-profiles under XDG_CACHE_HOME, else under
+    HOME/.cache, as the vessel reads it.  The base computes no path of the cache of a user, so loop bench gives it.
+    """
+    named = directory_of(environment.get(HOST_PROFILES_VARIABLE))
+    if named is not None:
+        return named
+    cache = directory_of(environment.get(CACHE_HOME_VARIABLE))
+    if cache is not None:
+        return os.path.join(cache, "crucible", "host-profiles")
+    home = directory_of(environment.get(HOME_VARIABLE))
+    if home is not None:
+        return os.path.join(home, ".cache", "crucible", "host-profiles")
+    return None
+
+
+def host_profile_words(environment: Mapping[str, str]) -> tuple[str, ...]:
+    """Return the reserved argument of the host profiles that loop bench puts at the end of each bench, or ()."""
+    directory = host_profiles_of(environment)
+    return () if directory is None else (HOST_PROFILES_ARGUMENT + directory,)
+
+
 @dataclass(frozen=True, slots=True)
 class CoreLoad:
     """The last runs of one core in the record: the sum of their steal time in ms, the sum of their wall time in s,
@@ -1751,7 +1797,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         if refusal is not None:
             warn(refusal)
             continue
-        words = (str(binary), *request.bench_args)
+        words = (str(binary), *request.bench_args, *host_profile_words(os.environ))
         placed = tuple(caps.wrapped(words)) if is_launched else words
         with claimed(settings, counts.get(target, ONE_CORE), roots) as where:
             announce(where)
@@ -1896,7 +1942,7 @@ def run_ab(root: Path, request: AbRequest, settings: Settings) -> int:
 
         def run_one(label: str) -> bench_record.RunRecord:
             """Run the program of one side of the A/B one time on the placement of its pair, and give its record."""
-            words = (str(programs[label]),)
+            words = (str(programs[label]), *host_profile_words(os.environ))
             placed = tuple(caps.wrapped(words)) if launched[label] else words
             return pairs.run(placed, request.target, programs[label], root, label)
 
@@ -2479,6 +2525,21 @@ def self_test() -> int:
         parse(["--cores", "2", "bench_arena"]) == Request(True, False, ("bench_arena",), (), CoreCount(2))
         and parse(["--cores", "2", "--command", "--", "python3", "-V"])
         == Request(False, False, (), (), CoreCount(2), ("python3", "-V")),
+    )
+    expect(
+        "each bench gets the directory of the host profiles of the user as a reserved argument",
+        host_profile_words({"HOME": "/home/user/"})
+        == (HOST_PROFILES_ARGUMENT + "/home/user/.cache/crucible/host-profiles",)
+        and host_profile_words({"HOME": "/home/user", "XDG_CACHE_HOME": "/var/cache"})
+        == (HOST_PROFILES_ARGUMENT + "/var/cache/crucible/host-profiles",)
+        and host_profile_words({"CRUCIBLE_HOST_PROFILE_DIR": "/scratch/profiles/", "HOME": "/home/user"})
+        == (HOST_PROFILES_ARGUMENT + "/scratch/profiles",),
+    )
+    expect(
+        "no checked directory gives no reserved argument: no variable, a relative path and a .. part",
+        host_profile_words({}) == ()
+        and host_profile_words({"HOME": "home/user"}) == ()
+        and host_profile_words({"XDG_CACHE_HOME": "/var/../cache"}) == (),
     )
     harness_lines = (REPO_ROOT / HARNESS).read_text(encoding="utf-8").splitlines()
 

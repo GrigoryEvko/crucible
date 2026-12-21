@@ -531,8 +531,46 @@ class Planted:
             status == 0,
         )
         pad = test_launcher.HEAP_PAD_ENV
-        status, _ = self.launch_script("planted_heap_pad", "sh", "-c", f'test "${pad}" = 4080', **{pad: "4080"})
-        expect("the test gets the heap pad of the launcher with no change", status == 0)
+        status, _ = self.launch_script("planted_heap_pad", "sh", "-c", f'test -z "${{{pad}+set}}"', **{pad: "4080"})
+        expect("the test gets no heap pad variable, because the launcher gives the pad as an argument", status == 0)
+
+    def reserved_cases(self, expect: testing.Expect) -> None:
+        """Check the reserved arguments at the end of the command of a test that the build made, and of no other."""
+        self.budget(2000)
+        echo = self.build / "test" / "test_reserved_echo"
+        echo.write_bytes(Path("/usr/bin/echo").read_bytes())
+        echo.chmod(0o755)
+        printed = self.root / "reserved.log"
+        done = proc.run(
+            proc.Command(
+                [*self.launcher, str(echo), "first"],
+                timeout_s=proc.TOOL_S,
+                env=self._environment_of({test_launcher.HEAP_PAD_ENV: "4080"}),
+                stdout=printed,
+                stderr=proc.Output.MERGE,
+            )
+        )
+        words = printed.read_text(encoding="utf-8").split()
+        expect(
+            "a test of the build gets its argument, then the temporary directory of its run and the heap pad",
+            done.exit == 0
+            and len(words) == 3
+            and words[0] == "first"
+            and words[1].startswith(test_launcher.TEMPORARY_DIRECTORY_ARGUMENT + "/")
+            and words[2] == test_launcher.HEAP_PAD_ARGUMENT + "4080",
+        )
+        status, _ = self.launch_script(
+            "planted_no_reserved", "sh", "-c", 'test "$#" = 0', **{test_launcher.HEAP_PAD_ENV: "4080"}
+        )
+        expect("a script, which the build did not make, gets no reserved argument", status == 0)
+        expect(
+            "a shell script of the build is no ELF file, so it gets no reserved argument",
+            test_launcher.reserved_arguments(str(self.program), str(self.build), "/tmp", "16") == [],
+        )
+        expect(
+            "a test of the build with no TMPDIR and no heap pad gets no reserved argument",
+            test_launcher.reserved_arguments(str(echo), str(self.build), None, None) == [],
+        )
 
     def scratch_cases(self, expect: testing.Expect) -> None:
         """Check that each test gets a temporary directory of its own, and that no end of a test leaves it."""
@@ -1346,6 +1384,7 @@ def main(argv: list[str]) -> int:
             planted_group(Planted.emulated_count_cases),
             planted_group(Planted.environment_cases),
             planted_group(Planted.scratch_cases),
+            planted_group(Planted.reserved_cases),
             planted_group(Planted.host_profile_cases),
             planted_group(Planted.level_cases),
             level_unit_cases,

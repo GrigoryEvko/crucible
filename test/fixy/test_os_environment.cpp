@@ -58,13 +58,13 @@ namespace {
     if (switches->pmu_period_dynamic.is_some()) return 6;
     if (switches->pmu_period_software.is_some()) return 7;
     bool const is_tmpdir_read = switches->temporary_directory.match(
-        [](fixy::env::DirectoryPath const& path) noexcept {
+        [](fixy::os::DirectoryPath const& path) noexcept {
             return path.c_text().view() == fixy::TextView{"/var/tmp/"};
         },
         [] noexcept { return false; });
     if (!is_tmpdir_read) return 8;
     bool const is_cache_home_read = switches->cache_home.match(
-        [](fixy::env::DirectoryPath const& path) noexcept {
+        [](fixy::os::DirectoryPath const& path) noexcept {
             return path.c_text().view() == fixy::TextView{"/var/cache/user"};
         },
         [] noexcept { return false; });
@@ -74,7 +74,7 @@ namespace {
     // The test launcher gives the test the directory of host profiles of its
     // own in the build directory, so the test reads no cache of the user.
     bool const is_launcher_directory = switches->host_profile_directory.match(
-        [](fixy::env::DirectoryPath const& path) noexcept {
+        [](fixy::os::DirectoryPath const& path) noexcept {
             return fixy::find(path.c_text().view(), "/test-host-profiles/").is_some()
                 && fixy::ends_with(path.c_text().view(), "/test_os_environment");
         },
@@ -91,13 +91,13 @@ namespace {
 
 // True when the check takes text as its path, with no change.
 [[nodiscard]] bool is_taken(fixy::TextView text) noexcept {
-    return fixy::env::check_directory_path(text).match(
-        [text](fixy::env::DirectoryPath path) noexcept { return path.c_text().view() == text; },
+    return fixy::os::check_directory_path(text).match(
+        [text](fixy::os::DirectoryPath path) noexcept { return path.c_text().view() == text; },
         [] noexcept { return false; });
 }
 
 // True when the check refuses text.
-[[nodiscard]] bool is_refused(fixy::TextView text) noexcept { return fixy::env::check_directory_path(text).is_none(); }
+[[nodiscard]] bool is_refused(fixy::TextView text) noexcept { return fixy::os::check_directory_path(text).is_none(); }
 
 [[nodiscard]] int check_directory_path_cases() noexcept {
     if (!is_taken("/tmp")) return 21;
@@ -108,9 +108,9 @@ namespace {
     if (!is_refused("/a/../b")) return 26;
     if (!is_refused("/a/..")) return 27;
     // The longest path that the check takes, and one character more.
-    fixy::FixedText<fixy::env::kDirectoryPathBytes + 1> longest{};
+    fixy::FixedText<fixy::os::kDirectoryPathBytes + 1> longest{};
     longest.append('/').expect("the text holds the slash");
-    while (longest.size() < fixy::env::kDirectoryPathBytes) {
+    while (longest.size() < fixy::os::kDirectoryPathBytes) {
         longest.append('a').expect("the text holds each character");
     }
     if (!is_taken(longest.view())) return 28;
@@ -135,19 +135,19 @@ namespace {
 
 // True when the check of the heap pad takes text as the pad of bytes bytes.
 [[nodiscard]] bool is_pad_taken(fixy::TextView text, fixy::ByteCount bytes) noexcept {
-    return fixy::env::check_test_heap_pad(text).match([bytes](fixy::ByteCount pad) noexcept { return pad == bytes; },
-                                                      [] noexcept { return false; });
+    return fixy::os::check_test_heap_pad(text).match([bytes](fixy::ByteCount pad) noexcept { return pad == bytes; },
+                                                     [] noexcept { return false; });
 }
 
 [[nodiscard]] int check_test_heap_pad_cases() noexcept {
     if (!is_pad_taken("16", fixy::ByteCount{16})) return 41;
     if (!is_pad_taken("4080", fixy::ByteCount{4080})) return 42;
-    if (fixy::env::check_test_heap_pad("0").is_some()) return 43;
-    if (fixy::env::check_test_heap_pad("8").is_some()) return 44;
-    if (fixy::env::check_test_heap_pad("4096").is_some()) return 45;
-    if (fixy::env::check_test_heap_pad("-16").is_some()) return 46;
-    if (fixy::env::check_test_heap_pad("16x").is_some()) return 47;
-    if (fixy::env::check_test_heap_pad("").is_some()) return 48;
+    if (fixy::os::check_test_heap_pad("0").is_some()) return 43;
+    if (fixy::os::check_test_heap_pad("8").is_some()) return 44;
+    if (fixy::os::check_test_heap_pad("4096").is_some()) return 45;
+    if (fixy::os::check_test_heap_pad("-16").is_some()) return 46;
+    if (fixy::os::check_test_heap_pad("16x").is_some()) return 47;
+    if (fixy::os::check_test_heap_pad("").is_some()) return 48;
     return 0;
 }
 

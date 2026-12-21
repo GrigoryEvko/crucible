@@ -41,8 +41,10 @@ Digests
         failure with the two digests.  The bases move by whole pages, so the
         runner also gives each round its own heap pad (pad_of_round()): the
         variable HEAP_PAD_ENV of assay.loop.teststep in the environment of
-        the ctest run of the round.  A test with a digest line takes a block
-        of that size from the heap at its start (src/fixy/check/Check.cpp),
+        the ctest run of the round, which the launcher gives each test of the
+        build as the reserved argument --crucible-heap-pad.  A test with a
+        digest line takes a block of that size from the heap at its start
+        (src/fixy/check/Digest.cpp),
         so the later blocks of the heap get other bits below 12 too.  The
         launcher keeps the pad out of the key of the test.  The pad does not
         move a block that the allocator maps alone, and under
@@ -93,7 +95,7 @@ OUTPUT_LIMIT_BYTES = 1 << 20
 # The ctest arguments of a round.
 ROUND_ARGUMENTS = ("--test-output-size-passed", str(OUTPUT_LIMIT_BYTES))
 # The step of a heap pad and the count of its steps below one page: the pad of a round is a multiple of PAD_STEP_BYTES
-# below PAD_STEPS * PAD_STEP_BYTES, as check_test_heap_pad of include/fixy/os/Environment.h takes it (the digests).
+# below PAD_STEPS * PAD_STEP_BYTES, as check_test_heap_pad of include/fixy/os/Args.h takes it (the digests).
 PAD_STEP_BYTES = 16
 PAD_STEPS = 256
 # The odd factor of the steps of the pads of the rounds.  It is coprime to PAD_STEPS, so the rounds 1 to 255 give 255

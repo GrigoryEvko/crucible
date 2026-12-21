@@ -66,7 +66,7 @@
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Os.h>
 #include <fixy/os/AtomPack.h>
-#include <fixy/os/Environment.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/Fd.h>
 #include <fixy/os/ForeignDescriptor.h>
 #include <fixy/os/Handle.h>
@@ -1153,8 +1153,12 @@ concept CtxFitsImmutableMemoryAdopt = CtxFitsFileCall<Ctx, ::fixy::atom::syscall
 //                         holds the rights of the root and no other
 //
 //   The host roots are /proc, /dev and /sys with read_root_rights, and the
-//   temporary directory of the host with tmp_root_rights: the checked path of
-//   TMPDIR in the start-up record of fixy/os/Environment.h, or /tmp.  The mint
+//   temporary directory of the host with tmp_root_rights.  That directory is
+//   the path that the plan names (RootPlan::name_temporary_root).  With no
+//   such path, mint_root_set takes /tmp, and mint_test_root_set takes the
+//   reserved argument --crucible-temporary-directory of the test launcher
+//   (the reserved arguments of fixy/os/Args.h), or /tmp with no argument.
+//   The base reads no environment, so no TMPDIR names the directory.  The mint
 //   opens each root one time, with openat2 and O_DIRECTORY, through the root
 //   door of foundation/os/ProcessPath.h.  The open follows each ordinary link
 //   of the path of the root, so a root under a linked directory opens the
@@ -1306,6 +1310,13 @@ public:
         return add_<Rights>(path, RootMake::make_missing);
     }
 
+    // Names path as the temporary directory of the host of the set, its host
+    // root tmp, in place of /tmp (the root set).  A later call names a later
+    // path.
+    void name_temporary_root(AbsolutePath const& path) noexcept {
+        temporary_root_ = ::foundation::core::Option<AbsolutePath>::some(path);
+    }
+
     // The id of the plan.
     [[nodiscard]] ::foundation::os::RootPlanId id() const noexcept { return id_; }
 
@@ -1327,6 +1338,9 @@ private:
 
     ::foundation::os::RootPlanId id_{};
     ::foundation::core::FixedList<PlannedRoot, kMaxPlannedRoots> roots_{};
+    // The temporary directory that the plan names, or no value for the
+    // directory of the mint of the set.
+    ::foundation::core::Option<AbsolutePath> temporary_root_{};
 };
 
 // A path of a caller beneath one root of a set, whose root holds the rights
@@ -1691,20 +1705,6 @@ class foundation::os::RootSetDoor final : ::foundation::NoObject<RootSetDoor> {
 
 namespace fixy::fs {
 
-namespace detail {
-
-// The temporary directory of the host in the switches: the checked path of
-// TMPDIR, or /tmp.  The text borrows the switches.
-[[nodiscard]] inline ::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const& switches) noexcept {
-    return switches.temporary_directory.match(
-        [](::fixy::env::DirectoryPath const& checked) noexcept { return checked.c_text().view(); },
-        [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
-}
-::foundation::core::TextView host_temporary_text_(::fixy::env::Switches const&& switches) =
-    delete("the text of temporary switches dangles at the end of the full expression");
-
-}  // namespace detail
-
 // The door to the parts of a root set, a plan and a RootedPath (the root set).
 // No object of it exists.  Its members are private, and its friends are the
 // doors of the root set, so a set comes only from a mint, after its gate, and
@@ -1802,14 +1802,26 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         }
     }
 
-    // The set of the host roots and of the roots of plan (the root set).  An
-    // entry that does not fit cannot occur: the set has a slot for each host
-    // root and for each root of a full plan.  Complexity: one open for each
-    // root, and the walk of make_root_beneath_ for each made root.
-    [[nodiscard]] static ::foundation::os::RootSet make_(RootPlan const& plan, MadeRootKeys keys) noexcept {
+    // The path of the temporary directory that plan names, or fallback.  The
+    // text borrows the plan or the fallback.
+    [[nodiscard]] static ::foundation::core::TextView temporary_of_(RootPlan const& plan,
+                                                                    ::foundation::core::TextView fallback) noexcept {
+        return plan.temporary_root_.match(
+            [](AbsolutePath const& path) noexcept { return path.value().c_text().view(); },
+            [fallback] noexcept { return fallback; });
+    }
+    static ::foundation::core::TextView temporary_of_(RootPlan const&&, ::foundation::core::TextView) =
+        delete("the text of a temporary plan dangles at the end of the full expression");
+
+    // The set of the host roots and of the roots of plan (the root set), with
+    // temporary as the path of the host root tmp.  An entry that does not fit
+    // cannot occur: the set has a slot for each host root and for each root of
+    // a full plan.  Complexity: one open for each root, and the walk of
+    // make_root_beneath_ for each made root.
+    [[nodiscard]] static ::foundation::os::RootSet make_(RootPlan const& plan, MadeRootKeys keys,
+                                                         ::foundation::core::TextView temporary) noexcept {
         using ::foundation::os::HostRoot;
         ::foundation::os::RootEntries entries{};
-        ::fixy::env::Switches const& switches = *::fixy::env::switches();
         auto const append = [&entries](::foundation::os::RootEntry const& entry) noexcept {
             bool const is_kept = entries.append(entry);
             CRUCIBLE_FATAL_INVARIANT(is_kept);
@@ -1817,7 +1829,7 @@ class RootDoor final : ::foundation::NoObject<RootDoor> {
         append(open_entry_("/proc", rights_word_of(host_root_rights<HostRoot::proc>)));
         append(open_entry_("/dev", rights_word_of(host_root_rights<HostRoot::dev>)));
         append(open_entry_("/sys", rights_word_of(host_root_rights<HostRoot::sys>)));
-        append(open_entry_(detail::host_temporary_text_(switches), rights_word_of(host_root_rights<HostRoot::tmp>)));
+        append(open_entry_(temporary, rights_word_of(host_root_rights<HostRoot::tmp>)));
         for (PlannedRoot const& planned : plan.roots_) {
             ::foundation::os::RootEntry entry{.path = planned.path, .rights = planned.rights};
             entry.opened = reach_planned_(keys, planned);
@@ -1893,15 +1905,21 @@ template <eff::IsCtx Ctx>
 [[nodiscard]] ::foundation::os::RootSet mint_root_set(Ctx const& ctx, RootPlan const& plan) noexcept {
     namespace sc = ::fixy::atom::syscall;
     return RootDoor::make_(
-        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx));
+        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx),
+        RootDoor::temporary_of_(plan, ::foundation::core::TextView{"/tmp"}));
 }
 
 template <eff::IsCtx Ctx>
     requires CtxFitsTestRootSetMint<Ctx>
 [[nodiscard]] ::foundation::os::RootSet mint_test_root_set(Ctx const& ctx, RootPlan const& plan) noexcept {
     namespace sc = ::fixy::atom::syscall;
+    ::foundation::core::Option<::fixy::os::DirectoryPath> const reserved = ::fixy::os::reserved_temporary_directory();
+    ::foundation::core::TextView const fallback =
+        reserved.match([](::fixy::os::DirectoryPath const& path) noexcept { return path.c_text().view(); },
+                       [] noexcept { return ::foundation::core::TextView{"/tmp"}; });
     return RootDoor::make_(
-        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx));
+        plan, ::fixy::mint_grant_keys<sc::SyscallId::openat2, sc::SyscallId::mkdirat, sc::SyscallId::fsync>(ctx),
+        RootDoor::temporary_of_(plan, fallback));
 }
 
 template <::fixy::os::RightSet Fewer, ::fixy::os::RightSet Held, eff::IsCtx Ctx>
@@ -2472,9 +2490,8 @@ list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBo
 // Temporary directory
 //   mint_temporary_directory makes a new directory under the temporary
 //   directory of the host, and gives its owner in a Linear.  The temporary
-//   directory of the host is the tmp root of a root set (the root set): the
-//   checked path of TMPDIR in the start-up record of fixy/os/Environment.h, or
-//   /tmp when the record holds no value.  The owner holds a duplicate of the
+//   directory of the host is the tmp root of a root set (the root set), /tmp
+//   with no plan and no reserved argument that names another.  The owner holds a duplicate of the
 //   number of that root, so it outlives the set that it came from.  The name
 //   of the new directory is crucible-NAMESPACE-PROCESS-COUNT: the id of the pid
 //   namespace of the process (read_pid_namespace), the id of the process in
@@ -2489,7 +2506,8 @@ list_entries(Ctx const& ctx, DirectoryRef<Rights> dir, ::foundation::os::EntryBo
 //   after kTemporaryDirectoryTries names that are in use it gives eexist.  The
 //   new directory has the permission bits owner_all, so no other user can read
 //   it.  The mint of a set opens the temporary directory of the host with
-//   O_NOFOLLOW, so a TMPDIR whose last part is a symbolic link gives eloop.
+//   O_NOFOLLOW, so a temporary directory whose last part is a symbolic link
+//   gives eloop.
 //
 //   The end of the owner removes each entry below the directory through the
 //   descriptor of the owner (the tree removal), and then the empty directory by

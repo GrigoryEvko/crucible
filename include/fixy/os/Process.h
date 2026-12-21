@@ -1338,10 +1338,10 @@ add_switches(ProgramEnvironment& environment, ::fixy::env::Switches const& switc
         [](core::ByteCount pad) noexcept { return core::Option<std::uint64_t>::some(pad.raw()); },
         [] noexcept -> core::Option<std::uint64_t> { return core::none; });
     CRUCIBLE_TRY(_, set_number(pad_bytes, EnvironmentName{"CRUCIBLE_TEST_HEAP_PAD"}));
-    auto const set_path = [&environment](core::Option<::fixy::env::DirectoryPath> const& path,
+    auto const set_path = [&environment](core::Option<::fixy::os::DirectoryPath> const& path,
                                          EnvironmentName const& name) noexcept -> Added {
         return path.match(
-            [&environment, &name](::fixy::env::DirectoryPath const& held) noexcept -> Added {
+            [&environment, &name](::fixy::os::DirectoryPath const& held) noexcept -> Added {
                 return environment.set(name, held.c_text().view());
             },
             [] noexcept -> Added { return core::Unit{}; });

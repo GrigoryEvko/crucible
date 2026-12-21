@@ -2452,7 +2452,11 @@ def traced_cases(ctest: str, expect: Callable[[str, bool, str], None]) -> None:
             program = build_dir / "bin" / name
             shutil.copyfile(shutil.which("sh") or "/bin/sh", program)
             program.chmod(0o755)
-            lines.append(f'add_test([=[{name}]=] {launched} "{program}" "-c" [=[{script}]=]{extra})')
+            # The program is an ELF file beneath the build directory, so the launcher puts the reserved arguments at
+            # the end of its command.  A test with no arguments of its own gives its path as the $0 of its script, so
+            # each reserved argument is a positional parameter that the script does not read.
+            arguments = extra or f' "{program}"'
+            lines.append(f'add_test([=[{name}]=] {launched} "{program}" "-c" [=[{script}]=]{arguments})')
         lines.append("set_tests_properties([=[exe_verdict]=] PROPERTIES PASS_REGULAR_EXPRESSION [=[verdict-marker]=])")
         shell = shutil.which("sh") or "/bin/sh"
         for name, read in (("script_source", golden), ("script_build", target)):

@@ -15,64 +15,19 @@
 // The record names each switch that a program of the tree reads.  A new
 // switch adds one field here and one read to the hook.
 
-#include <fixy/os/Path.h>
-#include <foundation/core/Algorithms.h>
+#include <fixy/os/Args.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Parse.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Text.h>
-#include <foundation/os/PathText.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace fixy::env {
 
-// The largest count of the characters of the path of a directory of the
-// environment: TMPDIR, XDG_CACHE_HOME, HOME and CRUCIBLE_HOST_PROFILE_DIR.  A
-// program makes paths under such a directory, so the bound keeps most of the
-// kPathBytes characters of a path for them.
-inline constexpr std::size_t kDirectoryPathBytes = 1024;
-
-// The checked path of a directory of the environment.
-using DirectoryPath = ::foundation::os::PathText<kDirectoryPathBytes>;
-
-// The checked path of a value of a directory variable: an absolute path with
-// no ".." part, of at most kDirectoryPathBytes characters.  A value that fails
-// a check gives no value, so a relative XDG_CACHE_HOME counts as absent, as
-// the base directory specification of XDG asks.  Complexity: linear in the
-// size of the value.
-[[nodiscard]] constexpr ::foundation::core::Option<DirectoryPath>
-check_directory_path(::foundation::core::TextView value) noexcept {
-    if (!::foundation::core::starts_with(value, "/")) return ::foundation::core::none;
-    if (::fixy::sanitize::path_traversal::check_no_dotdot(value).is_err()) return ::foundation::core::none;
-    DirectoryPath path{};
-    if (path.append(value).is_err()) return ::foundation::core::none;
-    return ::foundation::core::Option<DirectoryPath>::some(path);
-}
-
-// The bound and the step of the heap pad of a test process
-// (CRUCIBLE_TEST_HEAP_PAD).  A pad below one page moves the bits of an address
-// below 12, and a step of 16 bytes keeps the alignment of each later block.
-inline constexpr std::size_t kTestHeapPadBound = 4096;
-inline constexpr std::size_t kTestHeapPadStep = 16;
-
-// The heap pad of a value of CRUCIBLE_TEST_HEAP_PAD: a decimal count of
-// bytes above zero, below kTestHeapPadBound, and a multiple of
-// kTestHeapPadStep.  Each other value gives no value, zero too.  Complexity:
-// linear in the size of the value.
-[[nodiscard]] constexpr ::foundation::core::Option<::foundation::core::ByteCount>
-check_test_heap_pad(::foundation::core::TextView value) noexcept {
-    using Pad = ::foundation::core::Option<::foundation::core::ByteCount>;
-    return ::foundation::core::parse<std::size_t>(value).match(
-        [](std::size_t bytes) noexcept -> Pad {
-            bool const is_pad = bytes != 0 && bytes < kTestHeapPadBound && bytes % kTestHeapPadStep == 0;
-            if (!is_pad) return ::foundation::core::none;
-            return Pad::some(::foundation::core::ByteCount{bytes});
-        },
-        [](::foundation::core::ParseError) noexcept -> Pad { return ::foundation::core::none; });
-}
+// The checks of a directory and of a heap pad are the checks of the reserved
+// arguments of fixy/os/Args.h: check_directory_path and check_test_heap_pad.
 
 // The DEBUGINFOD_URLS switch of a value of the variable: on when the value
 // holds one character or more, and off for an empty value and for no
@@ -135,19 +90,19 @@ struct Switches {
     // directory door of fixy/os/Fs.h reads.  No value stands for an absent
     // variable and for a value that check_directory_path refuses, and the
     // door then takes /tmp.
-    ::foundation::core::Option<DirectoryPath> temporary_directory{};
+    ::foundation::core::Option<::fixy::os::DirectoryPath> temporary_directory{};
     // XDG_CACHE_HOME and HOME: the cache directory of the user and the home
     // directory, which the directory of the host profiles of
     // fixy/os/HostProfile.h reads.  No value stands for an absent variable and
     // for a value that check_directory_path refuses.
-    ::foundation::core::Option<DirectoryPath> cache_home{};
-    ::foundation::core::Option<DirectoryPath> home{};
+    ::foundation::core::Option<::fixy::os::DirectoryPath> cache_home{};
+    ::foundation::core::Option<::fixy::os::DirectoryPath> home{};
     // CRUCIBLE_HOST_PROFILE_DIR: the directory of the host profiles, in place
     // of the one under the cache directory of the user.  The test launcher
     // gives each test an empty directory of its own in the build directory,
     // so no test reads the cache of the user.  No value stands for an absent
     // variable and for a value that check_directory_path refuses.
-    ::foundation::core::Option<DirectoryPath> host_profile_directory{};
+    ::foundation::core::Option<::fixy::os::DirectoryPath> host_profile_directory{};
 };
 
 // The switches that the start-up hook read.  The call gives a Ref of the one

@@ -14,7 +14,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <fixy/os/Environment.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <foundation/effects/Effect.h>
@@ -116,13 +116,36 @@ template <::fixy::os::RightSet Needed>
     if (roots.path_of(os::slot_of(HostRoot::proc)).view() != fixy::TextView{"/proc"}) return 2;
     if (roots.path_of(os::slot_of(HostRoot::dev)).view() != fixy::TextView{"/dev"}) return 3;
     if (roots.path_of(os::slot_of(HostRoot::sys)).view() != fixy::TextView{"/sys"}) return 4;
-    // The test runs with no TMPDIR, or with a TMPDIR of a canonical path.
-    fixy::TextView const host = ::fixy::env::switches()->temporary_directory.match(
-        [](::fixy::env::DirectoryPath const& checked) { return checked.c_text().view(); },
-        [] { return fixy::TextView{"/tmp"}; });
+    // The test runs with no reserved argument of a temporary directory, or
+    // with one of a canonical path.
+    ::fixy::Option<::fixy::os::DirectoryPath> const reserved = ::fixy::os::reserved_temporary_directory();
+    fixy::TextView const host =
+        reserved.match([](::fixy::os::DirectoryPath const& checked) { return checked.c_text().view(); },
+                       [] { return fixy::TextView{"/tmp"}; });
     if (roots.path_of(os::slot_of(HostRoot::tmp)).view() != host) return 5;
     if (roots.number_of(os::slot_of(HostRoot::proc)).is_err()) return 6;
     if (roots.number_of(os::slot_of(HostRoot::tmp)).is_err()) return 7;
+    return 0;
+}
+
+// A plan that names a temporary directory gives the set that directory as
+// its tmp root, in place of the reserved argument and of /tmp, in each of the
+// two mints.  A later name replaces an earlier one.
+[[nodiscard]] int check_named_temporary_root() {
+    fs::RootPlan plan{};
+    plan.name_temporary_root(sanitized("/proc/self"));
+    plan.name_temporary_root(sanitized("/dev"));
+    os::RootSet const test_set = fs::mint_test_root_set(kCtx, plan);
+    os::RootSetRef const test_roots = test_set.ref();
+    if (test_roots.path_of(os::slot_of(HostRoot::tmp)).view() != fixy::TextView{"/dev"}) return 11;
+    if (test_roots.number_of(os::slot_of(HostRoot::tmp)).is_err()) return 12;
+    ::fixy::InitLoadCtx const startup{eff::testing::init()};
+    os::RootSet const set = fs::mint_root_set(startup, plan);
+    os::RootSetRef const named_roots = set.ref();
+    if (named_roots.path_of(os::slot_of(HostRoot::tmp)).view() != fixy::TextView{"/dev"}) return 13;
+    os::RootSet const plain = fs::mint_root_set(startup, fs::RootPlan{});
+    os::RootSetRef const plain_roots = plain.ref();
+    if (plain_roots.path_of(os::slot_of(HostRoot::tmp)).view() != fixy::TextView{"/tmp"}) return 14;
     return 0;
 }
 
@@ -376,6 +399,7 @@ template <::fixy::os::RightSet Needed>
 
 int main() {
     int failed = check_host_roots();
+    if (failed == 0) failed = check_named_temporary_root();
     if (failed == 0) failed = check_locate_beneath_proc();
     if (failed == 0) failed = check_refusals();
     if (failed == 0) failed = check_nested_roots();

@@ -69,6 +69,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/CpuList.h>
 #include <fixy/os/CpuPinned.h>
 #include <fixy/os/Fs.h>
@@ -978,15 +979,31 @@ private:
     SpreadSource source_ = SpreadSource::Topology;
 };
 
+// The directory of the host profiles of the run: the reserved argument
+// --crucible-host-profile-directory that loop bench gives from the cache of
+// the user (the reserved arguments of fixy/os/Args.h), or no directory for a
+// bench that a person runs by hand.  Each load of the host facts of a bench
+// takes it.
+[[nodiscard]] inline ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles_of_run() noexcept {
+    using Profiles = ::fixy::Option<::fixy::topology::ProfileDirectory>;
+    return ::fixy::os::reserved_host_profile_directory().match(
+        [](::fixy::os::DirectoryPath reserved) noexcept -> Profiles {
+            ::fixy::topology::ProfileDirectory directory{};
+            directory.append(reserved.c_text().view()).expect("a directory of a reserved argument fits a path");
+            return Profiles::some(directory);
+        },
+        [] noexcept -> Profiles { return ::fixy::none; });
+}
+
 namespace detail {
 
 // The topology of the host that the harness lends to each choice of a CPU of
 // the warden: the topology that the host facts of the process keep.  The
-// first call loads them with the start-up context of the bench, and each
-// other call reads the cell.
+// first call loads them with the start-up context of the bench and the host
+// profiles of the run, and each other call reads the cell.
 [[nodiscard]] inline crucible::warden::TopologyRef harness_topology() noexcept {
     const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
-    return ::fixy::concurrent::ParallelismRule::load_host_topology(startup);
+    return ::fixy::concurrent::ParallelismRule::load_host_topology(startup, host_profiles_of_run());
 }
 
 // The text of the host profile of the run, which the JSON of each report

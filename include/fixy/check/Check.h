@@ -212,10 +212,10 @@ namespace detail {
 // one run give one NAME, so they must give one value.
 //
 // A test that calls it links the library fixy, whose unit
-// src/fixy/check/Digest.cpp holds the heap pad: with the switch
-// CRUCIBLE_TEST_HEAP_PAD of fixy/os/Environment.h, the process takes one
-// block of that size at its start, so each round of the runner gives the
-// later blocks of the heap other low bits of their addresses.
+// src/fixy/check/Digest.cpp holds the heap pad: with the reserved argument
+// --crucible-heap-pad of fixy/os/Args.h, the process takes one block of that
+// size at its start, so each round of the runner gives the later blocks of
+// the heap other low bits of their addresses.
 template <TestContext Ctx>
 void output_digest(Ctx const& /*test*/, ::foundation::core::TextView name, OutputDigest digest) noexcept {
     detail::write_output_digest_(name, digest);

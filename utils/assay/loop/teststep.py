@@ -119,11 +119,13 @@ Environment
       * It gives CALL_PROFILE_ENV and LINES_ENV of assay.core.meter to the
         test with no change, and the clean environment does not hold them
         (the cost of assay.core.calls).
-      * It gives HEAP_PAD_ENV to the test with no change, and the clean
-        environment does not hold it.  The runner of repetitions sets it to
-        a new value for each round, and a test with a digest line then takes
-        a block of that size from the heap at its start (the heap pad of
-        src/fixy/check/Check.cpp).  The pad moves the addresses of the heap,
+      * It reads HEAP_PAD_ENV, and the test gets neither the variable nor the
+        clean environment with it.  The runner of repetitions sets it to a
+        new value for each round, and the launcher gives the value to the
+        test as the reserved argument --crucible-heap-pad (the reserved
+        arguments).  A test with a digest line then takes a block of that
+        size from the heap at its start (the heap pad of
+        src/fixy/check/Digest.cpp).  The pad moves the addresses of the heap,
         and it changes no result of a correct test, so each round of a test
         keeps one key (assay.loop.evidence.repetition, the digests).
     `loop test` puts the same environment into the key of each test behind
@@ -145,12 +147,31 @@ The scratch of a test
     launcher, and the launcher makes no directory for it.  The configure
     gives the option to each test whose property ENVIRONMENT or
     ENVIRONMENT_MODIFICATION names TMPDIR (cmake/TestLauncher.cmake), and to
-    no other test.
+    no other test.  The base reads no environment, so a C++ test gets the
+    TMPDIR of its run as the reserved argument --crucible-temporary-directory
+    too (the reserved arguments).
+
+The reserved arguments
+    The launcher puts the reserved arguments of include/fixy/os/Args.h at the
+    end of the command of a test whose program is an ELF file that the build
+    made, after the arguments of the test: --crucible-temporary-directory
+    with the TMPDIR of the run, when the run has one, and --crucible-heap-pad
+    with the value of HEAP_PAD_ENV, when the launcher has one.  The argument
+    door of the base hides them from the arguments that a test reads, and it
+    gives them to the root set of a test and to the heap pad.  A Python test,
+    a script and a compiler of a fixture get no reserved argument.  A test
+    that a person runs by hand gets none either, and it then takes the
+    default of each: /tmp as its temporary directory and no heap pad.  The
+    version and the key of a test come from the command with no reserved
+    argument.
 
 The host profiles of a test
     The load of the host facts of a C++ process reads the profile of its
-    host from the directory of host profiles of include/fixy/os/HostProfile.h,
-    which is in the cache of the user.  A profile changes the count of the
+    host only from a directory that its caller gives, and the base computes
+    no path of the cache of a user (include/fixy/os/HostProfile.h).  The
+    vessel gives each Vigil the directory of the environment of Python:
+    CRUCIBLE_HOST_PROFILE_DIR, else the cache of the user (host_profiles_of of
+    vessel/torch/crucible_native.py).  A profile changes the count of the
     threads of a pool, so it changes the instructions and the timing of a
     test, but no result bit.  So the launcher sets CRUCIBLE_HOST_PROFILE_DIR,
     which comes before the cache of the user, to a new empty directory of
@@ -350,8 +371,8 @@ TRACED_ENV = "CRUCIBLE_TEST_TRACED"
 # The variable of the temporary directory of a test (the scratch of a test).  The label of that directory is
 # TEST_LABEL of assay.core.scratch.
 TMPDIR_ENV = "TMPDIR"
-# The variable of the directory of the host profiles of a test (CRUCIBLE_HOST_PROFILE_DIR of
-# include/fixy/os/Environment.h), and the directory of the build directory that holds the directory of each test (the
+# The variable of the directory of the host profiles of a test (HOST_PROFILES_VARIABLE of
+# vessel/torch/crucible_native.py), and the directory of the build directory that holds the directory of each test (the
 # host profiles of a test).
 HOST_PROFILES_ENV = "CRUCIBLE_HOST_PROFILE_DIR"
 HOST_PROFILES_DIR = "test-host-profiles"
@@ -386,14 +407,21 @@ PYCACHE_PREFIX_ENV = "PYTHONPYCACHEPREFIX"
 NO_BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
 # The variable that keeps the working directory and the directory of the script off sys.path (the environment).
 SAFE_PATH_ENV = "PYTHONSAFEPATH"
-# The variable of the heap pad of a test process (CRUCIBLE_TEST_HEAP_PAD of include/fixy/os/Environment.h), which the
-# runner of repetitions sets for each round (the environment).
+# The variable of the heap pad of a test process, which the runner of repetitions sets for each round, and which the
+# launcher gives to the test as the reserved argument HEAP_PAD_ARGUMENT (the reserved arguments).
 HEAP_PAD_ENV = "CRUCIBLE_TEST_HEAP_PAD"
-# The variables of the launcher that the clean environment does not hold.  The launcher gives the profile variables and
-# the heap pad to the test with no change (the environment).
+# The variables of the launcher that the clean environment does not hold.  The launcher gives the profile variables to
+# the test with no change (the environment).
 PROFILE_NAMES = (cost_meter.CALL_PROFILE_ENV, cost_meter.LINES_ENV)
-HANDED_NAMES = (*PROFILE_NAMES, HEAP_PAD_ENV)
-PASSED_THROUGH = frozenset({LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, HOST_PROFILES_ENV, *HANDED_NAMES})
+HANDED_NAMES = PROFILE_NAMES
+PASSED_THROUGH = frozenset(
+    {LAUNCHED_ENV, TRACED_ENV, cost_meter.TEST_JOBSERVER_ENV, HOST_PROFILES_ENV, HEAP_PAD_ENV, *HANDED_NAMES}
+)
+# The reserved arguments of include/fixy/os/Args.h that the launcher gives a test of the build (the reserved
+# arguments), and the first bytes of an ELF file.
+TEMPORARY_DIRECTORY_ARGUMENT = "--crucible-temporary-directory="
+HEAP_PAD_ARGUMENT = "--crucible-heap-pad="
+ELF_MAGIC = b"\x7fELF"
 SEARCH_PATH = "PATH"
 # The options before the command, each with one value, the one value of --trace (the read set), and the one value of
 # --tmpdir (the scratch of a test).
@@ -1076,6 +1104,37 @@ def host_profiles_of(build_dir: str | None, name: str, stack: contextlib.ExitSta
     return str(directory)
 
 
+def is_built_elf(program: str, build_dir: str | None) -> bool:
+    """Return True when program is an ELF file beneath build_dir, a program that the build made (the reserved arguments).
+
+    A file that does not read is no ELF file.
+    """
+    if build_dir is None or not program.startswith(build_dir + os.sep):
+        return False
+    try:
+        with open(program, "rb") as file:
+            return file.read(len(ELF_MAGIC)) == ELF_MAGIC
+    except OSError:
+        return False
+
+
+def reserved_arguments(program: str, build_dir: str | None, temporary: str | None, heap_pad: str | None) -> list[str]:
+    """Return the reserved arguments that the launcher puts at the end of the command of a test (the reserved arguments).
+
+    A program that the build made gets the temporary directory of its run, when the run has one, and the heap pad of
+    the runner of repetitions, when the launcher has one.  Each other program gets none.  The argument door of the base
+    checks each value, so the launcher gives each value with no change.
+    """
+    if not is_built_elf(program, build_dir):
+        return []
+    words = []
+    if temporary:
+        words.append(TEMPORARY_DIRECTORY_ARGUMENT + temporary)
+    if heap_pad:
+        words.append(HEAP_PAD_ARGUMENT + heap_pad)
+    return words
+
+
 def main(argv: list[str]) -> int:
     """Run the test of the command line, and end as it ended.
 
@@ -1144,6 +1203,7 @@ def main(argv: list[str]) -> int:
     clean = canonical_environment(os.environ)
     makeflags = os.environ.get(cost_meter.MAKEFLAGS_ENV)
     handed = {variable: os.environ[variable] for variable in HANDED_NAMES if os.environ.get(variable)}
+    heap_pad = os.environ.get(HEAP_PAD_ENV)
     os.environ.clear()
     os.environ.update(clean)
     os.environ[LAUNCHED_ENV] = name
@@ -1166,9 +1226,10 @@ def main(argv: list[str]) -> int:
         if not is_kept_tmpdir:
             os.environ[TMPDIR_ENV] = str(stack.enter_context(scratch.owned_directory(scratch.TEST_LABEL)))
         os.environ[HOST_PROFILES_ENV] = host_profiles_of(build_dir, name, stack)
+        reserved = reserved_arguments(program, build_dir, os.environ.get(TMPDIR_ENV), heap_pad)
         try:
             run = cost_meter.measure(
-                command,
+                [*command, *reserved],
                 cpu_limit_s=cpu_limit_s,
                 count_instructions=True,
                 supervisor=None if plan is None else plan.tracer,

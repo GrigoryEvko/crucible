@@ -18,6 +18,7 @@
 // a harness that sees nothing proves nothing.
 
 #include <fixy/Core.h>
+#include <fixy/os/Args.h>
 #include <foundation/Quarantine.h>
 
 #include <algorithm>
@@ -285,10 +286,17 @@ void write_row(::fixy::TextView name, Result const& result) noexcept {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main() {
+    // The argument door hides the reserved arguments of a launcher (the
+    // reserved arguments of fixy/os/Args.h), so a count of two is the one
+    // argument of a person.
+    ::fixy::os::Args const arguments = ::fixy::os::args();
     std::size_t measurements = std::size_t{1} << 24;
-    if (argc == 2) measurements = static_cast<std::size_t>(std::strtoull(argv[1], nullptr, 10));
-    if (argc > 2 || measurements < kBatch) {
+    if (arguments.size() == 2) {
+        measurements = ::fixy::parse<std::size_t>(arguments.get(1).expect("a count of two holds an argument").view())
+                           .value_or(std::size_t{0});
+    }
+    if (arguments.size() > 2 || measurements < kBatch) {
         ::fixy::report(::fixy::Sink::Err, "usage: ct_dudect [measurements, at least {}]\n", kBatch);
         return 2;
     }

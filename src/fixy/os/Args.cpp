@@ -31,10 +31,13 @@ namespace fixy::os {
 
 namespace detail {
 
-// The arguments of the process, and the mark of the write of the hook.
+// The arguments of the process, the count of the arguments before the run of
+// reserved arguments at the end (the reserved arguments of fixy/os/Args.h),
+// and the mark of the write of the hook.
 struct ProcessArguments {
     char const* const* first = nullptr;
     std::size_t count = 0;
+    std::size_t visible = 0;
     bool is_written = false;
 };
 
@@ -60,6 +63,21 @@ namespace {
     return count;
 }
 
+// The start of each reserved argument.
+constexpr ::foundation::core::TextView kReservedPrefix{"--crucible-"};
+
+// The count of the arguments before the run of reserved arguments at the end
+// of the count arguments at first.  Complexity: linear in the characters of
+// that run.
+[[nodiscard]] std::size_t visible_count(char const* const* first, std::size_t count) noexcept {
+    std::size_t visible = count;
+    while (visible > 0
+           && ::foundation::core::starts_with(c_text_of_argument_(first[visible - 1]).view(), kReservedPrefix)) {
+        --visible;
+    }
+    return visible;
+}
+
 // The hook of the record, at the start step process_arguments of
 // foundation/StartOrder.h: after the start-up check of the kernel floor, and
 // before each constructor with no priority, so a static object of a program
@@ -68,7 +86,23 @@ namespace {
 keep_process_arguments(int argc, char** argv, char** /*environment*/) noexcept {
     if (g_process_arguments.is_written) return;
     char const* const* const first = argv;
-    g_process_arguments = ProcessArguments{.first = first, .count = checked_count(argc, first), .is_written = true};
+    std::size_t const count = checked_count(argc, first);
+    g_process_arguments =
+        ProcessArguments{.first = first, .count = count, .visible = visible_count(first, count), .is_written = true};
+}
+
+// The name of a reserved argument, after kReservedPrefix and before its =.
+[[nodiscard]] constexpr ::foundation::core::TextView name_of(ReservedArgument which) noexcept {
+    switch (which) {
+        case ReservedArgument::heap_pad:
+            return ::foundation::core::TextView{"heap-pad"};
+        case ReservedArgument::temporary_directory:
+            return ::foundation::core::TextView{"temporary-directory"};
+        case ReservedArgument::host_profile_directory:
+            return ::foundation::core::TextView{"host-profile-directory"};
+        default:
+            ::foundation::core::unreachable();
+    }
 }
 
 }  // namespace
@@ -77,7 +111,24 @@ keep_process_arguments(int argc, char** argv, char** /*environment*/) noexcept {
 
 Args args() noexcept {
     CRUCIBLE_FATAL_INVARIANT(detail::g_process_arguments.is_written);
-    return Args{detail::g_process_arguments.first, detail::g_process_arguments.count};
+    return Args{detail::g_process_arguments.first, detail::g_process_arguments.visible};
+}
+
+::foundation::core::Option<::foundation::core::TextView> reserved_argument(ReservedArgument which) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(detail::g_process_arguments.is_written);
+    ::foundation::core::TextView const name = detail::name_of(which);
+    std::size_t const head = detail::kReservedPrefix.size() + name.size();
+    for (std::size_t position = detail::g_process_arguments.visible; position < detail::g_process_arguments.count;
+         ++position) {
+        ::foundation::core::TextView const argument =
+            detail::c_text_of_argument_(detail::g_process_arguments.first[position]).view();
+        ::foundation::core::TextView const rest = argument.suffix_after(detail::kReservedPrefix.size());
+        bool const is_named = argument.size() > head && ::foundation::core::starts_with(rest, name)
+                           && rest.suffix_after(name.size()).prefix_up_to(1) == ::foundation::core::TextView{"="};
+        if (is_named)
+            return ::foundation::core::Option<::foundation::core::TextView>::some(argument.suffix_after(head + 1));
+    }
+    return ::foundation::core::none;
 }
 
 }  // namespace fixy::os

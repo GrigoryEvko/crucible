@@ -5,7 +5,7 @@
 
 #include <fixy/check/Check.h>
 
-#include <fixy/os/Environment.h>
+#include <fixy/os/Args.h>
 #include <foundation/StartOrder.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Immortal.h>
@@ -23,9 +23,10 @@ namespace core = ::foundation::core;
 
 // The heap pad of a test process with a digest line.  The runner of
 // repetitions (utils/assay/loop/evidence/repetition.py) gives each round its
-// own value of CRUCIBLE_TEST_HEAP_PAD (fixy/os/Environment.h).  With the
-// switch, the hook below takes one block of that size from the heap before
-// main, and the process keeps it to its end.  Each later block that the
+// own pad, and the test launcher gives it to the test as the reserved
+// argument --crucible-heap-pad (the reserved arguments of fixy/os/Args.h).
+// With the argument, the hook below takes one block of that size from the
+// heap before main, and the process keeps it to its end.  Each later block that the
 // allocator cuts from the same free run then starts at an address that the
 // pad moves, also in its bits below 12, which the random layout of the
 // address space does not move.  So an order from such bits changes between
@@ -35,7 +36,7 @@ namespace core = ::foundation::core;
 //     library, keeps its offset in its page, so the pad does not move it.
 //   - AddressSanitizer serves each size class from a region of its own, so
 //     the pad moves only the blocks of its own class.
-// With no switch, the process takes no block.  The block is in an Immortal,
+// With no argument, the process takes no block.  The block is in an Immortal,
 // so no destructor of the unit registers with the C library, and the static
 // holder keeps the block reachable for LeakSanitizer.
 constinit core::Immortal<core::HeapArray<std::byte>> heap_pad{};
@@ -44,12 +45,12 @@ constinit core::Immortal<core::HeapArray<std::byte>> heap_pad{};
 // before main, so it takes the allocation of the init context through the
 // init door (the row door-use of utils/ledgers/owners.txt).  Its start step
 // heap_pad of foundation/StartOrder.h is the last step, after each start
-// step of the base, so the switches of the environment are read.  It comes
+// step of the base, so the arguments of the process are read.  It comes
 // before each constructor with no priority, so the pad comes before each
 // block of a static object of a test.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::heap_pad))]] void
 take_heap_pad_at_start() noexcept {
-    ::fixy::env::switches()->test_heap_pad.match(
+    ::fixy::os::reserved_heap_pad().match(
         [](core::ByteCount bytes) noexcept {
             ::foundation::effects::Init const init = ::foundation::effects::host::InitOwner::mint_init_context();
             static_cast<void>(

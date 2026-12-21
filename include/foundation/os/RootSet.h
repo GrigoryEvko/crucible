@@ -123,8 +123,9 @@ enum class RootRightsWord : std::uint64_t {
 enum class RootPlanId : std::uint64_t {
 };
 
-// The largest count of the characters of the path of a root, the bound of a
-// directory path of the environment (fixy/os/Environment.h).
+// The largest count of the characters of the path of a root, the bound of the
+// path of a directory of a reserved argument (kDirectoryPathBytes of
+// fixy/os/Args.h).
 inline constexpr std::size_t kRootPathBytes = 1024;
 
 // The canonical path of a root.

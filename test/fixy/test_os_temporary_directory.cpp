@@ -5,13 +5,15 @@
 // The cases read the name of a new directory, with the ids of the pid
 // namespace and of the process, fill the directory and end its owner, mint two
 // directories, take the next name when an entry holds a name, and move an
-// owner.  CMake runs the test two times: with no TMPDIR, so the
-// host directory is /tmp, and with TMPDIR set to the directory of the test.
+// owner.  CMake runs the test two times: with no TMPDIR, so the test launcher
+// gives no reserved argument of a temporary directory and the host directory
+// is /tmp, and with TMPDIR set to the directory of the test, which the
+// launcher gives as the reserved argument --crucible-temporary-directory.
 
 #include "../scratch_dir.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
-#include <fixy/os/Environment.h>
+#include <fixy/os/Args.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
@@ -45,12 +47,13 @@ constexpr ::fixy::TestRunnerCtx kCtx{eff::testing::test()};
     return std::move(fs::mint_temporary_directory(kCtx, roots.ref()).expect("the temporary directory opens")).consume();
 }
 
-// The temporary directory of the host: the path of TMPDIR, or /tmp.
+// The temporary directory of the host: the path of the reserved argument
+// --crucible-temporary-directory that the test launcher gives, or /tmp.
 [[nodiscard]] Path host_directory() {
     Path host{};
-    fixy::env::switches()->temporary_directory.match(
-        [&host](fixy::env::DirectoryPath checked) {
-            host.append(checked.c_text()).expect("the path of TMPDIR fits a path");
+    fixy::os::reserved_temporary_directory().match(
+        [&host](fixy::os::DirectoryPath checked) {
+            host.append(checked.c_text()).expect("the path of the reserved argument fits a path");
         },
         [&host] { host.append(fixy::TextView{"/tmp"}).expect("/tmp fits a path"); });
     return host;
