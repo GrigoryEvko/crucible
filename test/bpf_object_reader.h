@@ -3,17 +3,23 @@
 // The reader of the bytes of an embedded BPF object, for a test that loads no
 // program.
 //
-// A BPF object is an ELF64 object of little-endian data.  The reader gives a
-// word at a byte offset, the sections of the object by index, and a section
-// by its name.  The C structs of the programs name their padding _pad, so the
-// compare of a name drops one leading underscore of the object.
+// A BPF object is a relocatable ELF64 object of little-endian data, and the
+// ELF reader of the base (foundation/os/Elf.h) reads its sections and its
+// symbols.  The reader here gives a word at a byte offset of the bytes of a
+// section, the image of an object, the bytes of a section by its name, and
+// the offset of each function of a section.  The C structs of the programs
+// name their padding _pad, so the compare of a name drops one leading
+// underscore of the object.
 
 #include <fixy/Core.h>
+#include <foundation/os/Elf.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace crucible::test {
+
+namespace elf = ::foundation::os::elf;
 
 using ObjectBytes = ::fixy::View<unsigned char const>;
 
@@ -65,86 +71,50 @@ private:
     ObjectBytes bytes_;
 };
 
-// One section header of an ELF64 object of little-endian data.  sh_name is at
-// its byte 0, sh_flags at byte 8, sh_offset at byte 24 and sh_size at byte 32.
-// The section header table is at e_shoff, at byte 40 of the object, and
-// e_shentsize, e_shnum and e_shstrndx are at bytes 58, 60 and 62.
-class ObjectSection {
-public:
-    // The section of index, which is below section_count of the object.
-    ObjectSection(LittleEndian object, std::size_t index) noexcept
-        : object_{object}, header_{object.word<8>(40) + object.word<2>(58) * index} {}
+// The image of the bytes of an embedded object.  Each embedded object is a
+// relocatable BPF object, so an object of another form ends the test.
+[[nodiscard]] inline elf::ElfImage object_image(ObjectBytes bytes) noexcept {
+    return elf::ElfImage::read(bytes, elf::FileType::relocatable, elf::Machine::bpf)
+        .expect("each embedded object is a relocatable BPF object");
+}
 
-    [[nodiscard]] static std::size_t section_count(LittleEndian object) noexcept { return object.word<2>(60); }
+// The section of index of image.  The index is below the count of the
+// sections, so a section past the bytes ends the test.
+[[nodiscard]] inline elf::SectionHeader section_at(elf::ElfImage const& image, elf::SectionIndex index) noexcept {
+    return image.section(index).expect("the index names a section inside the bytes of the object");
+}
 
-    [[nodiscard]] bool is_named(::fixy::TextView name) const noexcept {
-        std::uint64_t const names =
-            object_.word<8>(object_.word<8>(40) + object_.word<2>(58) * object_.word<2>(62) + 24);
-        return object_.is_named(names + object_.word<4>(header_), name);
-    }
-
-    // True when the section holds instructions: SHF_EXECINSTR is 4.
-    [[nodiscard]] bool has_instructions() const noexcept { return (object_.word<8>(header_ + 8) & 4u) != 0; }
-
-    // True when the section is the symbol table: sh_type, at byte 4, is
-    // SHT_SYMTAB, which is 2.
-    [[nodiscard]] bool is_symbol_table() const noexcept { return object_.word<4>(header_ + 4) == 2u; }
-
-    [[nodiscard]] ObjectBytes bytes() const noexcept {
-        return object_.bytes()
-            .window(object_.word<8>(header_ + 24), object_.word<8>(header_ + 32))
-            .expect("the section is inside the bytes of the object");
-    }
-
-private:
-    LittleEndian object_;
-    std::size_t header_ = 0;
-};
+// The bytes of the file that section holds.  A section past the bytes ends
+// the test.
+[[nodiscard]] inline ObjectBytes bytes_of(elf::ElfImage const& image, elf::SectionHeader const& section) noexcept {
+    return image.contents(section).expect("the section is inside the bytes of the object");
+}
 
 // The bytes of the section of name, or no value when the object has no such
 // section.  Complexity: linear in the sections of the object.
-[[nodiscard]] inline ::fixy::Option<ObjectBytes> section_named(LittleEndian object, ::fixy::TextView name) noexcept {
-    for (std::size_t index = 0; index < ObjectSection::section_count(object); ++index) {
-        ObjectSection const section{object, index};
-        if (section.is_named(name)) {
-            return ::fixy::some(section.bytes());
-        }
-    }
-    return ::fixy::none;
-}
-
-// The index of the section of name, or no value when the object has no such
-// section.  Complexity: linear in the sections of the object.
-[[nodiscard]] inline ::fixy::Option<std::size_t> section_index_named(LittleEndian object,
-                                                                     ::fixy::TextView name) noexcept {
-    for (std::size_t index = 0; index < ObjectSection::section_count(object); ++index) {
-        if (ObjectSection{object, index}.is_named(name)) {
-            return ::fixy::some(index);
-        }
-    }
-    return ::fixy::none;
+[[nodiscard]] inline ::fixy::Option<ObjectBytes> section_named(elf::ElfImage const& image,
+                                                               ::fixy::TextView name) noexcept {
+    CRUCIBLE_LET_ELSE(index, image.find_section(name), ::fixy::none);
+    return ::fixy::some(bytes_of(image, section_at(image, index)));
 }
 
 // The byte offset of each function symbol of the section of index, in the
-// order of the symbol table.  A symbol of ELF64 has 24 bytes: st_info at its
-// byte 4, st_shndx at byte 6 and st_value at byte 8.  The type of a function
-// symbol, in the low four bits of st_info, is 2.  A section with more than
-// MostFunctions functions ends the test.  Complexity: linear in the sections
-// and the symbols of the object.
+// order of the symbol table.  A section with more than MostFunctions
+// functions ends the test.  Complexity: linear in the sections and the
+// symbols of the object.
 template <std::size_t MostFunctions>
-[[nodiscard]] ::fixy::FixedList<std::uint64_t, MostFunctions> function_offsets(LittleEndian object,
-                                                                               std::size_t index) noexcept {
-    constexpr std::size_t kSymbolBytes = 24;
+[[nodiscard]] ::fixy::FixedList<std::uint64_t, MostFunctions> function_offsets(elf::ElfImage const& image,
+                                                                               elf::SectionIndex index) noexcept {
     ::fixy::FixedList<std::uint64_t, MostFunctions> offsets{};
-    for (std::size_t table = 0; table < ObjectSection::section_count(object); ++table) {
-        ObjectSection const section{object, table};
-        if (!section.is_symbol_table()) continue;
-        ObjectBytes const symbols = section.bytes();
-        LittleEndian const words{symbols};
-        for (std::size_t place = 0; place + kSymbolBytes <= symbols.size(); place += kSymbolBytes) {
-            bool const is_function = (words.word<1>(place + 4) & 0x0Fu) == 2u;
-            if (!is_function || words.word<2>(place + 6) != index) continue;
-            if (offsets.append(words.word<8>(place + 8)).is_err()) {
+    for (std::uint32_t table = 0; table < image.section_count(); ++table) {
+        elf::SectionHeader const symbols = section_at(image, elf::SectionIndex{table});
+        for (std::uint32_t place = 0; place < image.symbol_count(symbols); ++place) {
+            elf::Symbol const symbol =
+                image.symbol(symbols, elf::SymbolIndex{place}).expect("the symbol is inside its table");
+            bool const is_function_of_section =
+                elf::has_kind(symbol, elf::SymbolKind::function) && std::uint32_t{symbol.section} == index.raw();
+            if (!is_function_of_section) continue;
+            if (offsets.append(symbol.value).is_err()) {
                 ::fixy::fatal("a section of the object holds more functions than the list of the reader");
             }
         }

@@ -1,8 +1,8 @@
 // The vDSO door of the base (foundation/os/Vdso.h).  It includes no system
-// header.  The ELF64 records below follow the ELF chapter of the System V ABI,
-// as <elf.h> gives them, and test/foundation/test_os_vdso.cpp builds each of
+// header.  It reads the vDSO with the ELF reader of the base
+// (foundation/os/Elf.h), and test/foundation/test_os_vdso.cpp builds each of
 // its images with the records of <elf.h>, so each parse there checks the
-// layout here.
+// reader too.
 
 #include <foundation/os/Vdso.h>
 
@@ -12,6 +12,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Convert.h>
 #include <foundation/os/Auxiliary.h>
+#include <foundation/os/Elf.h>
 #include <foundation/os/Syscall.h>
 
 #include <cstddef>
@@ -58,86 +59,9 @@ CRUCIBLE_PROCESS_WIDE inline constinit VdsoRecord vdso_at_load_{};
 
 namespace {
 
-// The ELF header.  Each field has the width of the ABI, so the record has no
-// padding byte.
-struct ElfHeader {
-    std::uint8_t identity[16]{};
-    std::uint16_t type = 0;
-    std::uint16_t machine = 0;
-    std::uint32_t version = 0;
-    std::uint64_t entry = 0;
-    std::uint64_t program_offset = 0;
-    std::uint64_t section_offset = 0;
-    std::uint32_t flags = 0;
-    std::uint16_t header_size = 0;
-    std::uint16_t program_entry_size = 0;
-    std::uint16_t program_count = 0;
-    std::uint16_t section_entry_size = 0;
-    std::uint16_t section_count = 0;
-    std::uint16_t section_names = 0;
-};
-static_assert(sizeof(ElfHeader) == 64, "the ELF64 header has 64 bytes");
+using elf::ElfImage;
 
-// A program header.
-struct ProgramHeader {
-    std::uint32_t type = 0;
-    std::uint32_t flags = 0;
-    std::uint64_t offset = 0;
-    std::uint64_t address = 0;
-    std::uint64_t physical_address = 0;
-    std::uint64_t file_size = 0;
-    std::uint64_t memory_size = 0;
-    std::uint64_t alignment = 0;
-};
-static_assert(sizeof(ProgramHeader) == 56, "the ELF64 program header has 56 bytes");
-
-// An entry of the dynamic section: a tag and its value.
-struct DynamicEntry {
-    std::int64_t tag = 0;
-    std::uint64_t value = 0;
-};
-static_assert(sizeof(DynamicEntry) == 16, "the ELF64 dynamic entry has 16 bytes");
-
-// A symbol of the dynamic symbol table.
-struct Symbol {
-    std::uint32_t name = 0;
-    std::uint8_t info = 0;
-    std::uint8_t other = 0;
-    std::uint16_t section = 0;
-    std::uint64_t value = 0;
-    std::uint64_t size = 0;
-};
-static_assert(sizeof(Symbol) == 24, "the ELF64 symbol has 24 bytes");
-
-// A version definition, and the record of the name of a definition.
-struct VersionDefinition {
-    std::uint16_t version = 0;
-    std::uint16_t flags = 0;
-    std::uint16_t index = 0;
-    std::uint16_t name_count = 0;
-    std::uint32_t hash = 0;
-    std::uint32_t name_offset = 0;
-    std::uint32_t next_offset = 0;
-};
-static_assert(sizeof(VersionDefinition) == 20, "the ELF version definition has 20 bytes");
-
-struct VersionName {
-    std::uint32_t name = 0;
-    std::uint32_t next_offset = 0;
-};
-static_assert(sizeof(VersionName) == 8, "the ELF version name record has 8 bytes");
-
-// The values of the ABI that the parse reads.
-constexpr std::uint8_t kClass64 = 2;
-constexpr std::uint8_t kLittleEndian = 1;
-constexpr std::uint16_t kSharedObject = 3;
-#if defined(__x86_64__)
-constexpr std::uint16_t kHostMachine = 62;
-#elif defined(__aarch64__)
-constexpr std::uint16_t kHostMachine = 183;
-#endif
-constexpr std::uint32_t kLoadedSegment = 1;
-constexpr std::uint32_t kDynamicSegment = 2;
+// The tags of the dynamic section that the parse reads.
 constexpr std::int64_t kTagEnd = 0;
 constexpr std::int64_t kTagHash = 4;
 constexpr std::int64_t kTagStrings = 5;
@@ -147,9 +71,6 @@ constexpr std::int64_t kTagSymbolBytes = 11;
 constexpr std::int64_t kTagVersions = 0x6ffffff0;
 constexpr std::int64_t kTagVersionDefinitions = 0x6ffffffc;
 constexpr std::int64_t kTagVersionDefinitionCount = 0x6ffffffd;
-constexpr std::uint8_t kFunctionSymbol = 2;
-constexpr std::uint8_t kGlobalBinding = 1;
-constexpr std::uint8_t kWeakBinding = 2;
 constexpr std::uint16_t kVersionIndexBits = 0x7fff;
 
 // The most dynamic entries and version definitions that a walk reads, so a
@@ -162,57 +83,19 @@ constexpr std::size_t kMaxVersionDefinitions = 64;
 // the vDSO lie in its first page.
 constexpr std::size_t kHeadBytes = 4096;
 
-// The record of type T at OFFSET in BYTES, or no value when the record does
-// not lie inside BYTES.
-template <class T>
-[[nodiscard]] core::Option<T> read_record(core::View<std::uint8_t const> bytes, std::uint64_t offset) noexcept {
-    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) return core::none;
-    T record{};
-    __builtin_memcpy(&record, first_of_(core::detail::BaseLayerRead{}, bytes) + offset, sizeof(T));
-    return core::Option<T>::some(record);
-}
-
-// True when STRINGS holds the characters of NAME at OFFSET, and a zero after
-// them.
-[[nodiscard]] bool names_at(core::View<std::uint8_t const> strings, std::uint64_t offset,
-                            core::TextView name) noexcept {
-    if (offset > strings.size() || strings.size() - offset <= name.size()) return false;
-    std::uint8_t const* const first = first_of_(core::detail::BaseLayerRead{}, strings) + offset;
-    std::size_t index = 0;
-    for (char const character : name) {
-        if (first[index] != core::bit_cast<std::uint8_t>(character)) return false;
-        ++index;
-    }
-    return first[name.size()] == 0;
-}
-
-// The ELF header of IMAGE, when it is the header of an ELF64 shared object of
-// the byte order and the machine of the host with program headers of the
-// size of the ABI.
-[[nodiscard]] core::Option<ElfHeader> read_host_header(core::View<std::uint8_t const> image) noexcept {
-    CRUCIBLE_LET_ELSE(header, read_record<ElfHeader>(image, 0), core::none);
-    bool const is_elf = header.identity[0] == 0x7f && header.identity[1] == 'E' && header.identity[2] == 'L'
-                     && header.identity[3] == 'F';
-    bool const is_host = header.identity[4] == kClass64 && header.identity[5] == kLittleEndian
-                      && header.type == kSharedObject && header.machine == kHostMachine;
-    if (!is_elf || !is_host || header.program_entry_size != sizeof(ProgramHeader)) return core::none;
-    return core::Option<ElfHeader>::some(header);
-}
-
-// The program header at POSITION of the table of HEADER in IMAGE.
-[[nodiscard]] core::Option<ProgramHeader> read_program(core::View<std::uint8_t const> image, ElfHeader const& header,
-                                                       std::size_t position) noexcept {
-    return read_record<ProgramHeader>(image, header.program_offset + position * sizeof(ProgramHeader));
+// The image of bytes, when it is an ELF64 shared object of the byte order
+// and the machine of the host.
+[[nodiscard]] core::Option<ElfImage> read_host_image(core::View<std::uint8_t const> bytes) noexcept {
+    return ElfImage::read(bytes, elf::FileType::shared_object, elf::kHostMachine);
 }
 
 // The offset in the image of ADDRESS, through the loaded segment whose bytes
 // hold it, or no value when no loaded segment holds it.  Complexity: linear in
 // the program headers.
-[[nodiscard]] core::Option<std::uint64_t> offset_of(core::View<std::uint8_t const> image, ElfHeader const& header,
-                                                    std::uint64_t address) noexcept {
-    for (std::size_t position = 0; position < header.program_count; ++position) {
-        CRUCIBLE_LET_ELSE(program, read_program(image, header, position), core::none);
-        if (program.type != kLoadedSegment || address < program.address) continue;
+[[nodiscard]] core::Option<std::uint64_t> offset_of(ElfImage const& image, std::uint64_t address) noexcept {
+    for (std::uint32_t position = 0; position < image.program_count(); ++position) {
+        CRUCIBLE_LET_ELSE(program, image.program(elf::ProgramIndex{position}), core::none);
+        if (program.type != elf::SegmentType::loaded || address < program.address) continue;
         std::uint64_t const into = address - program.address;
         if (into < program.file_size) return core::Option<std::uint64_t>::some(program.offset + into);
     }
@@ -234,33 +117,30 @@ struct DynamicTables {
 
 // The offset in the image of the table at ADDRESS, or zero when no loaded
 // segment holds the address.
-[[nodiscard]] std::uint64_t table_offset(core::View<std::uint8_t const> image, ElfHeader const& header,
-                                         std::uint64_t address) noexcept {
-    return offset_of(image, header, address).value_or(0);
+[[nodiscard]] std::uint64_t table_offset(ElfImage const& image, std::uint64_t address) noexcept {
+    return offset_of(image, address).value_or(0);
 }
 
 // The tables that the dynamic section of IMAGE names.  Complexity: linear in
 // the program headers and in the dynamic entries.
-[[nodiscard]] core::Option<DynamicTables> read_tables(core::View<std::uint8_t const> image,
-                                                      ElfHeader const& header) noexcept {
-    for (std::size_t position = 0; position < header.program_count; ++position) {
-        CRUCIBLE_LET_ELSE(program, read_program(image, header, position), core::none);
-        if (program.type != kDynamicSegment) continue;
+[[nodiscard]] core::Option<DynamicTables> read_tables(ElfImage const& image) noexcept {
+    for (std::uint32_t position = 0; position < image.program_count(); ++position) {
+        CRUCIBLE_LET_ELSE(program, image.program(elf::ProgramIndex{position}), core::none);
+        if (program.type != elf::SegmentType::dynamic) continue;
         DynamicTables tables{};
-        std::size_t const count = program.file_size / sizeof(DynamicEntry);
+        std::size_t const count = program.file_size / sizeof(elf::DynamicEntry);
         for (std::size_t index = 0; index < count && index < kMaxDynamicEntries; ++index) {
-            CRUCIBLE_LET_ELSE(entry, read_record<DynamicEntry>(image, program.offset + index * sizeof(DynamicEntry)),
+            CRUCIBLE_LET_ELSE(entry,
+                              image.record_at<elf::DynamicEntry>(program.offset + index * sizeof(elf::DynamicEntry)),
                               core::none);
             if (entry.tag == kTagEnd) return core::Option<DynamicTables>::some(tables);
-            if (entry.tag == kTagHash) tables.hash = table_offset(image, header, entry.value);
-            if (entry.tag == kTagStrings) tables.strings = table_offset(image, header, entry.value);
+            if (entry.tag == kTagHash) tables.hash = table_offset(image, entry.value);
+            if (entry.tag == kTagStrings) tables.strings = table_offset(image, entry.value);
             if (entry.tag == kTagStringBytes) tables.string_bytes = entry.value;
-            if (entry.tag == kTagSymbols) tables.symbols = table_offset(image, header, entry.value);
+            if (entry.tag == kTagSymbols) tables.symbols = table_offset(image, entry.value);
             if (entry.tag == kTagSymbolBytes) tables.symbol_bytes = entry.value;
-            if (entry.tag == kTagVersions) tables.versions = table_offset(image, header, entry.value);
-            if (entry.tag == kTagVersionDefinitions) {
-                tables.version_definitions = table_offset(image, header, entry.value);
-            }
+            if (entry.tag == kTagVersions) tables.versions = table_offset(image, entry.value);
+            if (entry.tag == kTagVersionDefinitions) tables.version_definitions = table_offset(image, entry.value);
             if (entry.tag == kTagVersionDefinitionCount) tables.version_definition_count = entry.value;
         }
         return core::none;
@@ -270,14 +150,14 @@ struct DynamicTables {
 
 // True when the version definition of INDEX in the tables has the name
 // VERSION.  Complexity: linear in the version definitions.
-[[nodiscard]] bool has_version_name(core::View<std::uint8_t const> image, core::View<std::uint8_t const> strings,
+[[nodiscard]] bool has_version_name(ElfImage const& image, core::View<std::uint8_t const> strings,
                                     DynamicTables const& tables, std::uint16_t index, core::TextView version) noexcept {
     std::uint64_t at = tables.version_definitions;
     for (std::size_t seen = 0; seen < tables.version_definition_count && seen < kMaxVersionDefinitions; ++seen) {
-        CRUCIBLE_LET_ELSE(definition, read_record<VersionDefinition>(image, at), false);
+        CRUCIBLE_LET_ELSE(definition, image.record_at<elf::VersionDefinition>(at), false);
         if (definition.index == index) {
-            CRUCIBLE_LET_ELSE(named, read_record<VersionName>(image, at + definition.name_offset), false);
-            return names_at(strings, named.name, version);
+            CRUCIBLE_LET_ELSE(named, image.record_at<elf::VersionName>(at + definition.name_offset), false);
+            return has_name_at(strings, named.name, version);
         }
         if (definition.next_offset == 0) return false;
         at += definition.next_offset;
@@ -387,11 +267,11 @@ core::Result<CpuPlace, Errno> read_current_cpu_place() noexcept {
 }
 
 core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) noexcept {
-    CRUCIBLE_LET_ELSE(header, read_host_header(head), core::none);
+    CRUCIBLE_LET_ELSE(image, read_host_image(head), core::none);
     std::uint64_t extent = 0;
-    for (std::size_t position = 0; position < header.program_count; ++position) {
-        CRUCIBLE_LET_ELSE(program, read_program(head, header, position), core::none);
-        if (program.type != kLoadedSegment) continue;
+    for (std::uint32_t position = 0; position < image.program_count(); ++position) {
+        CRUCIBLE_LET_ELSE(program, image.program(elf::ProgramIndex{position}), core::none);
+        if (program.type != elf::SegmentType::loaded) continue;
         if (program.file_size > ~std::uint64_t{0} - program.offset) return core::none;
         std::uint64_t const end = program.offset + program.file_size;
         if (end > extent) extent = end;
@@ -402,27 +282,28 @@ core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) 
 
 core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, core::TextView name,
                                              core::TextView version) noexcept {
-    CRUCIBLE_LET_ELSE(header, read_host_header(image), core::none);
-    CRUCIBLE_LET_ELSE(tables, read_tables(image, header), core::none);
+    CRUCIBLE_LET_ELSE(checked, read_host_image(image), core::none);
+    CRUCIBLE_LET_ELSE(tables, read_tables(checked), core::none);
     bool const has_tables = tables.hash != 0 && tables.strings != 0 && tables.symbols != 0 && tables.versions != 0
                          && tables.version_definitions != 0;
-    if (!has_tables || (tables.symbol_bytes != 0 && tables.symbol_bytes != sizeof(Symbol))) return core::none;
+    if (!has_tables || (tables.symbol_bytes != 0 && tables.symbol_bytes != sizeof(elf::Symbol))) return core::none;
     CRUCIBLE_LET_ELSE(strings, image.window(tables.strings, tables.string_bytes), core::none);
     // The second word of the hash table is the count of the symbols.
-    CRUCIBLE_LET_ELSE(symbol_count, read_record<std::uint32_t>(image, tables.hash + sizeof(std::uint32_t)), core::none);
+    CRUCIBLE_LET_ELSE(symbol_count, checked.record_at<std::uint32_t>(tables.hash + sizeof(std::uint32_t)), core::none);
     for (std::size_t index = 0; index < symbol_count; ++index) {
-        CRUCIBLE_LET_ELSE(symbol, read_record<Symbol>(image, tables.symbols + index * sizeof(Symbol)), core::none);
-        auto const kind = core::wrapping_narrow<std::uint8_t>(symbol.info & 0xfu);
-        auto const binding = core::wrapping_narrow<std::uint8_t>(symbol.info >> 4u);
-        bool const is_function =
-            kind == kFunctionSymbol && (binding == kGlobalBinding || binding == kWeakBinding) && symbol.section != 0;
-        if (!is_function || !names_at(strings, symbol.name, name)) continue;
+        CRUCIBLE_LET_ELSE(symbol, checked.record_at<elf::Symbol>(tables.symbols + index * sizeof(elf::Symbol)),
+                          core::none);
+        bool const is_function = elf::has_kind(symbol, elf::SymbolKind::function)
+                              && (elf::has_binding(symbol, elf::SymbolBinding::global)
+                                  || elf::has_binding(symbol, elf::SymbolBinding::weak))
+                              && symbol.section != 0;
+        if (!is_function || !has_name_at(strings, symbol.name, name)) continue;
         CRUCIBLE_LET_ELSE(version_word,
-                          read_record<std::uint16_t>(image, tables.versions + index * sizeof(std::uint16_t)),
+                          checked.record_at<std::uint16_t>(tables.versions + index * sizeof(std::uint16_t)),
                           core::none);
         auto const version_index = core::wrapping_narrow<std::uint16_t>(version_word & kVersionIndexBits);
-        if (!has_version_name(image, strings, tables, version_index, version)) continue;
-        CRUCIBLE_LET_ELSE(offset, offset_of(image, header, symbol.value), core::none);
+        if (!has_version_name(checked, strings, tables, version_index, version)) continue;
+        CRUCIBLE_LET_ELSE(offset, offset_of(checked, symbol.value), core::none);
         return core::Option<std::size_t>::some(offset);
     }
     return core::none;

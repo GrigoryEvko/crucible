@@ -512,6 +512,8 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
                          "interface that carry no grade"},
     {^^::foundation::os::side, "the role of the offset of a range of the page source: an empty tag that a Side "
                                "names at compile time, and no value"},
+    {^^::foundation::os::elf, "the records of the ELF format, the ids of its tables and the checked image of its "
+                              "bytes: words of a format of the ABI that carry no grade"},
     // The memory doors of a level are in the target namespace of their
     // header, whose name follows the target (foundation/os/MemoryLevel.h).
     {std::meta::parent_of(^^::foundation::os::MemoryLine),

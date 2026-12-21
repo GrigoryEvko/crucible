@@ -78,9 +78,9 @@ namespace perf = crucible::perf::detail;
 
 namespace {
 
+namespace elf = ::foundation::os::elf;
 using ::crucible::test::LittleEndian;
 using ::crucible::test::ObjectBytes;
-using ::crucible::test::ObjectSection;
 
 // An instruction has eight bytes: the opcode, the two registers, an offset of
 // two bytes and an immediate of four bytes (include/uapi/linux/bpf.h).
@@ -862,14 +862,15 @@ struct DeleteSeen {
 // The place of the entry of each program of the section of index, from the
 // function symbols of the object.  A section that the symbols name no entry
 // of has its first place as its entry, and an empty section has none.
-[[nodiscard]] Entries entries_of(LittleEndian object, std::size_t index) noexcept {
+[[nodiscard]] Entries entries_of(elf::ElfImage const& object, elf::SectionIndex index) noexcept {
     Entries entries{};
     for (std::uint64_t const offset : ::crucible::test::function_offsets<kMostPrograms>(object, index)) {
         if (entries.append(offset / kInstructionBytes).is_err()) {
             ::fixy::fatal("a section holds more programs than the list of entries");
         }
     }
-    bool const has_instructions = ObjectSection{object, index}.bytes().size() >= kInstructionBytes;
+    bool const has_instructions =
+        ::crucible::test::bytes_of(object, ::crucible::test::section_at(object, index)).size() >= kInstructionBytes;
     if (entries.size() == 0 && has_instructions && entries.append(0).is_err()) {
         ::fixy::fatal("an empty list holds no entry");
     }
@@ -885,12 +886,13 @@ struct DeleteSeen {
 
 // Compares the writes of each program section of object with ring.
 void expect_ring_writes(perf::ForeignBytes object, RingWriter const& ring) noexcept {
-    LittleEndian const words{perf::view_bytes(object)};
+    elf::ElfImage const image = ::crucible::test::object_image(perf::view_bytes(object));
     std::size_t writes = 0;
-    for (std::size_t index = 0; index < ObjectSection::section_count(words); ++index) {
-        ObjectSection const section{words, index};
-        if (!section.has_instructions()) continue;
-        writes += count_committed_writes(section.bytes(), entries_of(words, index), ring)
+    for (std::uint32_t index = 0; index < image.section_count(); ++index) {
+        elf::SectionHeader const section = ::crucible::test::section_at(image, elf::SectionIndex{index});
+        if (!elf::has_flag(section, elf::SectionFlag::instructions)) continue;
+        writes += count_committed_writes(::crucible::test::bytes_of(image, section),
+                                         entries_of(image, elf::SectionIndex{index}), ring)
                       .expect("each write of the ring has the committed form");
     }
     if (writes != ring.writers) {
@@ -923,10 +925,10 @@ void test_each_ring_program_commits_its_slots() {
 
 // The reads of the first element of the program of the section of name.
 [[nodiscard]] ElementReads reads_of_section(perf::ForeignBytes object, ::fixy::TextView name) noexcept {
-    LittleEndian const words{perf::view_bytes(object)};
-    std::size_t const index =
-        ::crucible::test::section_index_named(words, name).expect("the object holds the program section");
-    return reads_of_first_element(ObjectSection{words, index}.bytes(), entries_of(words, index));
+    elf::ElfImage const image = ::crucible::test::object_image(perf::view_bytes(object));
+    elf::SectionIndex const index = image.find_section(name).expect("the object holds the program section");
+    return reads_of_first_element(::crucible::test::bytes_of(image, ::crucible::test::section_at(image, index)),
+                                  entries_of(image, index));
 }
 
 void test_no_program_reads_a_deleted_element() {

@@ -466,11 +466,13 @@ add_library(foundation STATIC
   src/foundation/core/KeyedHash.cpp
   src/foundation/core/Report.cpp
   src/foundation/os/Abort.cpp
+  src/foundation/os/AbiRecords.cpp
   src/foundation/os/Auxiliary.cpp
   src/foundation/os/BumpArena.cpp
   src/foundation/os/ChildProcess.cpp
   src/foundation/os/ClaimRegistry.cpp
   src/foundation/os/Directory.cpp
+  src/foundation/os/Elf.cpp
   src/foundation/os/Errno.cpp
   src/foundation/os/File.cpp
   src/foundation/os/Fork.cpp

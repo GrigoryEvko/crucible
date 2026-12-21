@@ -319,9 +319,8 @@ struct MirrorCounts {
 
 // The types of the BTF of an embedded object.
 [[nodiscard]] BtfTypes btf_types_of(perf::ForeignBytes bytes) noexcept {
-    LittleEndian const object{perf::view_bytes(bytes)};
-    return BtfTypes{
-        ::crucible::test::section_named(object, ".BTF").expect("each embedded object holds a section .BTF")};
+    return BtfTypes{::crucible::test::section_named(::crucible::test::object_image(perf::view_bytes(bytes)), ".BTF")
+                        .expect("each embedded object holds a section .BTF")};
 }
 
 // The count of the objects that hold the struct of Mirror, after a compare of

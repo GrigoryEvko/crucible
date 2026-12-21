@@ -9155,6 +9155,12 @@ foundation_test(test_os_file_reads)
 # live read, whose facts agree with its presence.
 foundation_test(test_os_hypervisor)
 
+# The ELF reader: each record against the record of <elf.h>, and the reads of
+# a relocatable object that the test builds with those records: its sections,
+# their names and bytes, its symbols and their names, and the refusal of each
+# broken image and of each read past its bytes.
+foundation_test(test_os_elf)
+
 # The vDSO door: the parse of ELF images that the test builds with the records
 # of <elf.h>, with the refusal of each broken image, the parse of the vDSO of
 # the process, a clock read of the vDSO between two reads of the system call,

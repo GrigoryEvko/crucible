@@ -29,6 +29,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Auxiliary.h>
+#include <foundation/os/Elf.h>
 #include <foundation/os/PageSource.h>
 
 #include <cstddef>
@@ -90,6 +91,90 @@ constexpr Elf64_Half kHostMachine = EM_X86_64;
 #elif defined(__aarch64__)
 constexpr Elf64_Half kHostMachine = EM_AARCH64;
 #endif
+
+namespace elf = ::foundation::os::elf;
+
+// The door reads the vDSO with the ELF reader of foundation/os/Elf.h.  Each
+// record of the reader has the size and the field offsets of its record of
+// <elf.h>, and each word of its enumerations is the word of <elf.h>.
+// test/foundation/test_os_elf.cpp builds its objects with the records of the
+// reader, so these checks bind those objects to the ABI too.
+static_assert(sizeof(elf::FileHeader) == sizeof(Elf64_Ehdr));
+static_assert(__builtin_offsetof(elf::FileHeader, word_class) == EI_CLASS);
+static_assert(__builtin_offsetof(elf::FileHeader, data_encoding) == EI_DATA);
+static_assert(__builtin_offsetof(elf::FileHeader, identity_version) == EI_VERSION);
+static_assert(__builtin_offsetof(elf::FileHeader, system_abi) == EI_OSABI);
+static_assert(__builtin_offsetof(elf::FileHeader, system_abi_version) == EI_ABIVERSION);
+static_assert(__builtin_offsetof(elf::FileHeader, type) == __builtin_offsetof(Elf64_Ehdr, e_type));
+static_assert(__builtin_offsetof(elf::FileHeader, machine) == __builtin_offsetof(Elf64_Ehdr, e_machine));
+static_assert(__builtin_offsetof(elf::FileHeader, version) == __builtin_offsetof(Elf64_Ehdr, e_version));
+static_assert(__builtin_offsetof(elf::FileHeader, entry) == __builtin_offsetof(Elf64_Ehdr, e_entry));
+static_assert(__builtin_offsetof(elf::FileHeader, program_offset) == __builtin_offsetof(Elf64_Ehdr, e_phoff));
+static_assert(__builtin_offsetof(elf::FileHeader, section_offset) == __builtin_offsetof(Elf64_Ehdr, e_shoff));
+static_assert(__builtin_offsetof(elf::FileHeader, flags) == __builtin_offsetof(Elf64_Ehdr, e_flags));
+static_assert(__builtin_offsetof(elf::FileHeader, header_size) == __builtin_offsetof(Elf64_Ehdr, e_ehsize));
+static_assert(__builtin_offsetof(elf::FileHeader, program_entry_size) == __builtin_offsetof(Elf64_Ehdr, e_phentsize));
+static_assert(__builtin_offsetof(elf::FileHeader, program_count) == __builtin_offsetof(Elf64_Ehdr, e_phnum));
+static_assert(__builtin_offsetof(elf::FileHeader, section_entry_size) == __builtin_offsetof(Elf64_Ehdr, e_shentsize));
+static_assert(__builtin_offsetof(elf::FileHeader, section_count) == __builtin_offsetof(Elf64_Ehdr, e_shnum));
+static_assert(__builtin_offsetof(elf::FileHeader, section_names) == __builtin_offsetof(Elf64_Ehdr, e_shstrndx));
+
+static_assert(sizeof(elf::ProgramHeader) == sizeof(Elf64_Phdr));
+static_assert(__builtin_offsetof(elf::ProgramHeader, flags) == __builtin_offsetof(Elf64_Phdr, p_flags));
+static_assert(__builtin_offsetof(elf::ProgramHeader, offset) == __builtin_offsetof(Elf64_Phdr, p_offset));
+static_assert(__builtin_offsetof(elf::ProgramHeader, address) == __builtin_offsetof(Elf64_Phdr, p_vaddr));
+static_assert(__builtin_offsetof(elf::ProgramHeader, physical_address) == __builtin_offsetof(Elf64_Phdr, p_paddr));
+static_assert(__builtin_offsetof(elf::ProgramHeader, file_size) == __builtin_offsetof(Elf64_Phdr, p_filesz));
+static_assert(__builtin_offsetof(elf::ProgramHeader, memory_size) == __builtin_offsetof(Elf64_Phdr, p_memsz));
+static_assert(__builtin_offsetof(elf::ProgramHeader, alignment) == __builtin_offsetof(Elf64_Phdr, p_align));
+
+static_assert(sizeof(elf::SectionHeader) == sizeof(Elf64_Shdr));
+static_assert(__builtin_offsetof(elf::SectionHeader, type) == __builtin_offsetof(Elf64_Shdr, sh_type));
+static_assert(__builtin_offsetof(elf::SectionHeader, flags) == __builtin_offsetof(Elf64_Shdr, sh_flags));
+static_assert(__builtin_offsetof(elf::SectionHeader, address) == __builtin_offsetof(Elf64_Shdr, sh_addr));
+static_assert(__builtin_offsetof(elf::SectionHeader, offset) == __builtin_offsetof(Elf64_Shdr, sh_offset));
+static_assert(__builtin_offsetof(elf::SectionHeader, size) == __builtin_offsetof(Elf64_Shdr, sh_size));
+static_assert(__builtin_offsetof(elf::SectionHeader, link) == __builtin_offsetof(Elf64_Shdr, sh_link));
+static_assert(__builtin_offsetof(elf::SectionHeader, info) == __builtin_offsetof(Elf64_Shdr, sh_info));
+static_assert(__builtin_offsetof(elf::SectionHeader, alignment) == __builtin_offsetof(Elf64_Shdr, sh_addralign));
+static_assert(__builtin_offsetof(elf::SectionHeader, entry_size) == __builtin_offsetof(Elf64_Shdr, sh_entsize));
+
+static_assert(sizeof(elf::Symbol) == sizeof(Elf64_Sym));
+static_assert(__builtin_offsetof(elf::Symbol, info) == __builtin_offsetof(Elf64_Sym, st_info));
+static_assert(__builtin_offsetof(elf::Symbol, other) == __builtin_offsetof(Elf64_Sym, st_other));
+static_assert(__builtin_offsetof(elf::Symbol, section) == __builtin_offsetof(Elf64_Sym, st_shndx));
+static_assert(__builtin_offsetof(elf::Symbol, value) == __builtin_offsetof(Elf64_Sym, st_value));
+static_assert(__builtin_offsetof(elf::Symbol, size) == __builtin_offsetof(Elf64_Sym, st_size));
+
+static_assert(sizeof(elf::DynamicEntry) == sizeof(Elf64_Dyn));
+static_assert(sizeof(elf::VersionDefinition) == sizeof(Elf64_Verdef));
+static_assert(__builtin_offsetof(elf::VersionDefinition, index) == __builtin_offsetof(Elf64_Verdef, vd_ndx));
+static_assert(__builtin_offsetof(elf::VersionDefinition, name_offset) == __builtin_offsetof(Elf64_Verdef, vd_aux));
+static_assert(__builtin_offsetof(elf::VersionDefinition, next_offset) == __builtin_offsetof(Elf64_Verdef, vd_next));
+static_assert(sizeof(elf::VersionName) == sizeof(Elf64_Verdaux));
+
+static_assert(std::to_underlying(elf::FileType::relocatable) == ET_REL);
+static_assert(std::to_underlying(elf::FileType::shared_object) == ET_DYN);
+static_assert(std::to_underlying(elf::Machine::x86_64) == EM_X86_64);
+static_assert(std::to_underlying(elf::Machine::aarch64) == EM_AARCH64);
+static_assert(std::to_underlying(elf::Machine::bpf) == EM_BPF);
+static_assert(std::to_underlying(elf::kHostMachine) == kHostMachine);
+static_assert(std::to_underlying(elf::SegmentType::loaded) == PT_LOAD);
+static_assert(std::to_underlying(elf::SegmentType::dynamic) == PT_DYNAMIC);
+static_assert(std::to_underlying(elf::SectionType::program_bits) == SHT_PROGBITS);
+static_assert(std::to_underlying(elf::SectionType::symbol_table) == SHT_SYMTAB);
+static_assert(std::to_underlying(elf::SectionType::string_table) == SHT_STRTAB);
+static_assert(std::to_underlying(elf::SectionType::relocations_with_addends) == SHT_RELA);
+static_assert(std::to_underlying(elf::SectionType::no_bits) == SHT_NOBITS);
+static_assert(std::to_underlying(elf::SectionType::relocations) == SHT_REL);
+static_assert(std::to_underlying(elf::SectionFlag::write) == SHF_WRITE);
+static_assert(std::to_underlying(elf::SectionFlag::allocate) == SHF_ALLOC);
+static_assert(std::to_underlying(elf::SectionFlag::instructions) == SHF_EXECINSTR);
+static_assert(std::to_underlying(elf::SymbolKind::object) == STT_OBJECT);
+static_assert(std::to_underlying(elf::SymbolKind::function) == STT_FUNC);
+static_assert(std::to_underlying(elf::SymbolKind::section) == STT_SECTION);
+static_assert(std::to_underlying(elf::SymbolBinding::global) == STB_GLOBAL);
+static_assert(std::to_underlying(elf::SymbolBinding::weak) == STB_WEAK);
 
 // The bytes of a built image, aligned for each record.
 struct BuiltImage {
