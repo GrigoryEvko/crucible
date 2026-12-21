@@ -995,6 +995,9 @@ if(CRUCIBLE_HAVE_BPF)
   # process cannot open, skips the test (test/skipped_test.h).
   crucible_test(test_bpf_core_offsets)
   set_tests_properties(test_bpf_core_offsets PROPERTIES SKIP_RETURN_CODE 77)
+  # Each of these relocations gives its known answer against a fixed set of
+  # type records.  The test reads no kernel file, so it runs on each host.
+  crucible_test(test_bpf_core_known_answers)
   # The verifier of the running kernel accepts each object of the gate, with
   # no attach.  One run loads the objects of one kind of rights, so a skip of
   # the network objects hides no trace object.  The run with no argument
