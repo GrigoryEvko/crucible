@@ -323,6 +323,43 @@ void check_page_ends() noexcept {
     }
 }
 
+// The copies of the long class between two blocks that start a page, at each
+// distance of the target past the source in the page.  A distance below
+// eight chunks of the widest level runs the copy down, and each other
+// distance runs it up, so the two directions of a copy of two ranges apart
+// each get the bytes of the source.
+template <class Doors>
+void check_page_distance_copies() noexcept {
+    using CopyPages = ::foundation::AlignedBytes<kPageBytes>;
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    auto const mint_pages = [alloc](std::uint8_t value) noexcept {
+        return ::foundation::mint_aligned_bytes(
+                   alloc, ::foundation::alloc::BlockBytes<kPageBytes>::template constant<3 * kPageBytes>())
+            .fill(value);
+    };
+    CopyPages source = mint_pages(0);
+    for (std::size_t position = 0; position < 3 * kPageBytes; ++position) {
+        *source.view().get(position).expect("the position is in the block") = pattern_at(position);
+    }
+    CopyPages const& reader = source;
+    CopyPages target = mint_pages(kGuard);
+    ::foundation::core::FixedArray<std::size_t, 6> const distances{0, 1, 14, 511, 512, 3000};
+    ::foundation::core::FixedArray<std::size_t, 4> const sizes{513, 777, 2048, 4000};
+    for (std::size_t const distance : distances) {
+        for (std::size_t const size : sizes) {
+            std::size_t const first = kGuardBytes + distance;
+            CRUCIBLE_FATAL_INVARIANT(Doors::copy(target.view().window(first, size).expect("the window fits"),
+                                                 reader.view().window(kGuardBytes, size).expect("the window fits")));
+            CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first - 1) == kGuard);
+            CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first + size) == kGuard);
+            for (std::size_t index = 0; index < size; ++index) {
+                CRUCIBLE_FATAL_INVARIANT(page_byte_at(target, first + index) == pattern_at(kGuardBytes + index));
+                *target.view().get(first + index).expect("the position is in the block") = kGuard;
+            }
+        }
+    }
+}
+
 // The whole suite on the doors.
 template <class Doors>
 void run_suite() noexcept {
@@ -336,6 +373,7 @@ void run_suite() noexcept {
     AlignedBytes right = mint_block(0);
     check_compares<Doors>(left, right);
     check_page_ends<Doors>();
+    check_page_distance_copies<Doors>();
 }
 
 }  // namespace memory_checks

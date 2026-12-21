@@ -22,11 +22,13 @@
 //   each end.  The registers of the two ends overlap in the middle when the
 //   size is no multiple of the width.  Each such class of the copy loads each
 //   byte before it stores one, so an overlap of the two ranges gives the
-//   bytes of the source.  A longer copy loads the block of four chunks at each
-//   end first, and a loop of four chunks covers the bytes between them.  With
-//   no overlap, the loop stores at aligned addresses of the target.  With an
-//   overlap, it runs in the direction that reads each byte before a store
-//   covers it.
+//   bytes of the source.  A longer copy runs up from the start or down from
+//   the end, as the memmove of glibc: it loads one chunk at the end where it
+//   starts and four chunks at the end where it stops, and a loop of four
+//   chunks with aligned stores covers the bytes between them.  An overlap
+//   runs in the direction that reads each byte before a store covers it, and
+//   two ranges apart run down when the target is less than eight chunks past
+//   the source in its page.
 //
 //   The compare of at most 16 bytes takes the words at the two ends.  On
 //   x86-64 a longer compare takes the mask of the bytes that differ in one
@@ -208,19 +210,6 @@ template <std::size_t Width>
     store_chunk_(to + size - width, fourth);
 }
 
-// The copy of one block of four chunks at an offset, loads first.
-[[gnu::always_inline]] inline void copy_block_(unsigned char* to, unsigned char const* from) noexcept {
-    constexpr std::size_t width = kMemoryChunkBytes;
-    MemoryChunk const first = load_chunk_(from);
-    MemoryChunk const second = load_chunk_(from + width);
-    MemoryChunk const third = load_chunk_(from + 2 * width);
-    MemoryChunk const fourth = load_chunk_(from + 3 * width);
-    store_chunk_(to, first);
-    store_chunk_(to + width, second);
-    store_chunk_(to + 2 * width, third);
-    store_chunk_(to + 3 * width, fourth);
-}
-
 // The copy of more than four and at most eight chunks: four at each end, each
 // load before each store.
 [[gnu::always_inline]] inline void copy_eight_(unsigned char* to, unsigned char const* from,
@@ -246,60 +235,99 @@ template <std::size_t Width>
     store_chunk_(target_end + 3 * width, eighth);
 }
 
-// The copy of more than eight chunks.  The block of four chunks at each end
-// is loaded first, and a loop copies the blocks between them.  Each step of
-// a loop stores a block below the end of the range, and the loop stops when
-// its blocks reach the block of the other end, so the stores cover each
-// byte.  With no overlap, the loop stores at aligned addresses after the
-// first chunk.  An overlap with the target below the source runs the loop up
-// from the start, and an overlap with the target above it runs the loop down
-// from the end.  In each direction each load of the loop reads bytes that no
-// store of the copy has covered yet.
-[[gnu::noinline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+// The copy of more than eight chunks up from the start, as in the memmove of
+// glibc.  The first chunk and the four chunks at the end are loaded first.  A
+// loop then copies blocks of four chunks, from the first address of the
+// target that is a multiple of the width, with aligned stores, while its
+// block starts before the four chunks at the end.  The four chunks at the
+// end, then the first chunk, take the rest.  Each load of the loop reads
+// bytes that no store has covered yet, also when the target is below an
+// overlapping source.
+[[gnu::always_inline]] inline void copy_up_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
-    unsigned char const* const end = from + size - block;
+    std::size_t const end = size - block;
+    MemoryChunk const head = load_chunk_(from);
+    MemoryChunk const tail_first = load_chunk_(from + end);
+    MemoryChunk const tail_second = load_chunk_(from + end + width);
+    MemoryChunk const tail_third = load_chunk_(from + end + 2 * width);
+    MemoryChunk const tail_fourth = load_chunk_(from + end + 3 * width);
+    std::size_t offset = width - (address_of_(to) & (width - 1));
+    do {
+        MemoryChunk const first = load_chunk_(from + offset);
+        MemoryChunk const second = load_chunk_(from + offset + width);
+        MemoryChunk const third = load_chunk_(from + offset + 2 * width);
+        MemoryChunk const fourth = load_chunk_(from + offset + 3 * width);
+        store_aligned_chunk_(to + offset, first);
+        store_aligned_chunk_(to + offset + width, second);
+        store_aligned_chunk_(to + offset + 2 * width, third);
+        store_aligned_chunk_(to + offset + 3 * width, fourth);
+        offset += block;
+    } while (offset < end);
+    store_chunk_(to + end, tail_first);
+    store_chunk_(to + end + width, tail_second);
+    store_chunk_(to + end + 2 * width, tail_third);
+    store_chunk_(to + end + 3 * width, tail_fourth);
+    store_chunk_(to, head);
+}
+
+// The copy of more than eight chunks down from the end, as in the memmove of
+// glibc.  The four chunks at the start and the last chunk are loaded first.
+// A loop then copies blocks of four chunks down, from the last address of
+// the target that is a multiple of the width and that starts a block before
+// the last chunk, with aligned stores, while its block starts after the
+// start of the target.  The four chunks at the start, then the last chunk,
+// take the rest.  Each load of the loop reads bytes that no store has
+// covered yet, also when the target is above an overlapping source.
+[[gnu::always_inline]] inline void copy_down_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    constexpr std::size_t block = 4 * width;
     MemoryChunk const head_first = load_chunk_(from);
     MemoryChunk const head_second = load_chunk_(from + width);
     MemoryChunk const head_third = load_chunk_(from + 2 * width);
     MemoryChunk const head_fourth = load_chunk_(from + 3 * width);
-    MemoryChunk const tail_first = load_chunk_(end);
-    MemoryChunk const tail_second = load_chunk_(end + width);
-    MemoryChunk const tail_third = load_chunk_(end + 2 * width);
-    MemoryChunk const tail_fourth = load_chunk_(end + 3 * width);
+    MemoryChunk const last = load_chunk_(from + size - width);
     std::uintptr_t const target = address_of_(to);
-    std::uintptr_t const source = address_of_(from);
-    bool const is_apart = target - source >= size && source - target >= size;
-    if (is_apart) {
-        for (std::size_t offset = width - (target & (width - 1)); offset < size - block; offset += block) {
-            MemoryChunk const first = load_chunk_(from + offset);
-            MemoryChunk const second = load_chunk_(from + offset + width);
-            MemoryChunk const third = load_chunk_(from + offset + 2 * width);
-            MemoryChunk const fourth = load_chunk_(from + offset + 3 * width);
-            store_aligned_chunk_(to + offset, first);
-            store_aligned_chunk_(to + offset + width, second);
-            store_aligned_chunk_(to + offset + 2 * width, third);
-            store_aligned_chunk_(to + offset + 3 * width, fourth);
-        }
-    } else if (target < source) {
-        for (std::size_t offset = block; offset < size - block; offset += block) {
-            copy_block_(to + offset, from + offset);
-        }
-    } else {
-        for (std::size_t offset = size - block; offset > block;) {
-            offset -= block;
-            copy_block_(to + offset, from + offset);
-        }
+    std::size_t offset = ((target + size - block - 1) & ~std::uintptr_t{width - 1}) - target;
+    while (true) {
+        MemoryChunk const fourth = load_chunk_(from + offset + 3 * width);
+        MemoryChunk const third = load_chunk_(from + offset + 2 * width);
+        MemoryChunk const second = load_chunk_(from + offset + width);
+        MemoryChunk const first = load_chunk_(from + offset);
+        store_aligned_chunk_(to + offset + 3 * width, fourth);
+        store_aligned_chunk_(to + offset + 2 * width, third);
+        store_aligned_chunk_(to + offset + width, second);
+        store_aligned_chunk_(to + offset, first);
+        if (offset <= block) break;
+        offset -= block;
     }
     store_chunk_(to, head_first);
     store_chunk_(to + width, head_second);
     store_chunk_(to + 2 * width, head_third);
     store_chunk_(to + 3 * width, head_fourth);
-    unsigned char* const target_end = to + size - block;
-    store_chunk_(target_end, tail_first);
-    store_chunk_(target_end + width, tail_second);
-    store_chunk_(target_end + 2 * width, tail_third);
-    store_chunk_(target_end + 3 * width, tail_fourth);
+    store_chunk_(to + size - width, last);
+}
+
+// The copy of more than eight chunks.  An overlap with the target above the
+// source runs down from the end, and an overlap with the target below the
+// source runs up from the start, so each load reads bytes that no store has
+// covered yet.  Two ranges apart run up, unless the target is less than eight
+// chunks past the source in the page of 4096 bytes, as in the memmove of
+// glibc.  A copy up there would load each block from the page offset of a
+// store of the block before it, and the core waits for each such store,
+// which the match of 12 bits of the two addresses makes it take for a store
+// to the bytes of the load.  A copy down loads each block below the stores.
+[[gnu::always_inline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    std::uintptr_t const target = address_of_(to);
+    std::uintptr_t const source = address_of_(from);
+    bool const is_apart = target - source >= size && source - target >= size;
+    bool const is_up = is_apart ? ((target - source) & (4096U - 8U * width)) != 0 : target < source;
+    if (is_up) {
+        copy_up_(to, from, size);
+    } else {
+        copy_down_(to, from, size);
+    }
 }
 
 // The copy of fewer bytes than one chunk: two units of 32 or 16 bytes, one at
