@@ -639,9 +639,9 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "masked_array_with_masked",
-        "with_masked of a holder Keyed of a MaskedArray adds the test of the storage and one branch to the fatal "
-        "exit to the or of the raw masked subscript, with no call of the body: the door takes no key",
-        checks=("fatal",),
+        "with_masked of a holder Keyed of a MaskedArray is the or of the raw masked subscript, with no call of the "
+        "body and no test of the storage: an empty array has the mask zero, so its read lies in the null page and "
+        "faults.  The door takes no key",
     ),
     Probe(
         "heap_array_update",
@@ -652,10 +652,9 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "masked_array_update_masked",
-        "update_masked of a MaskedArray adds the test of the storage and one branch to the fatal exit to the or of "
-        "the raw masked subscript, with no call of the body: the copy of the element and its put-back fold into the "
-        "or",
-        checks=("fatal",),
+        "update_masked of a MaskedArray is the or of the raw masked subscript, with no call of the body and no test "
+        "of the storage: the copy of the element and its put-back fold into the or, and the read of an empty array "
+        "lies in the null page and faults",
     ),
     Probe(
         "fixed_array_copy_from",

@@ -3171,10 +3171,12 @@ concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Ali
 // The array owns its storage alone.  A move gives the storage to the target
 // and leaves the source empty, and the destructor ends each element and gives
 // the storage back.  An empty array, the default one and a moved-from one,
-// holds no storage.  at_masked of an empty array ends the process through
-// fatal(), so no read goes through the null address.  The array owns its
-// elements alone, so it moves between threads as its element does
-// (foundation/Transfer.h).
+// holds no storage and the mask zero.  at_masked of an empty array reads the
+// element at the address zero, which faults for an element in the null page
+// (the null page of foundation/Platform.h), and each other element ends the
+// process through fatal() before the read.  So no read of an empty array
+// passes.  The array owns its elements alone, so it moves between threads as
+// its element does (foundation/Transfer.h).
 template <class T, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
@@ -3207,10 +3209,16 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 
     // The first element.  A default or moved-from array holds no storage.
     // The use-after-move guard refuses a use of a moved-from local that it
-    // can see, and each build tests the storage here.
+    // can see.  A read that slips past it, through a second name, has the
+    // mask zero, so it reads the element at the address zero.  For an element
+    // in the null page (reads_fault_at_null of foundation/core/Ref.h), that
+    // read faults, so the door tests no address.  For an empty class and an
+    // element of more bytes than the page, each build tests the storage here.
     [[nodiscard]] constexpr T* held_() const noexcept {
-        if (this->state_.first == nullptr) [[unlikely]] {
-            fatal("an element of a MaskedArray that holds no storage: the array is default or moved from");
+        if constexpr (!detail::reads_fault_at_null<T>) {
+            if (this->state_.first == nullptr) [[unlikely]] {
+                fatal("an element of a MaskedArray that holds no storage: the array is default or moved from");
+            }
         }
         return this->state_.first;
     }

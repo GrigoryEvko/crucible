@@ -477,8 +477,10 @@ struct MaskedArrayProbe : ElementArms<MaskedArrayProbe> {
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<MaskedArray<LinearElement>>()); }
 
-    // Empty: an element of a moved-from MaskedArray or of a default one ends
-    // through fatal(), and its View is empty.
+    // Empty: a moved-from MaskedArray and a default one have the mask zero,
+    // so an element of each is the element at the address zero, in the null
+    // page, and its read faults.  Each body writes what it read, so the read
+    // stays in the code of the child.  The View of each is empty.
     static void empty() {
         {
             ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
@@ -487,16 +489,14 @@ struct MaskedArrayProbe : ElementArms<MaskedArrayProbe> {
             Owner const fresh{};
             CRUCIBLE_FATAL_INVARIANT(target.size() == 2);
             CRUCIBLE_FATAL_INVARIANT(through(source).view().size() == 0);
-            expect_dies(
-                test, [&source] noexcept { static_cast<void>(through(source).at_masked(1)); },
-                ::foundation::core::TextView{
-                    "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or "
-                    "moved from"});
-            expect_dies(
-                test, [&fresh] noexcept { static_cast<void>(fresh.at_masked(0)); },
-                ::foundation::core::TextView{
-                    "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or "
-                    "moved from"});
+            ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
+                ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n",
+                                           through(source).at_masked(1).inner.is_some() ? 1 : 0);
+            });
+            ::fixy::check::expect_null_read_ends(test, [&fresh] noexcept {
+                ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n",
+                                           fresh.at_masked(0).inner.is_some() ? 1 : 0);
+            });
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);
     }

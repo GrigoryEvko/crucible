@@ -461,8 +461,9 @@ struct ShapeElementBrand final {};
 }
 
 // The or of a bit into the element of a masked key of a MaskedArray through
-// the element door of its holder Keyed.  An array that holds no storage
-// takes the fatal exit, as a read through at_masked does.
+// the element door of its holder Keyed.  An array that holds no storage has
+// the mask zero, so the or works on the null page and faults, as a read
+// through at_masked does.
 [[gnu::used]] void masked_array_with_masked(
     ::foundation::core::Keyed<::foundation::core::MaskedArray<std::uint32_t>, ShapeElementBrand>& array,
     std::uint64_t key_of_element, std::uint32_t bit) noexcept {
@@ -477,8 +478,8 @@ struct ShapeElementBrand final {};
 }
 
 // The or of a bit into the element of a masked key of a MaskedArray through
-// the update door.  An array that holds no storage takes the fatal exit, as
-// a read through at_masked does.
+// the update door.  An array that holds no storage has the mask zero, so the
+// or works on the null page and faults, as a read through at_masked does.
 [[gnu::used]] void masked_array_update_masked(::foundation::core::MaskedArray<std::uint32_t>& array, std::uint64_t key,
                                               std::uint32_t bit) noexcept {
     array.update_masked(key, [bit](std::uint32_t& element) noexcept { element |= bit; });
@@ -2041,7 +2042,6 @@ struct RawHeap final {
 
 struct RawMasked final {
     std::uint32_t* first;
-    std::size_t count;
     std::size_t mask;
 };
 

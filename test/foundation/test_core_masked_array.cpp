@@ -82,10 +82,25 @@ template <class Array>
     return array;
 }
 
-// An element of an empty array ends the process through fatal(), for the
-// default array and for a moved-from one.  No read goes through the null
-// address, which would end the process with a fault and no abort.  Each
-// read runs in a child through expect_dies of the Check family.
+// Writes a word that a death test read, so the read stays in the code of the
+// child.  A read whose value no code uses can leave the code.
+void keep_read(std::uint64_t word) noexcept {
+    ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n", word);
+}
+
+// The text of the end of a read of an empty array whose element the door tests.
+constexpr ::foundation::core::TextView kEmptyElement{
+    "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"};
+
+// An element with no byte.  A read of it reads no memory, so the door of an
+// empty array of it tests the storage.
+struct NoByte {};
+
+// An empty array has the mask zero, so an element of it, at each key, is the
+// element at the address zero.  For an element in the null page, the read
+// faults, for the default array and for a moved-from one (expect_null_read_ends
+// of the Check family).  An element with no byte reads no memory, so its door
+// ends the process through fatal() (expect_dies).  Each read runs in a child.
 void test_element_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
     MaskedArray<std::uint64_t> empty{};
     MaskedArray<std::uint64_t> const fixed_empty{};
@@ -93,18 +108,16 @@ void test_element_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
         mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, MaskedCount::constant<4>());
     MaskedArray<std::uint64_t> const target{std::move(through(source))};
     CRUCIBLE_FATAL_INVARIANT(target.size() == 4);
+    ::fixy::check::expect_null_read_ends(test, [&empty] noexcept { keep_read(empty.at_masked(0)); });
+    ::fixy::check::expect_null_read_ends(test, [&fixed_empty] noexcept { keep_read(fixed_empty.at_masked(5)); });
+    ::fixy::check::expect_null_read_ends(test, [&source] noexcept { keep_read(through(source).at_masked(1)); });
     ::fixy::check::expect_dies(
-        test, [&empty] noexcept { static_cast<void>(empty.at_masked(0)); },
-        ::foundation::core::TextView{
-            "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"});
-    ::fixy::check::expect_dies(
-        test, [&fixed_empty] noexcept { static_cast<void>(fixed_empty.at_masked(5)); },
-        ::foundation::core::TextView{
-            "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"});
-    ::fixy::check::expect_dies(
-        test, [&source] noexcept { static_cast<void>(through(source).at_masked(1)); },
-        ::foundation::core::TextView{
-            "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"});
+        test,
+        [] noexcept {
+            MaskedArray<NoByte> const no_bytes{};
+            static_cast<void>(no_bytes.at_masked(3));
+        },
+        kEmptyElement);
 }
 
 // Each count gives that count of zeros, and a key at or past the count reads
@@ -479,24 +492,22 @@ void test_exchange_runs_no_assignment() {
     CRUCIBLE_FATAL_INVARIANT(array.at_masked(0).label() == 5 && array.at_masked(1).label() == 6);
 }
 
-// A value door of an empty array ends the process, as at_masked does.
+// A value door of an empty array works on the element at the address zero, as
+// at_masked does, so its access faults.  The exchange reads the old element
+// before it writes, and the update copies the element before its body runs.
 void test_value_door_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            MaskedArray<int> empty{};
-            empty.set_masked(0, 1);
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"});
-    ::fixy::check::expect_dies(
-        test,
-        [] noexcept {
-            MaskedArray<int> empty{};
-            empty.update_masked(0, [](int& element) noexcept { element = 1; });
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"});
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        MaskedArray<std::uint64_t> empty{};
+        empty.set_masked(0, std::uint64_t{1});
+    });
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        MaskedArray<std::uint64_t> empty{};
+        keep_read(empty.exchange_masked(0, std::uint64_t{1}));
+    });
+    ::fixy::check::expect_null_read_ends(test, [] noexcept {
+        MaskedArray<std::uint64_t> empty{};
+        empty.update_masked(0, [](std::uint64_t& element) noexcept { element = 1; });
+    });
 }
 
 }  // namespace
