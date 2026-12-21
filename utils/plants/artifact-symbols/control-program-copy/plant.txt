@@ -1,0 +1,8 @@
+# A program with _FORTIFY_SOURCE and no checked copy.  The copy of a known count needs no check, the copy into an
+# object of no known size calls memcpy, and the checked print is no memory call.  The rule reads no other import of a
+# program, so the tree needs no row.
+flags -std=c++17 -O1 -ffunction-sections -D_FORTIFY_SOURCE=3
+library planted_tree externs.cpp
+library foundation base.cpp
+library crucible base.cpp
+program test planted_program main.cpp

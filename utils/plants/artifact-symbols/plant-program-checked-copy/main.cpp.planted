@@ -1,0 +1,13 @@
+#include <cstddef>
+#include <cstring>
+
+struct Frame {
+    unsigned char bytes[16];
+};
+
+Frame frame;
+
+int main(int count, char** arguments) {
+    std::memcpy(frame.bytes, arguments[0], static_cast<std::size_t>(count));
+    return frame.bytes[0];
+}

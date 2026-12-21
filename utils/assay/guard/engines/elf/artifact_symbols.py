@@ -206,6 +206,16 @@ Shared libraries
     landing gate reads no vessel build, so the reduce keeps their rows
     (kept_rows()).
 
+Programs
+    Under _FORTIFY_SOURCE, a call of std::memcpy into an object of a known
+    size reaches __memcpy_chk of the C library.  The hidden symbols of
+    foundation_memory do not hold that name, so the body of the C library
+    runs in place of the base form.  The rule reads the dynamic symbols of
+    each program of the target all, the tests and the benches too, and it
+    refuses each checked form of a memory or text function (CHECKED_MEMORY).
+    Such a finding has the kind checked-memory, and no row admits it.  The
+    rule reads no other import of a program.
+
 Doors
     Decision D12 of the plan keeps some calls of the C library in the base,
     because the C library owns their state.  Each such call has one door: a
@@ -385,6 +395,15 @@ PYTHON_ENTRY = "CRUCIBLE_PYTHON3"
 # product (the shared libraries).
 SHARED_TYPES = frozenset({"SHARED_LIBRARY", runner.MODULE_LIBRARY})
 UNREAD_FOLDERS = frozenset({"test", "bench", "utils"})
+# The checked forms of the memory and text functions of the C library, which no program imports (the programs).
+CHECKED_MEMORY = frozenset(
+    f"__{name}_chk"
+    for name in (
+        *("memcpy", "mempcpy", "memmove", "memset", "explicit_bzero"),
+        *("wmemcpy", "wmempcpy", "wmemmove", "wmemset"),
+        *("strcpy", "strncpy", "stpcpy", "stpncpy", "strcat", "strncat", "strlcpy", "strlcat"),
+    )
+)
 # The marks of an import (the marks).
 ALLOW = "allow"
 RATCHET = "ratchet"
@@ -418,6 +437,7 @@ RATCHET_MARKS = (RATCHET, LIBC_RATCHET, STATIC_RATCHET, CRT_RATCHET, HOST_RATCHE
 ALLOW_MARKS = (ALLOW, LIBC_ALLOW, CRT_ALLOW)
 # The kind of an import that no provider gives (the providers).  No row admits it.
 UNKNOWN_PROVIDER = "unknown-provider"
+CHECKED_IMPORT = "checked-memory"
 # The kind of an import that no record of the library code explains (the hidden imports).  No row admits it.
 HIDDEN_IMPORT = "hidden-import"
 # The sections of the type tables of the exceptions.  Their relocations name the typeinfo of each catch clause.
@@ -1261,6 +1281,31 @@ def shared_artifacts(context: runner.ElfContext) -> list[runner.LinkedArtifact]:
     return found
 
 
+def program_findings(context: runner.ElfContext) -> tuple[int, list[check_report.Finding]]:
+    """Return the count of the programs that the build made, and one finding for each checked form that one imports.
+
+    The programs of the tests and of the benches count too (the programs).  A build of some targets, such as the
+    vessel build of the gate, makes no other program of the target all, so the rule reads only the programs that the
+    build made.  Complexity: linear in the dynamic symbols of the programs.
+
+    Raises:
+        runner.NotApplicable: If the generator of the build is not Ninja
+        runner.BuildError: If the code model, the inputs of all or a program cannot be read
+    """
+    programs = [item.path for item in context.linked_artifacts() if item.is_executable and item.path.is_file()]
+    found: list[check_report.Finding] = []
+    for program in programs:
+        for symbol in sorted(CHECKED_MEMORY.intersection(read_shared(program).imports)):
+            said = (
+                f"the program {program.name} imports {symbol}, the checked form of the C library that _FORTIFY_SOURCE "
+                f"puts in place of a memory call with a known size of its object.  The body of the C library runs then, "
+                f"and not the hidden symbol of src/foundation/os/Memory.cpp.  Call the typed door of the base, or "
+                f"compile a pinned reference with -U_FORTIFY_SOURCE"
+            )
+            found.append(finding(f"{LIBRARY_PREFIX}{program.name}", CHECKED_IMPORT, symbol, said))
+    return len(programs), found
+
+
 def made_libraries(root: Path, build: Path) -> frozenset[str]:
     """Return the row path of each shared library and module that a build makes, or none for a build of no Ninja."""
     try:
@@ -1701,8 +1746,9 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
     imports, unknown = import_findings(listed, targets, names, context.build_shown())
     hidden = hidden_findings(artifacts, listed, providers.support, names)
     helpers = helper_findings(artifacts, base_archives, names)
-    tree = frozenset().union(*(item.exported for item in artifacts.values()), *(item.exported for item in shared))
-    shared_imports, shared_unknown = shared_findings(shared, tree, providers, names)
+    loaded = frozenset().union(*(item.exported for item in shared))
+    shared_imports, shared_unknown = shared_findings(shared, loaded, providers, names)
+    programs, checked = program_findings(context)
     symbols = [*imports, *helpers, *shared_imports]
     verdict = rule_ledger.compare(rule, ledger, [*classes, *symbols])
     summary = (
@@ -1710,10 +1756,10 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
         f"{counted['allocation']} throws of the allocator, {len(helpers)} references to throw helpers outside the "
         f"base), {len(imports)} imports: {symbol_classes(imports)}, {len(hidden)} hidden imports, {len(shared)} shared "
         f"libraries with {len(shared_imports)} imports outside PyTorch, Python and the tree, judged against the set of "
-        f"the ledger"
+        f"the ledger, {programs} programs with {len(checked)} checked memory calls"
     )
     return one_set.Inspection(
-        (*row_problems(ledger), *unknown, *shared_unknown, *hidden, *verdict),
+        (*row_problems(ledger), *unknown, *shared_unknown, *hidden, *checked, *verdict),
         ledger,
         Counter(rule_ledger.key_of(item) for item in symbols),
         summary,

@@ -1,0 +1,20 @@
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+
+struct Frame {
+    unsigned char bytes[16];
+};
+
+Frame frame;
+
+[[gnu::noipa]] void copy_run(unsigned char* target, char const* source, std::size_t size) {
+    std::memcpy(target, source, size);
+}
+
+int main(int count, char** arguments) {
+    std::memcpy(frame.bytes, &count, sizeof(count));
+    copy_run(frame.bytes, arguments[0], 1);
+    std::printf("%d\n", frame.bytes[0]);
+    return 0;
+}

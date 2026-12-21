@@ -1,0 +1,7 @@
+# A program of the tests that copies a count of the caller into a member of a known size.  With _FORTIFY_SOURCE, the
+# copy reaches __memcpy_chk of the C library, and no row admits it.
+flags -std=c++17 -O1 -ffunction-sections -D_FORTIFY_SOURCE=3
+library planted_tree externs.cpp
+library foundation base.cpp
+library crucible base.cpp
+program test planted_program main.cpp
