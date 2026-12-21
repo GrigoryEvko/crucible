@@ -12,6 +12,7 @@
 #include <fixy/os/Path.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/File.h>
+#include "scratch_dir.h"
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -111,10 +112,11 @@ static ::fixy::AbsolutePath sanitized(::fixy::TextView raw) {
         .expect("each path of these tests passes the check");
 }
 
-// The working directory of the test.  It is in the build directory of the
-// test, so two builds on one host write two files.
+// The working directory of the test, as the root of a set of the test.  It is
+// in the build directory of the test, so two builds on one host write two
+// files.
 static ::fixy::fs::DirectoryHandle open_working_directory() {
-    return ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(
+    return ::crucible::test::open_planned_root<::fixy::fs::directory_rights>(
                kTestIo, ::fixy::absolute_path(CRUCIBLE_TEST_WORK_DIRECTORY))
         .expect("the working directory opens");
 }

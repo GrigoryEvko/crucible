@@ -5,6 +5,7 @@
 // ends the process at a contract check, and no pair records an op.  The test
 // calls the entries through the C header, as a ctypes caller does.
 #include "../vessel/torch/vessel_api.h"
+#include "scratch_dir.h"
 
 #include <crucible/MetaLog.h>
 #include <crucible/SchemaTable.h>
@@ -465,9 +466,10 @@ template <std::size_t Capacity>
     return ::foundation::os::read_file(kTest.cap().io, kTest.cap().block, kExportFile, file).is_ok();
 }
 
-// Removes the file of the exports from the binary directory of the test.
+// Removes the file of the exports from the binary directory of the test, as
+// the root of a set of the test.
 void remove_export_file() noexcept {
-    const ::fixy::fs::DirectoryHandle directory = ::fixy::fs::open_root_directory<::fixy::fs::directory_rights>(
+    const ::fixy::fs::DirectoryHandle directory = ::crucible::test::open_planned_root<::fixy::fs::directory_rights>(
                                                       kTest, ::fixy::absolute_path(CRUCIBLE_EXPORT_DIRECTORY))
                                                       .expect("the binary directory opens");
     EXPECT(::fixy::fs::unlink_at(kTest, directory.ref(), kExportName).is_ok(), "the file of the exports goes");

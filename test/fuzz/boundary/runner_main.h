@@ -32,6 +32,7 @@
 // directory that exists.  A corpus directory gives each entry that opens and
 // reads as a file.  The open takes no symbolic link.
 
+#include "../../scratch_dir.h"
 #include "edit_buffer.h"
 #include "entry.h"
 
@@ -200,14 +201,15 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
 
 // Writes each seed to the directory dir, as the file seed-N.  The parent of
 // dir exists, and dir is made when it is missing.  The last part of dir is
-// the new directory, under the root directory of the part before it.
+// the new directory, beneath the part before it, which a set of the run plans
+// as a root.
 [[nodiscard]] inline int write_seeds(::fixy::TextView dir) noexcept {
     ::fixy::Option<::fixy::AbsolutePath> const dir_path = sanitized_argument(dir);
     if (dir_path.is_none()) return 1;
     ::fixy::Result<fs::DirectoryHandle, Errno> made = dir_path.match(
         [](::fixy::AbsolutePath const& path) noexcept {
             return fs::split_final_path(path).and_then([](fs::FinalPath split) noexcept {
-                return fs::open_root_directory<fs::directory_rights>(kCtx, split.parent)
+                return ::crucible::test::open_planned_root<fs::directory_rights>(kCtx, split.parent)
                     .and_then([&split](fs::DirectoryHandle parent) noexcept {
                         fs::make_directory_at(kCtx, parent.ref(), split.name.c_text())
                             .match([](::fixy::Unit) noexcept {}, [](Errno) noexcept {});
@@ -291,13 +293,14 @@ inline void feed(::fixy::View<std::byte const> input) noexcept {
 using SanitizedPath = ::fixy::AbsolutePath;
 
 // The bytes of the file at path, or no value when it does not open or read.
-// The file opens under the root directory of the directory part of path.
+// The file opens beneath the directory part of path, which a set of the run
+// plans as a root.
 [[nodiscard]] inline ::fixy::Option<SeedBytes> read_path(SanitizedPath const& path) noexcept {
     using Minted = ::fixy::Result<::fixy::Linear<fs::FileOf<fs::read_only>>, Errno>;
     ::fixy::Option<SeedBytes> read{};
     fs::split_final_path(path)
         .and_then([](fs::FinalPath split) noexcept -> Minted {
-            CRUCIBLE_TRY(directory, fs::open_root_directory<fs::read_root_rights>(kCtx, split.parent));
+            CRUCIBLE_TRY(directory, ::crucible::test::open_planned_root<fs::read_root_rights>(kCtx, split.parent));
             return fs::mint_file_at<fs::read_only>(kCtx, directory.ref(), split.name.c_text());
         })
         .match(
@@ -349,7 +352,7 @@ inline void add_directory_seeds(SanitizedPath const& path, fs::ReadRootHandle co
         SanitizedPath const path = std::move(checked).expect("the argument passed the sanitizer");
         bool is_directory = false;
         bool is_other_entry = false;
-        fs::open_root_directory<fs::read_root_rights>(kCtx, path)
+        ::crucible::test::open_planned_root<fs::read_root_rights>(kCtx, path)
             .match(
                 [&](fs::ReadRootHandle dir) noexcept {
                     is_directory = true;

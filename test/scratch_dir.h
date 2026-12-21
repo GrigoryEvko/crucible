@@ -11,16 +11,22 @@
 // a live process.  make_scratch_path gives the path of an entry under the
 // scratch directory.
 //
+// open_planned_root opens a directory of a test at its absolute path, as the
+// root of a set of the test that plans that path.  So no test opens a
+// directory at an absolute path but through the mint of a set.
+//
 // CacheHome owns a scratch directory, and puts the entry XDG_CACHE_HOME with
 // its path into the environment of a program that a test starts (the start of
 // a program of fixy/os/Process.h).  The environment of the test process does
 // not change.
 
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <fixy/os/Fs.h>
 #include <fixy/os/Path.h>
 #include <fixy/os/Process.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PathText.h>
 
@@ -54,6 +60,23 @@ make_scratch_directory(Ctx const& ctx) noexcept {
     path.append('/').expect("a path under the scratch directory fits a path");
     path.append(name).expect("a path under the scratch directory fits a path");
     return path;
+}
+
+// The directory at the absolute path, with the rights Rights, as a duplicate
+// of the root that a set of the test plans at that path.  The set comes from
+// the test door of a set, and ctx makes the duplicate, so a context with no
+// Test effect opens a directory too.  The set ends at the end of the open,
+// and the handle holds a number of its own.  It gives the error of the plan,
+// of the open of the root in the mint of the set, or of the duplicate.
+template <::fixy::os::RightSet Rights, ::foundation::effects::IsCtx Ctx>
+    requires ::fixy::fs::RootRights<Rights> && ::fixy::fs::CtxFitsRootDuplicate<Ctx, Rights, Rights>
+[[nodiscard]] ::fixy::Result<::fixy::fs::RootHandle<Rights>, ::foundation::os::Errno>
+open_planned_root(Ctx const& ctx, ::fixy::AbsolutePath const& path) noexcept {
+    ::fixy::fs::RootPlan plan{};
+    CRUCIBLE_TRY(key, plan.add<Rights>(path));
+    ::foundation::os::RootSet const roots =
+        ::fixy::fs::mint_test_root_set(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}, plan);
+    return ::fixy::fs::open_root<Rights>(ctx, roots.ref(), key);
 }
 
 // The cache root of a program that a test starts.  A store finds its root
