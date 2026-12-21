@@ -77,7 +77,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
                 DESTINATION lib/crucible/x86-64-${CRUCIBLE_X86_LEVEL} COMPONENT vessel)
         endif()
     endif()
-    add_library(crucible_level SHARED level_probe.cpp ${CRUCIBLE_HANDLER_SOURCES})
+    # The probe links no archive of the base, so it compiles the memory symbols
+    # of foundation too, with the flags of foundation_memory.  Without them it
+    # takes memcpy and memset from glibc.  The symbols are hidden, and the
+    # start hook of the copy reads CPUID when the probe loads.
+    set(_crucible_level_memory ${CMAKE_SOURCE_DIR}/src/foundation/os/Memory.cpp)
+    add_library(crucible_level SHARED level_probe.cpp ${CRUCIBLE_HANDLER_SOURCES} ${_crucible_level_memory})
     target_include_directories(crucible_level PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(crucible_level PRIVATE crucible_dialect)
     target_compile_options(crucible_level PRIVATE -march=x86-64 -mtune=generic)
@@ -90,6 +95,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     # link too.
     set_source_files_properties(level_probe.cpp ${CRUCIBLE_HANDLER_SOURCES} PROPERTIES
         COMPILE_OPTIONS -fno-sanitize=all)
+    set_source_files_properties(${_crucible_level_memory} PROPERTIES
+        COMPILE_OPTIONS "-fno-sanitize=all;-ffreestanding;-fno-tree-loop-distribute-patterns;-falign-functions=64")
     target_link_libraries(crucible_level PRIVATE -fno-sanitize=all)
     set_target_properties(crucible_level PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
     install(TARGETS crucible_level LIBRARY DESTINATION lib/crucible COMPONENT vessel)
