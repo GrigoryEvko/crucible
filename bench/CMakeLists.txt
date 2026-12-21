@@ -181,6 +181,9 @@ crucible_bench(bench_thread_scaling CORES 9)
 crucible_bench_reference(bench_thread_scaling rigtorp-spscqueue CRUCIBLE_BENCH_RIGTORP_SPSC)
 crucible_bench_reference(bench_thread_scaling rigtorp-mpmcqueue CRUCIBLE_BENCH_RIGTORP_MPMC RAISES)
 crucible_bench_reference(bench_thread_scaling moodycamel-concurrentqueue CRUCIBLE_BENCH_MOODYCAMEL)
+# The floor and the costs of the consumer of a merge: one reader and up to 13 writers, the writers in the L3 group of
+# the reader and in the other group of the claim, and the batch pops of one core alone.
+crucible_bench(bench_merge_consumer CORES 14)
 
 # ── The reference allocators of bench_alloc_scaling ──────────────────
 #
