@@ -9,7 +9,9 @@
 // object that ended.
 //
 // Expected diagnostic: the borrow check of the plugin refuses the return of a
-// borrow of a local.
+// borrow of a local.  main calls the function and reads nothing through the
+// reference, so no optimizer warning of GCC refuses the unit at -O3: the
+// plugin error is the one reason at each level of optimization.
 
 #include <foundation/core/Choice.h>
 
@@ -23,4 +25,7 @@ inline constexpr int fallback = 0;
 }
 }  // namespace
 
-int main() { return lend_from_a_local(); }
+int main() {
+    static_cast<void>(lend_from_a_local());
+    return 0;
+}
