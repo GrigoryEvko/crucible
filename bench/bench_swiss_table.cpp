@@ -60,9 +60,11 @@ struct MiniSwissTable {
     size_t count = 0;
 
     MiniSwissTable(::foundation::effects::Alloc alloc, size_t cap) : capacity{cap} {
-        ctrl = ::fixy::with_mut(::fixy::mint_masked_array<int8_t>(alloc, ::fixy::ElementCount{cap}),
+        ::fixy::MaskedCount const slots =
+            ::fixy::MaskedCount::check(cap).expect("the capacity of the table is a power of two");
+        ctrl = ::fixy::with_mut(::fixy::mint_masked_array<int8_t>(alloc, slots),
                                 [](auto run) noexcept { ::fixy::fill(std::move(run), kEmpty); });
-        hashes = ::fixy::mint_masked_array<uint64_t>(alloc, ::fixy::ElementCount{cap});
+        hashes = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
     }
     MiniSwissTable(const MiniSwissTable&) = delete;
     MiniSwissTable& operator=(const MiniSwissTable&) = delete;

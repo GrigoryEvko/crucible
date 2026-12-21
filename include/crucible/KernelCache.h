@@ -240,12 +240,14 @@ public:
         Published = 2,
     };
 
-    // The table holds capacity slots on a cache line boundary.  The mint ends
-    // the process unless the capacity is a power of two from 1 to 2^31, in
-    // each build and under each contract semantic.  Complexity: one
-    // allocation and O(capacity) slot constructions.
+    // The table holds capacity slots on a cache line boundary.  The check of
+    // the masked count ends the process unless the capacity is a power of
+    // two from 1 to 2^31, in each build and under each contract semantic.
+    // Complexity: one allocation and O(capacity) slot constructions.
     explicit KernelCache(::foundation::effects::Alloc alloc, uint32_t capacity = 4096) noexcept
-        : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(alloc, ::fixy::ElementCount{capacity})} {
+        : table_{::fixy::mint_masked_array<KernelCacheSlot, 64>(
+              alloc, ::fixy::MaskedCount::check(capacity).expect(
+                         "the capacity of a KernelCache is a power of two from 1 to 2^31"))} {
         // The initializers state the table and the count, so the check is an
         // oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,

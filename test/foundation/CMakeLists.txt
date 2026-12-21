@@ -2737,6 +2737,14 @@ foundation_neg_compile_test(neg_slot_count_constant_of_zero
 foundation_neg_compile_test(neg_slot_count_constant_past_bound
   "no matching function for call to .foundation::alloc::SlotCount<long unsigned int>::constant<\\(137438953471 \\+ 1\\)>\\(\\)."
   "the expression .Count <= foundation::alloc::SlotCount<T, Align>::kMostSlots \\[with Count = 137438953472; T = long unsigned int; Align = 8\\]. evaluated to .false.")
+# A MaskedCount is a power of two from 1 to 2^31: its constant door refuses
+# a count that is no power of two and a count past 2^31.
+foundation_neg_compile_test(neg_masked_count_constant_not_power_of_two
+  "no matching function for call to .foundation::core::MaskedCount::constant<3>\\(\\)."
+  "the expression .\\(Count & Count - 1\\) == 0 \\[with Count = 3\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_masked_count_constant_past_bound
+  "no matching function for call to .foundation::core::MaskedCount::constant<\\(1 << 32\\)>\\(\\)."
+  "the expression .Count <= foundation::core::MaskedCount::kMostElements \\[with Count = 4294967296\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_slot_count_below_type_alignment
   "template constraint failure for .template<class T, long unsigned int Align>  requires  SlotLayoutShape<T, Align> class foundation::alloc::SlotCount."
   "the expression .Align >= alignof \\(T\\) \\[with Align = 4; T = long unsigned int\\]. evaluated to .false.")
@@ -8830,7 +8838,7 @@ foundation_neg_compile_test(neg_core_masked_array_copied
   "use of deleted function .foundation::core::MaskedArray<T, Align>::MaskedArray\\(const foundation::core::MaskedArray<T, Align>&\\) \\[with T = int; long unsigned int Align = 4\\]."
   "a MaskedArray owns its storage alone: a copy would free the storage two times")
 foundation_neg_compile_test(neg_core_masked_array_element_not_default_constructible
-  "no matching function for call to .mint_masked_array<NoDefault>\\(foundation::core::Alloc, foundation::core::ElementCount\\)."
+  "no matching function for call to .mint_masked_array<NoDefault>\\(foundation::core::Alloc, foundation::core::MaskedCount\\)."
   "the expression .is_nothrow_default_constructible_v<T> \\[with T = NoDefault\\]. evaluated to .false.")
 # view() of a MaskedArray gives a View of the const elements, so two Views of
 # one array write no element.

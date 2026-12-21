@@ -875,6 +875,27 @@ static_assert(!CanMintMaskedArray<int, alignof(int), OtherTag>);
 static_assert(!CanMintMaskedArray<NoDefault, alignof(NoDefault), Alloc>);
 static_assert(!CanMintMaskedArray<int, 3, Alloc>);
 static_assert(!CanMintMaskedArray<std::uint64_t, 4, Alloc>);
+
+// The mint takes a MaskedCount: a power of two from 1 to 2^31, one word, and
+// an Option of it is one word.  The mint admits an element whose layout holds
+// 2^31 slots, so each count fits each array that it mints: 512 bytes pass, and
+// 1024 bytes do not.
+struct HalfKibibyte final {
+    FixedArray<std::uint8_t, 512> bytes{};
+};
+struct Kibibyte final {
+    FixedArray<std::uint8_t, 1024> bytes{};
+};
+static_assert(sizeof(MaskedCount) == sizeof(std::size_t) && sizeof(Option<MaskedCount>) == sizeof(std::size_t));
+static_assert(MaskedCount::kMostElements == std::size_t{1} << 31);
+static_assert(MaskedCount::constant<1>().raw() == 1 && MaskedCount::constant<1>().mask() == 0);
+static_assert(MaskedCount::constant<std::size_t{1} << 31>().mask() == (std::size_t{1} << 31) - 1);
+static_assert(MaskedCount::check(64).is_some() && MaskedCount::check(0).is_none() && MaskedCount::check(48).is_none());
+static_assert(MaskedCount::check((std::size_t{1} << 31) + 1).is_none()
+              && MaskedCount::check(std::size_t{1} << 32).is_none());
+static_assert(!std::is_default_constructible_v<MaskedCount> && !std::is_constructible_v<MaskedCount, std::size_t>);
+static_assert(CanMintMaskedArray<HalfKibibyte, alignof(HalfKibibyte), Alloc>);
+static_assert(!CanMintMaskedArray<Kibibyte, alignof(Kibibyte), Alloc>);
 static_assert(!HasSubscript<MaskedArray<int>&> && !HasData<MaskedArray<int>&>);
 static_assert(!::foundation::linear::is_linear_v<MaskedArray<int>>);
 // A MaskedArray of a linear element is linear, so its holder consumes it.

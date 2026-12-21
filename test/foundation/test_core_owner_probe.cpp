@@ -471,7 +471,8 @@ struct MaskedArrayProbe : ElementArms<MaskedArrayProbe> {
     using Owner = MaskedArray<Elem<Tag>>;
 
     static Owner make(unsigned count) {
-        return ::foundation::core::mint_masked_array<Elem<Tag>>(kAlloc, ::foundation::core::ElementCount{count});
+        return ::foundation::core::mint_masked_array<Elem<Tag>>(
+            kAlloc, ::foundation::core::MaskedCount::check(count).expect("the probe states a power of two"));
     }
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<MaskedArray<LinearElement>>()); }

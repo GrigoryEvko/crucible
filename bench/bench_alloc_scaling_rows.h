@@ -1301,7 +1301,7 @@ struct SlotState {
     SlotState& operator=(SlotState const&) = delete("the slots of a thread do not move");
 
     ::foundation::core::Keyed<::fixy::MaskedArray<::fixy::Option<Block>>, SlotsBrand> slots{
-        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::ElementCount{Slots})};
+        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::MaskedCount::constant<Slots>())};
     Draws draws;
     Tally tally{};
     bench::ThreadSlot slot{0};
@@ -2404,7 +2404,7 @@ struct RoundWorkload {
 
     // The array of kSlots empty slots.
     [[nodiscard]] static Blocks make_blocks() noexcept {
-        return ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::ElementCount{kSlots});
+        return ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::MaskedCount::constant<kSlots>());
     }
 
     // The blocks of one slot of one bank (the rounds).  In one round, the

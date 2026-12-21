@@ -22,7 +22,7 @@ struct Node {
 
 int main() {
     ::foundation::core::MaskedArray<Node> array = ::foundation::core::mint_masked_array<Node>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4});
+        ::foundation::effects::testing::test().alloc, ::foundation::core::MaskedCount::constant<4>());
     auto const kept = array.with_masked(0, [](Node& first) noexcept { return ::foundation::core::to(first); });
     return kept->label.load_relaxed();
 }

@@ -27,7 +27,7 @@ struct AssignedWithCode {
 
 int main() {
     ::foundation::core::MaskedArray<AssignedWithCode> array = ::foundation::core::mint_masked_array<AssignedWithCode>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4});
+        ::foundation::effects::testing::test().alloc, ::foundation::core::MaskedCount::constant<4>());
     array.update_masked(0, [](AssignedWithCode& element) noexcept { element.value = 1; });
     return 0;
 }

@@ -57,8 +57,9 @@ using Table = core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand>;
 using OtherTable = core::Keyed<core::MaskedArray<std::uint64_t>, OtherBrand>;
 
 [[nodiscard]] core::MaskedArray<std::uint64_t> mint_storage(std::size_t count) noexcept {
-    return core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc,
-                                                  core::ElementCount{count});
+    return core::mint_masked_array<std::uint64_t>(
+        ::foundation::effects::testing::test().alloc,
+        core::MaskedCount::check(count).expect("the test states a power of two"));
 }
 
 // The count of live Counted objects.  A holder must end each element one time
@@ -280,7 +281,7 @@ void test_masked_array() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     struct SlotsBrand final {};
     core::Keyed<core::MaskedArray<std::uint32_t>, SlotsBrand> table{
-        core::mint_masked_array<std::uint32_t>(alloc, core::ElementCount{8})};
+        core::mint_masked_array<std::uint32_t>(alloc, core::MaskedCount::constant<8>())};
     table.with_masked(11, [](std::uint32_t& slot) noexcept { slot = 9; });
     CRUCIBLE_FATAL_INVARIANT(table.read_masked(3) == 9 && table.read_masked(11) == 9 && table.read_masked(4) == 0);
     table.fill(6);
@@ -610,7 +611,7 @@ void test_value_doors() {
 
     struct SlotsBrand final {};
     core::Keyed<core::MaskedArray<std::uint32_t>, SlotsBrand> table{
-        core::mint_masked_array<std::uint32_t>(alloc, core::ElementCount{8})};
+        core::mint_masked_array<std::uint32_t>(alloc, core::MaskedCount::constant<8>())};
     table.write_masked(11, 4);
     CRUCIBLE_FATAL_INVARIANT(table.read_masked(3) == 4 && table.read_masked(11) == 4 && table.read_masked(4) == 0);
     std::size_t const slots = table.with_view([](core::View<std::uint32_t const> run) noexcept { return run.size(); });

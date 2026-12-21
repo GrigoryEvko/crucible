@@ -30,7 +30,13 @@ using ::fixy::check::PropertyPlan;
 using ::fixy::check::RunCount;
 using ::foundation::core::FixedList;
 using ::foundation::core::MaskedArray;
+using ::foundation::core::MaskedCount;
 using ::foundation::core::mint_masked_array;
+
+// The masked count of a number that a test states as a power of two.
+[[nodiscard]] MaskedCount masked_count_of(std::size_t count) noexcept {
+    return MaskedCount::check(count).expect("the test states a power of two");
+}
 
 // A slot of three atomic cells, as an open-addressing table holds it.  It
 // does not copy and does not move.
@@ -83,8 +89,8 @@ template <class Array>
 void test_element_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
     MaskedArray<std::uint64_t> empty{};
     MaskedArray<std::uint64_t> const fixed_empty{};
-    MaskedArray<std::uint64_t> source = mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc,
-                                                                         ::foundation::core::ElementCount{4});
+    MaskedArray<std::uint64_t> source =
+        mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, MaskedCount::constant<4>());
     MaskedArray<std::uint64_t> const target{std::move(through(source))};
     CRUCIBLE_FATAL_INVARIANT(target.size() == 4);
     ::fixy::check::expect_dies(
@@ -108,8 +114,7 @@ void test_counts_and_wrapping_keys() {
     ::foundation::core::FixedArray<std::size_t, 5> const counts{std::size_t{1}, std::size_t{2}, std::size_t{4},
                                                                 std::size_t{64}, std::size_t{1} << 16};
     for (std::size_t const count : counts) {
-        MaskedArray<std::uint64_t> array =
-            mint_masked_array<std::uint64_t>(alloc, ::foundation::core::ElementCount{count});
+        MaskedArray<std::uint64_t> array = mint_masked_array<std::uint64_t>(alloc, masked_count_of(count));
         CRUCIBLE_FATAL_INVARIANT(array.size() == count);
         CRUCIBLE_FATAL_INVARIANT(array.view().size() == count);
         for (std::uint64_t const element : array.view()) {
@@ -155,7 +160,7 @@ static_assert(!writes_in_place<std::uint64_t> && reads_in_place<std::uint64_t>);
 void test_element_door_writes_in_place() {
     using Cell = ::foundation::core::Atomic<std::uint64_t>;
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<Cell> cells = mint_masked_array<Cell>(alloc, ::foundation::core::ElementCount{8});
+    MaskedArray<Cell> cells = mint_masked_array<Cell>(alloc, MaskedCount::constant<8>());
     int const steps = cells.with_masked(2 + 8 * 7, [](Cell& cell) noexcept {
         cell.store_release(16);
         return 1;
@@ -168,7 +173,7 @@ void test_element_door_writes_in_place() {
     }
     CRUCIBLE_FATAL_INVARIANT(total == 16);
 
-    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, ::foundation::core::ElementCount{8});
+    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, MaskedCount::constant<8>());
     words.set_masked(3, std::uint64_t{5});
     std::uint64_t const read = words.with_masked(3 + 8, [](std::uint64_t const& word) noexcept { return word; });
     CRUCIBLE_FATAL_INVARIANT(read == 5);
@@ -179,7 +184,7 @@ void test_element_door_writes_in_place() {
 // body, which writes a copy that the door puts back.
 void test_update_door_writes_one_element() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, ::foundation::core::ElementCount{8});
+    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, MaskedCount::constant<8>());
     int const steps = words.update_masked(2 + 8 * 7, [](std::uint64_t& word) noexcept {
         word |= 16;
         return 1;
@@ -198,7 +203,7 @@ void test_alignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     for (std::size_t count = 1; count <= 256; count *= 4) {
         MaskedArray<std::uint8_t, Alignment> bytes =
-            mint_masked_array<std::uint8_t, Alignment>(alloc, ::foundation::core::ElementCount{count});
+            mint_masked_array<std::uint8_t, Alignment>(alloc, masked_count_of(count));
         auto const first = bytes.view().get(0).expect("the array holds an element");
         CRUCIBLE_FATAL_INVARIANT(::foundation::core::address_of(first).template is_aligned<Alignment>());
         CRUCIBLE_FATAL_INVARIANT(bytes.size() == count);
@@ -215,7 +220,7 @@ void test_each_alignment() {
 // low bits.
 void test_pinned_slots() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<PinnedSlot, 64> table = mint_masked_array<PinnedSlot, 64>(alloc, ::foundation::core::ElementCount{16});
+    MaskedArray<PinnedSlot, 64> table = mint_masked_array<PinnedSlot, 64>(alloc, MaskedCount::constant<16>());
     CRUCIBLE_FATAL_INVARIANT(table.size() == 16);
     for (PinnedSlot const& slot : table.view()) {
         CRUCIBLE_FATAL_INVARIANT(slot.key.load_acquire() == 0);
@@ -238,7 +243,7 @@ void test_pinned_slots() {
 void test_move_and_destruction_counts() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
-        MaskedArray<Counted> first = mint_masked_array<Counted>(alloc, ::foundation::core::ElementCount{8});
+        MaskedArray<Counted> first = mint_masked_array<Counted>(alloc, MaskedCount::constant<8>());
         CRUCIBLE_FATAL_INVARIANT(live_elements == 8);
         // A Counted neither copies nor moves, so the frame door of the run
         // writes its label.
@@ -257,7 +262,7 @@ void test_move_and_destruction_counts() {
         CRUCIBLE_FATAL_INVARIANT(second.at_masked(11).label == 30);
 
         // The assignment ends each element that the target held.
-        MaskedArray<Counted> third = mint_masked_array<Counted>(alloc, ::foundation::core::ElementCount{2});
+        MaskedArray<Counted> third = mint_masked_array<Counted>(alloc, MaskedCount::constant<2>());
         CRUCIBLE_FATAL_INVARIANT(live_elements == 10);
         third = std::move(second);
         CRUCIBLE_FATAL_INVARIANT(live_elements == 8);
@@ -273,22 +278,26 @@ void test_move_and_destruction_counts() {
     CRUCIBLE_FATAL_INVARIANT(live_elements == 0);
 }
 
-// A count that is zero, is not a power of two, or is above 2^31 ends the
-// process before the allocation.  Each mint runs in a child through
-// expect_dies of the Check family.
-void test_bad_counts_abort(::fixy::TestRunnerCtx const& test) {
-    ::foundation::core::FixedArray<std::size_t, 5> const counts{std::size_t{0}, std::size_t{3}, std::size_t{6},
-                                                                std::size_t{1000}, std::size_t{1} << 32};
-    for (std::size_t const count : counts) {
-        ::fixy::check::expect_dies(
-            test,
-            [count] noexcept {
-                MaskedArray<std::uint64_t> const refused = mint_masked_array<std::uint64_t>(
-                    ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{count});
-                static_cast<void>(refused);
-            },
-            ::foundation::core::TextView{"foundation: contract violation: detail::is_masked_array_count_(count)"});
+// A masked count is a power of two from 1 to its most elements.  The check
+// gives none for zero, for a count that is no power of two, and for a count
+// past the most elements, so no mint sees such a count.  The mask of a count
+// is the count less one.
+void test_counts_check() {
+    ::foundation::core::FixedArray<std::size_t, 6> const refused{std::size_t{0},       std::size_t{3},
+                                                                 std::size_t{6},       std::size_t{1000},
+                                                                 std::size_t{1} << 32, (std::size_t{1} << 31) + 1};
+    for (std::size_t const count : refused) {
+        CRUCIBLE_FATAL_INVARIANT(MaskedCount::check(count).is_none());
     }
+    ::foundation::core::FixedArray<std::size_t, 4> const admitted{std::size_t{1}, std::size_t{2}, std::size_t{1024},
+                                                                  std::size_t{1} << 31};
+    for (std::size_t const count : admitted) {
+        MaskedCount const checked = masked_count_of(count);
+        CRUCIBLE_FATAL_INVARIANT(checked.raw() == count && checked.mask() == count - 1);
+    }
+    static_assert(MaskedCount::kMostElements == std::size_t{1} << 31);
+    static_assert(MaskedCount::constant<1>().mask() == 0);
+    static_assert(sizeof(::foundation::core::Option<MaskedCount>) == sizeof(std::size_t));
 }
 
 // One write of the property of a MaskedArray: a key and a value.
@@ -320,8 +329,7 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
             FixedList<std::uint64_t, kMaxMaskedSteps> const reads =
                 draw.list<kMaxMaskedSteps>([](Draw& inner) noexcept { return inner.word(); });
             ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-            MaskedArray<std::uint64_t> array =
-                mint_masked_array<std::uint64_t>(alloc, ::foundation::core::ElementCount{count});
+            MaskedArray<std::uint64_t> array = mint_masked_array<std::uint64_t>(alloc, masked_count_of(count));
             ::foundation::core::HeapArray<std::uint64_t> model =
                 ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{count}, std::uint64_t{0});
             model = ::foundation::core::with_mut(std::move(model), [&array, &writes, count](auto cells) noexcept {
@@ -346,7 +354,7 @@ void test_agrees_with_plain_model(::fixy::TestRunnerCtx const& test, PropertyPla
 // it back.  A key past the count wraps through the mask.
 void test_value_doors() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, ::foundation::core::ElementCount{4});
+    MaskedArray<std::uint64_t> words = mint_masked_array<std::uint64_t>(alloc, MaskedCount::constant<4>());
     std::uint64_t const nine = 9;
     words.set_masked(1, nine);
     words.set_masked(6, std::uint64_t{5});
@@ -367,7 +375,7 @@ void test_value_doors() {
     // An element with an end: set_masked ends the old one, and exchange_masked
     // gives it back whole.
     using Inner = ::foundation::core::HeapArray<int>;
-    MaskedArray<Inner> nested = mint_masked_array<Inner>(alloc, ::foundation::core::ElementCount{2});
+    MaskedArray<Inner> nested = mint_masked_array<Inner>(alloc, MaskedCount::constant<2>());
     nested.set_masked(0, ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{3}, 1));
     nested.set_masked(0, ::foundation::core::mint_heap_array(alloc, ::foundation::core::ElementCount{2}, 4));
     Inner const taken =
@@ -429,7 +437,7 @@ static_assert(!HasUpdateMasked<AssignedWithCode> && HasUpdateMasked<std::uint64_
 // array through a second name while the array holds its storage.
 void test_exchange_runs_no_assignment() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    MaskedArray<AssignCounted> array = mint_masked_array<AssignCounted>(alloc, ::foundation::core::ElementCount{2});
+    MaskedArray<AssignCounted> array = mint_masked_array<AssignCounted>(alloc, MaskedCount::constant<2>());
     AssignCounted const held = array.exchange_masked(2, AssignCounted{5});
     array.set_masked(3, AssignCounted{6});
     CRUCIBLE_FATAL_INVARIANT(held.label() == 0 && assignments == 0);
@@ -470,7 +478,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_each_alignment();
     test_pinned_slots();
     test_move_and_destruction_counts();
-    test_bad_counts_abort(test);
+    test_counts_check();
     test_agrees_with_plain_model(test, plan);
     return 0;
 }

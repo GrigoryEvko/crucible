@@ -574,19 +574,15 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
     const uint64_t new_capacity =
         mask_ == 0 ? MIN_CAPACITY : ::fixy::strict_mul(::fixy::strict_add(mask_, uint64_t{1}), uint64_t{2});
     CRUCIBLE_FATAL_INVARIANT(new_capacity <= IterationDetector::HISTORY_MAX_CAPACITY);
-    ::fixy::MaskedArray<TraceRing::Entry> entries =
-        ::fixy::mint_masked_array<TraceRing::Entry>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<MetaIndex> meta_starts =
-        ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<MetaIndex> record_starts =
-        ::fixy::mint_masked_array<MetaIndex>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<HeldTail> tails =
-        ::fixy::mint_masked_array<HeldTail>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<ScopeHash> scope_hashes =
-        ::fixy::mint_masked_array<ScopeHash>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<CallsiteHash> callsite_hashes =
-        ::fixy::mint_masked_array<CallsiteHash>(alloc, ::fixy::ElementCount{new_capacity});
-    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, ::fixy::ElementCount{new_capacity});
+    ::fixy::MaskedCount const capacity =
+        ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the pending ops is a power of two");
+    ::fixy::MaskedArray<TraceRing::Entry> entries = ::fixy::mint_masked_array<TraceRing::Entry>(alloc, capacity);
+    ::fixy::MaskedArray<MetaIndex> meta_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, capacity);
+    ::fixy::MaskedArray<MetaIndex> record_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, capacity);
+    ::fixy::MaskedArray<HeldTail> tails = ::fixy::mint_masked_array<HeldTail>(alloc, capacity);
+    ::fixy::MaskedArray<ScopeHash> scope_hashes = ::fixy::mint_masked_array<ScopeHash>(alloc, capacity);
+    ::fixy::MaskedArray<CallsiteHash> callsite_hashes = ::fixy::mint_masked_array<CallsiteHash>(alloc, capacity);
+    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, capacity);
     for (uint64_t index = 0; index < count_; ++index) {
         entries.set_masked(index, entry(index));
         meta_starts.set_masked(index, meta_start(index));

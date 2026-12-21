@@ -13,8 +13,8 @@
 namespace core = ::foundation::core;
 
 int main() {
-    core::MaskedArray<std::uint64_t> words =
-        core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, core::ElementCount{4});
+    core::MaskedArray<std::uint64_t> words = core::mint_masked_array<std::uint64_t>(
+        ::foundation::effects::testing::test().alloc, core::MaskedCount::constant<4>());
     core::MaskedArray<std::uint64_t> const& reader = words;
     std::uint64_t const read = reader.with_masked(1, [&words](std::uint64_t const& word) noexcept {
         core::MaskedArray<std::uint64_t> const taken{std::move(words)};

@@ -1616,6 +1616,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::MaskedArray,
      "an array of a power-of-two count of elements on the heap: it holds storage and makes no claim about what the "
      "elements hold"},
+    {^^::foundation::core::MaskedCount,
+     "the count of the elements of one mint of a MaskedArray, a power of two that its boundary checked: an argument "
+     "of the mint, and never a value in a kernel signature"},
     {^^::foundation::core::Keyed,
      "the holder of a keyed owner and of the one key of its frames: it holds the owner and makes no claim about "
      "what the elements hold"},

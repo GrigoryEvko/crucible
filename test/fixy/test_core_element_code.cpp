@@ -124,7 +124,8 @@ private:
     return array;
 }
 [[nodiscard]] core::MaskedArray<Turning> make_masked_array(std::size_t count) noexcept {
-    return core::mint_masked_array<Turning>(allocation(), core::ElementCount{count});
+    return core::mint_masked_array<Turning>(allocation(),
+                                            core::MaskedCount::check(count).expect("the test states a power of two"));
 }
 [[nodiscard]] core::MaskedArray<Turning>& reached_masked_array() noexcept {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[reached-masked-array]: an oracle of the order of an owner: its element reaches it through a static")

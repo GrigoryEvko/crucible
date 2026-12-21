@@ -11,6 +11,6 @@ struct NoDefault {
 
 int main() {
     auto items = ::foundation::core::mint_masked_array<NoDefault>(::foundation::effects::testing::test().alloc,
-                                                                  ::foundation::core::ElementCount{4});
+                                                                  ::foundation::core::MaskedCount::constant<4>());
     return static_cast<int>(items.size());
 }

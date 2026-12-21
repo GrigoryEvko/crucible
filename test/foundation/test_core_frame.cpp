@@ -158,7 +158,7 @@ void test_heap_array() {
 // A MaskedArray moves its storage as a HeapArray does.
 void test_masked_array() {
     MaskedArray<int> array =
-        ::foundation::core::mint_masked_array<int>(allocation(), ::foundation::core::ElementCount{8});
+        ::foundation::core::mint_masked_array<int>(allocation(), ::foundation::core::MaskedCount::constant<8>());
     array = with_mut(std::move(through(array)), [&array](auto out) noexcept {
         CRUCIBLE_TEST_ASSERT(kTest, through(array).size() == 0 && out.size() == 8);
         ::foundation::core::fill(std::move(out), 3);

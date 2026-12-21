@@ -18,7 +18,7 @@ struct TableBrand final {};
 
 [[nodiscard]] core::MaskedArray<core::ErasedAddress> mint_storage() noexcept {
     return core::mint_masked_array<core::ErasedAddress>(::foundation::effects::testing::test().alloc,
-                                                        core::ElementCount{8});
+                                                        core::MaskedCount::constant<8>());
 }
 
 }  // namespace

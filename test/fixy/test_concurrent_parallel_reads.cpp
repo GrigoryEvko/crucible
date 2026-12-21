@@ -183,7 +183,8 @@ struct SumsOneInput {
 
 // A masked array gives its run: 8 elements of 5.
 [[nodiscard]] bool lends_a_masked_array() {
-    ::fixy::MaskedArray<Word> masked = ::fixy::mint_masked_array<Word>(test_alloc(), ::fixy::ElementCount{8});
+    ::fixy::MaskedArray<Word> masked =
+        ::fixy::mint_masked_array<Word>(test_alloc(), ::fixy::MaskedCount::constant<8>());
     masked = ::fixy::with_mut(std::move(masked), [](auto run) noexcept { ::fixy::fill(std::move(run), Word{5}); });
     HeapArray<Word> written = count_from(0);
     written = ::fixy::with_region<Written>(std::move(written), [&masked](auto region) noexcept {

@@ -126,7 +126,9 @@ private:
     [[gnu::cold, gnu::noinline]] RecipePool(body_door_, ArenaBorrow arena, ::foundation::effects::Init init,
                                             Capacity initial_capacity) noexcept
         : arena_{arena}, capacity_{initial_capacity}, size_{::fixy::mint_monotonic<uint32_t>(0)} {
-        slots_ = ::fixy::mint_masked_array<Slot>(init.alloc, ::fixy::ElementCount{initial_capacity.value()});
+        slots_ = ::fixy::mint_masked_array<Slot>(
+            init.alloc, ::fixy::MaskedCount::check(initial_capacity.value())
+                            .expect("the capacity of a RecipePool is a power of two of at most 2^31"));
         // The initializers and the store above state the three members, so the
         // check is an oracle of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, capacity_.value() == initial_capacity.value()
@@ -160,7 +162,8 @@ private:
         const ::fixy::MaskedArray<Slot> old_slots = std::move(slots_);
         const uint32_t new_cap = capacity_.value() * 2;
 
-        slots_ = ::fixy::mint_masked_array<Slot>(a, ::fixy::ElementCount{new_cap});
+        slots_ = ::fixy::mint_masked_array<Slot>(
+            a, ::fixy::MaskedCount::check(new_cap).expect("the doubled capacity of a RecipePool is at most 2^31"));
         capacity_ = ::fixy::mint_power_of_two<RecipeCapacityTag>(new_cap).expect(
             "the doubled capacity of a RecipePool fits 32 bits");
 

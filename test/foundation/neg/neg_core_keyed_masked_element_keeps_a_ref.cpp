@@ -19,8 +19,8 @@ struct TableBrand final {};
 }  // namespace
 
 int main() {
-    core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand> table{
-        core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, core::ElementCount{4})};
+    core::Keyed<core::MaskedArray<std::uint64_t>, TableBrand> table{core::mint_masked_array<std::uint64_t>(
+        ::foundation::effects::testing::test().alloc, core::MaskedCount::constant<4>())};
     core::Option<core::Ref<std::uint64_t>> kept{core::none};
     table.with_masked(3,
                       [&kept](std::uint64_t& word) noexcept { kept = core::some(core::erase_brand(core::to(word))); });

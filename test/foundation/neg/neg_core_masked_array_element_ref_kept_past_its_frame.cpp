@@ -26,7 +26,7 @@ struct Node {
 
 int main() {
     ::foundation::core::MaskedArray<Node> array = ::foundation::core::mint_masked_array<Node>(
-        ::foundation::effects::testing::test().alloc, ::foundation::core::ElementCount{4});
+        ::foundation::effects::testing::test().alloc, ::foundation::core::MaskedCount::constant<4>());
     ::foundation::core::Option<::foundation::core::Ref<Node, NodeBrand>> kept{::foundation::core::none};
     array.with_masked(
         0, [&kept](Node& first) noexcept { kept = ::foundation::core::some(::foundation::core::to(first)); });

@@ -117,7 +117,8 @@ void BackgroundThread::TraceBuildState::ensure_scratch_buffers(
 
     if (needed_map > map_cap_.get()) {
         map_cap_.advance(needed_map);
-        scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(a, ::fixy::ElementCount{map_cap_.get()}));
+        scratch_map_.replace(::fixy::mint_masked_array<PtrSlot>(
+            a, ::fixy::MaskedCount::check(map_cap_.get()).expect("the capacity of the pointer map is a power of two")));
         // Each fresh slot holds generation zero, so generation zero is unused.
         map_gen_ = 0;
     }

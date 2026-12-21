@@ -19,7 +19,7 @@ class Holder {
 public:
     Holder() noexcept {
         table_.replace(core::mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc,
-                                                              core::ElementCount{8}));
+                                                              core::MaskedCount::constant<8>()));
     }
 
     // Two frames of one owner at one time.

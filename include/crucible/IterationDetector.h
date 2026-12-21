@@ -629,10 +629,12 @@ private:
     // window table again for it.  Complexity: O(new_capacity).  The body is
     // out of line, so the path of each op holds no array of this growth.
     CRUCIBLE_COLD void grow_history_(::foundation::effects::Alloc alloc, uint64_t new_capacity) {
-        auto keys = ::fixy::mint_masked_array<uint64_t>(alloc, ::fixy::ElementCount{new_capacity});
-        auto prefix_polys = ::fixy::mint_masked_array<uint64_t>(alloc, ::fixy::ElementCount{new_capacity});
-        auto prefix_sums = ::fixy::mint_masked_array<uint64_t>(alloc, ::fixy::ElementCount{new_capacity});
-        auto earlier_links = ::fixy::mint_masked_array<uint64_t>(alloc, ::fixy::ElementCount{new_capacity});
+        ::fixy::MaskedCount const capacity =
+            ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the history is a power of two");
+        auto keys = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
+        auto prefix_polys = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
+        auto prefix_sums = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
+        auto earlier_links = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
         for (uint64_t position = held_from_(); position < pos_; ++position) {
             keys.set_masked(position, keys_.at_masked(position));
             prefix_polys.set_masked(position, prefix_polys_.at_masked(position));
@@ -760,7 +762,8 @@ private:
     // earlier window of its fingerprint.  Complexity: O(size).  The body is
     // out of line, so the path of each op holds no array of this rebuild.
     CRUCIBLE_COLD void rebuild_table_(::foundation::effects::Alloc alloc, uint64_t size, uint64_t end_start) {
-        table_ = ::fixy::mint_masked_array<TableSlot, sizeof(TableSlot)>(alloc, ::fixy::ElementCount{size});
+        table_ = ::fixy::mint_masked_array<TableSlot, sizeof(TableSlot)>(
+            alloc, ::fixy::MaskedCount::check(size).expect("the window table holds a power of two of slots"));
         table_used_ = 0;
         for (uint64_t start = base_; start < end_start; ++start) {
             const uint64_t earlier_link = table_exchange_(window_fingerprint_(start), start);

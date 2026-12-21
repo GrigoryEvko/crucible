@@ -161,11 +161,22 @@
 // holds no storage.  A HeapArray of a linear element is linear itself, so
 // each path of its holder consumes it.
 //
+// Option of a HeapArray
+//   An Option of a HeapArray takes the owning form, with a flag, and not the
+//   emptied form of foundation/core/Choice.h.  The empty array is a real
+//   value: a mint of no element and HeapArray{} give it, and some() of it is
+//   a full Option.  The emptied form reads the emptied state as none, and the
+//   emptied state of a HeapArray is the empty array.  A dangling address for
+//   the empty array would set the two apart only at run time: it is no
+//   constant expression, so an empty array that a constant evaluation makes
+//   would hold null, and some() of it would read as none, with no error.  So
+//   the HeapArray states no is_emptied, and its Option keeps its flag.
+//
 // Masked array
 //   mint_masked_array<T, Align>(alloc, count)   the one door: count
 //                       elements from their default constructor, so an
-//                       element that does not copy passes.  The count is an
-//                       ElementCount, a power of two from 1 to 2^31
+//                       element that does not copy passes.  The count is a
+//                       MaskedCount, a power of two from 1 to 2^31
 //   size(), view()      as a HeapArray gives them: const elements
 //   at_masked(key)      the const element at key & (count - 1), with no check
 //   with_masked(key, body)
@@ -246,6 +257,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Bits.h>
@@ -3011,19 +3023,99 @@ namespace detail {
 // step below the count then fits in 32 bits.
 inline constexpr std::size_t masked_array_max_count = std::size_t{1} << 31;
 
-// True for a power of two from 1 to masked_array_max_count.
-[[nodiscard]] constexpr bool is_masked_array_count_(std::size_t count) noexcept {
-    return count != 0 && count <= masked_array_max_count && (count & (count - 1)) == 0;
+}  // namespace detail
+
+// A count of the elements of a MaskedArray: a power of two from 1 to
+// kMostElements, 2^31 (the masked count).  mint_masked_array takes one, so
+// the mint builds the mask of the array with no check.  A door checks a
+// number one time, at its boundary, with check, or it takes a constant that a
+// constraint holds, with constant<Count>(), so no other code tests the count
+// again.  The count names no element type, so one count serves each array of
+// one capacity.  The mint admits only an element whose layout holds
+// kMostElements slots (detail::MaskedLayoutShape), so each count fits each
+// array that it can mint.
+//
+// A count holds a byte_seal of foundation/ByteSeal.h, as a SlotCount of
+// foundation/alloc/Layout.h does, so a call passes it in a register and
+// std::bit_cast builds none.  Zero is the niche of an Option of a count, so
+// such an Option is one word.
+class MaskedCount final {
+public:
+    // The most elements of a count.
+    static constexpr std::size_t kMostElements = detail::masked_array_max_count;
+
+    constexpr MaskedCount(MaskedCount const&) noexcept = default;
+    constexpr MaskedCount(MaskedCount&&) noexcept = default;
+    constexpr MaskedCount& operator=(MaskedCount const&) noexcept = default;
+    constexpr MaskedCount& operator=(MaskedCount&&) noexcept = default;
+    ~MaskedCount() = default;
+
+    // The count of raw elements, or none for zero, for a count that is no
+    // power of two, and for a count past kMostElements: the boundary of a
+    // number from outside the count.  An Option<MaskedCount>, whose body
+    // comes after the class, because the Option reads the niche of the
+    // complete class.  Complexity: a constant count of steps.
+    [[nodiscard]] static constexpr auto check(std::size_t raw) noexcept;
+
+    // The count of the constant Count, which the constraint holds to a power
+    // of two from 1 to kMostElements.  Complexity: none at run time.
+    template <std::size_t Count>
+        requires(Count >= 1 && (Count & (Count - 1)) == 0 && Count <= kMostElements)
+    [[nodiscard]] static consteval MaskedCount constant() noexcept {
+        return MaskedCount{Count};
+    }
+
+    [[nodiscard]] constexpr std::size_t raw() const noexcept { return count_; }
+
+    // The mask of a key: the count less one, which keeps each masked key
+    // below the count.
+    [[nodiscard]] constexpr std::size_t mask() const noexcept { return count_ - 1; }
+
+    [[nodiscard]] constexpr bool operator==(MaskedCount const& other) const noexcept { return count_ == other.count_; }
+
+    // The niche of an Option of a count (the niche protocol of
+    // foundation/core/Choice.h): zero, which no count holds.
+    [[nodiscard]] static constexpr MaskedCount niche_empty(niche_key<MaskedCount> const& /*key*/) noexcept {
+        return MaskedCount{std::size_t{0}};
+    }
+    [[nodiscard]] constexpr bool is_niche_empty(niche_key<MaskedCount> const& /*key*/) const noexcept {
+        return count_ == 0;
+    }
+
+private:
+    constexpr explicit MaskedCount(std::size_t count) noexcept : count_{count} {}
+
+    std::size_t count_{1};
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+constexpr auto MaskedCount::check(std::size_t raw) noexcept {
+    using Checked = Option<MaskedCount>;
+    // A raw count of zero wraps to the top of std::size_t, so one compare
+    // refuses zero and each count past kMostElements, and a second test
+    // refuses a count that is no power of two.
+    if (raw - 1 >= kMostElements || (raw & (raw - 1)) != 0) return Checked{none};
+    return Checked::some(MaskedCount{raw});
 }
+
+namespace detail {
+
+// An element of a MaskedArray at the alignment Align: the most elements of a
+// masked count fit one layout, so the storage of each count is a layout
+// with no check.  The elements of at most 512 bytes at their alignment pass.
+template <class T, std::size_t Align>
+concept MaskedLayoutShape = HeapArrayAlignment<T, Align> && ::foundation::alloc::SlotLayoutShape<T, Align>
+                         && ::foundation::alloc::kMostLayoutObjects<T, Align> >= MaskedCount::kMostElements;
 
 }  // namespace detail
 
 // The arguments of mint_masked_array: an element that its default
-// constructor builds with no throw, an alignment of the storage, and the
-// allocation capability.  The mint copies no element, so an element that
-// does not copy or move, such as a class of Atomic cells, passes.
+// constructor builds with no throw, an alignment of the storage at which
+// each masked count fits a layout, and the allocation capability.  The mint
+// copies no element, so an element that does not copy or move, such as a
+// class of Atomic cells, passes.
 template <class T, std::size_t Align, class Marker>
-concept CanMintMaskedArray = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
+concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Align> && AllocationCapability<Marker>
                           && std::is_nothrow_default_constructible_v<T>;
 
 // An open-addressing table on the heap: a count of elements that is a power
@@ -3116,22 +3208,19 @@ public:
     [[nodiscard]] constexpr MaskedArray() noexcept = default;
 
     // count elements from their default constructor, in new storage at the
-    // alignment Align, with the key that only HeapArrayDoor builds.  The mint
-    // states the count as a precondition.  This check holds in each build
-    // and under each contract semantic, because a count of zero gives the
-    // mask of each bit, and at_masked would then read past the storage.
+    // alignment Align, with the key that only HeapArrayDoor builds.  The
+    // count is a power of two from 1 to its most elements (MaskedCount), so
+    // the mask keeps each key below the count, with no check here.
     // Complexity: one allocation and O(count) constructions.
-    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, std::size_t count) noexcept
+    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, MaskedCount count) noexcept
         requires std::is_nothrow_default_constructible_v<T>
     {
-        if (!detail::is_masked_array_count_(count)) [[unlikely]] {
-            fatal("a MaskedArray of {} elements: the count must be a power of two from 1 to 2^31", count);
-        }
-        T* const first = static_cast<T*>(detail::heap_allocate_(detail::heap_array_layout_<T, Align>(count)));
-        for (std::size_t position = 0; position != count; ++position) {
+        std::size_t const elements = count.raw();
+        T* const first = static_cast<T*>(detail::heap_allocate_(detail::heap_array_layout_<T, Align>(elements)));
+        for (std::size_t position = 0; position != elements; ++position) {
             ::new(static_cast<void*>(first + position)) T();
         }
-        this->state_ = State{first, count, count - 1};
+        this->state_ = State{first, elements, count.mask()};
     }
 
     // The core of foundation/core/Owner.h gives the moves and the end of an
@@ -3333,18 +3422,24 @@ public:
 
 // The one door of a MaskedArray: count elements from their default
 // constructor, at the alignment Align, in new storage of the allocation
-// door.  The count is a power of two from 1 to 2^31.  The allocation
-// capability comes first, so each allocation shows at its call.  The
-// allocation door ends the process when the memory is exhausted, as it does
-// for mint_heap_array.  Complexity: one allocation and O(count) constructions.
+// door.  The count is a MaskedCount, a power of two that its boundary
+// checked, so the mint tests no count.  The allocation capability comes
+// first, so each allocation shows at its call.  The allocation door ends the
+// process when the memory is exhausted, as it does for mint_heap_array.
+// Complexity: one allocation and O(count) constructions.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintMaskedArray<T, Align, Marker>
-[[nodiscard]] MaskedArray<T, Align> mint_masked_array(Marker /*allocation*/, ElementCount elements) noexcept {
-    std::size_t const count = elements.raw();
-    // Not CRUCIBLE_PRE: its assumption under the ignore semantic could delete the check of the constructor.
-    contract_assert(detail::is_masked_array_count_(count));
+[[nodiscard]] MaskedArray<T, Align> mint_masked_array(Marker /*allocation*/, MaskedCount count) noexcept {
     return MaskedArray<T, Align>{detail::HeapArrayDoor::key(), count};
 }
+
+// A plain count of elements is no masked count, so this twin gives the
+// reason.
+template <class T, std::size_t Align = alignof(T), class Marker>
+    requires CanMintMaskedArray<T, Align, Marker>
+void mint_masked_array(Marker allocation, ElementCount elements) =
+    delete("mint_masked_array takes a MaskedCount: check a count at its boundary with MaskedCount::check, or name a "
+           "constant with MaskedCount::constant<Count>()");
 
 // Frame doors
 
