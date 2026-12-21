@@ -86,6 +86,10 @@ public:
     // True when the section holds instructions: SHF_EXECINSTR is 4.
     [[nodiscard]] bool has_instructions() const noexcept { return (object_.word<8>(header_ + 8) & 4u) != 0; }
 
+    // True when the section is the symbol table: sh_type, at byte 4, is
+    // SHT_SYMTAB, which is 2.
+    [[nodiscard]] bool is_symbol_table() const noexcept { return object_.word<4>(header_ + 4) == 2u; }
+
     [[nodiscard]] ObjectBytes bytes() const noexcept {
         return object_.bytes()
             .window(object_.word<8>(header_ + 24), object_.word<8>(header_ + 32))
@@ -107,6 +111,45 @@ private:
         }
     }
     return ::fixy::none;
+}
+
+// The index of the section of name, or no value when the object has no such
+// section.  Complexity: linear in the sections of the object.
+[[nodiscard]] inline ::fixy::Option<std::size_t> section_index_named(LittleEndian object,
+                                                                     ::fixy::TextView name) noexcept {
+    for (std::size_t index = 0; index < ObjectSection::section_count(object); ++index) {
+        if (ObjectSection{object, index}.is_named(name)) {
+            return ::fixy::some(index);
+        }
+    }
+    return ::fixy::none;
+}
+
+// The byte offset of each function symbol of the section of index, in the
+// order of the symbol table.  A symbol of ELF64 has 24 bytes: st_info at its
+// byte 4, st_shndx at byte 6 and st_value at byte 8.  The type of a function
+// symbol, in the low four bits of st_info, is 2.  A section with more than
+// MostFunctions functions ends the test.  Complexity: linear in the sections
+// and the symbols of the object.
+template <std::size_t MostFunctions>
+[[nodiscard]] ::fixy::FixedList<std::uint64_t, MostFunctions> function_offsets(LittleEndian object,
+                                                                               std::size_t index) noexcept {
+    constexpr std::size_t kSymbolBytes = 24;
+    ::fixy::FixedList<std::uint64_t, MostFunctions> offsets{};
+    for (std::size_t table = 0; table < ObjectSection::section_count(object); ++table) {
+        ObjectSection const section{object, table};
+        if (!section.is_symbol_table()) continue;
+        ObjectBytes const symbols = section.bytes();
+        LittleEndian const words{symbols};
+        for (std::size_t place = 0; place + kSymbolBytes <= symbols.size(); place += kSymbolBytes) {
+            bool const is_function = (words.word<1>(place + 4) & 0x0Fu) == 2u;
+            if (!is_function || words.word<2>(place + 6) != index) continue;
+            if (offsets.append(words.word<8>(place + 8)).is_err()) {
+                ::fixy::fatal("a section of the object holds more functions than the list of the reader");
+            }
+        }
+    }
+    return offsets;
 }
 
 }  // namespace crucible::test
