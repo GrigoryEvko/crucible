@@ -7,7 +7,11 @@
 //     table holds no fresh record.  A full table with no orphan gives none.
 //   - Eight threads claim and give back records of a table of six records on
 //     two nodes.  No record has two holders at one time, and after the run
-//     the stacks hold each built record once.
+//     the stacks hold each built record once.  A thread builds a record only
+//     when it finds its own stack empty.  A thread that runs alone claims
+//     again, on its next node, the record that it gave to that node in the
+//     round before.  So a loaded host builds fewer than six records, and the
+//     check reads the count of the fresh claims.
 
 #include <foundation/alloc/Orphans.h>
 #include <foundation/alloc/RecordTable.h>
@@ -18,6 +22,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/List.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
@@ -145,34 +150,77 @@ constexpr std::uint32_t kStressThreads = 8;
 constexpr std::uint32_t kStressRounds = 20000;
 constexpr std::size_t kStressRecords = 6;
 
-// The shared state of the stress: the table, its fresh source, the stacks
-// and the count of the double holds.
+// The shared state of the stress: the table, its fresh source, the stacks,
+// the count of the double holds, and the facts that a failed run reports.
+// The facts are the claims of each source and the rounds that the threads
+// ended.  The first double hold also keeps its record and its source, the
+// thread that found the record held, and the thread that held it.
 struct Stress {
     FakeTable const& table;
     FakeFresh fresh;
     FakeStacks stacks{};
     core::Atomic<std::uint32_t> double_holds{0};
+    core::Atomic<std::uint32_t> own_node_claims{0};
+    core::Atomic<std::uint32_t> fresh_claims{0};
+    core::Atomic<std::uint32_t> other_node_claims{0};
+    core::Atomic<std::uint32_t> ended_rounds{0};
+    core::Atomic<bool> has_first_double_hold{false};
+    core::Atomic<std::uint32_t> first_double_record{0};
+    core::Atomic<std::uint32_t> first_double_thread{0};
+    core::Atomic<std::uint32_t> first_double_holder{0};
+    core::Atomic<std::uint32_t> first_double_source{0};
 };
+
+// Counts one claim of the source.
+void count_claim(Stress& stress, alloc::ClaimSource source) noexcept {
+    switch (source) {
+        case alloc::ClaimSource::own_node_orphan:
+            static_cast<void>(stress.own_node_claims.fetch_add_acq_rel(1));
+            return;
+        case alloc::ClaimSource::fresh:
+            static_cast<void>(stress.fresh_claims.fetch_add_acq_rel(1));
+            return;
+        case alloc::ClaimSource::other_node_orphan:
+            static_cast<void>(stress.other_node_claims.fetch_add_acq_rel(1));
+            return;
+        default:
+            core::fatal("a claim of the orphan stacks has no source");
+    }
+}
+
+// Counts one double hold, and keeps the facts of the first one.
+void note_double_hold(Stress& stress, FakeBuilt built, std::uint32_t thread, std::uint32_t holder,
+                      alloc::ClaimSource source) noexcept {
+    static_cast<void>(stress.double_holds.fetch_add_acq_rel(1));
+    if (stress.has_first_double_hold.exchange_acq_rel(true)) return;
+    stress.first_double_record.store_release(built.index().raw());
+    stress.first_double_thread.store_release(thread);
+    stress.first_double_holder.store_release(holder);
+    stress.first_double_source.store_release(static_cast<std::uint32_t>(source));
+}
 
 // The body of the stress thread Index: it claims a record on the node of its
 // parity, holds it, and gives it back on the node of the next parity.
 template <std::uint32_t Index>
 [[nodiscard]] auto stress_body(Stress& stress) noexcept {
     return [&stress] noexcept {
+        std::uint32_t ended = 0;
         for (std::uint32_t round = 0; round < kStressRounds; ++round) {
+            ++ended;
             os::NumaNodeId const node = (round + Index) % 2 == 0 ? kNodeZero : kNodeOne;
             core::Option<alloc::RecordClaim<FakeRecord, FakeTag>> claim =
                 alloc::claim_record(stress.stacks, stress.table.view(), stress.fresh, node);
             if (claim.is_none()) continue;
-            FakeBuilt const built =
-                static_cast<core::Option<alloc::RecordClaim<FakeRecord, FakeTag>>&&>(claim).expect("a claim").built;
-            auto record = stress.table.view().at(built);
-            if (record->holder.exchange_acq_rel(Index + 1) != 0) {
-                static_cast<void>(stress.double_holds.fetch_add_acq_rel(1));
-            }
+            alloc::RecordClaim<FakeRecord, FakeTag> const claimed =
+                static_cast<core::Option<alloc::RecordClaim<FakeRecord, FakeTag>>&&>(claim).expect("a claim");
+            count_claim(stress, claimed.source);
+            auto record = stress.table.view().at(claimed.built);
+            std::uint32_t const holder = record->holder.exchange_acq_rel(Index + 1);
+            if (holder != 0) note_double_hold(stress, claimed.built, Index + 1, holder, claimed.source);
             record->holder.store_release(0);
-            stress.stacks.push(stress.table.view(), node == kNodeZero ? kNodeOne : kNodeZero, built);
+            stress.stacks.push(stress.table.view(), node == kNodeZero ? kNodeOne : kNodeZero, claimed.built);
         }
+        static_cast<void>(stress.ended_rounds.fetch_add_acq_rel(ended));
     };
 }
 
@@ -190,19 +238,98 @@ void run_stress(Stress& stress, ThreadList<Indexes...> /*threads*/) noexcept {
         .expect("the thread door starts the stress threads");
 }
 
+// The most records that the count after the stress reads from one stack.  A
+// stack with a cycle gives each record again, so the read stops there.
+constexpr std::size_t kMaxCountedRecords = 4 * kStressRecords;
+
+// The indexes of the records of one stack, in the order of the pops.
+using CountedRecords = core::FixedList<std::uint32_t, kMaxCountedRecords>;
+
+// The records of the stack of the node, in the order of the pops, up to
+// kMaxCountedRecords.
+[[nodiscard]] CountedRecords pop_each_record(Stress& stress, os::NumaNodeId node) noexcept {
+    CountedRecords records{};
+    while (records.size() < kMaxCountedRecords) {
+        core::Option<FakeBuilt> popped = stress.stacks.pop(stress.table.view(), node);
+        if (popped.is_none()) break;
+        static_cast<void>(
+            records.append(static_cast<core::Option<FakeBuilt>&&>(popped).expect("a record").index().raw())
+                .expect("the list holds kMaxCountedRecords records"));
+    }
+    return records;
+}
+
+// The count of the times that the record of the index is in the two lists.
+// Complexity: linear in the records of the lists.
+[[nodiscard]] std::uint32_t times_in_stacks(std::uint32_t index, CountedRecords const& node_zero,
+                                            CountedRecords const& node_one) noexcept {
+    std::uint32_t times = 0;
+    for (std::uint32_t const record : node_zero.view()) {
+        if (record == index) ++times;
+    }
+    for (std::uint32_t const record : node_one.view()) {
+        if (record == index) ++times;
+    }
+    return times;
+}
+
+// True when the two stacks hold each built record once and no other record.
+// The fresh source builds the records in the order of their indexes from
+// zero.  So the built records are the indexes below the count of the fresh
+// claims.  Complexity: linear in the records of the table times the records
+// of the lists.
+[[nodiscard]] bool holds_each_built_record_once(std::uint32_t built, CountedRecords const& node_zero,
+                                                CountedRecords const& node_one) noexcept {
+    if (node_zero.size() + node_one.size() != built) return false;
+    for (std::uint32_t index = 0; index < kStressRecords; ++index) {
+        std::uint32_t const wanted = index < built ? 1 : 0;
+        if (times_in_stacks(index, node_zero, node_one) != wanted) return false;
+    }
+    return true;
+}
+
+// Reports the facts of a run whose stacks or holds were wrong: the claims of
+// each source, the rounds that the threads ended, the first double hold, and
+// the records of each stack after the run.
+void report_failed_stress(Stress const& stress, CountedRecords const& node_zero,
+                          CountedRecords const& node_one) noexcept {
+    ::fixy::report(::fixy::Sink::Err,
+                   "  stress: {} double holds, {} records in the stacks, of {} built.  The claims: {} of the own "
+                   "node, {} fresh, {} of the other node.  The threads ended {} of {} rounds.  The stride of a "
+                   "record is {} bytes.\n",
+                   stress.double_holds.load_acquire(), node_zero.size() + node_one.size(),
+                   stress.fresh_claims.load_acquire(), stress.own_node_claims.load_acquire(),
+                   stress.fresh_claims.load_acquire(), stress.other_node_claims.load_acquire(),
+                   stress.ended_rounds.load_acquire(), kStressThreads * kStressRounds,
+                   alloc::RecordView<FakeRecord, FakeTag>::kStride);
+    if (stress.has_first_double_hold.load_acquire()) {
+        ::fixy::report(::fixy::Sink::Err,
+                       "  stress: the first double hold: the thread {} claimed the record {} from the source {}, "
+                       "and the thread {} held it\n",
+                       stress.first_double_thread.load_acquire(), stress.first_double_record.load_acquire(),
+                       stress.first_double_source.load_acquire(), stress.first_double_holder.load_acquire());
+    }
+    for (std::uint32_t const index : node_zero.view()) {
+        ::fixy::report(::fixy::Sink::Err, "  stress: the stack of node 0 holds the record {}\n", index);
+    }
+    for (std::uint32_t const index : node_one.view()) {
+        ::fixy::report(::fixy::Sink::Err, "  stress: the stack of node 1 holds the record {}\n", index);
+    }
+}
+
 void threads_never_hold_one_record_two_times(TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_page();
     FakeTable const table{reservation, place_of(kStressRecords)};
     Stress stress{.table = table, .fresh = FakeFresh{.table = table}};
     run_stress(stress, thread_list_t<kStressThreads>{});
-    std::size_t held = 0;
-    while (stress.stacks.pop(table.view(), kNodeZero).is_some()) {
-        ++held;
-    }
-    while (stress.stacks.pop(table.view(), kNodeOne).is_some()) {
-        ++held;
-    }
-    CRUCIBLE_TEST_ASSERT(test, stress.double_holds.load_acquire() == 0 && held == kStressRecords);
+    CountedRecords const node_zero = pop_each_record(stress, kNodeZero);
+    CountedRecords const node_one = pop_each_record(stress, kNodeOne);
+    bool const has_no_double_hold = stress.double_holds.load_acquire() == 0;
+    bool const holds_each_record_once =
+        holds_each_built_record_once(stress.fresh_claims.load_acquire(), node_zero, node_one);
+    if (!has_no_double_hold || !holds_each_record_once) report_failed_stress(stress, node_zero, node_one);
+    CRUCIBLE_TEST_ASSERT(test, has_no_double_hold);
+    CRUCIBLE_TEST_ASSERT(test, holds_each_record_once);
     pass(test, "  threads_never_hold_one_record_two_times: PASSED\n");
 }
 
