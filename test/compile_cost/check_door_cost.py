@@ -38,6 +38,16 @@ Count
     of the headers then cancels.  A host with no exact counter, and a build
     with no REFERENCE_UNIT, give the exit SKIPPED.
 
+Stable count
+    The counter of a KVM guest can lose counts with no sign.  In the land
+    run-005084, the compile with no instantiation counted 0.38 G less than
+    its work, so each cost of one call rose by the same 0.012 G, and the
+    check failed in the suite and passed alone.  So each count is the stable
+    count of check_ceilings.py: the compile runs until two of its counts
+    agree within AGREEMENT, and the count is the larger one.  A lost count
+    then costs one more compile and no false verdict.  Counts that do not
+    agree in MAX_COUNTED_COMPILES compiles give the exit SKIPPED.
+
 Ceilings
     The kind of the build comes from the words of its compile (kind_of).
       asan       a word -fsanitize=address, as in the presets default and
@@ -66,10 +76,11 @@ Ceilings
     and gives the exit SKIPPED.
 
 --measure prints the cost of each form and judges no ceiling.  --selftest
-compiles nothing and checks the kind of the words of each preset.  Exit 0 when
-each door and each nest is at or below its ceiling, 1 when one is above it or
-a compile fails, 2 on a usage error, 77 for a skip.  Complexity: at most 1 +
-2 x len(DOORS) + 2 x len(NESTS) compiles.
+compiles nothing.  It checks the kind of the words of each preset, and the
+stable count on scripted counts.  Exit 0 when each door and each nest is at or
+below its ceiling, 1 when one is above it or a compile fails, 2 on a usage
+error, 77 for a skip.  Complexity: 1 + 2 x len(DOORS) + 2 x len(NESTS) stable
+counts at most, each of two compiles, and of MAX_COUNTED_COMPILES at most.
 """
 
 from __future__ import annotations
@@ -78,6 +89,7 @@ import json
 import shlex
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 # The unit of the compile database whose flags the probe gets (the compile).
@@ -152,6 +164,17 @@ KIND_CASES = (
     ("an optimized build with no sanitizer", "-O3 -march=native", "optimized native"),
     ("a level with no measure", f"-O3 -march=armv8.2-a {TRAPS}", None),
     ("a profile", f"-O3 -march=native -fprofile-use=/p {TRAPS}", None),
+)
+# The scripted counts of one stable count and its result (--selftest): the counts of the compiles in order, and the
+# count that the stable count gives, None for a skip, or -1 for a compile that fails.  The lost count is the first
+# compile of the land run-005084, 0.38 G under its work.
+STABLE_CASES = (
+    ("two counts that agree", (4_462_350_476, 4_462_055_696), 4_462_350_476),
+    ("a lost count, then two that agree", (4_078_000_000, 4_462_350_476, 4_462_055_696), 4_462_350_476),
+    ("a lost count after the first", (4_462_350_476, 4_078_000_000, 4_462_055_696), 4_462_350_476),
+    ("counts that never agree", (1_000, 2_000, 3_000, 4_000, 5_000, 6_000), None),
+    ("a host with no exact counter", (None,), None),
+    ("a compile that fails", (-1,), -1),
 )
 GIGA = 1e9
 # The exits of the check.
@@ -234,14 +257,35 @@ def nest_verdict(kind: str, nest: str, per_call: dict[str, float]) -> bool:
     return is_over
 
 
+def scripted_count(counts: tuple[int | None, ...]) -> Callable[[list[str], str], tuple[int | None, str]]:
+    """Return a count of one compile that gives the counts in order, as counted_compile gives them (--selftest)."""
+    remaining = list(counts)
+
+    def count_of(_command: list[str], _directory: str) -> tuple[int | None, str]:
+        """Give the next scripted count, with the error of a failed compile for -1."""
+        count = remaining.pop(0)
+        return count, "the scripted compile fails" if count == -1 else ""
+
+    return count_of
+
+
 def selftest() -> int:
-    """Check the kind of the compile words of each preset (KIND_CASES), and return the exit."""
+    """Check the kind of the compile words of each preset (KIND_CASES) and the stable count (STABLE_CASES)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_ceilings import stable_count
+
     failures = 0
     for name, words, expected in KIND_CASES:
         found = kind_of(words.split())
         is_right = found == expected
         failures += int(not is_right)
         print(f"check_door_cost: {'ok  ' if is_right else 'FAIL'} the kind of {name} is {found}, expected {expected}")
+    for name, counts, expected in STABLE_CASES:
+        found, _ = stable_count([], "", scripted_count(counts))
+        is_right = found == expected
+        failures += int(not is_right)
+        print(f"check_door_cost: {'ok  ' if is_right else 'FAIL'} the stable count of {name} is {found}, "
+              f"expected {expected}")
     return FAILED if failures else OK
 
 
@@ -256,7 +300,7 @@ def main(argv: list[str]) -> int:
     is_measure = len(argv) == 3
     sys.path.insert(0, str(root / "utils"))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from check_ceilings import counted_compile
+    from check_ceilings import stable_count
 
     found = reference_command(build)
     if found is None:
@@ -277,9 +321,11 @@ def main(argv: list[str]) -> int:
         out = Path(scratch) / "probe.o"
         base, base_bytes = 0, 0
         for calls, form in [(0, forms[0]), *((CALLS, form) for form in forms)]:
-            count, error = counted_compile(probe_command(words, source, probe, out, form, calls), directory)
+            count, error = stable_count(probe_command(words, source, probe, out, form, calls), directory)
             if count is None:
-                print("check_door_cost: the host gives no exact instruction counter, so the check skips")
+                reason = f"the counts of {form} with {calls} calls do not agree ({error})" if error else (
+                    "the host gives no exact instruction counter")
+                print(f"check_door_cost: {reason}, so the check skips")
                 return SKIPPED
             if count < 0:
                 print(f"check_door_cost: {PROBE_NAME} does not compile with {calls} calls of {form}: {error}")
