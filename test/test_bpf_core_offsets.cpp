@@ -1,20 +1,20 @@
 // Each CO-RE relocation of each embedded perf object resolves against the
 // type records of the running kernel.
 //
-// The BPF compiler writes a relocation of the kind byte_offset for each read
-// of a field of a kernel struct (BPF_CORE_READ and the __builtin_preserve_
-// access_index of the perf programs).  The test reads the type records of
-// each object (.BTF), its relocations (.BTF.ext) and the type records of the
-// running kernel (/sys/kernel/btf/vmlinux).  It resolves each relocation of
-// each program section with fixy/os/BtfCore.h, and it patches the
-// instruction of the relocation with the offset of the kernel.  Each
-// relocation must resolve and each patch must take, so a struct of the kernel
-// that moves a field, or a relocation of another kind, fails the test.  Each
-// object of the list holds at least one relocation, so an object that loses
-// its relocations fails the test too.  The test loads no program.
+// The test reads the type records and the relocations of each object
+// (bpf_core_objects.h), and the type records of the running kernel
+// (/sys/kernel/btf/vmlinux).  It resolves each relocation of each program
+// section with fixy/os/BtfCore.h, and it patches the instruction of the
+// relocation with the offset of the kernel.  Each relocation must resolve and
+// each patch must take, so a kernel that lacks a field or gives it a size that
+// no instruction can adapt, or a relocation of another kind, fails the test.
+// The failure names the field and both sizes.  Each object of the list holds
+// at least one relocation, so an object that loses its relocations fails the
+// test too.  The test loads no program.
 //
-// The test does not prove that an offset is right: it has no second source
-// for the offsets of the kernel.
+// The test does not prove that an offset is right, because it has no second
+// source for the offsets of the kernel.  test_bpf_core_against_libbpf.cpp and
+// test_bpf_core_known_answers.cpp have one.
 //
 // A host with no type records of the kernel, or with none that the process
 // can open, skips the test with the exit code of skipped_test.h.  Each other
@@ -24,18 +24,14 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
-#include <fixy/os/Bpf.h>
 #include <fixy/os/Btf.h>
 #include <fixy/os/BtfCore.h>
-#include <fixy/os/BtfExt.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/AbiRecords.h>
 
-#include "bpf_object_reader.h"
+#include "bpf_core_objects.h"
 #include "skipped_test.h"
 
 #include <cstddef>
-#include <cstdint>
 #include <utility>
 
 namespace {
@@ -50,79 +46,40 @@ namespace perf = crucible::perf::detail;
 namespace {
 
 namespace btf = ::fixy::btf;
-namespace bpf = ::fixy::bpf;
-namespace elf = ::foundation::os::elf;
 
-using ::crucible::test::ObjectBytes;
+using ::crucible::test::PlacedRelocation;
 using Errno = ::foundation::os::Errno;
 
-// The counts of the relocations of one object, and of those whose offset in
-// the kernel differs from the offset of the object.
-struct Counted {
+// Ends the test with the field that the resolver refuses.  The sizes are 0
+// for a field that the kernel lacks.
+[[noreturn]] void refuse_field(::fixy::TextView object, btf::FieldName const& field, btf::FieldOffset const& offset,
+                               btf::CoreRefusal refusal) noexcept {
+    ::fixy::report(::fixy::Sink::Err, "  {}: {} of {} bytes, and of {} bytes in the kernel, gives the refusal {}\n",
+                   object, field.view(), offset.local_size, offset.target_size, std::to_underlying(refusal));
+    ::fixy::fatal("each relocation of a perf object resolves against the running kernel");
+}
+
+// Resolves and patches each relocation of the object of name.
+void expect_resolved_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel) noexcept {
+    ::crucible::test::CoreObject const object = ::crucible::test::read_core_object(bytes);
     std::size_t relocations = 0;
     std::size_t moved = 0;
-};
-
-// The instruction at byte offset of text, or the zero instruction past its
-// end, which the patch of a load of a 64-bit immediate refuses.
-[[nodiscard]] bpf::Instruction instruction_at(ObjectBytes text, std::uint64_t offset) noexcept {
-    return ::foundation::os::read_record<bpf::Instruction>(text, offset).value_or(bpf::Instruction{});
-}
-
-// Resolves and patches each relocation of the section of the object image
-// with the records local and ext.
-[[nodiscard]] Counted resolve_section(elf::ElfImage const& image, elf::SectionHeader const& section,
-                                      btf::TypeRecords const& local, btf::ExtRecords const& ext,
-                                      btf::TypeRecords const& kernel) noexcept {
-    Counted counted{};
-    ObjectBytes const name = image.section_name(section).expect("each section of the object has its name");
-    ::fixy::Option<btf::RecordRun> found = ext.run_of(btf::ExtPart::relocations, local, name);
-    if (found.is_none()) return counted;
-    btf::RecordRun const run = std::move(found).expect("the section has its relocations");
-    ObjectBytes const text = ::crucible::test::bytes_of(image, section);
-    for (std::uint32_t index = 0; index < run.count; ++index) {
-        btf::CoreRelocation const relocation =
-            btf::record_at<btf::CoreRelocation>(run, index).expect("the run holds its relocations");
-        btf::FieldOffset const offset =
-            btf::resolve_field_offset(local, relocation, kernel)
-                .match([](btf::FieldOffset resolved) noexcept { return resolved; },
-                       [&relocation](btf::CoreRefusal refusal) noexcept -> btf::FieldOffset {
-                           ::fixy::report(::fixy::Sink::Err,
-                                          "  the relocation at byte {} of the root type {} gives the refusal {}\n",
-                                          relocation.instruction_offset, relocation.type, std::to_underlying(refusal));
-                           ::fixy::fatal("each relocation of a perf object resolves against the running kernel");
-                       });
-        btf::InstructionPair const pair{.first = instruction_at(text, relocation.instruction_offset),
-                                        .second =
-                                            instruction_at(text, std::uint64_t{relocation.instruction_offset} + 8)};
-        CRUCIBLE_TEST_ASSERT(kTest, btf::patch_field_offset(pair, offset).is_ok());
-        ++counted.relocations;
-        if (offset.target != offset.local) ++counted.moved;
-    }
-    return counted;
-}
-
-// Resolves each relocation of each program section of the object of name.
-void expect_resolved_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel) noexcept {
-    elf::ElfImage const image = ::crucible::test::object_image(perf::view_bytes(bytes));
-    btf::TypeRecords const local =
-        btf::TypeRecords::read(::foundation::effects::testing::test().alloc,
-                               ::crucible::test::section_named(image, ".BTF").expect("each object holds .BTF"))
-            .expect("the section .BTF of each object follows the format");
-    btf::ExtRecords const ext =
-        btf::ExtRecords::read(::crucible::test::section_named(image, ".BTF.ext").expect("each object holds .BTF.ext"))
-            .expect("the section .BTF.ext of each object follows the format");
-    Counted counted{};
-    for (std::uint32_t index = 0; index < image.section_count(); ++index) {
-        elf::SectionHeader const section = ::crucible::test::section_at(image, elf::SectionIndex{index});
-        if (!elf::has_flag(section, elf::SectionFlag::instructions)) continue;
-        Counted const one = resolve_section(image, section, local, ext, kernel);
-        counted.relocations += one.relocations;
-        counted.moved += one.moved;
-    }
-    CRUCIBLE_TEST_ASSERT(kTest, counted.relocations >= 1);
-    ::fixy::check::pass(kTest, "  {}: {} relocations, {} with a moved offset\n", name, counted.relocations,
-                        counted.moved);
+    ::crucible::test::for_each_relocation(object, [&](PlacedRelocation placed) noexcept {
+        btf::FieldName const field =
+            btf::name_field(object.local, placed.relocation).expect("each relocation names a field");
+        btf::FieldOffset const offset = btf::resolve_field_offset(object.local, placed.relocation, kernel)
+                                            .match([](btf::FieldOffset resolved) noexcept { return resolved; },
+                                                   [&](btf::CoreRefusal refusal) noexcept -> btf::FieldOffset {
+                                                       refuse_field(name, field, btf::FieldOffset{}, refusal);
+                                                   });
+        btf::patch_field_offset(placed.instructions, offset)
+            .match([](btf::InstructionPair) noexcept {},
+                   [&](btf::CoreRefusal refusal) noexcept { refuse_field(name, field, offset, refusal); });
+        ++relocations;
+        if (offset.target != offset.local) ++moved;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, relocations >= 1);
+    ::fixy::check::pass(kTest, "  {}: {} relocations, {} with a moved offset\n", name, relocations, moved);
 }
 
 // True when error says that the host gives the process no type records of the
@@ -165,13 +122,9 @@ void test_only_an_absent_file_skips() {
 
 void test_each_relocation_resolves_against_the_kernel(btf::TypeRecords const& kernel) {
     CRUCIBLE_TEST_ASSERT(kTest, kernel.find(btf::Kind::structure, "task_struct").is_some());
-    expect_resolved_object("sense_hub", perf::sense_hub_bpf_object(), kernel);
-    expect_resolved_object("sched_switch", perf::sched_switch_bpf_object(), kernel);
-    expect_resolved_object("sched_tp_btf", perf::sched_tp_btf_bpf_object(), kernel);
-    expect_resolved_object("pmu_sample", perf::pmu_sample_bpf_object(), kernel);
-    expect_resolved_object("lock_contention", perf::lock_contention_bpf_object(), kernel);
-    expect_resolved_object("syscall_latency", perf::syscall_latency_bpf_object(), kernel);
-    expect_resolved_object("steal_clock", perf::steal_clock_bpf_object(), kernel);
+    ::crucible::test::for_each_core_object([&kernel](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+        expect_resolved_object(name, bytes, kernel);
+    });
     ::fixy::check::pass(kTest, "  test_each_relocation_resolves_against_the_kernel: {} types of the kernel\n",
                         kernel.count());
 }
