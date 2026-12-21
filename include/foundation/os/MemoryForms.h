@@ -28,6 +28,16 @@
 //   overlap, it runs in the direction that reads each byte before a store
 //   covers it.
 //
+//   The compare of at most 16 bytes takes the words at the two ends.  On
+//   x86-64 a longer compare takes the mask of the bytes that differ in one
+//   vector: 16 bytes with SSE2, and 32 bytes with AVX2 and with AVX-512BW.
+//   With AVX-512BW, a compare of at most 32 bytes is one masked load of each
+//   range.  Up to two vectors take one at each end, up to four vectors take
+//   two at each end, up to eight vectors take four at each end, and a longer
+//   range takes a loop of four vectors with one test, then the four vectors
+//   at its end.  The first set bit of a mask is the first byte that differs.
+//   On aarch64 a loop of words takes a longer compare.
+//
 // A chunk is the widest register of the level (CRUCIBLE_SIMD_TARGET of
 // foundation/Platform.h): 64 bytes with AVX-512F, 32 bytes with AVX, and 16
 // bytes with SSE2 and on aarch64.  Each load and each store is one scalar or
@@ -402,42 +412,296 @@ template <std::size_t Width>
                             static_cast<unsigned char>((right >> shift) & 0xFFU));
 }
 
-// True when a chunk holds a set bit.  Each lane has a constant index, so the
-// chunk stays in a register.  A lane of a variable index puts the chunk on
-// the stack, the stack protector then guards the frame, and the library of
-// the symbols imports __stack_chk_fail of glibc.
-[[nodiscard, gnu::always_inline]] inline bool has_set_bit_(MemoryChunk chunk) noexcept {
-    std::uint64_t any = chunk[0] | chunk[1];
-#if defined(__AVX__)
-    any |= chunk[2] | chunk[3];
-#endif
-#if defined(__AVX512F__)
-    any |= chunk[4] | chunk[5] | chunk[6] | chunk[7];
-#endif
-    return any != 0;
+// The compare of at most 16 bytes.  A size of 8 or more takes the word of 8
+// bytes at each end.  A size of 2 to 7 joins the two words of 4 or 2 bytes at
+// the two ends into one word, the start in its low half.  The lowest byte
+// that differs in that word is the first byte that differs in the range,
+// because the bytes that the two words share are in the low half too.
+[[nodiscard, gnu::always_inline]] inline int compare_short_(unsigned char const* left, unsigned char const* right,
+                                                            std::size_t size) noexcept {
+    if (size >= 8) {
+        std::uint64_t const left_head = load_unit_<8>(left);
+        std::uint64_t const right_head = load_unit_<8>(right);
+        std::uint64_t const left_tail = load_unit_<8>(left + size - 8);
+        std::uint64_t const right_tail = load_unit_<8>(right + size - 8);
+        if (((left_head ^ right_head) | (left_tail ^ right_tail)) == 0) [[likely]]
+            return 0;
+        if (left_head != right_head) return word_difference_(left_head, right_head);
+        return word_difference_(left_tail, right_tail);
+    }
+    if (size >= 4) {
+        std::uint64_t const left_word =
+            std::uint64_t{load_unit_<4>(left)} | (std::uint64_t{load_unit_<4>(left + size - 4)} << 32);
+        std::uint64_t const right_word =
+            std::uint64_t{load_unit_<4>(right)} | (std::uint64_t{load_unit_<4>(right + size - 4)} << 32);
+        return left_word == right_word ? 0 : word_difference_(left_word, right_word);
+    }
+    if (size >= 2) {
+        std::uint64_t const left_word =
+            std::uint64_t{load_unit_<2>(left)} | (std::uint64_t{load_unit_<2>(left + size - 2)} << 16);
+        std::uint64_t const right_word =
+            std::uint64_t{load_unit_<2>(right)} | (std::uint64_t{load_unit_<2>(right + size - 2)} << 16);
+        return left_word == right_word ? 0 : word_difference_(left_word, right_word);
+    }
+    if (size == 1) return byte_difference_(left[0], right[0]);
+    return 0;
 }
 
-// The chunks that hold the same bytes go by in a loop of chunks.  The loop of
-// words then starts at the first chunk that differs, or at the rest of the
-// range, and gives the difference of the first word that differs.  The loop
-// of bytes takes the last bytes.
-[[nodiscard, gnu::noinline]] inline int compare_bytes_(unsigned char const* left, unsigned char const* right,
-                                                       std::size_t size) noexcept {
-    constexpr std::size_t width = kMemoryChunkBytes;
-    std::size_t offset = 0;
-    for (; offset + width <= size; offset += width) {
-        if (has_set_bit_(load_chunk_(left + offset) ^ load_chunk_(right + offset))) break;
+#if defined(__x86_64__)
+
+// The unit of a compare of more than 64 bytes: 32 bytes with AVX2 and 16
+// bytes with SSE2.  A level with AVX-512BW takes units of 32 bytes too, as the
+// evex memcmp of glibc does.  A core of Zen 4 runs a load of 64 bytes as two
+// loads of 32 bytes, so a unit of 64 bytes reads no faster, and an unaligned
+// one splits more cache lines: the bench of record measures the classes of
+// 129 to 512 bytes up to two times slower with units of 64 bytes.
+#if defined(__AVX2__)
+inline constexpr std::size_t kCompareBytes = 32;
+#else
+inline constexpr std::size_t kCompareBytes = 16;
+#endif
+
+// The mask of the bytes that differ in the Width bytes at left and right:
+// bit i for byte i.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t difference_mask_(unsigned char const* left,
+                                                                        unsigned char const* right) noexcept {
+    typedef char Bytes __attribute__((vector_size(Width)));
+    Bytes const left_bytes = __builtin_bit_cast(Bytes, load_unit_<Width>(left));
+    Bytes const right_bytes = __builtin_bit_cast(Bytes, load_unit_<Width>(right));
+    if constexpr (Width == 16) {
+        Bytes const equal_bytes = __builtin_bit_cast(Bytes, left_bytes == right_bytes);
+        unsigned const equal = __builtin_bit_cast(unsigned, __builtin_ia32_pmovmskb128(equal_bytes));
+        return ~equal & 0xFFFFU;
     }
+#if defined(__AVX2__)
+    else if constexpr (Width == 32) {
+        Bytes const equal_bytes = __builtin_bit_cast(Bytes, left_bytes == right_bytes);
+        unsigned const equal = __builtin_bit_cast(unsigned, __builtin_ia32_pmovmskb256(equal_bytes));
+        return ~equal & 0xFFFFFFFFU;
+    }
+#endif
+}
+
+// The difference of the bytes at the first set bit of a mask of the bytes
+// from offset that differ.
+[[nodiscard, gnu::always_inline]] inline int masked_difference_(unsigned char const* left, unsigned char const* right,
+                                                                std::size_t offset, std::uint64_t mask) noexcept {
+    unsigned const zeros = __builtin_bit_cast(unsigned, __builtin_ctzll(mask));
+    std::size_t const at = offset + zeros;
+    return byte_difference_(left[at], right[at]);
+}
+
+// The compare of more than one and at most two units of Width bytes: one at
+// each end, with one test for two equal ranges.  The tail unit shares only
+// equal bytes with the head unit when the head unit holds no difference.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline int compare_two_(unsigned char const* left, unsigned char const* right,
+                                                          std::size_t size) noexcept {
+    std::uint64_t const head = difference_mask_<Width>(left, right);
+    std::uint64_t const tail = difference_mask_<Width>(left + size - Width, right + size - Width);
+    if ((head | tail) == 0) [[likely]]
+        return 0;
+    if (head != 0) return masked_difference_(left, right, 0, head);
+    return masked_difference_(left, right, size - Width, tail);
+}
+
+// The bytes of left xor the bytes of right in one unit of Width bytes.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline typename MemoryUnit<Width>::type
+difference_of_(unsigned char const* left, unsigned char const* right) noexcept {
+    return load_unit_<Width>(left) ^ load_unit_<Width>(right);
+}
+
+// The mask of the bytes of a unit that are not zero: bit i for byte i.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t nonzero_mask_(typename MemoryUnit<Width>::type unit) noexcept {
+    typedef char Bytes __attribute__((vector_size(Width)));
+    Bytes const bytes = __builtin_bit_cast(Bytes, unit);
+    Bytes const zero{};
+    if constexpr (Width == 16) {
+        Bytes const zero_bytes = __builtin_bit_cast(Bytes, bytes == zero);
+        unsigned const zeros = __builtin_bit_cast(unsigned, __builtin_ia32_pmovmskb128(zero_bytes));
+        return ~zeros & 0xFFFFU;
+    }
+#if defined(__AVX2__)
+    else if constexpr (Width == 32) {
+        Bytes const zero_bytes = __builtin_bit_cast(Bytes, bytes == zero);
+        unsigned const zeros = __builtin_bit_cast(unsigned, __builtin_ia32_pmovmskb256(zero_bytes));
+        return ~zeros & 0xFFFFFFFFU;
+    }
+#endif
+}
+
+// Four units of Width bytes are two pairs: the units at low and at low plus
+// the width, and the units at high and at high plus the width, with low at
+// most high.  The two offsets pass in registers, so no frame of a form holds
+// an aggregate whose address the stack protector guards.
+
+// The bits that differ in any of four units of Width bytes.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline typename MemoryUnit<Width>::type
+difference_of_four_(unsigned char const* left, unsigned char const* right, std::size_t low, std::size_t high) noexcept {
+    return difference_of_<Width>(left + low, right + low)
+         | difference_of_<Width>(left + low + Width, right + low + Width)
+         | difference_of_<Width>(left + high, right + high)
+         | difference_of_<Width>(left + high + Width, right + high + Width);
+}
+
+// True when one of four units of Width bytes holds a byte that differs: one
+// test for the four units.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline bool differs_in_four_(unsigned char const* left, unsigned char const* right,
+                                                               std::size_t low, std::size_t high) noexcept {
+    return nonzero_mask_<Width>(difference_of_four_<Width>(left, right, low, high)) != 0;
+}
+
+// The difference of the first byte that differs in four units of Width
+// bytes, of which one or more holds a difference.  Each unit shares only
+// equal bytes with the units before it when those hold no difference, so the
+// first set bit of the first unit with a difference is the first byte that
+// differs.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline int first_difference_in_four_(unsigned char const* left,
+                                                                       unsigned char const* right, std::size_t low,
+                                                                       std::size_t high) noexcept {
+    std::uint64_t mask = difference_mask_<Width>(left + low, right + low);
+    if (mask != 0) return masked_difference_(left, right, low, mask);
+    mask = difference_mask_<Width>(left + low + Width, right + low + Width);
+    if (mask != 0) return masked_difference_(left, right, low + Width, mask);
+    mask = difference_mask_<Width>(left + high, right + high);
+    if (mask != 0) return masked_difference_(left, right, high, mask);
+    return masked_difference_(left, right, high + Width,
+                              difference_mask_<Width>(left + high + Width, right + high + Width));
+}
+
+// The compare of more than two and at most four units of Width bytes: two at
+// each end, with one test for two equal ranges.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline int compare_four_(unsigned char const* left, unsigned char const* right,
+                                                           std::size_t size) noexcept {
+    std::size_t const high = size - 2 * Width;
+    if (!differs_in_four_<Width>(left, right, 0, high)) [[likely]]
+        return 0;
+    return first_difference_in_four_<Width>(left, right, 0, high);
+}
+
+// The compare of more than four and at most eight units of Width bytes: four
+// at each end, with one test for two equal ranges.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline int compare_eight_(unsigned char const* left, unsigned char const* right,
+                                                            std::size_t size) noexcept {
+    std::size_t const tail = size - 4 * Width;
+    typename MemoryUnit<Width>::type const any = difference_of_four_<Width>(left, right, 0, 2 * Width)
+                                               | difference_of_four_<Width>(left, right, tail, tail + 2 * Width);
+    if (nonzero_mask_<Width>(any) == 0) [[likely]]
+        return 0;
+    if (differs_in_four_<Width>(left, right, 0, 2 * Width))
+        return first_difference_in_four_<Width>(left, right, 0, 2 * Width);
+    return first_difference_in_four_<Width>(left, right, tail, tail + 2 * Width);
+}
+
+// The compare of more than eight units of kCompareBytes.  The first four
+// units come first.  A loop then takes four units with one test, from an
+// address of left that is a multiple of the width, so each load of left reads
+// one cache line, while its block ends before the end of the range.  One, two
+// or four units that end at the end of the range take the rest, and they
+// share only equal bytes with the units before them.  The loop starts at most
+// four units in, so no byte between the first block and the loop goes by.
+// The form is a function of its own, so GCC shares no load of it with the
+// shorter classes, which would add jumps to their paths.
+[[nodiscard, gnu::noinline]] inline int compare_long_(unsigned char const* left, unsigned char const* right,
+                                                      std::size_t size) noexcept {
+    constexpr std::size_t width = kCompareBytes;
+    if (differs_in_four_<width>(left, right, 0, 2 * width)) [[unlikely]]
+        return first_difference_in_four_<width>(left, right, 0, 2 * width);
+    std::size_t offset = 4 * width - (address_of_(left) & (width - 1));
+    for (; offset + 4 * width < size; offset += 4 * width) {
+        if (differs_in_four_<width>(left, right, offset, offset + 2 * width)) [[unlikely]]
+            return first_difference_in_four_<width>(left, right, offset, offset + 2 * width);
+    }
+    // The rest after the loop is 1 to 4 units: one, two or four units that
+    // end at the end of the range take it.
+    std::size_t const rest = size - offset;
+    if (rest <= width) {
+        std::uint64_t const mask = difference_mask_<width>(left + size - width, right + size - width);
+        if (mask == 0) [[likely]]
+            return 0;
+        return masked_difference_(left, right, size - width, mask);
+    }
+    if (rest <= 2 * width) return compare_two_<width>(left + size - 2 * width, right + size - 2 * width, 2 * width);
+    std::size_t const end = size - 4 * width;
+    if (!differs_in_four_<width>(left, right, end, end + 2 * width)) [[likely]]
+        return 0;
+    return first_difference_in_four_<width>(left, right, end, end + 2 * width);
+}
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__BMI2__)
+
+// The compare of at most 32 bytes through one masked load of 32 bytes of each
+// range, as the evex memcmp of glibc does.  The mask keeps the bytes of the
+// range, and a masked load reads no byte that its mask drops, so it faults on
+// no byte past the range.  The bench of record measures a masked load that
+// crosses a page at the cost of one that does not.
+[[nodiscard, gnu::always_inline]] inline int compare_masked_(unsigned char const* left, unsigned char const* right,
+                                                             std::size_t size) noexcept {
+    typedef char Bytes __attribute__((vector_size(32)));
+    char const* const left_chars = static_cast<char const*>(static_cast<void const*>(left));
+    char const* const right_chars = static_cast<char const*>(static_cast<void const*>(right));
+    unsigned const lanes = __builtin_ia32_bzhi_si(~0U, static_cast<unsigned>(size & 0xFFU));
+    Bytes const left_bytes = __builtin_ia32_loaddquqi256_mask(left_chars, Bytes{}, lanes);
+    Bytes const right_bytes = __builtin_ia32_loaddquqi256_mask(right_chars, Bytes{}, lanes);
+    std::uint64_t const mask = __builtin_ia32_cmpb256_mask(left_bytes, right_bytes, 4, lanes);
+    if (mask == 0) [[likely]]
+        return 0;
+    return masked_difference_(left, right, 0, mask);
+}
+
+#endif
+
+[[nodiscard, gnu::always_inline]] inline int compare_bytes_(unsigned char const* left, unsigned char const* right,
+                                                            std::size_t size) noexcept {
+    constexpr std::size_t width = kCompareBytes;
+#if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__BMI2__)
+    if (size <= 32) return compare_masked_(left, right, size);
+#else
+    if (size <= 16) return compare_short_(left, right, size);
+    if (size <= 32) return compare_two_<16>(left, right, size);
+#endif
+    if (size <= 2 * width) return compare_two_<width>(left, right, size);
+    // The shorter class comes first in the code, so its path takes no jump.
+    if (size <= 4 * width) [[likely]]
+        return compare_four_<width>(left, right, size);
+    if (size <= 8 * width) return compare_eight_<width>(left, right, size);
+    return compare_long_(left, right, size);
+}
+
+#else
+
+// The compare of more than 16 bytes on a target with no mask of the bytes
+// that differ.  The words that hold the same bytes go by in a loop, and the
+// word that ends at the end of the range takes the rest.
+[[nodiscard, gnu::noinline]] inline int compare_words_(unsigned char const* left, unsigned char const* right,
+                                                       std::size_t size) noexcept {
+    std::size_t offset = 0;
     for (; offset + 8 <= size; offset += 8) {
         std::uint64_t const left_word = load_unit_<8>(left + offset);
         std::uint64_t const right_word = load_unit_<8>(right + offset);
         if (left_word != right_word) return word_difference_(left_word, right_word);
     }
-    for (; offset < size; ++offset) {
-        if (left[offset] != right[offset]) return byte_difference_(left[offset], right[offset]);
-    }
-    return 0;
+    if (offset == size) return 0;
+    std::uint64_t const left_word = load_unit_<8>(left + size - 8);
+    std::uint64_t const right_word = load_unit_<8>(right + size - 8);
+    return left_word == right_word ? 0 : word_difference_(left_word, right_word);
 }
+
+[[nodiscard, gnu::always_inline]] inline int compare_bytes_(unsigned char const* left, unsigned char const* right,
+                                                            std::size_t size) noexcept {
+    if (size <= 16) return compare_short_(left, right, size);
+    return compare_words_(left, right, size);
+}
+
+#endif
 
 }  // namespace CRUCIBLE_SIMD_TARGET
 

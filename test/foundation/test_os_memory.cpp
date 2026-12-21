@@ -47,7 +47,11 @@ int main() {
     ::crucible::test::run_memory_checks_of_baseline_unit();
     ::crucible::test::run_memory_checks_of_v2_unit();
     ::foundation::os::X86FeatureWords const host = ::foundation::os::read_x86_feature_words();
-    if (::foundation::os::x86_level_of(host) == ::foundation::os::X86Level::v4) {
+    ::foundation::os::X86Level const level = ::foundation::os::x86_level_of(host);
+    if (level == ::foundation::os::X86Level::v3 || level == ::foundation::os::X86Level::v4) {
+        ::crucible::test::run_memory_checks_of_v3_unit();
+    }
+    if (level == ::foundation::os::X86Level::v4) {
         ::crucible::test::run_memory_checks_of_wide_unit();
     }
 #endif

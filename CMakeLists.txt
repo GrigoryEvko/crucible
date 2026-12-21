@@ -491,12 +491,16 @@ target_link_libraries(foundation PUBLIC crucible_dialect)
 # puts first on the line, where a member of a plain archive would lose to
 # them.  The unit compiles with -ffreestanding and
 # -fno-tree-loop-distribute-patterns, so GCC turns no loop of a form into a
-# call of the symbol that the form implements.  A static library that links
-# foundation has no link step, so it holds no copy of the four symbols.
+# call of the symbol that the form implements.  Each function of the unit
+# starts a line of 64 bytes, as each string function of glibc does, so the
+# cost of a short call does not change with the code that links before it.  A
+# static library that links foundation has no link step, so it holds no copy
+# of the four symbols.
 add_library(foundation_memory STATIC src/foundation/os/Memory.cpp)
 target_include_directories(foundation_memory PRIVATE include/)
 target_link_libraries(foundation_memory PRIVATE crucible_dialect)
-target_compile_options(foundation_memory PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns)
+target_compile_options(foundation_memory PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns
+                                                 -falign-functions=64)
 target_link_libraries(foundation INTERFACE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
 
 # The handler sources of foundation: the contract handler, the formatter that

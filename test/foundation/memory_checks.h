@@ -252,6 +252,26 @@ void check_compares(AlignedBytes& left_block, AlignedBytes& right_block) noexcep
                     set_byte(right_block, right_first + position, pattern_at(position));
                 }
             }
+            // Two bytes that differ: the first gives the result, also when
+            // the second is in another unit or at the other end of the range.
+            ::foundation::core::FixedArray<std::size_t, 3> const firsts{0, size / 3, size / 2};
+            for (std::size_t const first : firsts) {
+                std::size_t const second = size - 1;
+                if (first >= second) continue;
+                set_byte(left_block, left_first + first, 0x01);
+                set_byte(right_block, right_first + first, 0x02);
+                set_byte(left_block, left_first + second, 0xFF);
+                set_byte(right_block, right_first + second, 0x00);
+                int const result = Doors::compare(left, right);
+                CRUCIBLE_FATAL_INVARIANT(sign_of(result) == -1);
+                if constexpr (Doors::gives_difference) {
+                    CRUCIBLE_FATAL_INVARIANT(result == -1);
+                }
+                set_byte(left_block, left_first + first, pattern_at(first));
+                set_byte(right_block, right_first + first, pattern_at(first));
+                set_byte(left_block, left_first + second, pattern_at(second));
+                set_byte(right_block, right_first + second, pattern_at(second));
+            }
         });
     });
 }
