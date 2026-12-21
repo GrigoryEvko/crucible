@@ -28,9 +28,12 @@
 # BTF line information through -fdebug-prefix-map.  The probe
 # cmake/probes/bpf_line_prefix_map.c compiles with the BPF compiler at each
 # configure, and the configure stops when the object holds the source root.
-# If a part is missing, CRUCIBLE_HAVE_BPF is forced OFF and
-# crucible_bpf_program() becomes a no-op.  A consumer puts each call of a
-# facade load, such as load_sense_hub(), in an arm of
+# With CRUCIBLE_HAVE_BPF ON, a missing part stops the configure with the
+# command that installs it, so no build turns the BPF programs off in silence.
+# With CRUCIBLE_HAVE_BPF OFF, as the preset no-bpf and the presets of aarch64
+# ask, the module runs no discovery and crucible_bpf_program() becomes a
+# no-op.  A consumer puts each call of a facade load, such as
+# load_sense_hub(), in an arm of
 # `#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF`, and the Senses
 # aggregate then attaches nothing.
 #
@@ -40,6 +43,18 @@
 # The pool of each BPF compile.
 include("${CMAKE_CURRENT_LIST_DIR}/JobPools.cmake")
 
+# CRUCIBLE_HAVE_BPF is the request of the configure: ON builds the BPF
+# programs and stops the configure when a part is missing, and OFF builds
+# none, as the preset no-bpf asks.  The module never changes the request.
+# An earlier form of the module wrote the result of its discovery into the
+# entry, with the help text "eBPF substrate available", so a cache can still
+# hold an OFF that no one asked for.  Such an entry goes, and the option gives
+# ON again.  A value from the command line or from a preset has the help text
+# of the command line, and it stays.
+get_property(_crucible_bpf_help CACHE CRUCIBLE_HAVE_BPF PROPERTY HELPSTRING)
+if (_crucible_bpf_help STREQUAL "eBPF substrate available")
+  unset(CRUCIBLE_HAVE_BPF CACHE)
+endif()
 option(CRUCIBLE_HAVE_BPF
   "Compile + embed eBPF programs into the crucible static library" ON)
 
@@ -69,8 +84,6 @@ function(_crucible_probe_bpf_line_prefix_map compiler)
   endif()
 endfunction()
 
-set(_CRUCIBLE_BPF_AVAILABLE FALSE)
-
 if (CRUCIBLE_HAVE_BPF)
   find_package(PkgConfig QUIET)
   if (PkgConfig_FOUND)
@@ -93,38 +106,32 @@ if (CRUCIBLE_HAVE_BPF)
       "  the BPF compiler: ${CRUCIBLE_BPF_COMPILER} is not there.  Build it with `python3 utils/bin/setup gcc "
       "PREFIX --target bpf-unknown-none`, and set CRUCIBLE_GCC16_BPF_PREFIX to PREFIX.\n")
   endif()
-  if (_crucible_bpf_missing STREQUAL "")
-    _crucible_probe_bpf_line_prefix_map("${CRUCIBLE_BPF_COMPILER}")
-    set(_CRUCIBLE_BPF_AVAILABLE TRUE)
-    message(STATUS "crucible: eBPF substrate ENABLED (libbpf ${LIBBPF_VERSION}, ${CRUCIBLE_BPF_COMPILER})")
-  else()
-    message(STATUS "crucible: eBPF substrate DISABLED.  These parts are missing:\n${_crucible_bpf_missing}")
+  if (NOT _crucible_bpf_missing STREQUAL "")
+    message(FATAL_ERROR
+      "crucible: CRUCIBLE_HAVE_BPF is ON, and these parts of the BPF programs are missing:\n"
+      "${_crucible_bpf_missing}"
+      "Install them, or configure with the preset no-bpf (-DCRUCIBLE_HAVE_BPF=OFF) for a build with no BPF "
+      "program.")
   endif()
+  _crucible_probe_bpf_line_prefix_map("${CRUCIBLE_BPF_COMPILER}")
+  message(STATUS "crucible: eBPF substrate ENABLED (libbpf ${LIBBPF_VERSION}, ${CRUCIBLE_BPF_COMPILER})")
 endif()
-
-# Push the resolved availability back into the cache so callers see
-# the final state (after find_package + library detection narrowed
-# it).  CACHE BOOL ... FORCE re-publishes the value on every config
-# pass so a previously-cached TRUE doesn't survive a missing-libbpf
-# rebuild on a different host.
-set(CRUCIBLE_HAVE_BPF "${_CRUCIBLE_BPF_AVAILABLE}"
-  CACHE BOOL "eBPF substrate available" FORCE)
 
 if (CRUCIBLE_HAVE_BPF)
   # BPF CO-RE headers (libbpf's bpf_helpers.h, vmlinux.h) use
   # __TARGET_ARCH_* to select the per-arch pt_regs layout and syscall
   # conventions.  Hardcoding x86 silently miscompiles on aarch64
   # (register layout differs; argument extraction from pt_regs reads
-  # the wrong fields).  Disable BPF on architectures we haven't
-  # vetted rather than generate broken bytecode.
+  # the wrong fields).  An architecture with no such arm stops the
+  # configure rather than generate broken bytecode.
   if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     set(_CRUCIBLE_BPF_ARCH_DEFINE "-D__TARGET_ARCH_x86")
   elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(_CRUCIBLE_BPF_ARCH_DEFINE "-D__TARGET_ARCH_arm64")
   else()
-    message(WARNING
-      "crucible: unsupported BPF arch ${CMAKE_SYSTEM_PROCESSOR}, disabling BPF")
-    set(CRUCIBLE_HAVE_BPF OFF CACHE BOOL "" FORCE)
+    message(FATAL_ERROR
+      "crucible: CRUCIBLE_HAVE_BPF is ON, and the BPF programs have no arm for the processor "
+      "${CMAKE_SYSTEM_PROCESSOR}.  Configure with -DCRUCIBLE_HAVE_BPF=OFF.")
   endif()
 endif()
 
