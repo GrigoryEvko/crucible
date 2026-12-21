@@ -3149,8 +3149,8 @@ struct LibrarySessionSteps {
     [[nodiscard]] uint32_t read_eager_numerics(uint32_t& eager) noexcept {
         return crucible_dispatch_eager_numerics(&eager);
     }
-    [[nodiscard]] uint32_t create(uint32_t eager, CrucibleHandle& handle) noexcept {
-        return crucible_create(eager, &handle);
+    [[nodiscard]] uint32_t create(uint32_t eager, const CrucibleSession& session, CrucibleHandle& handle) noexcept {
+        return crucible_create(eager, session.configuration, &handle);
     }
     [[nodiscard]] uint32_t set_record_mode() noexcept {
         c10::CrucibleState::get_tls_state().set_mode(c10::CrucibleMode::RECORD);

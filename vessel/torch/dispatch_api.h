@@ -75,8 +75,10 @@ CRUCIBLE_API uint32_t crucible_dispatch_last_error(char* out, uint32_t capacity,
 // The open of a session (CrucibleSession of vessel_api.h) in one call: the
 // read of the eager word of the thread, the create of the Vigil under it, and
 // then the step of the option of the block: the set of the TLS mode RECORD
-// and of the TLS context.  The status is the status of the first step that
-// did not give LIVE, and step names it.  The open then undoes each step
+// and of the TLS context.  The create takes the record of the configuration
+// of the block, and a null record or a record that breaks its rule gives
+// REFUSED at the step CREATE.  The status is the status of the first step
+// that did not give LIVE, and step names it.  The open then undoes each step
 // before it, in the reverse order, so a failed open leaves no live Vigil and
 // no TLS state.  A null block, an option bit with no name and a pad word that
 // is not zero give REFUSED, and the entry writes nothing.

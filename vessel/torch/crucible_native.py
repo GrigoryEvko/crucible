@@ -53,7 +53,7 @@ import platform
 import sys
 import sysconfig
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -430,12 +430,51 @@ class CrucibleExportResult(ctypes.Structure):
     ]
 
 
+class ConfigurationLayout(enum.IntEnum):
+    """The version of the layout of CrucibleConfiguration (CRUCIBLE_CONFIGURATION_* of vessel_api.h)."""
+
+    VERSION = 1
+
+
+class PerfReports(enum.IntEnum):
+    """The lines that a load of the perf layer reports (CRUCIBLE_PERF_REPORTS_* of vessel_api.h)."""
+
+    # No line.
+    NONE = 0
+    # A line for each facade that does not come up.
+    FAILURES = 1
+    # The lines of FAILURES, a line for each step of a load, and the log of libbpf.
+    EACH_STEP = 2
+
+
+class CrucibleConfiguration(ctypes.Structure):
+    """The configuration of one Vigil, in the layout of CrucibleConfiguration of vessel_api.h.
+
+    configuration_of builds it from the environment of the process at each
+    create, because the library reads no environment.  A period of 0 takes
+    the period of the event, and a host_profiles of None names no directory
+    of the host profiles.  The pad word stays zero.
+    """
+
+    _fields_ = [
+        ("version", ctypes.c_uint32),
+        ("size", ctypes.c_uint32),
+        ("perf_reports", ctypes.c_uint32),
+        ("pad0", ctypes.c_uint32),
+        ("pmu_period_hardware", ctypes.c_uint64),
+        ("pmu_period_dynamic", ctypes.c_uint64),
+        ("pmu_period_software", ctypes.c_uint64),
+        ("host_profiles", ctypes.c_char_p),
+    ]
+
+
 class CrucibleSession(ctypes.Structure):
     """One session of a Vigil, in the layout of CrucibleSession of vessel_api.h.
 
-    The caller gives options and keeps the block from the open to the close.
-    The open writes handle, eager_numerics and step, and the close writes step
-    and handle 0 after the end of the Vigil.
+    The caller gives options and the record of the configuration, and keeps
+    the block from the open to the close.  The open writes handle,
+    eager_numerics and step, and the close writes step and handle 0 after the
+    end of the Vigil.
     """
 
     _fields_ = [
@@ -444,7 +483,105 @@ class CrucibleSession(ctypes.Structure):
         ("options", ctypes.c_uint8),
         ("step", ctypes.c_uint8),
         ("pad0", ctypes.c_uint16),
+        ("configuration", ctypes.POINTER(CrucibleConfiguration)),
     ]
+
+
+# The variables of the environment that give the configuration of a Vigil (configuration_of).
+PERF_QUIET_VARIABLE = "CRUCIBLE_PERF_QUIET"
+PERF_VERBOSE_VARIABLE = "CRUCIBLE_PERF_VERBOSE"
+PMU_PERIOD_HARDWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_HW"
+PMU_PERIOD_DYNAMIC_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_IBS"
+PMU_PERIOD_SOFTWARE_VARIABLE = "CRUCIBLE_PERF_PMU_PERIOD_SW"
+HOST_PROFILES_VARIABLE = "CRUCIBLE_HOST_PROFILE_DIR"
+CACHE_HOME_VARIABLE = "XDG_CACHE_HOME"
+HOME_VARIABLE = "HOME"
+# The most characters of the value of a directory variable.
+_DIRECTORY_CHARACTERS = 1024
+# The largest period that the record holds.
+_LARGEST_PERIOD = (1 << 64) - 1
+
+
+def directory_of(value: str | None) -> str | None:
+    """Return the checked path of the value of a directory variable, or None.
+
+    The path is absolute, holds no ".." part, has at most 1024 characters, and
+    loses its trailing slashes, so "/" stays "/".  An empty, relative or
+    longer value gives None, as the base directory specification of XDG asks
+    for a relative XDG_CACHE_HOME.  Complexity: linear in the value.
+    """
+    if not value or not value.startswith("/") or len(value) > _DIRECTORY_CHARACTERS:
+        return None
+    if ".." in value.split("/"):
+        return None
+    return value.rstrip("/") or "/"
+
+
+def host_profiles_of(environment: Mapping[str, str]) -> str | None:
+    """Return the directory of the host profiles of the environment, or None.
+
+    The directory is CRUCIBLE_HOST_PROFILE_DIR, else crucible/host-profiles
+    under XDG_CACHE_HOME, else under HOME/.cache, each a checked path of
+    directory_of.  The test launcher gives each test its own
+    CRUCIBLE_HOST_PROFILE_DIR, so no test reads the profile of the user.  The
+    base computes no path of the cache of a user, so this function is the one
+    place that does it for the vessel.
+    """
+    named = directory_of(environment.get(HOST_PROFILES_VARIABLE))
+    if named is not None:
+        return named
+    cache = directory_of(environment.get(CACHE_HOME_VARIABLE))
+    if cache is not None:
+        return os.path.join(cache, "crucible", "host-profiles")
+    home = directory_of(environment.get(HOME_VARIABLE))
+    if home is not None:
+        return os.path.join(home, ".cache", "crucible", "host-profiles")
+    return None
+
+
+def period_of(value: str | None) -> int:
+    """Return the sample period of the value of a PMU variable, or 0 for the period of the event.
+
+    A period is ASCII decimal digits of a number above zero that fits 64 bits.
+    A sign, another character, zero and an empty value give 0.
+    """
+    if not value or not value.isascii() or not value.isdigit():
+        return 0
+    period = int(value)
+    return period if period <= _LARGEST_PERIOD else 0
+
+
+def perf_reports_of(environment: Mapping[str, str]) -> PerfReports:
+    """Return the reports of the perf layer of the environment.
+
+    CRUCIBLE_PERF_VERBOSE that starts with 1 gives EACH_STEP, else
+    CRUCIBLE_PERF_QUIET that starts with 1 gives NONE, else FAILURES.
+    """
+    if environment.get(PERF_VERBOSE_VARIABLE, "").startswith("1"):
+        return PerfReports.EACH_STEP
+    if environment.get(PERF_QUIET_VARIABLE, "").startswith("1"):
+        return PerfReports.NONE
+    return PerfReports.FAILURES
+
+
+def configuration_of(environment: Mapping[str, str]) -> CrucibleConfiguration:
+    """Return the record of the configuration of a Vigil from the environment (CrucibleConfiguration of vessel_api.h).
+
+    The record holds the reports of the perf layer (perf_reports_of), the
+    PMU periods (period_of) and the directory of the host profiles
+    (host_profiles_of).  The record keeps the bytes of the path alive.
+    """
+    profiles = host_profiles_of(environment)
+    return CrucibleConfiguration(
+        version=ConfigurationLayout.VERSION,
+        size=ctypes.sizeof(CrucibleConfiguration),
+        perf_reports=perf_reports_of(environment),
+        pad0=0,
+        pmu_period_hardware=period_of(environment.get(PMU_PERIOD_HARDWARE_VARIABLE)),
+        pmu_period_dynamic=period_of(environment.get(PMU_PERIOD_DYNAMIC_VARIABLE)),
+        pmu_period_software=period_of(environment.get(PMU_PERIOD_SOFTWARE_VARIABLE)),
+        host_profiles=None if profiles is None else os.fsencode(profiles),
+    )
 
 
 class ReplayOutcome(enum.IntEnum):
@@ -1522,6 +1659,7 @@ MIRRORS: dict[str, type[ctypes.Structure]] = {
     "CrucibleStatus": CrucibleStatus,
     "CrucibleOpAddresses": CrucibleOpAddresses,
     "CrucibleSchemaPlan": CrucibleSchemaPlan,
+    "CrucibleConfiguration": CrucibleConfiguration,
     "CrucibleSession": CrucibleSession,
     "CrucibleExportResult": CrucibleExportResult,
     "CrucibleSchemaEntry": CrucibleSchemaEntry,
@@ -1542,6 +1680,8 @@ MIRRORED_CONSTANTS: dict[str, type[enum.IntEnum]] = {
     "CRUCIBLE_SESSION_OPTION_": SessionOption,
     "CRUCIBLE_SESSION_STEP_": SessionStep,
     "CRUCIBLE_REPLAY_": ReplayOutcome,
+    "CRUCIBLE_CONFIGURATION_": ConfigurationLayout,
+    "CRUCIBLE_PERF_REPORTS_": PerfReports,
 }
 
 # The library of an entry line of the layout table: an entry of vessel_api.h,
@@ -2067,7 +2207,8 @@ class _VesselLib:
     def create(self, eager_numerics: int) -> int:
         """Create a Vigil under the eager word of the attach, and return its handle.
 
-        The calling thread holds the Vigil.
+        The calling thread holds the Vigil.  The Vigil takes the configuration
+        of the environment of the process at this call (configuration_of).
 
         Args:
             eager_numerics: The eager word, as crucible_dispatch_eager_numerics gives it
@@ -2076,15 +2217,18 @@ class _VesselLib:
             The handle of the Vigil, a word that is not 0
 
         Raises:
-            ValueError: If the library refuses the word, which names a bit that EagerNumerics does not name
+            ValueError: If the library refuses the word, which names a bit that EagerNumerics does not name, or the
+                record of the configuration
             CrucibleWrongThreadError: If another thread holds a live Vigil of the process
             CrucibleFullError: If the process holds the most live Vigils
         """
         handle = ctypes.c_uint64(0)
-        result = self._lib.crucible_create(eager_numerics, ctypes.byref(handle))
+        configuration = configuration_of(os.environ)
+        result = self._lib.crucible_create(eager_numerics, ctypes.byref(configuration), ctypes.byref(handle))
         if result == HandleStatus.REFUSED:
-            raise ValueError(f"crucible_create refuses the eager word {eager_numerics:#x}: it names a bit that "
-                             f"EagerNumerics of crucible/NumericalRecipe.h does not name")
+            raise ValueError(f"crucible_create refuses the eager word {eager_numerics:#x} or the record of the "
+                             f"configuration: the word names a bit that EagerNumerics of crucible/NumericalRecipe.h "
+                             f"does not name, or the record breaks the rule of CrucibleConfiguration of vessel_api.h")
         check_handle_status(result, "crucible_create")
         return handle.value
 
@@ -2399,7 +2543,8 @@ class _DispatchLib:
             ValueError: If the context of PyTorch gives a float32 matmul
                 precision that the vessel does not name
         """
-        session = CrucibleSession(options=options)
+        # The block keeps a reference to the record, so the record lives as long as the block.
+        session = CrucibleSession(options=options, configuration=ctypes.pointer(configuration_of(os.environ)))
         status = self._lib.crucible_dispatch_open_session(ctypes.byref(session))
         self._check(status, f"crucible_dispatch_open_session (the step {SessionStep(session.step).name})")
         return session

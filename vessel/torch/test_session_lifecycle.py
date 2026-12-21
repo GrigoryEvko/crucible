@@ -46,6 +46,7 @@ CHILD_SECONDS = 600
 # the background thread.
 PRELUDE = """
 import ctypes
+import os
 import sys
 import threading
 sys.path.insert(0, sys.argv[1])
@@ -53,7 +54,7 @@ import torch
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
 from crucible_native import (CrucibleNative, CrucibleSession, CrucibleStaleHandleError, HandleStatus, SessionOption,
-                             SessionStep, TlsMode, _DispatchLib, _VesselLib)
+                             SessionStep, TlsMode, _DispatchLib, _VesselLib, configuration_of)
 
 def give_loop(ctx):
     source = torch.ones(16)
@@ -108,7 +109,8 @@ held = dispatch.open_session(0)
 seen = {}
 
 def open_on_a_thread():
-    session = CrucibleSession(handle=7, options=SessionOption.RECORD)
+    session = CrucibleSession(handle=7, options=SessionOption.RECORD,
+                              configuration=ctypes.pointer(configuration_of(os.environ)))
     seen["status"] = dispatch._lib.crucible_dispatch_open_session(ctypes.byref(session))
     seen["step"] = session.step
     seen["handle"] = session.handle

@@ -18,10 +18,14 @@
 // after the end of the Vigil.  So a second close, after a close that stopped
 // at the end, does only the step that is left.
 //
+// The create takes the block, and it gives the record of the configuration
+// of the block to the library, which refuses a null record and a record
+// that breaks its rule (CrucibleConfiguration of vessel_api.h).
+//
 // Steps is a type with these members, each noexcept, and each status a
 // CRUCIBLE_HANDLE_* code:
 //   uint32_t read_eager_numerics(uint32_t& eager)
-//   uint32_t create(uint32_t eager, CrucibleHandle& handle)
+//   uint32_t create(uint32_t eager, const CrucibleSession& session, CrucibleHandle& handle)
 //   uint32_t set_record_mode()
 //   uint32_t set_context(CrucibleHandle handle)
 //   void     clear_tls()
@@ -63,7 +67,7 @@ template <class Steps>
     const uint32_t eager_status = steps.read_eager_numerics(eager);
     if (eager_status != CRUCIBLE_HANDLE_LIVE) return fail(CRUCIBLE_SESSION_STEP_EAGER_NUMERICS, eager_status);
     CrucibleHandle handle = 0;
-    const uint32_t create_status = steps.create(eager, handle);
+    const uint32_t create_status = steps.create(eager, session, handle);
     if (create_status != CRUCIBLE_HANDLE_LIVE) return fail(CRUCIBLE_SESSION_STEP_CREATE, create_status);
 
     const auto undo = [&steps, handle]() noexcept {

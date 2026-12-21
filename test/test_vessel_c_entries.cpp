@@ -100,6 +100,87 @@ struct CallerBytes {
     return crucible::load_trace(kTest, roots.ref(), ::fixy::absolute_path(CRUCIBLE_EXPORT_FILE)).is_ok();
 }
 
+// A case of the record of the configuration (CrucibleConfiguration of
+// vessel_api.h): the words of the record, the path of its host profiles, the
+// status that the create of the record gives, and the label of the case.  A
+// case of the defaults holds the reports FAILURES, the period of each event
+// and the empty path, which names no directory, and it gives a Vigil.  The
+// record of the defaults of create_vigil holds a null path.
+struct RecordCase {
+    uint32_t version = CRUCIBLE_CONFIGURATION_VERSION;
+    uint32_t size = uint32_t{sizeof(CrucibleConfiguration)};
+    uint32_t perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES;
+    uint32_t pad0 = 0;
+    uint64_t pmu_period_hardware = 0;
+    ::fixy::CText host_profiles{""};
+    uint32_t expected = CRUCIBLE_HANDLE_LIVE;
+    ::fixy::TextView label{"the record of the defaults, with the empty path, gives a Vigil"};
+};
+
+// The bytes of a path one character past the bound of 4096 characters of the
+// create, with its zero.
+constexpr std::size_t kLongPathBytes = 4103;
+
+// A path of 4101 characters, one past the bound of the create, and its zero
+// as its last character, so the view of the text is a C text.
+[[nodiscard]] ::fixy::FixedText<kLongPathBytes> long_path_text() noexcept {
+    ::fixy::FixedText<kLongPathBytes> path{};
+    path.append('/').expect("one character fits");
+    while (path.size() < kLongPathBytes - 1) {
+        path.append('p').expect("the long path fits its text");
+    }
+    path.append('\0').expect("the zero fits the text");
+    return path;
+}
+
+// The cases of the record of the configuration: each case breaks one rule of
+// the record, or keeps each rule.  long_path is the C text of a path past the
+// bound of the create.  The create refuses another version or size, a
+// reports value past EACH_STEP, a pad word that is not zero, and a path that
+// is relative, holds a ".." part or passes 4096 characters.  It gives a Vigil
+// for an empty path, an absolute path, a period and each reports value.
+[[nodiscard]] ::fixy::FixedArray<RecordCase, 10> record_cases(::fixy::CText long_path) noexcept {
+    constexpr uint32_t kRefusedStatus = CRUCIBLE_HANDLE_REFUSED;
+    return ::fixy::FixedArray<RecordCase, 10>{
+        RecordCase{.version = 2, .expected = kRefusedStatus, .label = "a record of another version is refused"},
+        RecordCase{.size = 40, .expected = kRefusedStatus, .label = "a record of another size is refused"},
+        RecordCase{.perf_reports = 3, .expected = kRefusedStatus, .label = "a reports value past EACH_STEP is refused"},
+        RecordCase{.pad0 = 1, .expected = kRefusedStatus, .label = "a pad word that is not zero is refused"},
+        RecordCase{.host_profiles = ::fixy::CText{"relative/profiles"},
+                   .expected = kRefusedStatus,
+                   .label = "a relative path of the host profiles is refused"},
+        RecordCase{.host_profiles = ::fixy::CText{"/tmp/../profiles"},
+                   .expected = kRefusedStatus,
+                   .label = "a path of the host profiles with a .. part is refused"},
+        RecordCase{.host_profiles = long_path,
+                   .expected = kRefusedStatus,
+                   .label = "a path of the host profiles past 4096 characters is refused"},
+        RecordCase{.perf_reports = CRUCIBLE_PERF_REPORTS_NONE,
+                   .pmu_period_hardware = 20000,
+                   .host_profiles = ::fixy::CText{CRUCIBLE_EXPORT_DIRECTORY},
+                   .label = "a record with an absolute path, the reports NONE and a period gives a Vigil"},
+        RecordCase{.perf_reports = CRUCIBLE_PERF_REPORTS_EACH_STEP,
+                   .label = "a record with the reports EACH_STEP gives a Vigil"},
+        RecordCase{},
+    };
+}
+
+// The end of one create: its status, the handle that it wrote, and the
+// status of the destroy of that handle.
+struct CreateOutcome {
+    uint32_t status = CRUCIBLE_HANDLE_REFUSED;
+    CrucibleHandle handle = 0;
+    uint32_t destroyed = CRUCIBLE_HANDLE_REFUSED;
+};
+
+// Whether a create gave the status that a case expects: a LIVE create wrote a
+// handle that the destroy ended, and each other create wrote no handle.
+[[nodiscard]] constexpr bool is_create_as_expected(uint32_t expected, CreateOutcome const& outcome) noexcept {
+    if (outcome.status != expected) return false;
+    if (outcome.status == CRUCIBLE_HANDLE_LIVE) return outcome.handle != 0 && outcome.destroyed == CRUCIBLE_HANDLE_LIVE;
+    return outcome.handle == 0;
+}
+
 // The C entries take and give the raw pointers of the C interface, and a
 // CrucibleMeta holds C arrays and a pointer, so each call of an entry and each
 // write of a record is in an ABI region.
@@ -167,12 +248,51 @@ template <class Element, std::size_t Count, class Entry>
 // The value of an entry whose status is not LIVE, in the helpers below.
 constexpr uint32_t kRefused = UINT32_MAX;
 
-// The handle of a new Vigil for the eager word 0, or 0 when the create gives
-// another status than LIVE.
+// The record of the configuration of the defaults: the reports FAILURES, the
+// period of each event and no directory of the host profiles.
+constexpr CrucibleConfiguration kDefaultConfiguration{
+    .version = CRUCIBLE_CONFIGURATION_VERSION,
+    .size = sizeof(CrucibleConfiguration),
+    .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
+    .pad0 = 0,
+    .pmu_period_hardware = 0,
+    .pmu_period_dynamic = 0,
+    .pmu_period_software = 0,
+    .host_profiles = nullptr,
+};
+
+// The handle of a new Vigil for the eager word 0 and the configuration of
+// the defaults, or 0 when the create gives another status than LIVE.
 [[nodiscard]] CrucibleHandle create_vigil() noexcept {
     CrucibleHandle handle = 0;
-    return crucible_create(0, &handle) == CRUCIBLE_HANDLE_LIVE ? handle : 0;
+    return crucible_create(0, &kDefaultConfiguration, &handle) == CRUCIBLE_HANDLE_LIVE ? handle : 0;
 }
+
+// One create with the record, and the destroy of the handle that it wrote.
+// The destroy of the handle 0 of a refused create ends no Vigil.
+[[nodiscard]] CreateOutcome create_of(CrucibleConfiguration const* record) noexcept {
+    CrucibleHandle handle = 0;
+    uint32_t const status = crucible_create(0, record, &handle);
+    return CreateOutcome{.status = status, .handle = handle, .destroyed = crucible_destroy(handle)};
+}
+
+// One create with the record of the case (record_cases).
+[[nodiscard]] CreateOutcome create_of_case(RecordCase const& item) noexcept {
+    CrucibleConfiguration const record{
+        .version = item.version,
+        .size = item.size,
+        .perf_reports = item.perf_reports,
+        .pad0 = item.pad0,
+        .pmu_period_hardware = item.pmu_period_hardware,
+        .pmu_period_dynamic = 0,
+        .pmu_period_software = 0,
+        .host_profiles = ::foundation::core::foreign_c_str(item.host_profiles),
+    };
+    return create_of(&record);
+}
+
+// One create with no record.
+[[nodiscard]] CreateOutcome create_of_no_record() noexcept { return create_of(nullptr); }
 
 // The count that crucible_active_region_slots writes, or kRefused.
 [[nodiscard]] uint32_t slots_of(CrucibleHandle handle, CrucibleSlot* out, uint32_t capacity) noexcept {
@@ -647,8 +767,9 @@ void test_pairs_with_no_region() {
 // the process and a second destroy freed the Vigil two times.
 void test_stale_handles() {
     CrucibleHandle out_handle = 0;
-    EXPECT(crucible_create(0, nullptr) == CRUCIBLE_HANDLE_REFUSED, "a create with no out pointer is refused");
-    EXPECT(crucible_create(1U << 5, &out_handle) == CRUCIBLE_HANDLE_REFUSED && out_handle == 0,
+    EXPECT(crucible_create(0, &kDefaultConfiguration, nullptr) == CRUCIBLE_HANDLE_REFUSED,
+           "a create with no out pointer is refused");
+    EXPECT(crucible_create(1U << 5, &kDefaultConfiguration, &out_handle) == CRUCIBLE_HANDLE_REFUSED && out_handle == 0,
            "a create of an eager word that EagerNumerics does not name is refused, and writes no handle");
     const CrucibleHandle handle = create_vigil();
     EXPECT(handle != 0, "crucible_create gives a handle for the eager word 0");
@@ -717,9 +838,24 @@ void test_pairs_with_a_region() {
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
+// The create takes the record of the configuration of the Vigil, and it
+// refuses a null record and each record that breaks its rule
+// (record_cases).  A refused create writes no handle and makes no Vigil.
+void test_create_takes_the_record_of_the_configuration() {
+    EXPECT(is_create_as_expected(CRUCIBLE_HANDLE_REFUSED, create_of_no_record()),
+           "a create with no record of the configuration is refused");
+    ::fixy::FixedText<kLongPathBytes> const path = long_path_text();
+    ::fixy::CText const long_path = ::fixy::mint_c_text(path.view()).expect("the long path ends with its zero");
+    ::fixy::FixedArray<RecordCase, 10> const cases = record_cases(long_path);
+    for (RecordCase const& item : cases.view()) {
+        EXPECT(is_create_as_expected(item.expected, create_of_case(item)), item.label);
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_create_takes_the_record_of_the_configuration();
     test_pairs_with_no_region();
     test_stale_handles();
     test_pairs_with_a_region();

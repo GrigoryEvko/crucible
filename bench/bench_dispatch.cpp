@@ -128,6 +128,20 @@ constexpr ::fixy::FixedArray<ShapeHash, NUM_OPS> SHAPE{
     ShapeHash{0x204}, ShapeHash{0x205}, ShapeHash{0x206}, ShapeHash{0x207},
 };
 
+// The record of the configuration that the bench gives the C entry
+// crucible_create: the reports FAILURES, the period of each event and no
+// directory of the host profiles (CrucibleConfiguration of vessel_api.h).
+constexpr CrucibleConfiguration kEntryConfiguration{
+    .version = CRUCIBLE_CONFIGURATION_VERSION,
+    .size = sizeof(CrucibleConfiguration),
+    .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
+    .pad0 = 0,
+    .pmu_period_hardware = 0,
+    .pmu_period_dynamic = 0,
+    .pmu_period_software = 0,
+    .host_profiles = nullptr,
+};
+
 // The position of an op in the cycle of the NUM_OPS ops.
 using OpSlot = ::fixy::Index<NUM_OPS>;
 
@@ -793,8 +807,9 @@ int main() {
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[bench-calls-entries]: the bench calls the C entries of the vessel with the arrays of a caller")
         CrucibleHandle handle = 0;
         // The Vigil of the handle starts its pipeline on the core of slot 1, as make_vigil does.
-        CRUCIBLE_BENCH_CHECK(bench::run_on_cores(pipeline_cores, [&handle] { return crucible_create(0, &handle); })
-                             == CRUCIBLE_HANDLE_LIVE);
+        CRUCIBLE_BENCH_CHECK(
+            bench::run_on_cores(pipeline_cores, [&handle] { return crucible_create(0, &kEntryConfiguration, &handle); })
+            == CRUCIBLE_HANDLE_LIVE);
         ::fixy::FixedArray<CrucibleMeta, 2> records{};
         for (::fixy::Index<2> position : ::fixy::FixedArray<CrucibleMeta, 2>::indices()) {
             CrucibleMeta record{};

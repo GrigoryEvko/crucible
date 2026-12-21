@@ -240,18 +240,99 @@ template <class Body>
     return CRUCIBLE_HANDLE_LIVE;
 }
 
-// A new Vigil of the eager word in the table of the handles, built through
-// the init context of the session, and its handle, or the refusal of the
-// admit of the table, which ends the new Vigil.  CreateRefusal holds the
-// CRUCIBLE_HANDLE_* status of a refusal.
+// The parts of a Vigil::Config that a record of the configuration gives
+// (CrucibleConfiguration of vessel_api.h, and configured_parts_of below).
+struct ConfiguredParts {
+    ::fixy::Option<::fixy::topology::ProfileDirectory> host_profiles{};
+    crucible::perf::LoadOptions perf{};
+};
+
+// The reports of the perf layer of the reports word of a record, or no value
+// for a word past CRUCIBLE_PERF_REPORTS_EACH_STEP.
+[[nodiscard]] static ::fixy::Option<crucible::perf::LoadReports> reports_of(uint32_t word) noexcept {
+    using Reports = ::fixy::Option<crucible::perf::LoadReports>;
+    switch (word) {
+        case CRUCIBLE_PERF_REPORTS_NONE:
+            return Reports::some(crucible::perf::LoadReports::none);
+        case CRUCIBLE_PERF_REPORTS_FAILURES:
+            return Reports::some(crucible::perf::LoadReports::failures);
+        case CRUCIBLE_PERF_REPORTS_EACH_STEP:
+            return Reports::some(crucible::perf::LoadReports::each_step);
+        default:
+            return ::fixy::none;
+    }
+}
+
+// The sample period of the period word of a record, or no value for 0, the
+// period of the event.
+[[nodiscard]] static ::fixy::Option<::foundation::core::NonZeroCount> period_of(uint64_t word) noexcept {
+    return ::foundation::core::NonZeroCount::check(::fixy::ElementCount{word});
+}
+
+// The words of a record of the configuration that a C caller gives, and the
+// foreign text of its path of the host profiles, which is no value for a null
+// path (configuration_words_of reads them).
+struct ConfigurationWords {
+    uint32_t version = 0;
+    uint32_t size = 0;
+    uint32_t perf_reports = 0;
+    uint32_t pad0 = 0;
+    uint64_t pmu_period_hardware = 0;
+    uint64_t pmu_period_dynamic = 0;
+    uint64_t pmu_period_software = 0;
+    ::fixy::Option<::fixy::ForeignText> host_profiles{};
+};
+
+// The parts of the words of a record, or no value for no words and for a
+// record that breaks its rule (CrucibleConfiguration of vessel_api.h).  The
+// path checks of the base refuse a relative path and a ".." part, and a null
+// path and an empty path name no directory.
+[[nodiscard]] static ::fixy::Option<ConfiguredParts>
+configured_parts_of(::fixy::Option<ConfigurationWords> given) noexcept {
+    using Parts = ::fixy::Option<ConfiguredParts>;
+    CRUCIBLE_LET_ELSE(words, std::move(given), ::fixy::none);
+    const bool is_known_record = words.version == CRUCIBLE_CONFIGURATION_VERSION
+                              && words.size == sizeof(CrucibleConfiguration) && words.pad0 == 0;
+    if (!is_known_record) return ::fixy::none;
+    CRUCIBLE_LET_ELSE(reports, reports_of(words.perf_reports), ::fixy::none);
+    ConfiguredParts parts{};
+    parts.perf.reports = reports;
+    parts.perf.pmu_periods = crucible::perf::PmuPeriods{
+        .hardware = period_of(words.pmu_period_hardware),
+        .dynamic = period_of(words.pmu_period_dynamic),
+        .software = period_of(words.pmu_period_software),
+    };
+    return words.host_profiles.match(
+        [&parts](::fixy::ForeignText const& characters) noexcept -> Parts {
+            if (characters.characters().size() == 0) return Parts::some(std::move(parts));
+            return ::fixy::sanitize_absolute_path(::fixy::mint_tagged<::fixy::tags::source::External>(characters))
+                .ok()
+                .match(
+                    [&parts](::fixy::AbsolutePath path) noexcept -> Parts {
+                        ::fixy::topology::ProfileDirectory directory{};
+                        if (directory.append(path.value().c_text().view()).is_err()) return ::fixy::none;
+                        parts.host_profiles = ::fixy::Option<::fixy::topology::ProfileDirectory>::some(directory);
+                        return Parts::some(std::move(parts));
+                    },
+                    [] noexcept -> Parts { return ::fixy::none; });
+        },
+        [&parts]() noexcept { return Parts::some(std::move(parts)); });
+}
+
+// A new Vigil of the eager word and of the parts of the configuration in the
+// table of the handles, built through the init context of the session, and
+// its handle, or the refusal of the admit of the table, which ends the new
+// Vigil.  CreateRefusal holds the CRUCIBLE_HANDLE_* status of a refusal.
 struct CreateRefusal {
     uint32_t status = CRUCIBLE_HANDLE_REFUSED;
 };
 [[nodiscard]] static ::fixy::Result<CrucibleHandle, CreateRefusal>
-create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager) noexcept {
+create_vigil(::fixy::InitLoadCtx const& init, crucible::EagerNumerics eager, ConfiguredParts&& parts) noexcept {
     using Created = ::fixy::Result<CrucibleHandle, CreateRefusal>;
     crucible::Vigil::Config config{};
     config.eager = eager;
+    config.host_profiles = std::move(parts.host_profiles);
+    config.perf = parts.perf;
     // The mint builds the Vigil in the storage of its Box.
     ::fixy::Box<crucible::Vigil> vigil = ::fixy::mint_box_built<crucible::Vigil>(
         init.cap().alloc, [&init, &config]() noexcept { return crucible::mint_vigil(init, std::move(config)); });
@@ -367,23 +448,51 @@ template <crucible::SlotSide Side>
 // too.  crucible_export_crtrace() writes the union of the two tables, and
 // crucible_schema_name() reads through both.
 
+// The bound of the path of the directory of the host profiles of a record of
+// the configuration, in characters before its zero: PATH_MAX of Linux.
+constexpr ::fixy::ElementCount kHostProfilesCharacters{4096};
+
+// The words of the record at configuration, or no value for a null record
+// and a path that passes the bound.  The door of a foreign C text reads the
+// path with a bound of kHostProfilesCharacters characters and then the zero.
+// configured_parts_of checks the words outside this region.
+[[nodiscard]] static ::fixy::Option<ConfigurationWords>
+configuration_words_of(const CrucibleConfiguration* configuration) noexcept {
+    CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(configuration, 1), ::fixy::none);
+    CRUCIBLE_LET_ELSE(path, ::fixy::mint_foreign_c_text(checked.value()->host_profiles, kHostProfilesCharacters),
+                      ::fixy::none);
+    return ::fixy::Option<ConfigurationWords>::some(ConfigurationWords{
+        .version = checked.value()->version,
+        .size = checked.value()->size,
+        .perf_reports = checked.value()->perf_reports,
+        .pad0 = checked.value()->pad0,
+        .pmu_period_hardware = checked.value()->pmu_period_hardware,
+        .pmu_period_dynamic = checked.value()->pmu_period_dynamic,
+        .pmu_period_software = checked.value()->pmu_period_software,
+        .host_profiles = path,
+    });
+}
+
 // ── C API implementation ─────────────────────────────────────────────
 
 extern "C" {
 
 uint64_t crucible_layout_digest(void) noexcept { return crucible::vessel::library_layout_digest(); }
 
-// A new Vigil (create_refusal_of, create_vigil), whose handle goes to out.
-// The create runs at the start of a session, so it opens the init door one
-// time, after the checks.
-uint32_t crucible_create(uint32_t eager_numerics, CrucibleHandle* out) noexcept {
+// A new Vigil of the configuration (configuration_words_of,
+// configured_parts_of, create_refusal_of,
+// create_vigil), whose handle goes to out.  The create runs at the start of a
+// session, so it opens the init door one time, after the checks.
+uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* configuration,
+                         CrucibleHandle* out) noexcept {
     CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
     CrucibleHandle* const target = checked.value();
+    CRUCIBLE_LET_ELSE(parts, configured_parts_of(configuration_words_of(configuration)), CRUCIBLE_HANDLE_REFUSED);
     const crucible::EagerNumerics eager{.bits = eager_numerics};
     const uint32_t checked_status = create_refusal_of(eager);
     if (checked_status != CRUCIBLE_HANDLE_LIVE) return checked_status;
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
-    return create_vigil(init, eager)
+    return create_vigil(init, eager, std::move(parts))
         .match(
             [target](CrucibleHandle handle) noexcept -> uint32_t {
                 *target = handle;

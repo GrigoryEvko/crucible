@@ -199,6 +199,7 @@ int main() {
     write_struct<CrucibleStatus>("CrucibleStatus");
     write_struct<CrucibleOpAddresses>("CrucibleOpAddresses");
     write_struct<CrucibleSchemaPlan>("CrucibleSchemaPlan");
+    write_struct<CrucibleConfiguration>("CrucibleConfiguration");
     write_struct<CrucibleSession>("CrucibleSession");
     write_struct<CrucibleExportResult>("CrucibleExportResult");
     write_struct<CrucibleSchemaEntry>("CrucibleSchemaEntry");
@@ -213,6 +214,8 @@ int main() {
     write_constants<CRUCIBLE_OP_TRAIT_MUTABLE>();
     write_constants<CRUCIBLE_SESSION_OPTION_RECORD>();
     write_constants<CRUCIBLE_SESSION_STEP_DONE>();
+    write_constants<CRUCIBLE_CONFIGURATION_VERSION>();
+    write_constants<CRUCIBLE_PERF_REPORTS_NONE>();
     write_constants<CRUCIBLE_REPLAY_DONE>();
     write_entries();
     return 0;

@@ -32,6 +32,20 @@ constexpr uint32_t kEagerWord = 4;
 // not write.
 constexpr uint8_t kUnwrittenStep = 9;
 
+// The record of the configuration of each block of the test.  The create of
+// the steps makes a Vigil only for this record, so a case reads that the open
+// gives the record of its block to the create.
+constexpr CrucibleConfiguration kConfiguration{
+    .version = CRUCIBLE_CONFIGURATION_VERSION,
+    .size = sizeof(CrucibleConfiguration),
+    .perf_reports = CRUCIBLE_PERF_REPORTS_FAILURES,
+    .pad0 = 0,
+    .pmu_period_hardware = 0,
+    .pmu_period_dynamic = 0,
+    .pmu_period_software = 0,
+    .host_profiles = nullptr,
+};
+
 // The steps of a session in the test.  Each step changes a count of the live
 // resources.  The step of the open at fail_at, and the step of the close at
 // close_fail_at, give refusal and change nothing.
@@ -51,9 +65,9 @@ struct CountingSteps {
         if (status == CRUCIBLE_HANDLE_LIVE) eager = kEagerWord;
         return status;
     }
-    [[nodiscard]] uint32_t create(uint32_t eager, CrucibleHandle& handle) noexcept {
+    [[nodiscard]] uint32_t create(uint32_t eager, const CrucibleSession& session, CrucibleHandle& handle) noexcept {
         const uint32_t status = status_of(CRUCIBLE_SESSION_STEP_CREATE, fail_at);
-        if (status == CRUCIBLE_HANDLE_LIVE && eager == kEagerWord) {
+        if (status == CRUCIBLE_HANDLE_LIVE && eager == kEagerWord && session.configuration == &kConfiguration) {
             ++live_vigils;
             handle = kHandle;
         }
@@ -84,8 +98,12 @@ struct CountingSteps {
 
 // A block with each option, and a step that no entry writes.
 [[nodiscard]] CrucibleSession full_session() noexcept {
-    return CrucibleSession{
-        .handle = 0, .eager_numerics = 0, .options = CRUCIBLE_SESSION_OPTION_RECORD, .step = kUnwrittenStep, .pad0 = 0};
+    return CrucibleSession{.handle = 0,
+                           .eager_numerics = 0,
+                           .options = CRUCIBLE_SESSION_OPTION_RECORD,
+                           .step = kUnwrittenStep,
+                           .pad0 = 0,
+                           .configuration = &kConfiguration};
 }
 
 // Each step of the open fails in turn.  The open gives the status of that
@@ -126,7 +144,12 @@ void test_open_then_close_ends_each_resource() {
 // sets no TLS state.
 void test_open_with_no_option_only_creates() {
     CountingSteps steps{};
-    CrucibleSession session{.handle = 0, .eager_numerics = 0, .options = 0, .step = kUnwrittenStep, .pad0 = 0};
+    CrucibleSession session{.handle = 0,
+                            .eager_numerics = 0,
+                            .options = 0,
+                            .step = kUnwrittenStep,
+                            .pad0 = 0,
+                            .configuration = &kConfiguration};
     CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::open_session(steps, session) == CRUCIBLE_HANDLE_LIVE);
     CRUCIBLE_TEST_ASSERT(kTest, session.handle == kHandle && steps.live_vigils == 1);
     CRUCIBLE_TEST_ASSERT(kTest, !steps.is_mode_set && !steps.is_context_set);

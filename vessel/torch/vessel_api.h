@@ -237,6 +237,54 @@ typedef struct {
 // guard.  A constant return.
 CRUCIBLE_VESSEL_API uint64_t crucible_layout_digest(void) CRUCIBLE_VESSEL_NOEXCEPT;
 
+// ── Configuration ────────────────────────────────────────────────────
+
+// The version of the layout of CrucibleConfiguration.
+enum {
+    CRUCIBLE_CONFIGURATION_VERSION = 1
+};
+
+// The lines that a load of the perf layer reports
+// (CrucibleConfiguration.perf_reports).
+enum {
+    // No line.
+    CRUCIBLE_PERF_REPORTS_NONE = 0,
+    // A line for each facade that does not come up.
+    CRUCIBLE_PERF_REPORTS_FAILURES = 1,
+    // The lines of FAILURES, a line for each step of a load, and the log of
+    // libbpf.
+    CRUCIBLE_PERF_REPORTS_EACH_STEP = 2
+};
+
+// The configuration of one Vigil, which the caller gives at each create: the
+// reports of the perf layer, the sample periods of the PMU events and the
+// directory of the host profiles.  Python reads them from the environment of
+// the process, and the library reads no environment.
+//   version              CRUCIBLE_CONFIGURATION_VERSION
+//   size                 sizeof(CrucibleConfiguration)
+//   perf_reports         a CRUCIBLE_PERF_REPORTS_* value
+//   pmu_period_hardware, pmu_period_dynamic, pmu_period_software
+//                        the sample period of each class of PMU event, or 0
+//                        for the period of the event
+//   host_profiles        the absolute path of the directory of the host
+//                        profiles, with its zero, or null or an empty text for
+//                        no directory.  The first Vigil of the process reads
+//                        the profile of its host there, and with no directory
+//                        it reads no profile
+// A record with another version or size, a reports value past EACH_STEP, a pad
+// word that is not zero, and a path that is not absolute, holds a ".." part or
+// has more than 4096 characters break the rule of the record.
+typedef struct {
+    uint32_t version;
+    uint32_t size;
+    uint32_t perf_reports;
+    uint32_t pad0;  // zero
+    uint64_t pmu_period_hardware;
+    uint64_t pmu_period_dynamic;
+    uint64_t pmu_period_software;
+    const char* host_profiles;
+} CrucibleConfiguration;
+
 // ── Lifecycle ────────────────────────────────────────────────────────
 
 // Makes a Vigil, starts its background thread, and writes its handle to out.
@@ -245,13 +293,16 @@ CRUCIBLE_VESSEL_API uint64_t crucible_layout_digest(void) CRUCIBLE_VESSEL_NOEXCE
 // matmul (0 highest, 1 high, 2 medium), bit 2 TF32 for a cuBLAS matmul, bit 3
 // TF32 for a cuDNN convolution, bit 4 the flush of denormal floats.  The Vigil
 // records each region under this word.  A word with another bit, or with the
-// precision 3, gives REFUSED.
+// precision 3, gives REFUSED.  configuration: the record of the configuration
+// of the Vigil.  A null record, and a record that breaks its rule
+// (CrucibleConfiguration), give REFUSED.
 // The calling thread holds the Vigil: it is the producer thread of each op of
 // the Vigil.  Each live Vigil of the process has one producer thread, so a
 // create on a second thread, while a Vigil of another thread lives, gives
 // WRONG_THREAD.  With CRUCIBLE_VIGIL_SLOTS live Vigils, the call gives FULL,
 // and so does a process whose free slots all retired.
-CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
+CRUCIBLE_VESSEL_API uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* configuration,
+                                             CrucibleHandle* out) CRUCIBLE_VESSEL_NOEXCEPT;
 
 // Ends the Vigil of the handle, and joins its background thread.  The handle
 // is then stale, also for a second call.  BUSY while an op of the Vigil runs
@@ -401,16 +452,19 @@ enum {
 
 // One session of a Vigil, for crucible_dispatch_open_session and
 // crucible_dispatch_close_session.  The caller gives options, a set of
-// CRUCIBLE_SESSION_OPTION_* bits, and keeps the block from the open to the
-// close.  The open writes handle, eager_numerics and step.  The close reads
-// handle and options, and it writes step, and handle 0 when the Vigil ended.
-// The pad word is zero.
+// CRUCIBLE_SESSION_OPTION_* bits, and the record of the configuration of the
+// Vigil, and it keeps the block from the open to the close.  The open reads
+// the record for the create of the Vigil (crucible_create), and it writes
+// handle, eager_numerics and step.  The close reads handle and options, and it
+// writes step, and handle 0 when the Vigil ended.  The close does not read the
+// record.  The pad word is zero.
 typedef struct {
     CrucibleHandle handle;
     uint32_t eager_numerics;
     uint8_t options;
     uint8_t step;
     uint16_t pad0;
+    const CrucibleConfiguration* configuration;
 } CrucibleSession;
 
 // The outcome of a replay of a region (replay_api.h and the replay module).
