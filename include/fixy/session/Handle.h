@@ -141,8 +141,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <meta>
 #include <new>
 #include <type_traits>
@@ -276,106 +274,76 @@ consteval std::string_view next_method_hint() noexcept {
 // the watch keeps it, in the place of the site of a handle that names none.
 // A handle that a step built names no site (SessionHandleBase::step_origin_),
 // and a handle of a session that the watch does not track has no record.
-//
-// One write gives the two forms: a precision of zero prints no digit of the
-// line when no site is known.
 [[gnu::cold, gnu::noinline]] inline void report_site_of_the_mint(watch::endpoint_id endpoint) noexcept {
     const watch::record_site minted = watch::site_of(endpoint);
     const ::foundation::core::TextView file =
         minted.file.match([](::foundation::core::StaticText text) noexcept { return text.view(); },
                           []() noexcept { return ::foundation::core::TextView{}; });
-    const bool is_known = file.size() != 0;
-    std::fprintf(stderr, "  Construction at:  %.*s%s%.*u%s\n", static_cast<int>(file.size()),
-                 is_known ? ::foundation::core::detail::text_first_(file) : "",
-                 is_known ? ":"
-                          : "no site is known: the handle names none, and the watch keeps no record of its session",
-                 is_known ? 1 : 0, is_known ? static_cast<unsigned>(minted.line) : 0U,
-                 is_known ? ", the mint of the session" : "");
+    if (file.size() == 0) {
+        ::foundation::core::report(::foundation::core::Sink::Err,
+                                   "  built at: no site is known: the handle names none, and the watch keeps no "
+                                   "record of its session\n");
+        return;
+    }
+    ::foundation::core::report(::foundation::core::Sink::Err, "  built at: {}:{}, the mint of the session\n", file,
+                               minted.line);
 }
 
 // The destructor's diagnostic for a dropped protocol.  It is outlined
 // and cold, so the destructor of a handle holds one branch and one call.
+// Each line of a detail goes to the standard error, and the end goes through
+// fatal of the base.
 [[noreturn, gnu::cold, gnu::noinline]] inline void
-report_dropped_protocol(std::string_view wrapper, std::string_view full_type, std::string_view protocol,
-                        std::string_view hint, HandleSite site, watch::endpoint_id endpoint,
-                        AbandonAction action) noexcept {
+report_dropped_protocol(::foundation::core::TextView wrapper, ::foundation::core::TextView full_type,
+                        ::foundation::core::TextView protocol, ::foundation::core::TextView hint, HandleSite site,
+                        watch::endpoint_id endpoint, AbandonAction action) noexcept {
+    namespace core = ::foundation::core;
     // A handle that a step built names no site, so its file is empty.
-    const ::foundation::core::TextView file = site.file();
-    const bool is_known = file.size() != 0;
-
-    std::fprintf(stderr,
-                 "\n"
-                 "═════════════════════════════════════════════════════════════════════\n"
-                 "fixy::session: ABANDONMENT DETECTED (non-terminal handle)\n"
-                 "═════════════════════════════════════════════════════════════════════\n"
-                 "  Wrapper class:    %.*s\n",
-                 static_cast<int>(wrapper.size()), wrapper.data());
-    if (!full_type.empty()) {
-        std::fprintf(stderr, "  Full handle type: %.*s\n", static_cast<int>(full_type.size()), full_type.data());
+    const core::TextView file = site.file();
+    core::report(core::Sink::Err, "fixy::session: abandonment of a handle that owes its protocol\n");
+    core::report(core::Sink::Err, "  wrapper class: {}\n", wrapper);
+    if (full_type.size() != 0) {
+        core::report(core::Sink::Err, "  full handle type: {}\n", full_type);
     }
-    std::fprintf(stderr, "  Protocol head:    %.*s\n", static_cast<int>(protocol.size()), protocol.data());
-    if (is_known) {
-        std::fprintf(stderr, "  Construction at:  %.*s:%u\n", static_cast<int>(file.size()),
-                     ::foundation::core::detail::text_first_(file), site.line());
+    core::report(core::Sink::Err, "  protocol head: {}\n", protocol);
+    if (file.size() != 0) {
+        core::report(core::Sink::Err, "  built at: {}:{}\n", file, site.line());
     } else {
         report_site_of_the_mint(endpoint);
     }
     if (action == AbandonAction::Cancel) {
-        std::fprintf(stderr, "  Policy:           check::Cancel, but no class sent the cancellation.  A decorator\n"
-                             "                    must mark itself consumed so that its inner handle cancels.\n");
+        core::report(core::Sink::Err, "  policy: check::Cancel, but no class sent the cancellation.  A decorator must "
+                                      "mark itself consumed so that its inner handle cancels.\n");
     }
-    std::fprintf(stderr,
-                 "  Expected action:  call .%.*s\n"
-                 "\n"
-                 "The handle was destroyed via its destructor without being\n"
-                 "consumed via a &&-qualified consumer method.  Either:\n"
-                 "  1. Consume the handle by calling its appropriate consumer\n"
-                 "     method (close / send / recv / select / branch), OR\n"
-                 "  2. Advance the protocol to a terminal state (End), OR\n"
-                 "  3. Explicitly abandon via std::move(handle).detach(reason),\n"
-                 "     where `reason` is one of:\n"
-                 "       * detach_reason::InfiniteLoopProtocol\n"
-                 "           — Loop<X> with no close branch; transport-level close.\n"
-                 "       * detach_reason::TransportClosedOutOfBand\n"
-                 "           — peer crash detected (CNTP RETRY_EXC, SWIM dead, fd close).\n"
-                 "       * detach_reason::TestInstrumentation\n"
-                 "           — test code intentionally drops at a known-safe point.\n"
-                 "       * detach_reason::AsyncCancellation\n"
-                 "           — std::jthread stop_token fired mid-protocol.\n"
-                 "       * detach_reason::OwnerLifetimeBoundEarlyExit\n"
-                 "           — bridge/wrapper destructor; last-resort abandonment.\n"
-                 "\n"
-                 "The framework cannot recover the protocol; aborting.\n"
-                 "═════════════════════════════════════════════════════════════════════\n",
-                 static_cast<int>(hint.size()), hint.data());
-    std::abort();
+    core::fatal("fixy::session: the destructor of the handle ran, and no consumer method of its protocol consumed it.  "
+                "Call .{} to consume it, or advance the protocol to End, or abandon it with "
+                "std::move(handle).detach(reason).  The reasons of detach_reason are InfiniteLoopProtocol for a Loop "
+                "with no close branch, TransportClosedOutOfBand for a crash of the peer, TestInstrumentation for a "
+                "drop of a test, AsyncCancellation for a stop of the thread, and OwnerLifetimeBoundEarlyExit for the "
+                "destructor of an owner.  The protocol cannot go on.",
+                hint);
 }
 
 // The liveness check's diagnostic.  A consumed handle holds no protocol
 // position, so an operation on it would step the protocol a second time
-// or read a Resource that moved away.
-[[noreturn, gnu::cold, gnu::noinline]] inline void
-report_use_after_consume(std::string_view wrapper, std::string_view protocol, HandleSite site) noexcept {
+// or read a Resource that moved away.  A consumed handle holds no record, so
+// the site of the mint of its session is not known when the handle names no
+// site, as a handle that a step built does.
+[[noreturn, gnu::cold, gnu::noinline]] inline void report_use_after_consume(::foundation::core::TextView wrapper,
+                                                                            ::foundation::core::TextView protocol,
+                                                                            HandleSite site) noexcept {
     const ::foundation::core::TextView file = site.file();
-    const bool is_known = file.size() != 0;
-    // A consumed handle holds no record, so the site of the mint of its
-    // session is not known when the handle names no site, as a handle that
-    // a step built does.  A precision of zero prints no digit of the line.
-    const ::foundation::core::TextView unknown{"no site is known: the handle names none, and a consumed handle holds "
-                                               "no record of its session"};
-    const ::foundation::core::TextView shown = is_known ? file : unknown;
-    std::fprintf(stderr,
-                 "\n"
-                 "fixy::session: USE OF A CONSUMED HANDLE\n"
-                 "  Wrapper class:    %.*s\n"
-                 "  Protocol head:    %.*s\n"
-                 "  Construction at:  %.*s%s%.*u\n"
-                 "The handle was moved from, stepped, closed or detached.  It holds no protocol\n"
-                 "position.  Use the handle that the move or the step returned.\n",
-                 static_cast<int>(wrapper.size()), wrapper.data(), static_cast<int>(protocol.size()), protocol.data(),
-                 static_cast<int>(shown.size()), ::foundation::core::detail::text_first_(shown), is_known ? ":" : "",
-                 is_known ? 1 : 0, is_known ? site.line() : std::uint32_t{0});
-    std::abort();
+    if (file.size() == 0) {
+        ::foundation::core::fatal("fixy::session: use of a consumed handle: the handle {} of the protocol {} was "
+                                  "moved from, stepped, closed or detached, and no site is known: the handle names "
+                                  "none, and a consumed handle holds no record of its session.  It holds no protocol "
+                                  "position.  Use the handle that the move or the step returned.",
+                                  wrapper, protocol);
+    }
+    ::foundation::core::fatal("fixy::session: use of a consumed handle: the handle {} of the protocol {}, built at "
+                              "{}:{}, was moved from, stepped, closed or detached.  It holds no protocol position.  "
+                              "Use the handle that the move or the step returned.",
+                              wrapper, protocol, file, site.line());
 }
 
 // The value that a send of the payload takes: the value of a marker of the
@@ -650,7 +618,7 @@ protected:
     constexpr void require_live_() const noexcept {
         if constexpr (Policy::checks_abandonment) {
             if (tracker_.was_marked()) [[unlikely]] {
-                detail::report_use_after_consume(wrapper_name(), type_display_name_v<Proto>,
+                detail::report_use_after_consume(wrapper_name(), type_display_text_v<Proto>,
                                                  tracker_.construction_site());
             }
         }
@@ -675,8 +643,8 @@ protected:
     constexpr void act_on_dropped_protocol_() noexcept {
         if constexpr (Policy::checks_abandonment) {
             if (owes_protocol_()) [[unlikely]] {
-                detail::report_dropped_protocol(wrapper_name(), full_handle_type_name(), type_display_name_v<Proto>,
-                                                detail::next_method_hint<Proto>(), tracker_.construction_site(),
+                detail::report_dropped_protocol(wrapper_name(), full_handle_type_name(), type_display_text_v<Proto>,
+                                                next_method_hint(), tracker_.construction_site(),
                                                 tracker_.session().endpoint, Policy::action);
             }
         }
@@ -724,24 +692,26 @@ public:
         delete("[Session_Handle_On_Heap] an array of session handles on the heap can outlive every protocol in it.");
 
     // A wrapper that did not pass itself as Derived is reported as
-    // "SessionHandle", so the destructor diagnostic stays stable.
-    [[nodiscard]] static constexpr std::string_view wrapper_name() noexcept {
+    // "SessionHandle", so the destructor diagnostic stays stable.  Each name
+    // is a static text of the base, for a report through fatal.
+    [[nodiscard]] static consteval ::foundation::core::TextView wrapper_name() noexcept {
         if constexpr (!std::is_void_v<Derived>) {
-            return detail::wrapper_class_name<Derived>();
+            return ::foundation::core::mint_static_text(
+                std::define_static_string(detail::wrapper_class_name<Derived>()));
         } else {
-            return "SessionHandle";
+            return ::foundation::core::TextView{"SessionHandle"};
         }
     }
 
-    [[nodiscard]] static constexpr std::string_view next_method_hint() noexcept {
-        return detail::next_method_hint<Proto>();
+    [[nodiscard]] static consteval ::foundation::core::TextView next_method_hint() noexcept {
+        return ::foundation::core::mint_static_text(std::define_static_string(detail::next_method_hint<Proto>()));
     }
 
-    [[nodiscard]] static constexpr std::string_view full_handle_type_name() noexcept {
+    [[nodiscard]] static consteval ::foundation::core::TextView full_handle_type_name() noexcept {
         if constexpr (!std::is_void_v<Derived>) {
-            return type_display_name_v<Derived>;
+            return type_display_text_v<Derived>;
         } else {
-            return std::string_view{};
+            return ::foundation::core::TextView{};
         }
     }
 

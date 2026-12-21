@@ -1120,8 +1120,8 @@ void abandon_a_stepped_handle() {
     }
 }
 
-constexpr ::fixy::TextView kAbandoned{"fixy::session: ABANDONMENT DETECTED (non-terminal handle)"};
-constexpr ::fixy::TextView kSiteOfTheMint{"Construction at:  test/fixy/test_session_handle.cpp:"};
+constexpr ::fixy::TextView kAbandoned{"fixy::session: abandonment of a handle that owes its protocol"};
+constexpr ::fixy::TextView kSiteOfTheMint{"built at: test/fixy/test_session_handle.cpp:"};
 
 // Runs `body` in a child, and gives the report of its end.
 template <typename Body>
@@ -1197,7 +1197,7 @@ void liveness_and_cancel_run(::fixy::TestRunnerCtx const& test) {
             auto stepped = std::move(handle).send(Ping{1}, [](ValueWire&, Ping&) noexcept { return true; });
             std::move(stepped).detach(s::detach_reason::TestInstrumentation{});
         },
-        ::fixy::TextView{"fixy::session: USE OF A CONSUMED HANDLE"});
+        ::fixy::TextView{"fixy::session: use of a consumed handle"});
 
     // An assignment over a live handle drops the protocol that the target
     // held, and the target's policy acts on the drop.

@@ -131,8 +131,6 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <expected>
 #include <limits>
 #include <span>
@@ -879,9 +877,8 @@ struct StepIdLess {
 namespace detail::event_log {
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_step_overflow() noexcept {
-    std::fprintf(stderr, "fixy::session: the session event log minted its last step id.  A log holds at most "
-                         "2^64 - 2 steps.  Start a new log.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: the session event log minted its last step id.  A log holds at most "
+                              "2^64 - 2 steps.  Start a new log.");
 }
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_second_writer() noexcept {

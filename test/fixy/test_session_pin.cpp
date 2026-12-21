@@ -228,7 +228,7 @@ void drop_a_pinned_handle() {
 
 void pin_reports_a_drop(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(test, drop_a_pinned_handle,
-                               ::fixy::TextView{"Construction at:  test/fixy/test_session_pin.cpp:"});
+                               ::fixy::TextView{"built at: test/fixy/test_session_pin.cpp:"});
     ::fixy::check::pass(test, "  pin_reports_a_drop: PASSED\n");
 }
 

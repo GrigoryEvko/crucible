@@ -73,11 +73,10 @@
 #include <fixy/session/Subtype.h>
 #include <foundation/NoObject.h>
 #include <foundation/contracts/Armed.h>
+#include <foundation/core/Fatal.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <meta>
 #include <new>
 #include <type_traits>
@@ -106,11 +105,9 @@ namespace detail {
 // A DelegatedSession that already gave its endpoint away holds none.  An
 // accept() on it would build a second handle over a Resource that moved.
 [[noreturn, gnu::cold, gnu::noinline]] inline void report_delegation_taken() noexcept {
-    std::fputs("fixy::session: ACCEPT OF AN EMPTY DELEGATION\n"
-               "The DelegatedSession was moved from or accepted, and it holds no endpoint.  Accept the value\n"
-               "that the move or the receive returned.\n",
-               stderr);
-    std::abort();
+    ::foundation::core::fatal("fixy::session: accept of an empty delegation: the DelegatedSession was moved from or "
+                              "accepted, and it holds no endpoint.  Accept the value that the move or the receive "
+                              "returned.");
 }
 
 // The flag that tells that a DelegatedSession holds its endpoint, for a

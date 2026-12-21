@@ -82,6 +82,7 @@
 #include <foundation/contracts/Armed.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/CaptureStore.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
 #include <foundation/permissions/PermSet.h>
@@ -96,8 +97,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <meta>
 #include <tuple>
 #include <type_traits>
@@ -1157,18 +1156,16 @@ concept HoldCanRelease =
     holds_loan_of(^^Set, ^^Tag) && SendablePayload<Released<T, Tag, element_brand_t<Set, Tag>>, Set>;
 
 [[noreturn]] CRUCIBLE_COLD inline void hold_consumed_abort_() noexcept {
-    std::fputs("fixy::session::diagnostic [Hold_Consumed]: a PermHold was used after a move or a transition "
-               "consumed it.  A second use spends its tokens twice.  Use the hold that the transition returned.\n",
-               stderr);
-    std::abort();
+    ::foundation::core::fatal("fixy::session::diagnostic [Hold_Consumed]: a PermHold was used after a move or a "
+                              "transition consumed it.  A second use spends its tokens twice.  Use the hold that the "
+                              "transition returned.");
 }
 
 [[noreturn]] CRUCIBLE_COLD inline void hold_open_loan_abort_() noexcept {
-    std::fputs("fixy::session::diagnostic [Hold_Open_Loan]: a PermHold was destroyed with a loan open.  A lender "
-               "that drops its hold leaves the loan unclosed, and a borrower that drops its hold leaves the lender "
-               "waiting.  Close the loan with end_loan or release before the hold ends.\n",
-               stderr);
-    std::abort();
+    ::foundation::core::fatal("fixy::session::diagnostic [Hold_Open_Loan]: a PermHold was destroyed with a loan "
+                              "open.  A lender that drops its hold leaves the loan unclosed, and a borrower that drops "
+                              "its hold leaves the lender waiting.  Close the loan with end_loan or release before "
+                              "the hold ends.");
 }
 
 struct hold_from_slots {};

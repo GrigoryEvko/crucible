@@ -64,13 +64,13 @@ void assign_over_a_live_endpoint() {
 
 int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
-    ::fixy::check::expect_dies(test, accept_after_a_move, ::fixy::TextView{"ACCEPT OF AN EMPTY DELEGATION"});
-    ::fixy::check::expect_dies(test, delegate_a_consumed_handle, ::fixy::TextView{"USE OF A CONSUMED HANDLE"});
+    ::fixy::check::expect_dies(test, accept_after_a_move, ::fixy::TextView{"accept of an empty delegation"});
+    ::fixy::check::expect_dies(test, delegate_a_consumed_handle, ::fixy::TextView{"use of a consumed handle"});
     // The report names the site of the mint of the consumed handle.
     ::fixy::check::expect_dies(test, delegate_a_consumed_handle,
                                ::fixy::TextView{"test_session_delegation_aborts.cpp"});
     ::fixy::check::expect_dies(test, assign_over_a_live_endpoint,
-                               ::fixy::TextView{"ABANDONMENT DETECTED (non-terminal handle)"});
+                               ::fixy::TextView{"abandonment of a handle that owes its protocol"});
     ::fixy::check::pass(test, "test_session_delegation_aborts: accept after a move, consumed handle and assignment "
                               "over a live endpoint refused\n");
     return 0;

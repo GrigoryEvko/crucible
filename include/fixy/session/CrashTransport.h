@@ -154,13 +154,13 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Report.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <meta>
 #include <optional>
@@ -317,35 +317,29 @@ public:
 namespace detail::crash_transport {
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_second_reporter() noexcept {
-    std::fprintf(stderr,
-                 "fixy::session: diagnostic [Crash_Reporter_Twice]: a crash reporter was minted for a cell that "
-                 "already has one.  A cell has one reporter.  Give the one reporter to the failure detector.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Reporter_Twice]: a crash reporter was minted for a "
+                              "cell that already has one.  A cell has one reporter.  Give the one reporter to the "
+                              "failure detector.");
 }
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_second_writer() noexcept {
-    std::fprintf(stderr,
-                 "fixy::session: diagnostic [Crash_Writer_Twice]: a crash writer was minted for a cell that already "
-                 "has one.  One cell watches one endpoint, and only the session of that endpoint counts its "
-                 "messages.  Give each crash session a cell of its own.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Writer_Twice]: a crash writer was minted for a cell "
+                              "that already has one.  One cell watches one endpoint, and only the session of that "
+                              "endpoint counts its messages.  Give each crash session a cell of its own.");
 }
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_moved_writer() noexcept {
-    std::fprintf(stderr,
-                 "fixy::session: diagnostic [Crash_Writer_Moved_From]: mint_crash_session took a crash writer that "
-                 "names no cell, because a move took its cell before.  Pass the writer that mint_crash_writer "
-                 "gave, by move, to one mint.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Writer_Moved_From]: mint_crash_session took a crash "
+                              "writer that names no cell, because a move took its cell before.  Pass the writer that "
+                              "mint_crash_writer gave, by move, to one mint.");
 }
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_reported_endpoint() noexcept {
-    std::fprintf(stderr,
-                 "fixy::session: diagnostic [Crash_Endpoint_Reported]: this endpoint finished a message after a "
-                 "report of its crash on one of its pair cells.  The report is a fence: the receiver reads the count "
-                 "of messages that the report took, and it never takes a message past it.  Under crash-stop a "
-                 "reported endpoint does not go on, so the process stops.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Endpoint_Reported]: this endpoint finished a message "
+                              "after a report of its crash on one of its pair cells.  The report is a fence: the "
+                              "receiver reads the count of messages that the report took, and it never takes a "
+                              "message past it.  Under crash-stop a reported endpoint does not go on, so the process "
+                              "stops.");
 }
 
 }  // namespace detail::crash_transport
@@ -578,21 +572,20 @@ struct sender_of {
 // The reception has no crash branch to take, and a wait would last for
 // ever.
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_reliable_peer_crash() noexcept {
-    std::fprintf(stderr, "fixy::session: diagnostic [Crash_Of_Reliable_Peer]: the peer crashed, and this endpoint "
-                         "counts it reliable, so the reception has no crash branch and would wait for ever.  The two "
-                         "endpoints disagree about the reliable set.  Give both the same set, or remove the peer "
-                         "from it and add the crash branch.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Of_Reliable_Peer]: the peer crashed, and this "
+                              "endpoint counts it reliable, so the reception has no crash branch and would wait for "
+                              "ever.  The two endpoints disagree about the reliable set.  Give both the same set, or "
+                              "remove the peer from it and add the crash branch.");
 }
 
 // The peer sent a label and crashed before the payload of its branch.  A
 // label and that payload are one message, so the transport split it, and
 // the branch that the label entered has no crash branch.
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_split_message() noexcept {
-    std::fprintf(stderr, "fixy::session: diagnostic [Crash_Splits_A_Message]: the peer crashed after a label and "
-                         "before the payload of its branch.  The label and the payload are one message, so the "
-                         "transport delivered half of one.  Deliver a label and the payload of its branch together.\n");
-    std::abort();
+    ::foundation::core::fatal("fixy::session: diagnostic [Crash_Splits_A_Message]: the peer crashed after a label "
+                              "and before the payload of its branch.  The label and the payload are one message, so "
+                              "the transport delivered half of one.  Deliver a label and the payload of its branch "
+                              "together.");
 }
 
 // Where a handle stands inside one message.  A label and the payload that
@@ -718,12 +711,10 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_crash_label(std::size_t word,
                                                                            std::size_t message_branches) noexcept {
-    std::fprintf(stderr,
-                 "fixy::session: crash transport received the wire word %zu, which names no message branch of "
-                 "the Offer (it has %zu message branches).  A crash branch is no label, so no peer can send its "
-                 "word.  The two endpoints disagree about the protocol.\n",
-                 word, message_branches);
-    std::abort();
+    ::foundation::core::fatal("fixy::session: crash transport received the wire word {}, which names no message "
+                              "branch of the Offer (it has {} message branches).  A crash branch is no label, so no "
+                              "peer can send its word.  The two endpoints disagree about the protocol.",
+                              word, message_branches);
 }
 
 // True when the word names a message branch of the Offer P: a label

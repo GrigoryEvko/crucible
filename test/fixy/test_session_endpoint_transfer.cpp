@@ -112,7 +112,7 @@ int main() {
     // The abort of a consumed handle ends the process, so the attempt runs
     // in a child through expect_dies of the Check family.
     ::fixy::check::expect_dies(test, take_from_a_consumed_handle,
-                               ::fixy::TextView{"fixy::session: USE OF A CONSUMED HANDLE"});
+                               ::fixy::TextView{"fixy::session: use of a consumed handle"});
     ::fixy::check::pass(test, "test_session_endpoint_transfer: PASSED\n");
     return 0;
 }
