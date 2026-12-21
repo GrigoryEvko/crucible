@@ -7866,6 +7866,16 @@ fixy_neg_compile_test(neg_merge_ring_lease_copied
 fixy_neg_compile_test(neg_merge_ring_lease_outlives_ring
   "neg_merge_ring_lease_outlives_ring\\.cpp:30:[0-9]+: error: this use reads a borrow of ring in lease"
   "after the end of the scope of ended")
+# A batch receive of a merge ring is a merge, so it takes the tag of Nondet.
+# The batch with a callable of the room refuses a callable that takes the index
+# of a lane by reference and captures by reference an Option of a View, which
+# the caller reads after the batch.
+fixy_neg_compile_test(neg_merge_ring_batch_pop_without_nondet
+  "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_pop_batch\\("
+  "candidate expects 3 arguments, 2 provided")
+fixy_neg_compile_test(neg_merge_ring_batch_freed_keeps_a_lane
+  "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_pop_batch_freeing\\("
+  "required for the satisfaction of .LentArmStoresNoBorrow<Freed, ")
 # A pop of the raw MPSC ring is a merge, so it takes the tag of Nondet.  A
 # drain gives the items in the order of the merge, so its drop holds no state.
 fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag

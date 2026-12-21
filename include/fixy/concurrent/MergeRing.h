@@ -48,6 +48,10 @@
 //   differ.  So each pop takes the bare tag of Nondet, and in the net of a
 //   program the ring is a merge agent.  The multiset of the items does not
 //   depend on the schedule.
+//   A batch receive (try_pop_batch) takes the items of the same rule, and the
+//   bulk pop of the SPSC ring takes the items of each visit.  The batch is a
+//   prefix of the items that a row of single pops would give at the same
+//   time, in the same order.  It visits each lane at most one time.
 //
 // Room
 //   A pop moves only the copy of the tail of its lane (the deferred tail of
@@ -77,9 +81,11 @@
 //
 // Costs
 //   A push is the push of one SPSC ring.  A pop is the deferred pop of one
-//   SPSC ring.  A change of lane publishes one tail.  A walk that finds no
-//   item reads the head of each lane, so it is linear in the lanes.  A claim
-//   and a release are one read-modify-write each on the line of the set.
+//   SPSC ring.  A visit of a batch is one bulk pop of one SPSC ring, with one
+//   publish of its tail.  A change of lane publishes one tail.  A walk that
+//   finds no item reads the head of each lane, so it is linear in the lanes.
+//   A claim and a release are one read-modify-write each on the line of the
+//   set.
 
 #include <fixy/concurrent/LaneRing.h>
 #include <fixy/concurrent/RingValue.h>
@@ -96,6 +102,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 
 #include <cstddef>
@@ -373,6 +380,66 @@ public:
         return ::foundation::core::none;
     }
 
+    // The greedy batch of the merged stream, into the front of the run of a
+    // frame (the order of a receive).  It gives the count of the items that it
+    // wrote.  The items are a prefix of the items that a row of try_pop calls
+    // would give at the same time, in the same order.  The batch visits each
+    // lane at most one time, so it can stop before the run is full.  The door
+    // takes the ViewMut of the frame by value, as fill does, so the receive is
+    // the one writer of the run.  The proof names the one consumer.  A call
+    // deduces the brand and the extent from its run.  The default of the
+    // extent serves the probe of the doors of a synchronized class
+    // (foundation/Transfer.h), which gives the first parameter alone.
+    // Complexity: linear in the items and in the lanes.
+    template <::foundation::brand::IsBrand Brand, std::size_t Extent = ::foundation::core::dynamic_extent>
+    [[nodiscard, gnu::hot]] std::size_t try_pop_batch(ConsumerProof const& proof,
+                                                      ::foundation::effects::cap::Nondet nondet,
+                                                      ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
+        return try_pop_batch_freeing(proof, nondet, static_cast<::foundation::core::ViewMut<T, Brand, Extent>&&>(out),
+                                     NoFreedCall{});
+    }
+
+    // As try_pop_batch, and it calls freed with the index of each lane after it
+    // published the tail of that lane (the room), at most one time for each
+    // visit.  A visit takes at most the rest of the quota of the lane of the
+    // cursor through the bulk pop of the SPSC ring of the lane.  The bulk pop
+    // publishes the tail, so the batch leaves no deferred pop.  The cursor
+    // moves to the next lane when the lane gives fewer items than the visit
+    // asked for, because the lane is then empty, or when the quota is used.
+    // When the run is full first, the cursor stays on its lane, and the next
+    // receive continues there.  The callable has the limits of the callable of
+    // try_pop_freeing.  The defaults of the brand and of the extent serve the
+    // probe, as in try_pop_batch.
+    template <class Freed, ::foundation::brand::IsBrand Brand = ::foundation::brand::DefaultBrand,
+              std::size_t Extent = ::foundation::core::dynamic_extent>
+        requires MergeFreedCall<Freed, lane_index> && ::foundation::linear::HoldsNoLinearValue<Freed>
+              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+    [[nodiscard, gnu::hot]] std::size_t
+    try_pop_batch_freeing(ConsumerProof const& /*proof*/, ::foundation::effects::cap::Nondet,
+                          ::foundation::core::ViewMut<T, Brand, Extent> out, Freed&& freed) noexcept {
+        using run_type = ::foundation::core::ViewMut<T, Brand>;
+        run_type rest{static_cast<::foundation::core::ViewMut<T, Brand, Extent>&&>(out)};
+        std::size_t written = 0;
+        for (std::size_t visit = 0; visit < lane_count && rest.size() != 0; ++visit) {
+            std::size_t const room = quota - taken_ < rest.size() ? quota - taken_ : rest.size();
+            // The lane writes a prefix of at most room cells of the rest, and the
+            // rest then starts after the cells that the lane wrote.
+            std::size_t count = 0;
+            run_type back = ::foundation::core::reborrow(
+                static_cast<run_type&&>(rest), [this, room, &freed, &count](run_type lent) noexcept {
+                    count = pop_cursor_lane_batch_(
+                        ::foundation::core::take_prefix_up_to(static_cast<run_type&&>(lent), room), freed);
+                });
+            std::size_t const left = back.size() - count;
+            rest = ::foundation::core::take_window(static_cast<run_type&&>(back), count, left)
+                       .expect("a lane writes at most the room of its visit");
+            written += count;
+            taken_ += count;
+            if (count < room || taken_ >= quota) leave_cursor_lane_(freed);
+        }
+        return written;
+    }
+
     // Gives each item that the lanes hold to drop, lane by lane in the order
     // of the lane indexes, and the items of each lane in the order of their
     // pushes.  The order reads the claims of the lanes, so the drop holds no
@@ -469,6 +536,23 @@ private:
     // The deferred pop of the lane of the cursor (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
         return lane_of_(cursor_).ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_());
+    }
+
+    // The bulk pop of the lane of the cursor into part (the room).  The lane
+    // publishes its deferred pops first, as the deferred tail of
+    // fixy/concurrent/SpscRing.h asks before a pop of another form.  Then the
+    // bulk pop publishes the whole tail, and freed takes the lane when either
+    // step published it.
+    template <::foundation::brand::IsBrand Brand, class Freed>
+    [[nodiscard, gnu::always_inline]] std::size_t pop_cursor_lane_batch_(::foundation::core::ViewMut<T, Brand> part,
+                                                                         Freed& freed) noexcept {
+        lane_type& lane = lane_of_(cursor_);
+        bool const had_deferred_pops = lane.ring.has_deferred_pops_proven(prove_lane_consumer_());
+        lane.ring.publish_tail_proven(prove_lane_consumer_());
+        std::size_t const count = lane.ring.try_pop_batch_proven(
+            prove_lane_consumer_(), static_cast<::foundation::core::ViewMut<T, Brand>&&>(part));
+        if (had_deferred_pops || count != 0) ::foundation::linear::call_lent(freed, cursor_);
+        return count;
     }
 
     // Calls freed with the lane of the cursor when the deferred pop before the
