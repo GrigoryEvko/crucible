@@ -583,7 +583,7 @@ static __always_inline void gauge_max(__u32 idx, __u64 value) {
     /* A plain read-then-write loses the larger value when two CPUs interleave.
      * The loop is bounded because the verifier has to see it terminate. */
     __u64 old, cur;
-#pragma unroll
+#pragma GCC unroll 4
     for (int i = 0; i < 4; i++) {
         cur = __atomic_load_n(v, __ATOMIC_RELAXED);
         if (value <= cur) return;

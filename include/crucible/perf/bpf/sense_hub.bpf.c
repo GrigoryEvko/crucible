@@ -284,7 +284,7 @@ static __always_inline void counter_set(__u32 idx, __u64 new_val) {
 static __always_inline void counter_max(__u32 idx, __u64 new_val) {
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (!val) return;
-#pragma unroll
+#pragma GCC unroll 4
     for (int i = 0; i < 4; i++) {
         __u64 cur = *val;
         if (new_val <= cur) return;
@@ -297,7 +297,7 @@ static __always_inline void counter_min_nz(__u32 idx, __u64 new_val) {
     if (new_val == 0) return;
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (!val) return;
-#pragma unroll
+#pragma GCC unroll 4
     for (int i = 0; i < 4; i++) {
         __u64 cur = *val;
         if (cur != 0 && new_val >= cur) return;
@@ -312,7 +312,7 @@ static __always_inline void counter_min_nz(__u32 idx, __u64 new_val) {
 static __always_inline void counter_sub_sat(__u32 idx, __u64 delta) {
     __u64* val = bpf_map_lookup_elem(&counters, &idx);
     if (!val) return;
-#pragma unroll
+#pragma GCC unroll 4
     for (int i = 0; i < 4; i++) {
         __u64 cur = *val;
         __u64 newv = cur > delta ? cur - delta : 0;

@@ -666,6 +666,13 @@ crucible_script_test(NAME assay_loop_derive_test_witness_fixtures
 set_tests_properties(assay_loop_derive_test_witness_fixtures PROPERTIES
   LABELS "ci_guard"
   ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+# include/crucible/perf/bpf/vmlinux.h is what `loop derive vmlinux --write`
+# writes from it: each record holds the attribute of CO-RE for the BPF target
+# of GCC, and the header holds no clang pragma and no kfunc prototype.  The
+# test also holds the write on a planted dump.
+crucible_script_test(NAME assay_loop_derive_test_vmlinux
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.derive.test_vmlinux)
+set_tests_properties(assay_loop_derive_test_vmlinux PROPERTIES LABELS "ci_guard")
 # utils/assay/core/cache.py gives each cache its limit, its eviction turn and
 # a sample of its size.  The self-test proves that a sample gives the size,
 # that a cache over its limit gets its turn at the next sample, and that an

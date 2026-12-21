@@ -38,6 +38,8 @@ Targets
     header-costs      the heavy and light rows of utils/rule-table.txt (--write, --check, --measure BUILD_DIR
                       [HEADER...])
     aten-ops          vessel/torch/aten_op_table.h, from the PyTorch tree of TORCH_DIR
+    vmlinux           include/crucible/perf/bpf/vmlinux.h for the BPF target of GCC, from a C dump of the BTF of a
+                      kernel (--write [--dump FILE], --check)
     session-oracle    test/session_oracle/golden.csv and the tests that it gives: the modes regenerate, derive and
                       emit of utils/assay/oracle/runner.py
 
@@ -86,6 +88,7 @@ TARGETS = {
     "header-lists": Target("assay.loop.derive.header_lists", (), ("--write",), ("--check",)),
     "header-costs": Target("assay.loop.derive.header_costs", (), ("--write",), ("--check",)),
     "aten-ops": Target("assay.loop.derive.aten_ops"),
+    "vmlinux": Target("assay.loop.derive.vmlinux", (), ("--write",), ("--check",)),
     "session-oracle": Target("assay.oracle.runner"),
 }
 # The targets that the refresh writes, in this order.

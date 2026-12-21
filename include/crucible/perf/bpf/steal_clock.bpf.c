@@ -48,25 +48,36 @@ SEC("syscall")
 int read_steal_clock(struct steal_clock_args* args) {
     __u32 count = args->count;
     if (count > STEAL_CLOCK_MAX_CPUS) count = STEAL_CLOCK_MAX_CPUS;
+    /* The loop stays rolled, and each pass reads one CPU.  The index of the
+     * pass goes through an empty asm and a mask.  So the compiler keeps one
+     * index for the three arrays, and the verifier sees a bound on it.  A pass
+     * writes the two values of its slot one time, at its end.  Each part keeps
+     * the pending branches of the verifier below its limit of 8192. */
+#pragma GCC unroll 0
     for (__u32 i = 0; i < STEAL_CLOCK_MAX_CPUS; ++i) {
         if (i >= count) break;
-        args->steal_ns[i] = 0;
-        const struct kvm_steal_time* record = bpf_per_cpu_ptr(&steal_time, args->cpus[i]);
-        if (!record) {
-            args->states[i] = STEAL_STATE_NO_CPU;
-            continue;
-        }
-        args->states[i] = STEAL_STATE_TORN;
-        for (int attempt = 0; attempt < STEAL_CLOCK_TRIES; ++attempt) {
-            const __u32 before = *(const volatile __u32*)&record->version;
-            const __u64 value = *(const volatile __u64*)&record->steal;
-            const __u32 after = *(const volatile __u32*)&record->version;
-            if (before == after && (before & 1) == 0) {
-                args->steal_ns[i] = value;
-                args->states[i] = STEAL_STATE_WHOLE;
-                break;
+        __u32 slot = i;
+        asm volatile("" : "+r"(slot));
+        slot &= STEAL_CLOCK_MAX_CPUS - 1;
+        __u64 steal = 0;
+        __u8 state = STEAL_STATE_NO_CPU;
+        const struct kvm_steal_time* record = bpf_per_cpu_ptr(&steal_time, args->cpus[slot]);
+        if (record) {
+            state = STEAL_STATE_TORN;
+#pragma GCC unroll 4
+            for (int attempt = 0; attempt < STEAL_CLOCK_TRIES; ++attempt) {
+                const __u32 before = *(const volatile __u32*)&record->version;
+                const __u64 value = *(const volatile __u64*)&record->steal;
+                const __u32 after = *(const volatile __u32*)&record->version;
+                if (before == after && (before & 1) == 0) {
+                    steal = value;
+                    state = STEAL_STATE_WHOLE;
+                    break;
+                }
             }
         }
+        args->steal_ns[slot] = steal;
+        args->states[slot] = state;
     }
     return 0;
 }
