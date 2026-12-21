@@ -31,6 +31,36 @@
 //   rules of the CO-RE relocations of libbpf (relo_core.c), for the kind
 //   byte_offset of a field that is no bit field.
 //
+// The size of a field (FieldFit)
+//   A program is compiled for the size of the local field.  When the target
+//   field has another size, a load or a store through memory takes the size of
+//   the target, if both fields are pointers or both are integers with no
+//   signed encoding.  The load then extends the value with zeros, so the
+//   program reads the right value.  Each other pair of sizes is refused.
+//   This is the rule of libbpf 1.6.3 (bpf_core_calc_relo and
+//   bpf_core_patch_insn), and libbpf writes a call that the verifier refuses
+//   where the resolver gives a refusal.
+//
+//   No supported kernel is known that needs this rule.  The fields of the
+//   perf objects have one size in each version that was read, with gaps
+//   between them: the socket state in 5.6, 5.10, 5.18, 6.12 and 6.17, the
+//   scheduler tracepoints in 5.5, 5.10 and 7.2, the syscall tracepoints in
+//   5.8, 5.12 and 5.18, rss_stat in 5.6 and 7.2, the ids of task_struct in
+//   5.15, 6.6, 6.12 and 6.17, the steal time in 5.8, 6.1, 6.6 and 6.17, and
+//   the softirq vector in 5.8 and 7.2.
+//
+//   The resolver is narrower than libbpf in three cases, where libbpf loads a
+//   program that can read wrong bytes with no error:
+//   - An immediate holds the offset of a field that the program copies with a
+//     fixed count of bytes.  libbpf does not compare the sizes there.  The
+//     resolver refuses a field of another size, and an array that is shorter
+//     or has elements of another size.  A longer array of the same elements is
+//     accepted.
+//   - A field that is a struct or a union, or an array of them, is refused.
+//     Its members can move at the same size, and a copy of its bytes does not
+//     follow them.  A read of one member has a relocation of its own.
+//   - A load that extends the sign, and an atomic access, keep their size.
+//
 // Each walk is bounded: an access holds at most kMostAccesses indices, an
 // embedded member nests at most kMostAccesses deep, and the search of one
 // relocation takes at most kMostSearchSteps steps over each candidate.  A
@@ -75,15 +105,32 @@ enum class CoreRefusal : std::uint8_t {
     local_offset_differs,
     field_size_differs,
     search_too_long,
+    field_of_members,
+    access_size_differs,
+};
+
+// What a program that is compiled for the local field finds at the target
+// field.
+enum class FieldFit : std::uint8_t {
+    // Other bytes: the sizes differ and no load gives the right value, or the
+    // target array is shorter or has elements of another size.
+    differs = 0,
+    // Each byte of the local field: the sizes are equal, or the target array
+    // is longer and has the same elements.
+    same,
+    // The same value in another size: two pointers, or two integers with no
+    // signed encoding.  A load of the target size extends it with zeros.
+    zero_extends,
 };
 
 // The offset and the size in bytes of a field in the local records and in
-// the target records.
+// the target records.  The size of an array is the size of all its elements.
 struct FieldOffset {
     std::uint32_t local = 0;
     std::uint32_t target = 0;
     std::uint64_t local_size = 0;
     std::uint64_t target_size = 0;
+    FieldFit fit = FieldFit::differs;
 };
 
 // The instruction of a relocation, and the next instruction, which is the
@@ -101,8 +148,9 @@ struct InstructionPair {
 resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation, TypeRecords const& target) noexcept;
 
 // pair with offset.target in place of offset.local.  The instruction must hold
-// the local offset, and a load or a store must read or write a field of one
-// size in both records, so the patch changes no other bit.
+// the local offset.  For a field of the fit zero_extends, a load or a store
+// must have the local size, and it takes the target size.  Each other
+// instruction needs the fit same, and the patch changes no other bit.
 [[nodiscard]] ::foundation::core::Result<InstructionPair, CoreRefusal>
 patch_field_offset(InstructionPair pair, FieldOffset const& offset) noexcept;
 

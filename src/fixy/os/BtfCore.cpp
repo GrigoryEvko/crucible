@@ -80,6 +80,29 @@ constexpr std::uint8_t kLoadImmediate64 = 0x18;
 constexpr std::uint32_t kMostMemoryOffset = 0x7FFF;
 constexpr std::uint32_t kMostImmediate = 0x7FFFFFFF;
 
+// The bits of the size and of the mode of a load or a store, and the mode of
+// a plain access of memory.
+constexpr std::uint8_t kAccessSizeBits = 0x18;
+constexpr std::uint8_t kAccessModeBits = 0xE0;
+constexpr std::uint8_t kModeMemory = 0x60;
+
+// The size bits of an access of size bytes, or no value for a size that no
+// instruction has.
+[[nodiscard]] core::Option<std::uint8_t> access_size_bits(std::uint64_t size) noexcept {
+    switch (size) {
+        case 1:
+            return core::some(std::uint8_t{0x10});
+        case 2:
+            return core::some(std::uint8_t{0x08});
+        case 4:
+            return core::some(std::uint8_t{0x00});
+        case 8:
+            return core::some(std::uint8_t{0x18});
+        default:
+            return core::none;
+    }
+}
+
 // The offset in bits of the element of index of objects of size bytes, or no
 // value past 64 bits.
 [[nodiscard]] core::Option<std::uint64_t> element_bits(std::uint32_t index, std::uint64_t size) noexcept {
@@ -235,6 +258,58 @@ void essential_name(TypeRecords const&& records,
     return false;
 }
 
+// True when the integer type of records has no signed encoding.
+[[nodiscard]] bool is_unsigned_integer(TypeRecords const& records, Type const& type) noexcept {
+    constexpr std::uint32_t kSignedEncoding = std::uint32_t{1} << 24U;
+    return type.kind == Kind::integer
+        && (records.integer_encoding(type).value_or(kSignedEncoding) & kSignedEncoding) == 0;
+}
+
+// True when the type of id is a struct or a union, or an array of them.
+// Complexity: linear in the nest of arrays, at most kMostAccesses steps.
+[[nodiscard]] bool holds_members(TypeRecords const& records, std::uint32_t id) noexcept {
+    std::uint32_t current = id;
+    for (std::size_t depth = 0; depth < kMostAccesses; ++depth) {
+        CRUCIBLE_LET_ELSE(type, bare_type(records, current), false);
+        if (type.kind != Kind::array) return is_composite(type);
+        CRUCIBLE_LET_ELSE(array, records.array(type), false);
+        current = array.element;
+    }
+    return false;
+}
+
+// The fit of a target field of the type target_id for a program that is
+// compiled for the local type local_id.  The outer array can be longer in the
+// target, because the program copies the elements that it knows.  An inner
+// array must have the same count, because another count moves each element
+// after its first row.  Complexity: linear in the nest of arrays, at most
+// kMostAccesses steps.
+[[nodiscard]] FieldFit fit_of_field(TypeRecords const& local, std::uint32_t local_id, TypeRecords const& target,
+                                    std::uint32_t target_id) noexcept {
+    std::uint32_t local_at = local_id;
+    std::uint32_t target_at = target_id;
+    for (std::size_t depth = 0; depth < kMostAccesses; ++depth) {
+        CRUCIBLE_LET_ELSE(left, bare_type(local, local_at), FieldFit::differs);
+        CRUCIBLE_LET_ELSE(right, bare_type(target, target_at), FieldFit::differs);
+        if (left.kind != Kind::array || right.kind != Kind::array) {
+            CRUCIBLE_LET_ELSE(left_size, local.size_of(TypeId{local_at}), FieldFit::differs);
+            CRUCIBLE_LET_ELSE(right_size, target.size_of(TypeId{target_at}), FieldFit::differs);
+            if (left_size == right_size) return FieldFit::same;
+            bool const has_zero_extension = (left.kind == Kind::pointer && right.kind == Kind::pointer)
+                                         || (is_unsigned_integer(local, left) && is_unsigned_integer(target, right));
+            return depth == 0 && has_zero_extension ? FieldFit::zero_extends : FieldFit::differs;
+        }
+        CRUCIBLE_LET_ELSE(left_array, local.array(left), FieldFit::differs);
+        CRUCIBLE_LET_ELSE(right_array, target.array(right), FieldFit::differs);
+        bool const holds_each_element =
+            depth == 0 ? right_array.count >= left_array.count : right_array.count == left_array.count;
+        if (!holds_each_element) return FieldFit::differs;
+        local_at = left_array.element;
+        target_at = right_array.element;
+    }
+    return FieldFit::differs;
+}
+
 // The member of the target type of id with the name name, also inside an
 // embedded member, with a type compatible with the local type field_type
 // (bpf_core_match_member of libbpf).  A member of the name with a type that is
@@ -371,6 +446,7 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
     if (relocation.kind != CoreKind::byte_offset) return core::err(CoreRefusal::kind_not_supported);
     CRUCIBLE_TRY(field, walk_local(local, relocation));
     if (field.bit_offset % 8 != 0) return core::err(CoreRefusal::bit_field);
+    if (holds_members(local, field.field_type)) return core::err(CoreRefusal::field_of_members);
     CRUCIBLE_LET_ELSE(local_size, local.size_of(TypeId{field.field_type}),
                       core::err(CoreRefusal::access_past_the_type));
     CRUCIBLE_LET_ELSE(essential, essential_name(local, field.root.name), core::err(CoreRefusal::unnamed_root));
@@ -402,8 +478,11 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
                       core::err(CoreRefusal::offset_past_the_word));
     CRUCIBLE_LET_ELSE(target_offset, core::narrow<std::uint32_t>(found.bit_offset / 8),
                       core::err(CoreRefusal::offset_past_the_word));
-    return FieldOffset{
-        .local = local_offset, .target = target_offset, .local_size = local_size, .target_size = target_size};
+    return FieldOffset{.local = local_offset,
+                       .target = target_offset,
+                       .local_size = local_size,
+                       .target_size = target_size,
+                       .fit = fit_of_field(local, field.field_type, target, found.field_type)};
 }
 
 core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pair,
@@ -415,6 +494,7 @@ core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pa
             if ((opcode & kSourceRegister) != 0) return core::err(CoreRefusal::instruction_of_no_offset);
             if (pair.first.immediate != offset.local) return core::err(CoreRefusal::local_offset_differs);
             if (offset.target > kMostImmediate) return core::err(CoreRefusal::offset_past_the_word);
+            if (offset.fit != FieldFit::same) return core::err(CoreRefusal::field_size_differs);
             pair.first.immediate = offset.target;
             return pair;
         case kClassLoadMemory:
@@ -422,7 +502,17 @@ core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pa
         case kClassStoreMemory:
             if (pair.first.offset != offset.local) return core::err(CoreRefusal::local_offset_differs);
             if (offset.target > kMostMemoryOffset) return core::err(CoreRefusal::offset_past_the_word);
-            if (offset.local_size != offset.target_size) return core::err(CoreRefusal::field_size_differs);
+            if (offset.fit == FieldFit::differs) return core::err(CoreRefusal::field_size_differs);
+            if (offset.fit == FieldFit::zero_extends) {
+                if ((opcode & kAccessModeBits) != kModeMemory) return core::err(CoreRefusal::field_size_differs);
+                CRUCIBLE_LET_ELSE(local_bits, access_size_bits(offset.local_size),
+                                  core::err(CoreRefusal::field_size_differs));
+                CRUCIBLE_LET_ELSE(target_bits, access_size_bits(offset.target_size),
+                                  core::err(CoreRefusal::field_size_differs));
+                if ((opcode & kAccessSizeBits) != local_bits) return core::err(CoreRefusal::access_size_differs);
+                pair.first.opcode = core::wrapping_narrow<std::uint8_t>((opcode & ~std::uint32_t{kAccessSizeBits})
+                                                                        | std::uint32_t{target_bits});
+            }
             pair.first.offset = core::wrapping_narrow<std::uint16_t>(offset.target);
             return pair;
         case kClassLoad: {
@@ -433,6 +523,7 @@ core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pa
             std::uint64_t const immediate =
                 std::uint64_t{pair.first.immediate} | (std::uint64_t{pair.second.immediate} << 32U);
             if (immediate != offset.local) return core::err(CoreRefusal::local_offset_differs);
+            if (offset.fit != FieldFit::same) return core::err(CoreRefusal::field_size_differs);
             pair.first.immediate = offset.target;
             pair.second.immediate = 0;
             return pair;

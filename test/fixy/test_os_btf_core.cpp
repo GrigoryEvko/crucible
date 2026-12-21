@@ -9,6 +9,8 @@
 // root, type and kind gives its refusal.  The patch tests change the offset of
 // a load, the immediate of an arithmetic instruction and of a load of a 64-bit
 // immediate, and refuse each instruction that holds another offset or none.
+// The size tests give each pair of sizes of a field, for each kind of field
+// and of instruction.
 // The reader tests read the three parts of built records, and refuse each
 // broken header, part and block.  The relocations of the embedded objects
 // against the running kernel are the subject of
@@ -269,7 +271,8 @@ void test_refuses_each_broken_relocation() {
 // the target offset, and each instruction of another offset or of none is
 // refused.
 void test_patches_instructions() {
-    btf::FieldOffset const offset{.local = 4, .target = 8, .local_size = 4, .target_size = 4};
+    btf::FieldOffset const offset{
+        .local = 4, .target = 8, .local_size = 4, .target_size = 4, .fit = btf::FieldFit::same};
     bpf::Instruction const load{.opcode = 0x61, .registers = 0x21, .offset = 4, .immediate = 0};
     btf::InstructionPair const loaded = patched(btf::InstructionPair{.first = load}, offset);
     CRUCIBLE_TEST_ASSERT(kTest,
@@ -281,18 +284,14 @@ void test_patches_instructions() {
     btf::InstructionPair const widened = patched(btf::InstructionPair{.first = wide, .second = high}, offset);
     CRUCIBLE_TEST_ASSERT(kTest, widened.first.immediate == 8 && widened.second.immediate == 0);
 
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
-                                     btf::FieldOffset{.local = 5, .target = 8, .local_size = 4, .target_size = 4},
-                                     btf::CoreRefusal::local_offset_differs));
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
-                                     btf::FieldOffset{.local = 4, .target = 8, .local_size = 4, .target_size = 8},
-                                     btf::CoreRefusal::field_size_differs));
-    CRUCIBLE_TEST_ASSERT(
-        kTest, is_patch_refused_with(btf::InstructionPair{.first = load},
-                                     btf::FieldOffset{.local = 4, .target = 0x8000, .local_size = 4, .target_size = 4},
-                                     btf::CoreRefusal::offset_past_the_word));
+    btf::FieldOffset other_local = offset;
+    other_local.local = 5;
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = load}, other_local,
+                                                      btf::CoreRefusal::local_offset_differs));
+    btf::FieldOffset far_target = offset;
+    far_target.target = 0x8000;
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = load}, far_target,
+                                                      btf::CoreRefusal::offset_past_the_word));
     bpf::Instruction const map_load{.opcode = 0x18, .registers = 0x11, .offset = 0, .immediate = 4};
     CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = map_load}, offset,
                                                       btf::CoreRefusal::instruction_of_no_offset));
@@ -303,6 +302,182 @@ void test_patches_instructions() {
     CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = jump}, offset,
                                                       btf::CoreRefusal::instruction_of_no_offset));
     ::fixy::check::pass(kTest, "  test_patches_instructions: PASSED\n");
+}
+
+// The size bits of the opcode of an access of size bytes.
+[[nodiscard]] std::uint8_t size_bits_of(std::uint32_t size) noexcept {
+    switch (size) {
+        case 1:
+            return 0x10;
+        case 2:
+            return 0x08;
+        case 4:
+            return 0x00;
+        default:
+            return 0x18;
+    }
+}
+
+// An access through memory takes the size of a field that extends with zeros,
+// for each pair of sizes and each class of access, and keeps its other bits.
+// An instruction of another size, a load that extends the sign, an atomic
+// access and an immediate are refused.
+void test_patches_the_size_of_an_access() {
+    constexpr std::uint8_t kModeMemory = 0x60;
+    constexpr std::uint8_t kModeSignExtend = 0x80;
+    constexpr std::uint8_t kModeAtomic = 0xC0;
+    ::fixy::FixedArray<std::uint32_t, 4> const sizes{1U, 2U, 4U, 8U};
+    ::fixy::FixedArray<std::uint8_t, 3> const classes{std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{3}};
+    auto const access = [](std::uint8_t mode, std::uint32_t size, std::uint8_t kind) noexcept {
+        auto const opcode = ::fixy::wrapping_narrow<std::uint8_t>(std::uint32_t{mode} | size_bits_of(size) | kind);
+        return btf::InstructionPair{.first = {.opcode = opcode, .registers = 0x21, .offset = 4, .immediate = 9}};
+    };
+    for (std::uint32_t const local : sizes.view()) {
+        for (std::uint32_t const target : sizes.view()) {
+            btf::FieldOffset const offset{.local = 4,
+                                          .target = 40,
+                                          .local_size = local,
+                                          .target_size = target,
+                                          .fit = btf::FieldFit::zero_extends};
+            for (std::uint8_t const kind : classes.view()) {
+                bpf::Instruction const found = patched(access(kModeMemory, local, kind), offset).first;
+                bpf::Instruction const expected = access(kModeMemory, target, kind).first;
+                CRUCIBLE_TEST_ASSERT(kTest, found.opcode == expected.opcode && found.offset == 40
+                                                && found.registers == 0x21 && found.immediate == 9);
+                std::uint32_t const other = local == 8 ? 4 : local * 2;
+                CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(access(kModeMemory, other, kind), offset,
+                                                                  btf::CoreRefusal::access_size_differs));
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(access(kModeSignExtend, local, 1), offset,
+                                                              btf::CoreRefusal::field_size_differs));
+            CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(access(kModeAtomic, local, 3), offset,
+                                                              btf::CoreRefusal::field_size_differs));
+        }
+    }
+
+    // No instruction has 16 bytes, an immediate has no size to adapt, and a
+    // field that differs is refused for each instruction.
+    btf::InstructionPair const load = access(kModeMemory, 4, 1);
+    btf::InstructionPair const add{.first = {.opcode = 0x07, .registers = 0x01, .offset = 0, .immediate = 4}};
+    btf::InstructionPair const wide{.first = {.opcode = 0x18, .registers = 0x01, .offset = 0, .immediate = 4}};
+    btf::FieldOffset offset{
+        .local = 4, .target = 8, .local_size = 4, .target_size = 16, .fit = btf::FieldFit::zero_extends};
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(load, offset, btf::CoreRefusal::field_size_differs));
+    offset.target_size = 8;
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(add, offset, btf::CoreRefusal::field_size_differs));
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(wide, offset, btf::CoreRefusal::field_size_differs));
+    offset.fit = btf::FieldFit::differs;
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(load, offset, btf::CoreRefusal::field_size_differs));
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(add, offset, btf::CoreRefusal::field_size_differs));
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(wide, offset, btf::CoreRefusal::field_size_differs));
+    ::fixy::check::pass(kTest, "  test_patches_the_size_of_an_access: PASSED\n");
+}
+
+// The type of the one field of a struct holder: an integer of an encoding, or
+// a type of another kind, of size bytes.  A count makes it an array, and an
+// inner count an array of arrays.
+struct FieldShape {
+    btf::Kind kind = btf::Kind::integer;
+    std::uint32_t size = 4;
+    std::uint32_t encoding = 0;
+    std::uint32_t count = 0;
+    std::uint32_t inner_count = 0;
+};
+
+struct HolderIds {
+    std::uint32_t holder = 0;
+    std::uint32_t field = 0;
+};
+
+// The records of the struct holder {shape value;}.
+[[nodiscard]] btf::TypeRecords holder_records(FieldShape shape, HolderIds& ids) noexcept {
+    RecordsBuilder records{};
+    std::uint32_t const index_type = records.type(records.name("int"), btf::Kind::integer, 0, 4);
+    records.word(kSigned32);
+    bool const has_members = shape.kind == btf::Kind::structure || shape.kind == btf::Kind::union_kind;
+    std::uint32_t field = records.type(0, shape.kind, has_members ? 1 : 0, shape.size);
+    if (shape.kind == btf::Kind::integer) records.word((shape.encoding << 24U) | (shape.size * 8));
+    if (has_members) records.member(records.name("inner"), index_type, 0);
+    ::fixy::FixedArray<std::uint32_t, 2> const counts{shape.inner_count, shape.count};
+    for (std::uint32_t const count : counts.view()) {
+        if (count == 0) continue;
+        std::uint32_t const element = field;
+        field = records.type(0, btf::Kind::array, 0, 0);
+        records.word(element);
+        records.word(index_type);
+        records.word(count);
+    }
+    ids.holder = records.type(records.name("holder"), btf::Kind::structure, 1, 256);
+    records.member(records.name("value"), field, 64);
+    ids.field = records.name("0:0");
+    return records_of(records);
+}
+
+// The fit of the field of the shape target for a program of the shape local.
+[[nodiscard]] btf::FieldFit fit_between(FieldShape local_shape, FieldShape target_shape) noexcept {
+    HolderIds ids{};
+    HolderIds target_ids{};
+    btf::TypeRecords const local = holder_records(local_shape, ids);
+    btf::TypeRecords const target = holder_records(target_shape, target_ids);
+    return offset_of(local, relocation_of(ids.holder, ids.field), target).fit;
+}
+
+// Two integers with no signed encoding extend with zeros at each pair of
+// sizes, and no other kind does.  An array holds the elements of a longer or
+// an equal array with the same elements.  A field with members is refused.
+void test_fits_the_size_of_a_field() {
+    using Kind = btf::Kind;
+    using Fit = btf::FieldFit;
+    constexpr std::uint32_t kSigned = 1;
+    constexpr std::uint32_t kBool = 4;
+    ::fixy::FixedArray<std::uint32_t, 4> const sizes{1U, 2U, 4U, 8U};
+    for (std::uint32_t const local : sizes.view()) {
+        for (std::uint32_t const target : sizes.view()) {
+            bool const is_equal = local == target;
+            auto const fit = [&](std::uint32_t local_encoding, std::uint32_t target_encoding) noexcept {
+                return fit_between(FieldShape{.size = local, .encoding = local_encoding},
+                                   FieldShape{.size = target, .encoding = target_encoding});
+            };
+            CRUCIBLE_TEST_ASSERT(kTest, fit(0, 0) == (is_equal ? Fit::same : Fit::zero_extends));
+            CRUCIBLE_TEST_ASSERT(kTest, fit(0, kBool) == (is_equal ? Fit::same : Fit::zero_extends));
+            CRUCIBLE_TEST_ASSERT(kTest, fit(kSigned, kSigned) == (is_equal ? Fit::same : Fit::differs));
+            CRUCIBLE_TEST_ASSERT(kTest, fit(0, kSigned) == (is_equal ? Fit::same : Fit::differs));
+            CRUCIBLE_TEST_ASSERT(kTest, fit(kSigned, 0) == (is_equal ? Fit::same : Fit::differs));
+        }
+    }
+    FieldShape const pointer{.kind = Kind::pointer, .size = 0};
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(pointer, pointer) == Fit::same);
+    ::fixy::FixedArray<Kind, 2> const sized_kinds{Kind::enumeration, Kind::floating};
+    for (Kind const kind : sized_kinds.view()) {
+        FieldShape const word{.kind = kind, .size = 4};
+        FieldShape const wide{.kind = kind, .size = 8};
+        CRUCIBLE_TEST_ASSERT(kTest, fit_between(word, word) == Fit::same && fit_between(word, wide) == Fit::differs
+                                        && fit_between(wide, word) == Fit::differs);
+    }
+
+    auto const array = [](std::uint32_t size, std::uint32_t count, std::uint32_t inner = 0) noexcept {
+        return FieldShape{.size = size, .count = count, .inner_count = inner};
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(1, 16), array(1, 16)) == Fit::same);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(1, 16), array(1, 32)) == Fit::same);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(1, 16), array(1, 15)) == Fit::differs);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(1, 16), array(2, 16)) == Fit::differs);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(8, 6), array(4, 12)) == Fit::differs);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(4, 2, 3), array(4, 3, 3)) == Fit::same);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(4, 2, 3), array(4, 2, 4)) == Fit::differs);
+    CRUCIBLE_TEST_ASSERT(kTest, fit_between(array(4, 2, 3), array(4, 3, 2)) == Fit::differs);
+
+    ::fixy::FixedArray<Kind, 2> const member_kinds{Kind::structure, Kind::union_kind};
+    ::fixy::FixedArray<std::uint32_t, 2> const member_counts{0U, 3U};
+    for (Kind const kind : member_kinds.view()) {
+        for (std::uint32_t const count : member_counts.view()) {
+            HolderIds ids{};
+            btf::TypeRecords const records = holder_records(FieldShape{.kind = kind, .size = 4, .count = count}, ids);
+            CRUCIBLE_TEST_ASSERT(kTest, is_refused_with(records, relocation_of(ids.holder, ids.field), records,
+                                                        btf::CoreRefusal::field_of_members));
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_fits_the_size_of_a_field: PASSED\n");
 }
 
 // The bytes of a built .BTF.ext: a header of header_bytes, then the parts of
@@ -566,6 +741,8 @@ int main() {
     test_matches_embedded_and_ambiguous_candidates();
     test_refuses_each_broken_relocation();
     test_patches_instructions();
+    test_patches_the_size_of_an_access();
+    test_fits_the_size_of_a_field();
     test_reads_the_records_of_programs();
     ::fixy::check::pass(kTest, "test_os_btf_core: all PASSED\n");
     return 0;
