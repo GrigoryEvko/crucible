@@ -3919,10 +3919,35 @@ foundation_neg_compile_test(neg_core_quantity_float_equality
 foundation_neg_compile_test(neg_core_equal_secret_value
   "use of deleted function .void foundation::core::equal\\(const T&, const T&\\) \\[with T = Key\\]."
   "compare the bytes of the two secrets with ct::eq of foundation/core/ConstantTime\\.h")
+foundation_neg_compile_test(neg_core_equal_secret_element
+  "use of deleted function .void foundation::core::equal\\(View<T, Extent>, View<Second, Width>\\) \\[with T = const Session.*\\].: the value holds a secret"
+  "compare the bytes of the two secrets with ct::eq of foundation/core/ConstantTime\\.h")
+foundation_neg_compile_test(neg_core_order_secret_element
+  "use of deleted function .void foundation::core::order\\(View<T, Extent>, View<Second, Width>\\) \\[with T = const Key.*\\].: the value holds a secret"
+  "compare the bytes of the two secrets with ct::eq of foundation/core/ConstantTime\\.h")
 foundation_neg_compile_test(neg_core_secret_payload_trivial_copy
   "constexpr message: secret_payload: a class carries the annotation secret_payload and has a trivial copy"
   "constexpr message: Key"
   "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+# The rule of the elements of a byte door reads the type of the element of an
+# owner, and not the bytes that hold it: the slots of a FixedList, the bytes of
+# a HandoffSlot and the alternatives of a large sum.  Each refusal names the
+# kind of the element.
+foundation_neg_compile_test(neg_copy_element_list_of_padded
+  "no matching function for call to .copy_as_bytes\\(const foundation::core::FixedList<WithGap, 4>&\\)."
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::padded\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_copy_element_list_of_addresses
+  "no matching function for call to .copy_as_bytes\\(const foundation::core::FixedList<foundation::core::Record<int\\*, int>, 4>&\\)."
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_copy_element_list_of_owner_words
+  "no matching function for call to .copy_as_bytes\\(const foundation::core::FixedList<foundation::core::BoxCell<int, Authority>, 4>&\\)."
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_copy_element_slot_of_secret
+  "no matching function for call to .copy_as_bytes\\(const foundation::core::HandoffSlot<Key, Filler, Role>&\\)."
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::secret\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_copy_element_wide_sum
+  "no matching function for call to .copy_as_bytes\\(const foundation::core::OneOf<foundation::core::Record<"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::padded\\]. evaluated to .false.")
 
 foundation_neg_compile_test(neg_core_record_reference_part
   "template constraint failure for .template<class ... Ts>  requires \\(... && RecordElement<Ts>\\) struct foundation::core::Record."

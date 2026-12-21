@@ -68,8 +68,8 @@ static_assert(equal_accepts<View<int>, View<int const>>);
 static_assert(equal_accepts<View<int const, 4>, View<int>>);
 static_assert(!equal_accepts<View<int>, View<long>>);
 static_assert(!equal_accepts<View<ThrowingCompare>, View<ThrowingCompare>>);
-static_assert(BytewiseEqualElement<int> && BytewiseEqualElement<Shade> && BytewiseEqualElement<std::byte>);
-static_assert(BytewiseEqualElement<float> && BytewiseEqualElement<double> && !BytewiseEqualElement<Record>);
+static_assert(CompareElement<int> && CompareElement<Shade> && CompareElement<std::byte>);
+static_assert(CompareElement<float> && CompareElement<double> && !CompareElement<Record>);
 
 // The float rule over a View: -0 and +0 differ, and the canonical NaN equals
 // itself.

@@ -39,6 +39,7 @@
 
 #include <foundation/Linear.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Region.h>
@@ -54,13 +55,6 @@
 namespace foundation::core {
 
 namespace detail {
-
-// An element whose equal is the compare of its bytes: an integer or an
-// enumeration with no padding bit, or a float or a double, which compares by
-// its bits.  equal compares a run of such elements with one memcmp.
-template <class T>
-concept BytewiseEqualElement =
-    ((std::is_integral_v<T> || std::is_enum_v<T>) && std::has_unique_object_representations_v<T>) || Float<T>;
 
 // An element whose order is the order of its bytes: a byte with no sign.
 // order compares a run of such elements with one memcmp.
@@ -131,8 +125,10 @@ template <class IsBelow>
 // True when the two Views hold the same count of elements, and each
 // element equals the element at the same position of the other View, by
 // equal of the Protocol family (foundation/core/Equatable.h).  A float
-// compares by its bits.  An integer, an enumeration, a float and a double
-// take one memcmp, which is the compare of the raw form.  Complexity: O(n).
+// compares by its bits.  An element whose equal is the compare of its bytes
+// (CompareElement of foundation/core/CopyElement.h), such as an integer, a
+// float or an id, takes one memcmp, which is the compare of the raw form.
+// Complexity: O(n).
 template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     requires std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && Equatable<std::remove_const_t<T>>
 [[nodiscard]] constexpr bool equal(View<T, LeftExtent> left, View<U, RightExtent> right) noexcept {
@@ -142,7 +138,7 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     if (count == 0) return true;
     Element const* const first = first_of_(detail::BaseLayerRead{}, left);
     Element const* const second = first_of_(detail::BaseLayerRead{}, right);
-    if constexpr (detail::BytewiseEqualElement<Element>) {
+    if constexpr (CompareElement<Element>) {
         if !consteval {
             return __builtin_memcmp(first, second, count * sizeof(Element)) == 0;
         }
@@ -182,6 +178,15 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     }
     return left_count <=> right_count;
 }
+
+// Two Views of elements that hold a secret bind to these two overloads, so the
+// refusal gives its reason (the secret rule of foundation/core/Equatable.h).
+template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
+    requires(!Equatable<std::remove_const_t<T>>) && detail::ComparesSecret<std::remove_const_t<T>>
+void equal(View<T, LeftExtent> left, View<U, RightExtent> right) = delete(CRUCIBLE_SECRET_COMPARE_REFUSAL);
+template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
+    requires(!Orderable<std::remove_const_t<T>>) && detail::ComparesSecret<std::remove_const_t<T>>
+void order(View<T, LeftExtent> left, View<U, RightExtent> right) = delete(CRUCIBLE_SECRET_COMPARE_REFUSAL);
 
 // True when the two texts hold the same characters in the same order.
 [[nodiscard]] constexpr bool equal(TextView left, TextView right) noexcept { return left == right; }

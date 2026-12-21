@@ -64,6 +64,35 @@ void test_equal_of_views() {
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::equal(shades.view(), same_shades.view()));
 }
 
+// Two classes of one layout.  The own == of the first reads each byte, so equal
+// compares a run of it with one compare of bytes.  The own == of the second
+// reads one of its two members, so equal calls it for each element.
+struct ReadsEachByte {
+    std::uint32_t key = 0;
+    std::uint32_t note = 0;
+    bool operator==(ReadsEachByte const&) const noexcept = default;
+};
+struct ReadsItsKey {
+    std::uint32_t key = 0;
+    std::uint32_t note = 0;
+    bool operator==(ReadsItsKey const& other) const noexcept { return key == other.key; }
+};
+static_assert(::foundation::core::CompareElement<ReadsEachByte>);
+static_assert(!::foundation::core::CompareElement<ReadsItsKey>);
+
+// Two runs that differ only in the note of the last element.
+template <class Element>
+[[nodiscard]] bool agrees_with_another_note() noexcept {
+    FixedArray<Element, 3> const first{Element{1, 2}, Element{3, 4}, Element{5, 6}};
+    FixedArray<Element, 3> const second{Element{1, 2}, Element{3, 4}, Element{5, 7}};
+    return ::foundation::core::equal(first.view(), second.view());
+}
+
+void test_equal_follows_the_element() {
+    CRUCIBLE_TEST_ASSERT(kTest, !agrees_with_another_note<ReadsEachByte>());
+    CRUCIBLE_TEST_ASSERT(kTest, agrees_with_another_note<ReadsItsKey>());
+}
+
 void test_find_and_scans() {
     FixedArray<int, 6> const numbers{4, 8, 15, 16, 23, 42};
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::find(numbers.view(), 16).expect("16 is in the run") == 3);
@@ -288,6 +317,7 @@ void test_view_scans_agree_with_std(PropertyPlan const& plan) {
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
     test_equal_of_views();
+    test_equal_follows_the_element();
     test_find_and_scans();
     test_find_lower_bound_by_key();
     test_bytes_of_a_record();
