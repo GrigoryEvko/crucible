@@ -369,13 +369,8 @@ template <class Calls>
 
 // ── The speed of light ──────────────────────────────────────────────────
 
-// The dependent adds of one call of the clock body, the calls of one sample of
-// the clock, the chunks between two lines of the chunk map, and the lines of
-// the largest chain (the speed of light).  A sample of the clock is 16,384
-// adds, about 750 steps of the TSC, so the step of 10 ns moves its p50 by less
-// than 0.2%.
-constexpr std::uint32_t kClockAdds = 64;
-constexpr std::size_t kClockBatch = 256;
+// The chunks between two lines of the chunk map, and the lines of the largest
+// chain (the speed of light).
 constexpr std::uint64_t kChainStride = 32;
 constexpr std::size_t kChainLines = 16384;
 constexpr std::size_t kChaseWords = kChainLines * 16;
@@ -450,33 +445,6 @@ constexpr double kL1LoadCycles = 4.0 + kScaledIndexCycles;
 constexpr double kL2LoadCycles = 14.0 + kScaledIndexCycles;
 constexpr double kL3LoadCycles = 50.0 + kScaledIndexCycles;
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[add-chain]: a chain of dependent adds gives the clock of the core")
-// kClockAdds dependent adds to the value in one block of code, which the
-// compiler cannot fold.  A loop of one add in C++ stays a loop of an add, a
-// decrement and a taken branch, and its exit and the step of the batch then
-// add some cycles to each kClockAdds cycles.
-[[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {
-#if defined(__x86_64__)
-    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#else
-    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#endif
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// kClockAdds dependent adds: one cycle each on the core (the speed of light).
-struct ClockChain {
-    std::uint64_t value = 0;
-
-    // The chain runs on a local, so the value stays in a register: a field
-    // would put a store and a load between two adds.
-    [[gnu::always_inline]] void operator()() noexcept {
-        std::uint64_t local = value;
-        add_chain(local);
-        value = local;
-    }
-};
-
 // The minimum of a read: the address that the table gives, with no load of
 // the map (the speed of light).
 struct FloorRead {
@@ -532,13 +500,8 @@ struct ChaseChain {
     }
 };
 
-// The cycles of one nanosecond of the core in this run, from the clock chain.
-[[nodiscard]] double measure_cycles_per_ns() {
-    ClockChain chain{};
-    bench::Report const report = bench::Run("clock").batch(kClockBatch).samples(kSamples).measure(chain);
-    bench::do_not_optimize(chain.value);
-    return report.pct.p50 > 0.0 ? kClockAdds / report.pct.p50 : 0.0;
-}
+// The cycles of one nanosecond of the core in this run (bench::CoreClock).
+[[nodiscard]] double measure_cycles_per_ns() { return bench::CoreClock::cycles_per_ns(); }
 
 // Writes one line of the speed of light: the cycles of the p50 and the p99,
 // the floor of the model, and the ratio of the p50 to it.

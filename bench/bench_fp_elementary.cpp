@@ -50,34 +50,6 @@ constexpr ::foundation::effects::Alloc kAlloc = ::foundation::effects::testing::
 // The inputs of one row, and the wall time of one row in milliseconds.
 constexpr std::size_t kInputs = 4096;
 constexpr std::size_t kRowWallMs = 1000;
-constexpr std::size_t kClockSamples = 2048;
-
-// The dependent adds of one call of the clock body, and the calls of one sample.
-constexpr std::uint32_t kClockAdds = 64;
-constexpr std::size_t kClockBatch = 256;
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[add-chain-dependent-adds-clock]: a chain of dependent adds gives the clock of the core")
-// kClockAdds dependent adds to the value in one block of code, which the
-// compiler cannot fold.
-[[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {
-#if defined(__x86_64__)
-    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#else
-    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#endif
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// kClockAdds dependent adds: one cycle each on the core.
-struct ClockChain {
-    std::uint64_t value = 0;
-
-    [[gnu::always_inline]] void operator()() noexcept {
-        std::uint64_t local = value;
-        add_chain(local);
-        value = local;
-    }
-};
 
 // The floor of each row in cycles of the core: the floor of the faster of two
 // codes of the function, fixy/fp and CORE-MATH.  Each code floor counts the
@@ -242,15 +214,8 @@ template <class Body>
     return run.measure(static_cast<Body&&>(body));
 }
 
-// The cycles of the core in one ns, on the core of the rows.
-[[nodiscard]] double measure_cycles_per_ns() {
-    ClockChain chain{};
-    bench::Run run{"clock"};
-    static_cast<void>(run.batch(kClockBatch).samples(kClockSamples));
-    bench::Report const report = measure_row(static_cast<bench::Run&&>(run), chain);
-    bench::do_not_optimize(chain.value);
-    return report.pct.p50 > 0.0 ? kClockAdds / report.pct.p50 : 0.0;
-}
+// The cycles of the core in one ns of this run (bench::CoreClock).
+[[nodiscard]] double measure_cycles_per_ns() { return bench::CoreClock::cycles_per_ns(); }
 
 // The cycles of one input at the p50 and the p99 of a row, and the clock of
 // the core in GHz that gives them.

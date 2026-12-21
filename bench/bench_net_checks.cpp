@@ -943,45 +943,10 @@ template <ReferenceForm Form>
     return number_by_walk_<ReferenceForm::Checked>(chain);
 }
 
-// The count of the dependent adds of one call of the clock chain, and the
-// calls of one sample of it.
-constexpr std::uint32_t kClockAdds = 64;
-constexpr std::size_t kClockBatch = 256;
-
-// kClockAdds dependent adds to the value in one block of code, one cycle each
-// on the core (the speed of light).  The compiler cannot fold them.
-[[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {
-#if defined(__x86_64__)
-    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#else
-    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#endif
-}
-
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The clock chain of the core.  The chain runs on a local, so the value stays
-// in a register.
-struct ClockChain {
-    std::uint64_t value = 0;
-
-    [[gnu::always_inline]] void operator()() noexcept {
-        std::uint64_t local = value;
-        add_chain(local);
-        value = local;
-    }
-};
-
-// The cycles of one nanosecond of the core in this run, from the clock chain.
-[[nodiscard]] double measure_cycles_per_ns() {
-    ClockChain chain{};
-    bench::Run run{"clock"};
-    for (::fixy::CpuIndex const core : bench::env_core())
-        static_cast<void>(run.core(core));
-    bench::Report const report = run.batch(kClockBatch).measure(chain);
-    bench::do_not_optimize(chain.value);
-    return report.pct.p50 > 0.0 ? kClockAdds / report.pct.p50 : 0.0;
-}
+// The cycles of one nanosecond of the core in this run (bench::CoreClock).
+[[nodiscard]] double measure_cycles_per_ns() { return bench::CoreClock::cycles_per_ns(); }
 
 // The scale of the lines of cycles: the cycles of one nanosecond of the core
 // in the run, and the p50 of the floor row in nanoseconds.

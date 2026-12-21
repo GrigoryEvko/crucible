@@ -125,25 +125,6 @@
 // headers of the base that the harness includes.
 #include "bench_alloc_reference_calls.h"
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[chain-dependent-adds]: a chain of dependent adds gives the clock of the core")
-namespace {
-
-// The dependent adds of one call of the clock body (the speed of light).
-constexpr std::uint32_t kClockAdds = 64;
-
-// kClockAdds dependent adds to the value in one block of code, which the
-// compiler cannot fold.
-[[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {
-#if defined(__x86_64__)
-    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#else
-    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#endif
-}
-
-}  // namespace
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
 namespace {
 
 namespace alloc = ::foundation::alloc;
@@ -153,11 +134,9 @@ namespace os = ::foundation::os;
 // The allocation capability of the bench, for each claim of a heap.
 [[nodiscard]] core::Alloc grant_alloc() noexcept { return ::foundation::effects::testing::test().alloc; }
 
-// The operations of one window, the windows of one row, and the windows of
-// the clock (the rows).
+// The operations of one window and the windows of one row (the rows).
 constexpr std::size_t kBatch = 1024;
 constexpr std::size_t kSamples = 2048;
-constexpr std::size_t kClockBatch = 256;
 // The operations of one window of a warm row: half a bin of the class 1, so
 // the window stays inside one bin.  The TSC steps in 10 ns, so the mean of
 // one operation of such a window has a step of 0.16 ns.
@@ -419,17 +398,6 @@ struct FloorLoop {
     }
 };
 
-// kClockAdds dependent adds: one cycle each on the core.
-struct ClockChain {
-    std::uint64_t value = 0;
-
-    [[gnu::always_inline]] void operator()() noexcept {
-        std::uint64_t local = value;
-        add_chain(local);
-        value = local;
-    }
-};
-
 // A time in nanoseconds, as the nearest integer of picoseconds.
 [[nodiscard]] std::uint64_t picoseconds(double nanoseconds) noexcept {
     return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
@@ -546,13 +514,8 @@ void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& referen
     print_ratio("warm release           ", base.warm_release, reference.warm_release);
 }
 
-// The cycles of one nanosecond of the core in this run, from the clock chain.
-[[nodiscard]] double measure_cycles_per_ns() {
-    ClockChain chain{};
-    bench::Report const report = bench::Run("clock").batch(kClockBatch).samples(kSamples).measure(chain);
-    bench::do_not_optimize(chain.value);
-    return report.pct.p50 > 0.0 ? kClockAdds / report.pct.p50 : 0.0;
-}
+// The cycles of one nanosecond of the core in this run (bench::CoreClock).
+[[nodiscard]] double measure_cycles_per_ns() { return bench::CoreClock::cycles_per_ns(); }
 
 // The resident bytes of the process: the second field of /proc/self/statm, a
 // count of pages of 4 KiB, or zero when the file does not read.

@@ -278,9 +278,9 @@ void print_one_send(bench::Report const& report, CallerForm form) {
 // 2.9.8).  The floor of the caller memory adds the load of the item and the
 // store of the item of the caller.
 //
-// Clock.  kClockAdds dependent adds take one cycle each, so their time
-// gives the cycles of one nanosecond of the core in this run.  The core can
-// run at a clock that is not the clock of the TSC.
+// Clock.  The clock of the core of the harness (bench::CoreClock) gives the
+// cycles of one nanosecond of the core in this run.  The core can run at a
+// clock that is not the clock of the TSC.
 //
 // Chain rows.  A body mints a session, sends kChainSends items and ends
 // it.  The finite chain is a protocol of kChainSends sends and End, so no
@@ -289,44 +289,13 @@ void print_one_send(bench::Report const& report, CallerForm form) {
 // handles keeps the count.  The two pay one claim and one release of a
 // record of the watch.
 
-constexpr std::uint32_t kClockAdds = 64;
-constexpr std::size_t kClockBatch = 256;
 constexpr std::uint32_t kChainSends = 16;
 constexpr double kLocalFloorCycles = 1.0;
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[bench-permissioned-session]: a chain of dependent adds gives the clock of the core")
-// kClockAdds dependent adds to the value in one block of code, which the
-// compiler cannot fold.
-[[gnu::always_inline]] inline void add_chain(std::uint64_t& value) noexcept {
-#if defined(__x86_64__)
-    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#else
-    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
-#endif
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// kClockAdds dependent adds: one cycle each on the core (the clock).  The chain
-// runs on a local, so the value stays in a register.
-struct ClockChain {
-    std::uint64_t value = 0;
-
-    [[gnu::always_inline]] void operator()() noexcept {
-        std::uint64_t local = value;
-        add_chain(local);
-        value = local;
-    }
-};
 
 using CoreClock = ::fixy::Quantity<::fixy::unit::Quotient<::fixy::unit::Cycle, ::fixy::unit::Nanosecond>, double>;
 
 // The cycles of one nanosecond of the core in this run (the clock).
-[[nodiscard]] CoreClock measure_clock() {
-    ClockChain chain{};
-    bench::Report const report = bench::Run("clock").batch(kClockBatch).measure(chain);
-    bench::do_not_optimize(chain.value);
-    return CoreClock{report.pct.p50 > 0.0 ? kClockAdds / report.pct.p50 : 0.0};
-}
+[[nodiscard]] CoreClock measure_clock() { return CoreClock{bench::CoreClock::cycles_per_ns()}; }
 
 // The sends of one body of a floor row, with no handle (the floor rows).
 template <CallerForm Form>

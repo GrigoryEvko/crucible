@@ -2731,6 +2731,82 @@ struct Percentiles {
     }
 };
 
+// ── CoreClock: the cycles of the core in one nanosecond ──────────
+//
+// The TSC counts at a fixed rate (Timer), and the core runs at the rate of
+// its boost, so a cycle of the TSC is no cycle of the core.  A chain of
+// dependent integer adds takes one cycle of the core for each add, because
+// an integer add has a latency of one cycle (AMD 57647, the latency of the
+// integer operations).  So the time of the chain gives the cycles of the
+// core in one nanosecond, in this run, on the core that runs it.  The
+// harness measures it one time in a process, at the first call, on the
+// thread of that call: kClockSamples samples of kClockBatch calls of a chain
+// of kClockAdds adds, and the median sample.  A measure of the harness pins
+// its thread before it reads the door, so the first call of a pinned bench
+// runs on the core of its rows.  Each report gives its cycles in cycles of
+// this clock, and each bench that states cycles of the core reads this door.
+namespace detail {
+
+inline constexpr std::uint32_t kClockAdds = 64;
+inline constexpr std::size_t kClockBatch = 256;
+inline constexpr std::size_t kClockSamples = 2048;
+
+}  // namespace detail
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[core-clock-add-chain]: a chain of dependent adds gives the clock of the core")
+namespace detail {
+
+// kClockAdds dependent adds to the value in one block of code, which the
+// compiler cannot fold.
+[[gnu::always_inline]] inline void add_chain_(std::uint64_t& value) noexcept {
+#if defined(__x86_64__)
+    asm volatile(".rept %c1\n\tadd $1, %0\n\t.endr" : "+r"(value) : "i"(kClockAdds));
+#else
+    asm volatile(".rept %c1\n\tadd %0, %0, #1\n\t.endr" : "+r"(value) : "i"(kClockAdds));
+#endif
+}
+
+}  // namespace detail
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+class CoreClock {
+public:
+    // The cycles of the core in one nanosecond, or 0 when the TSC has no
+    // calibration.
+    [[nodiscard, gnu::pure]] static double cycles_per_ns() noexcept { return instance().cycles_per_ns_; }
+
+private:
+    CoreClock() noexcept : cycles_per_ns_{calibrate_()} {}
+
+    [[nodiscard]] static CoreClock& instance() noexcept {
+        static CoreClock clock;
+        return clock;
+    }
+
+    // The median time of one call of the chain over the samples, as
+    // kClockAdds over that time.  The loop of the batch runs on other ports
+    // than the chain, so it adds no cycle to it.  Complexity: kClockSamples
+    // times kClockBatch calls of the chain, about 11 ms at 3 GHz.
+    [[nodiscard]] static double calibrate_() noexcept {
+        std::uint64_t value = 0;
+        ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
+            ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<detail::kClockSamples>(),
+            [&value](std::size_t) noexcept {
+                uint64_t const started = rdtsc_start();
+                for (std::size_t call = 0; call < detail::kClockBatch; ++call) {
+                    detail::add_chain_(value);
+                }
+                uint64_t const ended = rdtsc_end();
+                return Timer::to_ns(ended - started) / static_cast<double>(detail::kClockBatch);
+            });
+        do_not_optimize(value);
+        Percentiles const pct = Percentiles::compute(samples);
+        return pct.p50 > 0.0 ? static_cast<double>(detail::kClockAdds) / pct.p50 : 0.0;
+    }
+
+    double cycles_per_ns_;
+};
+
 // ── Bootstrap CI (Efron 1979) ─────────────────────────────────────
 
 struct CI {
@@ -3318,15 +3394,15 @@ inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
 
 // Cycle floor
 //
-// A row whose median call takes less than kCycleFloor cycles of the TSC is
-// Not valid.  A body that does one load in each call takes one cycle a call,
-// so a floor of one cycle marks correct rows.  A loop that lost the work of
-// its body holds only its counter, and it takes one cycle a call too, so the
-// time cannot tell the two apart.  Only an unrolled loop of the counter goes
-// below one cycle, such as two calls in each cycle.  So the floor catches
-// that case, and it keeps a margin for a core that runs a little faster than
-// its TSC.  The scan of the timed windows (test/bench_windows) catches the
-// loop that is not unrolled.
+// A row whose median call takes less than kCycleFloor cycles of the core
+// (CoreClock) is Not valid.  A body that does one load in each call takes
+// one cycle a call, so a floor of one cycle marks correct rows.  A loop that
+// lost the work of its body holds only its counter, and it takes one cycle a
+// call too, so the time cannot tell the two apart.  Only an unrolled loop of
+// the counter goes below one cycle, such as two calls in each cycle.  So the
+// floor catches that case, and it keeps a margin for the noise of the clock
+// of the core.  The scan of the timed windows (test/bench_windows) catches
+// the loop that is not unrolled.
 inline constexpr double kCycleFloor = 0.75;
 
 // A report owns each of its parts: the name and the samples own their bytes,
@@ -3353,13 +3429,12 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     uint64_t freq_end_hz = 0;  // scaling_cur_freq at run end
     bool freq_drift_flag = false;
 
-    // Cycles/op computed from rdtsc-derived ns and the TSC frequency
-    // (Timer::tsc_freq_hz). This is wall-time cycles, not PMU retired
-    // cycles — but on a pinned, non-throttled core the two are equal
-    // to within a few percent and suffice for cross-commit comparison.
+    // The cycles of the core of the mean call: its ns times the cycles of
+    // the core in one ns of this run (CoreClock).  These are cycles of the
+    // time of the core, not cycles that the PMU counts.
     double cycles_per_op = 0;
 
-    // The cycles of the TSC of the median call, or 0 when the TSC has no
+    // The cycles of the core of the median call, or 0 when the TSC has no
     // calibration (the cycle floor).
     double p50_cycles = 0;
 
@@ -4893,12 +4968,11 @@ private:
             r.freq_drift_flag = ratio > 0.05;
         }
 
-        // Cycles/op derived from rdtsc mean ns and TSC frequency.
-        // Consistent with how "cyc" was reported before, independent of
-        // PMU availability.
-        if (const double tsc_hz = Timer::tsc_freq_hz(); tsc_hz > 0.0) {
-            r.cycles_per_op = r.pct.mean * tsc_hz / 1e9;
-            r.p50_cycles = r.pct.p50 * tsc_hz / 1e9;
+        // The cycles of the core of the mean call and of the median call,
+        // from the clock of the core (CoreClock), independent of the PMU.
+        if (const double cycles_per_ns = CoreClock::cycles_per_ns(); cycles_per_ns > 0.0) {
+            r.cycles_per_op = r.pct.mean * cycles_per_ns;
+            r.p50_cycles = r.pct.p50 * cycles_per_ns;
         }
         // A bench that prints its rows with no report of the harness still
         // shows the mark of the floor, on standard error (the cycle floor).
