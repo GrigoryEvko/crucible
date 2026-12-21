@@ -171,15 +171,25 @@ template <std::size_t Width>
 }
 
 // The copy of a size of at most 16 bytes: two words, one at each end, or one
-// byte.  Each load comes before each store.
+// byte.  Each load comes before each store.  Each test of a word jumps out of
+// the path, as in the memmove of glibc, so the copy of one byte takes no jump
+// and each other count takes one.
 [[gnu::always_inline]] inline void copy_small_(unsigned char* to, unsigned char const* from,
                                                std::size_t size) noexcept {
-    if (size >= 8) {
+    if (size >= 8) [[unlikely]] {
         copy_two_<8>(to, from, size);
-    } else if (size >= 4) {
+    } else if (size >= 4) [[unlikely]] {
         copy_two_<4>(to, from, size);
-    } else if (size >= 2) {
-        copy_two_<2>(to, from, size);
+    } else if (size >= 2) [[unlikely]] {
+        // A word of 2 bytes at the start and the last byte, as in the memmove
+        // of glibc.  A move by 1 byte of 3 bytes, again and again, then loads
+        // each byte from one earlier store, which can forward it.  Two words
+        // of 2 bytes would load a word from two earlier stores, which waits
+        // for both to reach the cache.
+        std::uint16_t const head = load_unit_<2>(from);
+        unsigned char const last = from[size - 1];
+        store_unit_<2>(to, head);
+        to[size - 1] = last;
     } else if (size == 1) {
         to[0] = from[0];
     }
@@ -292,21 +302,36 @@ template <std::size_t Width>
     store_chunk_(target_end + 3 * width, tail_fourth);
 }
 
+// The copy of fewer bytes than one chunk: two units of 32 or 16 bytes, one at
+// each end, or the words of copy_small_.
+[[gnu::always_inline]] inline void copy_less_than_chunk_(unsigned char* to, unsigned char const* from,
+                                                         std::size_t size) noexcept {
+#if defined(__AVX512F__)
+    if (size >= 32) [[unlikely]] {
+        copy_two_<32>(to, from, size);
+        return;
+    }
+#endif
+#if defined(__AVX__)
+    if (size >= 16) [[unlikely]] {
+        copy_two_<16>(to, from, size);
+        return;
+    }
+#endif
+    copy_small_(to, from, size);
+}
+
+// The classes of the copy come in the order of the memmove of glibc: a copy of
+// one to two chunks tests two counts and takes no jump, a shorter copy jumps
+// to the units of its count, and a longer copy jumps to four, eight or more
+// chunks.
 [[gnu::always_inline]] inline void copy_bytes_(unsigned char* to, unsigned char const* from,
                                                std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
-    if (size <= 16) {
-        copy_small_(to, from, size);
-    } else if (size <= 32) {
-        copy_two_<16>(to, from, size);
-#if defined(__AVX__)
-    } else if (size <= 64) {
-        copy_two_<32>(to, from, size);
-#endif
-#if defined(__AVX512F__)
-    } else if (size <= 128) {
-        copy_two_<64>(to, from, size);
-#endif
+    if (size < width) [[unlikely]] {
+        copy_less_than_chunk_(to, from, size);
+    } else if (size <= 2 * width) [[likely]] {
+        copy_two_<width>(to, from, size);
     } else if (size <= 4 * width) {
         copy_four_(to, from, size);
     } else if (size <= 8 * width) {
