@@ -265,10 +265,19 @@ struct RateLadder {
         return point;
     }
 
-    // The rate at the point of a working set for a core at a clock.  The
-    // ladder holds a point.
+    // The rate of a working set for a core at a clock: the fastest rate at
+    // the point of the set and at each later point.  A smaller set is at
+    // least as fast as a larger one, so a later point that a calibration
+    // measured faster bounds the rate of the set too, and the rates of the
+    // sets fall in the order of the sets.  The ladder holds a point.
+    // Complexity: at most one step for each point.
     [[nodiscard]] constexpr MegabytesPerSecond rate_of_set(std::uint64_t set_bytes, Megahertz clock) const noexcept {
-        return rate_at(point_of_set(set_bytes), clock);
+        MegabytesPerSecond fastest = rate_at(point_of_set(set_bytes), clock);
+        for (std::size_t point = point_of_set(set_bytes) + 1; point < points; ++point) {
+            MegabytesPerSecond const rate = rate_at(point, clock);
+            if (fastest.raw() < rate.raw()) fastest = rate;
+        }
+        return fastest;
     }
 
     [[nodiscard]] friend constexpr bool operator==(RateLadder const&, RateLadder const&) noexcept = default;

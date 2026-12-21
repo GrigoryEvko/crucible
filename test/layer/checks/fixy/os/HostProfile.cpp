@@ -57,6 +57,23 @@ static_assert(kLadderForCheck.rate_of_set(12000, Megahertz{3000}) == MegabytesPe
 static_assert(kLadderForCheck.rate_of_set(std::uint64_t{1} << 40, Megahertz{1000}) == MegabytesPerSecond{100});
 static_assert(kLadderForCheck.rate_of_set(std::uint64_t{1} << 40, Megahertz{3000}) == MegabytesPerSecond{100});
 
+// The rate of a set is the fastest rate at its point and at each later
+// point, so the rates fall in the order of the sets: a later point measured
+// faster bounds each smaller set too, a cache point at its clock and a
+// memory point as it is.
+inline constexpr RateLadder kUnorderedForCheck = [] {
+    RateLadder ladder{.points = 4, .cache_points = 2};
+    ladder.set_cache_rate(0, BytesPerKilocycle{100});
+    ladder.set_cache_rate(1, BytesPerKilocycle{300});
+    ladder.set_memory_rate(2, MegabytesPerSecond{150});
+    ladder.set_memory_rate(3, MegabytesPerSecond{500});
+    return ladder;
+}();
+static_assert(kUnorderedForCheck.rate_of_set(4096, Megahertz{1000}) == MegabytesPerSecond{500});
+static_assert(kUnorderedForCheck.rate_of_set(4096, Megahertz{2000}) == MegabytesPerSecond{600});
+static_assert(kUnorderedForCheck.rate_of_set(16384, Megahertz{1000}) == MegabytesPerSecond{500});
+static_assert(kUnorderedForCheck.rate_of_set(std::uint64_t{1} << 40, Megahertz{1000}) == MegabytesPerSecond{500});
+
 // Each scope, each ladder and each arm has a slot.
 static_assert(static_cast<std::size_t>(BandwidthScope::Node) + 1 == bandwidth_scope_count);
 static_assert(static_cast<std::size_t>(LadderKind::FillPastCaches) + 1 == ladder_kind_count);
