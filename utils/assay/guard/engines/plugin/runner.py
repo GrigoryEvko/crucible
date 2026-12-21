@@ -68,7 +68,8 @@ Unread units
     A unit that a configured build of the presets of the tree lists, and
     that no build of the target all in a reduce lists, is an unread unit
     (unread_units()), such as a unit of vessel/torch that only the vessel
-    build compiles.  A row of a path that holds an unread unit keeps its
+    build compiles.  A row of a folder that holds an unread unit, and a row
+    of a header beside one, keep their
     value, as in a partial write (kept_test()), so a reduce never lowers the
     counts of a build that it did not read in full.  The vessel build of the
     landing gate reads only its targets, so a reduce of the gate keeps the
@@ -806,6 +807,22 @@ def listed_units(build: Path, root: Path) -> frozenset[str]:
     return frozenset(build_census.shown(os.path.normpath(row.file), root) for row in rows)
 
 
+def full_builds(request: WriteRequest) -> list[Path]:
+    """Return each build of a write that the write reads in full: a build of the target all (the unread units)."""
+    return [build for build in request.builds if request.targets_of(build) == ALL_TARGETS]
+
+
+def read_units(request: WriteRequest) -> frozenset[str]:
+    """Return each unit that a build of the target all of a write lists, so the write reads all its findings.
+
+    Complexity: linear in the rows of the compile database of each such build.
+
+    Raises:
+        BuildError: If the compile database of a build cannot be read
+    """
+    return frozenset().union(*(listed_units(build, request.root) for build in full_builds(request)))
+
+
 def unread_units(request: WriteRequest) -> frozenset[str]:
     """Return each unit that a build lists and that no build of a write reads in full (the unread units).
 
@@ -821,13 +838,11 @@ def unread_units(request: WriteRequest) -> frozenset[str]:
     Raises:
         BuildError: If the compile database of a build cannot be read
     """
-    full = [build for build in request.builds if request.targets_of(build) == ALL_TARGETS]
+    full = full_builds(request)
     unknown = [build for build in dict.fromkeys((*request.known_builds, *request.builds)) if build not in full]
     if not unknown:
         return frozenset()
-    listed: set[str] = set()
-    for build in full:
-        listed |= listed_units(build, request.root)
+    listed = read_units(request)
     found: set[str] = set()
     for build in unknown:
         found |= listed_units(build, request.root) - listed
@@ -840,8 +855,10 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
     The test holds for a directory row, whose path ends in '/', that holds an unread unit, and for a file row whose
     directory holds an unread unit.  A header beside an unread unit, such as vessel/torch/record_kernel.h, gives the
     findings of that unit.  Such a row keeps its value, so a reduce that did not read a build in full never lowers its
-    rows.  A partial write keeps each row, so it needs no test.  Complexity: linear in the unread units for each call
-    of the test.
+    rows.  The test does not hold for the row of a unit that a build of the target all lists (read_units()).  That
+    build read each finding of the unit, so the row falls, also beside an unread unit: test/ holds units of the
+    default build and three units that only the vessel build compiles.  A partial write keeps each row, so it needs no
+    test.  Complexity: linear in the unread units for each call of the test.
 
     Raises:
         BuildError: If the compile database of a build cannot be read
@@ -853,12 +870,13 @@ def kept_test(request: WriteRequest) -> Callable[[str], bool] | None:
         return None
 
     directories = frozenset(unit.rsplit("/", 1)[0] for unit in unread)
+    read = read_units(request)
 
     def is_kept(path: str) -> bool:
         """Tell if the row of a path can count the findings of an unread unit."""
         if path.endswith("/"):
             return any(unit.startswith(path) for unit in unread)
-        return path in unread or path.rsplit("/", 1)[0] in directories
+        return path not in read and path.rsplit("/", 1)[0] in directories
 
     return is_kept
 

@@ -304,6 +304,62 @@ def unread_unit_cases(expect: testing.Expect) -> None:
         )
 
 
+def read_unit_cases(expect: testing.Expect) -> None:
+    """Check that a reduce lowers the row of a unit that it read, also when the folder holds an unread unit.
+
+    The default build lists src/unit.cpp and test/unit.cpp, and the vessel build lists test/vessel_unit.cpp and
+    vessel/torch/fallback.cpp too.  Each unit of the default build gives one finding, and its row holds five.  The
+    write of the reduce lowers the two rows to one.  The rows of the unread units, of a header beside one, and of the
+    folder of one keep their value.
+    """
+    with tempfile.TemporaryDirectory(prefix="counted-read-") as work:
+        root = Path(work)
+        read = ("src/unit.cpp", "test/unit.cpp")
+        kept = ("test/shared.h", "test/vessel_unit.cpp", "vessel/torch/fallback.cpp", "vessel/torch/record.h")
+        plant_tree(root, "".join(f"{name} | heavy-include | 5 | <chrono> | -\n" for name in sorted((*read, *kept))))
+        for name in (*read, *kept):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("#include <chrono>\n", encoding="utf-8")
+        builds = {name: root / f"build-{name}" for name in ("default", "release", "vessel")}
+        for name, build in builds.items():
+            build.mkdir()
+            units = (*read, "test/vessel_unit.cpp", "vessel/torch/fallback.cpp") if name == "vessel" else read
+            compdb.plant(
+                build,
+                [
+                    {"directory": str(build), "file": str(root / unit), "command": f"c++ -c {unit}", "output": "u.o"}
+                    for unit in units
+                ],
+            )
+        found = [finding(name, 1, KIND, "<chrono>") for name in read]
+
+        def planted_context(context_root: Path, build: Path | None) -> runner.PluginContext:
+            """Return the planted census of a build: one finding of each unit that the default build lists."""
+            return context_of(context_root, found if build is not None else [])
+
+        spec = dataclasses.replace(heavy_include.SPEC, context_of=planted_context)
+        rule = rule_ledger.rule_of(RULE)
+        request = runner.WriteRequest(
+            root, builds["default"], more_builds=(builds["release"],), known_builds=tuple(builds.values())
+        )
+        status, text = testing.captured(lambda: counted.write(spec, rule, request))
+        after = {key.path: count for key, count in rule_ledger.read(rule, root).expected().items()}
+        expect(
+            f"a reduce lowers the row of a unit that it read, in a folder with no unread unit and in a folder with "
+            f"one: {after} {text}",
+            status == 0 and all(after.get(name) == 1 for name in read),
+        )
+        expect(
+            f"a reduce keeps the row of an unread unit and the row of a header beside one: {after}",
+            all(after.get(name) == 5 for name in kept),
+        )
+        is_kept = runner.kept_test(request)
+        expect(
+            "a reduce keeps the row of a folder that holds an unread unit, and it lowers the row of each other folder",
+            is_kept is not None and is_kept("test/") and is_kept("vessel/torch/") and not is_kept("src/"),
+        )
+
+
 def split_row_cases(expect: testing.Expect) -> None:
     """Check that a reduce keeps a row whose findings split between a full build and a build of named targets.
 
@@ -399,5 +455,14 @@ def main(argv: list[str]) -> int:
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (key_cases, verdict_cases, write_cases, build_cases, unread_unit_cases, split_row_cases, seal_cases),
+        (
+            key_cases,
+            verdict_cases,
+            write_cases,
+            build_cases,
+            unread_unit_cases,
+            read_unit_cases,
+            split_row_cases,
+            seal_cases,
+        ),
     )
