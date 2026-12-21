@@ -98,7 +98,7 @@ bench/ | opted-out | 3 | MEASURE[door-pinned-reference] | The bench measures the
 bench/ | opted-out | 2 | MEASURE[doors-pinned-reference] | the reference rows of bench_reflect: the pinned rapidhash of Nicolas De Carli (utils/pins.txt), its door unit, and the bytes of a batch that go to the door, a raw measurement of a bench of the class MEASURE of misc/GUIDE.md section XXII
 bench/ | opted-out | 11 | MEASURE[doors-pinned-references] | the reference rows of bench_core_sort: std::stable_sort and std::sort of libstdc++, the pinned fluxsort of scandum and the pinned x86-simd-sort of numpy (utils/pins.txt), and the doors of the units of the pinned sources, a raw measurement of a bench of the class MEASURE of misc/GUIDE.md section XXII
 bench/ | opted-out | 13 | MEASURE[empty-asm-statement] | the sink of a timed body is an empty asm statement with one operand, which holds a value with no call and no memory clobber, and the base has no door for an operand of asm
-bench/ | opted-out | 8 | MEASURE[fenced-reads-tsc] | the raw measurements of the bench harness and of two benches, and the C library as the oracle of the door of the current CPU and of Fixed and Padded
+bench/ | opted-out | 9 | MEASURE[fenced-reads-tsc] | The fenced reads of the TSC bracket each sample, and the end read drains the stores first: MFENCE in one asm statement on x86_64, and DSB ISH in an asm statement of its own on aarch64.
 bench/ | opted-out | 5 | MEASURE[forced-arm-naive] | the forced arm of bench_no_regression is the naive baseline of the rule arm: one std::jthread for each worker, as a caller with no rule writes it
 bench/ | opted-out | 50 | MEASURE[je-malloc-reference-allocator] | The allocation bench measures the base against three pinned reference allocators and glibc: their raw addresses, the C ABI of main, and the std::jthread workers of its rows are MEASURE regions.
 bench/ | opted-out | 18 | MEASURE[je-malloc] | The allocation bench measures the base against three pinned reference allocators and glibc: their raw addresses, the C ABI of main, and the std::jthread workers of its rows are MEASURE regions.
@@ -402,6 +402,8 @@ test/ | replace-pending:<limits> | 7 | - | -
 test/ | replace-pending:std::bit_cast | 24 | - | -
 test/ | std-entity | 285 | - | -
 test/ | std-object | 101 | - | -
+test/bench_windows/ | opted-out | 4 | PROBE[undrained-end-read] | The probe of the scan of the timed windows times a loop of stores between raw reads of the TSC with no store drain, the control that the check of the drain must refuse.
+test/bench_windows/ | region | 1 | PROBE[undrained-end-read] | The probe of the scan of the timed windows times a loop of stores between raw reads of the TSC with no store drain, the control that the check of the drain must refuse.
 test/cipher_neg/ | opted-out | 1 | PROBE[int] | -
 test/cipher_neg/ | opted-out | 1 | PROBE[keys-closure-raw] | -
 test/cipher_neg/ | opted-out | 1 | PROBE[main] | -
