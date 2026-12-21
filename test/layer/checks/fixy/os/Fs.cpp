@@ -119,7 +119,6 @@ static_assert(!::fixy::os::HoldsRights<read_root_rights, RightSet::create>
                   && !::fixy::os::HoldsRights<read_root_rights, RightSet::remove>
                   && !::fixy::os::HoldsRights<read_root_rights, RightSet::sync>,
               "a root of a reader writes nothing");
-static_assert(CtxFitsRootOpen<IoBlockCtx, read_root_rights> && !CtxFitsRootOpen<IoBlockCtx, RightSet::read>);
 
 // A directory that open_directory_at opens holds the rights of the directory
 // or of the root that it opens beneath, and no other right, in both forms.

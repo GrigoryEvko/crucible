@@ -8851,7 +8851,7 @@ fixy_neg_compile_test(neg_owned_mmap_foreign_prot_row
 # whose members are private, and only the gated mints are friends.
 fixy_neg_compile_test(neg_os_fs_file_door_is_private
   "is private within this context"
-  "fixy::fs::FileDoor::open_directory_\\(const .*AbsolutePath.*&\\)")
+  "fixy::fs::FileDoor::open_root_path_\\(foundation::os::AbsoluteCText\\)")
 
 fixy_neg_compile_test(neg_os_root_open_door_key_is_private
   "static constexpr foundation::os::ProcessPathKey foundation::os::RootOpenDoor::key_\\(\\). is private within this context"
@@ -9344,20 +9344,20 @@ fixy_neg_compile_test(neg_os_fs_replace_at_ctx_lacks_block
   "no matching function for call"
   "replace_file_at<fixy::fs::atomicity::Rename>\\(\\{anonymous\\}::IoOnlyCtx&")
 
-# The root door takes an AbsolutePath, so a sanitized path that can be
-# relative is refused at its signature.
-fixy_neg_compile_test(neg_os_fs_root_directory_relative_path
-  "no matching function for call"
-  "open_root_directory<fixy::fs::read_root_rights>\\(.*Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>")
+# The plan of a root set takes an AbsolutePath, so a sanitized path that can
+# be relative is refused at its signature.
+fixy_neg_compile_test(neg_os_fs_root_plan_relative_path
+  "cannot convert .const fixy::Tagged<foundation::os::PathText<4096>, fixy::tags::source::Sanitized>. to .const fixy::AbsolutePath&."
+  "initializing argument 1 of .foundation::core::Result<fixy::fs::RootKey<Rights>, foundation::os::Errno> fixy::fs::RootPlan::add\\(const fixy::AbsolutePath&\\)")
 
-# The root door has no default rights, so a call states the rights of its
-# root.  A root holds only rights of a directory, and a root of a reader
-# makes no file and no directory.
-fixy_neg_compile_test(neg_os_fs_root_without_rights
-  "no matching function for call to .open_root_directory\\(\\{anonymous\\}::IoBlockCtx&, fixy::AbsolutePath\\)."
+# The plan of a root set has no default rights, so a plan states the rights
+# of each root.  A root holds only rights of a directory, and a root of a
+# reader makes no file and no directory.
+fixy_neg_compile_test(neg_os_fs_root_plan_without_rights
+  "no matching function for call to .fixy::fs::RootPlan::add\\(fixy::AbsolutePath\\)."
   "couldn.t deduce template parameter .Rights.")
-fixy_neg_compile_test(neg_os_fs_root_right_outside_directory
-  "no matching function for call to .open_root_directory<fixy::os::RightSet::read>\\("
+fixy_neg_compile_test(neg_os_fs_root_plan_right_outside_directory
+  "no matching function for call to .fixy::fs::RootPlan::add<fixy::os::RightSet::read>\\("
   "required for the satisfaction of .RootRights<Rights>. \\[with Rights = fixy::os::RightSet::read\\]")
 fixy_neg_compile_test(neg_os_fs_read_root_makes_a_file
   "no matching function for call to .mint_file_at<\\{anonymous\\}::WriteTruncate>\\(\\{anonymous\\}::IoBlockCtx&, fixy::os::HandleRef<fixy::os::kind::Directory, \\(fixy::os::RightSet\\)2112>"
@@ -9578,11 +9578,11 @@ fixy_neg_compile_test(neg_os_fs_mint_file_at_empty_atoms
   "no matching function for call"
   "mint_file_at<>\\(\\{anonymous\\}::IoBlockCtx&")
 
-# The root door takes a sanitized path, so a path of the tag External is
-# refused at its signature.
-fixy_neg_compile_test(neg_os_fs_root_directory_external_path
-  "no matching function for call"
-  "open_root_directory<fixy::fs::read_root_rights>\\(.*Tagged<foundation::os::AbsolutePathText<4096>, fixy::tags::source::External>\\)")
+# The plan of a root set takes a sanitized path, so a path of the tag
+# External is refused at its signature.
+fixy_neg_compile_test(neg_os_fs_root_plan_external_path
+  "cannot convert .fixy::Tagged<foundation::os::AbsolutePathText<4096>, fixy::tags::source::External>. to .const fixy::AbsolutePath&."
+  "initializing argument 1 of .foundation::core::Result<fixy::fs::RootKey<Rights>, foundation::os::Errno> fixy::fs::RootPlan::add\\(const fixy::AbsolutePath&\\)")
 
 fixy_neg_compile_test(neg_os_fs_sync_none
   "no matching function for call"

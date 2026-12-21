@@ -248,9 +248,10 @@ sanitize_path(Tagged<::foundation::core::TextView, tags::source::External> exter
     return validate<sanitize::path_traversal::PathOfText>(std::move(external_text));
 }
 
-// An absolute path under the tag Sanitized.  open_root_directory of
-// fixy/os/Fs.h takes one, and each other door of a path opens under the
-// directory that it gives, so no door reads the current directory.
+// An absolute path under the tag Sanitized.  The plan of a root set and its
+// locate (RootPlan and locate of fixy/os/Fs.h) take one, and each other door
+// of a path opens beneath a root of a set, so no door reads the current
+// directory.
 using AbsolutePath = Tagged<::foundation::os::AbsolutePathText<kPathBytes>, tags::source::Sanitized>;
 
 // The absolute path of a text from outside, under the tag Sanitized, or the

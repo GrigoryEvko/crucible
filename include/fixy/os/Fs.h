@@ -163,15 +163,16 @@ using DirectoryHandle = DirectoryHandleOf<directory_rights>;
 
 // The rights of a root that a reader opens: a lookup of a path beneath it
 // and a listing of its entries, and no create, no remove and no sync (the
-// root door).
+// root set).
 inline constexpr ::fixy::os::RightSet read_root_rights = ::fixy::os::RightSet::lookup | ::fixy::os::RightSet::list;
 
 // True when Rights names one right of a directory or more, and no right that
-// a directory lacks: the rights that the root door can give (the root door).
+// a directory lacks: the rights that a root of a set can hold (the root set).
 template <::fixy::os::RightSet Rights>
 concept RootRights = Rights != ::fixy::os::RightSet::none && ::fixy::os::HoldsRights<directory_rights, Rights>;
 
-// The handle of a directory with the rights Rights, which the root door gives.
+// The handle of a directory with the rights Rights, which open_root of the
+// root set gives.
 template <::fixy::os::RightSet Rights>
     requires RootRights<Rights>
 using RootHandle = ::fixy::os::Handle<::fixy::os::kind::Directory, Rights>;
@@ -1081,11 +1082,6 @@ concept CtxFitsCommitAtomic =
     KnownAtomicity<Atomicity> && !std::is_same_v<Atomicity, atomicity::None>
     && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2, detail::rename_call_v<Atomicity>>;
 
-// The open of a directory at an absolute path with the rights Rights
-// (openat2, the open of a root).
-template <typename Ctx, ::fixy::os::RightSet Rights>
-concept CtxFitsRootOpen = RootRights<Rights> && CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::openat2>;
-
 // The open of a directory under a directory with the rights Held (openat2).
 template <typename Ctx, ::fixy::os::RightSet Held>
 concept CtxFitsDirectoryOpenAt =
@@ -1121,26 +1117,6 @@ concept CtxFitsImmutableMemoryMint =
 // The adopt of immutable memory: the read of its seals and its second number.
 template <typename Ctx>
 concept CtxFitsImmutableMemoryAdopt = CtxFitsFileCall<Ctx, ::fixy::atom::syscall::SyscallId::fcntl>;
-
-// The directory at an absolute path: the one door from a path of the process
-// tree to a directory handle.  The path is absolute by type, so the open reads
-// no current directory.  Each other open goes under the handle that it gives,
-// with the calls under a directory below.  The kernel reads the CText of the
-// path, each character and the zero after them.
-//
-// The caller states the rights of the root, and the root holds no other
-// right: read_root_rights for a root that a reader opens, and
-// directory_rights only for a root that its owner fills and empties.  The
-// door has no default rights, so no call gets the rights to create and to
-// remove without asking for them.  The open is the same for each set of
-// rights, and the type of the handle keeps a reader from a door that writes.
-//
-// Declared here and defined below FileDoor, because FileDoor names it as a
-// friend, and a friend must already have been declared.
-template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
-    requires CtxFitsRootOpen<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
-open_root_directory(Ctx const& ctx, AbsolutePath const& root) noexcept;
 
 // Root set
 //   The typed face of the root set of foundation/os/RootSet.h.
@@ -1504,8 +1480,8 @@ adopt_immutable_memory(Ctx const& ctx, ::fixy::mmap::ForeignDescriptor descripto
 // The one definition of the root door to the open of a caller path
 // (foundation/os/ProcessPath.h).  The home row of utils/rule-table.txt names
 // this header as its one home.  Its member is private, and its one friend is
-// FileDoor, whose open of a root runs after the gate of open_root_directory.
-// No object of the class exists.
+// FileDoor, whose open of a root runs only for RootDoor, in the mint of a
+// root set after its gate.  No object of the class exists.
 class foundation::os::RootOpenDoor final : ::foundation::NoObject<RootOpenDoor> {
     friend class ::fixy::fs::FileDoor;
 
@@ -1516,7 +1492,7 @@ namespace fixy::fs {
 
 // The door to the open of a path and to a new memory file.  No object of it
 // exists.  Its members are private, and its friends are the gated mints that
-// open a path, open_root_directory, mint_file_at, open_directory_at,
+// open a path, mint_file_at, open_directory_at,
 // mint_temporary_file_at, mint_character_device_at and mint_verity_file_at,
 // the mints of sealed and of immutable memory, the adopt of immutable memory,
 // and RootDoor, the door of the root set.  A Handle befriends this class, so a
@@ -1531,11 +1507,6 @@ namespace fixy::fs {
 // The trailing return types are necessary: fixy/os/CpuPinned.h gives the
 // parse reason.
 class FileDoor final : ::foundation::NoObject<FileDoor> {
-    template <::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
-        requires CtxFitsRootOpen<FriendCtx, FriendRights>
-    friend auto open_root_directory(FriendCtx const&, AbsolutePath const&) noexcept
-        -> ::foundation::core::Result<RootHandle<FriendRights>, ::foundation::os::Errno>;
-
     template <typename... FriendAtoms, ::fixy::os::RightSet FriendRights, eff::IsCtx FriendCtx>
         requires CtxFitsFileMintAt<FriendCtx, FriendRights, FriendAtoms...>
     friend auto mint_file_at(FriendCtx const&, DirectoryRef<FriendRights>, ::foundation::core::CText, FileMode) noexcept
@@ -1617,23 +1588,15 @@ class FileDoor final : ::foundation::NoObject<FileDoor> {
             });
     }
 
-    // Opens the directory at the absolute path root, through the root door of
-    // foundation/os/ProcessPath.h.  The descriptor is what a later fsync
-    // flushes the entry through.
-    [[nodiscard]] static ::foundation::core::Result<int, ::foundation::os::Errno>
-    open_directory_(AbsolutePath const& root) noexcept {
-        return open_root_path_(root.value().c_text()).map([](::foundation::os::OpenNumber opened) noexcept {
-            return opened.raw();
-        });
-    }
-
     // Opens the directory at the absolute path root as the number of a root of
     // a set (the root set), through the root door of
     // foundation/os/ProcessPath.h.  The open follows each ordinary link of the
     // path, also at its last part, so the root is the directory that the user
     // names, such as a root under /home where /home is a link.  It follows no
     // magic link of proc (RESOLVE_NO_MAGICLINKS), so no root comes from a
-    // descriptor of another name space, such as /proc/self/fd/N.
+    // descriptor of another name space, such as /proc/self/fd/N.  RootDoor, in
+    // the mint of a set, is its one caller, so no other door opens a directory
+    // at an absolute path.
     [[nodiscard]] static ::foundation::core::Result<::foundation::os::OpenNumber, ::foundation::os::Errno>
     open_root_path_(::foundation::os::AbsoluteCText root) noexcept {
         return ::foundation::os::detail::open_absolute_how_(::foundation::os::RootOpenDoor::key_(), root, root_how_);
@@ -2032,13 +1995,6 @@ template <typename SyncOp, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
 sync(Ctx const& ctx, DirectoryRef<Rights> dir) noexcept {
     CRUCIBLE_TRY(directory, ::fixy::os::detail::HandleDoor::number_of(dir));
     return detail::sync_all_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::fsync>(ctx), directory);
-}
-
-template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
-    requires CtxFitsRootOpen<Ctx, Rights>
-[[nodiscard]] ::foundation::core::Result<RootHandle<Rights>, ::foundation::os::Errno>
-open_root_directory(Ctx const& /*ctx*/, AbsolutePath const& root) noexcept {
-    return FileDoor::own_<RootHandle<Rights>>(FileDoor::open_directory_(root));
 }
 
 // Calls under a directory
