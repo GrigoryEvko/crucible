@@ -926,12 +926,25 @@ static_assert(!ViewsTemporary<MaskedArray<int> const>);
 static_assert(ReadsMaskedTemporary<MaskedArray<int>&> && !ReadsMaskedTemporary<MaskedArray<int>>);
 static_assert(!ReadsMaskedTemporary<MaskedArray<int> const>);
 
-// The empty array holds no storage, in a constant evaluation too.
-[[nodiscard]] consteval std::size_t empty_masked_reads() noexcept {
-    MaskedArray<int> const empty{};
-    return empty.size() + empty.view().size();
+// A MaskedArray has no public default constructor.  Its emptied state is the
+// empty value of its Option, so the Option is two words.  An array of a linear
+// element is no droppable payload, so its Option takes the owning form, whose
+// flag ends the process at the end of a full Option.  Only the reader of the
+// niche builds the key of the empty array.
+static_assert(!std::is_default_constructible_v<MaskedArray<int>>);
+static_assert(!std::is_default_constructible_v<MaskedArray<std::uint8_t, 4096>>);
+static_assert(detail::option_form_of<MaskedArray<int>> == detail::OptionForm::emptied);
+static_assert(sizeof(Option<MaskedArray<std::uint64_t>>) == 2 * sizeof(std::size_t));
+static_assert(sizeof(Option<MaskedArray<std::uint8_t, 4096>>) == 2 * sizeof(std::size_t));
+static_assert(detail::option_form_of<MaskedArray<LinearToken>> == detail::OptionForm::owning);
+static_assert(!std::is_default_constructible_v<emptied_key<MaskedArray<int>>>);
+
+// The empty Option of an array holds no storage, in a constant evaluation too.
+[[nodiscard]] consteval bool is_empty_masked_option() noexcept {
+    Option<MaskedArray<int>> const empty{none};
+    return empty.is_none();
 }
-static_assert(empty_masked_reads() == 0);
+static_assert(is_empty_masked_option());
 
 }  // namespace detail::array_checks
 

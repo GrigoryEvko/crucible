@@ -125,12 +125,14 @@ private:
 
     [[gnu::cold, gnu::noinline]] RecipePool(body_door_, ArenaBorrow arena, ::foundation::effects::Init init,
                                             Capacity initial_capacity) noexcept
-        : arena_{arena}, capacity_{initial_capacity}, size_{::fixy::mint_monotonic<uint32_t>(0)} {
-        slots_ = ::fixy::mint_masked_array<Slot>(
-            init.alloc, ::fixy::MaskedCount::check(initial_capacity.value())
-                            .expect("the capacity of a RecipePool is a power of two of at most 2^31"));
-        // The initializers and the store above state the three members, so the
-        // check is an oracle of the test builds.
+        : arena_{arena},
+          slots_{::fixy::mint_masked_array<Slot>(
+              init.alloc, ::fixy::MaskedCount::check(initial_capacity.value())
+                              .expect("the capacity of a RecipePool is a power of two of at most 2^31"))},
+          capacity_{initial_capacity},
+          size_{::fixy::mint_monotonic<uint32_t>(0)} {
+        // The initializers state the three members, so the check is an oracle
+        // of the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, capacity_.value() == initial_capacity.value()
                                                                             && slots_.size() == initial_capacity.value()
                                                                             && size_.get() == 0);
@@ -185,7 +187,7 @@ private:
     }
 
     ArenaBorrow arena_;
-    ::fixy::MaskedArray<Slot> slots_{};
+    ::fixy::MaskedArray<Slot> slots_;
     Capacity capacity_;
     Size size_;
 };

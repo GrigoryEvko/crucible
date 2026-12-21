@@ -1270,6 +1270,23 @@ void test_reset_clears_everything() {
     ::fixy::check::pass(kTest, "  test_reset:                      PASSED\n");
 }
 
+// The four rings of the history share one state through one growth: before
+// the first check() each ring is empty, the first check() gives each ring
+// the smallest capacity, and the op past a full ring doubles each one.  A
+// stream of distinct keys holds no period, so the history keeps each op.
+void test_each_growth_gives_each_ring_the_capacity() {
+    IterationDetector d;
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == 0 && d.has_one_history_capacity());
+    static_cast<void>(d.check(kAlloc, H(0)));
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == IterationDetector::HISTORY_MIN_CAPACITY);
+    CRUCIBLE_TEST_ASSERT(kTest, d.has_one_history_capacity());
+    for (uint32_t i = 1; i <= IterationDetector::HISTORY_MIN_CAPACITY; i++)
+        CRUCIBLE_TEST_ASSERT(kTest, !d.check(kAlloc, H(i)));
+    CRUCIBLE_TEST_ASSERT(kTest, d.history_capacity() == 2 * IterationDetector::HISTORY_MIN_CAPACITY);
+    CRUCIBLE_TEST_ASSERT(kTest, d.has_one_history_capacity());
+    ::fixy::check::pass(kTest, "  test_each_growth_gives_each_ring_the_capacity: PASSED\n");
+}
+
 void test_typestate_witness_minting() {
     // Minting a view in the state that matches the detector's phase must
     // succeed.  The mismatched cases are pinned by negative-compile
@@ -1339,7 +1356,8 @@ int main() {
     test_a_period_holds_only_with_a_full_window();
     test_a_run_of_opaque_ops_gives_no_period();
     test_reset_clears_everything();
+    test_each_growth_gives_each_ring_the_capacity();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 31 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 32 groups, all passed\n");
     return 0;
 }

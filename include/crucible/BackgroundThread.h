@@ -238,7 +238,15 @@ private:
 // IterationDetector::oldest_claimable() passes, so the ring holds at most half
 // of the history of the detector and K ops more, and it never grows past
 // IterationDetector::HISTORY_MAX_CAPACITY ops.  At that capacity it takes
-// 57 MiB.
+// 57 MiB.  Each array is a holder Keyed of foundation/core/Keyed.h, which is
+// empty until its first replace.  The seven arrays share one state through
+// grow_, the one door that gives them storage: it mints the seven at one
+// capacity, moves the held ops, and sets the capacity last.  No other door
+// replaces an array.  Before the first push a read of a column reads the null
+// page and faults.  The value doors of a holder are at_masked and set_masked
+// of the array, so a read tests nothing.  Only the detect stage of the
+// background thread reaches the ops: no door runs on the record path or on
+// the replay path.
 class PendingOps {
 public:
     // Adds the newest op with the positions of its records and its tail.  The ring
@@ -258,38 +266,56 @@ public:
 
     [[nodiscard]] uint64_t size() const noexcept { return count_; }
 
-    // The op at index, counted from the oldest held op.  The capacity of each
-    // array is a power of two, so its mask wraps the slot of the ring with no
-    // check.  The ring holds count_ ops, so each index below size() names a
-    // held op.
-    [[nodiscard]] TraceRing::Entry const& entry(uint64_t index) const noexcept {
-        return entries_.at_masked(head_ + index);
+    // The copy of a column of the op at index, counted from the oldest held
+    // op.  The capacity of each array is a power of two, so its mask wraps
+    // the slot of the ring with no check.  The ring holds count_ ops, so each
+    // index below size() names a held op.
+    [[nodiscard]] TraceRing::Entry entry(uint64_t index) const noexcept { return entries_.read_masked(head_ + index); }
+    [[nodiscard]] MetaIndex meta_start(uint64_t index) const noexcept {
+        return meta_starts_.read_masked(head_ + index);
     }
-    [[nodiscard]] MetaIndex meta_start(uint64_t index) const noexcept { return meta_starts_.at_masked(head_ + index); }
     [[nodiscard]] MetaIndex record_start(uint64_t index) const noexcept {
-        return record_starts_.at_masked(head_ + index);
+        return record_starts_.read_masked(head_ + index);
     }
-    [[nodiscard]] ScopeHash scope_hash(uint64_t index) const noexcept { return scope_hashes_.at_masked(head_ + index); }
+    [[nodiscard]] ScopeHash scope_hash(uint64_t index) const noexcept {
+        return scope_hashes_.read_masked(head_ + index);
+    }
     [[nodiscard]] CallsiteHash callsite_hash(uint64_t index) const noexcept {
-        return callsite_hashes_.at_masked(head_ + index);
+        return callsite_hashes_.read_masked(head_ + index);
     }
-    [[nodiscard]] OpDepth depth(uint64_t index) const noexcept { return depths_.at_masked(head_ + index); }
-    [[nodiscard]] HeldTail tail(uint64_t index) const noexcept { return tails_.at_masked(head_ + index); }
+    [[nodiscard]] OpDepth depth(uint64_t index) const noexcept { return depths_.read_masked(head_ + index); }
+    [[nodiscard]] HeldTail tail(uint64_t index) const noexcept { return tails_.read_masked(head_ + index); }
+
+    // The slots of each array, zero before the first push.
+    [[nodiscard]] uint64_t capacity() const noexcept {
+        return capacity_.match([](::fixy::MaskedCount slots) noexcept -> uint64_t { return slots.raw(); },
+                               [] noexcept -> uint64_t { return 0; });
+    }
+
+    // True when each of the seven arrays holds the capacity of the ring.  The
+    // tests read it after each growth.
+    [[nodiscard]] bool has_one_capacity() const noexcept;
 
 private:
     static constexpr uint64_t MIN_CAPACITY = uint64_t{1} << 12;
 
+    // The brand of the seven holders.  The holders take value doors only, so
+    // no body of a door reaches a second holder.
+    struct ColumnBrand final {};
+    template <class T>
+    using Column = ::fixy::Keyed<::fixy::MaskedArray<T>, ColumnBrand>;
+
     void grow_(::foundation::effects::Alloc alloc);
 
-    ::fixy::MaskedArray<TraceRing::Entry> entries_;
-    ::fixy::MaskedArray<MetaIndex> meta_starts_;
-    ::fixy::MaskedArray<MetaIndex> record_starts_;
-    ::fixy::MaskedArray<HeldTail> tails_;
-    ::fixy::MaskedArray<ScopeHash> scope_hashes_;
-    ::fixy::MaskedArray<CallsiteHash> callsite_hashes_;
-    ::fixy::MaskedArray<OpDepth> depths_;
-    // The capacity minus one, zero before the first push.
-    uint64_t mask_ = 0;
+    Column<TraceRing::Entry> entries_{};
+    Column<MetaIndex> meta_starts_{};
+    Column<MetaIndex> record_starts_{};
+    Column<HeldTail> tails_{};
+    Column<ScopeHash> scope_hashes_{};
+    Column<CallsiteHash> callsite_hashes_{};
+    Column<OpDepth> depths_{};
+    // The capacity of each array, absent before the first push.
+    ::fixy::Option<::fixy::MaskedCount> capacity_{::fixy::none};
     // The slot of the oldest held op, before the mask.
     uint64_t head_ = 0;
     uint64_t count_ = 0;

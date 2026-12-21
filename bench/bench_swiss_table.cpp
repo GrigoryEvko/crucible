@@ -54,17 +54,20 @@ CtrlGroup load_group(::fixy::View<const int8_t> ctrl, size_t offset) {
 // The capacity is a power of two, so each slot index reads its element
 // through the mask with no check.
 struct MiniSwissTable {
-    ::fixy::MaskedArray<int8_t> ctrl{};
-    ::fixy::MaskedArray<uint64_t> hashes{};
+    ::fixy::MaskedArray<int8_t> ctrl;
+    ::fixy::MaskedArray<uint64_t> hashes;
     size_t capacity = 0;
     size_t count = 0;
 
-    MiniSwissTable(::foundation::effects::Alloc alloc, size_t cap) : capacity{cap} {
-        ::fixy::MaskedCount const slots =
-            ::fixy::MaskedCount::check(cap).expect("the capacity of the table is a power of two");
-        ctrl = ::fixy::with_mut(::fixy::mint_masked_array<int8_t>(alloc, slots),
-                                [](auto run) noexcept { ::fixy::fill(std::move(run), kEmpty); });
-        hashes = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
+    MiniSwissTable(::foundation::effects::Alloc alloc, size_t cap)
+        : ctrl{::fixy::with_mut(::fixy::mint_masked_array<int8_t>(alloc, slots_of(cap)),
+                                [](auto run) noexcept { ::fixy::fill(std::move(run), kEmpty); })},
+          hashes{::fixy::mint_masked_array<uint64_t>(alloc, slots_of(cap))},
+          capacity{cap} {}
+
+    // The masked count of the capacity of a table.
+    static ::fixy::MaskedCount slots_of(size_t cap) noexcept {
+        return ::fixy::MaskedCount::check(cap).expect("the capacity of the table is a power of two");
     }
     MiniSwissTable(const MiniSwissTable&) = delete;
     MiniSwissTable& operator=(const MiniSwissTable&) = delete;

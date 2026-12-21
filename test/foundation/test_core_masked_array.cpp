@@ -69,17 +69,48 @@ public:
     int label = 0;
 };
 
-void test_empty_array() {
-    MaskedArray<std::uint64_t> const empty{};
-    CRUCIBLE_FATAL_INVARIANT(empty.size() == 0);
-    CRUCIBLE_FATAL_INVARIANT(empty.view().size() == 0);
-}
-
 // The array that a call gives back by reference.  The rule use-after-move
 // does not read through it.
 template <class Array>
 [[nodiscard]] Array& through(Array& array) noexcept {
     return array;
+}
+
+// An empty array: the source of a move.  The array has no public default
+// constructor, so a move is the one road to an empty array outside an Option
+// and a holder Keyed.
+template <class T>
+[[nodiscard]] MaskedArray<T> emptied_array() noexcept {
+    MaskedArray<T> source =
+        mint_masked_array<T>(::foundation::effects::testing::test().alloc, MaskedCount::constant<1>());
+    MaskedArray<T> const taken{std::move(through(source))};
+    CRUCIBLE_FATAL_INVARIANT(taken.size() == 1);
+    return std::move(through(source));
+}
+
+void test_empty_array() {
+    static_assert(!std::is_default_constructible_v<MaskedArray<std::uint64_t>>);
+    MaskedArray<std::uint64_t> const empty = emptied_array<std::uint64_t>();
+    CRUCIBLE_FATAL_INVARIANT(empty.size() == 0);
+    CRUCIBLE_FATAL_INVARIANT(empty.view().size() == 0);
+}
+
+// An Option of an array takes no byte more than the array, because the
+// emptied state of the array is the empty value of the Option.  A take
+// leaves the Option empty, and a move of the Option empties its source.
+void test_option_of_an_array() {
+    using Slots = MaskedArray<std::uint64_t>;
+    static_assert(sizeof(::foundation::core::Option<Slots>) == sizeof(Slots));
+    ::foundation::core::Option<Slots> absent{::foundation::core::none};
+    CRUCIBLE_FATAL_INVARIANT(absent.is_none());
+    ::foundation::core::Option<Slots> held = ::foundation::core::some(
+        mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, MaskedCount::constant<8>()));
+    CRUCIBLE_FATAL_INVARIANT(held.is_some_and([](Slots const& slots) noexcept { return slots.size() == 8; }));
+    ::foundation::core::Option<Slots> moved{std::move(through(held))};
+    CRUCIBLE_FATAL_INVARIANT(through(held).is_none() && moved.is_some());
+    ::foundation::core::Option<Slots> const taken = moved.take();
+    CRUCIBLE_FATAL_INVARIANT(moved.is_none());
+    CRUCIBLE_FATAL_INVARIANT(taken.is_some_and([](Slots const& slots) noexcept { return slots.size() == 8; }));
 }
 
 // Writes a word that a death test read, so the read stays in the code of the
@@ -90,7 +121,8 @@ void keep_read(std::uint64_t word) noexcept {
 
 // The text of the end of a read of an empty array whose element the door tests.
 constexpr ::foundation::core::TextView kEmptyElement{
-    "foundation: fatal: an element of a MaskedArray that holds no storage: the array is default or moved from"};
+    "foundation: fatal: an element of a MaskedArray that holds no storage: the array was moved from, or its holder "
+    "is empty"};
 
 // An element with no byte.  A read of it reads no memory, so the door of an
 // empty array of it tests the storage.
@@ -98,12 +130,12 @@ struct NoByte {};
 
 // An empty array has the mask zero, so an element of it, at each key, is the
 // element at the address zero.  For an element in the null page, the read
-// faults, for the default array and for a moved-from one (expect_null_read_ends
-// of the Check family).  An element with no byte reads no memory, so its door
+// faults, for a const array and for one that is not (expect_null_read_ends of
+// the Check family).  An element with no byte reads no memory, so its door
 // ends the process through fatal() (expect_dies).  Each read runs in a child.
 void test_element_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
-    MaskedArray<std::uint64_t> empty{};
-    MaskedArray<std::uint64_t> const fixed_empty{};
+    MaskedArray<std::uint64_t> empty = emptied_array<std::uint64_t>();
+    MaskedArray<std::uint64_t> const fixed_empty = emptied_array<std::uint64_t>();
     MaskedArray<std::uint64_t> source =
         mint_masked_array<std::uint64_t>(::foundation::effects::testing::test().alloc, MaskedCount::constant<4>());
     MaskedArray<std::uint64_t> const target{std::move(through(source))};
@@ -114,7 +146,7 @@ void test_element_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_dies(
         test,
         [] noexcept {
-            MaskedArray<NoByte> const no_bytes{};
+            MaskedArray<NoByte> const no_bytes = emptied_array<NoByte>();
             static_cast<void>(no_bytes.at_masked(3));
         },
         kEmptyElement);
@@ -497,15 +529,15 @@ void test_exchange_runs_no_assignment() {
 // before it writes, and the update copies the element before its body runs.
 void test_value_door_of_an_empty_array_aborts(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::expect_null_read_ends(test, [] noexcept {
-        MaskedArray<std::uint64_t> empty{};
+        MaskedArray<std::uint64_t> empty = emptied_array<std::uint64_t>();
         empty.set_masked(0, std::uint64_t{1});
     });
     ::fixy::check::expect_null_read_ends(test, [] noexcept {
-        MaskedArray<std::uint64_t> empty{};
+        MaskedArray<std::uint64_t> empty = emptied_array<std::uint64_t>();
         keep_read(empty.exchange_masked(0, std::uint64_t{1}));
     });
     ::fixy::check::expect_null_read_ends(test, [] noexcept {
-        MaskedArray<std::uint64_t> empty{};
+        MaskedArray<std::uint64_t> empty = emptied_array<std::uint64_t>();
         empty.update_masked(0, [](std::uint64_t& element) noexcept { element = 1; });
     });
 }
@@ -517,6 +549,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, PropertyPl
     test_value_door_of_an_empty_array_aborts(test);
     test_exchange_runs_no_assignment();
     test_empty_array();
+    test_option_of_an_array();
     test_element_of_an_empty_array_aborts(test);
     test_counts_and_wrapping_keys();
     test_element_door_writes_in_place();

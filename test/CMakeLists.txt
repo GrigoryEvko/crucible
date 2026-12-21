@@ -376,6 +376,7 @@ target_compile_definitions(test_trace_loader PRIVATE
 crucible_test(test_schema_table)
 crucible_test(test_iteration_detector)
 crucible_test(test_iteration_detector_window)
+crucible_test(test_pending_ops)
 crucible_test(test_vigil_unrepeated_prefix)
 crucible_test(test_vigil_idle_wait)
 # The values of the detector that the Vigil gives, read while the pipeline

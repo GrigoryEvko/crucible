@@ -571,18 +571,18 @@ MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*
 // so the count stays at most half of the history of the detector, K ops more
 // and the op that the detect stage adds before it drops.
 void PendingOps::grow_(::foundation::effects::Alloc alloc) {
-    const uint64_t new_capacity =
-        mask_ == 0 ? MIN_CAPACITY : ::fixy::strict_mul(::fixy::strict_add(mask_, uint64_t{1}), uint64_t{2});
+    const uint64_t old_capacity = capacity();
+    const uint64_t new_capacity = old_capacity == 0 ? MIN_CAPACITY : ::fixy::strict_mul(old_capacity, uint64_t{2});
     CRUCIBLE_FATAL_INVARIANT(new_capacity <= IterationDetector::HISTORY_MAX_CAPACITY);
-    ::fixy::MaskedCount const capacity =
+    ::fixy::MaskedCount const slots =
         ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the pending ops is a power of two");
-    ::fixy::MaskedArray<TraceRing::Entry> entries = ::fixy::mint_masked_array<TraceRing::Entry>(alloc, capacity);
-    ::fixy::MaskedArray<MetaIndex> meta_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, capacity);
-    ::fixy::MaskedArray<MetaIndex> record_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, capacity);
-    ::fixy::MaskedArray<HeldTail> tails = ::fixy::mint_masked_array<HeldTail>(alloc, capacity);
-    ::fixy::MaskedArray<ScopeHash> scope_hashes = ::fixy::mint_masked_array<ScopeHash>(alloc, capacity);
-    ::fixy::MaskedArray<CallsiteHash> callsite_hashes = ::fixy::mint_masked_array<CallsiteHash>(alloc, capacity);
-    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, capacity);
+    ::fixy::MaskedArray<TraceRing::Entry> entries = ::fixy::mint_masked_array<TraceRing::Entry>(alloc, slots);
+    ::fixy::MaskedArray<MetaIndex> meta_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, slots);
+    ::fixy::MaskedArray<MetaIndex> record_starts = ::fixy::mint_masked_array<MetaIndex>(alloc, slots);
+    ::fixy::MaskedArray<HeldTail> tails = ::fixy::mint_masked_array<HeldTail>(alloc, slots);
+    ::fixy::MaskedArray<ScopeHash> scope_hashes = ::fixy::mint_masked_array<ScopeHash>(alloc, slots);
+    ::fixy::MaskedArray<CallsiteHash> callsite_hashes = ::fixy::mint_masked_array<CallsiteHash>(alloc, slots);
+    ::fixy::MaskedArray<OpDepth> depths = ::fixy::mint_masked_array<OpDepth>(alloc, slots);
     for (uint64_t index = 0; index < count_; ++index) {
         entries.set_masked(index, entry(index));
         meta_starts.set_masked(index, meta_start(index));
@@ -592,29 +592,38 @@ void PendingOps::grow_(::foundation::effects::Alloc alloc) {
         callsite_hashes.set_masked(index, callsite_hash(index));
         depths.set_masked(index, depth(index));
     }
-    entries_ = std::move(entries);
-    meta_starts_ = std::move(meta_starts);
-    record_starts_ = std::move(record_starts);
-    tails_ = std::move(tails);
-    scope_hashes_ = std::move(scope_hashes);
-    callsite_hashes_ = std::move(callsite_hashes);
-    depths_ = std::move(depths);
-    mask_ = new_capacity - 1;
+    entries_.replace(std::move(entries));
+    meta_starts_.replace(std::move(meta_starts));
+    record_starts_.replace(std::move(record_starts));
+    tails_.replace(std::move(tails));
+    scope_hashes_.replace(std::move(scope_hashes));
+    callsite_hashes_.replace(std::move(callsite_hashes));
+    depths_.replace(std::move(depths));
+    capacity_ = ::fixy::some(slots);
     head_ = 0;
 }
 
+bool PendingOps::has_one_capacity() const noexcept {
+    const uint64_t slots = capacity();
+    return entries_.size() == slots && meta_starts_.size() == slots && record_starts_.size() == slots
+        && tails_.size() == slots && scope_hashes_.size() == slots && callsite_hashes_.size() == slots
+        && depths_.size() == slots;
+}
+
+// The test of the count against the capacity covers the first push too, when
+// the two are zero.
 void PendingOps::push(::foundation::effects::Alloc alloc, TraceRing::Entry const& entry, HeldRecordPositions positions,
                       ScopeHash scope_hash, CallsiteHash callsite_hash, OpDepth depth) {
-    if (mask_ == 0 || count_ == mask_ + 1) [[unlikely]]
+    if (count_ == capacity()) [[unlikely]]
         grow_(alloc);
     const uint64_t slot = head_ + count_;
-    entries_.set_masked(slot, entry);
-    meta_starts_.set_masked(slot, positions.meta_start);
-    record_starts_.set_masked(slot, positions.record_start);
-    tails_.set_masked(slot, positions.tail);
-    scope_hashes_.set_masked(slot, scope_hash);
-    callsite_hashes_.set_masked(slot, callsite_hash);
-    depths_.set_masked(slot, depth);
+    entries_.write_masked(slot, entry);
+    meta_starts_.write_masked(slot, positions.meta_start);
+    record_starts_.write_masked(slot, positions.record_start);
+    tails_.write_masked(slot, positions.tail);
+    scope_hashes_.write_masked(slot, scope_hash);
+    callsite_hashes_.write_masked(slot, callsite_hash);
+    depths_.write_masked(slot, depth);
     ++count_;
 }
 

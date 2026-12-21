@@ -340,10 +340,13 @@ struct Inner<HeapArrayTag> {
     HeapArray<Elem<HeapArrayTag>> child{};
 };
 
+// A MaskedArray has no public default constructor, so the Inner of its probe
+// mints its child of one element, as the Inner of a SlotMap does.
 template <>
 struct Inner<MaskedArrayTag> {
     using brand_type = InnerBrand<MaskedArrayTag>;
-    MaskedArray<Elem<MaskedArrayTag>> child{};
+    MaskedArray<Elem<MaskedArrayTag>> child = ::foundation::core::mint_masked_array<Elem<MaskedArrayTag>>(
+        kAlloc, ::foundation::core::MaskedCount::constant<1>());
 };
 
 template <>
@@ -477,25 +480,26 @@ struct MaskedArrayProbe : ElementArms<MaskedArrayProbe> {
 
     static void linear() { CRUCIBLE_FATAL_INVARIANT(keeps_its_linear_element<MaskedArray<LinearElement>>()); }
 
-    // Empty: a moved-from MaskedArray and a default one have the mask zero,
-    // so an element of each is the element at the address zero, in the null
-    // page, and its read faults.  Each body writes what it read, so the read
-    // stays in the code of the child.  The View of each is empty.
+    // Empty: a moved-from MaskedArray has the mask zero, so an element of it,
+    // at each key, is the element at the address zero, in the null page, and
+    // its read faults.  Each body writes what it read, so the read stays in
+    // the code of the child.  The View is empty.  The array has no public
+    // default constructor, so a move is the one road to an empty array.
     static void empty() {
+        static_assert(!std::is_default_constructible_v<Owner>);
         {
             ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
             Owner source = make(2);
             Owner const target{static_cast<Owner&&>(through(source))};
-            Owner const fresh{};
             CRUCIBLE_FATAL_INVARIANT(target.size() == 2);
             CRUCIBLE_FATAL_INVARIANT(through(source).view().size() == 0);
             ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
                 ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n",
                                            through(source).at_masked(1).inner.is_some() ? 1 : 0);
             });
-            ::fixy::check::expect_null_read_ends(test, [&fresh] noexcept {
+            ::fixy::check::expect_null_read_ends(test, [&source] noexcept {
                 ::foundation::core::report(::foundation::core::Sink::Err, "the read gave {}\n",
-                                           fresh.at_masked(0).inner.is_some() ? 1 : 0);
+                                           through(source).at_masked(0).inner.is_some() ? 1 : 0);
             });
         }
         CRUCIBLE_FATAL_INVARIANT(live_nodes == 0);

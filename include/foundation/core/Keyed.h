@@ -21,8 +21,9 @@
 //   A holder does not copy and does not move.  A class holds one as a member,
 //   and a function holds one as a local:
 //     Keyed<HeapArray<T>, Brand> holder{}
-//                       the holder of the default owner: an empty heap array,
-//                       or a FixedArray of value-initialized elements
+//                       the holder of the default owner: an empty heap array
+//                       or masked array, or a FixedArray of value-initialized
+//                       elements
 //     Keyed<HeapArray<T>, Brand> holder{std::move(array)}
 //                       the holder takes the storage of the array
 //     Keyed<FixedHeapArray<T, N>, Brand> holder{fixed_heap_array_owner<T, N>, alloc, fill}
@@ -317,8 +318,11 @@ public:
 
     // The holder of the default owner: an empty heap array, or a FixedArray
     // of value-initialized elements.  A FixedHeapArray has no default owner.
+    // A MaskedArray has no public default constructor, and the holder is its
+    // friend: the empty holder is the state that take() leaves, and replace
+    // gives it storage at its first use.
     constexpr Keyed() noexcept
-        requires std::is_nothrow_default_constructible_v<Owner>
+        requires std::is_nothrow_default_constructible_v<Owner> || HoldsMaskedArray<Owner>
     = default;
 
     // The holder of the storage of owner.  A heap array is empty after the

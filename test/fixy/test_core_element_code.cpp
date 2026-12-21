@@ -155,9 +155,12 @@ void take_turn(Turn& turn) noexcept {
         case Turn::ReplaceArray:
             reached_array() = make_array(2);
             return;
-        case Turn::DropMaskedArray:
-            reached_masked_array() = core::MaskedArray<Turning>{};
+        case Turn::DropMaskedArray: {
+            // The move empties the array, and the end of the local ends its
+            // storage.  A MaskedArray has no public default constructor.
+            core::MaskedArray<Turning> const dropped{std::move(reached_masked_array())};
             return;
+        }
         case Turn::ReplaceMaskedArray:
             reached_masked_array() = make_masked_array(2);
             return;

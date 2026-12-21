@@ -1986,6 +1986,13 @@ struct MaskedArrayState {
         return MaskedArrayState{};
     }
 
+    // The emptied state, and only it, holds no storage, because each mint
+    // allocates storage for a count of at least one (the emptied niche of
+    // foundation/core/Owner.h).
+    [[nodiscard]] static constexpr bool is_emptied(MaskedArrayState const& state) noexcept {
+        return state.first == nullptr;
+    }
+
     // The count of the elements of state: one add and one test, with no
     // branch.
     [[nodiscard]] static constexpr std::size_t count_of(MaskedArrayState const& state) noexcept {
@@ -3170,13 +3177,20 @@ concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Ali
 //
 // The array owns its storage alone.  A move gives the storage to the target
 // and leaves the source empty, and the destructor ends each element and gives
-// the storage back.  An empty array, the default one and a moved-from one,
-// holds no storage and the mask zero.  at_masked of an empty array reads the
-// element at the address zero, which faults for an element in the null page
-// (the null page of foundation/Platform.h), and each other element ends the
-// process through fatal() before the read.  So no read of an empty array
-// passes.  The array owns its elements alone, so it moves between threads as
-// its element does (foundation/Transfer.h).
+// the storage back.  The array has no public default constructor, so a caller
+// holds an empty array only after a move.  An array that is absent until its
+// first use is an Option of it, or of a class of the arrays that share its
+// state.  The emptied state is the empty value of such an Option, so the
+// Option takes no byte more than the array (the emptied niche of
+// foundation/core/Owner.h).  The one other holder of an empty array is the
+// holder Keyed, which is empty after take() and before its first replace.
+//
+// An empty array holds no storage and the mask zero.  at_masked of an empty
+// array reads the element at the address zero, which faults for an element
+// in the null page (the null page of foundation/Platform.h), and each other
+// element ends the process through fatal() before the read.  So no read of an
+// empty array passes.  The array owns its elements alone, so it moves between
+// threads as its element does (foundation/Transfer.h).
 template <class T, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
@@ -3207,17 +3221,19 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     friend void read_run_(RunReadKey const& key, MaskedArray const&& array) =
         delete("the run of a temporary array ends with the full expression: name the array first");
 
-    // The first element.  A default or moved-from array holds no storage.
-    // The use-after-move guard refuses a use of a moved-from local that it
-    // can see.  A read that slips past it, through a second name, has the
-    // mask zero, so it reads the element at the address zero.  For an element
-    // in the null page (reads_fault_at_null of foundation/core/Ref.h), that
-    // read faults, so the door tests no address.  For an empty class and an
-    // element of more bytes than the page, each build tests the storage here.
+    // The first element.  A moved-from array holds no storage, and so does the
+    // empty array of a holder Keyed.  The use-after-move guard refuses a use
+    // of a moved-from local that it can see.  A read that slips past it,
+    // through a second name, has the mask zero, so it reads the element at
+    // the address zero.  For an element in the null page (reads_fault_at_null
+    // of foundation/core/Ref.h), that read faults, so the door tests no
+    // address.  For an empty class and an element of more bytes than the
+    // page, each build tests the storage here.
     [[nodiscard]] constexpr T* held_() const noexcept {
         if constexpr (!detail::reads_fault_at_null<T>) {
             if (this->state_.first == nullptr) [[unlikely]] {
-                fatal("an element of a MaskedArray that holds no storage: the array is default or moved from");
+                fatal("an element of a MaskedArray that holds no storage: the array was moved from, or its holder "
+                      "is empty");
             }
         }
         return this->state_.first;
@@ -3239,6 +3255,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     template <class HeldOwner, class Brand>
     friend class Keyed;
 
+    // The empty array: no element and no storage.  Its one caller is the
+    // default holder Keyed, whose doors are the only reach of the array, and
+    // which is empty after take() in the same way.
+    constexpr MaskedArray() noexcept = default;
+
     // The slot door: body gets the element at key & (count - 1) in place, as
     // T&, for the time of the call, and the door gives the result of body.
     // Its one caller is the holder Keyed, whose gate keeps each body away
@@ -3257,8 +3278,17 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 public:
     using element_type = T;
 
-    // The empty array: no element and no storage.
-    [[nodiscard]] constexpr MaskedArray() noexcept = default;
+    // The empty value of an Option of a MaskedArray: no element and no
+    // storage, with the key that only the storage of an Option builds (the
+    // emptied niche of foundation/core/Owner.h).
+    constexpr explicit MaskedArray(emptied_key<MaskedArray> const& /*key*/) noexcept {}
+
+    // True when the array holds no storage: the empty value of an Option of a
+    // MaskedArray, with the key that only the storage of an Option builds.
+    // The test is the statement of the state on the state of this array.
+    [[nodiscard]] constexpr bool is_emptied(emptied_key<MaskedArray> const& /*key*/) const noexcept {
+        return State::is_emptied(this->state_);
+    }
 
     // count elements from their default constructor, in new storage at the
     // alignment Align, with the key that only HeapArrayDoor builds.  The

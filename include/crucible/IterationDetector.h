@@ -111,6 +111,17 @@ namespace crucible {
 //   - The search tests at most MAX_CANDIDATES earlier windows for each op.
 //     A stream from a small set of keys can repeat a window many times, and
 //     the bound keeps the cost of one op constant.
+// One slot of the window table of IterationDetector: the start of the newest
+// window of a fingerprint plus one, or zero for an empty slot, and the
+// fingerprint.  The two words of a slot share one cache line, so a probe
+// costs one miss.  The class stands outside the detector, so its default
+// member initializers are complete when the Option of the table of the
+// detector reads the class.
+struct IterationWindowSlot {
+    uint64_t start_plus_one = 0;
+    uint64_t fingerprint = 0;
+};
+
 struct IterationDetector {
     static constexpr uint32_t K = 5;
 
@@ -513,9 +524,271 @@ struct IterationDetector {
     }
 
     // The slots of the ring of the history, zero before the first check().
-    [[nodiscard]] uint64_t history_capacity() const noexcept { return keys_.size(); }
+    [[nodiscard]] uint64_t history_capacity() const noexcept { return history_.capacity(); }
+
+    // True when each ring of the history holds the capacity of the history
+    // (HistoryRing).  The tests read it after each growth.
+    [[nodiscard]] bool has_one_history_capacity() const noexcept { return history_.has_one_capacity(); }
 
 private:
+    // The ring of the history: the key of the op at index p, the prefix
+    // fingerprints that end with it, and the link of the window that starts
+    // at it, each in the slot of p modulo the capacity.  Each ring is a holder
+    // Keyed of foundation/core/Keyed.h, which is empty until its first
+    // replace.  The four rings share one state through grow, the one door
+    // that gives them storage: it mints the four at one capacity, moves the
+    // held ops, and sets the capacity last.  No other door replaces a ring.
+    // Before the first growth a read of a ring reads the null page and
+    // faults.  The value doors of a holder are at_masked and set_masked of
+    // the array, so a read tests nothing.
+    class HistoryRing {
+    public:
+        // The slots of each ring, zero before the first growth.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t capacity() const noexcept {
+            return capacity_.match([](::fixy::MaskedCount slots) noexcept -> uint64_t { return slots.raw(); },
+                                   [] noexcept -> uint64_t { return 0; });
+        }
+
+        // True when each ring holds the capacity of the history.  The tests
+        // read it after each growth.
+        [[nodiscard]] bool has_one_capacity() const noexcept {
+            const uint64_t slots = capacity();
+            return keys_.size() == slots && prefix_polys_.size() == slots && prefix_sums_.size() == slots
+                && earlier_links_.size() == slots;
+        }
+
+        // Moves the ops [from, held_end) into four rings of the capacity
+        // slots, and then sets the capacity.  The first growth moves no op.
+        // Complexity: O(slots).  The body is out of line, so the path of each
+        // op holds no array of this growth.
+        CRUCIBLE_COLD void grow(::foundation::effects::Alloc alloc, ::fixy::MaskedCount slots, uint64_t from,
+                                uint64_t held_end) {
+            ::fixy::MaskedArray<uint64_t> keys = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
+            ::fixy::MaskedArray<uint64_t> prefix_polys = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
+            ::fixy::MaskedArray<uint64_t> prefix_sums = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
+            ::fixy::MaskedArray<uint64_t> earlier_links = ::fixy::mint_masked_array<uint64_t>(alloc, slots);
+            for (uint64_t position = from; position < held_end; ++position) {
+                keys.set_masked(position, keys_.read_masked(position));
+                prefix_polys.set_masked(position, prefix_polys_.read_masked(position));
+                prefix_sums.set_masked(position, prefix_sums_.read_masked(position));
+                earlier_links.set_masked(position, earlier_links_.read_masked(position));
+            }
+            keys_.replace(std::move(keys));
+            prefix_polys_.replace(std::move(prefix_polys));
+            prefix_sums_.replace(std::move(prefix_sums));
+            earlier_links_.replace(std::move(earlier_links));
+            capacity_ = ::fixy::some(slots);
+        }
+
+        // The link of the window that starts at position: the start of the
+        // newest earlier window of its fingerprint plus one, or zero.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t earlier_link(uint64_t position) const noexcept {
+            return earlier_links_.read_masked(position);
+        }
+
+        // The link of the window that starts at position becomes link.
+        CRUCIBLE_INLINE void set_earlier_link(uint64_t position, uint64_t link) noexcept {
+            earlier_links_.write_masked(position, link);
+        }
+
+        // The fingerprint of the keys before index, for an index from base_
+        // up to pos_.  The search reads four of them for each candidate, so
+        // each read is in line in each unit.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t prefix_poly_before(uint64_t index) const noexcept {
+            return index == 0 ? 0 : prefix_polys_.read_masked(index - 1);
+        }
+
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t prefix_sum_before(uint64_t index) const noexcept {
+            return index == 0 ? 0 : prefix_sums_.read_masked(index - 1);
+        }
+
+        // The search reads the fingerprint of the window of each new op, so
+        // the read is in line in each unit, as the exchange of the table is.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t window_fingerprint(uint64_t start) const noexcept {
+            return prefix_poly_before(start + K) - prefix_poly_before(start) * power_of_base_(K);
+        }
+
+        [[nodiscard]] uint64_t window_sum(uint64_t begin, uint64_t end) const noexcept {
+            return prefix_sum_before(end) - prefix_sum_before(begin);
+        }
+
+        // True when keys [left, left+length) equal keys [right,
+        // right+length).  The fingerprints reject almost every unequal pair
+        // in O(1).  The key compare makes the answer exact, and it runs
+        // O(length) only on a pair that is almost surely equal.
+        [[nodiscard]] CRUCIBLE_INLINE bool windows_equal(uint64_t left, uint64_t right,
+                                                         uint64_t length) const noexcept {
+            const uint64_t power = power_of_base_(length);
+            const uint64_t left_poly = prefix_poly_before(left + length) - prefix_poly_before(left) * power;
+            const uint64_t right_poly = prefix_poly_before(right + length) - prefix_poly_before(right) * power;
+            if (left_poly != right_poly) return false;
+            for (uint64_t offset = 0; offset < length; ++offset) {
+                if (keys_.read_masked(left + offset) != keys_.read_masked(right + offset)) return false;
+            }
+            return true;
+        }
+
+        // Is [start - 2P, start) two copies of one body of length P?
+        [[nodiscard]] CRUCIBLE_INLINE bool is_square(uint64_t start, uint64_t period) const noexcept {
+            return windows_equal(start - 2 * period, start - period, period);
+        }
+
+        // The length of the shortest word whose power is the body of the
+        // square of period that ends at start: the smallest divisor d of the
+        // period at which the body repeats with period d.  A primitive body
+        // gives the period.
+        //
+        // Complexity: O(sqrt(P)) for the scan of the divisors of P, one
+        // fingerprint compare for each divisor, and a key compare of O(P)
+        // only on a match.  The search runs it only for a found square that
+        // is not refuted, and accept_ runs it once.  The body is out of line,
+        // so the path of each op holds no scan.
+        [[nodiscard]] CRUCIBLE_COLD uint32_t root_length(uint64_t start, Period period) const noexcept {
+            const uint32_t length = period.value();
+            const uint64_t body_begin = start - length;
+            // The divisors up to the square root of the length, then the
+            // larger divisor of each of them, each scan in increasing order.
+            uint32_t divisor = 1;
+            for (; divisor * divisor <= length; ++divisor) {
+                if (length % divisor == 0 && windows_equal(body_begin, body_begin + divisor, length - divisor))
+                    return divisor;
+            }
+            for (uint32_t cofactor = divisor - 1; cofactor > 1; --cofactor) {
+                const uint32_t larger = length / cofactor;
+                if (length % cofactor == 0 && larger != cofactor
+                    && windows_equal(body_begin, body_begin + larger, length - larger))
+                    return larger;
+            }
+            return length;
+        }
+
+        // True when the window at mark occurs in the body [mark - period,
+        // mark) only at its start, the copy of the period before it.
+        // O(period).
+        [[nodiscard]] bool is_window_unique_in_body(uint64_t mark, uint64_t period) const noexcept {
+            for (uint64_t start = mark - period + 1; start < mark; ++start) {
+                if (windows_equal(start, mark, K)) return false;
+            }
+            return true;
+        }
+
+        // Writes the key of the op at position and its prefix fingerprints,
+        // and clears the link of its window.  The ring has room for it.
+        CRUCIBLE_INLINE void write_key(uint64_t position, uint64_t key) noexcept {
+            const uint64_t poly_before = prefix_poly_before(position);
+            const uint64_t sum_before = prefix_sum_before(position);
+            keys_.write_masked(position, key);
+            prefix_polys_.write_masked(position, poly_before * POLY_BASE + key);
+            prefix_sums_.write_masked(position, sum_before + ::foundation::reflect::fmix64(key ^ SUM_SALT));
+            earlier_links_.write_masked(position, uint64_t{0});
+        }
+
+    private:
+        // The brand of the four holders.  The holders take value doors only,
+        // so no body of a door reaches a second holder.
+        struct RingBrand final {};
+        using Ring = ::fixy::Keyed<::fixy::MaskedArray<uint64_t>, RingBrand>;
+
+        Ring keys_{};
+        Ring prefix_polys_{};
+        Ring prefix_sums_{};
+        Ring earlier_links_{};
+        // The capacity of each ring, absent before the first growth.
+        ::fixy::Option<::fixy::MaskedCount> capacity_{::fixy::none};
+    };
+
+    // The window table: open addressing over window fingerprints, at a load
+    // of at most one half.  The table holds one slot for each fingerprint of
+    // a window of the history.  The windows of the history are at most the
+    // slots of the ring, and the table has two slots for each slot of the
+    // ring, so its load stays at most one half.  Linear probing.  The slots
+    // are a holder Keyed, which is empty until the first search of periods
+    // builds the table, and rebuild is the one door that gives it storage.
+    // A read of the empty table reads the null page and faults.
+    class WindowTable {
+    public:
+        // The count of the full slots.
+        [[nodiscard]] uint64_t used() const noexcept { return used_; }
+
+        // Empty slots of the count slots, in place of the slots of the table.
+        // Complexity: one allocation and O(slots).
+        void rebuild(::foundation::effects::Alloc alloc, ::fixy::MaskedCount slots) {
+            slots_.replace(::fixy::mint_masked_array<IterationWindowSlot, sizeof(IterationWindowSlot)>(alloc, slots));
+            used_ = 0;
+        }
+
+        // Records start as the newest window of its fingerprint, and returns
+        // the slot value that it replaces: the earlier start plus one, or
+        // zero.
+        [[nodiscard]] CRUCIBLE_INLINE uint64_t exchange(uint64_t fingerprint, uint64_t start) noexcept {
+            // The load stays at most one half, so the probe meets an empty
+            // slot.  Each probe reads its slot, and the walk stops at an
+            // empty slot, which it claims, or at the slot of the fingerprint,
+            // which it takes.
+            for (uint64_t index = home_slot_(fingerprint);; ++index) {
+                const IterationWindowSlot slot = slots_.read_masked(index);
+                if (slot.start_plus_one == 0) {
+                    slots_.write_masked(index,
+                                        IterationWindowSlot{.start_plus_one = start + 1, .fingerprint = fingerprint});
+                    ++used_;
+                    return 0;
+                }
+                if (slot.fingerprint == fingerprint) {
+                    slots_.write_masked(index,
+                                        IterationWindowSlot{.start_plus_one = start + 1, .fingerprint = fingerprint});
+                    return slot.start_plus_one;
+                }
+            }
+        }
+
+        // Removes the slot of the fingerprint when start is its newest
+        // window.  The slots after it in the probe run move back, so each
+        // probe run stays unbroken (Knuth, The Art of Computer Programming,
+        // volume 3, 6.4, Algorithm R).
+        void remove_newest(uint64_t fingerprint, uint64_t start) noexcept {
+            const uint64_t slot_mask = mask_();
+            uint64_t hole = home_slot_(fingerprint);
+            while (slots_.read_masked(hole).start_plus_one != 0 && slots_.read_masked(hole).fingerprint != fingerprint)
+                hole = (hole + 1) & slot_mask;
+            if (slots_.read_masked(hole).start_plus_one != start + 1) return;
+            uint64_t next = hole;
+            while (true) {
+                next = (next + 1) & slot_mask;
+                if (slots_.read_masked(next).start_plus_one == 0) break;
+                // The slot at next can move to the hole when its home is not
+                // in the cyclic range (hole, next].
+                const uint64_t home = home_slot_(slots_.read_masked(next).fingerprint);
+                const bool home_after_hole = ((home - hole - 1) & slot_mask) < ((next - hole) & slot_mask);
+                if (home_after_hole) continue;
+                const IterationWindowSlot moved = slots_.read_masked(next);
+                slots_.write_masked(hole, moved);
+                hole = next;
+            }
+            slots_.write_masked(hole, IterationWindowSlot{});
+            --used_;
+        }
+
+        // Empties each slot.  A table that the search never built has no
+        // slot.  Complexity: O(slots).
+        void clear() noexcept {
+            slots_.fill(IterationWindowSlot{});
+            used_ = 0;
+        }
+
+    private:
+        [[nodiscard]] uint64_t mask_() const noexcept { return slots_.size() - 1; }
+
+        [[nodiscard]] uint64_t home_slot_(uint64_t fingerprint) const noexcept {
+            return ::foundation::reflect::fmix64(fingerprint) & mask_();
+        }
+
+        // The brand of the holder of the slots.
+        struct SlotBrand final {};
+
+        ::fixy::Keyed<::fixy::MaskedArray<IterationWindowSlot, sizeof(IterationWindowSlot)>, SlotBrand> slots_{};
+        uint64_t used_ = 0;
+    };
+
     // The refuted periods are the first refuted_count_ slots of the ring.
     using RefutedSlot = ::fixy::Index<REFUTED_CAPACITY>;
     [[nodiscard]] ::fixy::View<const RefutedPeriod> view_refuted_() const noexcept {
@@ -556,7 +829,9 @@ private:
 
     // True when the ring has a slot for the op at pos_ with no growth and no
     // eviction.  An empty ring has no slot.
-    [[nodiscard]] CRUCIBLE_INLINE bool has_room_() const noexcept { return pos_ + 1 - held_from_() <= keys_.size(); }
+    [[nodiscard]] CRUCIBLE_INLINE bool has_room_() const noexcept {
+        return pos_ + 1 - held_from_() <= history_.capacity();
+    }
 
     // The path of each op that check() does not take: a growth or an eviction
     // of the ring, a window that is not full yet, and the search.  Out of
@@ -597,7 +872,7 @@ private:
     // below its largest capacity.  At the largest capacity, the oldest ops
     // leave the history.
     void make_room_(::foundation::effects::Alloc alloc) {
-        const uint64_t capacity = keys_.size();
+        const uint64_t capacity = history_.capacity();
         if (capacity == 0) {
             grow_history_(alloc, HISTORY_MIN_CAPACITY);
             return;
@@ -619,32 +894,20 @@ private:
     void forget_before_(uint64_t new_base) {
         if (is_searching_periods_()) {
             for (uint64_t start = base_; start < new_base; ++start) {
-                if (start + K <= pos_) table_remove_newest_(window_fingerprint_(start), start);
+                if (start + K <= pos_) table_.remove_newest(history_.window_fingerprint(start), start);
             }
         }
         base_ = new_base;
     }
 
-    // Moves the held ops into a ring of new_capacity slots, and builds the
-    // window table again for it.  Complexity: O(new_capacity).  The body is
-    // out of line, so the path of each op holds no array of this growth.
+    // Moves the held ops into a ring of new_capacity slots (HistoryRing::grow),
+    // and builds the window table again for it.  Complexity: O(new_capacity).
+    // The body is out of line, so the path of each op holds no array of this
+    // growth.
     CRUCIBLE_COLD void grow_history_(::foundation::effects::Alloc alloc, uint64_t new_capacity) {
-        ::fixy::MaskedCount const capacity =
-            ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the history is a power of two");
-        auto keys = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
-        auto prefix_polys = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
-        auto prefix_sums = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
-        auto earlier_links = ::fixy::mint_masked_array<uint64_t>(alloc, capacity);
-        for (uint64_t position = held_from_(); position < pos_; ++position) {
-            keys.set_masked(position, keys_.at_masked(position));
-            prefix_polys.set_masked(position, prefix_polys_.at_masked(position));
-            prefix_sums.set_masked(position, prefix_sums_.at_masked(position));
-            earlier_links.set_masked(position, earlier_links_.at_masked(position));
-        }
-        keys_ = std::move(keys);
-        prefix_polys_ = std::move(prefix_polys);
-        prefix_sums_ = std::move(prefix_sums);
-        earlier_links_ = std::move(earlier_links);
+        history_.grow(alloc,
+                      ::fixy::MaskedCount::check(new_capacity).expect("the capacity of the history is a power of two"),
+                      held_from_(), pos_);
         // The windows that start before the window of the op at pos_ are
         // complete.  While a period holds, or a source of marks gives the
         // boundaries, the detector does not update the table, and the end of
@@ -659,102 +922,16 @@ private:
 
     // Writes the key of the op at pos_ and its prefix fingerprints into the
     // ring, which has room for it.
-    CRUCIBLE_INLINE void write_key_(uint64_t key) noexcept {
-        const uint64_t poly_before = prefix_poly_before_(pos_);
-        const uint64_t sum_before = prefix_sum_before_(pos_);
-        keys_.set_masked(pos_, key);
-        prefix_polys_.set_masked(pos_, poly_before * POLY_BASE + key);
-        prefix_sums_.set_masked(pos_, sum_before + ::foundation::reflect::fmix64(key ^ SUM_SALT));
-        earlier_links_.set_masked(pos_, uint64_t{0});
-    }
-
-    // The fingerprint of the keys before index, for an index from base_ up
-    // to pos_.  The search reads four of them for each candidate, so each
-    // read is in line in each unit.
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t prefix_poly_before_(uint64_t index) const noexcept {
-        return index == 0 ? 0 : prefix_polys_.at_masked(index - 1);
-    }
-
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t prefix_sum_before_(uint64_t index) const noexcept {
-        return index == 0 ? 0 : prefix_sums_.at_masked(index - 1);
-    }
-
-    // The search reads the fingerprint of the window of each new op, so the
-    // read is in line in each unit, as the exchange of the table is.
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t window_fingerprint_(uint64_t start) const noexcept {
-        return prefix_poly_before_(start + K) - prefix_poly_before_(start) * power_of_base_(K);
-    }
-
-    [[nodiscard]] uint64_t window_sum_(uint64_t begin, uint64_t end) const noexcept {
-        return prefix_sum_before_(end) - prefix_sum_before_(begin);
-    }
+    CRUCIBLE_INLINE void write_key_(uint64_t key) noexcept { history_.write_key(pos_, key); }
 
     // Records the window that starts at start as the newest window with its
     // fingerprint.  Returns the link to the newest earlier window with the
     // same fingerprint: its start plus one, or zero when the history holds
     // none.
     [[nodiscard]] uint64_t link_window_(uint64_t start) {
-        const uint64_t earlier_link = table_exchange_(window_fingerprint_(start), start);
-        earlier_links_.set_masked(start, earlier_link);
+        const uint64_t earlier_link = table_.exchange(history_.window_fingerprint(start), start);
+        history_.set_earlier_link(start, earlier_link);
         return earlier_link;
-    }
-
-    // The table holds one slot for each fingerprint of a window of the
-    // history: the start of the newest such window plus one, or zero for an
-    // empty slot, and the fingerprint.  The windows of the history are at
-    // most the slots of the ring, and the table has two slots for each slot
-    // of the ring, so its load stays at most one half.  Linear probing.
-    [[nodiscard]] uint64_t table_mask_() const noexcept { return table_.size() - 1; }
-
-    [[nodiscard]] uint64_t home_slot_(uint64_t fingerprint) const noexcept {
-        return ::foundation::reflect::fmix64(fingerprint) & table_mask_();
-    }
-
-    // Records start as the newest window of its fingerprint, and returns the
-    // slot value that it replaces: the earlier start plus one, or zero.
-    [[nodiscard]] CRUCIBLE_INLINE uint64_t table_exchange_(uint64_t fingerprint, uint64_t start) {
-        // The load stays at most one half, so the probe meets an empty slot.
-        // Each probe reads its slot, and the walk stops at an empty slot,
-        // which it claims, or at the slot of the fingerprint, which it takes.
-        for (uint64_t index = home_slot_(fingerprint);; ++index) {
-            const TableSlot slot = table_.at_masked(index);
-            if (slot.start_plus_one == 0) {
-                table_.set_masked(index, TableSlot{.start_plus_one = start + 1, .fingerprint = fingerprint});
-                ++table_used_;
-                return 0;
-            }
-            if (slot.fingerprint == fingerprint) {
-                table_.set_masked(index, TableSlot{.start_plus_one = start + 1, .fingerprint = fingerprint});
-                return slot.start_plus_one;
-            }
-        }
-    }
-
-    // Removes the slot of the fingerprint when start is its newest window.
-    // The slots after it in the probe run move back, so each probe run stays
-    // unbroken (Knuth, The Art of Computer Programming, volume 3, 6.4,
-    // Algorithm R).
-    void table_remove_newest_(uint64_t fingerprint, uint64_t start) {
-        const uint64_t mask = table_mask_();
-        uint64_t hole = home_slot_(fingerprint);
-        while (table_.at_masked(hole).start_plus_one != 0 && table_.at_masked(hole).fingerprint != fingerprint)
-            hole = (hole + 1) & mask;
-        if (table_.at_masked(hole).start_plus_one != start + 1) return;
-        uint64_t next = hole;
-        while (true) {
-            next = (next + 1) & mask;
-            if (table_.at_masked(next).start_plus_one == 0) break;
-            // The slot at next can move to the hole when its home is not
-            // in the cyclic range (hole, next].
-            const uint64_t home = home_slot_(table_.at_masked(next).fingerprint);
-            const bool home_after_hole = ((home - hole - 1) & mask) < ((next - hole) & mask);
-            if (home_after_hole) continue;
-            const TableSlot moved = table_.at_masked(next);
-            table_.set_masked(hole, moved);
-            hole = next;
-        }
-        table_.set_masked(hole, TableSlot{});
-        --table_used_;
     }
 
     // Builds a table of size slots from the windows that start in
@@ -762,12 +939,10 @@ private:
     // earlier window of its fingerprint.  Complexity: O(size).  The body is
     // out of line, so the path of each op holds no array of this rebuild.
     CRUCIBLE_COLD void rebuild_table_(::foundation::effects::Alloc alloc, uint64_t size, uint64_t end_start) {
-        table_ = ::fixy::mint_masked_array<TableSlot, sizeof(TableSlot)>(
-            alloc, ::fixy::MaskedCount::check(size).expect("the window table holds a power of two of slots"));
-        table_used_ = 0;
+        table_.rebuild(alloc,
+                       ::fixy::MaskedCount::check(size).expect("the window table holds a power of two of slots"));
         for (uint64_t start = base_; start < end_start; ++start) {
-            const uint64_t earlier_link = table_exchange_(window_fingerprint_(start), start);
-            earlier_links_.set_masked(start, earlier_link);
+            history_.set_earlier_link(start, table_.exchange(history_.window_fingerprint(start), start));
         }
     }
 
@@ -798,16 +973,12 @@ private:
         base_ = 0;
         // The ring keeps its slots, and the empty history makes each one
         // dead.  The table keeps its slots, and each slot becomes empty.
-        table_ = ::fixy::with_mut(std::move(table_), [](auto slots) noexcept {
-            for (TableSlot& slot : slots)
-                slot = TableSlot{};
-        });
-        table_used_ = 0;
+        table_.clear();
         // The writes above state each counter, so the check is an oracle of
         // the test builds.
         CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write,
                         signature_len.get() == 0u && ops_since_boundary.get() == 0u && boundaries_detected.get() == 0u
-                            && !confirmed && last_completed_len == 0u && table_used_ == 0u);
+                            && !confirmed && last_completed_len == 0u && table_.used() == 0u);
     }
 
     // The slot of the accepted period in the ring of refuted periods.  A
@@ -879,55 +1050,6 @@ private:
         }
     }
 
-    // True when keys [left, left+length) equal keys [right, right+length).
-    // The fingerprints reject almost every unequal pair in O(1). The key
-    // compare makes the answer exact, and it runs O(length) only on a pair
-    // that is almost surely equal.
-    [[nodiscard]] CRUCIBLE_INLINE bool windows_equal_(uint64_t left, uint64_t right, uint64_t length) const noexcept {
-        const uint64_t power = power_of_base_(length);
-        const uint64_t left_poly = prefix_poly_before_(left + length) - prefix_poly_before_(left) * power;
-        const uint64_t right_poly = prefix_poly_before_(right + length) - prefix_poly_before_(right) * power;
-        if (left_poly != right_poly) return false;
-        for (uint64_t offset = 0; offset < length; ++offset) {
-            if (keys_.at_masked(left + offset) != keys_.at_masked(right + offset)) return false;
-        }
-        return true;
-    }
-
-    // Is [start - 2P, start) two copies of one body of length P?
-    [[nodiscard]] CRUCIBLE_INLINE bool is_square_(uint64_t start, uint64_t period) const noexcept {
-        return windows_equal_(start - 2 * period, start - period, period);
-    }
-
-    // The length of the shortest word whose power is the body of the square
-    // of period that ends at start: the smallest divisor d of the period at
-    // which the body repeats with period d.  A primitive body gives the
-    // period.
-    //
-    // Complexity: O(sqrt(P)) for the scan of the divisors of P, one
-    // fingerprint compare for each divisor, and a key compare of O(P) only on
-    // a match.  search_ runs it only for a found square that is not refuted,
-    // and accept_ runs it once.  The body is out of line, so the path of
-    // each op holds no scan.
-    [[nodiscard]] CRUCIBLE_COLD uint32_t root_length_(uint64_t start, Period period) const noexcept {
-        const uint32_t length = period.value();
-        const uint64_t body_begin = start - length;
-        // The divisors up to the square root of the length, then the larger
-        // divisor of each of them, each scan in increasing order.
-        uint32_t divisor = 1;
-        for (; divisor * divisor <= length; ++divisor) {
-            if (length % divisor == 0 && windows_equal_(body_begin, body_begin + divisor, length - divisor))
-                return divisor;
-        }
-        for (uint32_t cofactor = divisor - 1; cofactor > 1; --cofactor) {
-            const uint32_t larger = length / cofactor;
-            if (length % cofactor == 0 && larger != cofactor
-                && windows_equal_(body_begin, body_begin + larger, length - larger))
-                return larger;
-        }
-        return length;
-    }
-
     // Tests the earlier windows equal to the window at start, the nearest
     // first, so the candidate periods come in increasing order.
     //
@@ -951,15 +1073,17 @@ private:
             if (earlier < base_) break;
             const uint64_t period = start - earlier;
             if (start - base_ < 2 * period) break;
-            if (period >= K && has_real_op_since_(start - period) && is_square_(start, period)) {
-                const uint64_t body_sum = window_sum_(start - period, start);
+            if (period >= K && has_real_op_since_(start - period) && history_.is_square(start, period)) {
+                const uint64_t body_sum = history_.window_sum(start - period, start);
                 const auto length = static_cast<uint32_t>(period);
                 if (!is_refuted(length, body_sum)) {
                     const Period candidate = ::fixy::mint_refined<kPeriodBound>(length);
-                    if (period < 2 * root_length_(start, candidate) + K) return accept_(start, candidate, body_sum);
+                    if (period < 2 * history_.root_length(start, candidate) + K) {
+                        return accept_(start, candidate, body_sum);
+                    }
                 }
             }
-            link = earlier_links_.at_masked(earlier);
+            link = history_.earlier_link(earlier);
         }
         return false;
     }
@@ -999,7 +1123,7 @@ private:
     [[nodiscard]] CRUCIBLE_COLD bool accept_(uint64_t start, Period period, uint64_t body_sum) {
         const uint64_t length = period.value();
         const uint64_t body_begin = start - length;
-        const uint32_t root = root_length_(start, period);
+        const uint32_t root = history_.root_length(start, period);
         const uint64_t no_phase = length;
         uint64_t marked_phase = no_phase;
         if (forward_marks_.count() != 0) {
@@ -1012,12 +1136,12 @@ private:
         uint64_t marked_count = ~uint64_t{0};
         for (uint32_t phase = 0; phase < length; ++phase) {
             const uint64_t window_start = body_begin + phase;
-            uint64_t link = earlier_links_.at_masked(window_start);
+            uint64_t link = history_.earlier_link(window_start);
             if (link != 0 && link - 1 >= body_begin) continue;
             uint64_t copies = 1;
             while (link != 0 && link - 1 + length > window_start) {
                 ++copies;
-                link = earlier_links_.at_masked(link - 1);
+                link = history_.earlier_link(link - 1);
             }
             if (phase == marked_phase) marked_count = copies;
             if (copies < best_count) {
@@ -1035,7 +1159,7 @@ private:
         period_root_ = root;
         // Each run of root keys of the body is one copy of a rotation of the
         // root, so each one has the same sum.
-        period_root_sum_ = window_sum_(start - root, start);
+        period_root_sum_ = history_.window_sum(start - root, start);
         current_period_reported_ = false;
         phase_is_unique = best_count * root == length;
         confirmed = true;
@@ -1049,7 +1173,8 @@ private:
     [[nodiscard]] bool verify_boundary_(::foundation::effects::Alloc alloc) {
         if (source_ != BoundarySource::periodicity) return try_marked_boundary_(alloc);
         const uint64_t boundary = next_boundary_;
-        const bool holds = is_square_(boundary, period_) && windows_equal_(boundary - period_, boundary, K);
+        const bool holds =
+            history_.is_square(boundary, period_) && history_.windows_equal(boundary - period_, boundary, K);
         if (holds) return fire_();
         break_accepted_();
         period_ = 0;
@@ -1058,7 +1183,7 @@ private:
         // The search starts again, and the detector did not update the table
         // while the period held.  Each complete window of the history goes
         // into it again.
-        rebuild_table_(alloc, keys_.size() * 2, pos_ + 1 - K);
+        rebuild_table_(alloc, history_.capacity() * 2, pos_ + 1 - K);
         return false;
     }
 
@@ -1145,7 +1270,7 @@ private:
         drop_period_();
         next_boundary_ = kNoBoundary;
         if (to == BoundarySource::periodicity) {
-            rebuild_table_(alloc, keys_.size() * 2, pos_ + 1 > K ? pos_ + 1 - K : 0);
+            rebuild_table_(alloc, history_.capacity() * 2, pos_ + 1 > K ? pos_ + 1 - K : 0);
             return;
         }
         next_boundary_ = next_mark_from_(track_of_(to), 0);
@@ -1161,15 +1286,6 @@ private:
             if (mark >= from && mark + K > pos_) next = mark;
         }
         return next;
-    }
-
-    // True when the window at mark occurs in the body [mark - period, mark)
-    // only at its start, the copy of the period before it.  O(period).
-    [[nodiscard]] bool is_window_unique_in_body_(uint64_t mark, uint64_t period) const noexcept {
-        for (uint64_t start = mark - period + 1; start < mark; ++start) {
-            if (windows_equal_(start, mark, K)) return false;
-        }
-        return true;
     }
 
     // Tests a boundary at the mark of next_boundary_, at the op that ends its
@@ -1191,15 +1307,15 @@ private:
                 if (earlier >= mark) continue;
                 const uint64_t period = mark - earlier;
                 if (period > MAX_PERIOD || mark < base_ + 2 * period) break;
-                if (period < K || !has_real_op_since_(mark - period) || !is_square_(mark, period)) continue;
-                if (period != period_ && !is_window_unique_in_body_(mark, period)) {
+                if (period < K || !has_real_op_since_(mark - period) || !history_.is_square(mark, period)) continue;
+                if (period != period_ && !history_.is_window_unique_in_body(mark, period)) {
                     track.refuse_phase();
                     switch_source_(alloc, strongest_live_source_());
                     return false;
                 }
                 if (period != period_) {
                     period_ = ::fixy::narrow<uint32_t>(period).expect("a period is at most MAX_PERIOD");
-                    period_body_sum_ = window_sum_(mark - period, mark);
+                    period_body_sum_ = history_.window_sum(mark - period, mark);
                     period_root_ = period_;
                     period_root_sum_ = period_body_sum_;
                     current_period_reported_ = false;
@@ -1214,24 +1330,11 @@ private:
         return false;
     }
 
-    // The ring of the history: the key of the op at index p, the prefix
-    // fingerprints that end with it, and the link of the window that starts
-    // at it, each in the slot of p modulo the capacity.  The four rings have
-    // one capacity, and each is empty before the first check().
-    ::fixy::MaskedArray<uint64_t> keys_;
-    ::fixy::MaskedArray<uint64_t> prefix_polys_;
-    ::fixy::MaskedArray<uint64_t> prefix_sums_;
-    ::fixy::MaskedArray<uint64_t> earlier_links_;
-
-    // The window table: open addressing over window fingerprints, at a load
-    // of at most one half.  The two words of a slot share one cache line, so
-    // a probe costs one miss.  table_used_ counts the full slots.
-    struct TableSlot {
-        uint64_t start_plus_one = 0;
-        uint64_t fingerprint = 0;
-    };
-    ::fixy::MaskedArray<TableSlot, sizeof(TableSlot)> table_;
-    uint64_t table_used_ = 0;
+    // The ring of the history, whose holders are empty before the first
+    // check(), and the window table, whose holder is empty until the first
+    // search of periods builds it (rebuild_table_).
+    HistoryRing history_{};
+    WindowTable table_{};
 };
 
 }  // namespace crucible
