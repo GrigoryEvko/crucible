@@ -461,6 +461,9 @@ crucible_bench(bench_socket_doors)
 # A waiter and a writer on two cores: the wake latency of each spin wait and
 # the cost of a spin for the writer of its line.
 crucible_bench(bench_spin_wake CORES 2)
+# The distance at which the words of two cores stop to slow each other: eight cores of one L3 group, and the ninth core
+# holds the partner in another group.
+crucible_bench(bench_line_interference CORES 9)
 # The calibration of the profile of the host (fixy/os/HostProfile.h): the
 # handoff matrix of the groups, the stream bandwidth of a core, a die and a
 # node, the wait arms and the interference size.  It pins a thread to each
