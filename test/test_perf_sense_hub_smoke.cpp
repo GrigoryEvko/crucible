@@ -561,8 +561,9 @@ int main() {
             return 1;
         }
     }
-#endif
-
     ::fixy::check::pass(kTest, "perf::SenseHub smoke OK\n");
     return 0;
+#else
+    return crucible::test::verdict_of_no_substrate("perf::load_sense_hub()");
+#endif
 }

@@ -75,7 +75,7 @@ int main() {
     if (!is_kvm_with_steal_time()) {
         ::fixy::report(::fixy::Sink::Err, "[skipped] perf::load_steal_clock(): the host is no KVM guest with steal "
                                           "time, so the kernel shares no record of it\n");
-        return 0;
+        return crucible::test::kSkippedExit;
     }
     ::fixy::Option<crucible::perf::StealClock> loaded = crucible::perf::load_steal_clock(
         ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::kQuietLoad);
@@ -145,8 +145,9 @@ int main() {
         return fail("a facade that was moved from gave a read");
     }
     if (moved_into.read(cpus.view(), nondet).is_err()) return fail("the facade that a move made gave no read");
-#endif
-
     ::fixy::check::pass(kTest, "perf::StealClock smoke OK\n");
     return 0;
+#else
+    return crucible::test::verdict_of_no_substrate("perf::load_steal_clock()");
+#endif
 }

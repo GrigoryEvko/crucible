@@ -86,8 +86,9 @@ int main() {
         }
         (void)moved_into;
     }
-#endif
-
     ::fixy::check::pass(kTest, "perf::SchedTpBtf smoke OK\n");
     return 0;
+#else
+    return crucible::test::verdict_of_no_substrate("perf::load_sched_tp_btf()");
+#endif
 }

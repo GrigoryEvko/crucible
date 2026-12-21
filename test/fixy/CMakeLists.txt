@@ -9304,6 +9304,7 @@ fixy_test(test_os_btf_core)
 # crucible-caps in loop nightly.
 fixy_test(test_os_bpf)
 set_property(TEST test_os_bpf APPEND PROPERTY LABELS bpf)
+set_property(TEST test_os_bpf PROPERTY SKIP_RETURN_CODE 77)
 # Each mint of the bpf door needs a context that admits the row of the bpf
 # syscall atom, IO and Block.  A load takes a log of at least kMinimumLogBytes
 # characters, a typed map takes entries whose each bit pattern is a value, an

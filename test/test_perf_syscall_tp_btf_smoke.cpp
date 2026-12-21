@@ -91,8 +91,9 @@ int main() {
         }
         (void)moved_into;
     }
-#endif
-
     ::fixy::check::pass(kTest, "perf::SyscallTpBtf smoke OK\n");
     return 0;
+#else
+    return crucible::test::verdict_of_no_substrate("perf::load_syscall_tp_btf()");
+#endif
 }

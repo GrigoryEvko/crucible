@@ -76,6 +76,7 @@ static_assert(sizeof(DeadlineWatchdog) <= 64, "A watchdog must fit in one cache 
 
 int main() {
     int failures = 0;
+    int load_verdict = 0;
 
     if (watchdog_verdict_name(WatchdogVerdict::InsufficientData) != ::fixy::TextView{"InsufficientData"}) {
         ::fixy::report(::fixy::Sink::Err, "watchdog_verdict_name(InsufficientData) wrong: {}\n",
@@ -253,7 +254,7 @@ int main() {
         bool const has_no_counter = ::foundation::core::with_view(
             senses, [](::crucible::perf::Senses const& source) noexcept { return source.sched_switch().is_none(); });
         if (has_no_counter) {
-            failures += crucible::test::verdict_of_no_load("warden::DeadlineWatchdog with a sched_switch source");
+            load_verdict = crucible::test::verdict_of_no_load("warden::DeadlineWatchdog with a sched_switch source");
         } else {
             // The watchdog takes the Senses, and the test reads them no more.
             DeadlineWatchdog sensing =
@@ -302,5 +303,5 @@ int main() {
     if (failures == 0) {
         ::fixy::check::pass(kTest, "warden::DeadlineWatchdog smoke OK\n");
     }
-    return failures == 0 ? 0 : 1;
+    return crucible::test::exit_code_of(failures, load_verdict);
 }

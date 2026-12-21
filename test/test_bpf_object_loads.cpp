@@ -209,6 +209,10 @@ int main() {
                    counts.skipped, counts.refused);
     CRUCIBLE_TEST_ASSERT(kTest, counts.loaded + counts.skipped + counts.refused == 35);
     CRUCIBLE_TEST_ASSERT(kTest, counts.refused == 0);
+    // A process that can load no object ran no part of the test.  A process
+    // with a part of the rights loads a part of the objects, and the line of
+    // the counts gives the rest.
+    if (counts.loaded == 0) return crucible::test::kSkippedExit;
     ::fixy::check::pass(kTest, "test_bpf_object_loads: all PASSED\n");
     return 0;
 }

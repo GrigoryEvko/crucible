@@ -86,6 +86,7 @@ static_assert(crucible::perf::PMU_SAMPLE_MASK == crucible::perf::PMU_SAMPLE_CAPA
 
 int main() {
     int failures = 0;
+    int load_verdict = 0;
 
     {
         WorkloadProfiler profiler = make_profiler();
@@ -202,7 +203,7 @@ int main() {
         // process without them runs the checks of an unattached hub below,
         // and the test prints one skip line for the attached part.
         if (!senses_attached) {
-            failures += crucible::test::verdict_of_no_load("perf::WorkloadProfiler with an attached sense hub");
+            load_verdict = crucible::test::verdict_of_no_load("perf::WorkloadProfiler with an attached sense hub");
         }
 
         // The exact factor depends on the host topology, so it is not
@@ -360,5 +361,5 @@ int main() {
     if (failures == 0) {
         ::fixy::check::pass(kTest, "perf::WorkloadProfiler smoke OK\n");
     }
-    return failures == 0 ? 0 : 1;
+    return crucible::test::exit_code_of(failures, load_verdict);
 }

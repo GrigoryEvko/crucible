@@ -1000,6 +1000,7 @@ if(CRUCIBLE_HAVE_BPF)
   # It has the label bpf of the smoke tests below.
   crucible_test(test_bpf_object_loads)
   set_property(TEST test_bpf_object_loads APPEND PROPERTY LABELS bpf)
+  set_tests_properties(test_bpf_object_loads PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 # warden::DeadlineWatchdog wires SchedSwitch context-
 # switch telemetry into Policy's miss-budget enforcement.  Smoke
@@ -1022,13 +1023,16 @@ target_include_directories(test_bench_harness PRIVATE ${CMAKE_SOURCE_DIR}/bench)
 # The tests of the label bpf load BPF programs.  The gate runs them with no
 # capabilities.  `loop nightly` runs them again through the launcher
 # /usr/local/bin/crucible-caps (utils/assay/loop/caps.py), which gives each
-# test CAP_BPF, CAP_PERFMON and CAP_DAC_READ_SEARCH.
-set_property(TEST
+# test CAP_BPF, CAP_PERFMON and CAP_DAC_READ_SEARCH.  A process that cannot
+# load ends with the exit code of a skip (test/skipped_test.h), so the gate
+# names the test as skipped and does not count a pass.
+set(_bpf_smoke_tests
     test_perf_sense_hub_smoke test_perf_sched_switch_smoke test_perf_pmu_sample_smoke
     test_perf_lock_contention_smoke test_perf_syscall_latency_smoke test_perf_senses_smoke
     test_perf_sched_tp_btf_smoke test_perf_syscall_tp_btf_smoke test_perf_steal_clock_smoke
-    test_warden_deadline_watchdog_smoke test_perf_workload_profiler_smoke
-  APPEND PROPERTY LABELS bpf)
+    test_warden_deadline_watchdog_smoke test_perf_workload_profiler_smoke)
+set_property(TEST ${_bpf_smoke_tests} APPEND PROPERTY LABELS bpf)
+set_property(TEST ${_bpf_smoke_tests} PROPERTY SKIP_RETURN_CODE 77)
 # A failed load is the common case in a restricted sandbox, and its
 # diagnostic would mislead there.  So each load of the nine smoke tests
 # takes the options kQuietLoad of crucible/perf/LoadOptions.h.

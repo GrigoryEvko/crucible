@@ -246,7 +246,7 @@ int main() {
     ::fixy::report(::fixy::Sink::Out, "test_os_bpf:\n");
     if ((crucible::test::effective_capabilities() & crucible::test::perf_capabilities_detail::kBpf) == 0) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the objects of the bpf door: the process lacks CAP_BPF\n");
-        return 0;
+        return crucible::test::kSkippedExit;
     }
     test_type_records();
     test_typed_maps();

@@ -7,7 +7,8 @@
 // programs and open the perf events, and the third lets it read the
 // tracepoint files of tracefs.  A load that gives none then is a defect, and
 // the test fails.  A process without one of them cannot load, and the test
-// prints one skip line with the reason and passes.
+// prints one skip line with the reason and ends with the exit code of a skip
+// (skipped_test.h), so no report counts it as a pass.
 //
 // The test reads the set from the line CapEff of /proc/self/status through
 // the file door of the base.  An environment variable cannot carry the
@@ -18,6 +19,8 @@
 #include <foundation/core/Parse.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/File.h>
+
+#include "skipped_test.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -77,8 +80,10 @@ inline constexpr std::uint64_t kLoadSet = kDacReadSearch | kPerfmon | kBpf;
     return (effective_capabilities() & perf_capabilities_detail::kNetAdmin) != 0;
 }
 
-// The verdict of a load that gave no facade: 1, a failure, for a process
-// that can load, and 0, a skip with one line, for a process that cannot.
+// The exit code of a test whose load gave no facade: 1, a failure, for a
+// process that can load, and kSkippedExit with one line for a process that
+// cannot.  A test that runs other checks after the load keeps the verdict and
+// ends with exit_code_of.
 [[nodiscard]] inline int verdict_of_no_load(::fixy::TextView facade) noexcept {
     if (can_load_bpf()) {
         ::fixy::report(::fixy::Sink::Err,
@@ -91,7 +96,21 @@ inline constexpr std::uint64_t kLoadSet = kDacReadSearch | kPerfmon | kBpf;
                    "[skipped] {}: the process lacks CAP_BPF, CAP_PERFMON or CAP_DAC_READ_SEARCH, so no load can "
                    "succeed\n",
                    facade);
-    return 0;
+    return kSkippedExit;
+}
+
+// The exit code of a test of facade in a build with no BPF substrate, which
+// compiles no load: a skip with one line.
+[[nodiscard]] inline int verdict_of_no_substrate(::fixy::TextView facade) noexcept {
+    ::fixy::report(::fixy::Sink::Out, "[skipped] {}: the build has no BPF substrate\n", facade);
+    return kSkippedExit;
+}
+
+// The exit code of a test with failures failed checks, one part of which
+// ended with the verdict load_verdict, or 0 for a part that ran.  A failed
+// check is a failure also when the part of the load was skipped.
+[[nodiscard]] inline int exit_code_of(int failures, int load_verdict) noexcept {
+    return failures != 0 ? 1 : load_verdict;
 }
 
 }  // namespace crucible::test

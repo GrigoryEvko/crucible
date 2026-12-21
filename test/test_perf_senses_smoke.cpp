@@ -283,8 +283,9 @@ int main() {
     (void)moved_into;
     (void)assigned_into;
     if (!is_each_loaded) return crucible::test::verdict_of_no_load("perf::Senses::load_all()");
-#endif
-
     ::fixy::check::pass(kTest, "perf::Senses smoke OK\n");
     return 0;
+#else
+    return crucible::test::verdict_of_no_substrate("perf::Senses::load_all()");
+#endif
 }
