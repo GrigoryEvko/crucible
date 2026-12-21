@@ -1,0 +1,2 @@
+// A copy of a count that the compiler does not know, so GCC calls memcpy.
+extern "C" void planted_copy(void* to, void const* from, unsigned long size) { __builtin_memcpy(to, from, size); }

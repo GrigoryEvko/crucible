@@ -1,0 +1,6 @@
+# A shared library that imports memcpy, while the static library foundation defines the name as a hidden symbol.
+# The loader reads no archive, so the C library gives the symbol, and the planted ledger has no row for it.
+library planted_tree externs.cpp
+library foundation base.cpp memory.cpp
+library crucible base.cpp
+module vessel libplanted.so copy.cpp

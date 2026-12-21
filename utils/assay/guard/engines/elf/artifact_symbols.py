@@ -188,8 +188,11 @@ Shared libraries
     library, and in a vessel build the vessel library, the dispatch library
     and the module of the replay.  The fixtures of the tests and the tools
     of utils ship in no product.  An import of such a library is an
-    undefined name of its dynamic symbols that no library of the root and no
-    shared library of the build defines.  The libraries of PyTorch under the
+    undefined name of its dynamic symbols that no shared library of the
+    build defines.  A static library of the root that defines the name
+    changes nothing, because the loader reads no archive: a library that
+    does not link foundation_memory takes memcpy from the C library.  The
+    libraries of PyTorch under the
     folder of TORCH_DIR and the libpython of the interpreter of
     CRUCIBLE_PYTHON3 have the family boundary, and their imports get no row:
     the vessel speaks the API of PyTorch and of CPython.  Each other import
@@ -1252,7 +1255,7 @@ def shared_artifacts(context: runner.ElfContext) -> list[runner.LinkedArtifact]:
         for item in context.linked_artifacts()
         if item.target_type in SHARED_TYPES and item.directory not in UNREAD_FOLDERS
     ]
-    unbuilt = sorted(item.path.name for item in found if not (context.directory() / item.path).is_file())
+    unbuilt = sorted(item.path.name for item in found if not item.path.is_file())
     if unbuilt:
         raise runner.NotApplicable(f"the build has not made {', '.join(unbuilt)}.  Build the target all")
     return found
@@ -1308,20 +1311,22 @@ def shared_mark(symbol: str, family: str, support: frozenset[str]) -> str:
 
 
 def shared_findings(
-    libraries: Sequence[SharedLibrary], tree: frozenset[str], providers: Providers, names: Mapping[str, str]
+    libraries: Sequence[SharedLibrary], loaded: frozenset[str], providers: Providers, names: Mapping[str, str]
 ) -> tuple[list[check_report.Finding], list[check_report.Finding]]:
     """Return the findings of the imports of each shared library, and the findings of the imports with no provider.
 
-    `tree` holds each name that a library of the root or a shared library of the build defines, which is no import.
-    A weak import that no provider gives, such as __gmon_start__ of a start file, gives no finding, because the loader
-    leaves it null (the shared libraries).  Complexity: linear in the imports.
+    `loaded` holds each name that a shared library of the build defines, which is no import.  A name that only a
+    static library of the root defines is an import: the loader reads no archive, so it takes the name of the C
+    library or of another library of the process.  A weak import that no provider gives, such as __gmon_start__ of a
+    start file, gives no finding, because the loader leaves it null (the shared libraries).  Complexity: linear in the
+    imports.
     """
     found: list[check_report.Finding] = []
     unknown: list[check_report.Finding] = []
     for library in libraries:
         path = f"{LIBRARY_PREFIX}{library.name}"
         for symbol, is_weak in sorted(library.imports.items()):
-            if symbol in tree or is_linker_name(symbol):
+            if symbol in loaded or is_linker_name(symbol):
                 continue
             provider = providers.owners.get(symbol)
             if provider is None:
@@ -1670,7 +1675,7 @@ def examine(rule: rule_registry.Rule, context: runner.ElfContext) -> one_set.Ins
         return ledger
     artifacts, targets, base_archives = read_libraries(context)
     linked = shared_artifacts(context)
-    shared = [read_shared(context.directory() / item.path) for item in linked]
+    shared = [read_shared(item.path) for item in linked]
     torch_text, python_text = context.cache_value(TORCH_ENTRY), context.cache_value(PYTHON_ENTRY)
     has_module = any(item.target_type == runner.MODULE_LIBRARY for item in linked)
     providers = providers_of(

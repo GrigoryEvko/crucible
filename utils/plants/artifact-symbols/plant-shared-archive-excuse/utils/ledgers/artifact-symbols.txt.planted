@@ -1,0 +1,4 @@
+# A planted ledger: the hook of the C library that GCC gives each shared library.
+format 1
+rule artifact-symbols
+@build/libplanted.so | libc-ratchet | 1 | __cxa_finalize | the end hook that GCC gives each shared library

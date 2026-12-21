@@ -1,0 +1,9 @@
+// The hidden memcpy of the base, as src/foundation/os/Memory.cpp defines it.
+extern "C" [[gnu::visibility("hidden")]] void* memcpy(void* to, void const* from, unsigned long size) noexcept;
+
+void* memcpy(void* to, void const* from, unsigned long size) noexcept {
+    for (unsigned long position = 0; position < size; ++position) {
+        static_cast<unsigned char volatile*>(to)[position] = static_cast<unsigned char const*>(from)[position];
+    }
+    return to;
+}
