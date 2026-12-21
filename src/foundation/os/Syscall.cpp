@@ -1135,6 +1135,20 @@ long send_signal_to_process_(SignalKey /*key*/, std::int32_t process, SignalNumb
 #endif
 }
 
+void trap_then_exit_process_group_(SignalKey /*key*/, std::uint8_t code) noexcept {
+#if defined(__x86_64__)
+    __asm__ volatile("ud2" ::: "memory");
+#elif defined(__aarch64__)
+    // brk with the immediate 1000, which the assembler takes with no sign
+    // before the number.
+    __asm__ volatile("brk 0x3e8" ::: "memory");
+#endif
+    static_cast<void>(issue(__NR_exit_group, code, 0, 0, 0, 0, 0));
+    // exit_group does not return.  The builtin keeps the function from a
+    // return that the compiler cannot see.
+    __builtin_trap();
+}
+
 }  // namespace detail
 
 std::uint64_t signal_restorer_address() noexcept {

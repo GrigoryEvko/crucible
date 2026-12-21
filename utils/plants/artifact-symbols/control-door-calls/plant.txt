@@ -1,6 +1,7 @@
-# The door calls of foundation: abort from the member of the abort door, and read, write and __errno_location from
-# the member Intercepted.cpp.o, in a build kind with the word tsan.  Each one has the mark libc-allow.
+# The door calls of foundation: pthread_atfork from the member of the fork door, and read, write and
+# __errno_location from the member Intercepted.cpp.o, in a build kind with the word tsan.  Each one has the mark
+# libc-allow.
 kind planted-tsan
 library planted_tree externs.cpp
-library foundation base.cpp Abort.cpp Intercepted.cpp
+library foundation base.cpp Fork.cpp Intercepted.cpp
 library crucible base.cpp

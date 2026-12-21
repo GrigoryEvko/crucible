@@ -198,7 +198,6 @@ rule artifact-symbols
 @build/libcrucible_level.so | libc-ratchet | 1 | __cxa_finalize | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | __errno_location | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | _exit | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
-@build/libcrucible_level.so | libc-ratchet | 1 | abort | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | fork | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | waitpid | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_perf.a | allow | 1 | __gxx_personality_v0 | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
@@ -261,7 +260,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __register_atfork | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __vfprintf_chk | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | _exit | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | abort | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | aligned_alloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | calloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | fork | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -322,7 +320,6 @@ rule artifact-symbols
 @build/libfoundation.a | libc-allow | 1 | __cxa_thread_atexit_impl | -
 @build/libfoundation.a | libc-allow | 1 | __errno_location | -
 @build/libfoundation.a | libc-allow | 1 | _exit | -
-@build/libfoundation.a | libc-allow | 1 | abort | -
 @build/libfoundation.a | libc-allow | 1 | aligned_alloc | -
 @build/libfoundation.a | libc-allow | 1 | calloc | -
 @build/libfoundation.a | libc-allow | 1 | fork | -

@@ -1,15 +1,17 @@
 #pragma once
 
 // The words of the raw signal calls of the base, and their floor functions:
-// rt_sigaction, rt_sigprocmask, sigaltstack, tgkill and kill.  The signal
-// door of foundation/os/SignalDoor.h gives each call a Result.
+// rt_sigaction, rt_sigprocmask, sigaltstack, tgkill and kill, and the
+// exit_group of the abort door of foundation/os/Abort.h.  The signal door of
+// foundation/os/SignalDoor.h gives each signal call a Result.
 //
 // One home
 //   The bodies of the floor functions are in src/foundation/os/Syscall.cpp,
 //   beside the primitive.  They issue each call with its number and with no
-//   enumerator of Syscall, as the block of SIGPIPE does.  So the deny row of
-//   the signal calls in utils/rule-table.txt still refuses a raw signal call
-//   in each other file.  That file is the one stated exception of the row.
+//   enumerator of Syscall, as the block of SIGPIPE does.  So the deny rows of
+//   the signal calls and of the exits in utils/rule-table.txt still refuse
+//   each such raw call in each other file.  That file is the one stated
+//   exception of each row.
 //
 // The key
 //   Each floor function takes a SignalKey.  Its constructor is private, and
@@ -237,11 +239,16 @@ class SignalTestDoor;
 // stack of a thread, the two signals of the child door and the child reset.
 class FatalSignalDoor;
 
+// The door of the abort door of foundation/os/Abort.h to the key, defined only
+// in src/foundation/os/Abort.cpp.
+class AbortSignalDoor;
+
 // The key of the floor functions below.  The constructor is private, and each
 // friend is a door class with one definition.
 class [[nodiscard]] SignalKey final {
     friend class SignalTestDoor;
     friend class FatalSignalDoor;
+    friend class AbortSignalDoor;
 
     constexpr SignalKey() noexcept = default;
 
@@ -290,6 +297,16 @@ namespace detail {
 
 // kill of the process PROCESS.
 [[nodiscard]] long send_signal_to_process_(SignalKey key, std::int32_t process, SignalNumber number) noexcept;
+
+// The last step of the abort door: a trap instruction, ud2 on x86_64 and brk
+// with the immediate 1000 on aarch64 as the C library has, and then
+// exit_group with the exit code CODE.  exit_group ends each thread of the
+// process with no exit hook, no static destructor and no flush of a stream,
+// and it runs only when a handler of the trap returns past the instruction.
+// The trap is inline assembly, so the compiler keeps the exit after it.  Only
+// the abort door calls it, and the deny row of the exits in
+// utils/rule-table.txt names this one home.
+[[noreturn]] void trap_then_exit_process_group_(SignalKey key, std::uint8_t code) noexcept;
 
 }  // namespace detail
 

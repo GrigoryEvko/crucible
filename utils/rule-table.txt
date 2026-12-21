@@ -526,6 +526,7 @@ home owner foundation::alloc::HostChunkPurgeDoor include/fixy/os/ChunkPurger.h |
 home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::VdsoClockPlantDoor include/fixy/os/ClockPlant.h | the door of a test to a planted clock: VdsoClockPlantKey befriends it, and its one definition makes the key only for plant_clock, which takes a context that owns Test
 home owner foundation::os::SignalTestDoor include/fixy/os/SignalTesting.h | the door of a test to the key of the signal door: SignalKey befriends it, and its one definition makes the key only for mint_test_signal_key, which takes a context that owns Test
+home owner foundation::os::AbortSignalDoor src/foundation/os/Abort.cpp | the door of the abort door to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for abort_process, the one door that may reset the disposition of SIGABRT (rule R20)
 home owner foundation::os::FatalSignalDoor src/fixy/os/Signal.cpp | the door of the signal door of fixy to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for the handlers of the fatal signals, the alternate stack of a thread, the two signals of the child door and the child reset
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
 home owner foundation::core::HeldTakeDoor include/fixy/concurrent/HugePageBroker.h | the door of a test to a held take of a slot: HeldTakeKey befriends it, and its one definition makes the key only for mint_held_take_key, which takes a context that owns Test
@@ -681,7 +682,7 @@ deny clone clone3 fork vfork | a start of a thread or of a process: the C librar
 deny set_robust_list set_tid_address arch_prctl set_thread_area rseq | a call that changes the thread state that the C library keeps for each thread: the robust list, the clear of the thread id, the TLS register and the restartable sequence
 deny setuid setgid setreuid setregid setresuid setresgid setgroups setfsuid setfsgid | a change of the credentials: the C library gives the change to each thread of the process, and a raw call changes one thread
 deny brk | a change of the program break, which the allocator of the C library owns
-deny exit exit_group | an exit with no run of the exit handlers of the C library and no flush of its streams
+deny exit exit_group | an exit with no run of the exit handlers of the C library and no flush of its streams.  The one stated exception is src/foundation/os/Syscall.cpp, which issues exit_group with no enumerator of foundation::os::Syscall for the abort door of foundation/os/Abort.h, after its trap, only with a SignalKey (the owner decision of 2026-12-20).  No enumerator names a call of this row, so this row refuses each raw exit in each other file
 
 # The doors that take a size or an index of the rule quarantine.  A raw sum or
 # product of two unsigned words as such an argument can wrap with no report,

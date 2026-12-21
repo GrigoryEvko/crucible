@@ -371,21 +371,22 @@ def class_cases(expect: testing.Expect) -> None:
             f"an import {symbol} of the family {family} in {library} has the mark {wanted}",
             module.mark_for(library, symbol, family, support) == wanted,
         )
-    door, routes, other = frozenset({"Abort.cpp.o"}), frozenset({"Intercepted.cpp.o"}), frozenset({"Platform.cpp.o"})
+    door, routes, other = frozenset({"Fork.cpp.o"}), frozenset({"Intercepted.cpp.o"}), frozenset({"Platform.cpp.o"})
     clock, threads = frozenset({"MonotonicClock.cpp.o"}), frozenset({"ThreadTasks.cpp.o"})
     heap, hooks = frozenset({"Heap.cpp.o"}), frozenset({"ExitHooks.cpp.o"})
     loader = frozenset({"Loader.cpp.o"})
     for library, symbol, members, kind, wanted in (
-        ("foundation", "abort", door, "x86_64-debug-asan", module.LIBC_ALLOW),
+        ("foundation", "pthread_atfork", door, "x86_64-debug-asan", module.LIBC_ALLOW),
+        ("foundation", "abort", frozenset({"Abort.cpp.o"}), "x86_64-release", module.LIBC_RATCHET),
         ("foundation", "malloc", heap, "x86_64-release", module.LIBC_ALLOW),
         ("foundation", "calloc", heap, "x86_64-release", module.LIBC_ALLOW),
         ("foundation", "calloc", heap | other, "x86_64-debug-asan", module.DOOR_RATCHET),
         ("foundation", "aligned_alloc", heap, "x86_64-debug-asan", module.LIBC_ALLOW),
         ("foundation", "free", heap | other, "x86_64-debug-asan", module.DOOR_RATCHET),
         ("crucible_vigil", "malloc", frozenset({"Vigil.cpp.o"}), "x86_64-release", module.DOOR_RATCHET),
-        ("foundation", "abort", door | other, "x86_64-debug-asan", module.DOOR_RATCHET),
-        ("foundation", "abort", other, "x86_64-release", module.DOOR_RATCHET),
-        ("fixy", "abort", door, "x86_64-release", module.DOOR_RATCHET),
+        ("foundation", "pthread_atfork", door | other, "x86_64-debug-asan", module.DOOR_RATCHET),
+        ("foundation", "pthread_atfork", other, "x86_64-release", module.DOOR_RATCHET),
+        ("fixy", "pthread_atfork", door, "x86_64-release", module.DOOR_RATCHET),
         ("foundation", "read", routes, "x86_64-debug-tsan", module.LIBC_ALLOW),
         ("foundation", "__errno_location", routes, "aarch64-debug-tsan", module.LIBC_ALLOW),
         ("foundation", "__errno_location", routes, "x86_64-release", module.LIBC_ALLOW),

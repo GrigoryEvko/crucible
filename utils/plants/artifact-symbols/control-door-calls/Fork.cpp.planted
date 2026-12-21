@@ -1,0 +1,2 @@
+#include <pthread.h>
+int fork_entry() { return pthread_atfork(nullptr, nullptr, nullptr); }

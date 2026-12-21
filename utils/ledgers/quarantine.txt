@@ -853,6 +853,7 @@ test/foundation/ | enum-cast | 26 | - | a cast of a number into an enumeration w
 test/foundation/ | opted-out | 12 | ABI[linker-bounds-section] | -
 test/foundation/ | opted-out | 16 | ABI[linker-wrap-allocator] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
 test/foundation/ | opted-out | 16 | ABI[real-malloc] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
+test/foundation/ | opted-out | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | opted-out | 18 | ORACLE[differential-record-pack] | -
 test/foundation/ | opted-out | 88 | ORACLE[differential-scalar-family] | the std forms that the differential test of the Scalar family compares with
 test/foundation/ | opted-out | 20 | ORACLE[elf-records-of-libc] | ORACLE class.  The test builds each ELF image with the records of <elf.h> (Elf64_Ehdr, Elf64_Phdr, Elf64_Dyn, Elf64_Sym, Elf64_Verdef, Elf64_Verdaux).  The door parses the image with its own records, and the two layouts must agree.  A test that used the records of the door would compare the door with itself.
@@ -963,6 +964,7 @@ test/foundation/ | region | 1 | ABI[kernel-pages-map] | the entry view_entry.cpp
 test/foundation/ | region | 1 | ABI[linker-bounds-section] | -
 test/foundation/ | region | 1 | ABI[linker-wrap-allocator] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
 test/foundation/ | region | 1 | ABI[real-malloc] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
+test/foundation/ | region | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | region | 1 | ORACLE[differential-record-pack] | -
 test/foundation/ | region | 1 | ORACLE[differential-scalar-family] | the std forms that the differential test of the Scalar family compares with
 test/foundation/ | region | 1 | ORACLE[elf-records-of-libc] | ORACLE class.  The test builds each ELF image with the records of <elf.h> (Elf64_Ehdr, Elf64_Phdr, Elf64_Dyn, Elf64_Sym, Elf64_Verdef, Elf64_Verdaux).  The door parses the image with its own records, and the two layouts must agree.  A test that used the records of the door would compare the door with itself.

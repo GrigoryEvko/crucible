@@ -9121,6 +9121,13 @@ target_link_libraries(test_os_vdso PRIVATE fixy)
 foundation_test(test_os_signal_door)
 target_link_libraries(test_os_signal_door PRIVATE fixy)
 
+# The death tests of the abort door of foundation/os/Abort.h, each in a child
+# of the child door of fixy/os/Process.h: the end by the signal 6 with the core
+# flag of an abort of the C library, a handler that runs first on the thread of
+# the call, a handler that does not return, an ignored and a blocked SIGABRT.
+foundation_test(test_os_abort_door)
+target_link_libraries(test_os_abort_door PRIVATE fixy)
+
 # The two error doors of foundation/os/Errno.h: the error of each end of the
 # range of a word of the kernel and of a code of the C library, and the end of
 # a child for a number out of the range, so the test links fixy.
