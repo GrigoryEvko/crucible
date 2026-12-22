@@ -657,6 +657,11 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
     // Each text of a part of the root ends with this remedy.
     constexpr core::TextView limit_remedy{
         "Raise the address-space limit of the process (ulimit -v), and start it again"};
+    // Each text of refused memory ends with this one.  A commit changes the
+    // access of a part of a map, so the kernel also refuses it at the most maps
+    // of a process.
+    constexpr core::TextView memory_remedy{"Raise the limit of committed memory of the host (vm.overcommit_memory) or "
+                                           "vm.max_map_count, or lower the memory of the process"};
     switch (refusal.part) {
         case TakePart::fork_handlers:
             static_cast<void>(core::format(text,
@@ -668,8 +673,8 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
             static_cast<void>(core::format(text,
                                            "the kernel refused each size of the window of the allocator, down to 1 GiB "
                                            "of address space, the last with {}.  Raise the address-space limit of the "
-                                           "process (ulimit -v) or vm.max_map_count, or end other mappings of the "
-                                           "process, and start it again",
+                                           "process (ulimit -v), the limit of committed memory of the host "
+                                           "(vm.overcommit_memory) or vm.max_map_count, and start it again",
                                            error));
             return text;
         case TakePart::heap_table:
@@ -701,8 +706,8 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
             static_cast<void>(core::format(text,
                                            "the C library refused the hook that ends the heap of a thread at the end "
                                            "of the thread, with {}, so the heap would stay held for the life of the "
-                                           "process",
-                                           error));
+                                           "process.  {}",
+                                           error, memory_remedy));
             return text;
         case TakePart::heap_table_full:
             static_cast<void>(core::format(text,
@@ -712,8 +717,9 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
                                            kHeapCount));
             return text;
         case TakePart::heap_memory:
-            static_cast<void>(
-                core::format(text, "the kernel refused the memory of the state of one more heap, with {}", error));
+            static_cast<void>(core::format(text,
+                                           "the kernel refused the memory of the state of one more heap, with {}.  {}",
+                                           error, memory_remedy));
             return text;
         case TakePart::window_full:
             static_cast<void>(core::format(text,
@@ -722,15 +728,20 @@ RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
                                            alloc_root_.window(kHostWindow).chunk_count(), limit_remedy));
             return text;
         case TakePart::chunk_memory:
-            static_cast<void>(
-                core::format(text, "the kernel refused the memory of a chunk of the allocator, with {}", error));
+            static_cast<void>(core::format(
+                text, "the kernel refused the memory of a chunk of the allocator, with {}.  {}", error, memory_remedy));
             return text;
         case TakePart::chunk_records:
             static_cast<void>(core::format(
-                text, "the kernel refused the memory of the records of a chunk of the allocator, with {}", error));
+                text, "the kernel refused the memory of the records of a chunk of the allocator, with {}.  {}", error,
+                memory_remedy));
             return text;
         case TakePart::span_memory:
-            static_cast<void>(core::format(text, "the host gave no memory for a block of more than 2 MiB"));
+            static_cast<void>(core::format(text,
+                                           "the host gave no memory for a block of more than 2 MiB.  Raise the "
+                                           "address-space limit of the process (ulimit -v) or the limit of committed "
+                                           "memory of the host (vm.overcommit_memory), or lower the memory of the "
+                                           "process"));
             return text;
         case TakePart::span_table:
             static_cast<void>(core::format(text,

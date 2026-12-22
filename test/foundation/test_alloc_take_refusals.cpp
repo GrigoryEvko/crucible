@@ -404,6 +404,14 @@ void take_with_plant(TestRunnerCtx const& test, std::uint32_t first, std::uint32
     return core::find(report.output(), text).is_some();
 }
 
+// True when the text gives a remedy to its last word, so no remedy is cut at
+// the capacity of the text.
+[[nodiscard]] bool has_remedy(fp::ChildReport const& report) noexcept {
+    return has_text(report, core::TextView{", and start it again"})
+        || has_text(report, core::TextView{", or lower the memory of the process"})
+        || has_text(report, core::TextView{"The allocator needs Linux 4.14 or a later version"});
+}
+
 // The most requests of one first take that the test accepts.
 constexpr std::uint32_t kMostRequests = 64;
 
@@ -436,8 +444,10 @@ void refuse_each_request(TestRunnerCtx const& test, core::FixedArray<RefusedPart
                          part_at(part).words);
         }
         require_death(test, ending, part_at(part).words);
-        // The text starts with the bytes and the alignment of the request.
+        // The text starts with the bytes and the alignment of the request, and
+        // ends with a remedy, whole.
         CRUCIBLE_TEST_ASSERT(test, has_text(ending, Count == kSlotBytes ? kSlotRequest : kSpanRequest));
+        CRUCIBLE_TEST_ASSERT(test, has_remedy(ending));
         CRUCIBLE_TEST_ASSERT(test, has_text(failing, core::enum_name_text(part_at(part).error)));
         // The door asks a second time for the reason, and gets the block.
         fp::ChildReport const served =
