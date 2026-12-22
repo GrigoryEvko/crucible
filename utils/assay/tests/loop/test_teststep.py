@@ -1106,6 +1106,8 @@ def environment_unit_cases(expect: testing.Expect) -> None:
         "GIT_DIR": "/repo/.git",
         "LANG": "ru_RU.UTF-8",
         "TZ": "Europe/Moscow",
+        "OPENBLAS_THREAD_TIMEOUT": "28",
+        "OPENBLAS_NUM_THREADS": "1",
         "CRUCIBLE_PLANTED": "kept",
         "ASSAY_TEST_CXX": "/opt/g++",
         "SESSION_ORACLE_CACHE": "/cache",
@@ -1154,6 +1156,11 @@ def environment_unit_cases(expect: testing.Expect) -> None:
     expect(
         "the launcher sets the locale and the time zone, also over the values of the shell",
         fixed["LANG"] == "C.UTF-8" and fixed["LC_ALL"] == "C.UTF-8" and fixed["TZ"] == "UTC",
+    )
+    expect(
+        "the launcher sets a short spin of the threads of OpenBLAS, also over the value of the shell, and it sets no "
+        "count of these threads",
+        fixed["OPENBLAS_THREAD_TIMEOUT"] == "8" and not {"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"} & set(fixed),
     )
     expect(
         "PATH keeps each absolute directory one time, and drops an empty item and a relative item",

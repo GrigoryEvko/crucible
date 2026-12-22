@@ -85,7 +85,12 @@ Environment
         names it, or when its name starts with a word of KEPT_PREFIXES.  It
         drops each other variable.
       * It sets each variable of FIXED_VALUES to its value: the locale
-        C.UTF-8 and the time zone UTC.
+        C.UTF-8, the time zone UTC, and the spin time of the threads of
+        OpenBLAS.  The OpenBLAS of numpy starts a pool of up to 64 threads at
+        its import, and each thread spins for 2 to the power of the value,
+        in ticks of the time stamp counter, before it sleeps.  The preset of
+        OpenBLAS costs 9 G instructions for each interpreter that imports
+        numpy.  A short spin keeps the threads and the bits of each result.
       * It puts ASAN_FIXED_OPTIONS at the end of ASAN_OPTIONS
         (asan_options()).  A build with AddressSanitizer compiles each unit
         with -fsanitize=pointer-compare,pointer-subtract (CMakeLists.txt, the
@@ -397,7 +402,7 @@ KEPT_NAMES = frozenset(
 # of ccache and of the session oracle.
 KEPT_PREFIXES = ("ASSAY_", "CCACHE_", "CRUCIBLE_", "SESSION_ORACLE_")
 # The variables that the launcher gives each test, with their values.
-FIXED_VALUES = (("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("TZ", "UTC"))
+FIXED_VALUES = (("LANG", "C.UTF-8"), ("LC_ALL", "C.UTF-8"), ("OPENBLAS_THREAD_TIMEOUT", "8"), ("TZ", "UTC"))
 # The variable of the options of AddressSanitizer, and the options that the launcher puts at its end (the environment).
 ASAN_ENV = "ASAN_OPTIONS"
 ASAN_FIXED_OPTIONS = "detect_invalid_pointer_pairs=2"

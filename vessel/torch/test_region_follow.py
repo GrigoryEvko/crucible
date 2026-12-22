@@ -128,11 +128,6 @@ VESSEL_DIRECTORY = Path(__file__).resolve().parent
 # The most seconds of a child.
 CHILD_SECONDS = 600
 
-# numpy starts one thread of its OpenBLAS for each core at the import, and the
-# threads spin before they sleep.  No case calls OpenBLAS from numpy, and the
-# spin costs two times the instructions of the case, so a child gets one thread.
-CHILD_ENVIRONMENT = {"OPENBLAS_NUM_THREADS": "1"}
-
 PRELUDE = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -925,8 +920,8 @@ def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
     """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
     try:
         return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)],
-                              env=os.environ | CHILD_ENVIRONMENT, capture_output=True, text=True,
-                              timeout=CHILD_SECONDS, check=False)
+                              env=dict(os.environ), capture_output=True, text=True, timeout=CHILD_SECONDS,
+                              check=False)
     except subprocess.TimeoutExpired:
         return None
 
