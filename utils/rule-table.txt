@@ -798,6 +798,7 @@ witness <foundation/os/Errno.h> private | foundation::os::OpenNumber | foundatio
 witness <foundation/os/PathText.h> private | foundation::os::AbsoluteCText | foundation::os::AbsoluteCText{forge::rvalue<foundation::core::CText>()}
 witness <foundation/os/PathText.h> private | foundation::os::AbsolutePathText<8> | foundation::os::AbsolutePathText<8>{forge::rvalue<foundation::os::PathText<8>>()}
 witness <foundation/os/GuardedRegion.h> private | foundation::os::GuardedRegion | foundation::os::GuardedRegion{forge::rvalue<char*>(), forge::rvalue<std::size_t>()}
+witness <foundation/os/GuardedRegion.h> private | foundation::os::FencedRegion | foundation::os::FencedRegion{forge::rvalue<char*>(), forge::rvalue<foundation::core::ByteCount>()}
 witness <foundation/os/SpinHint.h> private | foundation::os::OfferedSpinArm | foundation::os::OfferedSpinArm{forge::rvalue<foundation::os::SpinArm>()}
 # The read of the counter with no tag of Nondet reaches only the wait engine,
 # which gives no value of it to a caller.

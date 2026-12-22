@@ -9451,6 +9451,11 @@ crucible_test_reads_emulator(test_os_page_source)
 foundation_test(test_os_guarded_region)
 target_link_libraries(test_os_guarded_region PRIVATE fixy)
 
+# The region with a guard on each side: each guard and each read-only byte
+# refuses its access, and a move leaves one owner of the map.
+foundation_test(test_os_fenced_region)
+target_link_libraries(test_os_fenced_region PRIVATE fixy)
+
 # The CText of a temporary PathText would point into an object that the
 # full expression ends.
 foundation_neg_compile_test(neg_os_path_text_of_temporary

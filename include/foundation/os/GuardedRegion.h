@@ -29,6 +29,15 @@
 // byte of a page, and the door reads no page size.  The door rounds the
 // usable part up to a multiple of kGuardBytes too.
 //
+// Fenced region
+//   map_fenced_region maps a region with a guard of kGuardBytes on each side
+//   of its usable bytes.  An access below the first usable byte or past the
+//   last one then faults, so a test sees each access past an end of a buffer
+//   that ends at the last usable byte.  set_access of a FencedRegion makes the
+//   usable bytes read-only, and gives the write access back.  A write into
+//   read-only bytes faults.  The region of a FencedRegion moves and does not
+//   copy, as a GuardedRegion does, and a source of a move holds no map.
+//
 // The door issues the raw primitive of foundation/os/Syscall.h.  In a build
 // with ThreadSanitizer or AddressSanitizer the primitive gives the map and the
 // unmap to the C library, so the sanitizer resets its shadow of the range (the
@@ -125,5 +134,75 @@ private:
 // enomem.
 [[nodiscard]] core::Result<GuardedRegion, Errno> map_guarded_region_at(RegionAddress first_usable,
                                                                        core::ByteCount usable_bytes) noexcept;
+
+// The access of the usable bytes of a FencedRegion.
+enum class RegionAccess : std::uint8_t {
+    ReadWrite = 0,
+    ReadOnly = 1,
+};
+
+// A run of usable bytes with a guard on each side (the fenced region).
+class FencedRegion final {
+public:
+    FencedRegion(FencedRegion&& other) noexcept
+        : first_{other.first_}, total_bytes_{other.total_bytes_}, access_{other.access_} {
+        other.first_ = nullptr;
+        other.total_bytes_ = core::ByteCount{0};
+        other.access_ = RegionAccess::ReadOnly;
+    }
+
+    FencedRegion(FencedRegion const&) = delete("two owners of one map would unmap it two times");
+    FencedRegion& operator=(FencedRegion const&) = delete("two owners of one map would unmap it two times");
+    FencedRegion& operator=(FencedRegion&&) = delete("a region owns one map for its life and takes no other map");
+
+    // Unmaps the two guards and the usable bytes.
+    ~FencedRegion();
+
+    // The first usable byte, for a write.  A region whose bytes are read-only,
+    // and a region that gave up its map, give no byte.
+    [[nodiscard]] char* data_mut() noexcept {
+        return first_ == nullptr || access_ == RegionAccess::ReadOnly ? nullptr : first_ + kGuardBytes;
+    }
+
+    // The first usable byte, for a read.  A region that gave up its map gives
+    // no byte.
+    [[nodiscard]] char const* data() const noexcept { return first_ == nullptr ? nullptr : first_ + kGuardBytes; }
+
+    // The address of the first usable byte, also while the bytes are
+    // read-only.  A region that gave up its map gives the zero address.
+    [[nodiscard]] RegionAddress address() const noexcept {
+        return RegionAddress{__builtin_bit_cast(std::uint64_t, data())};
+    }
+
+    // The count of the usable bytes, a multiple of kGuardBytes, or zero for a
+    // region that gave up its map.
+    [[nodiscard]] core::ByteCount usable_bytes() const noexcept {
+        return core::ByteCount{first_ == nullptr ? 0 : total_bytes_.raw() - 2 * kGuardBytes};
+    }
+
+    // The access of the usable bytes.
+    [[nodiscard]] RegionAccess access() const noexcept { return access_; }
+
+    // Gives the usable bytes the access ACCESS.  The bytes keep their values.
+    // An access that the bytes have already costs no call.  A refused call
+    // gives the error of the kernel, and the bytes keep their access.  A
+    // region that gave up its map gives einval.
+    [[nodiscard]] core::Result<core::Unit, Errno> set_access(RegionAccess access) noexcept;
+
+private:
+    friend struct detail::GuardedRegionDoor;
+
+    FencedRegion(char* first, core::ByteCount total_bytes) noexcept : first_{first}, total_bytes_{total_bytes} {}
+
+    char* first_ = nullptr;
+    core::ByteCount total_bytes_{0};
+    RegionAccess access_ = RegionAccess::ReadWrite;
+};
+
+// Maps USABLE_BYTES, rounded up to a multiple of kGuardBytes, with a guard of
+// kGuardBytes below them and a guard of kGuardBytes above them.  The usable
+// bytes read zero and take reads and writes.  A count that the rounding cannot
+// hold gives Errno::enomem, as a map that the kernel refuses does.
+[[nodiscard]] core::Result<FencedRegion, Errno> map_fenced_region(core::ByteCount usable_bytes) noexcept;
 
 }  // namespace foundation::os

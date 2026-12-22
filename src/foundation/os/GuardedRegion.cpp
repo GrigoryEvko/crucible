@@ -23,6 +23,9 @@ struct GuardedRegionDoor {
     [[nodiscard]] static GuardedRegion build(char* first, std::size_t total_bytes) noexcept {
         return GuardedRegion{first, total_bytes};
     }
+    [[nodiscard]] static FencedRegion build_fenced(char* first, core::ByteCount total_bytes) noexcept {
+        return FencedRegion{first, total_bytes};
+    }
 };
 
 // The source of the keys of the calls of this file (SyscallKey of
@@ -41,9 +44,9 @@ public:
 
 namespace {
 
-// The largest usable count that the door takes: the rounding and the guard
+// The largest usable count that the door takes: the rounding and the guards
 // then stay inside a std::size_t.
-constexpr std::size_t kLargestUsable = ~std::size_t{0} - 2 * kGuardBytes;
+constexpr std::size_t kLargestUsable = ~std::size_t{0} - 3 * kGuardBytes;
 
 // The file descriptor of a map with no file.
 constexpr int kNoFile = -1;
@@ -93,6 +96,28 @@ enum class MapPlacement : std::uint8_t {
     return detail::GuardedRegionDoor::build(first, total);
 }
 
+// Gives the USABLE bytes from FIRST the access ACCESS.
+[[nodiscard]] core::Result<core::Unit, Errno> protect_usable(char* first, core::ByteCount usable,
+                                                             RegionAccess access) noexcept {
+    int const words = access == RegionAccess::ReadOnly ? kProtectRead : kProtectReadWrite;
+    CRUCIBLE_TRY(answer, result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::mprotect>(), first,
+                                               usable.raw(), words)));
+    static_cast<void>(answer);
+    return core::Unit{};
+}
+
+// Unmaps a map of the door of TOTAL bytes from FIRST.  OWNER names the class of
+// the region in the report of a refused unmap, which ends the process.
+void unmap_whole(char* first, std::size_t total, core::TextView owner) noexcept {
+    core::Result<std::uint64_t, Errno> const unmapped =
+        result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first, total));
+    if (unmapped.is_err()) {
+        core::fatal("{}: the unmap of a map that the door made failed with the error {}.  The kernel refuses an "
+                    "unmap only for an address or a count that no map of the door has",
+                    owner, static_cast<std::uint16_t>(unmapped.err().value_or(Errno::einval)));
+    }
+}
+
 }  // namespace
 
 core::Result<GuardedRegion, Errno> map_guarded_region(core::ByteCount usable_bytes) noexcept {
@@ -114,14 +139,32 @@ core::Result<GuardedRegion, Errno> map_guarded_region_at(RegionAddress first_usa
 }
 
 GuardedRegion::~GuardedRegion() {
-    if (first_ == nullptr) return;
-    core::Result<std::uint64_t, Errno> const unmapped =
-        result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::munmap>(), first_, total_bytes_));
-    if (unmapped.is_err()) {
-        core::fatal("GuardedRegion: the unmap of a map that the door made failed with the error {}.  The kernel "
-                    "refuses an unmap only for an address or a count that no map of the door has",
-                    static_cast<std::uint16_t>(unmapped.err().value_or(Errno::einval)));
-    }
+    if (first_ != nullptr) unmap_whole(first_, total_bytes_, "GuardedRegion");
+}
+
+core::Result<FencedRegion, Errno> map_fenced_region(core::ByteCount usable_bytes) noexcept {
+    if (usable_bytes.raw() > kLargestUsable) return core::err(Errno::enomem);
+    core::ByteCount const usable = round_usable(usable_bytes);
+    core::ByteCount const total{usable.raw() + 2 * kGuardBytes};
+    CRUCIBLE_TRY(address, result_of(raw_syscall(detail::GuardedRegionKey::make_<Syscall::mmap>(), Word{}, total.raw(),
+                                                kProtectNone, map_flags_of(MapPlacement::anywhere), kNoFile, 0)));
+    // The region owns the map from here, so a refused access unmaps it.
+    FencedRegion region = detail::GuardedRegionDoor::build_fenced(__builtin_bit_cast(char*, address), total);
+    CRUCIBLE_TRY(opened, protect_usable(region.data_mut(), usable, RegionAccess::ReadWrite));
+    static_cast<void>(opened);
+    return region;
+}
+
+core::Result<core::Unit, Errno> FencedRegion::set_access(RegionAccess access) noexcept {
+    if (first_ == nullptr) return core::err(Errno::einval);
+    if (access == access_) return core::Unit{};
+    CRUCIBLE_TRY(changed, protect_usable(first_ + kGuardBytes, usable_bytes(), access));
+    access_ = access;
+    return changed;
+}
+
+FencedRegion::~FencedRegion() {
+    if (first_ != nullptr) unmap_whole(first_, total_bytes_.raw(), "FencedRegion");
 }
 
 }  // namespace foundation::os
