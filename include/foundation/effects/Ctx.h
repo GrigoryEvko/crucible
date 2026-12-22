@@ -1428,9 +1428,9 @@ private:
 // Runs one kernel under its context, after the check of the context
 // (host::require_kernel_scope).  The kernel takes the token of the call
 // first, and its buffers after it.  It writes its results into its output
-// buffers and returns nothing.  The check is one read of the thread pointer,
-// one read of a thread-local slot, one read of the FP control register and
-// three compares for each kernel, not for each element.
+// buffers and returns nothing.  The check is one read of a thread-local slot
+// and one compare for each kernel, not for each element.  It reads no
+// register, and a build with test oracles also compares the thread.
 template <class Brand, ::foundation::core::FpMode Mode, class Kernel, class... Args>
     requires IsKernelOf<Kernel, Brand, Mode, Args...>
 void run_kernel(KernelCtx<Brand, Mode> const& ctx, Kernel&& kernel, Args&&... args) noexcept {

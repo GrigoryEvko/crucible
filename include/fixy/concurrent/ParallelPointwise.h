@@ -2,7 +2,8 @@
 
 // The parallel form of the pointwise walk of foundation/core/Pointwise.h.  The
 // result has the bits of write_pointwise for each count of ranges, each count
-// of threads and each schedule.
+// of threads and each schedule, when each thread of the call is in the mode of
+// the base (foundation/core/FpMode.h).
 //
 //   write_pointwise_in_parallel(ctx, parts, out, op, inputs...)
 //                       writes op(input...) into the element of out at each

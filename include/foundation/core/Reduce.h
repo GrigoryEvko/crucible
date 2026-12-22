@@ -2,7 +2,8 @@
 
 // The tree reduce of the Region family: a reduce of a View in one stated
 // order.  The result has the same bits for each thread count, each schedule,
-// each count of SIMD lanes and each host.
+// each count of SIMD lanes and each host, in the mode of the base
+// (foundation/core/FpMode.h).
 //
 //   reduce_by_tree(view, combine)
 //                                the tree of the elements with a combine of

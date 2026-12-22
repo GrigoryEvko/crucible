@@ -57,8 +57,9 @@
 // integer of at least the width of int.  A narrower integer computes in int
 // in a scalar step and in its own width in a lane, so it takes the scalar
 // path.  The walk calls a lane op only on lanes, also for one element, so each
-// path gives the same bits.  A lane computes the IEEE operation of the op in
-// each lane, and the build has no contraction of a multiply and an add.  A
+// path gives the same bits, in the mode of the base (foundation/core/FpMode.h).
+// A lane computes the IEEE operation of the op in each lane, and the build has
+// no contraction of a multiply and an add.  A
 // generic op whose body does not compile for lanes must state that in its
 // signature, such as with a constraint, because the walk tests the call.
 //

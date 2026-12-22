@@ -4,7 +4,7 @@
 // product of two strided views, and the sum of the runs of a strided view,
 // each in one stated order.  The result has the same bits for each thread
 // count, each split of the output into parts, each count of SIMD lanes and
-// each host.
+// each host, in the mode of the base (foundation/core/FpMode.h).
 //
 //   sum_products_by_tree(left, right)
 //                       the tree sum of the products left[i] * right[i] of

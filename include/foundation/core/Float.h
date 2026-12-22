@@ -44,6 +44,10 @@
 // NaN raises no flag, and GCC removes the call.  sqrt(-0) is -0, as IEEE
 // 754 states.
 //
+// Each result of an arithmetic operation is the result in the mode of the
+// base (foundation/core/FpMode.h).  In a thread that reads a subnormal input
+// as zero, a negative subnormal value is -0 for sqrt, and the result is -0.
+//
 // fma
 //   fma gives a * b + c with one round to nearest even, on each target.  A
 //   target with a fused multiply-add, such as x86-64-v3, x86-64-v4 and

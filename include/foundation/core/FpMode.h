@@ -14,6 +14,14 @@
 // The first enumerator of each enum is the mode of a process at start:
 // round to nearest with ties to even, subnormal results kept and subnormal
 // inputs read.
+//
+// Mode of the base
+//   kFpModeIeee is the mode of the base.  Each function of the base that
+//   states the bits of a float result states them for a thread in this mode.
+//   Another mode of the thread changes them, such as the flush that
+//   torch.set_flush_denormal(True) sets in the register of its thread.  A
+//   caller that does not know the mode of its thread opens a scope of
+//   kFpModeIeee (with_fp_scope of foundation/os/FpControl.h).
 
 #include <cstdint>
 

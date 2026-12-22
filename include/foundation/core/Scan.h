@@ -1,7 +1,8 @@
 #pragma once
 
 // The prefix scans of the Region family, in one stated order.  The result
-// has the same bits for each thread count, each schedule and each host.
+// has the same bits for each thread count, each schedule and each host, in the
+// mode of the base (foundation/core/FpMode.h).
 //
 //   scan_inclusive(in, out, combine)         out[k] combines in[0] to in[k]
 //   scan_exclusive(in, out, empty, combine)  out[k] combines in[0] to

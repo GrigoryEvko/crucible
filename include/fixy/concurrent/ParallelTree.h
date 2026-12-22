@@ -2,7 +2,8 @@
 
 // The parallel forms of the tree reduce and the scans of foundation/core.
 // Each one gives the bits of the form of one thread, for each count of
-// shards, each count of threads and each schedule.
+// shards, each count of threads and each schedule, when each thread of the
+// call is in the mode of the base (foundation/core/FpMode.h).
 //
 //   sum_by_tree_in_parallel(ctx, parts, elements, partials)
 //   sum_by_tree_in_parallel(ctx, parts, alloc, elements)

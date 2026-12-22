@@ -22,9 +22,10 @@
 // the walk takes its scalar path.
 //
 // Order of the rounds
-//   Each operation rounds to the type of the elements with the round to
-//   nearest even, and the build contracts no multiply and add.  The order of
-//   the operations is the order of the parentheses of the list.
+//   Each operation runs in the mode of the base (foundation/core/FpMode.h): it
+//   rounds to the type of the elements with the round to nearest even, and it
+//   flushes no subnormal value.  The build contracts no multiply and add.  The
+//   order of the operations is the order of the parentheses of the list.
 //
 // NaN rule
 //   ClampBelowAtZero, ZeroAtOrBelowThreshold and Copy select or copy a value,
