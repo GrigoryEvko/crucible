@@ -3123,10 +3123,13 @@ class CrucibleNative:
             after a write to a watched dict, is no follow: the call counts the
             outcome and verifies, as a call off the schedule does.  Else the
             eager forward must run one iteration of the region and give the
-            bits of the replay.  The compare runs unrecorded, so its ops do not
-            reach the Vigil.  The eager result is the result of the call.  A
-            divergence drops the plan, and after FOLLOW_DIVERGENCES_TO_EAGER of
-            them in a row the module runs eagerly for the rest of the session.
+            bits of the replay.  Ops of the script between two forwards can
+            make the Vigil replay no region for a time.  Its counts then tell
+            nothing of the forward, and the bits alone decide.  The compare
+            runs unrecorded, so its ops do not reach the Vigil.  The eager
+            result is the result of the call.  A divergence drops the plan,
+            and after FOLLOW_DIVERGENCES_TO_EAGER of them in a row the module
+            runs eagerly for the rest of the session.
             """
             try:
                 replayed = replay(self._handle, *args)
@@ -3138,7 +3141,8 @@ class CrucibleNative:
             follows["follow_calls"] += 1
             before = vessel.status(self._handle)
             result = run_eagerly(*args)
-            is_same = is_one_iteration(before, vessel.status(self._handle)) and isinstance(result, torch.Tensor)
+            is_same = isinstance(result, torch.Tensor) and (
+                not before.is_compiled or is_one_iteration(before, vessel.status(self._handle)))
             if is_same:
                 with self.unrecorded():
                     is_same = same_bits(replayed, result)

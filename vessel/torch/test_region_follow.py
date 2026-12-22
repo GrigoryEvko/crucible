@@ -96,6 +96,10 @@ covers the rest (ReplayFollow):
                   one, so the type watch sees each change
     stale follow  a write to a watched dict that a follow meets counts as
                   STALE and verifies, so the follows go on with a new plan
+    follow after ops of the script
+                  ops of the script between two forwards make the Vigil replay
+                  no region for a time.  A follow in that time compares the
+                  bits alone and counts no divergence
     batch norm    batch_norm in training mode on the buffers of the module
                   writes the running statistics through native_batch_norm,
                   whose schema states no write, so the prepare refuses with
@@ -609,6 +613,29 @@ with CrucibleNative() as ctx:
     after = ctx.replay_counts()
     print(f"the follow counts the STALE replay: {stale(ctx) == stale_before + 1}", flush=True)
     print(f"the follows go on with a new plan: {after['follow_calls'] - counts['follow_calls'] == 3}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# Ops of the script right before a follow make the Vigil diverge, so it replays
+# no region while the eager forward of the follow runs.
+FOLLOW_AFTER_OPS = PRELUDE + """
+class Net(Linear):
+    def forward(self, x):
+        return self.lin(x).relu()
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs, ReplayFollow(first=2, every=1))
+    before = ctx.replay_counts()
+    with torch.no_grad():
+        torch.ones(16).clone().mul_(2.0)
+        print(f"the Vigil replays no region: {not ctx.is_compiled()}", flush=True)
+        model(inputs)
+        model(inputs)
+    after = ctx.replay_counts()
+    print(f"the two calls are follows: {after['follow_calls'] - before['follow_calls'] == 2}", flush=True)
+    print(f"no follow diverged: {after['follow_divergences'] == 0}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -1224,6 +1251,9 @@ CASES = {
     "type dict": (TYPE_DICT, STATE_CHANGE_LINES),
     "stale follow": (STALE_FOLLOW, ("the follow counts the STALE replay: True",
                                     "the follows go on with a new plan: True")),
+    "follow after ops of the script": (FOLLOW_AFTER_OPS, ("the Vigil replays no region: True",
+                                                          "the two calls are follows: True",
+                                                          "no follow diverged: True")),
     "batch norm eval": (BATCH_NORM_EVAL, ("the session replays: True", "the outcome is DONE: True",
                                           "the replay gives the bits of eager: True")),
     "batch norm": (BATCH_NORM, ("the prepare refuses: True", "no replay ran: True")),
