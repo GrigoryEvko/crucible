@@ -42,6 +42,9 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         argument of a subclass or a parameter that takes the
                         class of a subclass runs eagerly.  A mode keeps the
                         plan, so the next call without it replays
+    number              a Python number that changes after the recording and
+                        before the verified forward.  The replay takes the
+                        number of the verified forward
 
 Usage:
     python test_replay_values.py
@@ -244,6 +247,20 @@ def conjugate_inside(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.exp(activation.conj()) + activation
 
 
+# The number that scale_by_knob reads.
+KNOB = {"scale": 2.0}
+
+
+def scale_by_knob(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Scale the argument by the number of KNOB, so an input of zeros gives the same bits for each number."""
+    return torch.tanh(torch.relu(source) * KNOB["scale"]) * 2.0 + 1.0
+
+
+def triple_knob(_model: Net) -> None:
+    """Give KNOB the number 3."""
+    KNOB["scale"] = 3.0
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -329,20 +346,24 @@ class Case(NamedTuple):
     Attributes:
         compute: The function of the forward
         shape: The shape of the argument
-        make_inputs: The input of the warm-up and the input of the judged call
+        make_inputs: The input of the warm-up and the input of the judged
+            call, each a tensor or a tuple of the arguments
         prepare: The one outcome of the prepares of the warm-up
         outcome: The outcome of the judged call after a prepare with DONE
         around: The context of the judged call
         change: What the case does to the model before the judged call
+        change_early: What the case does to the model between the recording
+            and the verified forward
     """
 
     compute: Compute
     shape: tuple[int, ...] = (4, WIDTH)
-    make_inputs: Callable[[tuple[int, ...]], tuple[torch.Tensor, torch.Tensor]] = make_random
+    make_inputs: Callable[[tuple[int, ...]], tuple[Any, Any]] = make_random
     prepare: ReplayOutcome = ReplayOutcome.DONE
     outcome: ReplayOutcome = ReplayOutcome.DONE
     around: Callable[[], contextlib.AbstractContextManager[Any]] = contextlib.nullcontext
     change: Callable[[Net], None] | None = None
+    change_early: Callable[[Net], None] | None = None
 
 
 CASES = {
@@ -376,13 +397,19 @@ CASES = {
     "default device": Case(activate, around=lambda: torch.device("cpu"), outcome=ReplayOutcome.DISPATCH_STATE),
     "subclass argument": Case(activate, make_inputs=make_subclass, outcome=ReplayOutcome.BINDING),
     "subclass parameter": Case(activate, change=give_weight_a_subclass, outcome=ReplayOutcome.STALE),
+    "number changed after the recording": Case(scale_by_knob, make_inputs=make_zero_warm, change_early=triple_knob),
 }
 
 
 def has_same_bits(result: Any, eager: Any) -> bool:
-    """Return True when two results of a forward have one class and the same bits in each tensor."""
+    """Return True when two results of a forward have one class and the same bits in each tensor.
+
+    Two errors are equal when they have one class and one text.
+    """
     if type(result) is not type(eager):
         return False
+    if isinstance(result, Exception):
+        return str(result) == str(eager)
     if isinstance(result, dict):
         return result.keys() == eager.keys() and all(has_same_bits(result[key], eager[key]) for key in result)
     if isinstance(result, tuple):
@@ -390,39 +417,49 @@ def has_same_bits(result: Any, eager: Any) -> bool:
     return same_bits(result, eager)
 
 
+def result_of(model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
+    """Return the result of a call, or the error of PyTorch that it raises."""
+    try:
+        return model(*inputs)
+    except (RuntimeError, IndexError) as error:
+        return error
+
+
 def judge_case(case: Case) -> list[str]:
     """Warm the forward of a case, call it on another input, and return one line for each problem."""
     torch.manual_seed(SEED)
     model = Net(case.compute).eval()
-    warm, live = case.make_inputs(case.shape)
+    warm, live = (inputs if isinstance(inputs, tuple) else (inputs,) for inputs in case.make_inputs(case.shape))
     KEPT.clear()
     if case.compute is return_kept_tensor:
         with torch.no_grad():
-            KEPT["kept"] = model(warm)
+            KEPT["kept"] = model(*warm)
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         for _ in range(MAX_ITERATIONS):
-            model(warm)
+            model(*warm)
             ctx.flush()
             if ctx.is_compiled():
                 break
+        if case.change_early is not None:
+            case.change_early(model)
         # The verify, which prepares the plan, and the first follows of it.
         for _ in range(1 + ReplayFollow().first):
-            model(warm)
+            model(*warm)
         prepares = {outcome for outcome, count in ctx.prepare_outcomes.items() if count}
         if case.change is not None:
             case.change(model)
         before = dict(ctx.replay_outcomes)
         with case.around():
-            result = model(live)
+            result = result_of(model, live)
         outcomes = {outcome for outcome, count in ctx.replay_outcomes.items() if count != before[outcome]}
         before = dict(ctx.replay_outcomes)
         if case.around is not contextlib.nullcontext:
-            model(live)
+            model(*live)
         replays_after = ctx.replay_outcomes[ReplayOutcome.DONE] - before[ReplayOutcome.DONE]
         divergences = ctx.follow_counts["follow_divergences"]
     with torch.no_grad(), case.around():
-        eager = model(live)
+        eager = result_of(model, live)
     problems = []
     if prepares != {case.prepare}:
         problems.append(f"the prepares give {sorted(outcome.name for outcome in prepares)}, not {case.prepare.name}")

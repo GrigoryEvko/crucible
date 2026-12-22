@@ -3119,9 +3119,7 @@ class CrucibleNative:
             # The calls between the first follows of the plan and this follow
             # returned replays.  A divergence of one of the first follows
             # comes before each replay of the plan, so no caller got a wrong
-            # tensor: the Vigil keeps its region when only a number of the
-            # forward changes, and the plan of that region holds the number
-            # of before.
+            # tensor.
             returned = min(since_prepare[0] - 1 - follow.first, follow.every - 1)
             if returned > 0:
                 log.error(

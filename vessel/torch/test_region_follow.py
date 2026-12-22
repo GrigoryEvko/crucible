@@ -116,10 +116,9 @@ covers the rest (ReplayFollow):
                   A change makes the next call STALE, and each of the
                   300 calls after it gives the eager result of the new number.
                   The guard of the Vigil reads no value of a data slot, so the
-                  Vigil keeps its region, and each new plan holds the number
-                  of before.  Its first follow diverges before a replay of the
-                  plan returns, and the third one in a row sets the module
-                  eager
+                  Vigil keeps its region.  The plan takes the numbers of the
+                  verified forward and not those of the recording, so the
+                  module replays the new number and no follow diverges
     compare       the same 300 calls for a change that fires no watcher: a
                   closure variable that other code binds through nonlocal, a
                   new __dict__ or a new class of a config object or of a
@@ -693,7 +692,8 @@ print("the child ended", flush=True)
 # far away, and only the watch or the compare of a replay can see the change:
 # the next call gives {outcome}.  The guard of the Vigil
 # reads the tag of a data slot but not its value, so the Vigil keeps its region
-# when the number changes, and each new plan holds the recorded number.
+# when the number changes, and the new plan takes the number of the verified
+# forward.
 NUMBER_CHANGE = PRELUDE + """
 import dataclasses
 import threading
@@ -731,6 +731,11 @@ with CrucibleNative() as ctx:
         with ctx.unrecorded():
             wrong += not torch.equal(result, eager)
     print(f"no call after the change is wrong: {{wrong == 0}} {{wrong}}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        model(inputs)
+    print(f"the session replays the new number: {{done(ctx) == before + 1}}", flush=True)
+    print(f"no follow diverged: {{ctx.follow_counts['follow_divergences'] == 0}}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -738,7 +743,8 @@ print("the child ended", flush=True)
 def number_case(setup: str, change: str, outcome: str = "STALE") -> tuple[str, tuple[str, ...]]:
     """The case of a model that setup makes, whose number change sets from 2 to 3, with the outcome of the next call."""
     return (NUMBER_CHANGE.format(setup=setup, change=change, outcome=outcome),
-            ("the session replays: True", f"the change is {outcome}: True", "no call after the change is wrong: True"))
+            ("the session replays: True", f"the change is {outcome}: True", "no call after the change is wrong: True",
+             "the session replays the new number: True", "no follow diverged: True"))
 
 
 # A module of the program that only the forward imports.

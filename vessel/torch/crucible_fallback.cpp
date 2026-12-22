@@ -1732,10 +1732,31 @@ struct CopiedRegion {
     return pod;
 }
 
+// The data scalars of the last iteration of a region, in the order of its ops
+// (Vigil::with_bound_scalars).
+using BoundScalarView = ::fixy::View<const crucible::Vigil::BoundScalar>;
+
+// Puts the data scalars of the op at op_index of the region into its copy.
+// The region holds the numbers of its recording, and the guard of the Vigil
+// lets a Python number change with no divergence.  The pins hold the Python
+// state that the verified forward read, so the plan takes the numbers of that
+// forward too.  next is the cursor of a walk of the ops in order.  Linear in
+// the scalars that the cursor passes.
+static void take_bound_scalars(RecordedOpPod& pod, std::size_t op_index, BoundScalarView bound,
+                               std::size_t& next) noexcept {
+    for (; next < bound.size(); ++next) {
+        crucible::Vigil::BoundScalar const& scalar = *bound.get(next).expect("the cursor is below the count");
+        if (scalar.op.raw() > op_index) return;
+        if (scalar.op.raw() == op_index && scalar.position < pod.num_scalars)
+            pod.scalars.set(scalar_index(scalar.position), scalar.value);
+    }
+}
+
 // The ops of depth zero of the region, in order, with the slot count and the
-// external marks of its plan, and the schema hash of each nested op.  Linear
-// in the ops of the region, in their records and in the slots of the plan.
-[[nodiscard]] static CopiedRegion copy_region(crucible::RegionNode const& region,
+// external marks of its plan, and each nested op.  Each data scalar has its
+// value of the last iteration, from bound.  Linear in the ops of the region,
+// in their records and in the slots of the plan.
+[[nodiscard]] static CopiedRegion copy_region(crucible::RegionNode const& region, BoundScalarView bound,
                                               ::foundation::effects::Alloc alloc) noexcept {
     CopiedRegion copied{};
     ::fixy::HeapArray<uint8_t> is_external{};
@@ -1757,29 +1778,49 @@ struct CopiedRegion {
     // the region one time.
     const auto ops = region.ops.view();
     std::size_t next = 0;
+    std::size_t next_scalar = 0;
     copied.ops = ::fixy::mint_heap_array_with<RecordedOpPod>(
         alloc,
         ::fixy::HeapCount<RecordedOpPod>::expect_fits(top_count, "the top ops of a region are fewer than its ops"),
-        [&ops, &next, &is_external](std::size_t /*position*/) noexcept {
+        [&ops, &next, &next_scalar, &is_external, bound](std::size_t /*position*/) noexcept {
             while (!(*ops.get(next).expect("a top op follows the cursor")).depth.is_top())
                 ++next;
-            crucible::TraceEntry const& op = *ops.get(next).expect("the cursor names a top op");
+            RecordedOpPod pod = pod_of(*ops.get(next).expect("the cursor names a top op"), is_external);
+            take_bound_scalars(pod, next, bound, next_scalar);
             ++next;
-            return pod_of(op, is_external);
+            return pod;
         });
     std::size_t nested_next = 0;
+    std::size_t nested_scalar = 0;
     copied.nested = ::fixy::mint_heap_array_with<RecordedOpPod>(
         alloc,
         ::fixy::HeapCount<RecordedOpPod>::expect_fits(ops.size() - top_count,
                                                       "the nested ops of a region are fewer than its ops"),
-        [&ops, &nested_next, &is_external](std::size_t /*position*/) noexcept {
+        [&ops, &nested_next, &nested_scalar, &is_external, bound](std::size_t /*position*/) noexcept {
             while ((*ops.get(nested_next).expect("a nested op follows the cursor")).depth.is_top())
                 ++nested_next;
-            crucible::TraceEntry const& op = *ops.get(nested_next).expect("the cursor names a nested op");
+            RecordedOpPod pod = pod_of(*ops.get(nested_next).expect("the cursor names a nested op"), is_external);
+            take_bound_scalars(pod, nested_next, bound, nested_scalar);
             ++nested_next;
-            return pod_of(op, is_external);
+            return pod;
         });
     return copied;
+}
+
+// The copy of the region that the Vigil replays (copy_region), or none when it
+// replays none.  Each door of the Vigil lends to a body that does not reach
+// the Vigil, so the scalars leave their door as a copy before the read of the
+// region.  Linear in the region and its scalars.
+[[nodiscard]] static ::fixy::Option<CopiedRegion> copy_replayed_region(crucible::Vigil& vigil,
+                                                                       crucible::VigilFgCtx const& fg,
+                                                                       ::foundation::effects::Alloc alloc) noexcept {
+    const ::fixy::HeapArray<crucible::Vigil::BoundScalar> scalars =
+        vigil.with_bound_scalars(fg, [alloc](BoundScalarView bound) noexcept {
+            return ::fixy::mint_heap_array_copy<crucible::Vigil::BoundScalar>(alloc, bound);
+        });
+    return vigil.context().with_active_region([&scalars, alloc](crucible::RegionNode const& replayed) noexcept {
+        return copy_region(replayed, scalars.view(), alloc);
+    });
 }
 
 // The tag of the scalar at position of an op (ScalarType2 of
@@ -3115,9 +3156,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
             alloc, ::fixy::HeapCount<::fixy::Option<ReplayPlan>>::constant<crucible::vessel::kVigilSlots>(),
             [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
     drop_plan(handle);
-    auto copied = vigil.context().with_active_region(
-        [alloc](crucible::RegionNode const& replayed) noexcept { return copy_region(replayed, alloc); });
-    CRUCIBLE_LET_ELSE(region, std::move(copied), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
+    CRUCIBLE_LET_ELSE(region, copy_replayed_region(vigil, fg, alloc), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
     ReplayPlan plan{.handle = handle,
                     .content_hash = content_hash,
                     .state = {},
