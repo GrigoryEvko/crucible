@@ -8,9 +8,10 @@
 
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
-#include <foundation/Quarantine.h>
 #include <foundation/core/FpMode.h>
 #include <foundation/os/FpControl.h>
+
+#include "foreign_fp_write.h"
 
 #include <cstdint>
 
@@ -18,6 +19,8 @@ namespace {
 
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
+using ::foreign_fp::ForeignWrite;
+using ::foreign_fp::write_from_outside;
 
 // The bits of 1e-30f * 1e-10f with round to nearest and no flush: the
 // subnormal 71362 * 2^-149, far from the bounds of the subnormal range, so
@@ -231,53 +234,13 @@ void test_the_epoch_of_the_innermost_scope() {
     CRUCIBLE_FATAL_INVARIANT(!os::is_innermost_fp_scope(0));
 }
 
-}  // namespace
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[foreign-fp-write]: a write of the FP control register from outside the base, as foreign code makes")
-
-namespace {
-
-// The bits that a foreign write clears in the register of the calling thread,
-// and the bits that it sets after that.  Each setting of both targets lies in
-// the low 32 bits.
-struct ForeignWrite {
-    std::uint32_t cleared = 0;
-    std::uint32_t set = 0;
-};
-
-// Writes the register of the calling thread, as an op of a foreign library
-// does, with no scope of the base.
-[[gnu::noipa]] void write_from_outside(ForeignWrite write) noexcept {
-#if defined(__x86_64__)
-    __builtin_ia32_ldmxcsr((__builtin_ia32_stmxcsr() & ~write.cleared) | write.set);
-#else
-    std::uint64_t value = 0;
-    asm volatile("mrs %0, fpcr" : "=r"(value));
-    value = (value & ~std::uint64_t{write.cleared}) | write.set;
-    asm volatile("msr fpcr, %0" : : "r"(value) : "memory");
-#endif
-}
-
-}  // namespace
-
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-namespace {
-
-// The flush of subnormal values, as torch.set_flush_denormal(True) sets it.
-#if defined(__x86_64__)
-constexpr ForeignWrite kSetFlush{.set = std::uint32_t{1} << 15};
-#else
-constexpr ForeignWrite kSetFlush{.set = std::uint32_t{1} << 24};
-#endif
-
 // A foreign write under a scope of the mode of the caller ends with the
 // scope: the register holds the mode of before after the end.
 void test_a_foreign_write_ends_with_the_scope() {
     core::FpMode const before = os::FpControlWord::read().mode();
     CRUCIBLE_FATAL_INVARIANT(before == core::kFpModeIeee);
     os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const&) noexcept {
-        write_from_outside(kSetFlush);
+        write_from_outside(::foreign_fp::kSetFlush);
         CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() != core::kFpModeIeee);
     });
     CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeIeee);
@@ -305,10 +268,41 @@ void test_no_exception_traps_in_a_scope() {
 #endif
 }
 
+// A thread that gives a job away gives the control of its innermost frame, also
+// after a scope starts or ends.  The job runs in that control, with an epoch of
+// its own when the taker holds another control, and the taker gets its control
+// and its epoch back.
+void test_a_job_runs_in_the_control_of_its_giver() {
+    os::FpThreadControl giver{};
+    os::FpControlWord const outside = giver.current();
+    CRUCIBLE_FATAL_INVARIANT(outside.has_same_control(os::FpControlWord::at_process_start()));
+    os::FpControlWord const upward =
+        os::run_in_fp_mode<kUpward>([](os::FpThreadControl& control) noexcept { return control.current(); }, giver);
+    CRUCIBLE_FATAL_INVARIANT(upward.mode() == kUpward && giver.current().has_same_control(outside));
+
+    os::with_fp_scope<core::kFpModeFlushToZero>([&upward](os::FpScope<core::kFpModeFlushToZero> const& scope) noexcept {
+        std::uint32_t sum = 0;
+        bool has_own_epoch = false;
+        std::uint64_t const epoch = scope.epoch();
+        auto const job = [](std::uint32_t& result, bool& is_apart, std::uint64_t const& of_taker) noexcept {
+            result = bits_of(add(1.0F, 0x1p-24F));
+            is_apart = !os::is_innermost_fp_scope(of_taker);
+        };
+        os::run_in_fp_control(upward, job, sum, has_own_epoch, epoch);
+        CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800001u && has_own_epoch);
+        CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeFlushToZero);
+        CRUCIBLE_FATAL_INVARIANT(os::is_innermost_fp_scope(epoch));
+
+        os::run_in_fp_control(os::FpControlWord::read_control(), job, sum, has_own_epoch, epoch);
+        CRUCIBLE_FATAL_INVARIANT(sum == 0x3F800000u && !has_own_epoch);
+    });
+}
+
 }  // namespace
 
 int main() {
     test_each_mode_comes_back();
+    test_a_job_runs_in_the_control_of_its_giver();
     test_the_kernel_gives_the_bits_of_each_mode();
     test_a_subnormal_input_reads_as_zero();
     test_the_rounding_of_each_direction();

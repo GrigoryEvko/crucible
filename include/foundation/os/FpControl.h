@@ -36,7 +36,8 @@
 //   life, and it writes back the word of before at its end.  Only the frame
 //   door with_fp_scope opens a scope, and it ends the scope when its body
 //   returns.  So scopes nest by calls, and no reference to a scope leaves its
-//   frame.  The scope holds the one write of the base, as a private member.
+//   frame.  A scope is a frame of the register (FpRegisterFrame), which holds
+//   the one write of the base as a private member.
 //   Each scope takes a new epoch, which is unique in the process, and the
 //   thread keeps the epoch of its innermost scope in a thread-local slot.  So
 //   the compare is_innermost_fp_scope(epoch) tells that the calling thread is
@@ -46,6 +47,27 @@
 //   of PyTorch or fesetround of the C library, leaves each epoch as it was.
 //   So a door that runs base code after foreign code reads the register one
 //   time (FpScope::require_register_mode), and a kernel reads it at no call.
+//
+// Jobs of other threads
+//   A thread that gives a job to another thread gives the control of its
+//   register with it, and the other thread runs the job in that control.  So
+//   the thread that runs a job changes no bit of its result.  A worker of a
+//   pool does both parts (fixy/concurrent/WorkerPool.h).  A job can come from
+//   each thread and with each mode, so its control is a value and not a type.
+//     - The giver holds a FpThreadControl, which reads the register one time
+//       and keeps the control with the epoch of the innermost frame.  Each
+//       later job costs one compare of the epoch, until a scope starts or ends
+//       on the thread.
+//     - The taker calls run_in_fp_control, which reads the register at each
+//       job.  When the control differs, the job runs in a frame of the register
+//       with an epoch of its own, as a scope does.  So no kernel context of the
+//       taker passes in the job.
+//   A foreign write of the register changes no epoch.  The FpThreadControl of
+//   a caller of a pool lives for one run, and it reads the register at the
+//   start of the run.  So the jobs of a run have the mode that a foreign write
+//   before the run set, such as torch.set_flush_denormal(True).  Only a foreign
+//   write inside a run stays unseen, and the test builds end the process for
+//   it.
 //
 // Exceptions
 //   No exception traps in a scope, also when the caller unmasked it.  An
@@ -101,6 +123,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/FpMode.h>
 
@@ -212,6 +235,26 @@ public:
 #endif
     }
 
+    // The word of the calling thread with no sticky flag, which another thread
+    // takes over (the jobs of other threads).
+    [[nodiscard]] CRUCIBLE_INLINE static FpControlWord read_control() noexcept {
+#if defined(__x86_64__)
+        return FpControlWord{read().bits_ & ~detail::kMxcsrFlags};
+#else
+        return read();
+#endif
+    }
+
+    // The word of the first thread at the start of a process: the mode
+    // kFpModeIeee, and no exception traps.
+    [[nodiscard]] static constexpr FpControlWord at_process_start() noexcept {
+#if defined(__x86_64__)
+        return FpControlWord{detail::kMxcsrMasks};
+#else
+        return FpControlWord{std::uint64_t{0}};
+#endif
+    }
+
     // This word with the three settings of MODE and with no exception that
     // traps (the encoding).  The register of this target has a word for the
     // mode (is_encodable_fp_mode).
@@ -316,6 +359,99 @@ template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
 auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&>;
 
+// The body of a run in a mode with the arguments of the caller.  The door gives
+// the body no scope, so the result cannot name the scope.  The result borrows
+// no part of the body, which can be a temporary (BorrowsNoPart of
+// foundation/core/Choice.h).  So a borrow in the result names an object of the
+// caller, such as the slots of a region that the caller gave.  The test goes by
+// type: a body whose result borrows elements of a type takes each value that
+// can own such an element as an argument, and not as a capture.
+template <class Body, class... Arguments>
+concept FpModeBody =
+    ::foundation::linear::LentNothrowCall<Body&, Arguments&&...>
+    && core::BorrowsNoPart<::foundation::linear::lent_result_t<Body&, Arguments&&...>, std::remove_cvref_t<Body>>;
+
+namespace detail {
+
+template <class Body, class... Arguments>
+void run_in_frame_of_control(FpControlWord const& control, Body const& body, Arguments&... arguments) noexcept;
+
+}  // namespace detail
+
+// The register and the epoch of the calling thread for one frame (the scope).
+// The start takes a new epoch, and it writes the register when its control
+// differs from the control of the frame.  The end gives the word and the epoch
+// of before back.  Only FpScope and detail::run_in_frame_of_control build a
+// frame, each in a function that calls the body of the frame.
+class [[nodiscard]] FpRegisterFrame {
+public:
+    FpRegisterFrame(FpRegisterFrame const&) = delete("a frame restores the register of one thread, one time");
+    FpRegisterFrame&
+    operator=(FpRegisterFrame const&) = delete("a frame restores the register of one thread, one time");
+
+    // The frames of a thread end in the reverse order of their start, so the
+    // test builds hold the order as an oracle.  The end reads the register, and
+    // it writes the word of before when the register holds another control
+    // (has_same_control).  So a write of foreign code in the frame ends with
+    // the frame, also when the start wrote nothing.  When the register holds
+    // the control of before, the end writes nothing, and the sticky flags that
+    // the body raised stay.
+    ~FpRegisterFrame() noexcept {
+        if constexpr (::foundation::has_test_oracles) {
+            CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
+        }
+        detail::fp_scope_epoch_of_thread = previous_epoch_;
+        if (!FpControlWord::read().has_same_control(previous_word_)) write_(previous_word_);
+    }
+
+private:
+    template <core::FpMode Mode>
+        requires EncodableFpMode<Mode>
+    friend class FpScope;
+    template <class Body, class... Arguments>
+    friend void detail::run_in_frame_of_control(FpControlWord const& control, Body const& body,
+                                                Arguments&... arguments) noexcept;
+
+    // A frame of the mode, which keeps each other setting of the word of
+    // before that with_mode keeps.
+    explicit FpRegisterFrame(core::FpMode mode) noexcept : FpRegisterFrame{} { start_(previous_word_.with_mode(mode)); }
+
+    // A frame of the control of the word.
+    explicit FpRegisterFrame(FpControlWord const& control) noexcept : FpRegisterFrame{} { start_(control); }
+
+    // The frame takes its epoch first, so it holds no value live across the
+    // cold refill of the range of its thread (the take of foundation/IdBatch.h).
+    // The word and the epoch of before then stay in registers.
+    FpRegisterFrame() noexcept
+        : epoch_{detail::fp_scope_epochs.take()},
+          previous_word_{FpControlWord::read()},
+          previous_epoch_{detail::fp_scope_epoch_of_thread} {}
+
+    CRUCIBLE_INLINE void start_(FpControlWord const& word) const noexcept {
+        if (!word.has_same_control(previous_word_)) write_(word);
+        detail::fp_scope_epoch_of_thread = epoch_;
+    }
+
+    // Writes the word to the register of the calling thread.  It is the one
+    // write of the register in the tree, so each write of the base has a frame,
+    // and the epoch of the innermost frame names the control that the register
+    // holds.
+    CRUCIBLE_INLINE static void write_(FpControlWord word) noexcept {
+#if defined(__x86_64__)
+        // The register has 32 bits, and each word of it comes from a read.
+        __builtin_ia32_ldmxcsr(core::wrapping_narrow<std::uint32_t>(word.bits()));
+#else
+        asm volatile("msr fpcr, %0" : : "r"(word.bits()) : "memory");
+#endif
+    }
+
+    // The epoch comes first, so the constructor takes it before it reads the
+    // register and the epoch of before.
+    std::uint64_t epoch_ = 0;
+    FpControlWord previous_word_;
+    std::uint64_t previous_epoch_ = 0;
+};
+
 // The FP mode Mode on the calling thread, for the life of the scope (the
 // scope).  Only the frame door with_fp_scope builds a scope, in its own
 // frame, and it ends the scope when its body returns.  The scope has no copy
@@ -331,24 +467,10 @@ public:
     FpScope(FpScope&&) = delete("a scope restores the register of the thread that opened it");
     FpScope& operator=(const FpScope&) = delete("a scope restores the register of one thread, one time");
     FpScope& operator=(FpScope&&) = delete("a scope restores the register of one thread, one time");
-
-    // The frame of with_fp_scope ends the scopes of a thread in the reverse
-    // order of their start, so the test builds hold the order as an oracle.
-    // The end reads the register, and it writes the word of before when the
-    // register holds another control (has_same_control).  So a write of
-    // foreign code under the scope ends with the scope, also when the mode
-    // of before is Mode.  When the register holds the control of before, the
-    // end writes nothing, and the sticky flags that the body raised stay.
-    ~FpScope() noexcept {
-        if constexpr (::foundation::has_test_oracles) {
-            CRUCIBLE_FATAL_INVARIANT(detail::fp_scope_epoch_of_thread == epoch_);
-        }
-        detail::fp_scope_epoch_of_thread = previous_epoch_;
-        if (!FpControlWord::read().has_same_control(previous_word_)) write_(previous_word_);
-    }
+    ~FpScope() = default;
 
     // The epoch of this scope, unique in the process.
-    [[nodiscard]] std::uint64_t epoch() const noexcept { return epoch_; }
+    [[nodiscard]] std::uint64_t epoch() const noexcept { return frame_.epoch_; }
 
     // The read of the register at a foreign boundary.  Code outside the base
     // can write the register under a live scope, such as an op of PyTorch that
@@ -359,49 +481,27 @@ public:
     void require_register_mode() const noexcept { CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().mode() == Mode); }
 
 private:
-    // The scope takes its epoch first, so it holds no value live across the
-    // cold refill of the range of its thread (the take of foundation/IdBatch.h).
-    // The word and the epoch of before then stay in registers.
-    FpScope() noexcept
-        : epoch_{detail::fp_scope_epochs.take()},
-          previous_word_{FpControlWord::read()},
-          previous_epoch_{detail::fp_scope_epoch_of_thread} {
-        FpControlWord const word = previous_word_.with_mode(Mode);
-        if (!word.has_same_control(previous_word_)) write_(word);
-        detail::fp_scope_epoch_of_thread = epoch_;
-    }
+    FpScope() noexcept : frame_{Mode} {}
 
-    // Writes the word to the register of the calling thread.  It is the one
-    // write of the register in the tree, so each write of the base has a
-    // scope, and the epoch of the innermost scope names the mode that the
-    // register holds.
-    CRUCIBLE_INLINE static void write_(FpControlWord word) noexcept {
-#if defined(__x86_64__)
-        __builtin_ia32_ldmxcsr(static_cast<unsigned>(word.bits()));
-#else
-        asm volatile("msr fpcr, %0" : : "r"(word.bits()) : "memory");
-#endif
-    }
-
-    // The call of the body of a scope, which GCC does not see into from
-    // with_fp_scope (the order).  So each operation of the body stays between
-    // the two writes of the scope.
-    template <class Body>
-    [[gnu::noipa]] static auto run_body_(Body& body, FpScope const& scope) noexcept
-        -> ::foundation::linear::lent_result_t<Body&, FpScope const&> {
-        return ::foundation::linear::call_lent(body, scope);
+    // The call of the body of a scope, which GCC does not see into from the
+    // function that holds the scope (the order).  So each operation of the body
+    // stays between the two writes of the scope.
+    template <class Body, class... Arguments>
+    [[gnu::noipa]] static auto run_body_(Body& body, Arguments&&... arguments) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, Arguments&&...> {
+        return ::foundation::linear::call_lent(body, static_cast<Arguments&&>(arguments)...);
     }
 
     template <core::FpMode FriendMode, class Body>
         requires EncodableFpMode<FriendMode> && FpScopeBody<Body, FriendMode>
     friend auto with_fp_scope(Body&& body) noexcept
         -> ::foundation::linear::lent_result_t<Body&, FpScope<FriendMode> const&>;
+    template <core::FpMode FriendMode, class Body, class... Arguments>
+        requires EncodableFpMode<FriendMode> && FpModeBody<Body, Arguments...>
+    friend auto run_in_fp_mode(Body&& body, Arguments&&... arguments) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, Arguments&&...>;
 
-    // The epoch comes first, so the constructor takes it before it reads the
-    // register and the epoch of before.
-    std::uint64_t epoch_ = 0;
-    FpControlWord previous_word_;
-    std::uint64_t previous_epoch_ = 0;
+    FpRegisterFrame const frame_;
 };
 
 // Opens an FP scope of Mode on the calling thread, calls the body with it, and
@@ -418,5 +518,90 @@ template <core::FpMode Mode, class Body>
     FpScope<Mode> const scope{};
     return FpScope<Mode>::run_body_(body, scope);
 }
+
+// Calls the body with the arguments in the mode Mode, and gives its result
+// (FpModeBody).  The body gets no scope, so it can take each value as an
+// argument, also a linear one.  A body that needs a kernel context takes
+// with_fp_scope.
+template <core::FpMode Mode, class Body, class... Arguments>
+    requires EncodableFpMode<Mode> && FpModeBody<Body, Arguments...>
+[[gnu::noipa]] auto run_in_fp_mode(Body&& body, Arguments&&... arguments) noexcept
+    -> ::foundation::linear::lent_result_t<Body&, Arguments&&...> {
+    FpScope<Mode> const scope{};
+    return FpScope<Mode>::run_body_(body, static_cast<Arguments&&>(arguments)...);
+}
+
+// The body of a job that a thread runs for another one: it takes the arguments
+// of the job as lvalues, and it gives void.
+template <class Body, class... Arguments>
+concept FpJobBody = ::foundation::linear::LentNothrowCall<Body const&, Arguments&...>
+                 && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Arguments&...>>;
+
+namespace detail {
+
+// The body of a job in a frame of the control, by the two calls of the order.
+template <class Body, class... Arguments>
+[[gnu::noipa]] void call_job_apart(Body const& body, Arguments&... arguments) noexcept {
+    ::foundation::linear::call_lent(body, arguments...);
+}
+template <class Body, class... Arguments>
+[[gnu::noipa]] void run_in_frame_of_control(FpControlWord const& control, Body const& body,
+                                            Arguments&... arguments) noexcept {
+    FpRegisterFrame const frame{control};
+    call_job_apart(body, arguments...);
+}
+
+}  // namespace detail
+
+// Runs the body of a job with its arguments, in the control of the thread that
+// gave the job away (the jobs of other threads).  When the register holds that
+// control, the body runs with no write.  The control comes by value, because
+// the body can end the life of the slot that holds it.  The test builds end the
+// process for a body that leaves another control in the register.
+template <class Body, class... Arguments>
+    requires FpJobBody<Body, Arguments...>
+CRUCIBLE_INLINE void run_in_fp_control(FpControlWord control, Body const& body, Arguments&... arguments) noexcept {
+    if (!FpControlWord::read().has_same_control(control)) [[unlikely]] {
+        detail::run_in_frame_of_control(control, body, arguments...);
+        return;
+    }
+    ::foundation::linear::call_lent(body, arguments...);
+    if constexpr (::foundation::has_test_oracles) {
+        CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control));
+    }
+}
+
+// The control of the register of one thread, for the jobs that the thread
+// gives to other threads (the jobs of other threads).  The thread builds the
+// object, and only that thread calls it.
+class FpThreadControl {
+public:
+    FpThreadControl() noexcept : epoch_{detail::fp_scope_epoch_of_thread}, control_{FpControlWord::read_control()} {}
+    FpThreadControl(FpThreadControl const&) = delete("the control of a thread names the register of that thread");
+    FpThreadControl&
+    operator=(FpThreadControl const&) = delete("the control of a thread names the register of that thread");
+    ~FpThreadControl() = default;
+
+    // The control of the calling thread.  The call reads the register only when
+    // another frame is the innermost one of the thread than at the last read.
+    // A write of foreign code changes no epoch, so the test builds compare the
+    // register at each call.
+    [[nodiscard]] CRUCIBLE_INLINE FpControlWord const& current() noexcept {
+        if (detail::fp_scope_epoch_of_thread != epoch_) [[unlikely]] {
+            control_ = FpControlWord::read_control();
+            epoch_ = detail::fp_scope_epoch_of_thread;
+        }
+        if constexpr (::foundation::has_test_oracles) {
+            CRUCIBLE_FATAL_INVARIANT(FpControlWord::read().has_same_control(control_));
+        }
+        return control_;
+    }
+
+private:
+    // The epoch of the innermost frame of the thread at the last read of the
+    // register, and the control that the read gave.
+    std::uint64_t epoch_ = 0;
+    FpControlWord control_;
+};
 
 }  // namespace foundation::os

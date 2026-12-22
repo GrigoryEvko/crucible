@@ -15,7 +15,8 @@
 //   Ticket               one range of the call of one member, in one word
 //   Mailbox              the one ticket that a member holds for the call of
 //                        another member
-//   RangeSlot<Arg>       the job of a call and the count of its pending parts
+//   RangeSlot<Arg>       the job of a call, the floating-point control that it
+//                        runs in, and the count of its pending parts
 //
 // Map
 //   A call of G grains in W ranges gives range r the grains
@@ -82,6 +83,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/Reduce.h>
+#include <foundation/os/FpControl.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -359,14 +361,21 @@ public:
 
     constexpr RangeSlot() noexcept = default;
 
-    // The caller: binds the job of its call and counts its grains, before the
-    // post of a ticket of the call.
+    // The caller: binds the job of its call with the control of the register of
+    // the caller, and counts its grains, before the post of a ticket of the
+    // call.
     template <class Body>
         requires SharedJobBody<Body, Arg>
-    void open(OpenKey const& /*key*/, Body& body, std::size_t grains) noexcept {
+    void open(OpenKey const& /*key*/, Body& body, std::size_t grains,
+              ::foundation::os::FpControlWord const& control) noexcept {
         job_.bind(body);
+        control_ = control;
         pending_.store_release(grains);
     }
+
+    // A member that took a ticket of the call: the control that the job of the
+    // call runs in (the mode of a job of fixy/concurrent/WorkerPool.h).
+    [[nodiscard]] ::foundation::os::FpControlWord control() const noexcept { return control_; }
 
     // The caller: counts one ticket, before its post.
     void count_ticket() const noexcept { static_cast<void>(pending_.fetch_add_acq_rel(1)); }
@@ -386,9 +395,11 @@ public:
 
 private:
     SharedJobSlot<Arg> job_{};
+    ::foundation::os::FpControlWord control_ = ::foundation::os::FpControlWord::at_process_start();
     // The bytes before the count, which starts a cache line of its own, and
     // the bytes after it, so the slot holds no padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(SharedJobSlot<Arg>)> const head_pad_{};
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(SharedJobSlot<Arg>)
+                                                     - sizeof(::foundation::os::FpControlWord)> const head_pad_{};
     mutable ::foundation::core::Atomic<std::uint64_t> pending_{0};
     ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<std::uint64_t>)> const
         tail_pad_{};

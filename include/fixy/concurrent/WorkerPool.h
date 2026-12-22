@@ -133,14 +133,26 @@
 //   A ticket runs its range by the takes of the range, whoever took it.  So a
 //   taker changes which worker runs a grain, and no bit of a result.
 //
+// Mode of a job
+//   A half and a grain run in the floating-point control of the thread that
+//   gave them away (the jobs of other threads of foundation/os/FpControl.h).
+//   A join puts the control of its thread in the frame of its b, and a call
+//   puts the control of its caller in its slot.  A member that takes the job
+//   compares its own register one time, and it runs the job in a frame of the
+//   control when the two differ.  So a result depends neither on the member
+//   that runs the job nor on the mode in which a worker started.  A body that
+//   wants a mode of its own opens a scope inside, and each job that it gives
+//   away in the scope carries the mode of the scope.
+//
 // Determinism
 //   reduce_grains writes map(grain) in the slot of the grain, and the caller
 //   combines the slots with reduce_by_tree of foundation/core/Reduce.h.  The
 //   bounds of a grain come only from the plan, a slot only from its grain,
-//   and the tree only from the slot order.  So a take of another member
-//   changes which worker computes a slot, and no bit of the result.  The
-//   slots are a FixedArray of MaxGrains values in the frame of the call, so a
-//   reduce allocates nothing.
+//   and the tree only from the slot order.  Each grain runs in the mode of the
+//   caller (the mode of a job).  So a take of another member changes which
+//   worker computes a slot, and no bit of the result.  The slots are a
+//   FixedArray of MaxGrains values in the frame of the call, so a reduce
+//   allocates nothing.
 //
 // Scope
 //   A TaskScope holds one cancel word on its own cache line.  A grain reads
@@ -283,6 +295,7 @@
 #include <foundation/core/SharedRow.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/FpControl.h>
 #include <foundation/os/SpinHint.h>
 
 #include <cstddef>
@@ -380,13 +393,18 @@ public:
     constexpr JobFrame() noexcept = default;
 
     // The joiner: binds the job of the frame to b, before the push of its
-    // depth.  The job lives in its slot (fixy/concurrent/ErasedJob.h).
+    // depth, with the control of the register of the joiner (the mode of a
+    // job).  The job lives in its slot (fixy/concurrent/ErasedJob.h).
     template <class Body>
         requires ErasableJobBody<Body, Arg>
-    void publish(PublishKey const& /*key*/, Body& body) noexcept {
+    void publish(PublishKey const& /*key*/, Body& body, ::foundation::os::FpControlWord const& control) noexcept {
         thief_.store_release(kNoThief);
         job_.bind(body);
+        control_ = control;
     }
+
+    // The thief: the control that the job runs in, before the run of the job.
+    [[nodiscard]] ::foundation::os::FpControlWord control(ThiefKey const& /*key*/) const noexcept { return control_; }
 
     // The thief: runs the job, then opens the latch, and gives true when the
     // joiner marked the latch parked, so the thief wakes the joiner where it
@@ -424,10 +442,11 @@ private:
     static constexpr std::uint32_t kNoThief = ~std::uint32_t{0};
 
     JobSlot<Arg> job_{};
+    ::foundation::os::FpControlWord control_ = ::foundation::os::FpControlWord::at_process_start();
     mutable ::foundation::core::Atomic<std::uint32_t> thief_{kNoThief};
     // The bytes before the latch, which starts a cache line of its own, so
     // the frame holds no padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(JobSlot<Arg>)
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(JobSlot<Arg>) - sizeof(::foundation::os::FpControlWord)
                                                      - sizeof(::foundation::core::Atomic<std::uint32_t>)> const pad_{};
     mutable PairLatch done_{};
 };
@@ -727,6 +746,9 @@ private:
     std::uint32_t index_ = 0;
     // The count of the frames that this worker pushed and did not finish.
     std::uint32_t depth_ = 0;
+    // The control of the register of the thread of this worker, which its jobs
+    // carry (the mode of a job).
+    ::foundation::os::FpThreadControl fp_control_{};
     // The seal refuses each byte route, so only the pool builds a worker.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
@@ -862,7 +884,7 @@ public:
         requires ErasableJobBody<Body, Worker>
     void publish_job(Worker& self, FrameDepth depth, Body& body) const noexcept {
         ::foundation::SoleWriterProof<WorkerPool, FramePublisher> const proof{};
-        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body);
+        frame_(self.index_, depth).publish(typename JobFrame::PublishKey{proof}, body, self.fp_control_.current());
     }
     void post_from(Worker const& self, QueueBefore before) const noexcept {
         roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{self.index_}), PostedJobs{1},
@@ -908,7 +930,7 @@ public:
         // The pool mints the proof of the opener only here, on the thread of
         // the member of the slot, at the depth of the member.
         ::foundation::SoleWriterProof<WorkerPool, CallOpener> const proof{};
-        slot.open(typename CallSlot::OpenKey{proof}, job, grains);
+        slot.open(typename CallSlot::OpenKey{proof}, job, grains, self.fp_control_.current());
         ++self.depth_;
         PostedTickets const posted = post_tickets_(self.index_, depth, ranges, slot);
         std::size_t const done = run_ranges_(words, body, self, 0);
@@ -1161,7 +1183,8 @@ private:
         CallSlot& slot =
             call_slot_(caller, FrameDepth::check(ticket.depth()).expect("a ticket names a depth of the deque"));
         CallArg arg{.worker = self, .range = ticket.range()};
-        slot.run(arg);
+        ::foundation::os::run_in_fp_control(
+            slot.control(), [](CallSlot const& call, CallArg& range) noexcept { call.run(range); }, slot, arg);
         end_run_(self);
         if (slot.settle(1)) roster_.wake_one(key_, RosterWorker{caller});
     }
@@ -1433,8 +1456,14 @@ private:
     void run_stolen_(Worker& self, StolenJob job) const noexcept {
         steals_.add(1);
         ::foundation::SoleWriterProof<WorkerPool, FrameThief> const proof{};
-        bool const has_parked_joiner =
-            frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_);
+        typename JobFrame::ThiefKey const key{proof};
+        JobFrame& frame = frame_(job.victim, job.depth);
+        bool has_parked_joiner = false;
+        ::foundation::os::run_in_fp_control(
+            frame.control(key),
+            [](JobFrame& stolen, typename JobFrame::ThiefKey const& thief_key, Worker& thief,
+               bool& has_parked) noexcept { has_parked = stolen.run_stolen(thief_key, thief, thief.index_); },
+            frame, key, self, has_parked_joiner);
         end_run_(self);
         if (has_parked_joiner) roster_.wake_one(key_, RosterWorker{job.victim});
     }

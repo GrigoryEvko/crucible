@@ -51,6 +51,14 @@
 //     refuses an unprivileged move from SCHED_IDLE to SCHED_OTHER with eperm.
 //     The door reads the policy of the starter at each start (start_policy_of).
 //
+// Floating-point control
+//     A new thread starts with the floating-point control of the thread that
+//     starts it, because pthread_create copies it.  So the threads that a
+//     thread starts inside a frame of foundation/os/FpControl.h compute in the
+//     mode of the frame.  The control of a thread that lives longer than the
+//     frame stays.  So a pool gives each job the control of the thread that
+//     gave it away (the mode of a job of fixy/concurrent/WorkerPool.h).
+//
 // Errors
 //     A start that fails before the first thread runs is the error of the
 //     Result, with the error number of the call that failed: eagain when the

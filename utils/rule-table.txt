@@ -1026,6 +1026,9 @@ witness <foundation/SoleWriterProof.h> private | foundation::SoleWriterProof<for
 # register only from a read of the register or from a word and a mode.
 witness <foundation/os/FpControl.h> private | foundation::os::FpScope<foundation::core::kFpModeIeee> | foundation::os::FpScope<foundation::core::kFpModeIeee>{}
 witness <foundation/os/FpControl.h> private | foundation::os::FpControlWord | foundation::os::FpControlWord{std::uint64_t{0}}
+# The frame of the register comes only from an FP scope and from the run of a
+# job of another thread, which each call the body of the frame.
+witness <foundation/os/FpControl.h> private | foundation::os::FpRegisterFrame | foundation::os::FpRegisterFrame{foundation::core::kFpModeIeee}
 # The owner of the key of an image read befriends mint_from_image, and no
 # code builds an owner.
 witness <foundation/effects/ImageRead.h> private | foundation::effects::host::ImageReader | foundation::effects::host::ImageReader{}

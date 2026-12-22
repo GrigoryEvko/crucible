@@ -6814,6 +6814,12 @@ set_tests_properties(test_pool_tickets PROPERTIES PROCESSORS 12)
 fixy_test(test_pool_wakes)
 set_tests_properties(test_pool_wakes PROPERTIES PROCESSORS 8)
 
+# test_pool_fp_mode reads the floating-point mode of the halves and the grains
+# that other members of a pool run, for callers under a flush of subnormal
+# values and another rounding.
+fixy_test(test_pool_fp_mode)
+set_tests_properties(test_pool_fp_mode PROPERTIES PROCESSORS 8)
+
 # test_concurrent_loop_bits runs the parallel sum, scan, pointwise walk and
 # reduce on a host of 224 seats for 1 to 224 ranges, and 100 drawn reduces
 # under drawn spins: each result has the bits of its form of one thread.
@@ -7834,14 +7840,15 @@ crucible_test_reads_emulator(test_os_time)
 fixy_neg_compile_test(neg_os_args_of_a_count_and_an_array
   "too many arguments to function .fixy::os::Args fixy::os::args\\(\\)."
   "error: too many arguments")
-# The one write of the FP register in the base is a private member of
-# FpScope: no free door writes it, and code outside the scope cannot call it.
+# The one write of the FP register in the base is a private member of the
+# frame of a scope: no free door writes it, and code outside the frame cannot
+# call it.
 fixy_neg_compile_test(neg_os_write_fp_control_outside_a_scope
   ".write_fp_control. is not a member of .foundation::os."
   "error: .write_fp_control. is not a member")
 fixy_neg_compile_test(neg_os_fp_scope_write_from_outside
   "is private within this context"
-  "error: .static void foundation::os::FpScope<Mode>::write_\\(foundation::os::FpControlWord\\)")
+  "error: .static void foundation::os::FpRegisterFrame::write_\\(foundation::os::FpControlWord\\)")
 # A wait on a word takes an arm that the core offers, which only the record
 # of the start-up hook makes.  The witness row of OfferedSpinArm holds its
 # private constructor.
@@ -10444,6 +10451,15 @@ fixy_neg_compile_test(neg_fp_scope_copy
 fixy_neg_compile_test(neg_fp_scope_ref_returned
   "no matching function for call to .with_fp_scope<foundation::core::kFpModeIeee>"
   "required for the satisfaction of .HoldsNoBorrow<")
+# The door run_in_fp_mode gives its body no scope, and it returns no borrow of
+# a part of the body.
+fixy_neg_compile_test(neg_fp_mode_body_takes_the_scope
+  "no matching function for call to .run_in_fp_mode<foundation::core::kFpModeIeee>"
+  "required for the satisfaction of .LentNothrowCall<")
+fixy_neg_compile_test(neg_fp_mode_result_borrows_the_body
+  "no matching function for call to .run_in_fp_mode<foundation::core::kFpModeIeee>"
+  "required for the satisfaction of .BorrowsNoPart<"
+  "error: this function gives back a borrow of the capture kept, and that object ends with the frame")
 
 # The Kernel context: the brand of its thread, the FP mode of its register,
 # and the empty row.  A kernel reads no clock and allocates nothing.  The
