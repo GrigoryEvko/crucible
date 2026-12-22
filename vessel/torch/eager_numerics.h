@@ -5,7 +5,7 @@
 // NumericalRecipe.h).  The Vigil folds the word into the hash of each region,
 // so a region records under the numerics that its ops ran with.
 //
-// The word holds four fields:
+// The word holds five fields:
 //
 //   - The precision of a float32 matmul, from the context of PyTorch
 //   - The TF32 bit of a cuBLAS matmul, from the context of PyTorch
@@ -13,6 +13,8 @@
 //   - The flush of denormal floats, from the FP control register of the
 //     thread (foundation/os/FpControl.h).  PyTorch has no getter for it:
 //     torch.set_flush_denormal writes the register and keeps no state.
+//   - The direction of the rounding, from the same register.  A library of the
+//     host process can set it with fesetround.
 //
 // The vessel reads the word at the attach and at each region entry
 // (DispatchResult::enters_region), never for each op.  The reads ask the
@@ -21,7 +23,6 @@
 #include <crucible/NumericalRecipe.h>
 #include <crucible/Vigil.h>
 #include <foundation/Quarantine.h>
-#include <foundation/core/FpMode.h>
 #include <foundation/os/FpControl.h>
 
 #include <ATen/Context.h>
@@ -32,8 +33,8 @@ namespace crucible::vessel {
 
 // The word of the calling thread.  The FP control register belongs to the
 // thread, and the recording thread is the producer thread of the Vigil, so
-// the word is the word that its ops run with.  A flush of the results or a
-// flush of the inputs each sets FLUSH_DENORMAL.  A precision that the vessel
+// the word is the word that its ops run with.  eager_bits_of gives the bits of
+// the register (crucible/NumericalRecipe.h).  A precision that the vessel
 // does not name gives none, because the precision comes from PyTorch, which is
 // outside the program.  The getters of PyTorch raise c10::Error for a mix of
 // the legacy and the new API of the TF32 bits, so the read can raise.
@@ -55,11 +56,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[reader-asks-context]: the reader asks the con
     uint32_t bits = precision;
     if (is_matmul_tf32) bits |= crucible::EagerNumerics::MATMUL_TF32;
     if (is_cudnn_tf32) bits |= crucible::EagerNumerics::CUDNN_TF32;
-
-    const ::foundation::core::FpMode mode = ::foundation::os::FpControlWord::read().mode();
-    const bool is_flushed = mode.ftz == ::foundation::core::FpFtz::FlushToZero
-                         || mode.denormal_input == ::foundation::core::FpDenormalInput::DenormalsAreZero;
-    if (is_flushed) bits |= crucible::EagerNumerics::FLUSH_DENORMAL;
+    bits |= crucible::eager_bits_of(::foundation::os::FpControlWord::read().mode());
     return ::fixy::Option<crucible::EagerNumerics>::some(crucible::EagerNumerics{.bits = bits});
 }
 

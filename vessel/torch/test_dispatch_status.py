@@ -238,7 +238,7 @@ def check_list_claims(dispatch_op_ex, handle: int) -> list[str]:
 
 # Eager words with a bit that no field of EagerNumerics names, or with the
 # precision 3, which PyTorch does not name.
-UNNAMED_EAGER_WORDS = (1 << 5, 1 << 31, 0x3)
+UNNAMED_EAGER_WORDS = (1 << 7, 1 << 31, 0x3)
 
 
 def check_eager_words(vessel, handle: int) -> list[str]:

@@ -242,8 +242,13 @@ struct EagerNumerics {
     static constexpr uint32_t CUDNN_TF32 = 1u << 3;
     // The host flushes denormal floats to zero.
     static constexpr uint32_t FLUSH_DENORMAL = 1u << 4;
+    // The direction of the rounding of the host, as the value of RoundingMode
+    // of foundation/core/FpMode.h: 0 for the nearest.
+    static constexpr uint32_t ROUNDING_SHIFT = 5;
+    static constexpr uint32_t ROUNDING_MASK = 0x3u << ROUNDING_SHIFT;
     // Each bit that a field above names.
-    static constexpr uint32_t NAMED_BITS = MATMUL_PRECISION_MASK | MATMUL_TF32 | CUDNN_TF32 | FLUSH_DENORMAL;
+    static constexpr uint32_t NAMED_BITS =
+        MATMUL_PRECISION_MASK | MATMUL_TF32 | CUDNN_TF32 | FLUSH_DENORMAL | ROUNDING_MASK;
 
     uint32_t bits = 0;
 
@@ -256,6 +261,16 @@ struct EagerNumerics {
 [[nodiscard]] constexpr bool is_named_eager_word(EagerNumerics word) noexcept {
     return (word.bits & ~EagerNumerics::NAMED_BITS) == 0
         && (word.bits & EagerNumerics::MATMUL_PRECISION_MASK) != EagerNumerics::MATMUL_PRECISION_MASK;
+}
+
+// The bits of an eager word for the floating-point mode of the host.  A flush of
+// the results and a flush of the inputs each set FLUSH_DENORMAL.  The mode of
+// the base gives no bit.
+[[nodiscard]] constexpr uint32_t eager_bits_of(::foundation::core::FpMode mode) noexcept {
+    bool const is_flushed = mode.ftz == ::foundation::core::FpFtz::FlushToZero
+                         || mode.denormal_input == ::foundation::core::FpDenormalInput::DenormalsAreZero;
+    uint32_t const rounding = static_cast<uint32_t>(mode.rounding) << EagerNumerics::ROUNDING_SHIFT;
+    return rounding | (is_flushed ? EagerNumerics::FLUSH_DENORMAL : 0u);
 }
 
 namespace detail_recipe {

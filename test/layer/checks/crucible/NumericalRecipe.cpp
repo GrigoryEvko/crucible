@@ -84,6 +84,21 @@ static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = Eage
               != kDefaultNumerics);
 static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = 1}) != kDefaultNumerics);
 
+// The mode of the base gives no bit of an eager word, so its regions keep their
+// hash.  Each other direction of the rounding, and each flush, gives a named
+// word of its own.
+static_assert(eager_bits_of(::foundation::core::kFpModeIeee) == 0);
+static_assert(eager_bits_of(::foundation::core::kFpModeFlushToZero) == EagerNumerics::FLUSH_DENORMAL);
+static_assert(eager_bits_of({.denormal_input = ::foundation::core::FpDenormalInput::DenormalsAreZero})
+              == EagerNumerics::FLUSH_DENORMAL);
+static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RZ}) == 1u << EagerNumerics::ROUNDING_SHIFT);
+static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RM}) == 2u << EagerNumerics::ROUNDING_SHIFT);
+static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RP}) == 3u << EagerNumerics::ROUNDING_SHIFT);
+static_assert(is_named_eager_word(EagerNumerics{.bits = EagerNumerics::ROUNDING_MASK | EagerNumerics::FLUSH_DENORMAL}));
+static_assert(!is_named_eager_word(EagerNumerics{.bits = 1u << 7}));
+static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = EagerNumerics::ROUNDING_MASK})
+              != kDefaultNumerics);
+
 // The recipe hash and the numerics hash fold the values of these enums, so
 // each value is a format.  A value pin holds each value and lets a rename
 // pass.

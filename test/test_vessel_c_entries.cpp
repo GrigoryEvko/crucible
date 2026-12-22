@@ -771,7 +771,7 @@ void test_stale_handles() {
     CrucibleHandle out_handle = 0;
     EXPECT(crucible_create(0, &kDefaultConfiguration, nullptr) == CRUCIBLE_HANDLE_REFUSED,
            "a create with no out pointer is refused");
-    EXPECT(crucible_create(1U << 5, &kDefaultConfiguration, &out_handle) == CRUCIBLE_HANDLE_REFUSED && out_handle == 0,
+    EXPECT(crucible_create(1U << 7, &kDefaultConfiguration, &out_handle) == CRUCIBLE_HANDLE_REFUSED && out_handle == 0,
            "a create of an eager word that EagerNumerics does not name is refused, and writes no handle");
     const CrucibleHandle handle = create_vigil();
     EXPECT(handle != 0, "crucible_create gives a handle for the eager word 0");
