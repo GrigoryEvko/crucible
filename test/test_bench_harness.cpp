@@ -1639,12 +1639,10 @@ constexpr ::fixy::process::ThreadId kOtherTid{7};
     return bench::detail::pause_between(before, after);
 }
 
-// The verdict of the pause check on planted readings.  A thread that never
-// slept is judged by its lost time, a thread that slept by its run delay, and
-// another thread by its run delay.  A run delay is a pause only with a mean
-// wait of more than 100 us for each arrival.  A thread that only one reading
-// holds, and the measuring thread in the list of the threads, count nothing.
-// A reading that failed gives no pause.
+// The verdict of the pause check on planted readings of the measuring thread.  A
+// thread that never slept is judged by its lost time, and a thread that slept by
+// its run delay.  A run delay is a pause only with a mean wait of more than
+// 100 us for each arrival.
 void test_pause_between_planted_readings() {
     using bench::side::ReadingAfter;
     using bench::side::ReadingBefore;
@@ -1687,7 +1685,16 @@ void test_pause_between_planted_readings() {
                                                                   .voluntary_switches = bench::VoluntarySwitches{5},
                                                                   .own = {.run_delay_ns = 2000000, .arrivals = 100}})));
     CHECK(parked.own_ns() == 2000000u && !parked.is_over_bound());
+}
 
+// The verdict of the pause check on planted readings of the other threads.
+// Another thread is judged by its run delay.  A thread that only one reading
+// holds, and the measuring thread in the list of the threads, count nothing.  A
+// reading that failed gives no pause.
+void test_pause_of_other_threads_between_planted_readings() {
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
     // The thread 7 waited 1.5 ms in 3 arrivals, and the thread 9 waited 5 ms in
     // 1000 arrivals.  The check names the thread 7, whose delay is a pause.  The
     // thread 8 is only in the later reading, so it counts nothing.
@@ -1804,9 +1811,7 @@ void test_thread_delays_read_the_calling_thread() {
 // The steal of the cores of the claim between two planted readings: the cores
 // that both readings hold, the cores of them with steal, and the sum of the
 // ticks.  The steal counts also when a reading of the measuring thread failed.
-// A spinning thread is judged by its lost time, and a thread that waited at
-// the first reading or switched in the window parks.
-void test_pause_between_counts_steal_and_spinning_threads() {
+void test_pause_between_counts_steal() {
     using bench::side::ReadingAfter;
     using bench::side::ReadingBefore;
     const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
@@ -1824,7 +1829,15 @@ void test_pause_between_counts_steal_and_spinning_threads() {
         planted_pause(::fixy::side_as<ReadingBefore>(with_steal(bench::PauseReading{}, {.cpu = 224, .ticks = 1})),
                       ::fixy::side_as<ReadingAfter>(with_steal(bench::PauseReading{}, {.cpu = 224, .ticks = 3})));
     CHECK(unmeasured.basis == bench::PauseBasis::NotMeasured && unmeasured.steal_ticks == 2u);
+}
 
+// The spinning threads between two planted readings.  A spinning thread is
+// judged by its lost time, and a thread that waited at the first reading or
+// switched in the window parks.
+void test_pause_between_counts_spinning_threads() {
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
     // The thread 7 runs at the first reading and makes no voluntary switch: it
     // ran 8 ms of its 10 ms, so it lost 2 ms.  The thread 9 waits at the first
     // reading, and the thread 11 switches in the window: both park.
@@ -2447,10 +2460,12 @@ int main() {
     test_fan_out_core_of_a_claim();
     test_pins_of_the_threads_of_a_run();
     test_pause_between_planted_readings();
+    test_pause_of_other_threads_between_planted_readings();
     test_steal_ticks_of_planted_stat();
     test_core_steals_read_the_real_stat();
     test_thread_delays_read_the_calling_thread();
-    test_pause_between_counts_steal_and_spinning_threads();
+    test_pause_between_counts_steal();
+    test_pause_between_counts_spinning_threads();
     test_spin_bound_follows_the_share_of_the_claim();
     test_planted_switches_replace_only_the_count();
     test_planted_pause_is_caught();

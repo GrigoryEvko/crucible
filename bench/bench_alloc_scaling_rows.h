@@ -223,8 +223,10 @@
 //   1 to 8 threads, one L3 group:   python3 utils/bin/loop bench bench_alloc_scaling
 //   16 threads, two L3 groups:      python3 utils/bin/loop bench --cores 16 bench_alloc_scaling
 //   One allocator for the memory:   python3 utils/bin/loop bench --cores 9 --command -- BINARY mimalloc
-//   32 to 384 threads, on a host with no other work:
-//                                   build-bench/bench/bench_alloc_scaling 32 64 128 192 384
+//   32 to 192 threads, in a quiet window of the host, with a record for each
+//   named row (one row of one allocator takes about 10 seconds):
+//       python3 utils/bin/loop bench --scale 192 --rows larson,xmalloc bench_alloc_scaling --
+//           base mimalloc 32 64 128 192
 //
 // Time ratios
 //   A run of more than one allocator ends with the time of the base over the

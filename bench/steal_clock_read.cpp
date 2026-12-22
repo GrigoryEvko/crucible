@@ -55,20 +55,27 @@ int main() {
         return kExitNotLoaded;
     }
     crucible::perf::StealClock const clock = std::move(loaded).expect("the test above found the clock");
-    std::size_t const count =
-        cores.size() < crucible::perf::kStealClockMaxCpus ? cores.size() : crucible::perf::kStealClockMaxCpus;
-    ::fixy::Result<crucible::perf::StealReading, crucible::perf::StealReadError> const read =
-        clock.read(cores.view().window(0, count).expect("the count is at most the size of the claim"),
-                   ::foundation::effects::testing::test().nondet);
-    return read.match(
-        [](crucible::perf::StealReading const& reading) noexcept {
-            for (crucible::perf::CoreSteal const& core : reading) {
-                print_core(core);
-            }
-            return kExitRead;
-        },
-        [](crucible::perf::StealReadError) noexcept {
-            ::fixy::report(::fixy::Sink::Err, "steal_clock_read: the read of the steal clock failed\n");
-            return kExitReadFailed;
-        });
+    // One read takes at most kStealClockMaxCpus cores, so a larger claim takes
+    // some reads.
+    std::size_t first = 0;
+    while (first < cores.size()) {
+        std::size_t const count = ::fixy::min(cores.size() - first, crucible::perf::kStealClockMaxCpus);
+        ::fixy::Result<crucible::perf::StealReading, crucible::perf::StealReadError> const read =
+            clock.read(cores.view().window(first, count).expect("the part lies in the claim"),
+                       ::foundation::effects::testing::test().nondet);
+        bool const is_read = read.match(
+            [](crucible::perf::StealReading const& reading) noexcept {
+                for (crucible::perf::CoreSteal const& core : reading) {
+                    print_core(core);
+                }
+                return true;
+            },
+            [](crucible::perf::StealReadError) noexcept {
+                ::fixy::report(::fixy::Sink::Err, "steal_clock_read: the read of the steal clock failed\n");
+                return false;
+            });
+        if (!is_read) return kExitReadFailed;
+        first += count;
+    }
+    return kExitRead;
 }

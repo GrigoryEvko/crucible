@@ -1445,9 +1445,9 @@ enum class PauseBasis : std::uint8_t {
 };
 
 // The cores of the claim whose steal one reading holds, at most.  The thread
-// of slot k of a run takes the core k of the claim, and the check reads at
-// most kPauseThreads threads, so the check reads the steal of as many cores.
-inline constexpr std::size_t kStealCores = kPauseThreads;
+// of slot k of a run takes the core k of the claim, and a scale run of loop
+// bench takes most CPUs of its host.
+inline constexpr std::size_t kStealCores = 256;
 
 // The steal ticks of one core of the claim at one reading: the column steal
 // of the line of the CPU in /proc/stat.
@@ -2212,12 +2212,12 @@ inline void read_planted_steals(PlantedSteal const& plant, std::uint32_t phase,
 }
 
 // The steal clock of each core of the claim, at most kStealCores of them, into
-// steal (the pause check): one bpf system call of about 1.6 us for 16 cores,
-// and no file of procfs.  A read that fails as a whole gives each core a read
-// that is not whole.  A claim with no core, a build with no BPF and a clock
-// that did not load give no entry, and the source of the steal is then the
-// ticks.  A planted steal takes the place of the clock.  Complexity: linear in
-// the cores of the claim.
+// steal (the pause check): one bpf system call for each kStealClockMaxCpus
+// cores, about 1.6 us for 16 cores, and no file of procfs.  A read that fails
+// as a whole gives each of its cores a read that is not whole.  A claim with no
+// core, a build with no BPF and a clock that did not load give no entry, and
+// the source of the steal is then the ticks.  A planted steal takes the place
+// of the clock.  Complexity: linear in the cores of the claim.
 inline void read_clock_steals(PauseFiles const& files, std::uint32_t phase,
                               ::fixy::FixedList<ClockSteal, kStealCores>& steal) noexcept {
     for (PlantedSteal const& plant : files.steal_plant) {
@@ -2226,26 +2226,30 @@ inline void read_clock_steals(PauseFiles const& files, std::uint32_t phase,
     }
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
     if (files.cores.size() == 0) return;
-    std::size_t const count = files.cores.size() < kStealCores ? files.cores.size() : kStealCores;
-    ::fixy::View<::fixy::CpuIndex const> const cores =
-        files.cores.view().window(0, count).expect("the count is at most the size of the claim");
+    std::size_t const count = ::fixy::min(files.cores.size(), kStealCores);
     for (::fixy::Ref<::crucible::perf::StealClock const> const clock : senses_instance()->steal_clock()) {
-        ::fixy::Result<::crucible::perf::StealReading, ::crucible::perf::StealReadError> const clock_read =
-            clock->read(cores, ::foundation::effects::testing::test().nondet);
-        clock_read.match(
-            [&steal](::crucible::perf::StealReading const& reading) noexcept {
-                for (::crucible::perf::CoreSteal const& core : reading) {
-                    ClockSteal const read{.cpu = core.cpu.raw(),
-                                          .is_whole = core.steal().is_ok(),
-                                          .ns = core.steal().ok().value_or(std::uint64_t{0})};
-                    if (steal.append(read).is_err()) return;
-                }
-            },
-            [&steal, cores](::crucible::perf::StealReadError) noexcept {
-                for (::fixy::CpuIndex const cpu : cores) {
-                    if (steal.append(ClockSteal{.cpu = cpu.raw()}).is_err()) return;
-                }
-            });
+        for (std::size_t first = 0; first < count; first += ::crucible::perf::kStealClockMaxCpus) {
+            ::fixy::View<::fixy::CpuIndex const> const cores =
+                files.cores.view()
+                    .window(first, ::fixy::min(count - first, ::crucible::perf::kStealClockMaxCpus))
+                    .expect("the part lies in the claim");
+            ::fixy::Result<::crucible::perf::StealReading, ::crucible::perf::StealReadError> const clock_read =
+                clock->read(cores, ::foundation::effects::testing::test().nondet);
+            clock_read.match(
+                [&steal](::crucible::perf::StealReading const& reading) noexcept {
+                    for (::crucible::perf::CoreSteal const& core : reading) {
+                        ClockSteal const read{.cpu = core.cpu.raw(),
+                                              .is_whole = core.steal().is_ok(),
+                                              .ns = core.steal().ok().value_or(std::uint64_t{0})};
+                        if (steal.append(read).is_err()) return;
+                    }
+                },
+                [&steal, cores](::crucible::perf::StealReadError) noexcept {
+                    for (::fixy::CpuIndex const cpu : cores) {
+                        if (steal.append(ClockSteal{.cpu = cpu.raw()}).is_err()) return;
+                    }
+                });
+        }
     }
 #endif
 }
