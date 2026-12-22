@@ -46,7 +46,6 @@ import ctypes
 import enum
 import dataclasses
 import importlib.util
-import inspect
 import logging
 import os
 import platform
@@ -59,6 +58,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
+
+from replay_pins import ForwardTrace, ReplayPins
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -640,22 +641,19 @@ class ReplayFollow:
 
     A follow replays the call through the plan, then runs it eagerly, and
     compares the two outputs bit for bit.  The eager result is the result of
-    the call.  The follow sees what no watch of the pins sees, such as an
-    attribute of a foreign object that a branch of the forward reads, or a
-    Python number of such an object, whose value no guard of the Vigil reads.
-    Only the follow sees a read of a tensor value on the host that runs no op
-    of the dispatcher, so the scan of the prepare cannot refuse it:
-    Tensor.tolist(), Tensor.numpy(), Tensor.__array__() and a read through
-    Tensor.data_ptr().  A forward that branches on such a read replays the
-    branch of its prepare until a follow sees the change.
+    the call.  The pins watch each Python value that the forward reads, or
+    they refuse the region (replay_pins.py), so a follow is a net under them
+    and not a part of the contract.  A follow that diverges found a gap of the
+    pins: the session counts it and logs it as an error, and the gap is a
+    defect to report.
     A follow runs at each of the first `first` calls after a plan is built, and
     then at each call whose count since the build is a multiple of `every`.
     The schedule is a counter, so it is the same on each run.
 
-    The window: a change that no watch sees gives a wrong replay result for at
-    most every - 1 calls, until the next follow sees it.  The follow then drops
-    the plan, and no replay result returns until `first` follows of a new plan
-    pass.
+    The window: a change that the pins miss gives a wrong replay result for at
+    most every - 1 calls, until the next follow sees it.  The text of
+    replay_pins.py names the known gaps.  The follow then drops the plan, and
+    no replay result returns until `first` follows of a new plan pass.
 
     The cost: a follow costs one eager forward, one replay and one compare,
     about two times a replay.  The mean of a call then grows by about 2 /
@@ -684,277 +682,12 @@ class ReplayFollow:
         return calls < self.first or calls % self.every == 0
 
 
-def _is_constant(value: Any) -> bool:
-    """True when value is an immutable constant: None, a number, a text, an enum member, a dtype, a device, or a
-    tuple or a frozenset of constants.  Linear in the items of a tuple or a frozenset."""
-    if value is None or isinstance(value, (bool, int, float, complex, str, bytes, enum.Enum, torch.dtype,
-                                           torch.device)):
-        return True
-    if isinstance(value, (tuple, frozenset)):
-        return all(_is_constant(item) for item in value)
-    return False
-
-
-def _names_of_code(code: Any) -> set[str]:
-    """The names that a code object and each code object nested in it read: co_names, which holds the global names
-    and the attribute names.  Linear in the code objects and their names."""
-    names = set(code.co_names)
-    for constant in code.co_consts:
-        if inspect.iscode(constant):
-            names |= _names_of_code(constant)
-    return names
-
-
-# The depth of the walk of ReplayPins from a forward: a function, a class or a
-# module that a forward reads by a global name is depth 1, one that such a
-# function or module reads by name is depth 2, and so on.  The walk stops at
-# this depth.
-PIN_WALK_DEPTH = 4
-
-# The top packages whose Python state the walk does not follow: torch, the
-# builtins and the standard library.  A forward reads them, and no program
-# changes them while it runs.
-_LIBRARY_ROOTS = frozenset({"torch", "builtins"}) | frozenset(sys.stdlib_module_names)
-
-
-def _is_library(value: Any) -> bool:
-    """True when value is a module, a class or a function of torch, of the builtins or of the standard library."""
-    name = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", None)
-    return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
-
-
-def _functions_of_class(cls: type) -> list[Any]:
-    """The Python functions that a class defines: its methods, the functions of its static and class methods, and the
-    accessors of its properties.  Linear in the entries of the class dict."""
-    found: list[Any] = []
-    for value in vars(cls).values():
-        if isinstance(value, (staticmethod, classmethod)):
-            found.append(value.__func__)
-        elif isinstance(value, property):
-            found.extend(accessor for accessor in (value.fget, value.fset, value.fdel) if accessor is not None)
-        elif inspect.isfunction(value):
-            found.append(value)
-    return found
-
-
 def same_bits(left: torch.Tensor, right: torch.Tensor) -> bool:
     """True when two tensors have one element type, one shape and the same bytes, so a NaN compares by its bits."""
     if left.dtype != right.dtype or left.shape != right.shape:
         return False
     return torch.equal(left.contiguous().reshape(-1).view(torch.uint8),
                        right.contiguous().reshape(-1).view(torch.uint8))
-
-
-class ReplayPins:
-    """The Python state of a module that a replay skips, as it was at the prepare of its plan.
-
-    A replay runs no Python of the module, so each Python state that changes
-    the ops of its forward is pinned here and checked at each call:
-
-    - owners: each entry of _parameters, _buffers and _modules of each module
-      of the tree, with its object.  A replaced parameter, buffer or
-      submodule, by setattr or by a direct write of the dict, fails the
-      identity check.
-    - training: the training flag of each module, which dropout and batch
-      norm read.
-    - hooks: the forward hooks and pre-hooks of each submodule, and the global
-      ones.  A hook runs Python that a replay skips, so the pins hold only the
-      scope hooks of the session, which only label the record.  The hooks of
-      the root run around the wrap in Module.__call__, so they are no pin.
-
-    The replay module watches the dicts that hold this state (dicts): the
-    __dict__ of each module, which holds its training flag, its _parameters,
-    _buffers and _modules, the hook dicts of each submodule, and the global
-    hook dicts.  It also watches the Python state that a forward reads beside
-    its module.  The walk starts at the methods of each class of the tree
-    that torch does not define, and at the forward of each class that torch
-    defines.  From each function it follows each name of its code that its
-    globals bind: a function, which it walks too, a class, and a module, whose
-    __dict__ it watches for those names and whose bindings of those names it
-    follows, as config.SCALE or helpers.scale(x) read them.  The walk stops at
-    PIN_WALK_DEPTH and at torch, the builtins and the standard library.  The
-    module watches each globals dict and module __dict__ for the names that
-    the walked code reads (globals: each dict with its names), each walked
-    class (types), and each walked function for a change of its code or its
-    defaults (functions).  So a rebound global, a changed module attribute, a
-    changed class attribute or new defaults make the plan stale.  A write of
-    another name of those dicts, such as the loop variable of a script,
-    leaves the plan live.  A write to any of them makes the plan stale, so a
-    call checks one epoch and walks no module.
-    refusal() stays the oracle of the tests.  A forward that reads a closure
-    cell that holds no constant, no class and no function reads state that no
-    watch sees: closure_refusal names that cell, and the wrap refuses the
-    module.  The C entries check the rest: the storage and the layout of each
-    tensor, grad mode, inference mode and autocast.  Linear in the modules of
-    the tree, the classes of their bases, and the functions, classes and
-    modules of the walk and their names.
-    """
-
-    __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
-                 "functions", "closure_refusal")
-
-    def __init__(self, model: "nn.Module", session_hooks: frozenset[int]) -> None:
-        """Pin the state of model, with the ids of the scope hooks that the session owns."""
-        self.owners: list[tuple[dict, str, Any]] = []
-        # The count of the entries of each owner dict, so an added entry, such
-        # as a layer appended to a Sequential, fails the check too.
-        self.sizes: list[tuple[dict, int]] = []
-        self.modules: list["nn.Module"] = []
-        self.hooks: list[tuple[dict, frozenset[int]]] = []
-        # The parameters and the buffers, each tensor one time, in the order
-        # of the walk.  A parameter that two modules share is one tensor.
-        self.bound: list[torch.Tensor] = []
-        seen: set[int] = set()
-        for module in model.modules():
-            self.modules.append(module)
-            for owner in (module._parameters, module._buffers, module._modules):
-                self.sizes.append((owner, len(owner)))
-            for owner in (module._parameters, module._buffers):
-                for name, tensor in owner.items():
-                    self.owners.append((owner, name, tensor))
-                    if tensor is not None and id(tensor) not in seen:
-                        seen.add(id(tensor))
-                        self.bound.append(tensor)
-            for name, child in module._modules.items():
-                self.owners.append((module._modules, name, child))
-            if module is not model:
-                for hooks in (module._forward_hooks, module._forward_pre_hooks):
-                    self.hooks.append((hooks, frozenset(hooks.keys()) & session_hooks))
-        self.training = tuple(module.training for module in self.modules)
-        globals_ = torch.nn.modules.module
-        watched: dict[int, dict] = {}
-        # The name of each watched dict, such as "layers.2._parameters", for
-        # the error of a forward that writes one (owner_name).
-        self.names: dict[int, str] = {}
-        for prefix, module in model.named_modules():
-            path = prefix or type(module).__name__
-            for field, owner in (("__dict__", module.__dict__), ("_parameters", module._parameters),
-                                 ("_buffers", module._buffers), ("_modules", module._modules),
-                                 ("_forward_hooks", module._forward_hooks),
-                                 ("_forward_pre_hooks", module._forward_pre_hooks)):
-                self.names.setdefault(id(owner), f"{path}.{field}")
-            for owner in (module.__dict__, module._parameters, module._buffers, module._modules):
-                watched.setdefault(id(owner), owner)
-        for hooks, _ in self.hooks:
-            watched.setdefault(id(hooks), hooks)
-        for field in ("_global_forward_hooks", "_global_forward_pre_hooks", "_global_forward_hooks_always_called"):
-            hooks = getattr(globals_, field)
-            watched.setdefault(id(hooks), hooks)
-            self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
-        types: dict[int, type] = {}
-        # The functions to walk, each with its depth (PIN_WALK_DEPTH).
-        functions: list[tuple[Any, int]] = []
-        for module in self.modules:
-            for cls in type(module).__mro__:
-                if cls is object or cls.__module__ == "builtins" or id(cls) in types:
-                    continue
-                types[id(cls)] = cls
-                if _is_library(cls):
-                    forward = cls.__dict__.get("forward")
-                    if forward is not None:
-                        functions.append((forward, 0))
-                else:
-                    functions.extend((member, 0) for member in _functions_of_class(cls))
-        self.closure_refusal: str | None = None
-        walked: dict[int, Any] = {}
-        # The dicts of names that the walked code reads, each with the names:
-        # the globals of each function and the __dict__ of each module that a
-        # function reads by a global name.  A script that defines its model
-        # rebinds other globals in its loop, such as the loop variable, so the
-        # watch of such a dict reacts only to the names that the code reads
-        # (_names_of_code).
-        global_names: dict[int, tuple[dict, set[str]]] = {}
-
-        def follow(value: Any, names: set[str], depth: int) -> None:
-            """Walk a value that code reads by a name: a function, a class, or a module and the names of it."""
-            if depth > PIN_WALK_DEPTH or _is_library(value):
-                return
-            if inspect.isfunction(value):
-                functions.append((value, depth))
-            elif isinstance(value, type) and id(value) not in types:
-                types[id(value)] = value
-                functions.extend((member, depth) for member in _functions_of_class(value))
-            elif inspect.ismodule(value):
-                namespace = vars(value)
-                read = global_names.setdefault(id(namespace), (namespace, set()))[1]
-                fresh = names - read
-                read.update(names)
-                for name in fresh:
-                    if name in namespace:
-                        follow(namespace[name], names, depth + 1)
-
-        while functions:
-            pending, depth = functions.pop()
-            function = inspect.unwrap(pending)
-            if id(function) in walked or not inspect.isfunction(function):
-                continue
-            walked[id(function)] = function
-            owner = function.__globals__
-            names = _names_of_code(function.__code__)
-            global_names.setdefault(id(owner), (owner, set()))[1].update(names)
-            for name in names:
-                if name in owner:
-                    follow(owner[name], names, depth + 1)
-            for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
-                try:
-                    content = cell.cell_contents
-                except ValueError:
-                    # An empty cell can take a value after the prepare.
-                    if self.closure_refusal is None:
-                        self.closure_refusal = f"the empty closure cell {name!r} of {function.__qualname__}"
-                    continue
-                if isinstance(content, type):
-                    types.setdefault(id(content), content)
-                elif inspect.isfunction(content):
-                    functions.append((content, depth))
-                elif not _is_constant(content) and self.closure_refusal is None:
-                    self.closure_refusal = f"the closure cell {name!r} of {function.__qualname__}"
-        self.dicts: tuple[dict, ...] = tuple(watched.values())
-        self.globals: tuple[tuple[dict, frozenset[str]], ...] = tuple(
-            (owner, frozenset(names)) for owner, names in global_names.values())
-        self.types: tuple[type, ...] = tuple(types.values())
-        # Each walked function: a change of its code, its defaults or its
-        # keyword defaults makes the plan stale through the function watch.
-        self.functions: tuple[Any, ...] = tuple(walked.values())
-
-    def owner_name(self, owner: dict) -> str:
-        """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
-        return self.names.get(id(owner), "a pinned dict")
-
-    @staticmethod
-    def has_foreign_hooks(model: "nn.Module", session_hooks: frozenset[int]) -> bool:
-        """True when a submodule of model, or the global table, holds a forward hook that the session does not own."""
-        globals_ = torch.nn.modules.module
-        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
-                or globals_._global_forward_hooks_always_called):
-            return True
-        for module in model.modules():
-            if module is model:
-                continue
-            for hooks in (module._forward_hooks, module._forward_pre_hooks):
-                if not set(hooks.keys()) <= session_hooks:
-                    return True
-        return False
-
-    def refusal(self) -> str | None:
-        """The name of the first pin that the module no longer holds, or None when each holds."""
-        for owner, size in self.sizes:
-            if len(owner) != size:
-                return "owners"
-        for owner, name, value in self.owners:
-            if owner.get(name) is not value:
-                return "owners"
-        for module, training in zip(self.modules, self.training):
-            if module.training is not training:
-                return "training"
-        for hooks, keys in self.hooks:
-            if hooks.keys() != keys:
-                return "hooks"
-        globals_ = torch.nn.modules.module
-        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
-                or globals_._global_forward_hooks_always_called):
-            return "hooks"
-        return None
 
 
 # The library names of the two vessel libraries, and their build commands.
@@ -1059,7 +792,11 @@ class ReplayContractError(RuntimeError):
     - an op that reads a tensor value on the host, such as .item() or a branch
       on a tensor (HOST_READ), that writes an argument, a parameter or a
       buffer in place (MUTATES_INPUT), or that draws random numbers (RANDOM)
-    - a closure cell of a forward that holds state that no watch sees
+    - a read of a tensor on the host that runs no op, such as .tolist() or
+      .numpy(), or a call of a function such as random.random() or time.time()
+    - a value that no watch sees, such as a list of a config object, an object
+      with __slots__ or a list in a closure cell of the forward
+    - a write of a global or of a closure variable
 
     The module is then refused for the rest of the session and runs eagerly.
     """
@@ -3087,25 +2824,34 @@ class CrucibleNative:
         model.forward = forward
 
     def enable_region_replay(self, model: "nn.Module", follow: ReplayFollow = ReplayFollow()) -> None:
-        """Opt model in to the replay tier: run each forward that a verified region holds through that region.
+        """Opt model in to replays, which can return a wrong tensor with no error if the forward reads unwatched state.
 
-        The contract of the opt-in: the forward of model is a pure function of
-        its parameters, its buffers, its tensor arguments and the checked
-        state below.  A replay runs no Python of the forward, so the wrap
-        closes each road around the contract that it can see:
+        A replay runs no Python of the forward.  It runs the ops of a region
+        that an earlier forward recorded, with the Python numbers and the
+        branches of that forward.  So the contract of the opt-in is: the
+        forward of model is a pure function of its parameters, its buffers,
+        its tensor arguments and the watched state below.  The wrap closes
+        each road around the contract that it can see, and each refusal
+        raises ReplayContractError:
 
         - a branch or a Python number from a tensor value needs a read of the
-          value on the host, and the prepare refuses such a region, as it
-          refuses an op that writes an argument, a parameter or a buffer, and
-          an op that draws random numbers.  Each raises ReplayContractError
-        - the module watches the globals of the module of each forward and
-          each class of the tree, so a change there makes the plan stale, and
-          a forward with a closure cell that holds other state raises
-          ReplayContractError
+          value on the host.  The prepare refuses such a region when the read
+          runs an op, and the trace of the forward refuses a read that runs
+          none, such as Tensor.tolist().  The prepare also refuses an op that
+          writes an argument, a parameter or a buffer, and an op that draws
+          random numbers
+        - the module watches each Python value that the code of the forward
+          reads by a name (replay_pins.py): the modules, the classes, the
+          functions, the globals, each dict and each object with a __dict__,
+          such as the config object of the model.  A change of one of them
+          makes the plan stale, and the call that follows runs eagerly
+        - a value that no watch sees, such as a list or an object with
+          __slots__, refuses the region, and so does code that ran in the
+          forward and that the pins did not reach
         - a sampled follow (follow) compares an eager forward with a replay
-          of the same call, so a change that no watch sees, such as an
-          attribute of a foreign object, gives a wrong result for at most
-          follow.every - 1 calls (ReplayFollow)
+          of the same call.  A change that the pins miss gives a wrong result
+          for at most follow.every - 1 calls (ReplayFollow), and the follow
+          that finds it logs an error, because it is a defect of the pins
 
         No module replays without this call.
 
@@ -3120,10 +2866,13 @@ class CrucibleNative:
         1. With no plan, the call runs eagerly and verifies the region: the
            call must pass through exactly one iteration of it, with no
            divergence.  A region that holds more than the forward, such as a
-           loss after it, fails, and each call then runs eagerly.  After a
-           verify, the wrap pins the Python state of model (ReplayPins), and
-           the replay module builds the plan from the storages of that
-           forward, and watches the dicts of the pins.
+           loss after it, fails, and each call then runs eagerly.  The wrap
+           pins the Python state of model (ReplayPins) before a verify, and
+           the verify runs under a trace (ForwardTrace).  When the pins hold
+           each value that the traced forward read, the replay module builds
+           the plan from the storages of that forward, and watches the state
+           of the pins.  The first plan of a session writes a warning to the
+           log, which says what a replay skips.
         2. With a plan, the call goes to the replay module, which checks the
            epoch of the watched dicts and types, the plan key, the storage and
            the layout of each tensor, grad mode, inference mode and autocast,
@@ -3173,6 +2922,8 @@ class CrucibleNative:
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
         divergences_in_row: list[int] = [0]
+        # True once the first plan of the session wrote its warning.
+        is_announced: list[bool] = [False]
         follows = self.follow_counts
 
         def run_eagerly(*args: Any, **kwargs: Any) -> Any:
@@ -3184,16 +2935,17 @@ class CrucibleNative:
         def verify(*args: Any) -> Any:
             """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region.
 
-            When the Vigil replays a region, the forward runs armed: the
-            module watches the pinned dicts across it.  A forward that writes
-            a pinned dict, such as self.calls += 1, would replay with a stale
-            state, so the module is refused for good.
+            When the Vigil replays a region, the forward runs armed and
+            traced: the module watches the pinned dicts across it, and the
+            trace keeps what the forward ran.  A forward that writes a pinned
+            dict, such as self.calls += 1, would replay with a stale state, so
+            the module is refused for good.  So is a forward that reads a
+            value that the pins cannot hold (ReplayPins.refusal_of).
 
             Raises:
-                ReplayContractError: If the forward wrote a pinned dict, if a
-                    closure cell of a forward holds state that no watch sees,
-                    or if the region holds an op that a replay refuses
-                    (CONTRACT_OUTCOMES)
+                ReplayContractError: If the forward wrote a pinned dict, if it
+                    did what a replay cannot keep, or if the region holds an
+                    op that a replay refuses (CONTRACT_OUTCOMES)
             """
             planned[0] = None
             if refused[0]:
@@ -3201,12 +2953,14 @@ class CrucibleNative:
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks) if before.is_compiled else None
+            trace = ForwardTrace()
             if pins is None:
                 result = run_eagerly(*args)
             else:
                 module.arm(pins.dicts)
                 try:
-                    result = run_eagerly(*args)
+                    with trace:
+                        result = run_eagerly(*args)
                 finally:
                     written = module.disarm()
                 if written is not None:
@@ -3221,12 +2975,14 @@ class CrucibleNative:
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 refusals["hooks"] = refusals.get("hooks", 0) + 1
                 return result
-            if pins.closure_refusal is not None:
+            broken = pins.refusal_of(trace)
+            if broken is not None:
                 refused[0] = True
                 raise ReplayContractError(
-                    f"the forward of {type(model).__name__} reads {pins.closure_refusal}, which no watch of a replay "
-                    f"sees, so the module never replays.  Keep the state of the forward in the module, its class or "
-                    f"the globals of its module (enable_region_replay)")
+                    f"the forward of {type(model).__name__} {broken}, so the module never replays.  Keep the forward a "
+                    f"pure function of its parameters, buffers and tensor arguments.  Keep each value that it reads "
+                    f"in the module, in a class, in a dict, in a tuple of numbers or in an object with a __dict__ "
+                    f"(enable_region_replay)")
             outcome, refused_op = dispatch.replay_prepare(self._handle, pins, args)
             prepares[outcome] += 1
             if outcome in CONTRACT_OUTCOMES:
@@ -3237,6 +2993,13 @@ class CrucibleNative:
                     f"buffers and tensor arguments, with no read of a tensor value on the host, no write of an input "
                     f"and no random draw (enable_region_replay)")
             if outcome == done:
+                if not is_announced[0]:
+                    is_announced[0] = True
+                    log.warning(
+                        "the calls of %s now return replays of a recorded forward, which run no Python of the forward. "
+                        "The pins watch each Python value that the forward read. A change that they miss gives a wrong "
+                        "tensor with no error for at most %d calls, until a sampled follow finds it "
+                        "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 planned[0] = pins
                 since_prepare[0] = 0
             return result
@@ -3279,6 +3042,19 @@ class CrucibleNative:
                 return result
             follows["follow_divergences"] += 1
             divergences_in_row[0] += 1
+            # The calls between the first follows of the plan and this follow
+            # returned replays.  A divergence of one of the first follows
+            # comes before each replay of the plan, so no caller got a wrong
+            # tensor: the Vigil keeps its region when only a number of the
+            # forward changes, and the plan of that region holds the number
+            # of before.
+            returned = min(since_prepare[0] - 1 - follow.first, follow.every - 1)
+            if returned > 0:
+                log.error(
+                    "a sampled follow of %s found a replay that differs from the eager forward, so the results of up "
+                    "to %d calls before it can be wrong. The forward read state that the pins of the replay missed. "
+                    "That is a defect of Crucible: report it with the code of the forward (ReplayFollow)",
+                    type(model).__name__, returned)
             planned[0] = None
             dispatch.replay_drop(self._handle)
             if divergences_in_row[0] >= FOLLOW_DIVERGENCES_TO_EAGER:

@@ -1,0 +1,827 @@
+"""The Python state that a region replay skips: what a forward reads, what a watch sees, and what refuses a replay.
+
+A replay runs no Python of the forward (CrucibleNative.enable_region_replay).
+So each Python value that decides an op, a branch or a number of the forward
+must do one of two things: hold for the life of the plan, or make the plan
+stale when it changes.  A value that does neither would give a wrong tensor
+with no error.
+
+The state is found in two ways, and each checks the other:
+
+The walk (ReplayPins)
+    Before the forward that can build a plan, the walk starts at the classes of
+    the modules and follows each value that their code reads by a name: a
+    function, a class, a module, a dict, an object, a closure cell and a
+    default.  A dict and the __dict__ of an object take a dict watcher of
+    CPython, a class takes a type watcher, and a function takes a function
+    watcher.  A value with other state, such as a list or an object with
+    __slots__, has no watcher, and the walk keeps its name (UnwatchedState).
+
+The trace (ForwardTrace)
+    The forward that can build a plan runs under sys.monitoring.  The trace
+    keeps each code object that ran, each read of a tensor on the host that
+    runs no op of the dispatcher, and each call that gives another value at
+    each call.  A code object that ran and that the walk did not reach refuses
+    the region, so a gap of the walk is an error and no silent hole.  A value
+    with no watcher refuses the region only when code that ran reads its name.
+
+A write of the forward refuses the region too, because a replay does not run
+it.  The replay module watches the dicts across the forward, and the pins
+compare each global, each class attribute and each closure variable of the
+walk before the forward and after it (Binding).
+
+What none of them sees
+    - A replacement of the __dict__ of an object as a whole, which fires no
+      watcher for each kind of object.  A write into that __dict__ does.
+    - A new value of a closure cell after the forward that built the plan,
+      through nonlocal or in the function that owns the variable.
+    - A value with no watcher that code reads by a computed name, and a module
+      that code takes from sys.modules or imports by a computed name.
+    - State inside torch, numpy, the standard library or a C extension, a file,
+      and what another thread does for the forward.
+    The sampled follow covers these (ReplayFollow).
+"""
+
+from __future__ import annotations
+
+import collections
+import dis
+import enum
+import functools
+import inspect
+import logging
+import operator
+import os
+import re
+import sys
+import threading
+import types
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
+
+import torch
+
+if TYPE_CHECKING:
+    from torch import nn
+
+# The top packages whose Python state the walk does not follow: torch, numpy,
+# the builtins and the standard library.  A forward reads them, and no program
+# changes them while it runs.
+_LIBRARY_ROOTS = frozenset({"torch", "numpy", "builtins"}) | frozenset(sys.stdlib_module_names)
+
+# The methods and the functions that give the values, the memory or the address
+# of a tensor to Python and run no op of the dispatcher, so the scan of the
+# prepare cannot see them.  Tensor.item() runs an op, and the scan names it.
+HOST_READS = frozenset({"tolist", "numpy", "data_ptr", "storage", "untyped_storage", "_typed_storage",
+                        "__dlpack__", "to_dlpack", "_to_dlpack", "__array_interface__"})
+
+# The modules whose functions give another value at each call, and the module
+# of open().  torch.rand runs an op, and the scan of the prepare names it.
+_IMPURE_MODULES = frozenset({"random", "_random", "time", "secrets", "uuid", "io", "_io"})
+_IMPURE_PACKAGE = "numpy.random"
+# The methods of the classes of datetime that read the clock.
+_CLOCK_METHODS = frozenset({"now", "today", "utcnow"})
+# The names of the environment of the process.
+_ENVIRONMENT_NAMES = frozenset({"environ", "getenv", "urandom"})
+
+# The entries of the __dict__ of each module of torch, which the pins of the
+# module hold by themselves.
+_MODULE_FIELDS = frozenset(vars(torch.nn.Module()))
+
+# The tool ids of sys.monitoring that no tool of the standard library takes.
+_TOOL_IDS = (3, 4)
+
+_C_CALLABLES = (types.BuiltinFunctionType, types.MethodDescriptorType, types.MethodWrapperType,
+                types.WrapperDescriptorType, types.ClassMethodDescriptorType, types.GetSetDescriptorType,
+                types.MemberDescriptorType)
+_CALLABLES = (types.FunctionType, types.MethodType, types.BuiltinFunctionType, types.MethodDescriptorType,
+              types.MethodWrapperType, types.WrapperDescriptorType)
+# The objects of C that no code can change after they exist: the field of a
+# named tuple, the readers of the module operator, a compiled pattern and a
+# compiled function of torch.jit, whose ops go through the dispatcher.
+_FIXED_OBJECTS = (type(collections.namedtuple("_Pair", "field").field), operator.itemgetter, operator.attrgetter,
+                  operator.methodcaller, re.Pattern, torch.jit.ScriptFunction)
+
+# The flag of a class that the heap holds (Py_TPFLAGS_HEAPTYPE).  Each class of
+# a program is one.
+_HEAP_CLASS = 1 << 9
+
+# The classes of most constants, whose values the walk leaves at once.
+_PLAIN_CONSTANTS = frozenset({type(None), bool, int, float, str})
+
+# The opcodes that read or bind a name in the globals of a function.
+_GLOBAL_OPCODES = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS", "STORE_GLOBAL", "DELETE_GLOBAL",
+                             "STORE_NAME", "DELETE_NAME"})
+# The names of the functions and the fields that read a name from a text.
+_NAME_READERS = frozenset({"getattr", "hasattr", "vars", "globals", "attrgetter", "__dict__"})
+# The functions that import a module by a text.
+_MODULE_READERS = frozenset({"__import__", "import_module"})
+
+# The value of a name that a namespace does not bind, and of an empty cell.
+_ABSENT = object()
+
+
+class ReadKind(enum.Enum):
+    """Where code looks for a name."""
+
+    GLOBAL = "global"
+    ATTRIBUTE = "attribute"
+    CELL = "cell"
+    IMPORT = "import"
+
+
+class Read(NamedTuple):
+    """One name that a code object reads or binds outside of its own locals."""
+
+    kind: ReadKind
+    name: str
+
+
+class UnwatchedState(NamedTuple):
+    """One value with no watcher that a forward can read.
+
+    reader is the read that reaches it, or the code object of the function
+    whose default it is.  text names the value for a person.
+    """
+
+    reader: Read | types.CodeType
+    text: str
+
+
+class Binding(NamedTuple):
+    """The values of some names of a namespace before a forward, for the search of a write of the forward.
+
+    label names a name of the namespace for a person, with one place for the
+    name.  is_whole is True when values holds each name of the namespace, so a
+    name that the forward adds is a write too.
+    """
+
+    label: str
+    namespace: Mapping[str, Any]
+    values: dict[str, Any]
+    is_whole: bool
+
+    def written(self) -> str | None:
+        """The label of the first name with another value than before, or None.  Linear in the names."""
+        for name, value in self.values.items():
+            if self.namespace.get(name, _ABSENT) is not value:
+                return self.label.format(name)
+        if self.is_whole and len(self.namespace) != len(self.values):
+            # CPython keeps caches of a class, such as its annotations, in
+            # names with two underscores at each end.
+            added = [name for name in self.namespace if name not in self.values and not name.startswith("__")]
+            return self.label.format(added[0]) if added else None
+        return None
+
+
+def is_constant(value: Any) -> bool:
+    """True when value is an immutable constant: None, a number, a text, an enum member, a dtype, a device, a range,
+    a slice, a scalar of numpy, or a tuple or a frozenset of constants.  Linear in the items of a tuple, a frozenset
+    and a slice."""
+    if value is None or value is Ellipsis or value is NotImplemented:
+        return True
+    if isinstance(value, (bool, int, float, complex, str, bytes, enum.Enum, range, torch.dtype, torch.device,
+                          torch.layout, torch.memory_format)):
+        return True
+    if isinstance(value, slice):
+        return is_constant((value.start, value.stop, value.step))
+    if isinstance(value, (tuple, frozenset)):
+        return all(is_constant(item) for item in value)
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(value, numpy.generic)
+
+
+@functools.lru_cache(maxsize=8192)
+def reads_of(code: types.CodeType) -> frozenset[Read]:
+    """Each name that a code object reads or binds outside of its own locals.  Linear in its instructions.
+
+    The code of a nested function is another code object.  When the code reads
+    names from texts, as getattr does, each text constant that is a name counts
+    as an attribute, and as a global too when the code calls globals().  When
+    it imports by a text, each text constant that is a name of a module counts
+    as an import.
+    """
+    found = {Read(ReadKind.CELL, name) for name in code.co_freevars}
+    for instruction in dis.get_instructions(code):
+        if instruction.opname in _GLOBAL_OPCODES:
+            found.add(Read(ReadKind.GLOBAL, instruction.argval))
+        elif instruction.opname == "IMPORT_NAME":
+            found.add(Read(ReadKind.IMPORT, instruction.argval))
+        elif instruction.opcode in dis.hasname:
+            found.add(Read(ReadKind.ATTRIBUTE, instruction.argval))
+    names = {read.name for read in found}
+    texts = [text for text in code.co_consts if isinstance(text, str)]
+    if names & _NAME_READERS:
+        found.update(Read(ReadKind.ATTRIBUTE, text) for text in texts if text.isidentifier())
+    if "globals" in names:
+        found.update(Read(ReadKind.GLOBAL, text) for text in texts if text.isidentifier())
+    if names & _MODULE_READERS:
+        found.update(Read(ReadKind.IMPORT, text) for text in texts
+                     if all(part.isidentifier() for part in text.split(".")))
+    return frozenset(found)
+
+
+def nested_codes(code: types.CodeType) -> list[types.CodeType]:
+    """A code object and each code object nested in it, such as a lambda or a comprehension.  Linear in them."""
+    found = [code]
+    for constant in code.co_consts:
+        if inspect.iscode(constant):
+            found.extend(nested_codes(constant))
+    return found
+
+
+def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.ModuleType]:
+    """The loaded modules that an import of a name in code with the globals namespace can give.
+
+    The instruction of a relative import does not hold the package, so the
+    name counts in each parent package of the code.  Linear in the parts of
+    the name of the package.
+    """
+    package = namespace.get("__package__") or ""
+    parts = package.split(".") if isinstance(package, str) and package else []
+    parents = [".".join(parts[:count]) for count in range(1, len(parts) + 1)]
+    names = [name, name.partition(".")[0], *(f"{parent}.{name}" if name else parent for parent in parents)]
+    found = (sys.modules.get(candidate) for candidate in dict.fromkeys(names) if candidate)
+    return [module for module in found if module is not None]
+
+
+def _is_library(value: Any) -> bool:
+    """True when value is a module, a class or a function of torch, of numpy, of the builtins or of the standard
+    library.  An object is none of them, also when its class is."""
+    name = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", None)
+    return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
+
+
+def _directory_of(module: Any) -> str:
+    """The directory of a loaded module, with a separator at its end."""
+    return os.path.join(os.path.dirname(os.path.realpath(module.__file__)), "")
+
+
+_STANDARD_DIRECTORY = _directory_of(os)
+_VESSEL_DIRECTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "")
+# The files of the session that run beside a forward: its scope hooks and the
+# wrap of the forward.
+_VESSEL_FILES = frozenset(_VESSEL_DIRECTORY + name for name in ("crucible_native.py", "replay_pins.py"))
+
+
+@functools.cache
+def _is_library_file(name: str) -> bool:
+    """True when the file name of a code object names a file of torch, of numpy, of the standard library or of the
+    session.  The cache holds one entry for each file that ran."""
+    if name.startswith("<frozen "):
+        return True
+    path = os.path.realpath(name)
+    numpy = sys.modules.get("numpy")
+    packages = (_directory_of(torch), *(() if numpy is None else (_directory_of(numpy),)))
+    if path.startswith(packages) or path in _VESSEL_FILES:
+        return True
+    return path.startswith(_STANDARD_DIRECTORY) and "-packages" + os.sep not in path
+
+
+def is_library_code(code: types.CodeType) -> bool:
+    """True when a code object is code of torch, of numpy, of the standard library or of the session.  The file of the
+    code decides, because a code object holds no module."""
+    return _is_library_file(code.co_filename)
+
+
+def _is_generated(code: types.CodeType) -> bool:
+    """True when the standard library made a code object from a text: a method of a dataclass or the constructor of a
+    named tuple.  Such code names no file, and it only stores its arguments."""
+    return code.co_filename == "<string>" and (
+        code.co_qualname.startswith("__create_fn__.<locals>.") or "_tuple_new" in code.co_names)
+
+
+def _functions_of_class(cls: type) -> list[Any]:
+    """The Python functions that a class defines: its methods, the functions of its static and class methods, and the
+    accessors of its properties.  The function that makes the annotations of the class is none of them, because no
+    forward reads it.  Linear in the entries of the class dict."""
+    found: list[Any] = []
+    for name, value in vars(cls).items():
+        if name in ("__annotate__", "__annotate_func__"):
+            continue
+        if isinstance(value, (staticmethod, classmethod)):
+            found.append(value.__func__)
+        elif isinstance(value, property):
+            found.extend(accessor for accessor in (value.fget, value.fset, value.fdel) if accessor is not None)
+        elif isinstance(value, functools.cached_property):
+            found.append(value.func)
+        elif inspect.isfunction(value):
+            found.append(value)
+    return found
+
+
+def _has_only_dict_state(cls: type) -> bool:
+    """True when the __dict__ of an object of a class holds its whole state.
+
+    A class with __slots__ and a class of C with fields have a larger basic
+    size than object, and no watcher sees a write of a slot or of a field.
+    """
+    return cls is types.SimpleNamespace or (
+        cls.__basicsize__ == object.__basicsize__ and cls.__itemsize__ == 0 and cls.__dictoffset__ != 0)
+
+
+class ForwardTrace:
+    """What one forward ran, for the check of the pins (ReplayPins.refusal_of).
+
+    The trace is a context manager around the forward.  It takes a free tool
+    id of sys.monitoring, and it counts the events of its own thread only.
+
+    Attributes:
+        is_active: True when a tool id was free, so the trace saw the forward
+        codes: Each code object that ran
+        host_read: The first read of a tensor on the host with no op
+            (HOST_READS), or None
+        impure_call: The first call of a program to a function that gives
+            another value at each call, or None
+    """
+
+    __slots__ = ("is_active", "codes", "host_read", "impure_call", "_tool", "_thread")
+
+    def __init__(self) -> None:
+        """Make a trace of no forward."""
+        self.is_active = False
+        self.codes: set[types.CodeType] = set()
+        self.host_read: str | None = None
+        self.impure_call: str | None = None
+        self._tool: int | None = None
+        self._thread = 0
+
+    def __enter__(self) -> Self:
+        """Take a tool id and start the events, or stay inactive when each id is in use."""
+        monitoring = sys.monitoring
+        for tool in _TOOL_IDS:
+            try:
+                monitoring.use_tool_id(tool, "crucible replay")
+            except ValueError:
+                # Another tool, or the trace of another thread, holds the id.
+                continue
+            self._tool = tool
+            break
+        else:
+            return self
+        self._thread = threading.get_ident()
+        self.is_active = True
+        monitoring.register_callback(self._tool, monitoring.events.PY_START, self._on_start)
+        monitoring.register_callback(self._tool, monitoring.events.CALL, self._on_call)
+        monitoring.set_events(self._tool, monitoring.events.PY_START | monitoring.events.CALL)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """Stop the events and give the tool id back."""
+        if self._tool is None:
+            return
+        monitoring = sys.monitoring
+        monitoring.set_events(self._tool, 0)
+        monitoring.register_callback(self._tool, monitoring.events.PY_START, None)
+        monitoring.register_callback(self._tool, monitoring.events.CALL, None)
+        monitoring.free_tool_id(self._tool)
+        self._tool = None
+
+    def _on_start(self, code: types.CodeType, _offset: int) -> None:
+        """Keep the code object of a function that starts."""
+        if threading.get_ident() == self._thread:
+            self.codes.add(code)
+
+    def _on_call(self, code: types.CodeType, _offset: int, function: Any, first: Any) -> None:
+        """Keep the first host read and the first impure call."""
+        if threading.get_ident() != self._thread or not isinstance(function, _CALLABLES):
+            return
+        name = function.__name__
+        owner = getattr(function, "__self__", None)
+        if (self.host_read is None and name in HOST_READS
+                and (isinstance(first, torch.Tensor) or isinstance(owner, torch.Tensor))):
+            self.host_read = f"Tensor.{name}"
+        if self.impure_call is None and not is_library_code(code):
+            module = getattr(function, "__module__", None)
+            if module is None and owner is not None:
+                module = (owner if isinstance(owner, type) else type(owner)).__module__
+            if isinstance(module, str) and (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
+                                            or (module == "datetime" and name in _CLOCK_METHODS)):
+                self.impure_call = f"{module}.{name}"
+
+
+class _Holder(NamedTuple):
+    """A namespace that code reads by attribute names: the __dict__ of an object, of a class or of a module.
+
+    followed holds the names whose values the walk followed.  owner is the
+    dict to watch when the walked code reads a name of it, or None when the
+    walk watches the namespace in another way.
+    """
+
+    namespace: Mapping[str, Any]
+    place: str
+    followed: set[str]
+    owner: dict[str, Any] | None
+
+
+class _PinWalk:
+    """The walk from the classes of a module tree to each Python value that their code reads.
+
+    The walk has no record of the object that an attribute name belongs to, so
+    it reads each attribute name of the walked code in each namespace that it
+    reached.  So it can watch more than the forward reads, and it does not miss
+    a value that the forward reads by a name.  The walk ends, because it takes
+    each function and each class one time, and each value one time for each
+    read.  Linear in them.
+    """
+
+    def __init__(self, modules: list[nn.Module], places: dict[int, str]) -> None:
+        """Walk the classes of the modules and the state of each module, whose places have a name for a person."""
+        self.dicts: dict[int, dict] = {}
+        self.places: dict[int, str] = {}
+        self.types: dict[int, type] = {}
+        # The classes of the program among them, whose attributes a forward
+        # can write.
+        self.classes: list[type] = []
+        self.functions: dict[int, Any] = {}
+        self.codes: set[types.CodeType] = set()
+        # The globals of each function and the __dict__ of each module of
+        # Python, each with the names that the walked code reads.  A script
+        # that defines its model rebinds other globals in its loop, such as the
+        # loop variable, so a watch of such a dict reacts only to these names.
+        self.globals: dict[int, tuple[dict, set[str]]] = {}
+        # The ids of the __dict__ of each module of Python, which each
+        # attribute name of the walked code can read.
+        self.namespaces: set[int] = set()
+        # Each closure cell with its name and its content.
+        self.cells: list[tuple[str, types.CellType, Any]] = []
+        self.unwatched: list[UnwatchedState] = []
+        # Each attribute name that the walked code reads.
+        self.names: set[str] = set()
+        self._tree = {id(module) for module in modules}
+        self._pending: list[Any] = []
+        self._holders: list[_Holder] = []
+        self._held: set[int] = set()
+        self._seen: set[tuple[int, Read | types.CodeType]] = set()
+        for module in modules:
+            place = places[id(module)]
+            self._add_class(type(module))
+            self._holders.append(_Holder(module.__dict__, place, set(_MODULE_FIELDS), None))
+            for owner in (module._parameters, module._buffers):
+                for name, tensor in owner.items():
+                    if tensor is not None:
+                        self._hold_lazily(tensor, f"{place}.{name}")
+        while self._pending or self._follow_holders():
+            while self._pending:
+                self._walk_function(self._pending.pop())
+
+    def _add_class(self, cls: type) -> None:
+        """Watch a class and each class that it derives from, and walk their functions."""
+        for base in cls.__mro__:
+            if not base.__flags__ & _HEAP_CLASS or id(base) in self.types:
+                continue
+            self.types[id(base)] = base
+            if _is_library(base):
+                forward = base.__dict__.get("forward")
+                if forward is not None:
+                    self._pending.append(forward)
+                continue
+            self.classes.append(base)
+            self._pending.extend(_functions_of_class(base))
+            self._holders.append(_Holder(vars(base), base.__qualname__, set(), None))
+
+    def _follow_holders(self) -> bool:
+        """Follow each name of the walked code that a namespace binds and that the walk did not follow yet, and return
+        True when there was one."""
+        found = False
+        for holder in list(self._holders):
+            names = [name for name in holder.namespace if name in self.names and name not in holder.followed]
+            if names and holder.owner is not None:
+                self._watch(holder.owner, holder.place)
+            for name in sorted(names):
+                found = True
+                holder.followed.add(name)
+                self._follow(holder.namespace[name], Read(ReadKind.ATTRIBUTE, name), f"{holder.place}.{name}")
+        return found
+
+    def _hold(self, value: Any, namespace: Mapping[str, Any], place: str, owner: dict[str, Any] | None = None) -> None:
+        """Read the names of the walked code in the namespace of a value."""
+        if id(value) not in self._held:
+            self._held.add(id(value))
+            self._holders.append(_Holder(namespace, place, set(), owner))
+
+    def _hold_lazily(self, value: Any, place: str) -> None:
+        """Hold the __dict__ of a tensor or of a function, and watch it only when the walked code reads a name of it.
+        Most of them have no attribute of a program."""
+        if vars(value):
+            self._hold(value, vars(value), place, vars(value))
+
+    def _watch(self, owner: dict[str, Any], place: str) -> None:
+        """Watch each write of a dict."""
+        self.dicts.setdefault(id(owner), owner)
+        self.places.setdefault(id(owner), place)
+
+    def _follow(self, value: Any, reader: Read | types.CodeType, place: str) -> None:
+        """Follow a value that code reads: watch its state and walk its code, or keep it as unwatched."""
+        if type(value) in _PLAIN_CONSTANTS or id(value) in self._tree or (id(value), reader) in self._seen:
+            return
+        self._seen.add((id(value), reader))
+        if self._follow_code(value, reader, place):
+            return
+        cls = type(value)
+        self._add_class(cls)
+        if cls.__dictoffset__ != 0:
+            self._watch(vars(value), f"{place}.__dict__")
+            self._hold(value, vars(value), place)
+        if is_constant(value):
+            return
+        if isinstance(value, (tuple, frozenset)):
+            for item in value:
+                self._follow(item, reader, f"an item of {place}")
+        elif isinstance(value, dict):
+            self._watch(value, place)
+            if isinstance(value, collections.defaultdict):
+                self._follow(value.default_factory, reader, place)
+            for key, item in list(value.items()):
+                self._follow(item, reader, f"{place}[{key!r}]")
+        elif not _has_only_dict_state(cls):
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a value of the type {cls.__qualname__}"))
+
+    def _follow_code(self, value: Any, reader: Read | types.CodeType, place: str) -> bool:
+        """Follow a value that is code, a namespace of code or state of torch, and return True when it is one."""
+        if isinstance(value, torch.nn.Module):
+            # The pins hold the parameters, the training flag and the hooks of
+            # the modules of the tree only.
+            self.unwatched.append(UnwatchedState(reader, f"{place}, a module outside of the tree of the model"))
+        elif isinstance(value, torch.Tensor):
+            # The prepare binds the storage of a tensor, or it refuses the
+            # region.
+            self._hold_lazily(value, place)
+        elif inspect.ismodule(value):
+            if not _is_library(value):
+                self._hold(value, vars(value), place)
+                self.namespaces.add(id(vars(value)))
+                self.globals.setdefault(id(vars(value)), (vars(value), set()))
+        elif isinstance(value, type):
+            if not _is_library(value):
+                self._add_class(type(value))
+                self._add_class(value)
+        elif inspect.isfunction(value):
+            self._pending.append(value)
+        elif inspect.ismethod(value):
+            self._pending.append(value.__func__)
+            self._follow(value.__self__, reader, place)
+        elif isinstance(value, functools.partial):
+            for part in (value.func, value.args, value.keywords):
+                self._follow(part, reader, place)
+        elif isinstance(value, functools._lru_cache_wrapper):
+            # The memo holds results of the wrapped function only.
+            self._follow(value.__wrapped__, reader, place)
+        elif isinstance(value, (staticmethod, classmethod)):
+            self._follow(value.__func__, reader, place)
+        else:
+            # A logger changes no result, and the walk of the class takes the
+            # functions of a property.
+            return isinstance(value, (logging.Logger, property, functools.cached_property, *_C_CALLABLES,
+                                      *_FIXED_OBJECTS))
+        return True
+
+    def _walk_function(self, pending: Any) -> None:
+        """Walk a function and each function that it wraps: its names, its imports, its closure and its defaults."""
+        function = pending
+        while inspect.isfunction(function) and id(function) not in self.functions:
+            self.functions[id(function)] = function
+            codes = nested_codes(function.__code__)
+            self.codes.update(codes)
+            reads = sorted(frozenset().union(*(reads_of(code) for code in codes)),
+                           key=lambda read: (read.kind.value, read.name))
+            owner = function.__globals__
+            globals_ = [read for read in reads if read.kind is ReadKind.GLOBAL]
+            self.globals.setdefault(id(owner), (owner, set()))[1].update(read.name for read in globals_)
+            is_library = is_library_code(function.__code__)
+            if not is_library:
+                self.names.update(read.name for read in reads if read.kind is ReadKind.ATTRIBUTE)
+                for read in globals_:
+                    if read.name in owner:
+                        self._follow(owner[read.name], read, f"the global {read.name}")
+                self._follow_imports([read for read in reads if read.kind is ReadKind.IMPORT], owner)
+                for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
+                    self._follow(value, function.__code__, f"a default of {function.__qualname__}")
+                self._hold_lazily(function, function.__qualname__)
+            self._follow_cells(function, is_library)
+            function = getattr(function, "__wrapped__", None)
+
+    def _follow_imports(self, reads: list[Read], namespace: dict[str, Any]) -> None:
+        """Follow each module that the code of a function imports."""
+        for read in reads:
+            modules = _imported_modules(read.name, namespace)
+            if not modules:
+                self.unwatched.append(UnwatchedState(read, f"the module {read.name}, which no import loaded yet"))
+            for module in modules:
+                self._follow(module, read, module.__name__)
+
+    def _follow_cells(self, function: Any, is_library: bool) -> None:
+        """Follow the content of each closure cell.  A wrapper of a library, such as the one of torch.no_grad, holds
+        the function that it wraps, and its other state is state of the library."""
+        for name, cell in zip(function.__code__.co_freevars, function.__closure__ or (), strict=True):
+            place = f"the closure cell {name!r} of {function.__qualname__}"
+            read = Read(ReadKind.CELL, name)
+            try:
+                content = cell.cell_contents
+            except ValueError:
+                # An empty cell can take a value after the prepare.
+                self.unwatched.append(UnwatchedState(read, f"{place}, which is empty"))
+                continue
+            if not is_library:
+                self.cells.append((f"the closure variable {name}", cell, content))
+            if not is_library or inspect.isfunction(content):
+                self._follow(content, read, place)
+
+
+class ReplayPins:
+    """The Python state of a module that a replay skips, as it was at the prepare of its plan.
+
+    A replay runs no Python of the module, so each Python state that changes
+    the ops of its forward is pinned here and checked at each call:
+
+    - owners: each entry of _parameters, _buffers and _modules of each module
+      of the tree, with its object.  A replaced parameter, buffer or
+      submodule, by setattr or by a direct write of the dict, fails the
+      identity check.
+    - training: the training flag of each module, which dropout and batch
+      norm read.
+    - hooks: the forward hooks and pre-hooks of each submodule, and the global
+      ones.  A hook runs Python that a replay skips, so the pins hold only the
+      scope hooks of the session, which only label the record.  The hooks of
+      the root run around the wrap in Module.__call__, so they are no pin.
+
+    The replay module watches the dicts that hold this state (dicts): the
+    __dict__ of each module, which holds its training flag, its _parameters,
+    _buffers and _modules, the hook dicts of each submodule, the global hook
+    dicts, and each dict and each __dict__ of an object that the walk reached
+    (_PinWalk), such as the config object of a model.  It also watches each
+    globals dict and each __dict__ of a module of Python for the names that
+    the walked code reads (globals: each dict with its names), each walked
+    class (types), and each walked function for a change of its code or its
+    defaults (functions).  So a changed number of a config object, a rebound
+    global, a changed class attribute or new defaults make the plan stale.  A
+    write of another global, such as the loop variable of a script, leaves the
+    plan live.  A write to any watched state makes the plan stale, so a call
+    checks one epoch and walks no module.
+    refusal_of() names what a traced forward did that a replay cannot keep,
+    and the wrap refuses the module.  refusal() stays the oracle of the tests.
+    The C entries check the rest: the storage and the layout of each tensor,
+    grad mode, inference mode and autocast.  Linear in the modules of the tree
+    and in the values, the functions and the classes of the walk.
+    """
+
+    __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
+                 "functions", "codes", "unwatched", "bindings", "cells")
+
+    def __init__(self, model: nn.Module, session_hooks: frozenset[int]) -> None:
+        """Pin the state of model, with the ids of the scope hooks that the session owns."""
+        self.owners: list[tuple[dict, str, Any]] = []
+        # The count of the entries of each owner dict, so an added entry, such
+        # as a layer appended to a Sequential, fails the check too.
+        self.sizes: list[tuple[dict, int]] = []
+        self.modules: list[nn.Module] = []
+        self.hooks: list[tuple[dict, frozenset[int]]] = []
+        # The parameters and the buffers, each tensor one time, in the order
+        # of the walk.  A parameter that two modules share is one tensor.
+        self.bound: list[torch.Tensor] = []
+        seen: set[int] = set()
+        for module in model.modules():
+            self.modules.append(module)
+            for owner in (module._parameters, module._buffers, module._modules):
+                self.sizes.append((owner, len(owner)))
+            for owner in (module._parameters, module._buffers):
+                for name, tensor in owner.items():
+                    self.owners.append((owner, name, tensor))
+                    if tensor is not None and id(tensor) not in seen:
+                        seen.add(id(tensor))
+                        self.bound.append(tensor)
+            for name, child in module._modules.items():
+                self.owners.append((module._modules, name, child))
+            if module is not model:
+                for hooks in (module._forward_hooks, module._forward_pre_hooks):
+                    self.hooks.append((hooks, frozenset(hooks.keys()) & session_hooks))
+        self.training = tuple(module.training for module in self.modules)
+        globals_ = torch.nn.modules.module
+        watched: dict[int, dict] = {}
+        # The name of each watched dict, such as "layers.2._parameters", for
+        # the error of a forward that writes one (owner_name).
+        self.names: dict[int, str] = {}
+        places: dict[int, str] = {}
+        for prefix, module in model.named_modules():
+            path = prefix or type(module).__name__
+            places[id(module)] = path
+            for field, owner in (("__dict__", module.__dict__), ("_parameters", module._parameters),
+                                 ("_buffers", module._buffers), ("_modules", module._modules),
+                                 ("_forward_hooks", module._forward_hooks),
+                                 ("_forward_pre_hooks", module._forward_pre_hooks)):
+                self.names.setdefault(id(owner), f"{path}.{field}")
+            for owner in (module.__dict__, module._parameters, module._buffers, module._modules):
+                watched.setdefault(id(owner), owner)
+        for hooks, _ in self.hooks:
+            watched.setdefault(id(hooks), hooks)
+        for field in ("_global_forward_hooks", "_global_forward_pre_hooks", "_global_forward_hooks_always_called"):
+            hooks = getattr(globals_, field)
+            watched.setdefault(id(hooks), hooks)
+            self.names.setdefault(id(hooks), f"torch.nn.modules.module.{field}")
+        self._take(_PinWalk(self.modules, places), watched)
+
+    def _take(self, walk: _PinWalk, watched: dict[int, dict]) -> None:
+        """Keep what the walk found: the state to watch beside the watched dicts, and the values before the forward."""
+        for key, owner in walk.dicts.items():
+            watched.setdefault(key, owner)
+            self.names.setdefault(key, walk.places[key])
+        self.dicts: tuple[dict, ...] = tuple(watched.values())
+        self.globals: tuple[tuple[dict, frozenset[str]], ...] = tuple(
+            (owner, frozenset(names | walk.names if key in walk.namespaces else names))
+            for key, (owner, names) in walk.globals.items())
+        self.types: tuple[type, ...] = tuple(walk.types.values())
+        # Each walked function: a change of its code, its defaults or its
+        # keyword defaults makes the plan stale through the function watch.
+        self.functions: tuple[Any, ...] = tuple(walk.functions.values())
+        # Each code object that the walk reached, and each value that it found
+        # with no watcher (refusal_of).
+        self.codes: frozenset[types.CodeType] = frozenset(walk.codes)
+        self.unwatched: tuple[UnwatchedState, ...] = tuple(walk.unwatched)
+        self.bindings: tuple[Binding, ...] = (
+            *(Binding("the global {}", owner, {name: owner.get(name, _ABSENT) for name in sorted(names)}, False)
+              for owner, names in self.globals),
+            *(Binding(cls.__qualname__ + ".{}", vars(cls), dict(vars(cls)), True) for cls in walk.classes))
+        self.cells: tuple[tuple[str, types.CellType, Any], ...] = tuple(walk.cells)
+
+    def owner_name(self, owner: dict) -> str:
+        """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
+        return self.names.get(id(owner), "a pinned dict")
+
+    @staticmethod
+    def has_foreign_hooks(model: nn.Module, session_hooks: frozenset[int]) -> bool:
+        """True when a submodule of model, or the global table, holds a forward hook that the session does not own."""
+        globals_ = torch.nn.modules.module
+        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
+                or globals_._global_forward_hooks_always_called):
+            return True
+        for module in model.modules():
+            if module is model:
+                continue
+            for hooks in (module._forward_hooks, module._forward_pre_hooks):
+                if not set(hooks.keys()) <= session_hooks:
+                    return True
+        return False
+
+    def written(self) -> str | None:
+        """The name of the first global, class attribute or closure variable that has another value than at the pin, or
+        None.  Linear in them."""
+        for binding in self.bindings:
+            name = binding.written()
+            if name is not None:
+                return name
+        for name, cell, content in self.cells:
+            try:
+                is_same = cell.cell_contents is content
+            except ValueError:
+                is_same = False
+            if not is_same:
+                return name
+        return None
+
+    def refusal_of(self, trace: ForwardTrace) -> str | None:
+        """What the traced forward did that a replay cannot keep, as the rest of a sentence that starts with the
+        forward, or None when the pins hold each value that it read.  Linear in the instructions of the code that
+        ran, in the values with no watcher and in the bindings."""
+        if not trace.is_active:
+            return "ran with no trace, because other tools hold each free tool id of sys.monitoring"
+        if trace.host_read is not None:
+            return f"reads the value or the address of a tensor on the host with {trace.host_read}"
+        if trace.impure_call is not None:
+            return f"calls {trace.impure_call}, which gives another value at each call"
+        name = self.written()
+        if name is not None:
+            return f"writes {name}, which a replay does not run"
+        ran = sorted((code for code in trace.codes if not is_library_code(code) and not _is_generated(code)),
+                     key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
+        readers: set[Read | types.CodeType] = set(ran)
+        for code in ran:
+            if code not in self.codes:
+                place = f"{code.co_qualname} ({os.path.basename(code.co_filename)}:{code.co_firstlineno})"
+                return f"runs {place}, which the walk of its Python state did not reach"
+            readers |= reads_of(code)
+        if any(isinstance(reader, Read) and reader.name in _ENVIRONMENT_NAMES for reader in readers):
+            return "reads the environment of the process"
+        for state in self.unwatched:
+            if state.reader in readers:
+                return f"reads {state.text}, which no watch of a replay sees"
+        return None
+
+    def refusal(self) -> str | None:
+        """The name of the first pin that the module no longer holds, or None when each holds."""
+        for owner, size in self.sizes:
+            if len(owner) != size:
+                return "owners"
+        for owner, name, value in self.owners:
+            if owner.get(name) is not value:
+                return "owners"
+        for module, training in zip(self.modules, self.training, strict=True):
+            if module.training is not training:
+                return "training"
+        for hooks, keys in self.hooks:
+            if hooks.keys() != keys:
+                return "hooks"
+        globals_ = torch.nn.modules.module
+        if (globals_._global_forward_hooks or globals_._global_forward_pre_hooks
+                or globals_._global_forward_hooks_always_called):
+            return "hooks"
+        return None

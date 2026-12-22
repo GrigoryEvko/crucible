@@ -25,10 +25,33 @@ covers the rest (ReplayFollow):
                   call STALE when it changes, through the type watch
     closure       a forward that reads a list from a closure cell refuses with
                   a ReplayContractError that names the cell
-    foreign       a forward that reads an attribute of a foreign object, which
-                  no watch sees.  A change of it reaches a divergent follow
-                  within every calls, and each result after the divergence is
-                  the eager result
+    foreign       a forward that branches on an attribute of an object that is
+                  no module makes the next call STALE at each change of the
+                  attribute, with the eager result of the new value
+    host read     a forward that reads its argument with tolist(), through
+                  numpy or with data_ptr() refuses with a ReplayContractError
+                  that names the read.  Such a read runs no op, so only the
+                  trace of the forward sees it
+    impure call   a forward that calls random.random() or time.time() refuses
+                  the same way
+    no watcher    a forward that reads a list of its config object, a config
+                  object with __slots__, a global list or a module outside of
+                  the tree refuses with an error that names the value
+    missed code   a forward that calls a function by a computed name refuses,
+                  because the walk did not reach the code that ran
+    replays       a config object whose list the forward does not read, a list
+                  of the script with the name of an attribute, a function with
+                  a memo, a named tuple, an enumeration, a function of
+                  torch.jit.script, a call of super() and a global that an
+                  earlier call set replay
+    write         a forward that changes a global, a class attribute, a global
+                  of another module, a closure variable or an entry of a
+                  global dict refuses, because a replay does not run the write
+    gap           a closure variable that other code binds through nonlocal is
+                  a known gap of the pins.  A follow sees the change within
+                  every calls and logs an error that calls it a defect, and
+                  each result after it is the eager result
+    warning       the first plan of a session writes one warning to the log
     eager after   when each follow diverges, the third divergence in a row
                   sets the module eager for the rest of the session
     number        a forward with Python numbers (x * 2.5 + 1 > 0.5) replays,
@@ -65,13 +88,19 @@ covers the rest (ReplayFollow):
                   a call with a number, by position or by keyword, runs
                   eagerly with that number, and a call with the default
                   replays again
-    foreign number
-                  a Python number of a foreign object.  The guard of the Vigil
-                  reads no value of a data slot, so the Vigil keeps its region
-                  when the number changes, and each new plan holds the old
-                  number.  A follow sees the change within every calls, each
-                  result after it is eager, and the third divergence in a row
-                  sets the module eager
+    number of a config
+                  a Python number that a forward reads from a global object, a
+                  dataclass, a dict, a dict in a dict, a config object that a
+                  new one replaces, a global dict, an object in a closure
+                  cell, an attribute of a parameter, an attribute of a function
+                  or a module that only the forward imports.
+                  A change makes the next call STALE, and each of the
+                  64 calls after it gives the eager result of the new number.
+                  The guard of the Vigil reads no value of a data slot, so the
+                  Vigil keeps its region, and each new plan holds the number
+                  of before.  Its first follow diverges before a replay of the
+                  plan returns, and the third one in a row sets the module
+                  eager
     schedule    ReplayFollow(first=2, every=4) follows the calls 0, 1, 4, 8,
                   and the session counts each follow.  ReplayFollow refuses 0
 
@@ -98,6 +127,11 @@ VESSEL_DIRECTORY = Path(__file__).resolve().parent
 
 # The most seconds of a child.
 CHILD_SECONDS = 600
+
+# numpy starts one thread of its OpenBLAS for each core at the import, and the
+# threads spin before they sleep.  No case calls OpenBLAS from numpy, and the
+# spin costs two times the instructions of the case, so a child gets one thread.
+CHILD_ENVIRONMENT = {"OPENBLAS_NUM_THREADS": "1"}
 
 PRELUDE = """
 import sys
@@ -253,23 +287,115 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
-FOREIGN = PRELUDE + """
-class Holder:
-    pass
-
-holder = Holder()
-holder.use_relu = True
+# The refusal of what only the trace of the forward and the walk of its state
+# see.  {setup} builds the state, {body} is the forward, and {text} stands in
+# the error.
+STATE_REFUSAL = PRELUDE + """
+import dataclasses
+import random
+import time
+import numpy
 
 class Net(Linear):
-    def forward(self, x):
-        return self.lin(x).relu() if holder.use_relu else self.lin(x).sigmoid()
+    def __init__(self, config=None):
+        super().__init__()
+        self.config = config
 
-model = Net().eval()
+    def forward(self, x):
+{body}
+
+{setup}
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    error = refusal_of(ctx, model.eval(), inputs)
+    print(f"the wrap refuses: {{error is not None and {text!r} in str(error)}} {{error}}", flush=True)
+    print(f"no replay ran: {{done(ctx) == 0}}", flush=True)
+    with torch.no_grad():
+        model(inputs)
+    print(f"the next call runs eagerly: {{done(ctx) == 0}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+STATE_REFUSAL_LINES = ("the wrap refuses: True", "no replay ran: True", "the next call runs eagerly: True")
+
+
+def state_refusal(body: str, text: str, setup: str = "model = Net()") -> tuple[str, tuple[str, ...]]:
+    """The case of a forward with a body that the wrap must refuse with a text in its error."""
+    lines = "".join(f"        {line}\n" for line in body.splitlines())
+    return STATE_REFUSAL.format(body=lines, text=text, setup=setup), STATE_REFUSAL_LINES
+
+
+# A forward that the wrap must not refuse, although a value with no watcher is
+# near it.
+STATE_REPLAY = PRELUDE + """
+import functools
+import types
+
+class Net(Linear):
+    def __init__(self, config=None):
+        super().__init__()
+        self.config = config
+
+    def forward(self, x):
+{body}
+
+{setup}
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {{wrap_and_verify(ctx, model.eval(), inputs)}}", flush=True)
+    before = done(ctx)
+    with torch.no_grad():
+        model(inputs)
+    print(f"the outcome is DONE: {{done(ctx) == before + 1}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
+def state_replay(body: str, setup: str) -> tuple[str, tuple[str, ...]]:
+    """The case of a forward with a body that the wrap must replay."""
+    lines = "".join(f"        {line}\n" for line in body.splitlines())
+    return STATE_REPLAY.format(body=lines, setup=setup), ("the session replays: True", "the outcome is DONE: True")
+
+
+# A closure variable that other code binds is a known gap of the pins: the
+# cell has no watcher, and its content is a constant.
+GAP = PRELUDE + """
+import logging
+
+class Records(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.found = []
+
+    def emit(self, record):
+        self.found.append((record.levelname, record.getMessage()))
+
+records = Records()
+logging.getLogger("crucible_native").addHandler(records)
+
+def make():
+    use_relu = True
+
+    class Net(Linear):
+        def forward(self, x):
+            return self.lin(x).relu() if use_relu else self.lin(x).sigmoid()
+
+    def flip():
+        nonlocal use_relu
+        use_relu = False
+
+    return Net().eval(), flip
+
+model, flip = make()
 inputs = torch.randn(8, 16)
 follow = ReplayFollow(first=2, every=4)
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs, follow)
-    holder.use_relu = False
+    warnings = [text for level, text in records.found if level == "WARNING" and "return replays" in text]
+    print(f"the first plan warns one time: {len(warnings) == 1 and 'wrong tensor' in warnings[0]}", flush=True)
+    with torch.no_grad():
+        model(inputs)
+    flip()
     with ctx.unrecorded(), torch.no_grad():
         eager = model.lin(inputs).sigmoid()
     seen_at = None
@@ -286,6 +412,8 @@ with CrucibleNative() as ctx:
     print(f"a follow sees the change within every calls: {seen_at is not None and seen_at < follow.every}",
           flush=True)
     print(f"each result after the divergence is eager: {is_each_eager_after}", flush=True)
+    errors = [text for level, text in records.found if level == "ERROR" and "defect" in text]
+    print(f"the follow reports a defect: {len(errors) == 1}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -355,6 +483,21 @@ print("the child ended", flush=True)
 
 STATE_CHANGE_LINES = ("each change is STALE: True", "each call after a change gives the eager result of the state: True",
                       "the session replays again after each change: True")
+
+FOREIGN = STATE_CHANGE.format(setup='''
+class Holder:
+    pass
+
+holder = Holder()
+holder.choice = 0
+
+def choice():
+    return holder.choice
+
+class Net(Linear):
+    def forward(self, x):
+        return activate(self.lin(x), holder.choice)
+''', change="holder.choice += 1")
 
 MODULE_ATTRIBUTE = STATE_CHANGE.format(setup='''
 config = types.ModuleType("config")
@@ -524,46 +667,81 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
-# A Python number of a foreign object.  The guard of the Vigil reads the tag of
-# a data slot but not its value, so the Vigil keeps its region when the number
-# changes, and each plan holds the recorded number.  Each follow diverges.
-FOREIGN_NUMBER = PRELUDE + """
+# A Python number that a forward reads from {setup}, and that {change} sets from
+# 2 to 3.  The schedule of the follow is the preset one, so its next follow is
+# far away, and only the watch can see the change.  The guard of the Vigil
+# reads the tag of a data slot but not its value, so the Vigil keeps its region
+# when the number changes, and each new plan holds the recorded number.
+NUMBER_CHANGE = PRELUDE + """
+import dataclasses
+
+@dataclasses.dataclass
+class Config:
+    scale: float = 2.0
+    inner: dict = dataclasses.field(default_factory=lambda: {{"scale": 2.0}})
+
 class Holder:
-    pass
+    def __init__(self):
+        self.scale = 2.0
 
-holder = Holder()
-holder.scale = 2.0
+{setup}
 
-class Net(Linear):
-    def forward(self, x):
-        return self.lin(x) * holder.scale
-
-model = Net().eval()
+model = model.eval()
 inputs = torch.randn(8, 16)
-follow = ReplayFollow(first=2, every=4)
 with CrucibleNative() as ctx:
-    wrap_and_verify(ctx, model, inputs, follow)
-    holder.scale = 3.0
+    wrap_and_verify(ctx, model, inputs)
+    before = done(ctx)
+    with torch.no_grad():
+        model(inputs)
+    print(f"the session replays: {{done(ctx) == before + 1}}", flush=True)
+    stale_before = stale(ctx)
+    {change}
     with ctx.unrecorded(), torch.no_grad():
         eager = model.lin(inputs) * 3.0
-    seen_at = None
-    is_each_eager_after = True
+    wrong = 0
     for call in range(64):
-        divergences = ctx.replay_counts()["follow_divergences"]
         with torch.no_grad():
             result = model(inputs)
-        if seen_at is None and ctx.replay_counts()["follow_divergences"] > divergences:
-            seen_at = call
-        elif seen_at is not None:
-            with ctx.unrecorded():
-                is_each_eager_after = is_each_eager_after and torch.equal(result, eager)
-    print(f"a follow sees the change within every calls: {seen_at is not None and seen_at < follow.every}",
-          flush=True)
-    print(f"each result after the divergence is eager: {is_each_eager_after}", flush=True)
-    print(f"the module runs eagerly after three divergences: {ctx.replay_counts()['follow_divergences'] == 3}",
-          flush=True)
+        if call == 0:
+            print(f"the change is STALE: {{stale(ctx) == stale_before + 1}}", flush=True)
+        with ctx.unrecorded():
+            wrong += not torch.equal(result, eager)
+    print(f"no call after the change is wrong: {{wrong == 0}} {{wrong}}", flush=True)
 print("the child ended", flush=True)
 """
+
+NUMBER_CHANGE_LINES = ("the session replays: True", "the change is STALE: True",
+                       "no call after the change is wrong: True")
+
+
+# A module of the program that only the forward imports.
+SETTINGS = ("import types\nsys.modules['settings'] = types.ModuleType('settings')\n"
+            "sys.modules['settings'].scale = 2.0")
+
+
+def number_change(read: str, change: str, state: str = "None", before: str = "", after: str = "",
+                  first: str = "pass") -> tuple[str, tuple[str, ...]]:
+    """The case of a forward that multiplies by the number that read gives, and of a change of that number.
+
+    state is the value of self.config, which the caller of the constructor gives.  before runs before the class of
+    the module, and after runs after the model exists.  first is the first statement of the forward.
+    """
+    setup = (f"{before}\nclass Net(Linear):\n    def __init__(self, config):\n        super().__init__()\n"
+             f"        self.config = config\n\n    def forward(self, x):\n        {first}\n"
+             f"        return self.lin(x) * {read}\n\nmodel = Net({state})\n{after}")
+    return NUMBER_CHANGE.format(setup=setup, change=change), NUMBER_CHANGE_LINES
+
+
+CLOSURE_OBJECT = NUMBER_CHANGE.format(setup="""
+def make(held):
+    class Net(Linear):
+        def forward(self, x):
+            return self.lin(x) * held.scale
+    return Net()
+
+holder = Holder()
+model = make(holder)
+""", change="holder.scale = 3.0")
 
 # A follow that diverges in each call, as when a replay gives other bits than
 # the eager forward with each prepare.  same_bits of crucible_native gives
@@ -636,8 +814,70 @@ CASES = {
                         "the call gives the eager result: True")),
     "class": (CLASS, ("the changed class attribute is STALE: True", "the call gives the eager result: True")),
     "closure": (CLOSURE, ("the prepare refuses: True", "no replay ran: True")),
-    "foreign": (FOREIGN, ("a follow sees the change within every calls: True",
-                          "each result after the divergence is eager: True")),
+    "foreign": (FOREIGN, STATE_CHANGE_LINES),
+    "host read tolist": state_refusal("return self.lin(x) if x.tolist()[0][0] > 0 else -self.lin(x)",
+                                      "Tensor.tolist"),
+    "host read numpy": state_refusal("return self.lin(x) * float(numpy.asarray(x)[0, 0])", "Tensor.numpy"),
+    "host read data_ptr": state_refusal("return self.lin(x) if x.data_ptr() else -self.lin(x)", "Tensor.data_ptr"),
+    "impure random": state_refusal("return self.lin(x) * random.random()", "random.random"),
+    "impure time": state_refusal("return self.lin(x) * time.time()", "time.time"),
+    "list of a config": state_refusal(
+        "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type list",
+        "class Config:\n    def __init__(self):\n        self.sizes = [2.0]\n\nmodel = Net(Config())"),
+    "slots": state_refusal(
+        "return self.lin(x) * self.config.scale", "Net.config, a value of the type Config",
+        "@dataclasses.dataclass(slots=True)\nclass Config:\n    scale: float = 2.0\n\nmodel = Net(Config())"),
+    "global list": state_refusal("return self.lin(x) * SIZES[0]", "the global SIZES, a value of the type list",
+                                 "SIZES = [2.0]\nmodel = Net()"),
+    "module outside of the tree": state_refusal(
+        "return self.config['drop'](self.lin(x))", "a module outside of the tree",
+        "model = Net({'drop': nn.Dropout(0.5).eval()})"),
+    "code that the walk misses": state_refusal(
+        "return getattr(self.config, 'ACTIVATE'.lower())(self.lin(x))",
+        "which the walk of its Python state did not reach",
+        "class Config:\n    pass\n\ndef make():\n    return lambda y: y.relu()\n\nconfig = Config()\n"
+        "config.activate = make()\nmodel = Net(config)"),
+    "unread list": state_replay("return self.lin(x) * self.config.scale",
+                                "model = Net(types.SimpleNamespace(scale=2.0, sizes=[1, 2]))"),
+    "list of the script": state_replay("return self.lin(x) * self.config.sizes[0]",
+                                       "sizes = [1, 2]\nmodel = Net(types.SimpleNamespace(sizes=(2.0, 3.0)))"),
+    "memo of a function": state_replay(
+        "return self.lin(x) * scale_of(2)",
+        "@functools.lru_cache\ndef scale_of(power):\n    return 2.0 ** power\n\nmodel = Net()"),
+    "named tuple": state_replay(
+        "pair = Pair(self.lin(x), 3.0)\nreturn pair.value * pair.factor",
+        "import typing\n\nclass Pair(typing.NamedTuple):\n    value: object\n    factor: float\n\nmodel = Net()"),
+    "enumeration": state_replay(
+        "return self.lin(x) * 2.0 if self.config.mode is Mode.DOUBLE else self.lin(x)",
+        "import enum\n\nclass Mode(enum.Enum):\n    DOUBLE = 1\n\n"
+        "model = Net(types.SimpleNamespace(mode=Mode.DOUBLE))"),
+    "script function": state_replay(
+        "return double(self.lin(x))",
+        "@torch.jit.script\ndef double(x):\n    return x * 2.0\n\nmodel = Net()"),
+    "super": state_replay(
+        "return super().forward(x) * self.scale",
+        "class Base(Linear):\n    def forward(self, x):\n        return self.lin(x)\n\n"
+        "class Net(Base):\n    forward = Net.forward\n    scale = 2.0\n\n"
+        "Net.forward = types.FunctionType(Net.forward.__code__, globals(), 'forward', None,\n"
+        "                                 (types.CellType(Net),))\nmodel = Net()"),
+    "lazy global": state_replay(
+        "global SCALE\nif SCALE is None:\n    SCALE = 2.0\nreturn self.lin(x) * SCALE", "SCALE = None\nmodel = Net()"),
+    "write of a global": state_refusal("global STEP\nSTEP += 1\nreturn self.lin(x)", "writes the global STEP",
+                                       "STEP = 1000\nmodel = Net()"),
+    "write of a class": state_refusal("Net.calls += 1\nreturn self.lin(x) * Net.calls", "writes Net.calls",
+                                      "Net.calls = 1000\nmodel = Net()"),
+    "write of a module": state_refusal(
+        "config.calls += 1\nreturn self.lin(x) * config.calls", "writes the global calls",
+        "import types\nconfig = types.ModuleType('config')\nconfig.calls = 1000\nmodel = Net()"),
+    "write of a closure variable": state_refusal(
+        "return self.lin(x)", "writes the closure variable count",
+        "def make():\n    count = 0\n    class Counting(Net):\n        def forward(self, x):\n"
+        "            nonlocal count\n            count += 1\n            return self.lin(x) * count\n"
+        "    return Counting()\n\nmodel = make()"),
+    "write of a counter": state_refusal("COUNTS['calls'] += 1\nreturn self.lin(x) * 2.0", "wrote the global COUNTS",
+                                        "COUNTS = {'calls': 0}\nmodel = Net()"),
+    "gap": (GAP, ("the first plan warns one time: True", "a follow sees the change within every calls: True",
+                  "each result after the divergence is eager: True", "the follow reports a defect: True")),
     "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True")),
     "number": (NUMBER, ("the session replays: True", "the outcome is DONE: True",
                         "the replay gives the bits of eager: True")),
@@ -656,9 +896,26 @@ CASES = {
                    ("the prepare refuses: True", "no replay ran: True")),
     "arguments": (ARGUMENTS, ("the session replays: True", "no call with a number replays: True",
                               "the default call replays: True", "each call gives the result of its number: True")),
-    "foreign number": (FOREIGN_NUMBER, ("a follow sees the change within every calls: True",
-                                        "each result after the divergence is eager: True",
-                                        "the module runs eagerly after three divergences: True")),
+    "number of a global object": number_change("holder.scale", "holder.scale = 3.0", before="holder = Holder()"),
+    "number of a dataclass": number_change("self.config.scale", "model.config.scale = 3.0", "Config()"),
+    "number of a dict": number_change("self.config['scale']", "model.config['scale'] = 3.0", "{'scale': 2.0}"),
+    "number of an inner dict": number_change("self.config.inner['scale']", "model.config.inner['scale'] = 3.0",
+                                             "Config()"),
+    "replaced config": number_change("self.config.scale", "model.config = Config(3.0)", "Config()"),
+    "number of a global dict": number_change("COUNTS['scale']", "COUNTS['scale'] = 3.0",
+                                             before="COUNTS = {'scale': 2.0}"),
+    "number of a closure object": (CLOSURE_OBJECT, NUMBER_CHANGE_LINES),
+    "number of a parameter": number_change("self.lin.weight.scale", "model.lin.weight.scale = 3.0",
+                                           after="model.lin.weight.scale = 2.0"),
+    "number of a function": number_change("scaled.factor", "scaled.factor = 3.0",
+                                          before="def scaled():\n    pass\n\nscaled.factor = 2.0"),
+    "number of an import": number_change("settings.scale", "sys.modules['settings'].scale = 3.0",
+                                         before=SETTINGS, first="import settings"),
+    "number of a from import": number_change("scale", "sys.modules['settings'].scale = 3.0", before=SETTINGS,
+                                              first="from settings import scale"),
+    "number of a named import": number_change("importlib.import_module('settings').scale",
+                                              "sys.modules['settings'].scale = 3.0",
+                                              before=SETTINGS + "\nimport importlib"),
     "schedule": (SCHEDULE, ("the schedule follows 0, 1, 4 and 8: True", "ReplayFollow refuses 0: True",
                             "the session counts each follow: True")),
 }
@@ -668,8 +925,8 @@ def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
     """Run CODE in a child interpreter with the vessel directory, and give its result, or None after a timeout."""
     try:
         return subprocess.run([sys.executable, "-E", "-B", "-c", code, str(VESSEL_DIRECTORY)],
-                              env=dict(os.environ), capture_output=True, text=True, timeout=CHILD_SECONDS,
-                              check=False)
+                              env=os.environ | CHILD_ENVIRONMENT, capture_output=True, text=True,
+                              timeout=CHILD_SECONDS, check=False)
     except subprocess.TimeoutExpired:
         return None
 
