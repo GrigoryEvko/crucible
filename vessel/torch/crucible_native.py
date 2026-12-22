@@ -606,7 +606,8 @@ class ReplayOutcome(enum.IntEnum):
     PHASE = 6
     # No plan of the Vigil is the plan of its active region.
     STALE = 7
-    # Inference mode or the autocast of a device differs from the prepare.
+    # Inference mode, the default element type or the autocast of a device
+    # differs from the prepare.
     DISPATCH_STATE = 8
     # Two tensors of the call hold the storage of one external slot.
     AMBIGUOUS = 9
@@ -2350,11 +2351,11 @@ class _DispatchLib:
 
         The Vigil followed the last forward eagerly, so each external slot of
         its region holds the storage of that forward.  The module watches the
-        dicts, the globals, the types and the functions of pins.  Each outcome
-        other than DONE leaves the
-        handle with no plan and no watch.  The name is the refused op of an
-        outcome of CONTRACT_OUTCOMES, such as "aten::_local_scalar_dense", and
-        None for each other outcome.
+        dicts, the globals, the types and the functions of pins, and each
+        replay compares the references of its cells and its objects.  Each
+        outcome other than DONE leaves the handle with no plan and no watch.
+        The name is the refused op of an outcome of CONTRACT_OUTCOMES, such as
+        "aten::_local_scalar_dense", and None for each other outcome.
 
         Raises:
             RuntimeError: If PyTorch raised an error in the build of the plan
@@ -2362,8 +2363,7 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name = module.prepare(handle, pins.dicts, pins.globals, pins.types, pins.functions,
-                                        tuple(pins.bound), args)
+            code, name = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise
@@ -2874,9 +2874,11 @@ class CrucibleNative:
            of the pins.  The first plan of a session writes a warning to the
            log, which says what a replay skips.
         2. With a plan, the call goes to the replay module, which checks the
-           epoch of the watched dicts and types, the plan key, the storage and
-           the layout of each tensor, grad mode, inference mode and autocast,
-           and gives the output tensor.  A call that the schedule of follow
+           epoch of the watched dicts and types, the content of each closure
+           cell, the class and the __dict__ of each object, the plan key, the
+           storage and the layout of each tensor, grad mode, inference mode,
+           the default element type and autocast, and gives the output
+           tensor.  A call that the schedule of follow
            names runs as a follow: a replay, then an eager forward that must
            run one iteration of the region and give the same bits.  A follow
            that diverges drops the plan, so no replay result returns until

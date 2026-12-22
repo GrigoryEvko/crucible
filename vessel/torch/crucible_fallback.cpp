@@ -30,6 +30,7 @@
 
 #include <c10/core/CPUAllocator.h>
 #include <c10/core/CrucibleState.h>
+#include <c10/core/DefaultDtype.h>
 #include <c10/core/StorageImpl.h>
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/core/impl/TorchDispatchModeTLS.h>
@@ -2456,16 +2457,20 @@ static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noe
 inline constexpr std::size_t kAutocastDevices = std::tuple_size_v<decltype(at::autocast::_AUTOCAST_SUPPORTED_DEVICES)>;
 
 // The state of the dispatcher beside grad mode that changes the ops of a
-// forward: inference mode, and the autocast of each device type that
-// autocast can enable, with its element type, or -1 when it is off.
+// forward: inference mode, the default element type of the process, which a
+// new tensor and a Python number take, and the autocast of each device type
+// that autocast can enable, with its element type, or -1 when it is off.
 struct DispatchState {
     bool is_inference_mode = false;
+    int8_t default_dtype = -1;
     ::fixy::FixedArray<int16_t, kAutocastDevices> autocast{};
 };
 
 // The dispatch state of the calling thread.  Linear in the autocast devices.
 [[nodiscard]] static DispatchState read_dispatch_state() {
-    DispatchState state{.is_inference_mode = c10::InferenceMode::is_enabled(), .autocast = {}};
+    DispatchState state{.is_inference_mode = c10::InferenceMode::is_enabled(),
+                        .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype()),
+                        .autocast = {}};
     for (std::size_t device = 0; device < kAutocastDevices; ++device) {
         const at::DeviceType type = at::autocast::_AUTOCAST_SUPPORTED_DEVICES[device];
         const int16_t dtype = at::autocast::is_autocast_enabled(type)
@@ -2654,10 +2659,10 @@ struct ReplayKernels {
 // Linear in the arguments of its schema and its inputs.
 [[nodiscard]] static uint32_t refusal_of_op(RecordedOpPod const& pod, OpDepth depth) {
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
+    const bool has_operator = handle.has_value();
     ArgumentShapes shapes{};
-    if (handle.has_value() && !read_shapes(handle->schema(), shapes)) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
-    const OperatorFacts facts{.has_operator = handle.has_value(),
-                              .draws_random = handle.has_value() && draws_random(*handle)};
+    if (has_operator && !read_shapes(handle->schema(), shapes)) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+    const OperatorFacts facts{.has_operator = has_operator, .draws_random = has_operator && draws_random(*handle)};
     return refusal_of(pod, depth, facts, shapes.view());
 }
 
@@ -2775,7 +2780,7 @@ inline constexpr uint32_t kNoResultSlot = UINT32_MAX;
 
 // True when two dispatch states are equal.  Linear in the autocast devices.
 [[nodiscard]] static bool is_same_dispatch_state(DispatchState const& left, DispatchState const& right) noexcept {
-    if (left.is_inference_mode != right.is_inference_mode) return false;
+    if (left.is_inference_mode != right.is_inference_mode || left.default_dtype != right.default_dtype) return false;
     for (std::size_t device = 0; device < kAutocastDevices; ++device) {
         const auto index = ::fixy::Index<kAutocastDevices>::check(device).expect("a device below the count");
         if (left.autocast.at(index) != right.autocast.at(index)) return false;

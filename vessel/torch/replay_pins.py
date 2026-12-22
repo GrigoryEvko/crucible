@@ -14,8 +14,11 @@ The walk (ReplayPins)
     function, a class, a module, a dict, an object, a closure cell and a
     default.  A dict and the __dict__ of an object take a dict watcher of
     CPython, a class takes a type watcher, and a function takes a function
-    watcher.  A value with other state, such as a list or an object with
-    __slots__, has no watcher, and the walk keeps its name (UnwatchedState).
+    watcher.  CPython has no watcher for a new content of a closure cell, a new
+    __dict__ of an object and a new class of an object, so each replay compares
+    these references (ObjectPin).  A value with other state, such as a list or
+    an object with __slots__, has no watcher, and the walk keeps its name
+    (UnwatchedState).
 
 The trace (ForwardTrace)
     The forward that can build a plan runs under sys.monitoring.  The trace
@@ -27,19 +30,19 @@ The trace (ForwardTrace)
 
 A write of the forward refuses the region too, because a replay does not run
 it.  The replay module watches the dicts across the forward, and the pins
-compare each global, each class attribute and each closure variable of the
-walk before the forward and after it (Binding).
+compare each global, each class attribute, each closure variable and each
+object of the walk before the forward and after it (Binding, ObjectPin).
 
 What none of them sees
-    - A replacement of the __dict__ of an object as a whole, which fires no
-      watcher for each kind of object.  A write into that __dict__ does.
-    - A new value of a closure cell after the forward that built the plan,
-      through nonlocal or in the function that owns the variable.
     - A value with no watcher that code reads by a computed name, and a module
       that code takes from sys.modules or imports by a computed name.
-    - State inside torch, numpy, the standard library or a C extension, a file,
-      and what another thread does for the forward.
+    - State inside torch, numpy, the standard library or a C extension.  The
+      plan holds the grad mode, inference mode, the default element type and
+      autocast of torch (CRUCIBLE_REPLAY_DISPATCH_STATE).
     The sampled follow covers these (ReplayFollow).
+
+A change from another thread is a change like each other one: the watchers and
+the compare see it.
 """
 
 from __future__ import annotations
@@ -171,6 +174,28 @@ class Binding(NamedTuple):
             # names with two underscores at each end.
             added = [name for name in self.namespace if name not in self.values and not name.startswith("__")]
             return self.label.format(added[0]) if added else None
+        return None
+
+
+class ObjectPin(NamedTuple):
+    """One object whose class and whose __dict__ a forward reads, with both as they were before the forward.
+
+    A new class or a new __dict__ fires no watcher of CPython, so each replay
+    compares the two references (replay_module.cpp).  place names the object
+    for a person.
+    """
+
+    place: str
+    holder: Any
+    cls: type
+    namespace: dict[str, Any]
+
+    def written(self) -> str | None:
+        """What changed since the pin, as the object of a sentence, or None."""
+        if type(self.holder) is not self.cls:
+            return f"the class of {self.place}"
+        if vars(self.holder) is not self.namespace:
+            return f"the __dict__ of {self.place} as a whole"
         return None
 
 
@@ -403,15 +428,15 @@ class ForwardTrace:
 class _Holder(NamedTuple):
     """A namespace that code reads by attribute names: the __dict__ of an object, of a class or of a module.
 
-    followed holds the names whose values the walk followed.  owner is the
-    dict to watch when the walked code reads a name of it, or None when the
-    walk watches the namespace in another way.
+    followed holds the names whose values the walk followed.  lazy is the
+    object whose __dict__ the walk pins when the walked code reads a name of
+    it, or None when the walk pins the namespace in another way.
     """
 
     namespace: Mapping[str, Any]
     place: str
     followed: set[str]
-    owner: dict[str, Any] | None
+    lazy: Any
 
 
 class _PinWalk:
@@ -445,6 +470,8 @@ class _PinWalk:
         self.namespaces: set[int] = set()
         # Each closure cell with its name and its content.
         self.cells: list[tuple[str, types.CellType, Any]] = []
+        # Each object whose class and whose __dict__ a replay compares.
+        self.objects: dict[int, ObjectPin] = {}
         self.unwatched: list[UnwatchedState] = []
         # Each attribute name that the walked code reads.
         self.names: set[str] = set()
@@ -456,6 +483,7 @@ class _PinWalk:
         for module in modules:
             place = places[id(module)]
             self._add_class(type(module))
+            self.objects[id(module)] = ObjectPin(place, module, type(module), module.__dict__)
             self._holders.append(_Holder(module.__dict__, place, set(_MODULE_FIELDS), None))
             for owner in (module._parameters, module._buffers):
                 for name, tensor in owner.items():
@@ -486,25 +514,30 @@ class _PinWalk:
         found = False
         for holder in list(self._holders):
             names = [name for name in holder.namespace if name in self.names and name not in holder.followed]
-            if names and holder.owner is not None:
-                self._watch(holder.owner, holder.place)
+            if names and holder.lazy is not None:
+                self._pin_object(holder.lazy, holder.place)
             for name in sorted(names):
                 found = True
                 holder.followed.add(name)
                 self._follow(holder.namespace[name], Read(ReadKind.ATTRIBUTE, name), f"{holder.place}.{name}")
         return found
 
-    def _hold(self, value: Any, namespace: Mapping[str, Any], place: str, owner: dict[str, Any] | None = None) -> None:
+    def _hold(self, value: Any, namespace: Mapping[str, Any], place: str, is_lazy: bool = False) -> None:
         """Read the names of the walked code in the namespace of a value."""
         if id(value) not in self._held:
             self._held.add(id(value))
-            self._holders.append(_Holder(namespace, place, set(), owner))
+            self._holders.append(_Holder(namespace, place, set(), value if is_lazy else None))
 
     def _hold_lazily(self, value: Any, place: str) -> None:
-        """Hold the __dict__ of a tensor or of a function, and watch it only when the walked code reads a name of it.
+        """Hold the __dict__ of a tensor or of a function, and pin it only when the walked code reads a name of it.
         Most of them have no attribute of a program."""
         if vars(value):
-            self._hold(value, vars(value), place, vars(value))
+            self._hold(value, vars(value), place, is_lazy=True)
+
+    def _pin_object(self, value: Any, place: str) -> None:
+        """Watch each write into the __dict__ of a value, and pin its class and that __dict__ for the compare."""
+        self._watch(vars(value), f"{place}.__dict__")
+        self.objects.setdefault(id(value), ObjectPin(place, value, type(value), vars(value)))
 
     def _watch(self, owner: dict[str, Any], place: str) -> None:
         """Watch each write of a dict."""
@@ -521,7 +554,7 @@ class _PinWalk:
         cls = type(value)
         self._add_class(cls)
         if cls.__dictoffset__ != 0:
-            self._watch(vars(value), f"{place}.__dict__")
+            self._pin_object(value, place)
             self._hold(value, vars(value), place)
         if is_constant(value):
             return
@@ -657,16 +690,21 @@ class ReplayPins:
     global, a changed class attribute or new defaults make the plan stale.  A
     write of another global, such as the loop variable of a script, leaves the
     plan live.  A write to any watched state makes the plan stale, so a call
-    checks one epoch and walks no module.
+    checks one epoch for them.
+    Three changes fire no watcher: a new content of a closure cell, and a new
+    class or a new __dict__ of an object.  So a call also compares the content
+    of each cell (cells) and the class and the __dict__ of each object and of
+    each module of the tree (objects), one load and one compare for each.
     refusal_of() names what a traced forward did that a replay cannot keep,
     and the wrap refuses the module.  refusal() stays the oracle of the tests.
     The C entries check the rest: the storage and the layout of each tensor,
-    grad mode, inference mode and autocast.  Linear in the modules of the tree
-    and in the values, the functions and the classes of the walk.
+    grad mode, inference mode, the default element type and autocast.  Linear
+    in the modules of the tree and in the values, the functions and the
+    classes of the walk.
     """
 
     __slots__ = ("owners", "sizes", "modules", "training", "hooks", "bound", "dicts", "names", "globals", "types",
-                 "functions", "codes", "unwatched", "bindings", "cells")
+                 "functions", "codes", "unwatched", "bindings", "cells", "objects")
 
     def __init__(self, model: nn.Module, session_hooks: frozenset[int]) -> None:
         """Pin the state of model, with the ids of the scope hooks that the session owns."""
@@ -742,6 +780,15 @@ class ReplayPins:
               for owner, names in self.globals),
             *(Binding(cls.__qualname__ + ".{}", vars(cls), dict(vars(cls)), True) for cls in walk.classes))
         self.cells: tuple[tuple[str, types.CellType, Any], ...] = tuple(walk.cells)
+        self.objects: tuple[ObjectPin, ...] = tuple(walk.objects.values())
+
+    def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
+        """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
+        functions, then each closure cell and its content in turn, and each object, its class and its __dict__ in
+        turn.  Linear in the cells and the objects."""
+        cells = tuple(item for _, cell, content in self.cells for item in (cell, content))
+        objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
+        return self.dicts, self.globals, self.types, self.functions, cells, objects
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
@@ -763,10 +810,10 @@ class ReplayPins:
         return False
 
     def written(self) -> str | None:
-        """The name of the first global, class attribute or closure variable that has another value than at the pin, or
-        None.  Linear in them."""
-        for binding in self.bindings:
-            name = binding.written()
+        """The name of the first global, class attribute, object or closure variable that has another value than at the
+        pin, or None.  Linear in them."""
+        for pin in (*self.bindings, *self.objects):
+            name = pin.written()
             if name is not None:
                 return name
         for name, cell, content in self.cells:

@@ -47,8 +47,9 @@ covers the rest (ReplayFollow):
     write         a forward that changes a global, a class attribute, a global
                   of another module, a closure variable or an entry of a
                   global dict refuses, because a replay does not run the write
-    gap           a closure variable that other code binds through nonlocal is
-                  a known gap of the pins.  A follow sees the change within
+                  The new class and the new __dict__ of an object refuse too
+    gap           state of the standard library, such as the recursion limit,
+                  is a known gap of the pins.  A follow sees the change within
                   every calls and logs an error that calls it a defect, and
                   each result after it is the eager result
     warning       the first plan of a session writes one warning to the log
@@ -95,12 +96,21 @@ covers the rest (ReplayFollow):
                   cell, an attribute of a parameter, an attribute of a function
                   or a module that only the forward imports.
                   A change makes the next call STALE, and each of the
-                  64 calls after it gives the eager result of the new number.
+                  300 calls after it gives the eager result of the new number.
                   The guard of the Vigil reads no value of a data slot, so the
                   Vigil keeps its region, and each new plan holds the number
                   of before.  Its first follow diverges before a replay of the
                   plan returns, and the third one in a row sets the module
                   eager
+    compare       the same 300 calls for a change that fires no watcher: a
+                  closure variable that other code binds through nonlocal, a
+                  new __dict__ or a new class of a config object or of a
+                  submodule.  A new default element type of torch gives
+                  DISPATCH_STATE
+    thread        a change from another thread makes the next call STALE, and
+                  so does a change of a dict that a thread of the forward
+                  reads.  A forward that asks a serving thread through a
+                  queue refuses
     schedule    ReplayFollow(first=2, every=4) follows the calls 0, 1, 4, 8,
                   and the session counts each follow.  ReplayFollow refuses 0
 
@@ -352,8 +362,8 @@ def state_replay(body: str, setup: str) -> tuple[str, tuple[str, ...]]:
     return STATE_REPLAY.format(body=lines, setup=setup), ("the session replays: True", "the outcome is DONE: True")
 
 
-# A closure variable that other code binds is a known gap of the pins: the
-# cell has no watcher, and its content is a constant.
+# State of the standard library is a known gap of the pins: the walk follows no
+# library, and the recursion limit of the interpreter is in no dict.
 GAP = PRELUDE + """
 import logging
 
@@ -368,20 +378,11 @@ class Records(logging.Handler):
 records = Records()
 logging.getLogger("crucible_native").addHandler(records)
 
-def make():
-    use_relu = True
+class Net(Linear):
+    def forward(self, x):
+        return self.lin(x).relu() if sys.getrecursionlimit() < 5000 else self.lin(x).sigmoid()
 
-    class Net(Linear):
-        def forward(self, x):
-            return self.lin(x).relu() if use_relu else self.lin(x).sigmoid()
-
-    def flip():
-        nonlocal use_relu
-        use_relu = False
-
-    return Net().eval(), flip
-
-model, flip = make()
+model = Net().eval()
 inputs = torch.randn(8, 16)
 follow = ReplayFollow(first=2, every=4)
 with CrucibleNative() as ctx:
@@ -390,7 +391,7 @@ with CrucibleNative() as ctx:
     print(f"the first plan warns one time: {len(warnings) == 1 and 'wrong tensor' in warnings[0]}", flush=True)
     with torch.no_grad():
         model(inputs)
-    flip()
+    sys.setrecursionlimit(5000)
     with ctx.unrecorded(), torch.no_grad():
         eager = model.lin(inputs).sigmoid()
     seen_at = None
@@ -664,11 +665,13 @@ print("the child ended", flush=True)
 
 # A Python number that a forward reads from {setup}, and that {change} sets from
 # 2 to 3.  The schedule of the follow is the preset one, so its next follow is
-# far away, and only the watch can see the change.  The guard of the Vigil
+# far away, and only the watch or the compare of a replay can see the change:
+# the next call gives {outcome}.  The guard of the Vigil
 # reads the tag of a data slot but not its value, so the Vigil keeps its region
 # when the number changes, and each new plan holds the recorded number.
 NUMBER_CHANGE = PRELUDE + """
 import dataclasses
+import threading
 
 @dataclasses.dataclass
 class Config:
@@ -689,24 +692,28 @@ with CrucibleNative() as ctx:
     with torch.no_grad():
         model(inputs)
     print(f"the session replays: {{done(ctx) == before + 1}}", flush=True)
-    stale_before = stale(ctx)
+    seen_before = ctx.replay_outcomes[ReplayOutcome.{outcome}]
     {change}
     with ctx.unrecorded(), torch.no_grad():
         eager = model.lin(inputs) * 3.0
     wrong = 0
-    for call in range(64):
+    for call in range(300):
         with torch.no_grad():
             result = model(inputs)
         if call == 0:
-            print(f"the change is STALE: {{stale(ctx) == stale_before + 1}}", flush=True)
+            is_seen = ctx.replay_outcomes[ReplayOutcome.{outcome}] == seen_before + 1
+            print(f"the change is {outcome}: {{is_seen}}", flush=True)
         with ctx.unrecorded():
             wrong += not torch.equal(result, eager)
     print(f"no call after the change is wrong: {{wrong == 0}} {{wrong}}", flush=True)
 print("the child ended", flush=True)
 """
 
-NUMBER_CHANGE_LINES = ("the session replays: True", "the change is STALE: True",
-                       "no call after the change is wrong: True")
+
+def number_case(setup: str, change: str, outcome: str = "STALE") -> tuple[str, tuple[str, ...]]:
+    """The case of a model that setup makes, whose number change sets from 2 to 3, with the outcome of the next call."""
+    return (NUMBER_CHANGE.format(setup=setup, change=change, outcome=outcome),
+            ("the session replays: True", f"the change is {outcome}: True", "no call after the change is wrong: True"))
 
 
 # A module of the program that only the forward imports.
@@ -715,19 +722,20 @@ SETTINGS = ("import types\nsys.modules['settings'] = types.ModuleType('settings'
 
 
 def number_change(read: str, change: str, state: str = "None", before: str = "", after: str = "",
-                  first: str = "pass") -> tuple[str, tuple[str, ...]]:
+                  first: str = "pass", outcome: str = "STALE") -> tuple[str, tuple[str, ...]]:
     """The case of a forward that multiplies by the number that read gives, and of a change of that number.
 
     state is the value of self.config, which the caller of the constructor gives.  before runs before the class of
-    the module, and after runs after the model exists.  first is the first statement of the forward.
+    the module, and after runs after the model exists.  first is the first statement of the forward.  outcome is the
+    outcome of the call after the change.
     """
     setup = (f"{before}\nclass Net(Linear):\n    def __init__(self, config):\n        super().__init__()\n"
              f"        self.config = config\n\n    def forward(self, x):\n        {first}\n"
              f"        return self.lin(x) * {read}\n\nmodel = Net({state})\n{after}")
-    return NUMBER_CHANGE.format(setup=setup, change=change), NUMBER_CHANGE_LINES
+    return number_case(setup, change, outcome)
 
 
-CLOSURE_OBJECT = NUMBER_CHANGE.format(setup="""
+CLOSURE_OBJECT = """
 def make(held):
     class Net(Linear):
         def forward(self, x):
@@ -736,7 +744,64 @@ def make(held):
 
 holder = Holder()
 model = make(holder)
-""", change="holder.scale = 3.0")
+"""
+
+CLOSURE_VARIABLE = """
+def make():
+    scale = 2.0
+
+    class Net(Linear):
+        def forward(self, x):
+            return self.lin(x) * scale
+
+    def set_scale(value):
+        nonlocal scale
+        scale = value
+
+    return Net(), set_scale
+
+model, set_scale = make()
+"""
+
+# A submodule whose class holds the number, and a class that derives from it.
+SUBMODULE = """
+class Scaler(nn.Module):
+    scale = 2.0
+
+    def forward(self, x):
+        return x * self.scale
+
+class Tripled(Scaler):
+    scale = 3.0
+
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.scaler = Scaler()
+
+    def forward(self, x):
+        return self.scaler(self.lin(x))
+
+model = Net()
+"""
+
+# The two classes of a config object, with the number in each class.
+TWO_CLASSES = "class Low:\n    scale = 2.0\n\nclass High:\n    scale = 3.0"
+
+# A thread that gives the content of a box for each question.
+SERVING_THREAD = """
+import queue
+import threading
+
+asks, answers, box = queue.SimpleQueue(), queue.SimpleQueue(), (2.0,)
+
+def serve():
+    while asks.get() is not None:
+        answers.put(box[0])
+
+threading.Thread(target=serve, daemon=True).start()
+model = Net()
+"""
 
 # A follow that diverges in each call, as when a replay gives other bits than
 # the eager forward with each prepare.  same_bits of crucible_native gives
@@ -899,7 +964,32 @@ CASES = {
     "replaced config": number_change("self.config.scale", "model.config = Config(3.0)", "Config()"),
     "number of a global dict": number_change("COUNTS['scale']", "COUNTS['scale'] = 3.0",
                                              before="COUNTS = {'scale': 2.0}"),
-    "number of a closure object": (CLOSURE_OBJECT, NUMBER_CHANGE_LINES),
+    "number of a closure object": number_case(CLOSURE_OBJECT, "holder.scale = 3.0"),
+    "number of a closure variable": number_case(CLOSURE_VARIABLE, "set_scale(3.0)"),
+    "replaced namespace": number_change("self.config.scale", "model.config.__dict__ = {'scale': 3.0}", "Holder()"),
+    "replaced class": number_change("self.config.scale", "model.config.__class__ = High", "Low()",
+                                    before=TWO_CLASSES),
+    "replaced class of a module": number_case(SUBMODULE, "model.scaler.__class__ = Tripled"),
+    "replaced namespace of a module": number_case(
+        SUBMODULE, "model.scaler.__dict__ = {**vars(model.scaler), 'scale': 3.0}"),
+    "default dtype": number_change("(2.0 if torch.get_default_dtype() is torch.float32 else 3.0)",
+                                   "torch.set_default_dtype(torch.float64)", outcome="DISPATCH_STATE"),
+    "change from a thread": number_change(
+        "self.config.scale", "writer = threading.Thread(target=setattr, args=(model.config, 'scale', 3.0)); "
+        "writer.start(); writer.join()", "Holder()"),
+    "number that a thread reads": number_change(
+        "found[0]", "STATE['scale'] = 3.0", before="STATE = {'scale': 2.0}",
+        first="found = []; reader = threading.Thread(target=lambda: found.append(STATE['scale'])); "
+              "reader.start(); reader.join()"),
+    "thread that answers": state_refusal("asks.put(1)\nreturn self.lin(x) * answers.get()", "SimpleQueue",
+                                         SERVING_THREAD),
+    "write of the class of an object": state_refusal(
+        "self.config.__class__ = High if type(self.config) is Low else Low\nreturn self.lin(x) * self.config.scale",
+        "writes the class of Net.config", f"{TWO_CLASSES}\n\nmodel = Net(Low())"),
+    "write of a namespace": state_refusal(
+        "self.config.__dict__ = dict(vars(self.config))\nreturn self.lin(x) * self.config.scale",
+        "writes the __dict__ of Net.config as a whole",
+        "import types\nclass Holder:\n    scale = 2.0\n\nmodel = Net(Holder())"),
     "number of a parameter": number_change("self.lin.weight.scale", "model.lin.weight.scale = 3.0",
                                            after="model.lin.weight.scale = 2.0"),
     "number of a function": number_change("scaled.factor", "scaled.factor = 3.0",
