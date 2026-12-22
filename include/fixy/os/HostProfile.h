@@ -147,7 +147,13 @@ using StreamThreads = ::foundation::core::Id<StreamThreadsTag, std::uint32_t>;
 // copies each have two forms: plain stores, which read each line into the
 // caches first, and stores past the caches (foundation/os/MemoryLevel.h).
 // The floor of a stream is the larger rate of its two forms, the most that
-// the host gives.
+// the threads of the measure got.
+//
+// A rate belongs to its count of threads, and it is no roof of the scope.  The
+// calibration puts one thread on each core of a die, and fewer threads can read
+// more together.  On the bench VM luks-a, 8 threads on four dies, two on each,
+// read 63 GB/s for each die, and 56 threads on the same dies read 46 GB/s for
+// each die (the far walk of bench/bench_pool_scaling.cpp, 2026-12-22).
 struct StreamBandwidth {
     StreamThreads threads{0};
     MegabytesPerSecond read{0};
