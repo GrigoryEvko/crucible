@@ -723,6 +723,11 @@ void threads_share_a_refused_start(TestRunnerCtx const& test) {
 
 }  // namespace
 
+// True when the test runs under qemu-user (test/foundation/CMakeLists.txt sets
+// the definition).  qemu-user takes a limit of the address space and ignores
+// it, so no request of a limited child fails there.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     // The mint of an owner takes an identity, whose first take on a thread
@@ -732,10 +737,16 @@ int main() {
     static_cast<void>(::foundation::current_thread_slot());
     first_take_of_a_slot(test);
     first_take_of_a_span(test);
-    each_table_under_a_limit(test);
-    window_leaves_room(test);
-    full_window(test);
-    last_chunk_ends_inside_a_refill(test);
+    if (kIsUnderEmulator) {
+        core::report(core::Sink::Err,
+                     "each_table_under_a_limit, window_leaves_room, full_window, last_chunk_ends_inside_a_refill: "
+                     "SKIPPED (qemu-user ignores a limit of the address space, so the window has its full size)\n");
+    } else {
+        each_table_under_a_limit(test);
+        window_leaves_room(test);
+        full_window(test);
+        last_chunk_ends_inside_a_refill(test);
+    }
     full_heap_table(test);
     threads_share_a_refused_start(test);
     pass(test, "test_alloc_take_refusals: PASSED\n");

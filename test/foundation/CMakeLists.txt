@@ -4357,10 +4357,12 @@ add_dependencies(fixy_on_hearth fixy)
 # The owners of the base on that door: each size around 2 MiB at each
 # alignment, a block that ends on another thread or in a child of a fork, the
 # releases that a wrong count or address ends, and a refused table of the
-# spans at a plain door and at a door that can fail.
+# spans at a plain door and at a door that can fail.  qemu-user ignores a limit
+# of the address space, so the test skips the refused table under the emulator.
 add_executable(test_heap_door_on_hearth test_heap_door_on_hearth.cpp)
 target_link_libraries(test_heap_door_on_hearth PRIVATE fixy_on_hearth)
 target_compile_options(test_heap_door_on_hearth PRIVATE -UNDEBUG)
+crucible_test_reads_emulator(test_heap_door_on_hearth)
 if(CRUCIBLE_SAN_COMPILE_FLAGS)
   target_compile_options(test_heap_door_on_hearth PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
   target_link_options(test_heap_door_on_hearth PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
@@ -4375,10 +4377,12 @@ endif()
 # start that eight threads share.  Each door to the host goes to a wrapper of
 # the test, which refuses the requests of a case.  The names are the symbols of
 # the doors of foundation/os/PageSource.h, so a door with another signature
-# fails the link of the test.
+# fails the link of the test.  qemu-user ignores a limit of the address space,
+# so the test skips the four cases with such a limit under the emulator.
 add_executable(test_alloc_take_refusals test_alloc_take_refusals.cpp)
 target_link_libraries(test_alloc_take_refusals PRIVATE fixy_on_hearth)
 target_compile_options(test_alloc_take_refusals PRIVATE -UNDEBUG)
+crucible_test_reads_emulator(test_alloc_take_refusals)
 foreach(_door
     _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
     _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE

@@ -381,9 +381,19 @@ void refused_table_reaches_each_door(TestRunnerCtx const& test) {
 
 }  // namespace
 
+// True when the test runs under qemu-user (test/foundation/CMakeLists.txt sets
+// the definition).  qemu-user takes a limit of the address space and ignores
+// it, so no request of a limited child fails there.
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
-    refused_table_reaches_each_door(test);
+    if (kIsUnderEmulator) {
+        core::report(core::Sink::Err, "refused_table_reaches_each_door: SKIPPED (qemu-user ignores a limit of the "
+                                      "address space, so the host refuses no table)\n");
+    } else {
+        refused_table_reaches_each_door(test);
+    }
     owners_around_the_largest_slot(test);
     other_owners_past_the_largest_slot(test);
     written_blocks_come_back_zeroed(test);
