@@ -103,6 +103,18 @@
 //   short loop makes no system call for a worker that just ended its last
 //   ticket, and each grain stays with the worker whose cache holds its data.
 //
+//   The worker that wakes a sleeper must also see one in the sleeper map.  The
+//   caller learns after its fence that a member sleeps, from the state of the
+//   roster.  So it runs a second seq_cst fence before it reads the marks.  When
+//   it then reads an old mark, its second fence comes before the fence of the
+//   worker, and the worker sees each sleeper that the caller counted.  With no
+//   second fence, the rules of C++ let the worker read an old sleeper map, and
+//   the ticket waits beside a sleeper.  By the memory models of x86-64 and of
+//   aarch64 the order cannot occur there: the caller reads the state of the
+//   roster with acquire order, so the read of the mark comes after it, and a
+//   store becomes visible to each other core at one time.  The fence makes the
+//   order a rule of the code and not of the processor.
+//
 //   One taker gets a ticket.  A worker takes the ticket of a mailbox with an
 //   exchange of its word to empty, and the caller takes its ticket back with a
 //   compare-and-swap from the ticket to empty.  The first of these steps gets
@@ -1118,9 +1130,13 @@ private:
     // sleeps (the tickets of others): each named worker that sleeps, and one
     // sleeper for each ticket that lies in the mailbox of a worker which runs
     // other work.  The caller posted its tickets before the fence of the
-    // announce, so a worker with a clear mark comes to its ticket.
+    // announce, so a worker with a clear mark comes to its ticket.  The fence
+    // here lets that worker see the sleepers that the announce counted.  The
+    // call runs only when a member sleeps, and a futex wake follows it most
+    // often, so the fence is no part of the path of a call in a short loop.
     // Complexity: O(ranges).
     void wake_for_tickets_(std::uint32_t caller, FrameDepth depth, PostedTickets const& posted) const noexcept {
+        ::foundation::core::fence_seq_cst();
         std::uint32_t open = 0;
         for (PostedTicket const& ticket : posted) {
             if (roster_.wake_sleeper(key_, RosterWorker{ticket.member})) continue;
