@@ -268,10 +268,13 @@ static void check_reset_applies_at_its_point(publish_rig::Gate& gate, crucible::
         CRUCIBLE_SPIN_PAUSE;
     }
 
+    // The check comes before the request.  After it, the build stage drops each
+    // stale work, so the detect stage waits no more.
+    CRUCIBLE_TEST_ASSERT(kTest, bt.iterations_completed.get() < BACKLOG_ITERS / 2
+                                    && "the detect stage waits inside the backlog");
     const crucible::StreamPoint reset_point = crucible::StreamPoint::restart_at(rig.ring_total_produced());
     bt.request_restart(rig.ring_total_produced(), kDivergentSchema, kDivergentShape);
     gate.reset_observed.store_release(true);
-    CRUCIBLE_TEST_ASSERT(kTest, bt.applied_reset() != reset_point && "the detect stage waits inside the backlog");
 
     // The region that the callback holds passed the stale check of the
     // publish stage before the request.  Its point tells a consumer that it
@@ -309,8 +312,11 @@ void test_reset_applies_at_its_point() {
 // A mark that comes before the detect stage reaches an older restart is a
 // restart at the point of the mark.  A mark that replaced the restart would
 // leave the ops of the divergence in the detector.  A mark after an applied
-// reset stays a mark.  The held callback keeps the detect stage inside the
-// backlog, so it cannot apply the restart before the mark.
+// reset stays a mark.  The test names the points of the restart and of the
+// mark before it pushes their ops, so the detect stage cannot apply the
+// restart before the mark.  The held callback alone does not keep the detect
+// stage: after a request, the build stage drops each stale work and makes room
+// for the next one.
 template <class Running>
 static void check_mark_keeps_an_unapplied_restart(publish_rig::Gate& gate, crucible::test::TraceRig& rig,
                                                   BackgroundThread const& bt, Running running) noexcept {
@@ -321,13 +327,11 @@ static void check_mark_keeps_an_unapplied_restart(publish_rig::Gate& gate, cruci
         CRUCIBLE_SPIN_PAUSE;
     }
 
-    const uint64_t restart_ops = rig.ring_total_produced();
+    const uint64_t restart_ops = rig.ring_total_produced() + OPS_PER_ITER;
+    const uint64_t mark_ops = restart_ops + OPS_PER_ITER;
     bt.request_restart(restart_ops, kDivergentSchema, kDivergentShape);
     CRUCIBLE_TEST_ASSERT(kTest, bt.applied_reset() != StreamPoint::restart_at(restart_ops)
-                                    && "the detect stage waits inside the backlog");
-    for (uint32_t op = 0; op < OPS_PER_ITER; ++op)
-        push(rig, Gate::FAMILY_B, op);
-    const uint64_t mark_ops = rig.ring_total_produced();
+                                    && "the detect stage cannot reach an op that no push gave");
     bt.request_mark(mark_ops);
     CRUCIBLE_TEST_ASSERT(kTest, bt.requested_reset() == StreamPoint::restart_at(mark_ops)
                                     && "a mark lost an unapplied restart");
@@ -336,6 +340,9 @@ static void check_mark_keeps_an_unapplied_restart(publish_rig::Gate& gate, cruci
     CRUCIBLE_TEST_ASSERT(kTest, bt.requested_divergent_op()
                                         == crucible::IterationDetector::OpKey::of(kDivergentSchema, kDivergentShape)
                                     && "a mark lost the op of an unapplied restart");
+    for (uint32_t op = 0; op < 2 * OPS_PER_ITER; ++op)
+        push(rig, Gate::FAMILY_B, op % OPS_PER_ITER);
+    CRUCIBLE_TEST_ASSERT(kTest, rig.ring_total_produced() == mark_ops);
 
     gate.release.store_release(true);
     uint64_t target = rig.ring_total_produced();
