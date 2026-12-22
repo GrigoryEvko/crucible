@@ -56,11 +56,20 @@ using ::foundation::core::TreeSumElement;
 using ::foundation::core::TreeValue;
 using ::foundation::core::write_tree_plan;
 
-// The tree products and the sum of strided runs (foundation/core/Product.h).
+// The products in fused chains, the tree products and the sum of strided runs
+// (foundation/core/Product.h).
+using ::foundation::core::combine_fused_chains;
+using ::foundation::core::count_fused_chain_roundings;
+using ::foundation::core::count_fused_chains;
+using ::foundation::core::fused_chain_length;
+using ::foundation::core::FusedChainOperations;
 using ::foundation::core::LeftFactorOf;
+using ::foundation::core::multiply_by_fused_chains;
+using ::foundation::core::multiply_by_fused_chains_in_lanes;
 using ::foundation::core::multiply_by_tree;
 using ::foundation::core::multiply_by_tree_in_lanes;
 using ::foundation::core::ProductError;
+using ::foundation::core::ProductFactors;
 using ::foundation::core::RightFactorOf;
 using ::foundation::core::sum_product_grains_by_tree;
 using ::foundation::core::sum_products_by_tree;

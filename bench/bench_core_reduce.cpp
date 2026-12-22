@@ -13,7 +13,8 @@
 // moves in and out.
 //
 // The rows of the products read two runs of 1024 and of 65536 floats, and
-// square matrices of 64 and of 256 floats on each side.  Each product row has
+// square matrices of 64 and of 256 floats on each side, by the tree and by the
+// fused chains, whose bits differ.  Each product row has
 // its references beside it, and the name of each reference row tells its kind.
 // The raw tree of the products has the same bits as sum_products_by_tree, and
 // the bench checks the bits before the rows.  The left fold of the products is
@@ -529,22 +530,24 @@ void check_multiply_reference(Square const& square, View<float const> tree, View
             if (!is_near_tree(*raw.get(position).expect("the output fits"),
                               *tree.get(position).expect("the output fits"), square.output_magnitudes(row, column))) {
                 ::fixy::fatal(
-                    "the raw i-k-j loop is outside the bound of multiply_by_tree: it computes another product");
+                    "a row of the product is outside the bound of multiply_by_tree: it computes another product");
             }
         }
     }
 }
 
-// The names of the rows of one matrix product: the door and the raw i-k-j
+// The names of the rows of one matrix product: the two doors and the raw i-k-j
 // loop.
 struct MultiplyNames {
     ::fixy::TextView tree;
+    ::fixy::TextView chains;
     ::fixy::TextView floor;
 };
 
 // The rows of the matrix product of two square matrices of side floats on
-// each side from all, with the raw i-k-j loop.  Before the rows, the bench
-// checks each output of the raw loop against the bound of the tree.
+// each side from all, by the tree and by the fused chains, with the raw i-k-j
+// loop.  Before the rows, the bench checks each output of the chains and of the
+// raw loop against the bound of the tree.
 void bench_multiply(RowReports& reports, View<float const> all, std::size_t side, MultiplyNames const& names) {
     Square const square{.left = first(all, side * side),
                         .right = all.window(side * side, side * side).expect("the second factor fits"),
@@ -561,6 +564,9 @@ void bench_multiply(RowReports& reports, View<float const> all, std::size_t side
     HeapArray<float> raw_out = ::foundation::core::mint_heap_array(
         kAlloc,
         ::foundation::core::HeapCount<float>::expect_fits(square.count(), "the count of the test fits a layout"), 0.0f);
+    HeapArray<float> chains_out = ::foundation::core::mint_heap_array(
+        kAlloc,
+        ::foundation::core::HeapCount<float>::expect_fits(square.count(), "the count of the test fits a layout"), 0.0f);
     auto const multiply = [&] {
         tree_out = with_mut(std::move(tree_out), [&](auto run) noexcept {
             auto target = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
@@ -570,15 +576,28 @@ void bench_multiply(RowReports& reports, View<float const> all, std::size_t side
                                        .is_ok());
         });
     };
+    auto const multiply_in_chains = [&] {
+        chains_out = with_mut(std::move(chains_out), [&](auto run) noexcept {
+            auto target = ::fixy::mint_strided_view_mut(std::move(run), sizes.view(), strides.view(), 0)
+                              .expect("the output fits");
+            bench::do_not_optimize(::fixy::multiply_by_fused_chains(target,
+                                                                    ::fixy::side_as<::fixy::side::LeftFactor>(left),
+                                                                    ::fixy::side_as<::fixy::side::RightFactor>(right))
+                                       .is_ok());
+        });
+    };
     auto const multiply_raw = [&] {
         raw_out = with_mut(std::move(raw_out),
                            [&](auto run) noexcept { raw_multiply(run, square.left, square.right, square.side); });
     };
     multiply();
+    multiply_in_chains();
     multiply_raw();
+    check_multiply_reference(square, View<float const>{tree_out.view()}, View<float const>{chains_out.view()});
     check_multiply_reference(square, View<float const>{tree_out.view()}, View<float const>{raw_out.view()});
     std::size_t const products = square.count() * side;
     keep_row(reports, names.tree, products, measure_row(bench::Run{names.tree}, multiply));
+    keep_row(reports, names.chains, products, measure_row(bench::Run{names.chains}, multiply_in_chains));
     keep_row(reports, names.floor, products, measure_row(bench::Run{names.floor}, multiply_raw));
 }
 
@@ -603,9 +622,11 @@ void bench_products(RowReports& reports, View<float const> all) {
     }
     bench_multiply(reports, all, 64,
                    MultiplyNames{.tree = "multiply_by_tree float, 64x64x64",
+                                 .chains = "multiply_by_fused_chains float, 64x64x64",
                                  .floor = "raw i-k-j loop float, 64x64x64, plain-loop floor, other bits"});
     bench_multiply(reports, all, 256,
                    MultiplyNames{.tree = "multiply_by_tree float, 256x256x256",
+                                 .chains = "multiply_by_fused_chains float, 256x256x256",
                                  .floor = "raw i-k-j loop float, 256x256x256, plain-loop floor, other bits"});
 }
 

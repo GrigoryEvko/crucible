@@ -4,7 +4,8 @@
 // test_net_reductions_match_*.cpp.  Each plan of Reduce.h, Scan.h and Sort.h
 // becomes an interaction net, a symbolic run reads the combines of an
 // implementation against the adds of the net, and an evaluation of the net
-// gives its value on real elements.
+// gives its value on real elements.  The product in fused chains of Product.h
+// has a net of its own signature, with the same symbolic run and evaluation.
 //
 //   The net of a plan     a num agent for each leaf, an add for each step of a
 //                         combine, a cmp for each compare-exchange, a chain of
@@ -25,6 +26,7 @@
 #include <foundation/algebra/net/Net.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/Product.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Scan.h>
@@ -525,6 +527,232 @@ template <class T, std::size_t Count>
 
 [[nodiscard]] inline bool has_same_bits(double left, double right) noexcept {
     return core::bit_cast<std::uint64_t>(left) == core::bit_cast<std::uint64_t>(right);
+}
+
+// ── The net of a product in fused chains ────────────────────────────────
+//
+// One output of foundation/core/Product.h of Depth products in chains of
+// Chain products.  The agents: the left factor of product k is agent 2k and
+// its right factor is agent 2k + 1, then a mul or a fuse for each product, an
+// add for each step of the tree of the chains, and the result.  The first
+// product of a chain is a mul.  Each later one is a fuse, whose addend port
+// takes the sum of the step before it.  Each value has one use, so the net is
+// a forest with no dup.
+
+inline constexpr net::KindId factor_kind{0};
+inline constexpr net::KindId mul_kind{1};
+inline constexpr net::KindId fuse_kind{2};
+inline constexpr net::KindId chain_add_kind{3};
+inline constexpr net::KindId product_result_kind{4};
+
+inline constexpr net::NetSignature<1, 5> product_kinds{
+    .type_names = {"Value"},
+    .kinds = {
+        {.name = "factor", .port_names = {"value"}, .port_types = {net::give(value)}},
+        {.name = "mul",
+         .port_names = {"left", "right", "product"},
+         .port_types = {net::take(value), net::take(value), net::give(value)}},
+        {.name = "fuse",
+         .port_names = {"left", "right", "addend", "sum"},
+         .port_types = {net::take(value), net::take(value), net::take(value), net::give(value)}},
+        {.name = "add",
+         .port_names = {"left", "right", "sum"},
+         .port_types = {net::take(value), net::take(value), net::give(value)}},
+        {.name = "result", .port_names = {"in"}, .port_types = {net::take(value)}, .is_boundary = true},
+    }};
+
+// The operands of the first add of the tree of the chains: as the order
+// states them, or swapped for a control.
+enum class FirstAdd : std::uint8_t {
+    Stated = 0,
+    Swapped = 1,
+};
+
+template <std::size_t Depth, std::size_t Chain>
+inline constexpr std::size_t chains_of = Depth / Chain + (Depth % Chain != 0 ? 1 : 0);
+template <std::size_t Depth, std::size_t Chain>
+inline constexpr std::size_t product_agents_of = 3 * Depth + chains_of<Depth, Chain>;
+template <std::size_t Depth, std::size_t Chain>
+inline constexpr std::size_t product_wires_of = 3 * Depth + chains_of<Depth, Chain> - 1;
+
+template <std::size_t Depth, std::size_t Chain, FirstAdd Form>
+[[nodiscard]] consteval net::Net<1, 5, product_agents_of<Depth, Chain>, product_wires_of<Depth, Chain>>
+build_product_net() noexcept {
+    constexpr auto depth = static_cast<std::uint32_t>(Depth);
+    constexpr auto length = static_cast<std::uint32_t>(Chain);
+    constexpr auto chains = static_cast<std::uint32_t>(chains_of<Depth, Chain>);
+    constexpr std::uint32_t first_step = 2 * depth;
+    constexpr std::uint32_t first_add = 3 * depth;
+    constexpr std::uint32_t result = first_add + chains - 1;
+    net::Net<1, 5, product_agents_of<Depth, Chain>, product_wires_of<Depth, Chain>> graph{};
+    graph.signature = product_kinds;
+    std::uint32_t next_wire = 0;
+    auto const connect = [&](net::PortRef giver, net::PortRef taker) constexpr noexcept {
+        graph.wires[next_wire] = net::Wire{giver, taker};
+        ++next_wire;
+    };
+    // The port that gives the sum after the step of the product position.
+    auto const sum_after = [](std::uint32_t position) constexpr noexcept {
+        return port_of(first_step + position, position % length == 0 ? 2u : 3u);
+    };
+    for (std::uint32_t position = 0; position < depth; ++position) {
+        std::uint32_t const step = first_step + position;
+        bool const is_first = position % length == 0;
+        graph.agents[2 * position] = factor_kind;
+        graph.agents[2 * position + 1] = factor_kind;
+        graph.agents[step] = is_first ? mul_kind : fuse_kind;
+        connect(port_of(2 * position, 0), port_of(step, 0));
+        connect(port_of(2 * position + 1, 0), port_of(step, 1));
+        if (!is_first) connect(sum_after(position - 1), port_of(step, 2));
+    }
+    // The port that gives the node of the plan of the tree: the end of a chain,
+    // or an add.
+    auto const value_of = [&sum_after](std::uint32_t node) constexpr noexcept {
+        if (node >= chains) return port_of(first_add + node - chains, 2);
+        std::uint32_t const end = (node + 1) * length;
+        return sum_after((end < depth ? end : depth) - 1);
+    };
+    if constexpr (chains > 1) {
+        std::uint32_t add = first_add;
+        for (core::TreeStep const& one : core::plan_tree<chains_of<Depth, Chain>>()) {
+            bool const is_swapped = Form == FirstAdd::Swapped && add == first_add;
+            graph.agents[add] = chain_add_kind;
+            connect(value_of(static_cast<std::uint32_t>(is_swapped ? one.right : one.left)), port_of(add, 0));
+            connect(value_of(static_cast<std::uint32_t>(is_swapped ? one.left : one.right)), port_of(add, 1));
+            ++add;
+        }
+    }
+    graph.agents[result] = product_result_kind;
+    connect(value_of(2 * chains - 2), port_of(result, 0));
+    return graph;
+}
+
+template <std::size_t Depth, std::size_t Chain = core::fused_chain_length, FirstAdd Form = FirstAdd::Stated>
+inline constexpr auto product_net_of = build_product_net<Depth, Chain, Form>();
+
+// The most ports of an agent of a product net that take a value.
+inline constexpr std::size_t product_takes = 3;
+
+// The agent whose value reaches each port that takes one, from the wires of
+// the net: slot 3 * agent + port.  A port of no wire holds no_add.
+// Complexity: O(W).
+template <std::size_t Agents, std::size_t Wires>
+[[nodiscard]] constexpr core::FixedArray<std::uint32_t, Agents * product_takes>
+read_product_sources(net::Net<1, 5, Agents, Wires> const& graph) noexcept {
+    core::FixedArray<std::uint32_t, Agents * product_takes> sources{};
+    sources.fill(no_add);
+    for (net::Wire const& wire : graph.wires) {
+        std::size_t const slot = net::index_of(wire.right.agent) * product_takes + wire.right.port;
+        sources.set(slot_index(sources, slot), net::index_of(wire.left.agent));
+    }
+    return sources;
+}
+
+// The symbol of the agent of the number node of a product net.
+[[nodiscard]] constexpr Symbol symbol_of_agent(std::size_t node) noexcept {
+    return Symbol{core::narrow<std::uint32_t>(node).expect("the net of a test has few agents")};
+}
+
+// The operations of combine_fused_chains on symbols: each one finds the agent
+// of its kind whose ports take the operands in port order, and gives the node
+// of that agent.  An operation that no agent takes, or that an agent took
+// before, marks the run as stray.
+template <std::size_t Agents>
+struct ProductMatcher {
+    core::FixedArray<net::KindId, Agents> kinds{};
+    core::FixedArray<std::uint32_t, Agents * product_takes> sources{};
+    core::FixedArray<std::uint32_t, Agents> fired{};
+    bool is_stray = false;
+
+    [[nodiscard]] constexpr Symbol multiply(Symbol left, Symbol right) noexcept {
+        return fire(mul_kind, left.node, right.node, no_add);
+    }
+    [[nodiscard]] constexpr Symbol fuse(Symbol left, Symbol right, Symbol addend) noexcept {
+        return fire(fuse_kind, left.node, right.node, addend.node);
+    }
+    [[nodiscard]] constexpr Symbol add(Symbol left, Symbol right) noexcept {
+        return fire(chain_add_kind, left.node, right.node, no_add);
+    }
+
+    [[nodiscard]] constexpr Symbol fire(net::KindId kind, std::uint32_t first, std::uint32_t second,
+                                        std::uint32_t third) noexcept {
+        for (auto const agent : fired.indices()) {
+            std::size_t const slot = agent.raw() * product_takes;
+            if (kinds.at(agent) == kind && fired.at(agent) == 0 && slot_at(sources, slot) == first
+                && slot_at(sources, slot + 1) == second && slot_at(sources, slot + 2) == third) {
+                fired.set(agent, 1);
+                return symbol_of_agent(agent.raw());
+            }
+        }
+        is_stray = true;
+        return Symbol{no_add};
+    }
+
+    // Each agent that computes a value took one operation.
+    [[nodiscard]] constexpr bool is_each_step_fired() const noexcept {
+        for (auto const agent : fired.indices()) {
+            bool const is_step = kinds.at(agent) != factor_kind && kinds.at(agent) != product_result_kind;
+            if (is_step && fired.at(agent) != 1) return false;
+        }
+        return !is_stray;
+    }
+};
+
+// The factors as symbols: the nodes of the factor agents of a product net.
+struct FactorSymbols {
+    [[nodiscard]] constexpr Symbol left(std::size_t position) const noexcept { return symbol_of_agent(2 * position); }
+    [[nodiscard]] constexpr Symbol right(std::size_t position) const noexcept {
+        return symbol_of_agent(2 * position + 1);
+    }
+};
+
+// combine_fused_chains does the steps of the net of Chain products in a chain,
+// in port order, one time each, and its result is the node that the result
+// agent takes.
+template <std::size_t Depth, std::size_t Chain = core::fused_chain_length, FirstAdd Form = FirstAdd::Stated>
+[[nodiscard]] consteval bool do_fused_chains_follow() noexcept {
+    constexpr std::size_t agents = product_agents_of<Depth, Chain>;
+    auto const& graph = product_net_of<Depth, Chain, Form>;
+    ProductMatcher<agents> matcher{};
+    matcher.sources = read_product_sources(graph);
+    for (auto const agent : matcher.kinds.indices()) {
+        matcher.kinds.set(agent, graph.agents[agent.raw()]);
+    }
+    Symbol const root = core::combine_fused_chains<Symbol>(FactorSymbols{}, Depth, matcher);
+    return matcher.is_each_step_fired() && root.node == slot_at(matcher.sources, (agents - 1) * product_takes);
+}
+
+// The value that the result agent of a product net takes, on the factors
+// left(k) and right(k), with fuse(a, b, c) as the operation of a fuse agent.
+// Each agent stands after the agents that give it a value, so one pass over
+// the agents computes each value from the wires of the net.  Complexity:
+// O(A + W).
+template <class T, std::size_t Agents, std::size_t Wires, class Factors, class Fuse>
+[[nodiscard]] T evaluate_product_net(net::Net<1, 5, Agents, Wires> const& graph, Factors const& factors,
+                                     Fuse const& fuse) noexcept {
+    auto const sources = read_product_sources(graph);
+    core::FixedArray<T, Agents> values{};
+    for (auto const agent : values.indices()) {
+        net::KindId const kind = graph.agents[agent.raw()];
+        std::size_t const position = agent.raw() / 2;
+        if (kind == factor_kind) {
+            values.set(agent, agent.raw() % 2 == 0 ? factors.left(position) : factors.right(position));
+            continue;
+        }
+        auto const taken = [&](std::size_t port) noexcept {
+            return slot_at(values, slot_at(sources, agent.raw() * product_takes + port));
+        };
+        if (kind == mul_kind) {
+            values.set(agent, taken(0) * taken(1));
+        } else if (kind == fuse_kind) {
+            values.set(agent, fuse(taken(0), taken(1), taken(2)));
+        } else if (kind == chain_add_kind) {
+            values.set(agent, taken(0) + taken(1));
+        } else {
+            values.set(agent, taken(0));
+        }
+    }
+    return slot_at(values, Agents - 1);
 }
 
 }  // namespace crucible::test::reductions_net

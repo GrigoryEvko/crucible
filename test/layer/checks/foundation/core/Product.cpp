@@ -48,6 +48,24 @@ struct CodeLeaves {
 }
 static_assert(has_the_tree_of_reduce_by_tree());
 
+// The chains of a depth, and the roundings on the longest path that the error
+// bound reads: the steps of one chain to 16, and then the tree of the chains.
+static_assert(count_fused_chains(0) == 0 && count_fused_chains(1) == 1 && count_fused_chains(16) == 1);
+static_assert(count_fused_chains(17) == 2 && count_fused_chains(32) == 2 && count_fused_chains(33) == 3);
+static_assert(count_fused_chain_roundings(0) == 0 && count_fused_chain_roundings(1) == 1);
+static_assert(count_fused_chain_roundings(15) == 15 && count_fused_chain_roundings(16) == 16);
+static_assert(count_fused_chain_roundings(17) == 17 && count_fused_chain_roundings(33) == 18);
+static_assert(count_fused_chain_roundings(64) == 18 && count_fused_chain_roundings(1024) == 22);
+
+// The operations of a path fit the text of the order on a float, on a double
+// and on a vector of outputs.  A class with no fuse does not.
+static_assert(FusedChainOperations<TargetFusedOperations, float>);
+static_assert(FusedChainOperations<TargetFusedOperations, double>);
+static_assert(FusedChainOperations<TargetFusedOperations, simd::vec<float, 8>>);
+static_assert(!FusedChainOperations<TreeAdd, float>);
+static_assert(ProductFactors<ProductLeaves<float>, float> && !ProductFactors<ProductLeaves<float>, double>);
+static_assert(ProductFactors<ProductLaneLeaves<float, 8, LaneFill::Prefix>, simd::vec<float, 8>>);
+
 // The roles of the two factors are two types of Side, of the layout of the
 // view.
 static_assert(!std::is_same_v<LeftFactorOf<float>, RightFactorOf<float>>);

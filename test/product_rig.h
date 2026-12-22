@@ -3,7 +3,8 @@
 // The rig of the tests of the tree products (foundation/core/Product.h) and
 // of the kernels of the CPU backend: matrices of drawn values in drawn
 // layouts, the scalar model of the tree, and the check of the error bound
-// against the exact oracle of test/exact_sum.h.
+// against the exact oracle of test/exact_sum.h.  The model and the bound of the
+// product in fused chains are in test/fused_product_rig.h.
 //
 // A Matrix holds its elements in a HeapArray, with an offset and a stride for
 // each of its two axes.  The model reads each element through its position in
@@ -262,15 +263,23 @@ struct BoundRecord {
     double largest_ratio = 0.0;
 };
 
-// Checks |computed - exact| <= gamma(product_rounds + depth) * sum of the
-// absolute terms + the terms of the underflows, for a finite exact sum.  The
+// The terms of an a priori bound: the roundings on the longest path from a
+// term to the output, and the count of the steps that can lose the bits of a
+// subnormal result.
+struct BoundTerms {
+    std::size_t roundings = 0;
+    std::size_t underflows = 0;
+};
+
+// Checks |computed - exact| <= gamma(roundings) * sum of the absolute terms +
+// (1 + gamma(roundings - 1)) * underflows * eta, for a finite exact sum.  The
 // exact error and the sum of the absolute terms are exact sums rounded to a
 // double, so each has a relative error of at most 2^-53, which the margin of
 // gamma_of covers.  A NaN or an infinite exact sum must give a NaN or an
 // infinity of the same sign.
 template <class T>
-void check_bound(::fixy::TestRunnerCtx const& test, ExactSum<T> const& exact, ExactSum<T> const& magnitude,
-                 std::size_t leaves, std::size_t rounds, T computed, BoundRecord& record) noexcept {
+void check_bound_of_terms(::fixy::TestRunnerCtx const& test, ExactSum<T> const& exact, ExactSum<T> const& magnitude,
+                          BoundTerms terms, T computed, BoundRecord& record) noexcept {
     ++record.outputs;
     if (exact.is_nan()) {
         CRUCIBLE_TEST_ASSERT(test, bits_of_float(computed) == bits_of_float(::fixy::quiet_nan_of<T>));
@@ -284,21 +293,31 @@ void check_bound(::fixy::TestRunnerCtx const& test, ExactSum<T> const& exact, Ex
     ExactSum<T> error = exact;
     error.add(-computed);
     double const difference = ::fixy::fp::abs(error.template rounded_as<double>());
-    std::size_t const depth = leaves == 0 ? 0 : depth_of(leaves);
+    std::size_t const later = terms.roundings == 0 ? 0 : terms.roundings - 1;
     double const sum_of_terms = magnitude.template rounded_as<double>();
-    double const bound = gamma_of<T>(depth + rounds) * sum_of_terms
-                       + (1.0 + gamma_of<T>(depth)) * static_cast<double>(leaves * rounds) * kUnderflowError<T>;
+    double const bound = gamma_of<T>(terms.roundings) * sum_of_terms
+                       + (1.0 + gamma_of<T>(later)) * static_cast<double>(terms.underflows) * kUnderflowError<T>;
     if (difference > bound) {
         ::fixy::report(::fixy::Sink::Err,
-                       "check_bound: {} leaves, the error {} is past the bound {}, the sum of the "
+                       "check_bound: {} roundings, the error {} is past the bound {}, the sum of the "
                        "terms is {}\n",
-                       leaves, difference, bound, sum_of_terms);
+                       terms.roundings, difference, bound, sum_of_terms);
     }
     CRUCIBLE_TEST_ASSERT(test, difference <= bound);
     if (bound > 0.0) {
         double const ratio = difference / bound;
         if (ratio > record.largest_ratio) record.largest_ratio = ratio;
     }
+}
+
+// The bound of the tree of leaves terms: each term rounds rounds times, 1 for a
+// product and 0 for an element of a run, and then one time in each add on its
+// path.
+template <class T>
+void check_bound(::fixy::TestRunnerCtx const& test, ExactSum<T> const& exact, ExactSum<T> const& magnitude,
+                 std::size_t leaves, std::size_t rounds, T computed, BoundRecord& record) noexcept {
+    std::size_t const depth = leaves == 0 ? 0 : depth_of(leaves);
+    check_bound_of_terms(test, exact, magnitude, BoundTerms{depth + rounds, leaves * rounds}, computed, record);
 }
 
 // The exact sum and the exact sum of the absolute terms of output (row,

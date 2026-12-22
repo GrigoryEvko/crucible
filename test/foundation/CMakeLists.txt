@@ -6455,6 +6455,32 @@ foundation_test(test_core_product ${_product_units})
 target_compile_definitions(test_core_product PRIVATE CRUCIBLE_TEST_HAS_V3_UNIT=${_product_has_v3_unit}
                                                      CRUCIBLE_TEST_HAS_V4_UNIT=${_product_has_v4_unit})
 
+# The product in fused chains of foundation/core/Product.h against its model and
+# the exact oracle of test/exact_sum.h.  On x86_64 the units of the levels
+# x86-64 to x86-64-v4 compute the digests of the fixed draws with their own
+# bodies, by the rules of the test above.  The levels v1 and v2 have no fma
+# instruction, so their units run the forms of foundation/core/Float.h.  The
+# checks of the doubles have a unit of their own (fused_product_checks.h).
+set(_fused_units test_core_fused_product.cpp fused_product_unit_double.cpp)
+set(_fused_definitions "")
+set(_fused_march_v1 x86-64)
+set(_fused_march_v2 x86-64-v2)
+set(_fused_march_v3 x86-64-v3)
+set(_fused_march_v4 x86-64-v4)
+foreach(_fused_level v1 v2 v3 v4)
+  string(TOUPPER ${_fused_level} _fused_name)
+  set(_fused_has_unit 0)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT "${CRUCIBLE_X86_LEVEL}" STREQUAL "${_fused_level}")
+    set(_fused_has_unit 1)
+    list(APPEND _fused_units fused_product_unit_${_fused_level}.cpp)
+    set_source_files_properties(fused_product_unit_${_fused_level}.cpp PROPERTIES COMPILE_OPTIONS
+                                                                       -march=${_fused_march_${_fused_level}})
+  endif()
+  list(APPEND _fused_definitions CRUCIBLE_TEST_HAS_${_fused_name}_UNIT=${_fused_has_unit})
+endforeach()
+foundation_test(test_core_fused_product ${_fused_units})
+target_compile_definitions(test_core_fused_product PRIVATE ${_fused_definitions})
+
 # The element ops of foundation/core/Elementwise.h against an oracle of a
 # higher precision, on a dense layout and on a spread layout.  Each op costs
 # much machine code, so the tests compile in six units (elementwise_rig.h).
@@ -9603,6 +9629,7 @@ foundation_neg_compile_test(neg_simd_mask_lane_of_an_int
 # the agent, the node or the rule and the port.
 foundation_test(test_algebra_net_scale)
 foundation_test(test_net_reductions_match_checks)
+foundation_test(test_net_reductions_match_product)
 foundation_test(test_net_reductions_match_tree_bits)
 foundation_test(test_net_reductions_match_scan_bits)
 foundation_neg_compile_test(neg_net_port_without_wire
