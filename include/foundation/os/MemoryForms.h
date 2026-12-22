@@ -17,9 +17,10 @@
 //
 // Size classes
 //   A class of at most 16 bytes takes two words of 8, 4 or 2 bytes, one at
-//   each end of the range, or one byte.  A class of at most eight chunks
-//   takes two, four or eight registers of the widest width that fits, half at
-//   each end.  The registers of the two ends overlap in the middle when the
+//   each end of the range, or one byte.  The copy of 2 or 3 bytes takes three
+//   loads of one byte (copy_small_).  A class of at most eight chunks takes
+//   two, four or eight registers of the widest width that fits, half at each
+//   end.  The registers of the two ends overlap in the middle when the
 //   size is no multiple of the width.  Each such class of the copy loads each
 //   byte before it stores one, so an overlap of the two ranges gives the
 //   bytes of the source.  A longer copy runs up from the start or down from
@@ -297,9 +298,9 @@ template <std::size_t Width>
 }
 
 // The copy of a size of at most 16 bytes: two words, one at each end, or one
-// byte.  Each load comes before each store.  Each test of a word jumps out of
-// the path, as in the memmove of glibc, so the copy of one byte takes no jump
-// and each other count takes one.
+// to three bytes.  Each load comes before each store.  Each test of a word
+// jumps out of the path, as in the memmove of glibc, so the copy of one byte
+// takes no jump and each other count takes one.
 [[gnu::always_inline]] inline void copy_small_(unsigned char* to, unsigned char const* from,
                                                std::size_t size) noexcept {
     if (size >= 8) [[unlikely]] {
@@ -307,15 +308,21 @@ template <std::size_t Width>
     } else if (size >= 4) [[unlikely]] {
         copy_two_<4>(to, from, size);
     } else if (size >= 2) [[unlikely]] {
-        // A word of 2 bytes at the start and the last byte, as in the memmove
-        // of glibc.  A move by 1 byte of 3 bytes, again and again, then loads
-        // each byte from one earlier store, which can forward it.  Two words
-        // of 2 bytes would load a word from two earlier stores, which waits
-        // for both to reach the cache.
-        std::uint16_t const head = load_unit_<2>(from);
-        unsigned char const last = from[size - 1];
-        store_unit_<2>(to, head);
-        to[size - 1] = last;
+        // The first byte, the byte at 1 of a size of 3, and the last byte.  A
+        // size of 2 copies its first byte two times.  The core forwards a load
+        // from the store buffer only when one store holds each byte of it.  A
+        // move by 1 byte, again and again, loads what the move before it
+        // stored.  Each split with a word of 2 bytes then loads a word whose
+        // bytes come from two stores, or from a store and the cache, and that
+        // load waits until the stores reach the cache.  A load of one byte
+        // forwards at each distance.
+        std::size_t const second = size & 1;
+        unsigned char const first_byte = from[0];
+        unsigned char const second_byte = from[second];
+        unsigned char const last_byte = from[size - 1];
+        to[0] = first_byte;
+        to[second] = second_byte;
+        to[size - 1] = last_byte;
     } else if (size == 1) {
         to[0] = from[0];
     }
