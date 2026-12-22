@@ -24,14 +24,19 @@
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
 //       refused the call.  An argument whose class is not torch.Tensor or
-//       torch.nn.Parameter itself gives BINDING.
+//       torch.nn.Parameter itself, that has another of the two classes than at
+//       the prepare, or that holds an attribute gives BINDING.
 //   is_plain_call(*args) -> bool
 //       Whether a replay can stand for a forward of these arguments on the
 //       calling thread: the class of each argument is torch.Tensor or
-//       torch.nn.Parameter itself, and no mode, no autocast and no transform
-//       changes the ops of the thread (has_plain_dispatch_state).  A verify of
-//       another call would trace the Python code of the mode or of the
-//       subclass as code of the forward.
+//       torch.nn.Parameter itself, no argument holds an attribute that Python
+//       code gave it, and no mode, no autocast and no transform changes the
+//       ops of the thread (has_plain_dispatch_state).  A verify of another
+//       call would trace the Python code of the mode or of the subclass as
+//       code of the forward.
+//   has_plain_classes(*tensors) -> bool
+//       Whether the class of each tensor is torch.Tensor or
+//       torch.nn.Parameter itself.
 //   drop(handle) -> None
 //       Drops the plan of handle and its watch.
 //   counts() -> dict
@@ -207,6 +212,17 @@ inline constexpr std::ptrdiff_t kObjectItems = 3;
 // The place of a part in the tuple of the pinned state.
 [[nodiscard]] constexpr std::ptrdiff_t place_of(PinnedPart part) noexcept { return static_cast<std::ptrdiff_t>(part); }
 
+// One bit for each of count positions, at most 32: holds gives true for the
+// position.  Linear in count.
+template <class Holds>
+[[nodiscard]] constexpr uint32_t mask_of(std::size_t count, Holds&& holds) {
+    CRUCIBLE_PRE(count <= 32);
+    uint32_t mask = 0;
+    for (std::size_t position = 0; position < count; ++position)
+        mask |= holds(position) ? uint32_t{1} << position : uint32_t{0};
+    return mask;
+}
+
 // True when holds gives true for the place of each entry of a flat run of size
 // items with step items for each entry.  The walk stops at the first false.
 // Linear in the entries.
@@ -253,6 +269,9 @@ struct ModuleState {
     uint32_t live_modules = 0;
     WatchTable table{};
     std::array<PyObject*, crucible::vessel::kVigilSlots> plans{};
+    // The arguments of the class torch.nn.Parameter at the prepare of each
+    // plan (parameters_of).
+    std::array<uint32_t, crucible::vessel::kVigilSlots> parameter_arguments{};
     PyObject* handle_status_error = nullptr;
     // The arm of an eager forward (arm and disarm): the watch of the outputs
     // of its Vigil, the tuple of the dicts that it watches, a strong reference
@@ -549,6 +568,17 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
     return crucible::vessel::plain_tensor_of(tensor) == nullptr;
 }
 
+// One bit for each of the first kMaxArgs arguments of a forward: the class of
+// the argument is torch.nn.Parameter.  A forward can branch on it through
+// isinstance, which runs no op.  argument_at gives the object at a position.
+// Linear in the arguments.
+template <class ArgumentAt>
+[[nodiscard]] static uint32_t parameters_of(std::size_t count, ArgumentAt&& argument_at) {
+    return mask_of(::fixy::min(count, kMaxArgs), [&argument_at](std::size_t position) {
+        return crucible::vessel::is_parameter(argument_at(position));
+    });
+}
+
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 5) {
         PyErr_SetString(PyExc_TypeError, "prepare takes a handle, the tuple of the pinned state, two tuples of "
@@ -564,7 +594,8 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     release_watch(index);
     if (!holds_references(args[1]))
         return prepare_result(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_STALE});
-    if (has_item(args[2], is_subclass_tensor) || has_item(args[3], is_subclass_tensor))
+    if (has_item(args[2], is_subclass_tensor) || has_item(args[3], is_subclass_tensor)
+        || has_item(args[3], crucible::vessel::has_own_attributes))
         return prepare_result(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_BINDING});
     const crucible::vessel::replay::ReplayStatus status =
         crucible::vessel::replay::prepare_replay(handle, bound, call, crucible::vessel::exact_tensor_of(args[4]));
@@ -573,6 +604,9 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         // The plan keeps the pinned state first, so a failed watch below
         // releases each watch that it made.
         state.plans[index] = Py_NewRef(args[1]);
+        state.parameter_arguments[index] = parameters_of(call.size(), [items = args[3]](std::size_t position) {
+            return PyTuple_GET_ITEM(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
+        });
         state.table.keep(handle);
         if (!watch_pinned(args[1])) {
             PyObject* type = nullptr;
@@ -605,10 +639,15 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
     if (count > kMaxArgs) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
     for (std::size_t position = 0; position < count; ++position) {
-        at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(args[position + 1]);
-        if (tensor == nullptr) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+        PyObject* const argument = args[position + 1];
+        at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(argument);
+        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument))
+            return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }
+    if (parameters_of(count, [args](std::size_t position) { return args[position + 1]; })
+        != state.parameter_arguments[slot_of(handle)])
+        return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     at::Tensor result;
     const crucible::vessel::replay::ReplayStatus status =
         crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, result);
@@ -619,9 +658,16 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
 
 // is_plain_call(*args) -> bool.  Linear in the arguments.
 static PyObject* is_plain_call(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    const bool has_plain_arguments =
-        holds_each(nargs, 1, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); });
+    const bool has_plain_arguments = holds_each(nargs, 1, [args](std::ptrdiff_t position) {
+        return !is_subclass_tensor(args[position]) && !crucible::vessel::has_own_attributes(args[position]);
+    });
     return PyBool_FromLong(has_plain_arguments && crucible::vessel::replay::has_plain_dispatch_state() ? 1 : 0);
+}
+
+// has_plain_classes(*tensors) -> bool.  Linear in the tensors.
+static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    return PyBool_FromLong(
+        holds_each(nargs, 1, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); }) ? 1 : 0);
 }
 
 // drop(handle) -> None.
@@ -732,13 +778,15 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 8> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 9> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
      "Run one forward through the plan: the output tensor, or the outcome that refused the call."},
     {"is_plain_call", _PyCFunction_CAST(is_plain_call), METH_FASTCALL,
      "Whether a replay can stand for a forward of the arguments on the calling thread."},
+    {"has_plain_classes", _PyCFunction_CAST(has_plain_classes), METH_FASTCALL,
+     "Whether the class of each tensor is torch.Tensor or torch.nn.Parameter itself."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "Drop the plan of a handle and its watch."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", _PyCFunction_CAST(arm), METH_FASTCALL,

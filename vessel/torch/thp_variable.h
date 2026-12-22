@@ -129,15 +129,23 @@ private:
     return has_class(object, THPVariableClass) || has_class(object, ParameterClass) ? tensor_in(object) : nullptr;
 }
 
+// True when the class of the object is torch.nn.Parameter itself.
+[[nodiscard]] inline bool is_parameter(PyObject* object) noexcept { return has_class(object, ParameterClass); }
+
+// True when an object of torch.Tensor or of torch.nn.Parameter holds an
+// attribute that Python code gave it, such as mask.is_causal = True.  The read
+// makes no __dict__ for an object that has none.
+[[nodiscard]] inline bool has_own_attributes(PyObject* object) noexcept {
+    PyObject* const* const attributes = _PyObject_GetDictPtr(object);
+    return attributes != nullptr && *attributes != nullptr && PyDict_GET_SIZE(*attributes) != 0;
+}
+
 // The tensor of an object whose class is torch.Tensor itself and that holds
 // no attribute of its own, or an undefined tensor for each other object.  A
 // replay wraps its result in a new object of torch.Tensor, so only such an
 // object says no more than its tensor.
 [[nodiscard]] inline at::Tensor exact_tensor_of(PyObject* object) noexcept {
-    if (!has_class(object, THPVariableClass)) return at::Tensor{};
-    PyObject* const* const attributes = _PyObject_GetDictPtr(object);
-    const bool has_attributes = attributes != nullptr && *attributes != nullptr && PyDict_GET_SIZE(*attributes) != 0;
-    return has_attributes ? at::Tensor{} : *tensor_in(object);
+    return has_class(object, THPVariableClass) && !has_own_attributes(object) ? *tensor_in(object) : at::Tensor{};
 }
 
 }  // namespace crucible::vessel

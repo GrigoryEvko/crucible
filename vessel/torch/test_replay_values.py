@@ -54,6 +54,9 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         BINDING after a plan for a plain argument
     identity            a forward that branches on x is y, called with one
                         tensor for two arguments, gives BINDING
+    object              a forward that branches on an attribute that Python
+                        code gave its argument, or on the class of its
+                        argument, gives BINDING
 
 Usage:
     python test_replay_values.py
@@ -299,6 +302,16 @@ def branch_on_identity(lin: nn.Module, source: torch.Tensor, other: torch.Tensor
     return torch.tanh(torch.exp(source) * (3.0 if source is other else 2.0)) + other
 
 
+def branch_on_attribute(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take the number of a branch that reads an attribute that Python code gave the argument."""
+    return torch.tanh(torch.exp(source) * (3.0 if getattr(source, "is_causal", False) else 2.0)) + 1.0
+
+
+def branch_on_class(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take the number of a branch that reads the class of the argument."""
+    return torch.tanh(torch.exp(source) * (3.0 if isinstance(source, nn.Parameter) else 2.0)) + 1.0
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -389,6 +402,18 @@ def make_one_for_two(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], 
     return (torch.randn(shape), torch.randn(shape)), (source, source)
 
 
+def make_attribute(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one with an attribute."""
+    marked = torch.randn(shape)
+    marked.is_causal = True
+    return torch.randn(shape), marked
+
+
+def make_parameter(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one of the class torch.nn.Parameter with the same gradient state."""
+    return torch.randn(shape), nn.Parameter(torch.randn(shape), requires_grad=False)
+
+
 def make_subclass(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return an input, and another one of the class DoubledTensor."""
     return torch.randn(shape), torch.randn(shape).as_subclass(DoubledTensor)
@@ -466,6 +491,8 @@ CASES = {
     "warm-up with a tangent": Case(scale, make_inputs=make_early_tangent, prepare=ReplayOutcome.BINDING),
     "one tensor for two arguments": Case(branch_on_identity, make_inputs=make_one_for_two,
                                          outcome=ReplayOutcome.BINDING),
+    "attribute of an argument": Case(branch_on_attribute, make_inputs=make_attribute, outcome=ReplayOutcome.BINDING),
+    "class of an argument": Case(branch_on_class, make_inputs=make_parameter, outcome=ReplayOutcome.BINDING),
 }
 
 

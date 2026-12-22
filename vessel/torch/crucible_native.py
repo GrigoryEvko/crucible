@@ -2884,7 +2884,9 @@ class CrucibleNative:
         such as the default device of torch.set_default_device, under
         autocast, a transform of functorch or a tracer, and with an argument
         of a subclass of torch.Tensor (is_plain_call of the replay module).
-        Such a call keeps the plan, so the next plain call replays.
+        So does a call with an argument that holds an attribute of Python
+        code, such as mask.is_causal = True, because no watch sees it.  Such
+        a call keeps the plan, so the next plain call replays.
 
         A call of model with tensor arguments only, under no_grad, while the
         Vigil replays a region, goes as follows:
@@ -3000,7 +3002,7 @@ class CrucibleNative:
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
-            if pins is not None and not is_plain_call(*pins.bound):
+            if pins is not None and not module.has_plain_classes(*pins.bound):
                 refusals["subclass"] = refusals.get("subclass", 0) + 1
                 return run_eagerly(*args)
             trace = ForwardTrace()
