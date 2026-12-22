@@ -9307,6 +9307,11 @@ foundation_test(test_os_file_reads)
 # live read, whose facts agree with its presence.
 foundation_test(test_os_hypervisor)
 
+# The readers of the processor facts on 61 processors that this host is not
+# (processor_profiles.h): the x86-64 level, the caches, the start of the stores
+# past the caches, the rate of the counter and the hypervisor.
+foundation_test(test_os_processor_profiles)
+
 # The ELF reader: each record against the record of <elf.h>, and the reads of
 # a relocatable object that the test builds with those records: its sections,
 # their names and bytes, its symbols and their names, and the refusal of each
