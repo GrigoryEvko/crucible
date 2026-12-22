@@ -361,7 +361,7 @@ void refused_table_reaches_each_door(TestRunnerCtx const& test) {
     Bytes const ready = zeroed_bytes(64);
     CRUCIBLE_TEST_ASSERT(test, ready.size() == 64 && live_spans() == 0);
     using LineBytes = alloc::BlockBytes<64>;
-    fp::ChildReport const failing = ::crucible::test::run_under_limit(test, kRoomOfOneSpan, [&test] noexcept {
+    fp::ChildReport const failing = ::crucible::test::run_under_limit_as_is(test, kRoomOfOneSpan, [&test] noexcept {
         LineBytes const bytes = LineBytes::constant<kSpanOfTheLimit>();
         auto const names_the_table = [](alloc::AllocError error) noexcept {
             return error == alloc::AllocError::span_table_refused;
@@ -373,7 +373,7 @@ void refused_table_reaches_each_door(TestRunnerCtx const& test) {
         CRUCIBLE_TEST_ASSERT(test, zeroed_bytes(4096).size() == 4096 && live_spans() == 0);
     });
     ::crucible::test::require_clean_exit(test, failing);
-    fp::ChildReport const ending = ::crucible::test::run_under_limit(
+    fp::ChildReport const ending = ::crucible::test::run_under_limit_as_is(
         test, kRoomOfOneSpan, [] noexcept { static_cast<void>(zeroed_bytes(kSpanOfTheLimit)); });
     ::crucible::test::require_death(test, ending, core::TextView{"the kernel gave no address space for the table of "});
     pass(test, "  refused_table_reaches_each_door: PASSED\n");

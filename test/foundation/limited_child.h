@@ -11,11 +11,21 @@
 //   run_under_limit(test, margin, body)
 //                                      the same, with the margin of the
 //                                      caller
+//   run_under_limit_as_is(test, margin, body)
+//                                      the same with no first blocks, for a
+//                                      test of the allocator that states what
+//                                      the process took before
 //   require_clean_exit(test, report)   ends the test when the child did not
 //                                      exit with the code 0
 //   require_death(test, report, text)  ends the test when the child did not
 //                                      end by SIGABRT with text in its
 //                                      standard error
+//
+// The child takes a small block and a block of more than 2 MiB before it sets
+// the limit, and gives them back.  The allocator of the base reserves its
+// address space at the first take of each kind (foundation/alloc/Root.h and
+// foundation/alloc/Spans.h).  With no first take, the limit would refuse the
+// start of the allocator in place of the request of the test.
 //
 // A failed assert in the body ends the child by SIGABRT with the text of the
 // assert.  Each require writes the output of the child to the standard error
@@ -28,10 +38,13 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Process.h>
+#include <foundation/AlignedBytes.h>
+#include <foundation/alloc/Layout.h>
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/os/Abort.h>
 
 #include <cstddef>
@@ -43,16 +56,39 @@ namespace crucible::test {
 // many bytes of address space more than its size at the start of the body.
 inline constexpr std::size_t kChildMargin = std::size_t{1} << 30;
 
-template <class Body>
-[[nodiscard]] ::fixy::process::ChildReport run_under_limit(::fixy::TestRunnerCtx const& test,
-                                                           ::foundation::core::ByteCount margin, Body body) {
+// The first blocks of a child: one of a slab, and one past the largest slab.
+inline void take_first_blocks() noexcept {
+    using LineBytes = ::foundation::alloc::BlockBytes<64>;
+    auto const allocation = ::foundation::effects::testing::test().alloc;
+    static_cast<void>(::foundation::mint_aligned_bytes(allocation, LineBytes::constant<64>()));
+    static_cast<void>(::foundation::mint_aligned_bytes(allocation, LineBytes::constant<(std::size_t{3} << 20)>()));
+}
+
+// The report of a child that runs prepare, sets the limit, and runs body.
+template <class Prepare, class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_limited_child(::fixy::TestRunnerCtx const& test,
+                                                             ::foundation::core::ByteCount margin,
+                                                             Prepare const& prepare, Body const& body) {
     namespace fp = ::fixy::process;
-    auto const limited = [&test, margin, &body](fp::ForkedChild const& forked) noexcept {
+    auto const limited = [&test, margin, &prepare, &body](fp::ForkedChild const& forked) noexcept {
+        prepare();
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, margin).is_ok());
         body();
     };
     fp::Child child = fp::spawn_child(test, limited).expect("the test starts a child");
     return fp::wait(std::move(child)).expect("the test waits for its child");
+}
+
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_under_limit_as_is(::fixy::TestRunnerCtx const& test,
+                                                                 ::foundation::core::ByteCount margin, Body body) {
+    return run_limited_child(test, margin, [] noexcept {}, body);
+}
+
+template <class Body>
+[[nodiscard]] ::fixy::process::ChildReport run_under_limit(::fixy::TestRunnerCtx const& test,
+                                                           ::foundation::core::ByteCount margin, Body body) {
+    return run_limited_child(test, margin, [] noexcept { take_first_blocks(); }, body);
 }
 
 template <class Body>

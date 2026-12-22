@@ -340,7 +340,7 @@ constexpr std::size_t kRefusedTables = 32;
 void refused_unit_table_gives_an_error(TestRunnerCtx const& test) {
     alloc::SpanSource source{fresh_registry()};
     ::fixy::process::ChildReport const report =
-        ::crucible::test::run_under_limit(test, kRoomOfOneSpan, [&test, &source] noexcept {
+        ::crucible::test::run_under_limit_as_is(test, kRoomOfOneSpan, [&test, &source] noexcept {
             for (std::size_t round = 0; round < kRefusedTables; ++round) {
                 CRUCIBLE_TEST_ASSERT(
                     test, source.take(request_of(16 * kMiB)).is_err_and([](alloc::AllocError error) noexcept {
