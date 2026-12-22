@@ -41,6 +41,20 @@ struct NodeSpanDoor {
         source.give_(SpanVoucher::built_of_word_(word));
     }
 
+    // The address of a span of the request, whose owner keeps no record.  The
+    // NodeSpan of the take gives its state up, so its end gives nothing back,
+    // and only give_address() does.
+    [[nodiscard]] static core::Result<AddressWord, AllocError> take_address(SpanSource& source,
+                                                                            SpanRequest request) noexcept {
+        CRUCIBLE_TRY(span, source.take(request));
+        return AddressWord{__builtin_bit_cast(std::uint64_t, span.take_state_().first)};
+    }
+
+    // The give of a span that take_address() gave.
+    static void give_address(SpanSource& source, AddressWord first, core::ByteCount bytes) noexcept {
+        source.give_at_(first, bytes);
+    }
+
     // The proof of the record of the word that the state of a NodeSpan holds.
     [[nodiscard]] static SpanChecked checked_word(SpanSource const& source, std::uint32_t word) noexcept {
         return source.records_.view().checked(SpanVoucher::built_of_word_(word));
@@ -517,6 +531,14 @@ core::Option<NodeSpan> SpanSource::try_take_from(NodeStackIndex node, SpanClass 
     tallies_->stack_takes.add(1U);
     return core::Option<NodeSpan>::some(
         span_of_(std::move(popped).expect("a popped record"), bytes, SpanOrigin::stack));
+}
+
+core::Result<AddressWord, AllocError> detail::take_block_span_(core::ByteCount bytes) noexcept {
+    return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}});
+}
+
+void detail::give_block_span_(AddressWord first, core::ByteCount bytes) noexcept {
+    NodeSpanDoor::give_address(process_span_source_(), first, bytes);
 }
 
 }  // namespace foundation::alloc

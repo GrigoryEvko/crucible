@@ -4295,6 +4295,47 @@ foundation_neg_compile_test(neg_node_span_copy
 foundation_neg_compile_test(neg_node_span_view_of_temporary
   "use of deleted function .void foundation::alloc::NodeSpan::view\\(\\) &&."
   "neg_node_span_view_of_temporary\\.cpp:[0-9]+:[0-9]+: error:")
+# The allocation door on the allocator of the base (cmake/HeapDoor.cmake).
+# foundation_on_hearth holds each object of foundation, with the other arm of
+# src/foundation/os/Heap.cpp.  fixy_on_hearth gives a test the headers and the
+# archive of fixy on that library.  It names no target foundation or fixy for
+# the link, because their link takes the arm of the C library.
+add_library(foundation_on_hearth STATIC
+  ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp
+  "$<FILTER:$<TARGET_OBJECTS:foundation>,EXCLUDE,/foundation/os/Heap\\.cpp\\.o$>")
+target_link_libraries(foundation_on_hearth PUBLIC
+  crucible_dialect "$<COMPILE_ONLY:foundation>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
+crucible_heap_on_hearth_target(foundation_on_hearth)
+add_library(fixy_on_hearth INTERFACE)
+target_link_libraries(fixy_on_hearth INTERFACE "$<COMPILE_ONLY:fixy>" "$<TARGET_FILE:fixy>" foundation_on_hearth)
+# The own link options of fixy: its start-up hook.  A generator expression would
+# also give the options of foundation, with its link guard.
+get_target_property(_fixy_link_options fixy INTERFACE_LINK_OPTIONS)
+target_link_options(fixy_on_hearth INTERFACE ${_fixy_link_options})
+add_dependencies(fixy_on_hearth fixy)
+# The owners of the base on that door: each size around 2 MiB at each
+# alignment, a block that ends on another thread or in a child of a fork, the
+# releases that a wrong count or address ends, and a refused table of the
+# spans at a plain door and at a door that can fail.
+add_executable(test_heap_door_on_hearth test_heap_door_on_hearth.cpp)
+target_link_libraries(test_heap_door_on_hearth PRIVATE fixy_on_hearth)
+target_compile_options(test_heap_door_on_hearth PRIVATE -UNDEBUG)
+if(CRUCIBLE_SAN_COMPILE_FLAGS)
+  target_compile_options(test_heap_door_on_hearth PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
+  target_link_options(test_heap_door_on_hearth PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
+endif()
+add_test(NAME test_heap_door_on_hearth COMMAND test_heap_door_on_hearth)
+set_tests_properties(test_heap_door_on_hearth PROPERTIES LABELS "foundation")
+if(CRUCIBLE_TSAN)
+  set_tests_properties(test_heap_door_on_hearth PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+endif()
+# A link that holds the library foundation and foundation_on_hearth fails with
+# a duplicate symbol (test/shape/check_heap_door_link.py).  The test reads the
+# link commands of Ninja, so another generator registers no test.
+if(CMAKE_GENERATOR MATCHES "Ninja")
+  crucible_script_test(NAME heap_door_link_guard
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/test/shape/check_heap_door_link.py ${CMAKE_BINARY_DIR} ${CMAKE_MAKE_PROGRAM})
+endif()
 # The typed testing door of foundation/heap/HeapScope.h: a scope claims the
 # heap of its thread, its blocks of each slab kind lie in chunks of that heap,
 # and two scopes of one thread name one heap.  The fixtures: a block does not

@@ -499,6 +499,12 @@ add_library(foundation STATIC
 )
 target_include_directories(foundation PUBLIC include/)
 target_link_libraries(foundation PUBLIC crucible_dialect)
+# The link guard of the allocation door.  Each link of foundation takes the
+# door on the allocator of the C library, so a second body of the door in the
+# same link fails it.  The check at the foot of this file refuses a target
+# outside test/ that takes the other body.
+include(cmake/HeapDoor.cmake)
+target_link_options(foundation INTERFACE "LINKER:--require-defined=${CRUCIBLE_HEAP_DOOR_SIGN}")
 
 # The C symbols memcpy, memmove, memset and memcmp of the base
 # (src/foundation/os/Memory.cpp).  Each program and each shared library that
@@ -2035,3 +2041,10 @@ crucible_check_contract_ignore_pairs()
 crucible_script_test(NAME contract_ignore_pairs_self_test
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/cmake/ContractSemanticSelfTest.cmake)
 set_tests_properties(contract_ignore_pairs_self_test PROPERTIES LABELS "ci_guard")
+
+# Only a target of test/ puts the allocation door on the allocator of the
+# base (cmake/HeapDoor.cmake).
+crucible_check_heap_door_targets()
+crucible_script_test(NAME heap_door_targets_self_test
+  COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/cmake/HeapDoorSelfTest.cmake)
+set_tests_properties(heap_door_targets_self_test PROPERTIES LABELS "ci_guard")

@@ -74,11 +74,13 @@
 //
 // Raw doors
 //   allocate, release and release_any take and give raw words.  They are
-//   private: only the door of a HeapScope (LocalBlockDoor), the testing door
-//   of foundation/heap/RawHeap.h and the cold bodies of the engine reach
-//   them.  The scope gives each word as a LocalBlock and takes back only a
-//   LocalBlock of its brand.  So in code that ships, a bin holds only the
-//   words of a refill and of LocalBlocks, and no block has the address 0.
+//   private: only the door of a HeapScope (LocalBlockDoor), the door of the
+//   ambient blocks (foundation/alloc/AmbientBlock.h), the testing door of
+//   foundation/heap/RawHeap.h and the cold bodies of the engine reach them.
+//   The scope gives each word as a LocalBlock and takes back only a LocalBlock
+//   of its brand.  The ambient door takes back only the block of an owner of
+//   the base.  So in code that ships, a bin holds only the words of a refill,
+//   of LocalBlocks and of the owners, and no block has the address 0.
 //   The release of a LocalBlock keeps its test of a block that a move
 //   emptied, because the rule must-consume counts such a use and the
 //   compiler takes it.  The tests of the engine put bad raw words into a bin
@@ -380,6 +382,10 @@ struct HeapStateDoor;
 // The typed door of foundation/heap/HeapScope.h defines it.
 class LocalBlockDoor;
 
+// The door of the ambient blocks to the allocation and to the ambient free of
+// a HeapState (the raw doors).  foundation/alloc/AmbientBlock.h defines it.
+class AmbientBlockDoor;
+
 // The testing door of the raw doors of a HeapState (the raw doors):
 // foundation/heap/RawHeap.h defines it, for the Test context.
 class RawHeapDoor;
@@ -646,16 +652,18 @@ private:
     friend struct detail::HeapOrphanLink;
     friend struct detail::HeapStateDoor;
     friend class detail::LocalBlockDoor;
+    friend class detail::AmbientBlockDoor;
     friend class detail::RawHeapDoor;
     friend struct detail::GiveBackDoor;
     friend struct detail::RemoteDoor;
 
     // The raw doors (the raw doors): the allocation of a raw word, its erased
     // release, and the ambient free.  Only the door of a HeapScope
-    // (LocalBlockDoor) and the testing door of foundation/heap/RawHeap.h
-    // reach them, and the cold bodies of the engine.  So in code that ships,
-    // a bin holds only the words of a refill and of the LocalBlocks of a
-    // scope, and no block has the address 0.
+    // (LocalBlockDoor), the door of the ambient blocks (AmbientBlockDoor) and
+    // the testing door of foundation/heap/RawHeap.h reach them, and the cold
+    // bodies of the engine.  So in code that ships, a bin holds only the words
+    // of a refill, of the LocalBlocks of a scope and of the owners of the
+    // base, and no block has the address 0.
 
     // One block of a class with a slab, from the bin of the class (the fast
     // paths).  Complexity: O(1), seven instructions with a constant class.  An

@@ -106,6 +106,7 @@ path test/order_proof/instruction_table.py | the writer of the instruction table
 path test/order_proof/prove_order.py | a test of the order of the float operations of the kernels in the model of x86-64, as a C++ test executable is.  It keeps the result of a proof while no input of it changes.  It is outside the utils system
 path test/shape/check_alloc_loops.py | a test of the loops of one block of the refill and the flush of the allocator, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_frames.py | a test of the frames of the entry blocks of the hot paths, as a C++ test executable is.  It is outside the utils system
+path test/shape/check_heap_door_link.py | a test of the link that holds the two bodies of the allocation door, which must fail, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_session_send.py | a test of the steady loop of a session send on a local handle, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_spsc_pop.py | a test of the steady loop of an empty pop of the SPSC ring, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_store_fences.py | a test of the store fence after each store past the caches of the memory forms, as a C++ test executable is.  It is outside the utils system

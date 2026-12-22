@@ -111,6 +111,19 @@ heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept;
   gnu::alloc_align(2)]] void*
 heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept;
 
+// The result of a door that can fail: the storage, or the reason that the
+// door gave none.
+using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocError>;
+
+// Asks the allocator a second time for a request that a word door above
+// refused, and gives the storage or the reason.  A pointer with the
+// attributes above holds no reason, so the refused path pays for the second
+// request, and the other path pays nothing.  The host can have the storage at
+// the second request, and the result then holds it.
+[[nodiscard, gnu::cold, gnu::noinline]] HeapTake heap_ask_again_(std::size_t bytes, std::size_t alignment) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] HeapTake heap_ask_again_zeroed_(std::size_t bytes,
+                                                                        std::size_t alignment) noexcept;
+
 // Gives the storage of the layout.  The bytes hold no value until the caller
 // writes them.  The result is never null.
 [[nodiscard, gnu::always_inline]] inline void* heap_allocate_(::foundation::alloc::Layout layout) noexcept {
@@ -137,20 +150,17 @@ template <class T>
     return heap_take_zeroed_words_(layout.bytes().raw(), layout.alignment().value());
 }
 
-// The result of a door that can fail: the storage, or the reason that the
-// door gave none.
-using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocError>;
-
 // Gives the storage of the layout, or the reason that it gives none (the
 // fallible doors of foundation/alloc/Layout.h).  A layout holds no storage
 // past kMaxBlockBytes, so the door tests no bound.  A request that the
-// allocator refuses gives out_of_memory.  The bytes hold no value until the
-// caller writes them.  An owner that sizes its storage from data outside the
-// program calls it in place of heap_allocate_.
+// allocator refuses gives the reason of the allocator, such as out_of_memory.
+// The bytes hold no value until the caller writes them.  An owner that sizes
+// its storage from data outside the program calls it in place of
+// heap_allocate_.
 [[nodiscard, gnu::always_inline]] inline HeapTake try_heap_allocate_(::foundation::alloc::Layout layout) noexcept {
     void* const storage = heap_try_take_words_(layout.bytes().raw(), layout.alignment().value());
     if (storage == nullptr) [[unlikely]] {
-        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
+        return heap_ask_again_(layout.bytes().raw(), layout.alignment().value());
     }
     return HeapTake{storage};
 }
@@ -164,7 +174,7 @@ using HeapTake = ::foundation::core::Result<void*, ::foundation::alloc::AllocErr
 try_heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
     void* const storage = heap_try_take_zeroed_words_(layout.bytes().raw(), layout.alignment().value());
     if (storage == nullptr) [[unlikely]] {
-        return HeapTake{::foundation::core::err(::foundation::alloc::AllocError::out_of_memory)};
+        return heap_ask_again_zeroed_(layout.bytes().raw(), layout.alignment().value());
     }
     return HeapTake{storage};
 }
