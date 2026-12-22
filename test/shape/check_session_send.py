@@ -26,8 +26,9 @@ Compile
     It compiles the probe as a unit of a program (-fPIE in place of -fPIC), as
     a test or a bench compiles a session loop, so the read of a thread-local
     value is one operand of the segment fs with the relocation of its name.
-    A build at a level below -O2 gives the exit SKIPPED, and so does a build
-    with no REFERENCE_UNIT (a host that is not x86-64).
+    The check refuses a build at a level below -O2 and a build with no
+    REFERENCE_UNIT, so test/shape/CMakeLists.txt registers it only in a
+    release build for x86-64.
 
 Steady path
     The walk of the rule codegen-shapes (assay.guard.engines.elf.codegen_shapes)
@@ -93,10 +94,11 @@ Verdict
     move_through_two_names holds one: the control shows that the check sees
     the guard.  The steady loop of send_in_caller_memory holds no more holder
     compares than the steady loop of send_on_a_local_handle, which holds at
-    least one.  Exit 0 when the seven hold, 1 when one does not hold or the
-    probe does not compile, 2 on a usage error, 77 for a skip.  Complexity: one
-    compile, one disassembly, and a walk linear in the edges of each loop and
-    in the instructions of the functions of the count and the guard.
+    least one.  Exit 0 when the seven hold.  Exit 1 when one does not hold, the
+    probe does not compile or the build is one that the check refuses, and 2 on
+    a usage error.  Complexity: one compile, one disassembly, and a walk linear
+    in the edges of each loop and in the instructions of the functions of the
+    count and the guard.
 """
 
 from __future__ import annotations
@@ -139,20 +141,25 @@ STORE_MNEMONICS = frozenset(
     {"mov", "movb", "movw", "movl", "movq", "movabs", "movaps", "movups", "movdqa", "movdqu", "vmovaps", "vmovups",
      "vmovdqa", "vmovdqu", "vmovdqa64", "vmovdqu64", "vmovq", "vmovd", "movd", "movnti"}
 )
-SKIPPED = 77
 
 
-def compile_probe(build: Path, root: Path, obj: Path) -> str | None:
-    """Compile the probe into obj with the command of REFERENCE_UNIT.  Return a reason to skip, or None."""
+def compile_probe(build: Path, root: Path, obj: Path) -> None:
+    """Compile the probe into obj with the command of REFERENCE_UNIT.
+
+    Raises:
+        RuntimeError: If the database holds no command of REFERENCE_UNIT, the build compiles at a level below -O2, or
+            the probe does not compile
+    """
     from assay.readers import compdb
 
     entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + REFERENCE_UNIT)), None)
     if entry is None:
-        return f"the compile database of {build} holds no {REFERENCE_UNIT}"
+        raise RuntimeError(f"the compile database of {build} holds no {REFERENCE_UNIT}")
     arguments = list(entry.argv())
     levels = [word for word in arguments if word.startswith("-O")]
     if not levels or levels[-1] not in STEADY_LEVELS:
-        return f"the build compiles at {levels[-1] if levels else 'no level'}, and the check reads -O2 and -O3"
+        found = levels[-1] if levels else "no level"
+        raise RuntimeError(f"the build compiles at {found}, and the check reads the code of -O2 and -O3 only")
     words: list[str] = []
     index = 0
     while index < len(arguments):
@@ -172,7 +179,6 @@ def compile_probe(build: Path, root: Path, obj: Path) -> str | None:
     done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"the probe does not compile:\n{done.stderr[-6000:]}")
-    return None
 
 
 def hot_successors(successors: Mapping[tuple[int, int], tuple[tuple[int, int], ...]]) -> dict:
@@ -388,13 +394,10 @@ def main(arguments: Sequence[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="session-send-") as scratch:
         obj = Path(scratch) / "session_send.o"
         try:
-            skip = compile_probe(build, root, obj)
+            compile_probe(build, root, obj)
         except RuntimeError as problem:
             print(f"check_session_send: {problem}")
             return 1
-        if skip is not None:
-            print(f"check_session_send: SKIPPED: {skip}")
-            return SKIPPED
         codes = shapes.codes_of(shapes.disassembled(obj))
     problems = verdict(codes)
     for problem in problems:

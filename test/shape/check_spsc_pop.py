@@ -10,8 +10,9 @@ Probe
 
 Compile
     The probe compiles with its own command of the compile database of the
-    build (source_codes of check_frames.py).  A build at a level below -O2
-    gives the exit SKIPPED.
+    build (source_codes of check_frames.py).  The check refuses a build at a
+    level below -O2, so test/shape/CMakeLists.txt registers it only in a
+    release build.
 
 Steady loop
     A steady loop is a loop of the hot part of a function with no branch into
@@ -25,10 +26,10 @@ Verdict
     may hold a call or a jump to another function.  wait_for_room must call
     the cold reload of the tail (TAIL_RELOAD), in its hot part or in its cold
     part.  That control shows that the check reads the calls of the object,
-    and that a full push keeps its cold reload.  Exit 0 when both hold, 1 when
-    one does not hold or the probe does not compile, 2 on a usage error, 77
-    for a skip.  Complexity: one compile, one disassembly, and a walk linear
-    in the edges of each loop and in the calls of the control.
+    and that a full push keeps its cold reload.  Exit 0 when both hold.  Exit 1
+    when one does not hold, the probe does not compile or the build is below
+    -O2, and 2 on a usage error.  Complexity: one compile, one disassembly, and
+    a walk linear in the edges of each loop and in the calls of the control.
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ import argparse
 import sys
 from pathlib import Path
 
-SKIPPED = 77
 PROBE_UNIT = "test/shape/spsc_pop.cpp"
 POP_FORM = "crucible::shape::wait_for_item"
 PUSH_CONTROL = "crucible::shape::wait_for_room"
@@ -111,14 +111,10 @@ def main(arguments: list[str]) -> int:
     build, root = options.build.resolve(), options.root.resolve()
     sys.path.insert(0, str(root / "utils"))
     sys.path.insert(0, str(root / "test" / "shape"))
-    from check_alloc_loops import Skip
     from check_frames import source_codes
 
     try:
         codes = source_codes(build, PROBE_UNIT)
-    except Skip as reason:
-        print(f"check_spsc_pop: SKIPPED: {reason}")
-        return SKIPPED
     except RuntimeError as problem:
         print(f"check_spsc_pop: {problem}")
         return 1

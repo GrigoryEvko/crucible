@@ -31,8 +31,8 @@ Compile
     words of the quarantine plugin and of a sanitizer, because the check
     reads the code of the optimizer.  --source PATH=COPY compiles the file
     COPY with the command of PATH, so a control can show that the check
-    refuses an older form.  A build at a level below -O2 gives the exit
-    SKIPPED.
+    refuses an older form.  The check refuses a build at a level below -O2, so
+    test/shape/CMakeLists.txt registers it only in a release build.
 
 Steady path
     GCC puts the likely path of a loop in one run of the hot part, and each
@@ -43,10 +43,10 @@ Steady path
     not read.  For the flush, the outer loop reads the records of the slab.
 
 Verdict
-    Exit 0 when each claim holds.  Exit 1 when one does not hold or a source
-    does not compile, 2 on a usage error, 77 for a skip.  Complexity: one
-    compile and one disassembly for each source, and a walk linear in the
-    instructions of each function.
+    Exit 0 when each claim holds.  Exit 1 when one does not hold, a source
+    does not compile or the build is below -O2, and 2 on a usage error.
+    Complexity: one compile and one disassembly for each source, and a walk
+    linear in the instructions of each function.
 """
 
 from __future__ import annotations
@@ -73,15 +73,15 @@ FLUSH_INSTANCES = 2
 MULTIPLY_MNEMONICS = ("imul", "mul", "mulx")
 DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARANTINE_ACTIVE")
 STEADY_LEVELS = ("-O2", "-O3")
-SKIPPED = 77
-
-
-class Skip(Exception):
-    """The build does not compile at a level that the check reads."""
 
 
 def compile_source(build: Path, source: str, copy: Path | None, obj: Path) -> None:
-    """Compile SOURCE, or COPY with the command of SOURCE, into obj.  Raise Skip or RuntimeError."""
+    """Compile SOURCE, or COPY with the command of SOURCE, into obj.
+
+    Raises:
+        RuntimeError: If the database holds no command of SOURCE, the build compiles at a level below -O2, or the
+            source does not compile
+    """
     from assay.readers import compdb
 
     entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + source)), None)
@@ -90,7 +90,8 @@ def compile_source(build: Path, source: str, copy: Path | None, obj: Path) -> No
     arguments = list(entry.argv())
     levels = [word for word in arguments if word.startswith("-O")]
     if not levels or levels[-1] not in STEADY_LEVELS:
-        raise Skip(f"the build compiles at {levels[-1] if levels else 'no level'}, and the check reads -O2 and -O3")
+        found = levels[-1] if levels else "no level"
+        raise RuntimeError(f"the build compiles at {found}, and the check reads the code of -O2 and -O3 only")
     words: list[str] = []
     index = 0
     while index < len(arguments):
@@ -234,9 +235,6 @@ def main(arguments: list[str]) -> int:
     try:
         (refill,) = function_flows(build, REFILL_SOURCE, copies.get(REFILL_SOURCE), REFILL_PART, 1)
         flushes = function_flows(build, FLUSH_SOURCE, copies.get(FLUSH_SOURCE), FLUSH_PART, FLUSH_INSTANCES)
-    except Skip as reason:
-        print(f"check_alloc_loops: SKIPPED: {reason}")
-        return SKIPPED
     except RuntimeError as problem:
         print(f"check_alloc_loops: {problem}")
         return 1

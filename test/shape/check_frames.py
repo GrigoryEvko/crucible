@@ -33,14 +33,15 @@ Entry block
 
 Compile
     Each source compiles with its own command of the compile database of the
-    build (compile_source of check_alloc_loops.py).  A build at a level below
-    -O2 gives the exit SKIPPED.
+    build (compile_source of check_alloc_loops.py).  The check refuses a build
+    at a level below -O2, so test/shape/CMakeLists.txt registers it only in a
+    release build.
 
 Verdict
     Exit 0 when each row holds.  Exit 1 when a row does not hold, a function
-    is missing or a source does not compile, 2 on a usage error, 77 for a
-    skip.  Complexity: one compile and one disassembly for each source, and a
-    walk linear in the instructions of each entry block.
+    is missing, a source does not compile or the build is below -O2, and 2 on
+    a usage error.  Complexity: one compile and one disassembly for each
+    source, and a walk linear in the instructions of each entry block.
 """
 
 from __future__ import annotations
@@ -51,7 +52,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-SKIPPED = 77
 CALLEE_SAVED = frozenset({"rbx", "r12", "r13", "r14", "r15"})
 STACK_POINTER = "rsp"
 LEAN = "lean"
@@ -152,13 +152,8 @@ def main(arguments: list[str]) -> int:
     build, root = options.build.resolve(), options.root.resolve()
     sys.path.insert(0, str(root / "utils"))
     sys.path.insert(0, str(root / "test" / "shape"))
-    from check_alloc_loops import Skip
-
     try:
         problems = check_rows(build)
-    except Skip as reason:
-        print(f"check_frames: SKIPPED: {reason}")
-        return SKIPPED
     except RuntimeError as problem:
         print(f"check_frames: {problem}")
         return 1

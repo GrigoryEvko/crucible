@@ -30,63 +30,63 @@ add_library(core_shape_probes OBJECT core_shapes.cpp)
 target_include_directories(core_shape_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(core_shape_probes PRIVATE crucible_dialect)
 
-# The steady loop of a session send on a local handle.  The check compiles
-# session_send.cpp with the command of core_shapes.cpp, and it refuses a call
-# and each read of memory other than the slot of the thread in that loop
-# (test/shape/check_session_send.py).  A build below -O2 gives a skip, so the
-# check judges the Release builds.
-crucible_script_test(NAME session_send_steady_loop
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_session_send.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(session_send_steady_loop PROPERTIES SKIP_RETURN_CODE 77)
-
-# The loops of one block of the refill and of the flush of the allocator.  The
-# check compiles Refill.cpp and Flush.cpp with their own commands, and it
-# refuses a setcc or more than ten instructions in the loop of one block of
-# take_slots_, and a call or a read of memory other than the block of the run
-# in the loop of one block of give_back_run_ (test/shape/check_alloc_loops.py).
-# A build below -O2 gives a skip.
-crucible_script_test(NAME alloc_block_loops
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_alloc_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(alloc_block_loops PROPERTIES SKIP_RETURN_CODE 77)
-
-# The empty pop of the SPSC ring.  spsc_pop.cpp holds a consumer that spins on
-# a pop and a producer that spins on a push.  The check compiles it with its
-# own command, and it refuses a call in the steady loop of the empty pop: the
-# reload of the head stays in line (the reloads of
-# fixy/concurrent/SpscRing.h).  The push keeps its cold reload of the tail,
-# so the control must call it (test/shape/check_spsc_pop.py).  A build below
-# -O2 gives a skip.
+# The probes of the checks that read the code of the optimizer.  Each build
+# compiles them, so the quarantine plugin, the warnings and the compile budgets
+# see each unit.
 add_library(spsc_pop_probes OBJECT spsc_pop.cpp)
 target_include_directories(spsc_pop_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(spsc_pop_probes PRIVATE crucible_dialect)
-crucible_script_test(NAME spsc_empty_pop_loop
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(spsc_empty_pop_loop PROPERTIES SKIP_RETURN_CODE 77)
-
-# The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
-# path, and the check compiles it with its own command and reads the entry
-# block of each listed function: a call of Vigil::dispatch_op saves no
-# callee-saved register and does not realign the stack, and the copy of a run
-# of the metadata log, the control, does (test/shape/check_frames.py).  A
-# build below -O2 gives a skip.
 add_library(hot_frame_probes OBJECT hot_frames.cpp)
 target_link_libraries(hot_frame_probes PRIVATE crucible)
-crucible_script_test(NAME hot_path_frames
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(hot_path_frames PROPERTIES SKIP_RETURN_CODE 77)
-
-# The store fence of the memory forms.  A store past the caches is weakly
-# ordered, and no test of the bytes sees a missing fence.  The check compiles
-# store_fences.cpp at each x86-64 level and reads each path: a fence stands
-# between such a store and the end of the function or a release store, and the
-# control with no fence is refused (test/shape/check_store_fences.py).  The
-# check reads the code of -O2 and -O3, so only a release build has the test.
-# On aarch64 each store of the forms goes through the caches, and this
-# directory builds nothing there.
 add_library(store_fence_probes OBJECT store_fences.cpp)
 target_include_directories(store_fence_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(store_fence_probes PRIVATE crucible_dialect)
+
+# The checks of the code of the optimizer.  Each one reads the code of -O2 or
+# -O3 and refuses a build at a different level, so only a release build has
+# these tests.
 if(CMAKE_BUILD_TYPE MATCHES "Release")
+  # The steady loop of a session send on a local handle.  The check compiles
+  # session_send.cpp with the command of core_shapes.cpp, and it refuses a call
+  # and each read of memory other than the slot of the thread in that loop
+  # (test/shape/check_session_send.py).
+  crucible_script_test(NAME session_send_steady_loop
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_session_send.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The loops of one block of the refill and of the flush of the allocator.
+  # The check compiles Refill.cpp and Flush.cpp with their own commands, and it
+  # refuses a setcc or more than ten instructions in the loop of one block of
+  # take_slots_, and a call or a read of memory other than the block of the run
+  # in the loop of one block of give_back_run_
+  # (test/shape/check_alloc_loops.py).
+  crucible_script_test(NAME alloc_block_loops
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_alloc_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The empty pop of the SPSC ring.  spsc_pop.cpp holds a consumer that spins
+  # on a pop and a producer that spins on a push.  The check compiles it with
+  # its own command, and it refuses a call in the steady loop of the empty pop:
+  # the reload of the head stays in line (the reloads of
+  # fixy/concurrent/SpscRing.h).  The push keeps its cold reload of the tail,
+  # so the control must call it (test/shape/check_spsc_pop.py).
+  crucible_script_test(NAME spsc_empty_pop_loop
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
+  # path, and the check compiles it with its own command and reads the entry
+  # block of each listed function: a call of Vigil::dispatch_op saves no
+  # callee-saved register and does not realign the stack, and the control,
+  # which keeps five values live across a call, does
+  # (test/shape/check_frames.py).
+  crucible_script_test(NAME hot_path_frames
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_frames.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The store fence of the memory forms.  A store past the caches is weakly
+  # ordered, and no test of the bytes sees a missing fence.  The check compiles
+  # store_fences.cpp at each x86-64 level and reads each path: a fence stands
+  # between such a store and the end of the function or a release store, and
+  # the control with no fence is refused (test/shape/check_store_fences.py).
+  # On aarch64 each store of the forms goes through the caches, and this
+  # directory builds nothing there.
   crucible_script_test(NAME memory_store_fences
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_store_fences.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 endif()
