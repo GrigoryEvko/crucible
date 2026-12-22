@@ -404,11 +404,28 @@ struct RowMedians {
     }
 };
 
-// Measures one wake row kRepeats times, and writes a line for each
-// measurement and a line of the spread.
+// The reports of the bench: kRepeats measurements of each wake row, of which
+// there are eight and one for each arm, the three notify rows, and the writer
+// rows, one with no reader and one for each arm.
+constexpr std::size_t kMostArms = 8;
+using RowReports = ::fixy::FixedList<bench::Report, (8 + kMostArms) * kRepeats + 3 + 1 + kMostArms>;
+
+// Keeps the report of one measurement of a wake row.
+void keep_wake(RowReports& reports, bench::RunName const& name, HeapArray<std::uint64_t> const& ascending) noexcept {
+    HeapArray<double> times = core::mint_heap_array_with<double>(
+        kAlloc, core::HeapCount<double>::expect_fits(ascending.size(), "the count of a measurement fits a layout"),
+        [&ascending](std::size_t index) noexcept {
+            return static_cast<double>(*ascending.view().get(index).expect("the index is in the samples"))
+                 * bench::Timer::ns_per_cycle();
+        });
+    bench::add_report(reports, bench::report_of_samples(name, ::fixy::ElementCount{1}, times));
+}
+
+// Measures one wake row kRepeats times, writes a line for each measurement and
+// a line of the spread, and keeps the report of each measurement.
 template <class Form, class Notify>
-[[nodiscard]] RowMedians report_wake_row(::fixy::BgLoadCtx const& ctx, RowCores const& cores, ::fixy::TextView name,
-                                         Form const& form, Notify const& after_store,
+[[nodiscard]] RowMedians report_wake_row(RowReports& reports, ::fixy::BgLoadCtx const& ctx, RowCores const& cores,
+                                         ::fixy::TextView name, Form const& form, Notify const& after_store,
                                          DelayWindow window = DelayWindow::spin) noexcept {
     RowMedians row{.name = name};
     for (auto const repeat : row.medians.indices()) {
@@ -421,6 +438,7 @@ template <class Form, class Notify>
                      nanoseconds_of(spin::CounterTicks{median}),
                      nanoseconds_of(spin::CounterTicks{sample_at(ascending, Permille{990})}),
                      nanoseconds_of(spin::CounterTicks{sample_at(ascending, Permille{1000})}), trimmed_mean);
+        keep_wake(reports, bench::format_name("wake, {}, measurement {}", name, repeat.raw() + 1), ascending);
     }
     bench::print("{}  spread of the medians={} permille\n", name, row.spread_permille());
     return row;
@@ -570,19 +588,19 @@ void print_call_row(CallPair const& pair) noexcept {
 
 // Notify: a notify of an event count with no waiter, the notify of folly
 // with no waiter, and the signal of the park before the event count.
-void report_notify_rows(::fixy::BgLoadCtx const& ctx) noexcept {
+void report_notify_rows(RowReports& reports, ::fixy::BgLoadCtx const& ctx) noexcept {
     // The bits of the waiters in the word of folly, below the epoch.
     constexpr std::uint64_t kFollyWaiterMask = 0xFFFFFFFFU;
     constexpr std::uint64_t kFollyAddEpoch = std::uint64_t{1} << 32;
     cc::EventCount events{};
     core::Atomic<std::uint64_t> folly_word{0};
     core::Atomic<std::uint32_t> park_word{0};
-    bench::Report const notify = bench::run("EventCount::notify_one", [&] { events.notify_one(ctx); });
-    bench::Report const folly = bench::run("folly notify", [&] {
+    bench::Report notify = bench::run("EventCount::notify_one", [&] { events.notify_one(ctx); });
+    bench::Report folly = bench::run("folly notify", [&] {
         std::uint64_t const before = folly_word.fetch_add_acq_rel(kFollyAddEpoch);
         bench::do_not_optimize(before & kFollyWaiterMask);
     });
-    bench::Report const exchange = bench::run("park signal", [&] {
+    bench::Report exchange = bench::run("park signal", [&] {
         std::uint32_t const before = park_word.exchange_acq_rel(0);
         bench::do_not_optimize(before);
     });
@@ -598,6 +616,9 @@ void report_notify_rows(::fixy::BgLoadCtx const& ctx) noexcept {
                             .measured = notify,
                             .reference_name = "folly notify",
                             .reference = folly});
+    bench::add_report(reports, std::move(folly));
+    bench::add_report(reports, std::move(exchange));
+    bench::add_report(reports, std::move(notify));
 }
 
 // Rate: the ticks of one second at the rate of the budget and at the
@@ -621,50 +642,57 @@ int main() {
     RowCores const row_cores{.waiter = cores.of_slot(bench::ThreadSlot{0}),
                              .writer = cores.of_slot(bench::ThreadSlot{1})};
     report_rate(ctx);
+    ::fixy::Box<RowReports> kept = ::fixy::mint_box<RowReports>(kAlloc);
+    RowReports& reports = *kept;
 
-    RowMedians const plain = report_wake_row(ctx, row_cores, "plain pause loop", PlainPauseWait{}, NoNotify{});
-    RowMedians const bare = report_wake_row(ctx, row_cores, "bare load loop", BareLoadWait{}, NoNotify{});
+    RowMedians const plain = report_wake_row(reports, ctx, row_cores, "plain pause loop", PlainPauseWait{}, NoNotify{});
+    RowMedians const bare = report_wake_row(reports, ctx, row_cores, "bare load loop", BareLoadWait{}, NoNotify{});
     print_ratio(RowPair{.row = bare, .reference = plain});
-    RowMedians const until = report_wake_row(ctx, row_cores, "spin_until", SpinUntilWait{ctx}, NoNotify{});
+    RowMedians const until = report_wake_row(reports, ctx, row_cores, "spin_until", SpinUntilWait{ctx}, NoNotify{});
     print_ratio(RowPair{.row = until, .reference = plain});
     RowMedians const while_equal =
-        report_wake_row(ctx, row_cores, "spin_while_equal", SpinWhileEqualWait{ctx}, NoNotify{});
+        report_wake_row(reports, ctx, row_cores, "spin_while_equal", SpinWhileEqualWait{ctx}, NoNotify{});
     print_ratio(RowPair{.row = while_equal, .reference = plain});
     os::SpinArmSet const arms = os::spin_arms_of_core();
     for (os::SpinArm const arm : kEachArm) {
         if (!arms.has(arm)) continue;
         os::OfferedSpinArm const offered = os::offered_spin_arm(arm).expect("the core has the arm");
-        RowMedians const of_arm = report_wake_row(ctx, row_cores, name_of(arm), ArmWait{.arm = offered}, NoNotify{});
+        RowMedians const of_arm =
+            report_wake_row(reports, ctx, row_cores, name_of(arm), ArmWait{.arm = offered}, NoNotify{});
         print_ratio(RowPair{.row = of_arm, .reference = plain});
     }
     // Park.
     cc::EventCount events{};
     RowMedians const event_spin =
-        report_wake_row(ctx, row_cores, "EventCount spin then park, 1 ms",
+        report_wake_row(reports, ctx, row_cores, "EventCount spin then park, 1 ms",
                         EventCountWait<cc::SpinThenPark<1000000>>{.ctx = ctx, .events = events},
                         EventCountNotify{.ctx = ctx, .events = events});
     print_ratio(RowPair{.row = event_spin, .reference = plain});
-    RowMedians const futex_park =
-        report_wake_row(ctx, row_cores, "futex wait and wake", FutexWait{ctx}, FutexWake{ctx}, DelayWindow::park);
-    RowMedians const event_park = report_wake_row(ctx, row_cores, "EventCount park",
+    RowMedians const futex_park = report_wake_row(reports, ctx, row_cores, "futex wait and wake", FutexWait{ctx},
+                                                  FutexWake{ctx}, DelayWindow::park);
+    RowMedians const event_park = report_wake_row(reports, ctx, row_cores, "EventCount park",
                                                   EventCountWait<cc::SpinThenPark<0>>{.ctx = ctx, .events = events},
                                                   EventCountNotify{.ctx = ctx, .events = events}, DelayWindow::park);
     print_ratio(RowPair{.row = event_park, .reference = futex_park});
-    report_notify_rows(ctx);
+    report_notify_rows(reports, ctx);
     // The reference again, at the end: its ratio to the first run shows the
     // drift of the host during the bench.
     RowMedians const plain_again =
-        report_wake_row(ctx, row_cores, "plain pause loop again", PlainPauseWait{}, NoNotify{});
+        report_wake_row(reports, ctx, row_cores, "plain pause loop again", PlainPauseWait{}, NoNotify{});
     print_ratio(RowPair{.row = plain_again, .reference = plain});
 
-    bench::Report const alone = measure_writer(ctx, row_cores, ReaderPresence::none, ArmWait{});
+    bench::Report alone = measure_writer(ctx, row_cores, ReaderPresence::none, ArmWait{});
+    alone.name = bench::name_of("writer add, no reader");
     print_writer_row("writer, no reader", WriterPair{.measured = alone, .alone = alone});
     for (os::SpinArm const arm : kEachArm) {
         if (!arms.has(arm)) continue;
         os::OfferedSpinArm const offered = os::offered_spin_arm(arm).expect("the core has the arm");
-        bench::Report const with_reader =
-            measure_writer(ctx, row_cores, ReaderPresence::waiting, ArmWait{.arm = offered});
+        bench::Report with_reader = measure_writer(ctx, row_cores, ReaderPresence::waiting, ArmWait{.arm = offered});
+        with_reader.name = bench::format_name("writer add, reader on {}", name_of(arm));
         print_writer_row(name_of(arm), WriterPair{.measured = with_reader, .alone = alone});
+        bench::add_report(reports, std::move(with_reader));
     }
+    bench::add_report(reports, std::move(alone));
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

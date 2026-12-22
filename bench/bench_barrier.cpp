@@ -7,7 +7,8 @@
 //   the main thread: from its exit of the episode before to its exit of this
 //   one.  So a sample holds the arrival of each thread and the release of
 //   each one.  Each line gives the p50, the p99 and the most time of the
-//   samples in nanoseconds.
+//   samples in nanoseconds, and each row is a report of the harness
+//   (bench::report_of_samples).
 //     tree     the tree barrier, with the threads of eight slots in one group,
 //              as a pool puts the workers of one L3 group
 //     central  CentralBarrier: one counter that each thread adds to, and one
@@ -35,6 +36,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -65,21 +67,8 @@ enum class Form : std::uint8_t {
     central,
 };
 
-// The value of rank in the samples: the value with at most rank samples
-// below it and more than rank samples at or below it.  Complexity: O(n^2) for
-// the n samples.
-[[nodiscard]] std::uint64_t value_of_rank(::fixy::View<std::uint64_t const> samples, std::size_t rank) noexcept {
-    for (std::uint64_t const value : samples) {
-        std::size_t below = 0;
-        std::size_t at_or_below = 0;
-        for (std::uint64_t const other : samples) {
-            below += other < value ? 1 : 0;
-            at_or_below += other <= value ? 1 : 0;
-        }
-        if (below <= rank && at_or_below > rank) return value;
-    }
-    return 0;
-}
+// The reports of the two forms of each row.
+using RowReports = ::fixy::FixedList<bench::Report, 2 * kMostRows>;
 
 // The sizes of the groups of a tree of count threads: kGroupThreads in each
 // group, and the rest in the last one.
@@ -129,14 +118,21 @@ template <class Barrier>
     return samples;
 }
 
-// Prints one row.
-void print_row(ThreadCount count, Form form, Samples const& samples) noexcept {
-    ::fixy::View<std::uint64_t const> const view = samples.view();
-    std::size_t const size = view.size();
-    bench::print("barrier {} threads {}  p50={} ns  p99={} ns  max={} ns  episodes={}\n", std::uint64_t{count.raw()},
-                 form == Form::tree ? ::fixy::TextView{"tree   "} : ::fixy::TextView{"central"},
-                 value_of_rank(view, size / 2), value_of_rank(view, size * 99 / 100), value_of_rank(view, size - 1),
-                 std::uint64_t{size});
+// Prints one row, and keeps its report for the JSON tail.
+void keep_row(RowReports& reports, ThreadCount count, Form form, Samples const& samples) noexcept {
+    ::fixy::HeapArray<double> times = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kSamples>(),
+        [&samples](std::size_t index) noexcept {
+            return static_cast<double>(*samples.view().get(index).expect("a row has kSamples samples"));
+        });
+    bench::Report report = bench::report_of_samples(
+        bench::format_name("barrier {} threads {}", std::uint64_t{count.raw()},
+                           form == Form::tree ? ::fixy::TextView{"tree"} : ::fixy::TextView{"central"}),
+        ::fixy::ElementCount{1}, times);
+    bench::print("{}  p50={} ns  p99={} ns  max={} ns  episodes={}\n", report.name.view(),
+                 ::fixy::Fixed<0>{report.pct.p50}, ::fixy::Fixed<0>{report.pct.p99}, ::fixy::Fixed<0>{report.pct.max},
+                 std::uint64_t{kSamples});
+    bench::add_report(reports, std::move(report));
 }
 
 // The counts of threads of the rows: each count after the program name, or 2
@@ -181,9 +177,11 @@ int main() {
     bench::pin_calling_thread_to(spread.of_slot(bench::kMeasuringSlot).expect("the slot of the main thread"))
         .expect("the pin of the main thread to slot 0");
     ::fixy::FixedList<ThreadCount, kMostRows> const counts = counts_of(::fixy::os::args(), spread);
+    RowReports reports{};
     for (ThreadCount const count : counts) {
-        print_row(count, Form::tree, run_form<Tree>(count, spread));
-        print_row(count, Form::central, run_form<Central>(count, spread));
+        keep_row(reports, count, Form::tree, run_form<Tree>(count, spread));
+        keep_row(reports, count, Form::central, run_form<Central>(count, spread));
     }
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

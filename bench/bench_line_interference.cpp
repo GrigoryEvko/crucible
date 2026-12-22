@@ -33,7 +33,8 @@
 //   kRepeats runs, and the ratio of its median to the median of the reference
 //   in hundredths.  A row also gives the largest range of the runs of one
 //   place, in hundredths of its median.  The runs of the places alternate, so
-//   a drift of the host reaches each place.
+//   a drift of the host reaches each place.  Each place of a row is a report of
+//   the harness with the samples of its runs (bench::report_of_samples).
 //
 // Partners
 //   The near partner is on another core of the L3 group of the owner.  The far
@@ -296,9 +297,29 @@ void print_hundredths(std::uint64_t value) noexcept {
     return ::fixy::narrow<std::size_t>(from + lines).expect("each place is a line of the block");
 }
 
+// The reports of each place, for two partners, five patterns and the two lines
+// of a pair.
+using PlaceReports = ::fixy::FixedList<bench::Report, 2 * 5 * 2 * kPlaces>;
+
+// Keeps the report of the runs of one place, whose times are in hundredths of
+// a nanosecond.
+void keep_place(PlaceReports& reports, bench::RunName const& name, Samples const& samples) noexcept {
+    ::fixy::HeapArray<double> times = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kRepeats>(),
+        [&samples](std::size_t index) noexcept {
+            return static_cast<double>(
+                       samples.at(::fixy::Index<kRepeats>::check(index).expect("a run lies below kRepeats")))
+                 / 100.0;
+        });
+    bench::add_report(reports, bench::report_of_samples(name, ::fixy::ElementCount{kRounds}, times));
+}
+
 // The row of one pattern with one partner and one place in a pair of the line
 // that moves.
-void run_places(Pattern pattern, ::fixy::CpuIndex owner, ::fixy::CpuIndex partner, PairLine pair_line) noexcept {
+void run_places(PlaceReports& reports, Pattern pattern, ::fixy::CpuIndex owner, ::fixy::CpuIndex partner,
+                ::fixy::TextView partner_name, PairLine pair_line) noexcept {
+    ::fixy::TextView const line_name =
+        pair_line == PairLine::first ? ::fixy::TextView{"first"} : ::fixy::TextView{"second"};
     std::size_t const moving_line = moving_line_of(pattern) + (pair_line == PairLine::second ? 1 : 0);
     std::size_t const shared_line = has_run(pattern) ? far_shared_line_of(pattern) : moving_line;
     ::fixy::FixedArray<std::int32_t, kPlaces> const& lines_to_own = has_run(pattern) ? kLinesFromRun : kLinesFromPoll;
@@ -318,8 +339,7 @@ void run_places(Pattern pattern, ::fixy::CpuIndex owner, ::fixy::CpuIndex partne
     }
     std::uint64_t const reference = sample_of_rank(samples.at(::foundation::core::index<kPlaces - 1>()), kRepeats / 2);
     std::uint64_t widest = 0;
-    bench::print("  {}, {} line of a pair: reference ", name_of(pattern),
-                 pair_line == PairLine::first ? ::fixy::TextView{"first"} : ::fixy::TextView{"second"});
+    bench::print("  {}, {} line of a pair: reference ", name_of(pattern), line_name);
     print_hundredths(reference);
     bench::print(" ns, ratios");
     for (PlaceIndex const place : ::fixy::IndexRange<kPlaces>{}) {
@@ -329,6 +349,10 @@ void run_places(Pattern pattern, ::fixy::CpuIndex owner, ::fixy::CpuIndex partne
             ::fixy::max(widest, (sample_of_rank(of_place, kRepeats - 1) - sample_of_rank(of_place, 0)) * 100 / median);
         bench::print(" [{}] ", lines_to_own.at(place) * 64);
         print_hundredths(median * 100 / ::fixy::max(reference, std::uint64_t{1}));
+        keep_place(reports,
+                   bench::format_name("{} {} partner, {} line, {} B", name_of(pattern), partner_name, line_name,
+                                      lines_to_own.at(place) * 64),
+                   of_place);
     }
     bench::print(", widest range ");
     print_hundredths(widest);
@@ -336,13 +360,14 @@ void run_places(Pattern pattern, ::fixy::CpuIndex owner, ::fixy::CpuIndex partne
 }
 
 // The rows of each pattern with one partner.
-void run_partner_rows(::fixy::CpuIndex owner, ::fixy::CpuIndex partner, ::fixy::TextView partner_name) noexcept {
+void run_partner_rows(PlaceReports& reports, ::fixy::CpuIndex owner, ::fixy::CpuIndex partner,
+                      ::fixy::TextView partner_name) noexcept {
     bench::print("\n=== the owner on cpu{}, the {} partner on cpu{}, places in bytes ===\n",
                  bench::printed_cpu(::fixy::some(owner)), partner_name, bench::printed_cpu(::fixy::some(partner)));
     for (Pattern const pattern : ::fixy::FixedArray<Pattern, 5>{
              Pattern::write_both, Pattern::poll_free, Pattern::poll_acked, Pattern::run_up, Pattern::run_down}) {
-        run_places(pattern, owner, partner, PairLine::first);
-        run_places(pattern, owner, partner, PairLine::second);
+        run_places(reports, pattern, owner, partner, partner_name, PairLine::first);
+        run_places(reports, pattern, owner, partner, partner_name, PairLine::second);
     }
 }
 
@@ -367,9 +392,11 @@ int main() {
     bench::Spread const spread = bench::Spread::of_calling_thread();
     ::fixy::CpuIndex const owner =
         spread.of_slot(bench::kMeasuringSlot).expect("a run has the slot of the main thread");
+    ::fixy::Box<PlaceReports> reports = ::fixy::mint_box<PlaceReports>(eff::testing::test().alloc);
     for (::fixy::CpuIndex const partner : find_partner(spread, owner, true))
-        run_partner_rows(owner, partner, "near");
+        run_partner_rows(*reports, owner, partner, "near");
     for (::fixy::CpuIndex const partner : find_partner(spread, owner, false))
-        run_partner_rows(owner, partner, "far");
+        run_partner_rows(*reports, owner, partner, "far");
+    bench::emit_reports_json((*reports).view(), bench::env_json());
     return 0;
 }

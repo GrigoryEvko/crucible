@@ -12,7 +12,11 @@
 //               claimed CPU, as claim_pool_cores of
 //               fixy/concurrent/WorkerPlan.h does, so they keep off that core
 //   A busy thread spins on arithmetic until the row ends.  Each line gives the
-//   percentiles of the time of one append.
+//   percentiles of the time of one append.  The rows quiet and claimed are
+//   reports of the harness for loop bench.  The row shared is a line of text:
+//   its busy thread takes the CPU of the producer, and that loss is what the
+//   row measures, so no window of it is clean, and no number of it is of
+//   record.
 //
 // Commands
 //   On a claim of the cores of the run, so the rows of the busy threads share
@@ -32,6 +36,7 @@
 #include <foundation/effects/Ctx.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 #include "../test/trace_rig.h"
@@ -163,11 +168,13 @@ int main() {
     bench::print("  producer on CPU {}, {} CPUs in the run, {} CPUs for the claimed pool\n",
                  std::uint64_t{producer.raw()}, std::uint64_t{all.size()}, std::uint64_t{claimed_pool.size()});
 
-    ::fixy::FixedArray<bench::Report, 3> const reports{
-        row_beside("try_append, quiet", CpuList{}),
-        row_beside("try_append, busy pool on each CPU of the run", all),
-        row_beside("try_append, busy pool off the claimed spin core", claimed_pool),
-    };
-    bench::emit_reports_text(reports.view());
+    bench::Report quiet = row_beside("try_append, quiet", CpuList{});
+    bench::Report const shared = row_beside("try_append, busy pool on each CPU of the run", all);
+    bench::Report claimed = row_beside("try_append, busy pool off the claimed spin core", claimed_pool);
+    quiet.print_text();
+    shared.print_text();
+    claimed.print_text();
+    ::fixy::FixedArray<bench::Report, 2> const reports{std::move(quiet), std::move(claimed)};
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

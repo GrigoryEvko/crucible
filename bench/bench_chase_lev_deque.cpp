@@ -9,7 +9,8 @@
 //   never inlined, so the code of a row does not move one step against the
 //   other, and the instructions of each step stand apart in the binary.  Each
 //   line gives the percentiles of one row in picoseconds, and the coefficient
-//   of variation in thousandths.
+//   of variation in thousandths.  Each row is a report of the harness, so
+//   loop bench judges it.
 //
 // Drains
 //   A drain row gives the time that N thieves take to drain kDrainTasks tasks
@@ -22,7 +23,9 @@
 //   of bench/bench_harness.h), and the main thread on slot 0 starts the
 //   thieves and reads the clock.  Each row runs kDrainRuns times, and its
 //   line gives the median, the least and the most time of a run, and the
-//   spread: the most less the least, over the median.
+//   spread: the most less the least, over the median.  A drain row is a line
+//   of text and no report, so loop bench does not judge it, and no number of
+//   it is of record.
 //
 // Commands
 //   The steps and the drains of 2, 4, 8 and 15 thieves, on the cores of a
@@ -61,11 +64,16 @@ using ::fixy::concurrent::TaskIndex;
     return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
 }
 
-// Writes one line: the name of the row and the percentiles of its samples.
-void print_row(::fixy::TextView name, bench::Report const& measured) noexcept {
-    bench::print("{}  p50={} ps  p99={} ps  p99.9={} ps  max={} ps  cv={} permille\n", name,
+// The reports of the steps.
+using StepReports = ::fixy::FixedList<bench::Report, 4>;
+
+// Writes one line, the name of the row and the percentiles of its samples, and
+// keeps the report for the JSON tail.
+void keep_row(StepReports& reports, bench::Report measured) noexcept {
+    bench::print("{}  p50={} ps  p99={} ps  p99.9={} ps  max={} ps  cv={} permille\n", measured.name.view(),
                  picoseconds(measured.pct.p50), picoseconds(measured.pct.p99), picoseconds(measured.pct.p99_9),
                  picoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
+    bench::add_report(reports, std::move(measured));
 }
 
 // The item of a take, or zero for no item.
@@ -120,39 +128,35 @@ void print_row(::fixy::TextView name, bench::Report const& measured) noexcept {
 // swap, and the steal advances top with its compare-and-swap.  Each row
 // borrows the OwnerEnd through a Ref, and the codegen rows end the OwnerEnd
 // after the rows.
-void report_steps() noexcept {
+void report_steps(StepReports& reports) noexcept {
     Deque deque{};
     auto ends = ::fixy::concurrent::mint_chase_lev_ends(deque);
     auto const owner = ::foundation::core::to(ends.owner);
     Stealer const stealer = ends.stealer;
 
-    bench::Report const push_pop = bench::run("ChaseLevDeque push_bottom then pop_bottom", [owner] {
-        bool const is_pushed = push_once(*owner, 7);
-        bench::do_not_optimize(is_pushed);
-        std::uint64_t const item = pop_once(*owner);
-        bench::do_not_optimize(item);
-    });
-    print_row("ChaseLevDeque push_bottom then pop_bottom", push_pop);
+    keep_row(reports, bench::run("ChaseLevDeque push_bottom then pop_bottom", [owner] {
+                 bool const is_pushed = push_once(*owner, 7);
+                 bench::do_not_optimize(is_pushed);
+                 std::uint64_t const item = pop_once(*owner);
+                 bench::do_not_optimize(item);
+             }));
 
-    bench::Report const push_steal = bench::run("ChaseLevDeque push_bottom then steal_top", [owner, &stealer] {
-        bool const is_pushed = push_once(*owner, 7);
-        bench::do_not_optimize(is_pushed);
-        std::uint64_t const item = steal_once(stealer);
-        bench::do_not_optimize(item);
-    });
-    print_row("ChaseLevDeque push_bottom then steal_top", push_steal);
+    keep_row(reports, bench::run("ChaseLevDeque push_bottom then steal_top", [owner, &stealer] {
+                 bool const is_pushed = push_once(*owner, 7);
+                 bench::do_not_optimize(is_pushed);
+                 std::uint64_t const item = steal_once(stealer);
+                 bench::do_not_optimize(item);
+             }));
 
-    bench::Report const empty_pop = bench::run("ChaseLevDeque pop_bottom of an empty deque", [owner] {
-        std::uint64_t const item = pop_once(*owner);
-        bench::do_not_optimize(item);
-    });
-    print_row("ChaseLevDeque pop_bottom of an empty deque", empty_pop);
+    keep_row(reports, bench::run("ChaseLevDeque pop_bottom of an empty deque", [owner] {
+                 std::uint64_t const item = pop_once(*owner);
+                 bench::do_not_optimize(item);
+             }));
 
-    bench::Report const empty_steal = bench::run("ChaseLevDeque steal_top of an empty deque", [&stealer] {
-        std::uint64_t const item = steal_once(stealer);
-        bench::do_not_optimize(item);
-    });
-    print_row("ChaseLevDeque steal_top of an empty deque", empty_steal);
+    keep_row(reports, bench::run("ChaseLevDeque steal_top of an empty deque", [&stealer] {
+                 std::uint64_t const item = steal_once(stealer);
+                 bench::do_not_optimize(item);
+             }));
 
     bench::do_not_optimize(run_rounds(std::move(ends.owner), stealer, 64));
 }
@@ -360,12 +364,14 @@ int main() {
     for (::fixy::CText const argument : arguments) {
         if (argument.view() == ::fixy::TextView{"drain"}) is_drain_only = true;
     }
-    if (!is_drain_only) report_steps();
+    StepReports reports{};
+    if (!is_drain_only) report_steps(reports);
     bench::Spread const spread = bench::Spread::of_calling_thread();
     if (spread.source() != bench::SpreadSource::Claim) {
         bench::print("  no claimed core: other work can use the CPUs of the thieves, so each drain row is noisy\n");
     }
     ::fixy::FixedList<ThiefCount, kDrainRows> const counts = drain_counts_of(arguments, spread);
     report_drains(counts.view(), spread);
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

@@ -6,7 +6,9 @@
 //   Two threads take turns for kRounds rounds, on the cores of the slots 0
 //   and 1 of the run.  In each round the owner allocates a window of kBatch
 //   blocks of 16 bytes, and the freeing thread then frees them.  Each thread
-//   times its own window, and a row gives the mean of one block.
+//   times its own window, and a row gives the mean of one block.  Each row
+//   with samples is a report of the harness (bench::report_of_samples), and
+//   the round trip is a line of text.
 //   owner allocate   the allocations of the owner after the frees of the
 //                    other thread.  The base drains its inbox at its first
 //                    refill: the words of one envelope fill the bin, and the
@@ -173,12 +175,19 @@ void run_rounds(Blocks& blocks, Samples& samples, RowCores cores) {
         .expect("the host starts the owner and the freeing thread of the bench");
 }
 
-// The percentiles of the samples of one thread.
-[[nodiscard]] bench::Percentiles percentiles_of(core::FixedArray<double, kRounds> const& values) noexcept {
+// The reports of the two rows of each of the three allocators.
+using RowReports = ::fixy::FixedList<bench::Report, 6>;
+
+// Keeps the report of the samples of one thread, and gives its percentiles.
+[[nodiscard]] bench::Percentiles keep_row(RowReports& reports, bench::RunName const& name,
+                                          core::FixedArray<double, kRounds> const& values) noexcept {
     ::fixy::HeapArray<double> samples = ::fixy::mint_heap_array_with<double>(
         ::foundation::effects::testing::test().alloc, ::fixy::HeapCount<double>::constant<kRounds>(),
         [&values](std::size_t index) noexcept { return values.at(round_at(index)); });
-    return bench::Percentiles::compute(samples);
+    bench::Report report = bench::report_of_samples(name, ::fixy::ElementCount{kBatch}, samples);
+    bench::Percentiles const measured = report.pct;
+    bench::add_report(reports, std::move(report));
+    return measured;
 }
 
 // A time in nanoseconds, as the nearest integer of picoseconds.
@@ -193,19 +202,20 @@ struct Rows {
 };
 
 template <class Calls>
-[[nodiscard]] Rows run_rows(fixy::TextView name, Blocks& blocks, RowCores cores) {
+[[nodiscard]] Rows run_rows(fixy::TextView name, RowReports& reports, Blocks& blocks, RowCores cores) {
     core::Box<Samples> held = core::mint_box<Samples>(::foundation::effects::testing::test().alloc);
     Rows rows{};
-    held = core::with_mut(std::move(held), [&blocks, &rows, cores](Samples& samples) noexcept {
+    held = core::with_mut(std::move(held), [name, &reports, &blocks, &rows, cores](Samples& samples) noexcept {
         run_rounds<Calls>(blocks, samples, cores);
-        rows = Rows{.owner = percentiles_of(samples.owner), .freeing = percentiles_of(samples.freeing)};
+        rows.owner = keep_row(reports, bench::format_name("{} owner allocate", name), samples.owner);
+        rows.freeing = keep_row(reports, bench::format_name("{} remote release", name), samples.freeing);
     });
     auto const print_one = [name](fixy::TextView row, bench::Percentiles const& measured) noexcept {
         bench::print("  {} {}  p50={} ps  p99={} ps  max={} ps\n", name, row, picoseconds(measured.p50),
                      picoseconds(measured.p99), picoseconds(measured.max));
     };
-    print_one("owner allocate ", rows.owner);
-    print_one("remote release ", rows.freeing);
+    print_one("owner allocate", rows.owner);
+    print_one("remote release", rows.freeing);
     return rows;
 }
 
@@ -229,22 +239,26 @@ int run_bench() {
     core::Box<Blocks> blocks = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
     bench::print("=== alloc_remote_free: {} rounds of a window of {} blocks of 16 bytes, the mean of one block\n",
                  kRounds, kBatch);
-    blocks = core::with_mut(std::move(blocks), [row_cores](Blocks& held) noexcept {
-        Rows const hearth = run_rows<HearthCalls>("hearth  ", held, row_cores);
+    RowReports reports{};
+    blocks = core::with_mut(std::move(blocks), [row_cores, &reports](Blocks& held) noexcept {
+        Rows const hearth = run_rows<HearthCalls>("hearth", reports, held, row_cores);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
-        Rows const mimalloc = run_rows<ReferenceCalls<bench::reference::MimallocCalls>>("mimalloc", held, row_cores);
+        Rows const mimalloc =
+            run_rows<ReferenceCalls<bench::reference::MimallocCalls>>("mimalloc", reports, held, row_cores);
         print_ratios("mimalloc", hearth, mimalloc);
 #else
         bench::print("  mimalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
-        Rows const jemalloc = run_rows<ReferenceCalls<bench::reference::JemallocCalls>>("jemalloc", held, row_cores);
+        Rows const jemalloc =
+            run_rows<ReferenceCalls<bench::reference::JemallocCalls>>("jemalloc", reports, held, row_cores);
         print_ratios("jemalloc", hearth, jemalloc);
 #else
         bench::print("  jemalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
         bench::do_not_optimize(hearth.owner.p50);
     });
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
 
