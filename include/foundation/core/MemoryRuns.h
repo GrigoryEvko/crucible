@@ -147,6 +147,19 @@ template <class T>
     }
 }
 
+// The compare of the two runs of a copy in line with their relation.  A build
+// with the oracles ends the process when two runs that a door gives as apart
+// overlap, and two equal runs pass, as in memcpy.  The bodies of Memory.cpp make
+// the same compare for each call of a body.  The lean build makes none.
+template <RunRelation Relation>
+[[gnu::always_inline]] inline void check_relation_(unsigned char const* to, unsigned char const* from,
+                                                   std::size_t size) noexcept {
+    if constexpr (kMemoryProfile.checks_overlap && Relation == RunRelation::apart) {
+        if (overlaps_(to, from, size)) [[unlikely]]
+            refuse_overlap_(to, from, size);
+    }
+}
+
 // A call of this function ends a constant evaluation of a copy whose two runs
 // overlap although its door gives them as apart.
 void two_runs_apart_overlap_() noexcept;
@@ -205,6 +218,7 @@ template <std::size_t Bytes, RunRelation Relation, core::detail::ByteCopyElement
         if constexpr (Bytes == 0) {
             return;
         } else if constexpr (Bytes <= 8 * detail::kMemoryChunkBytes) {
+            detail::check_relation_<Relation>(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
             detail::copy_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
         } else if constexpr (Relation == RunRelation::apart) {
             detail::copy_apart_by_fact_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);

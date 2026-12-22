@@ -107,6 +107,12 @@ template <::foundation::os::StoreClass Store>
         ::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
 }
 
+// The copy of a constant count, which stands in line and calls no body.
+[[gnu::noipa]] void copy_fixed_between(View<std::uint8_t> to, View<std::uint8_t> from) noexcept {
+    ::foundation::os::copy_fixed<32, ::foundation::os::RunRelation::apart>(::foundation::core::foreign_first(to),
+                                                                           ::foundation::core::foreign_first(from));
+}
+
 [[gnu::noipa]] void copy_batch_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
     ::foundation::os::StreamBatch batch{};
     batch.copy(::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
@@ -216,6 +222,7 @@ void test_an_overlap_of_a_typed_copy(TestRunnerCtx const& test) {
     check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::through_caches>(to, from, 32); });
     check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::past_caches>(to, from, 32); });
     check([](Bytes to, Bytes from) noexcept { copy_batch_between(to, from, 32); });
+    check([](Bytes to, Bytes from) noexcept { copy_fixed_between(to, from); });
 }
 
 // A typed entry whose count goes past an object that GCC knows ends the process
