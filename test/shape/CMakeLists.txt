@@ -79,15 +79,17 @@ set_tests_properties(hot_path_frames PROPERTIES SKIP_RETURN_CODE 77)
 # ordered, and no test of the bytes sees a missing fence.  The check compiles
 # store_fences.cpp at each x86-64 level and reads each path: a fence stands
 # between such a store and the end of the function or a release store, and the
-# control with no fence is refused (test/shape/check_store_fences.py).  A
-# build below -O2 gives a skip.  On aarch64 each store of the forms goes
-# through the caches, and this directory builds nothing there.
+# control with no fence is refused (test/shape/check_store_fences.py).  The
+# check reads the code of -O2 and -O3, so only a release build has the test.
+# On aarch64 each store of the forms goes through the caches, and this
+# directory builds nothing there.
 add_library(store_fence_probes OBJECT store_fences.cpp)
 target_include_directories(store_fence_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(store_fence_probes PRIVATE crucible_dialect)
-crucible_script_test(NAME memory_store_fences
-  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_store_fences.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-set_tests_properties(memory_store_fences PROPERTIES SKIP_RETURN_CODE 77)
+if(CMAKE_BUILD_TYPE MATCHES "Release")
+  crucible_script_test(NAME memory_store_fences
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_store_fences.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+endif()
 
 # The undefined flags of the base libraries.  The manuals leave some flags
 # undefined after some instructions, such as the sign flag after a multiply,

@@ -24,16 +24,17 @@ Probes
 Compile
     The check compiles the source with its own command of the compile
     database of the build at each level of LEVELS, because the forms of each
-    level are other code.  A build at a level below -O2 gives the exit
-    SKIPPED.  On aarch64 a store of the forms goes through the caches, so the
-    directory registers no such check there.
+    level are other code.  Only a release build registers the check, and the
+    check refuses a build at a level below -O2.  On aarch64 a store of the
+    forms goes through the caches, so the directory registers no such check
+    there.
 
 Verdict
     Exit 0 when the claim holds at each level.  Exit 1 when a path has no
-    fence, a probe has no store past the caches or the source does not
-    compile, 2 on a usage error, 77 for a skip.  Complexity: one compile and
-    one disassembly for each level, and one walk of the function for each
-    store past the caches.
+    fence, a probe has no store past the caches, the source does not compile
+    or the build is below -O2, and 2 on a usage error.  Complexity: one
+    compile and one disassembly for each level, and one walk of the function
+    for each store past the caches.
 """
 
 from __future__ import annotations
@@ -44,7 +45,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-SKIPPED = 77
 SOURCE = "test/shape/store_fences.cpp"
 LEVELS = ("x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4")
 STEADY_LEVELS = ("-O2", "-O3")
@@ -63,16 +63,12 @@ FENCES = frozenset({"sfence", "mfence"})
 MARKER = 0x5EFE7CE
 
 
-class Skip(Exception):
-    """The build does not compile at a level that the check reads."""
-
-
 def compile_at(build: Path, level: str, obj: Path) -> None:
     """Compile the source of the probes at one x86-64 level with its own command of the build.
 
     Raises:
-        Skip: If the build compiles at a level below -O2
-        RuntimeError: If the database holds no command of the source, or the source does not compile
+        RuntimeError: If the database holds no command of the source, the build compiles at a level below -O2, or the
+            source does not compile
     """
     from assay.readers import compdb
 
@@ -82,7 +78,8 @@ def compile_at(build: Path, level: str, obj: Path) -> None:
     arguments = entry.argv()
     levels = [word for word in arguments if word.startswith("-O")]
     if not levels or levels[-1] not in STEADY_LEVELS:
-        raise Skip(f"the build compiles at {levels[-1] if levels else 'no level'}, and the check reads -O2 and -O3")
+        found = levels[-1] if levels else "no level"
+        raise RuntimeError(f"the build compiles at {found}, and the check reads the code of -O2 and -O3 only")
     output = arguments.index("-o") + 1
     words = [
         str(obj) if index == output else word
@@ -171,9 +168,6 @@ def main(arguments: list[str]) -> int:
     sys.path.insert(0, str(root / "utils"))
     try:
         problems = [problem for level in LEVELS for problem in check_level(build, level)]
-    except Skip as reason:
-        print(f"check_store_fences: SKIPPED: {reason}")
-        return SKIPPED
     except RuntimeError as problem:
         print(f"check_store_fences: {problem}")
         return 1
