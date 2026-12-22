@@ -6,6 +6,8 @@
 
 #include <fixy/os/BtfCore.h>
 #include <foundation/os/AbiRecords.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/KernelFloor.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -254,8 +256,26 @@ KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcep
     return name;
 }
 
+::fixy::Result<::fixy::Option<bpf::MapIndexProof>, ObjectLoadRefusal> admit_maps(ObjectModel const& model,
+                                                                                 os::KernelVersion release) noexcept {
+    ::fixy::Option<bpf::MapIndexProof> const proof = os::mint_flag_admitted<os::KernelFlag::bpf_map_index>(release);
+    if (model.maps.size() != 0 && proof.is_none()) {
+        return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::kernel_release, .error = os::Errno::eopnotsupp});
+    }
+    return proof;
+}
+
 void report_load_refusal(::fixy::TextView name, ObjectModel const& model, ObjectLoadRefusal refusal,
                          ::fixy::TextView log) noexcept {
+    if (refusal.step == LoadStep::kernel_release) {
+        os::KernelVersion const needed = os::flag_floor(os::KernelFlag::bpf_map_index).release;
+        os::KernelVersion const running = os::running_kernel();
+        ::fixy::report(::fixy::Sink::Err,
+                       "[crucible::perf] {}: the maps of the programs need Linux {}.{}, and the running kernel is "
+                       "{}.{}.{}\n",
+                       name, needed.major, needed.minor, running.major, running.minor, running.patch);
+        return;
+    }
     bool const is_program = refusal.step == LoadStep::program || refusal.step == LoadStep::prepare;
     bool const is_map =
         refusal.step == LoadStep::map || refusal.step == LoadStep::constants || refusal.step == LoadStep::freeze;

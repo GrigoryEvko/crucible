@@ -52,8 +52,10 @@
 // process that refuses a call gives its error to the caller: eperm with no
 // CAP_BPF, with no CAP_PERFMON for a tracing program and with no
 // CAP_NET_ADMIN for a network program, einval for a type or a flag that the
-// kernel lacks, and enosys for a kernel with no bpf.  Each descriptor of the
-// kernel closes at execve.
+// kernel lacks, and enosys for a kernel with no bpf.  A program with maps
+// needs Linux 5.14, and its ProgramMaps needs the proof of that release, so an
+// older kernel never sees the program.  Each descriptor of the kernel closes at
+// execve.
 
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Syscall.h>
@@ -75,6 +77,8 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/KernelFloor.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -578,6 +582,28 @@ struct ProgramRecords final {
     ::foundation::core::View<::fixy::btf::LineRecord const> lines{};
 };
 
+// The proof that the running kernel reads the maps of a program by their index.
+// mint_flag_admitted of foundation/os/FlagAdmitted.h gives it from the release.
+using MapIndexProof = ::foundation::os::FlagAdmitted<::foundation::os::KernelFlag::bpf_map_index>;
+
+// The maps of a program, which its instructions name by their index.  The
+// kernel reads an index since Linux 5.14, and an older one refuses the program
+// with e2big, far from the cause.  So a list of maps needs the proof, and a
+// program with no map needs none.
+class ProgramMaps final {
+public:
+    constexpr ProgramMaps() noexcept = default;
+    constexpr ProgramMaps(MapIndexProof, ::foundation::core::View<UntypedMapRef<map_rights> const> maps) noexcept
+        : maps_{maps} {}
+
+    [[nodiscard]] constexpr ::foundation::core::View<UntypedMapRef<map_rights> const> view() const noexcept {
+        return maps_;
+    }
+
+private:
+    ::foundation::core::View<UntypedMapRef<map_rights> const> maps_{};
+};
+
 // What a program is: its type, its attach, its instructions, its maps, its
 // license and its name.  An instruction names a map by its index in maps
 // (name_map).  attach_type_id is the id in the types of the kernel of the
@@ -587,7 +613,7 @@ struct ProgramShape final {
     ProgramType type = ProgramType::syscall;
     ExpectedAttach attach = ExpectedAttach::none;
     ::foundation::core::View<Instruction const> instructions{};
-    ::foundation::core::View<UntypedMapRef<map_rights> const> maps{};
+    ProgramMaps maps{};
     ::foundation::core::CText license{""};
     ObjectName name{};
     ::foundation::core::Option<ProgramRecords> records{};
@@ -811,12 +837,12 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
     ::foundation::core::detail::text_resize_(log, 0);
     CRUCIBLE_LET_ELSE(count, detail::kernel_count_(shape.instructions.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
-    if (!detail::names_only_known_objects_(shape.instructions, shape.maps.size())) {
+    ::foundation::core::View<UntypedMapRef<map_rights> const> const maps = shape.maps.view();
+    if (!detail::names_only_known_objects_(shape.instructions, maps.size())) {
         return ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::einval});
     }
-    CRUCIBLE_TRY(descriptors, detail::map_descriptors_(shape.maps).map_err([](::foundation::os::Errno error) noexcept {
-        return LoadRefusal{.error = error};
-    }));
+    CRUCIBLE_TRY(descriptors, detail::map_descriptors_(maps).map_err(
+                                  [](::foundation::os::Errno error) noexcept { return LoadRefusal{.error = error}; }));
     detail::ProgramLoadAttributes attributes{
         .prog_type = std::to_underlying(shape.type),
         .insn_cnt = count,
@@ -828,7 +854,7 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
     if (shape.type == ProgramType::syscall) attributes.prog_flags = detail::kSleepable;
     // A program with no map leaves the word at zero, so a kernel before Linux
     // 5.14, which lacks the word, takes the program too.
-    if (shape.maps.size() != 0) attributes.fd_array = detail::address_of_bytes_(detail::bytes_of_(descriptors));
+    if (maps.size() != 0) attributes.fd_array = detail::address_of_bytes_(detail::bytes_of_(descriptors));
     using Filled = ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
     Filled filled = shape.records.match(
         [&attributes](ProgramRecords const& records) noexcept -> Filled {

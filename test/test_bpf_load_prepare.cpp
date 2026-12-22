@@ -27,6 +27,8 @@
 #include <fixy/os/BtfExt.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/AbiRecords.h>
+#include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 
 #include "bpf_core_known_records.h"
 #include "bpf_embedded_objects.h"
@@ -51,7 +53,8 @@ namespace {
 
 namespace bpf = ::fixy::bpf;
 namespace btf = ::fixy::btf;
-namespace elf = ::foundation::os::elf;
+namespace os = ::foundation::os;
+namespace elf = os::elf;
 
 using ::crucible::test::model_of;
 using perf::PrepareRefusal;
@@ -298,6 +301,24 @@ void test_refuses_a_record_between_instructions() {
     ::fixy::check::pass(kTest, "  test_refuses_a_record_between_instructions: PASSED\n");
 }
 
+// An object with a map needs Linux 5.14, and the refusal has a step of its own.
+// An object with no map needs no proof.
+void test_needs_the_release_of_the_index() {
+    constexpr os::KernelVersion kLastWithout{5, 13, 19};
+    constexpr os::KernelVersion kFirstWith{5, 14, 0};
+    perf::ObjectModel const with_maps = model_of("sched_switch", perf::sched_switch_bpf_object());
+    perf::ObjectLoadRefusal const refusal =
+        perf::admit_maps(with_maps, kLastWithout).err().expect("the release does not read an index");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.step == perf::LoadStep::kernel_release);
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.error == os::Errno::eopnotsupp);
+    CRUCIBLE_TEST_ASSERT(kTest, perf::admit_maps(with_maps, kFirstWith).expect("the release fits").is_some());
+
+    perf::ObjectModel with_no_map = model_of("sched_switch", perf::sched_switch_bpf_object());
+    with_no_map.maps = {};
+    CRUCIBLE_TEST_ASSERT(kTest, perf::admit_maps(with_no_map, kLastWithout).expect("no map needs it").is_none());
+    ::fixy::check::pass(kTest, "  test_needs_the_release_of_the_index: PASSED\n");
+}
+
 // The names of the maps in the kernel, and the first word of the constants.
 void test_names_and_constants() {
     perf::ObjectModel const model = model_of("sched_switch", perf::sched_switch_bpf_object());
@@ -338,6 +359,7 @@ int main() {
     test_prepares_each_program();
     test_names_the_field_of_a_refusal();
     test_refuses_a_record_between_instructions();
+    test_needs_the_release_of_the_index();
     test_names_and_constants();
     ::fixy::check::pass(kTest, "test_bpf_load_prepare: all PASSED\n");
     return 0;

@@ -14,6 +14,8 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/Bpf.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/FlagAdmitted.h>
+#include <foundation/os/KernelFloor.h>
 
 #include <linux/bpf.h>
 
@@ -30,7 +32,8 @@ constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 namespace eff = foundation::effects;
 namespace bpf = fixy::bpf;
 namespace core = foundation::core;
-using Errno = foundation::os::Errno;
+namespace os = foundation::os;
+using Errno = os::Errno;
 
 using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
 
@@ -389,10 +392,18 @@ void test_names_objects_in_a_load() {
     ::fixy::check::pass(kTest, "  test_names_objects_in_a_load: PASSED\n");
 }
 
+// maps for a program, with the proof for the release that added the index.  The
+// refusals of the door need no kernel of that release.
+[[nodiscard]] bpf::ProgramMaps maps_of_a_program(core::View<bpf::UntypedMapRef<bpf::map_rights> const> maps) noexcept {
+    return bpf::ProgramMaps{os::mint_flag_admitted<os::KernelFlag::bpf_map_index>(os::KernelVersion{5, 14, 0})
+                                .expect("Linux 5.14 reads the maps of a program by index"),
+                            maps};
+}
+
 // The load of instructions with maps must give the error expected and no log.
 template <std::size_t Count>
 void expect_load_error(IoBlockCtx const& ctx, core::FixedArray<bpf::Instruction, Count> const& instructions,
-                       core::View<bpf::UntypedMapRef<bpf::map_rights> const> maps, Errno expected) noexcept {
+                       bpf::ProgramMaps maps, Errno expected) noexcept {
     core::FixedText<4096> log{};
     bpf::ProgramShape const shape{
         .instructions = instructions.view(), .maps = maps, .license = "GPL", .name = "door_refused"};
@@ -415,7 +426,8 @@ void expect_load_error(IoBlockCtx const& ctx, core::FixedArray<bpf::Instruction,
 void test_refuses_names_before_the_call() {
     IoBlockCtx const ctx{eff::testing::test()};
     bpf::UntypedMapHandle const empty{};
-    core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 1> const one_map{empty.ref()};
+    core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 1> const borrows{empty.ref()};
+    bpf::ProgramMaps const one_map = maps_of_a_program(borrows.view());
     auto const named = [](std::uint8_t source, std::uint32_t second) noexcept {
         bpf::InstructionPair load = kPlainLoad;
         load.first.registers = core::wrapping_narrow<std::uint8_t>(0x01U | (std::uint32_t{source} << 4U));
@@ -427,20 +439,20 @@ void test_refuses_names_before_the_call() {
         bpf::name_map(kPlainLoad, bpf::ProgramMapIndex{1}).expect("the load names no object");
     bpf::InstructionPair const byte_past =
         bpf::name_map_byte(kPlainLoad, bpf::ProgramMapIndex{1}, 0).expect("the load names no object");
-    expect_load_error(ctx, program_that_reads(past), one_map.view(), Errno::einval);
-    expect_load_error(ctx, program_that_reads(byte_past), one_map.view(), Errno::einval);
+    expect_load_error(ctx, program_that_reads(past), one_map, Errno::einval);
+    expect_load_error(ctx, program_that_reads(byte_past), one_map, Errno::einval);
     expect_load_error(ctx, named(BPF_PSEUDO_MAP_IDX, 0), {}, Errno::einval);
     // The number of a descriptor: of a map, and of the type records of a module
     // for a variable and for a function.
-    expect_load_error(ctx, named(BPF_PSEUDO_MAP_FD, 0), one_map.view(), Errno::einval);
-    expect_load_error(ctx, named(BPF_PSEUDO_MAP_VALUE, 0), one_map.view(), Errno::einval);
-    expect_load_error(ctx, named(BPF_PSEUDO_BTF_ID, 3), one_map.view(), Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_FD, 0), one_map, Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_VALUE, 0), one_map, Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_BTF_ID, 3), one_map, Errno::einval);
     core::FixedArray<bpf::Instruction, 2> const calls_module{
         bpf::Instruction{.opcode = 0x85, .registers = 0x20, .offset = 1, .immediate = 5},
         bpf::Instruction{.opcode = 0x95}};
-    expect_load_error(ctx, calls_module, one_map.view(), Errno::einval);
+    expect_load_error(ctx, calls_module, one_map, Errno::einval);
     // An empty handle has no descriptor.
-    expect_load_error(ctx, named(BPF_PSEUDO_MAP_IDX, 0), one_map.view(), Errno::ebadf);
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_IDX, 0), one_map, Errno::ebadf);
     ::fixy::check::pass(kTest, "  test_refuses_names_before_the_call: PASSED\n");
 }
 
@@ -469,7 +481,7 @@ void test_programs_with_maps() {
             bpf::name_map_byte(kPlainLoad, bpf::ProgramMapIndex{index}, 4).expect("the load names no object"));
         bpf::ProgramShape const shape{.type = bpf::ProgramType::syscall,
                                       .instructions = instructions.view(),
-                                      .maps = maps.view(),
+                                      .maps = maps_of_a_program(maps.view()),
                                       .license = "GPL",
                                       .name = "door_reads"};
         auto program = bpf::mint_bpf_program(ctx, shape, log).expect("the load of the program").consume();

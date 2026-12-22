@@ -652,8 +652,8 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {5, 14, 0},
                              .need = FlagNeed::fallback,
                              .word = "BPF_PSEUDO_MAP_IDX",
-                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
-                                         "unavailable."};
+                             .fallback = "The bpf door loads no program with a map. The loader reports the release "
+                                         "that the maps need, and the process has no such facade."};
         case KernelFlag::memory_file_seals:
             return FlagFloor{
                 .release = {3, 17, 0}, .need = FlagNeed::each_call, .word = "MFD_ALLOW_SEALING, F_ADD_SEALS"};

@@ -9403,6 +9403,9 @@ fixy_neg_compile_test(neg_os_bpf_program_ctx_lacks_io
 fixy_neg_compile_test(neg_os_bpf_program_log_too_small
   "no matching function for call"
   "the expression .Capacity >= fixy::bpf::kMinimumLogBytes .with Capacity = 127.. evaluated to .false.")
+fixy_neg_compile_test(neg_os_bpf_program_maps_without_the_proof
+  "error: could not convert .maps. from"
+  "to .fixy::bpf::ProgramMaps.")
 fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_ctx_lacks_block
   "no matching function for call"
   "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")

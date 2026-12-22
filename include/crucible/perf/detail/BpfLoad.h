@@ -18,6 +18,12 @@
 //   4. Each program that wants accepts.  A program of a tracepoint that the
 //      kernel lacks fails its load, so a caller refuses such a program there.
 //
+// The release of the kernel
+//   A program names its maps by their index, which the kernel reads since Linux
+//   5.14.  On an older kernel the load of an object with a map stops before its
+//   first call, with the step kernel_release and the error eopnotsupp, and the
+//   report names both releases.  There is no second path for an older kernel.
+//
 // The offsets of the fields
 //   A program reads a field of a struct of the kernel at the offset that the
 //   compiler wrote, and a relocation of the object names the field.  The
@@ -45,6 +51,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/KernelFloor.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +67,7 @@ enum class LoadStep : std::uint8_t {
     freeze,
     prepare,
     program,
+    kernel_release,
 };
 
 // The refusal of a load: the step, the error of the kernel, the place of the
@@ -125,6 +133,13 @@ copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
 // constants get the first 8 characters of object before their own name.
 using KernelName = ::fixy::FixedText<::fixy::bpf::kMostNameCharacters>;
 [[nodiscard]] KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcept;
+
+// The proof that a kernel of release reads the maps of model by their index.  A
+// kernel before Linux 5.14 gives no proof.  Then a model with a map gives the
+// refusal kernel_release, and a model with no map gives no value, which its
+// programs do not need.
+[[nodiscard]] ::fixy::Result<::fixy::Option<::fixy::bpf::MapIndexProof>, ObjectLoadRefusal>
+admit_maps(ObjectModel const& model, ::foundation::os::KernelVersion release) noexcept;
 
 // Reports the refusal of the load of the object of name on stderr, with the
 // text of log.
@@ -241,7 +256,7 @@ load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& ma
 // object, its maps in the order of the model, and its license.
 struct SharedParts final {
     ::fixy::bpf::TypeInfoRef records;
-    ::fixy::View<::fixy::bpf::UntypedMapRef<::fixy::bpf::map_rights> const> maps{};
+    ::fixy::bpf::ProgramMaps maps{};
     ::fixy::CText license{""};
 };
 
@@ -312,6 +327,7 @@ template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
     -> ::fixy::Result<LoadedObject, ObjectLoadRefusal> {
     namespace bpf = ::fixy::bpf;
     using ::foundation::os::Errno;
+    CRUCIBLE_TRY(proof, admit_maps(model, ::foundation::os::running_kernel()));
     CRUCIBLE_TRY(held,
                  bpf::mint_bpf_type_info(ctx, model.types.bytes(), log).map_err([](bpf::LoadRefusal refusal) noexcept {
                      return ObjectLoadRefusal{
@@ -338,7 +354,10 @@ template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
                       ::fixy::err(ObjectLoadRefusal{.step = LoadStep::program}));
     if (!is_license_whole) return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::program, .error = Errno::e2big});
 
-    SharedParts const shared{.records = records.ref(), .maps = borrows.view(), .license = license_text};
+    bpf::ProgramMaps const program_maps = proof.match(
+        [&borrows](bpf::MapIndexProof admitted) noexcept { return bpf::ProgramMaps{admitted, borrows.view()}; },
+        []() noexcept { return bpf::ProgramMaps{}; });
+    SharedParts const shared{.records = records.ref(), .maps = program_maps, .license = license_text};
     ::fixy::SegmentList<LoadedProgram> programs{};
     place = 0;
     for (ObjectProgram const& program : model.programs) {
