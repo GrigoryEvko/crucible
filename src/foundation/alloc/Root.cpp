@@ -155,13 +155,10 @@ struct RootParts final {
     os::Reservation canary_page;
 };
 
-// Each part of the root, or the first one that the host refused.  The parts
-// that the call got before a refusal end with it.
-[[nodiscard]] core::Result<RootParts, TakeRefusal> reserve_root_parts() noexcept {
-    WindowDiagnostic diagnostic{};
-    CRUCIBLE_TRY(window, reserve_window(core::to(diagnostic)).map_err([&diagnostic](WindowFull) noexcept {
-        return TakeRefusal{TakePart::window, diagnostic.refusal()};
-    }));
+// The parts of the root beside the window, or the first one that the host
+// refused.  The parts that the call got before a refusal end with it, the
+// window too.
+[[nodiscard]] core::Result<RootParts, TakeRefusal> reserve_parts_beside(Window window) noexcept {
     CRUCIBLE_TRY(
         heap_table,
         os::reserve(kHeapTableBytes, os::ReserveAlignment::huge_page).map_err(RefusedBy<TakePart::heap_table>{}));
@@ -181,6 +178,35 @@ struct RootParts final {
     static_cast<void>(advised);
     return RootParts{std::move(window), std::move(heap_table), std::move(spans), std::move(envelope_table),
                      std::move(canary_page)};
+}
+
+// The bytes of the smallest window of the ladder (foundation/alloc/Window.h).
+constexpr core::ByteCount kSmallestWindowBytes{std::size_t{1} << 30};
+
+// True when the address space still holds a range of the bytes.  The range ends
+// with the call.  Complexity: two system calls.
+[[nodiscard]] bool has_room_for(core::ByteCount bytes) noexcept {
+    return os::reserve(bytes, os::ReserveAlignment::page).is_ok();
+}
+
+// Each part of the root, with the largest window that leaves room for the
+// process (the window and its room of foundation/alloc/Root.h), or the refusal
+// of the host.  Complexity: at most one try of each size of the ladder.
+[[nodiscard]] core::Result<RootParts, TakeRefusal> reserve_root_parts() noexcept {
+    os::ReserveCap cap{~std::size_t{0}};
+    for (;;) {
+        WindowDiagnostic diagnostic{};
+        CRUCIBLE_TRY(window, reserve_window(cap, core::to(diagnostic)).map_err([&diagnostic](WindowFull) noexcept {
+            return TakeRefusal{TakePart::window, diagnostic.refusal()};
+        }));
+        core::ByteCount const window_bytes{std::size_t{window.record().chunk_count()} << kChunkShift};
+        core::Result<RootParts, TakeRefusal> parts = reserve_parts_beside(std::move(window));
+        bool const is_smallest = window_bytes <= kSmallestWindowBytes;
+        if (is_smallest || (parts.is_ok() && has_room_for(window_bytes))) return parts;
+        // The parts of this size end here, before the next size asks for its
+        // own.
+        cap = os::ReserveCap{window_bytes.raw() - 1};
+    }
 }
 
 }  // namespace

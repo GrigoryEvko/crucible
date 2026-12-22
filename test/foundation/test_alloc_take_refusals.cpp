@@ -20,6 +20,8 @@
 //     door serves.
 //   - Each table of the root under a limit of the address space that holds the
 //     parts before it, and a second take after the limit rises.
+//   - The window under four limits: the start takes the largest one that
+//     leaves room for its tables and for the process.
 //   - A window with no free chunk, and a window whose last chunk ends in the
 //     middle of a refill: the take gives each block of the chunk first.  A
 //     release then serves the next take.
@@ -170,10 +172,19 @@ note_writable(core::Result<os::Reservation, os::Errno> mapped) noexcept {
 }
 
 // The request of each wrapped door.  A reserve also says whether the commits
-// after it belong to the ladder of the window.
-[[nodiscard]] HostRequest reserve_request(HostRequest door, core::ByteCount bytes) noexcept {
+// after it belong to the ladder of the window.  A reserve of 1 GiB or more at
+// the alignment of a page looks for the room beside the window.  It is no part
+// of the root, and a refusal of it picks a smaller window, so the plant leaves
+// it alone.
+[[nodiscard]] HostRequest range_request(core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
     is_in_ladder.store_release(0);
-    return request_at(door, bytes.raw());
+    bool const is_room = bytes.raw() >= (std::size_t{1} << 30) && alignment == os::ReserveAlignment::page;
+    return is_room ? kNoRequest : request_at(kReserve, bytes.raw());
+}
+
+[[nodiscard]] HostRequest read_write_request(core::ByteCount bytes) noexcept {
+    is_in_ladder.store_release(0);
+    return request_at(kReserveReadWrite, bytes.raw());
 }
 
 [[nodiscard]] HostRequest ladder_request() noexcept {
@@ -240,7 +251,7 @@ int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* objec
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
-    return answer(reserve_request(kReserve, bytes), os::Errno::enomem, [bytes, alignment] noexcept {
+    return answer(range_request(bytes, alignment), os::Errno::enomem, [bytes, alignment] noexcept {
         return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(bytes,
                                                                                                              alignment);
     });
@@ -256,7 +267,7 @@ __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16Rese
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
-    return answer(reserve_request(kReserveReadWrite, bytes), os::Errno::enomem, [bytes, alignment] noexcept {
+    return answer(read_write_request(bytes), os::Errno::enomem, [bytes, alignment] noexcept {
         return note_writable(
             __real__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
                 bytes, alignment));
@@ -494,6 +505,37 @@ void each_table_under_a_limit(TestRunnerCtx const& test) {
     pass(test, "  each_table_under_a_limit: PASSED\n");
 }
 
+// Under a limit with the room, the first take gets its block, and the host
+// window has the bytes.
+void expect_window(TestRunnerCtx const& test, core::ByteCount room, std::size_t window_bytes) {
+    fp::ChildReport const report = run_child(test, [&test, room, window_bytes](fp::ForkedChild const& forked) noexcept {
+        CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, room).is_ok());
+        Bytes block = try_take<kSlotBytes>().expect("the room holds a root");
+        write_ends(block);
+        std::size_t const chunks = alloc::alloc_root_.window(alloc::kHostWindow).chunk_count();
+        CRUCIBLE_TEST_ASSERT(test, chunks << alloc::kChunkShift == window_bytes);
+    });
+    require_clean_exit(test, report);
+}
+
+// The tables of the root.  A room with a window of 16 GiB and no place for the
+// tables beside it, a room with both and no second range, and a room with the
+// second range too.
+constexpr std::size_t kTables = kRegistryPart - kWindowPart + alloc::kEnvelopeTableBytes;
+constexpr std::size_t kRoomWithNoTables = 16 * kGiB + kTables / 2;
+constexpr std::size_t kRoomWithNoSecondRange = 24 * kGiB + kTables;
+constexpr std::size_t kRoomWithSecondRange = 34 * kGiB + kTables;
+
+// The window is the largest one that leaves its tables their place and the
+// process a second range of its size.  The smallest one needs no such range.
+void window_leaves_room(TestRunnerCtx const& test) {
+    expect_window(test, core::ByteCount{kRoomWithNoTables}, 4 * kGiB);
+    expect_window(test, core::ByteCount{kRoomWithNoSecondRange}, 4 * kGiB);
+    expect_window(test, core::ByteCount{kRoomWithSecondRange}, 16 * kGiB);
+    expect_window(test, kRoomOfSmallestRoot, kGiB);
+    pass(test, "  window_leaves_room: PASSED\n");
+}
+
 // The largest slot, which takes a whole chunk, and a small slot whose count in
 // a chunk is no whole count of the blocks of a refill.
 constexpr auto kChunkBlock = alloc::BlockBytes<4096>::constant<kUnitBytes>();
@@ -681,6 +723,7 @@ int main() {
     first_take_of_a_slot(test);
     first_take_of_a_span(test);
     each_table_under_a_limit(test);
+    window_leaves_room(test);
     full_window(test);
     last_chunk_ends_inside_a_refill(test);
     full_heap_table(test);

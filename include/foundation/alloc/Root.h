@@ -54,10 +54,22 @@
 //   of the window: the take of a chunk, the start of a slab record, and the
 //   claim index for the census.
 //
+// Window and its room
+//   The window door gives the largest size of its ladder that the address
+//   space holds.  Under a limit of the address space (ulimit -v), that size
+//   can leave no room for the tables of the root, or for the spans and the
+//   mappings of the process, such as the storages of a tensor library.  So the
+//   start keeps a window only when each table has its place and the address
+//   space still holds a second range of the size of the window.  Else it
+//   unmaps the parts and takes the next smaller size.  The window then takes
+//   at most half of the room that the start found.  The smallest size, 1 GiB,
+//   needs no second range: a process with so little room takes what is there.
+//
 // Refused start
-//   The host can refuse a part of the root, for example under a limit of the
-//   address space.  The start then unmaps each part that it got, stores the
-//   word as empty, and gives the refusal (foundation/alloc/TakeRefusal.h).
+//   The host can refuse a part of the root at the smallest window, for example
+//   under a limit of the address space.  The start then unmaps each part that
+//   it got, stores the word as empty, and gives the refusal
+//   (foundation/alloc/TakeRefusal.h).
 //   No field of the root changed, so the next use starts the root again.  A
 //   thread that waited for that start reads empty and starts the root
 //   itself, and it gives its own refusal.  A plain take ends the process with
