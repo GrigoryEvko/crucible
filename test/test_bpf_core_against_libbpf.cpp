@@ -38,11 +38,21 @@
 // the places of the program stay.  Each relocation must be in a program that
 // libbpf gives, so the count of the compares is the count of the relocations.
 //
+// Whole programs
+//   The last part compares each program that the loader of
+//   crucible/perf/detail/BpfLoad.h prepares with the one that libbpf prepares,
+//   instruction for instruction, for the running kernel and for each of the 35
+//   objects.  A load that names a map holds the index of the map in the loader
+//   and the number of its descriptor in libbpf, so the test compares the maps
+//   by their names.
+//
 // The prepare of an object creates its maps, so the test needs the rights of a
 // load, has the label bpf, and ends with the exit code of a skip without them
 // (skipped_test.h).
 
+#include <crucible/perf/detail/BpfLoad.h>
 #include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -60,6 +70,8 @@
 
 #include "bpf_core_known_records.h"
 #include "bpf_core_objects.h"
+#include "bpf_embedded_objects.h"
+#include "bpf_object_model.h"
 #include "bpf_object_reader.h"
 #include "perf_capabilities.h"
 
@@ -150,6 +162,19 @@ public:
                   perf::foreign_name(bpf_program__name(program)),
                   ::fixy::mint_foreign_view(first, ::fixy::ElementCount{bpf_program__insn_cnt(program)}));
         }
+    }
+
+    // The number of the descriptor of the map of name, as an instruction holds
+    // it, or no value for a name of no map.  libbpf names the constants after
+    // the object, so .rodata is the end of their name.
+    [[nodiscard]] ::fixy::Option<std::uint32_t> descriptor_of(::fixy::TextView name) const noexcept {
+        bpf_map* map = nullptr;
+        bpf_object__for_each_map(map, object_) {
+            ::fixy::TextView const found = perf::foreign_name(bpf_map__name(map));
+            bool const is_found = found == name || (name == ".rodata" && ::fixy::ends_with(found, name));
+            if (is_found) return ::fixy::narrow<std::uint32_t>(bpf_map__fd(map));
+        }
+        return ::fixy::none;
     }
 
 private:
@@ -571,6 +596,81 @@ void test_agrees_on_the_known_records(btf::TypeRecords const& kernel) {
     });
 }
 
+// The counts of the whole programs that agree.
+struct WholePrograms {
+    std::size_t programs = 0;
+    std::size_t instructions = 0;
+    std::size_t maps = 0;
+};
+
+// True when ours, an instruction of a prepared program, is theirs, the one of
+// libbpf at the same place.  A load that names a map holds the index of the map
+// in ours and the number of its descriptor in theirs, so their first halves
+// compare through the name of the map.
+[[nodiscard]] bool is_same_after_the_names(bpf::Instruction ours, bpf::Instruction theirs,
+                                           perf::ObjectModel const& model, PreparedObject const& oracle,
+                                           WholePrograms& counts) noexcept {
+    std::uint8_t const source = bpf::source_register_of(ours);
+    bool const names_a_map = ours.opcode == ::crucible::test::kImmediate64
+                          && (source == BPF_PSEUDO_MAP_IDX || source == BPF_PSEUDO_MAP_IDX_VALUE);
+    if (!names_a_map) return is_same_instruction(ours, theirs);
+    ++counts.maps;
+    perf::ObjectMap const& map = *model.maps.get(ours.immediate).expect("each index names a map of the model");
+    std::uint32_t const number = oracle.descriptor_of(map.name.view()).expect("libbpf holds each map of the model");
+    std::uint32_t const by_number = source == BPF_PSEUDO_MAP_IDX ? BPF_PSEUDO_MAP_FD : BPF_PSEUDO_MAP_VALUE;
+    return theirs.opcode == ours.opcode && (theirs.registers & 0x0FU) == (ours.registers & 0x0FU)
+        && bpf::source_register_of(theirs) == by_number && theirs.offset == 0 && theirs.immediate == number;
+}
+
+// Each program that the loader prepares is the one that libbpf prepares,
+// instruction for instruction, for the running kernel.  The objects are all 35,
+// also the ones with no relocation of a field.
+void test_agrees_on_whole_programs(btf::TypeRecords const& kernel) {
+    WholePrograms counts{};
+    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+        perf::ObjectModel const model = ::crucible::test::model_of(name, bytes);
+        PreparedObject const oracle{bytes, ::fixy::none};
+        std::uint32_t place = 0;
+        for (perf::ObjectProgram const& program : model.programs) {
+            perf::PrepareText text{};
+            perf::ProgramPlace const program_place{place++};
+            ::fixy::Result<perf::PreparedProgram, perf::PrepareRefusal> prepared =
+                perf::prepare_program(kTest.cap().alloc, model, program_place, kernel, text);
+            // A kernel with no steal time refuses the one variable for both.
+            if (oracle.error() != 0) {
+                CRUCIBLE_TEST_ASSERT(kTest, name == "steal_clock" && prepared.is_err());
+                continue;
+            }
+            perf::PreparedProgram const ready = std::move(prepared).expect("the loader prepares the program");
+            std::size_t found = 0;
+            oracle.for_each_program([&](::fixy::TextView, ::fixy::TextView their_name, Instructions theirs) noexcept {
+                if (their_name != program.name.view()) return;
+                ++found;
+                CRUCIBLE_TEST_ASSERT(kTest, theirs.size() == ready.instructions.size());
+                std::size_t position = 0;
+                for (bpf::Instruction const instruction : ready.instructions) {
+                    bool const is_same =
+                        is_same_after_the_names(instruction, instruction_of(theirs, position), model, oracle, counts);
+                    if (!is_same) {
+                        ::fixy::report(::fixy::Sink::Err, "  {}: the instruction {} of {} differs\n", name, position,
+                                       program.name.view());
+                    }
+                    CRUCIBLE_TEST_ASSERT(kTest, is_same);
+                    ++position;
+                }
+                counts.instructions += position;
+            });
+            CRUCIBLE_TEST_ASSERT(kTest, found == 1);
+            ++counts.programs;
+        }
+    };
+    ::crucible::test::for_each_perf_object(visit);
+    ::crucible::test::for_each_stub_object(visit);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.programs != 0 && counts.maps != 0);
+    ::fixy::check::pass(kTest, "  test_agrees_on_whole_programs: {} programs, {} instructions, {} names of maps\n",
+                        counts.programs, counts.instructions, counts.maps);
+}
+
 }  // namespace
 
 int main() {
@@ -580,6 +680,8 @@ int main() {
                                           "CAP_DAC_READ_SEARCH\n");
         return crucible::test::kSkippedExit;
     }
+    // An open of libbpf writes its remarks to stderr with no callback.
+    perf::install_libbpf_log_cb_once(kTest, crucible::perf::LoadReports::none);
     auto const caps = kTest.cap();
     btf::TypeRecords const kernel = btf::read_kernel_type_records(caps.io, caps.block, caps.alloc)
                                         .expect("a kernel that loads the objects gives its type records");
@@ -587,6 +689,7 @@ int main() {
     test_agrees_on_the_sizes_of_members(kernel);
     test_agrees_on_the_sizes_of_elements(kernel);
     test_agrees_on_the_known_records(kernel);
+    test_agrees_on_whole_programs(kernel);
     ::fixy::check::pass(kTest, "test_bpf_core_against_libbpf: all PASSED\n");
     return 0;
 }
