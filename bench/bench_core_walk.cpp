@@ -31,6 +31,7 @@
 #include <functional>
 #include <ranges>
 #include <span>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -183,44 +184,49 @@ int main() {
     // its result again (the sink of bench_harness.h).  Each function of a row
     // is pure, so with no sink the optimizer calls it one time before the
     // timed loop.
-    bench::Report const raw_map = run_on_runs("raw map + fold", [](Runs& row) noexcept {
+    bench::Report raw_map = run_on_runs("raw map + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(raw_map_fold(bench::make_opaque(row.run)));
     });
-    bench::Report const walk_map = run_on_runs("walk map + fold", [](Runs& row) noexcept {
+    bench::Report walk_map = run_on_runs("walk map + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(walk_map_fold(bench::make_opaque(row.run)));
     });
-    bench::Report const ranges_map = run_on_runs("ranges map + fold", [](Runs& row) noexcept {
+    bench::Report ranges_map = run_on_runs("ranges map + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(ranges_map_fold(span_of(bench::make_opaque(row.run))));
     });
     print_row("map + fold, f32, raw loop", raw_map, raw_map);
     print_row("map + fold, f32, walk", walk_map, raw_map);
     print_row("map + fold, f32, C++ ranges", ranges_map, raw_map);
 
-    bench::Report const raw_filter = run_on_runs("raw filter + count", [](Runs& row) noexcept {
+    bench::Report raw_filter = run_on_runs("raw filter + count", [](Runs& row) noexcept {
         bench::do_not_optimize(raw_filter_count(bench::make_opaque(row.word_run)));
     });
-    bench::Report const walk_filter = run_on_runs("walk filter + count", [](Runs& row) noexcept {
+    bench::Report walk_filter = run_on_runs("walk filter + count", [](Runs& row) noexcept {
         bench::do_not_optimize(walk_filter_count(bench::make_opaque(row.word_run)));
     });
-    bench::Report const ranges_filter = run_on_runs("ranges filter + count", [](Runs& row) noexcept {
+    bench::Report ranges_filter = run_on_runs("ranges filter + count", [](Runs& row) noexcept {
         bench::do_not_optimize(ranges_filter_count(span_of(bench::make_opaque(row.word_run))));
     });
     print_row("filter + count, u32, raw loop", raw_filter, raw_filter);
     print_row("filter + count, u32, walk", walk_filter, raw_filter);
     print_row("filter + count, u32, C++ ranges", ranges_filter, raw_filter);
 
-    bench::Report const raw_zip = run_on_runs("raw zip + fold", [](Runs& row) noexcept {
+    bench::Report raw_zip = run_on_runs("raw zip + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(raw_zip_fold(bench::make_opaque(row.left_run), bench::make_opaque(row.right_run)));
     });
-    bench::Report const walk_zip = run_on_runs("walk zip + fold", [](Runs& row) noexcept {
+    bench::Report walk_zip = run_on_runs("walk zip + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(walk_zip_fold(bench::make_opaque(row.left_run), bench::make_opaque(row.right_run)));
     });
-    bench::Report const ranges_zip = run_on_runs("ranges zip + fold", [](Runs& row) noexcept {
+    bench::Report ranges_zip = run_on_runs("ranges zip + fold", [](Runs& row) noexcept {
         bench::do_not_optimize(
             ranges_zip_fold(span_of(bench::make_opaque(row.left_run)), span_of(bench::make_opaque(row.right_run))));
     });
     print_row("zip + fold, f32, raw loop", raw_zip, raw_zip);
     print_row("zip + fold, f32, walk", walk_zip, raw_zip);
     print_row("zip + fold, f32, C++ ranges", ranges_zip, raw_zip);
+    fixy::FixedArray<bench::Report, 9> const reports{
+        std::move(raw_map),    std::move(walk_map),    std::move(ranges_map),
+        std::move(raw_filter), std::move(walk_filter), std::move(ranges_filter),
+        std::move(raw_zip),    std::move(walk_zip),    std::move(ranges_zip)};
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

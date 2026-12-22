@@ -221,8 +221,12 @@ void print_row(fixy::TextView name, bench::Report const& measured, std::uint64_t
                  static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5), resident);
 }
 
-// Writes the p50 of a row of the base over the p50 of a reference (THE
-// RATIOS).
+// The reports of the rows: the two reads of the base, the two references, the
+// floor row, the unrolled row, and the two chains of each of the three levels.
+using RowReports = core::FixedList<bench::Report, 12>;
+
+// Writes the p50 of a row of the base over the p50 of a reference (the
+// ratios).
 void print_ratio(fixy::TextView name, bench::Report const& base, bench::Report const& reference) noexcept {
     if (reference.pct.p50 <= 0.0) return;
     auto const centi = static_cast<std::uint64_t>(base.pct.p50 / reference.pct.p50 * 100.0 + 0.5);
@@ -510,9 +514,10 @@ void print_light(fixy::TextView name, bench::Report const& measured, double cycl
     std::uint64_t const p50 = centi(measured.pct.p50 * cycles_per_ns);
     std::uint64_t const p99 = centi(measured.pct.p99 * cycles_per_ns);
     std::uint64_t const ratio = floor > 0.0 ? centi(measured.pct.p50 * cycles_per_ns / floor) : 0;
-    bench::print("  {}  p50={}.{}{} cycles  p99={}.{}{} cycles  floor={}.{}{}  ratio={}.{}{}\n", name, p50 / 100,
-                 p50 % 100 / 10, p50 % 10, p99 / 100, p99 % 100 / 10, p99 % 10, centi(floor) / 100,
-                 centi(floor) % 100 / 10, centi(floor) % 10, ratio / 100, ratio % 100 / 10, ratio % 10);
+    bench::print("  {}  p50={}.{}{} cycles  p99={}.{}{} cycles  floor={}.{}{}  ratio={}.{}{}\n",
+                 fixy::Padded<31, fixy::Align::Left>{name}, p50 / 100, p50 % 100 / 10, p50 % 10, p99 / 100,
+                 p99 % 100 / 10, p99 % 10, centi(floor) / 100, centi(floor) % 100 / 10, centi(floor) % 10, ratio / 100,
+                 ratio % 100 / 10, ratio % 10);
 }
 
 // A random cycle over LINES positions (Sattolo): the order of the positions
@@ -540,23 +545,25 @@ void build_cycle(ChainOrder& order, std::size_t lines) noexcept {
 // The rows of the speed of light (the speed of light): the clock, the floor
 // row of the throughput form, and the latency form at three levels with the
 // chase floor of each level.
-void run_light_rows(bench::Report const& inline_read, bench::Report const& call_read, Picks const& picks,
-                    alloc::BiasedChunkMap map) {
+void run_light_rows(RowReports& reports, bench::Report const& inline_read, bench::Report const& call_read,
+                    Picks const& picks, alloc::BiasedChunkMap map) {
     double const cycles_per_ns = measure_cycles_per_ns();
     bench::print("=== the speed of light: {}.{}{} cycles of the core in one ns (the TSC counts 2.2466 GHz)\n",
                  static_cast<std::uint64_t>(cycles_per_ns), static_cast<std::uint64_t>(cycles_per_ns * 10.0) % 10,
                  static_cast<std::uint64_t>(cycles_per_ns * 100.0) % 10);
-    bench::Report const floor_read = measure_reads("floor, the address load alone", FloorRead{}, picks);
+    bench::Report floor_read = measure_reads("floor, the address load alone", FloorRead{}, picks);
     print_light("throughput, hearth inline ", inline_read, cycles_per_ns, kInlineFloorCycles);
     print_light("throughput, floor row     ", floor_read, cycles_per_ns, kFloorRowCycles);
     print_light("throughput, hearth call   ", call_read, cycles_per_ns, kCallFloorCycles);
+    bench::add_report(reports, std::move(floor_read));
     // The unrolled row times two reads in each call of its body, so its report
     // is the one of two operations.
     ReadLoopTwo<InlineRead> two{InlineRead{map}, picks};
-    bench::Report const unrolled = bench::per_operation(
+    bench::Report unrolled = bench::per_operation(
         bench::Run("hearth inline, two reads").batch(kBatch / 2).samples(kSamples).measure(two), core::ElementCount{2});
     bench::do_not_optimize(two.sum);
     print_light("throughput, inline by 2   ", unrolled, cycles_per_ns, kUnrolledFloorCycles);
+    bench::add_report(reports, std::move(unrolled));
 
     core::Box<alloc::ChunkSource> source = mint_source(os::ReserveCap{~std::size_t{0}});
     alloc::WindowRecord const record = source->record();
@@ -580,9 +587,9 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
     core::Box<ChaseTable> chase = core::mint_box<ChaseTable>(foundation::effects::testing::test().alloc);
     core::FixedArray<std::size_t, 3> const levels{std::size_t{256}, std::size_t{4096}, kChainLines};
     core::FixedArray<fixy::TextView, 3> const owner_names{
-        "latency, hearth, 16 KiB of map", "latency, hearth, 256 KiB of map", "latency, hearth, 1 MiB of map "};
-    core::FixedArray<fixy::TextView, 3> const chase_names{
-        "latency, chase, 16 KiB       ", "latency, chase, 256 KiB      ", "latency, chase, 1 MiB        "};
+        "latency, hearth, 16 KiB of map", "latency, hearth, 256 KiB of map", "latency, hearth, 1 MiB of map"};
+    core::FixedArray<fixy::TextView, 3> const chase_names{"latency, chase, 16 KiB", "latency, chase, 256 KiB",
+                                                          "latency, chase, 1 MiB"};
     core::FixedArray<double, 3> const load_to_use{kL1LoadCycles, kL2LoadCycles, kL3LoadCycles};
     for (core::Index<3> const level : core::IndexRange<3>{}) {
         std::size_t const wanted = levels.at(level);
@@ -600,7 +607,7 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
             });
         }
         OwnerChain owner_chain{record.chunk_map(), static_cast<std::uint64_t>(record.base())};
-        bench::Report const owner_read =
+        bench::Report owner_read =
             bench::Run(owner_names.at(level)).batch(kChainBatch).samples(kSamples).measure(owner_chain);
         bench::do_not_optimize(owner_chain.owner);
         // A report owns its samples, so it is no result of a frame: the body
@@ -616,6 +623,8 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
         double const chase_cycles = chase_read.pct.p50 * cycles_per_ns;
         print_light(owner_names.at(level), owner_read, cycles_per_ns, chase_cycles + kChainAluCycles - kChaseAluCycles);
         print_light(chase_names.at(level), chase_read, cycles_per_ns, load_to_use.at(level) + kChaseAluCycles);
+        bench::add_report(reports, std::move(owner_read));
+        bench::add_report(reports, std::move(chase_read));
     }
 }
 
@@ -640,12 +649,12 @@ int run_bench() {
     });
     print_row("hearth, call  ", call_read, resident_mebibytes());
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
-    bench::Report const mimalloc_read = run_reference<MimallocCalls>("mimalloc 3.7.0 mi_usable_size", "mimalloc      ");
+    bench::Report mimalloc_read = run_reference<MimallocCalls>("mimalloc 3.7.0 mi_usable_size", "mimalloc      ");
 #else
     bench::print("  mimalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
-    bench::Report const jemalloc_read =
+    bench::Report jemalloc_read =
         run_reference<JemallocCalls>("jemalloc 5.4.0 je_malloc_usable_size", "jemalloc      ");
 #else
     bench::print("  jemalloc: the pin is not installed, so the bench has no row of it\n");
@@ -659,9 +668,19 @@ int run_bench() {
     print_ratio("hearth, inline / jemalloc", inline_read, jemalloc_read);
     print_ratio("hearth, call / jemalloc  ", call_read, jemalloc_read);
 #endif
-    core::with_view(rows.picks, [&inline_read, &call_read, &map](Picks const& picks) noexcept {
-        run_light_rows(inline_read, call_read, picks, map);
+    RowReports reports{};
+    core::with_view(rows.picks, [&reports, &inline_read, &call_read, &map](Picks const& picks) noexcept {
+        run_light_rows(reports, inline_read, call_read, picks, map);
     });
+    bench::add_report(reports, std::move(inline_read));
+    bench::add_report(reports, std::move(call_read));
+#if defined(CRUCIBLE_BENCH_MIMALLOC)
+    bench::add_report(reports, std::move(mimalloc_read));
+#endif
+#if defined(CRUCIBLE_BENCH_JEMALLOC)
+    bench::add_report(reports, std::move(jemalloc_read));
+#endif
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
 

@@ -139,6 +139,22 @@ void print_pair(Pair const& pair) noexcept {
     bench::print("{}  ratio to {}={} permille\n", pair.container.name, pair.reference.name, ratio);
 }
 
+// The reports for the JSON tail: 8 of the bit sets, 5 of the slot maps, 4 of
+// the small lists, 4 of the runs, 5 of each of the three logs and 6 of each of
+// the two live logs.
+using RowReports = fixy::FixedList<bench::Report, 48>;
+
+// Moves each report into the list.  No row prints after this call.
+template <class... Reports>
+void keep_each(RowReports& reports, Reports&... measured) noexcept {
+    (bench::add_report(reports, std::move(measured)), ...);
+}
+
+// Moves the pass with the lower median into the list, as better_pass gives it.
+void keep_better(RowReports& reports, bench::Report& first, bench::Report& second) noexcept {
+    bench::add_report(reports, std::move(second.pct.p50 < first.pct.p50 ? second : first));
+}
+
 // The rows of the bit sets: set and test of a fixed set and of a heap set.
 struct BitReports final {
     bench::Report set;
@@ -226,6 +242,15 @@ void print_log(LogPasses const& log, LogPasses const& reference) noexcept {
                     .reference = Row{others.walk, better_pass(reference.first.walk, reference.second.walk)}});
 }
 
+// Moves the better pass of each row of a log into the list.
+void keep_log(RowReports& reports, LogReports& first, LogReports& second) noexcept {
+    keep_better(reports, first.append, second.append);
+    keep_better(reports, first.appends, second.appends);
+    keep_better(reports, first.growth, second.growth);
+    keep_better(reports, first.get, second.get);
+    keep_better(reports, first.walk, second.walk);
+}
+
 // The log of a SegmentList.  kFullCount is the count of the events of the
 // segments 0 to 13, which hold 4, 8 and so on to 32768 events.
 struct SegmentLog final {
@@ -293,6 +318,16 @@ void print_live_log(LivePasses const& log, LivePasses const& reference) noexcept
                     .reference = Row{others.walk, better_pass(reference.first.walk, reference.second.walk)}});
     print_pair(Pair{.container = Row{names.count, better_pass(log.first.count, log.second.count)},
                     .reference = Row{others.count, better_pass(reference.first.count, reference.second.count)}});
+}
+
+// Moves the better pass of each row of a live log into the list.
+void keep_live_log(RowReports& reports, LiveReports& first, LiveReports& second) noexcept {
+    keep_better(reports, first.append, second.append);
+    keep_better(reports, first.appends, second.appends);
+    keep_better(reports, first.runs, second.runs);
+    keep_better(reports, first.get, second.get);
+    keep_better(reports, first.walk, second.walk);
+    keep_better(reports, first.count, second.count);
 }
 
 // The log of a LiveList.  The log makes the proof of the one writer of its list,
@@ -1058,8 +1093,8 @@ int main() {
                               .expect("the list holds 4096 positions"));
     }
 
-    BitReports const raw_bits = measure_raw_bits(positions);
-    BitReports const bits = measure_bit_sets(positions);
+    BitReports raw_bits = measure_raw_bits(positions);
+    BitReports bits = measure_bit_sets(positions);
     print_pair(
         Pair{.container = Row{"BitSet set, 4096 indexes", bits.set}, .reference = Row{"raw bitmap set", raw_bits.set}});
     print_pair(Pair{.container = Row{"BitSet test, 4096 indexes", bits.test},
@@ -1069,9 +1104,9 @@ int main() {
     print_pair(Pair{.container = Row{"HeapBitSet test, 4096 ids", bits.heap_test},
                     .reference = Row{"raw heap bitmap test", raw_bits.heap_test}});
 
-    SlotReports const raw_slots = measure_raw_slots(positions);
-    bench::Report const raw_wide_get = measure_raw_slots_wide_keys(positions);
-    SlotReports const slots = measure_slot_map(positions);
+    SlotReports raw_slots = measure_raw_slots(positions);
+    bench::Report raw_wide_get = measure_raw_slots_wide_keys(positions);
+    SlotReports slots = measure_slot_map(positions);
     print_pair(Pair{.container = Row{"SlotMap get, 4096 keys", slots.get},
                     .reference = Row{"raw slot table get", raw_slots.get}});
     print_pair(Pair{.container = Row{"SlotMap get, 4096 keys", slots.get},
@@ -1079,22 +1114,22 @@ int main() {
     print_pair(Pair{.container = Row{"SlotMap remove and insert, 4096 pairs", slots.remove_insert},
                     .reference = Row{"raw slot table remove and insert", raw_slots.remove_insert}});
 
-    ListReports const raw_lists = measure_raw_lists();
-    ListReports const lists = measure_small_lists();
+    ListReports raw_lists = measure_raw_lists();
+    ListReports lists = measure_small_lists();
     print_pair(Pair{.container = Row{"SmallList of 8 inline, 8 appends, 512 lists", lists.inline_appends},
                     .reference = Row{"raw small vector inline appends", raw_lists.inline_appends}});
     print_pair(Pair{.container = Row{"SmallList of 2 inline, 8 appends, 512 lists", lists.spilled_appends},
                     .reference = Row{"raw small vector spilled appends", raw_lists.spilled_appends}});
 
-    FloorReports const floor = measure_reserved_run();
+    FloorReports floor = measure_reserved_run();
     print_row(Row{"reserved run, one append", floor.append});
     print_row(Row{"reserved run, 4096 appends", floor.appends});
-    LogReports const raw_segments = measure_log<RawSegmentLog>(positions);
-    LogReports const raw_vector = measure_log<RawVectorLog>(positions);
-    LogReports const segments = measure_log<SegmentLog>(positions);
-    LogReports const segments_again = measure_log<SegmentLog>(positions);
-    LogReports const raw_vector_again = measure_log<RawVectorLog>(positions);
-    LogReports const raw_segments_again = measure_log<RawSegmentLog>(positions);
+    LogReports raw_segments = measure_log<RawSegmentLog>(positions);
+    LogReports raw_vector = measure_log<RawVectorLog>(positions);
+    LogReports segments = measure_log<SegmentLog>(positions);
+    LogReports segments_again = measure_log<SegmentLog>(positions);
+    LogReports raw_vector_again = measure_log<RawVectorLog>(positions);
+    LogReports raw_segments_again = measure_log<RawSegmentLog>(positions);
     LogPasses const segment_passes{.first = segments, .second = segments_again};
     print_log<SegmentLog, RawSegmentLog>(segment_passes,
                                          LogPasses{.first = raw_segments, .second = raw_segments_again});
@@ -1102,11 +1137,25 @@ int main() {
 
     print_row(Row{"published run, one append", floor.published_append});
     print_row(Row{"published run, 4096 appends", floor.published_appends});
-    LiveReports const raw_live = measure_live_log<RawLiveLog>(positions);
-    LiveReports const live = measure_live_log<LiveLog>(positions);
-    LiveReports const live_again = measure_live_log<LiveLog>(positions);
-    LiveReports const raw_live_again = measure_live_log<RawLiveLog>(positions);
+    LiveReports raw_live = measure_live_log<RawLiveLog>(positions);
+    LiveReports live = measure_live_log<LiveLog>(positions);
+    LiveReports live_again = measure_live_log<LiveLog>(positions);
+    LiveReports raw_live_again = measure_live_log<RawLiveLog>(positions);
     print_live_log<LiveLog, RawLiveLog>(LivePasses{.first = live, .second = live_again},
                                         LivePasses{.first = raw_live, .second = raw_live_again});
+
+    RowReports reports{};
+    keep_each(reports, bits.set, bits.test, bits.heap_set, bits.heap_test, raw_bits.set, raw_bits.test,
+              raw_bits.heap_set, raw_bits.heap_test);
+    keep_each(reports, slots.get, slots.remove_insert, raw_slots.get, raw_slots.remove_insert, raw_wide_get);
+    keep_each(reports, lists.inline_appends, lists.spilled_appends, raw_lists.inline_appends,
+              raw_lists.spilled_appends);
+    keep_each(reports, floor.append, floor.appends, floor.published_append, floor.published_appends);
+    keep_log(reports, segments, segments_again);
+    keep_log(reports, raw_segments, raw_segments_again);
+    keep_log(reports, raw_vector, raw_vector_again);
+    keep_live_log(reports, live, live_again);
+    keep_live_log(reports, raw_live, raw_live_again);
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

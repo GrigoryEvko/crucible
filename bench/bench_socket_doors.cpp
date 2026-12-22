@@ -80,17 +80,20 @@ int main() {
     auto const borrow = socket.ref();
     auto const shared = ::fixy::net::share_socket(borrow);
 
-    bench::Report const through_borrow = measure_row(bench::Run{"read_tcp_congestion, SocketRef"}, [&] {
+    bench::Report through_borrow = measure_row(bench::Run{"read_tcp_congestion, SocketRef"}, [&] {
         bench::do_not_optimize(::fixy::net::read_tcp_congestion(ctx, borrow).is_ok());
     });
     print_row("read_tcp_congestion through a SocketRef", through_borrow);
-    bench::Report const through_shared = measure_row(bench::Run{"read_tcp_congestion, ForeignSocketRef"}, [&] {
+    bench::Report through_shared = measure_row(bench::Run{"read_tcp_congestion, ForeignSocketRef"}, [&] {
         bench::do_not_optimize(::fixy::net::read_tcp_congestion(ctx, shared).is_ok());
     });
     print_row("read_tcp_congestion through a ForeignSocketRef", through_shared);
     print_ratio("ForeignSocketRef over SocketRef", through_shared, through_borrow);
-    bench::Report const current = measure_row(bench::Run{"is_current of a ForeignSocketRef"},
-                                              [&] { bench::do_not_optimize(shared.is_current()); });
+    bench::Report current = measure_row(bench::Run{"is_current of a ForeignSocketRef"},
+                                        [&] { bench::do_not_optimize(shared.is_current()); });
     print_row("is_current of a ForeignSocketRef", current);
+    ::fixy::FixedArray<bench::Report, 3> const reports{std::move(through_borrow), std::move(through_shared),
+                                                       std::move(current)};
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

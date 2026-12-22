@@ -33,6 +33,7 @@
 #include <foundation/os/WideAtomic.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -71,6 +72,16 @@ void print_row(RowName const& name, bench::Report const& measured, bench::Report
                  name.operation, picoseconds(measured.pct.p50), picoseconds(measured.pct.p99),
                  picoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5),
                  permille_of(measured, reference));
+}
+
+// The reports of the four rows of each of the three forms, and of the two rows
+// with a second reader.
+using RowReports = ::fixy::FixedList<bench::Report, 14>;
+
+// Keeps the report of a row for the JSON tail, with the form in its name.
+void keep_row(RowReports& reports, RowName const& name, bench::Report measured) noexcept {
+    measured.name = bench::format_name("{} {}", name.form, name.operation);
+    bench::add_report(reports, std::move(measured));
 }
 
 // The four rows of one form on one thread.
@@ -139,6 +150,13 @@ void print_form(fixy::TextView form, FormRows const& rows, FormRows const& refer
     print_row(RowName{.form = form, .operation = "store_release"}, rows.store, reference.store);
     print_row(RowName{.form = form, .operation = "cas_acq_rel stores"}, rows.swap_stores, reference.swap_stores);
     print_row(RowName{.form = form, .operation = "cas_acq_rel refuses"}, rows.swap_refuses, reference.swap_refuses);
+}
+
+void keep_form(RowReports& reports, fixy::TextView form, FormRows rows) noexcept {
+    keep_row(reports, RowName{.form = form, .operation = "load_acquire"}, std::move(rows.load));
+    keep_row(reports, RowName{.form = form, .operation = "store_release"}, std::move(rows.store));
+    keep_row(reports, RowName{.form = form, .operation = "cas_acq_rel stores"}, std::move(rows.swap_stores));
+    keep_row(reports, RowName{.form = form, .operation = "cas_acq_rel refuses"}, std::move(rows.swap_refuses));
 }
 
 // Pins the calling thread to the core of its slot, when the run has one.
@@ -261,19 +279,30 @@ int main() {
                                                                               : fixy::TextView{"a compare-and-swap"});
 #endif
 
-    FormRows const reference = measure_form_of<LibatomicCell<Generation>>();
+    RowReports reports{};
+    FormRows reference = measure_form_of<LibatomicCell<Generation>>();
     print_form("libatomic", reference, reference);
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-    print_form("WideAtomicByInstruction", measure_form_of<os::WideAtomicByInstruction<Generation>>(), reference);
+    FormRows by_instruction = measure_form_of<os::WideAtomicByInstruction<Generation>>();
+    print_form("WideAtomicByInstruction", by_instruction, reference);
+    keep_form(reports, "WideAtomicByInstruction", std::move(by_instruction));
 #endif
-    print_form("WideAtomicByLock", measure_form_of<os::WideAtomicByLock<Generation>>(), reference);
+    FormRows by_lock = measure_form_of<os::WideAtomicByLock<Generation>>();
+    print_form("WideAtomicByLock", by_lock, reference);
+    keep_form(reports, "WideAtomicByLock", std::move(by_lock));
+    keep_form(reports, "libatomic", std::move(reference));
 
-    bench::Report const shared_reference = measure_shared_load<LibatomicCell<Generation>>(ctx, row_cores);
-    print_row(RowName{.form = "libatomic", .operation = "load_acquire with a second reader"}, shared_reference,
-              shared_reference);
+    RowName const shared_libatomic{.form = "libatomic", .operation = "load_acquire with a second reader"};
+    bench::Report shared_reference = measure_shared_load<LibatomicCell<Generation>>(ctx, row_cores);
+    print_row(shared_libatomic, shared_reference, shared_reference);
 #if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
-    print_row(RowName{.form = "WideAtomicByInstruction", .operation = "load_acquire with a second reader"},
-              measure_shared_load<os::WideAtomicByInstruction<Generation>>(ctx, row_cores), shared_reference);
+    RowName const shared_instruction{.form = "WideAtomicByInstruction",
+                                     .operation = "load_acquire with a second reader"};
+    bench::Report shared_row = measure_shared_load<os::WideAtomicByInstruction<Generation>>(ctx, row_cores);
+    print_row(shared_instruction, shared_row, shared_reference);
+    keep_row(reports, shared_instruction, std::move(shared_row));
 #endif
+    keep_row(reports, shared_libatomic, std::move(shared_reference));
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

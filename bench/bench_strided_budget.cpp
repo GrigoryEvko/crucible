@@ -143,6 +143,17 @@ template <class Out>
     return is_over;
 }
 
+// The reports of the roof and of the eight cases.
+using RowReports = ::fixy::FixedList<bench::Report, 9>;
+
+// Judges one case, and keeps its report for the JSON tail.
+[[nodiscard]] bool judge_row(RowReports& reports, Budget const& budget, bench::Report measured,
+                             double roof_ns) noexcept {
+    bool const is_over = judge(budget, measured, roof_ns);
+    bench::add_report(reports, std::move(measured));
+    return is_over;
+}
+
 [[nodiscard]] float value_at(std::size_t position) noexcept {
     return static_cast<float>(position % 1021) * 0.25f + 0.5f;
 }
@@ -166,7 +177,8 @@ int main() {
     Storage const wide =
         ::fixy::mint_heap_array_with<float, 64>(test.alloc, ::fixy::HeapCount<float, 64>::constant<2 * kCount>(), fill);
 
-    bench::Report const roof = measure(bench::Run{"roof"}, [&] {
+    RowReports reports{};
+    bench::Report roof = measure(bench::Run{"roof"}, [&] {
         out = ::fixy::with_mut(std::move(out), [&](auto target) noexcept {
             left = ::fixy::with_mut(std::move(left), [&](auto first) noexcept {
                 right = ::fixy::with_mut(std::move(right),
@@ -176,11 +188,14 @@ int main() {
     });
     double const roof_ns = roof.pct.p50;
     bench::print("roof  median {} ns\n", static_cast<std::uint64_t>(roof_ns + 0.5));
+    double const roof_drift = roof.drift_pct;
+    bench::add_report(reports, std::move(roof));
     // Each ratio divides by the roof, so a roof that drifts makes each ratio
     // not valid.
-    if (roof.drift_pct > kMaxDrift) {
-        std::uint64_t const drift = static_cast<std::uint64_t>(roof.drift_pct * 10.0 + 0.5);
+    if (roof_drift > kMaxDrift) {
+        std::uint64_t const drift = static_cast<std::uint64_t>(roof_drift * 10.0 + 0.5);
         bench::print("SKIP  each case: the roof drifted {}.{} percent\nverdict: PASS\n", drift / 10, drift % 10);
+        bench::emit_reports_json(reports.view(), bench::env_json());
         return 0;
     }
 
@@ -219,56 +234,57 @@ int main() {
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), plane_sizes.view(), plane_strides.view(), 0)
                           .expect("a dense plane has no overlap");
         has_failure =
-            judge(budget(0),
-                  measure(bench::Run{"pointwise dense"}, [&] { pointwise_add(unique, left_view, right_view); }),
-                  roof_ns)
+            judge_row(reports, budget(0),
+                      measure(bench::Run{"pointwise dense"}, [&] { pointwise_add(unique, left_view, right_view); }),
+                      roof_ns)
             || has_failure;
         has_failure =
-            judge(budget(1),
-                  measure(bench::Run{"pointwise broadcast"}, [&] { pointwise_add(unique, left_view, broadcast); }),
-                  roof_ns)
+            judge_row(reports, budget(1),
+                      measure(bench::Run{"pointwise broadcast"}, [&] { pointwise_add(unique, left_view, broadcast); }),
+                      roof_ns)
             || has_failure;
         has_failure =
-            judge(budget(2),
-                  measure(bench::Run{"pointwise step 2"}, [&] { pointwise_add(unique, every_second, right_view); }),
-                  roof_ns)
+            judge_row(reports, budget(2),
+                      measure(bench::Run{"pointwise step 2"}, [&] { pointwise_add(unique, every_second, right_view); }),
+                      roof_ns)
             || has_failure;
-        has_failure =
-            judge(budget(3),
-                  measure(bench::Run{"pointwise transposed"}, [&] { pointwise_add(unique, transposed, right_view); }),
-                  roof_ns)
-            || has_failure;
-        has_failure = judge(budget(4),
-                            measure(bench::Run{"pointwise three inputs"},
-                                    [&] { pointwise_three(unique, left_view, right_view, third_view); }),
-                            roof_ns)
+        has_failure = judge_row(reports, budget(3),
+                                measure(bench::Run{"pointwise transposed"},
+                                        [&] { pointwise_add(unique, transposed, right_view); }),
+                                roof_ns)
+                   || has_failure;
+        has_failure = judge_row(reports, budget(4),
+                                measure(bench::Run{"pointwise three inputs"},
+                                        [&] { pointwise_three(unique, left_view, right_view, third_view); }),
+                                roof_ns)
                    || has_failure;
     });
     // The scope rows and the walk row, in a second frame of the output.
     out = ::fixy::with_mut(std::move(out), [&](auto run) noexcept {
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), plane_sizes.view(), plane_strides.view(), 0)
                           .expect("a dense plane has no overlap");
-        has_failure = judge(budget(5),
-                            measure(bench::Run{"scope dense"},
-                                    [&] {
-                                        std::size_t const adds = scope_add(unique, left_view, right_view);
-                                        bench::do_not_optimize(adds);
-                                    }),
-                            roof_ns)
+        has_failure = judge_row(reports, budget(5),
+                                measure(bench::Run{"scope dense"},
+                                        [&] {
+                                            std::size_t const adds = scope_add(unique, left_view, right_view);
+                                            bench::do_not_optimize(adds);
+                                        }),
+                                roof_ns)
                    || has_failure;
-        has_failure = judge(budget(6),
-                            measure(bench::Run{"scope transposed"},
-                                    [&] {
-                                        std::size_t const adds = scope_add(unique, transposed, right_view);
-                                        bench::do_not_optimize(adds);
-                                    }),
-                            roof_ns)
+        has_failure = judge_row(reports, budget(6),
+                                measure(bench::Run{"scope transposed"},
+                                        [&] {
+                                            std::size_t const adds = scope_add(unique, transposed, right_view);
+                                            bench::do_not_optimize(adds);
+                                        }),
+                                roof_ns)
                    || has_failure;
         has_failure =
-            judge(budget(7), measure(bench::Run{"walk dense"}, [&] { walk_add(unique, left_view, right_view); }),
-                  roof_ns)
+            judge_row(reports, budget(7),
+                      measure(bench::Run{"walk dense"}, [&] { walk_add(unique, left_view, right_view); }), roof_ns)
             || has_failure;
     });
     bench::print("verdict: {}\n", has_failure ? ::fixy::TextView{"FAIL"} : ::fixy::TextView{"PASS"});
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return has_failure ? 1 : 0;
 }

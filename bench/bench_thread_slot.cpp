@@ -21,6 +21,7 @@
 #include <foundation/ThreadSlot.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -68,7 +69,7 @@ int main() {
     static_cast<void>(::foundation::current_thread_slot());
 
     // Each row takes the same barrier, so the rows differ only by the door.
-    bench::Report const reference = bench::run("ThreadLocalRef::peek", [&] {
+    bench::Report reference = bench::run("ThreadLocalRef::peek", [&] {
         bench::clobber_memory();
         std::uint64_t const value = cell.peek();
         bench::do_not_optimize(value);
@@ -76,14 +77,14 @@ int main() {
     print_row("ThreadLocalRef::peek", reference);
 
     // The barrier makes the optimizer load the thread storage in each call.
-    bench::Report const slot = bench::run("current_thread_slot", [&] {
+    bench::Report slot = bench::run("current_thread_slot", [&] {
         bench::clobber_memory();
         std::uint32_t const raw = ::foundation::current_thread_slot().raw();
         bench::do_not_optimize(raw);
     });
     print_row("current_thread_slot", slot);
 
-    bench::Report const key = bench::run("current_thread_slot_key", [&] {
+    bench::Report key = bench::run("current_thread_slot_key", [&] {
         bench::clobber_memory();
         std::uint32_t const raw = ::foundation::current_thread_slot_key().generation().raw();
         bench::do_not_optimize(raw);
@@ -93,7 +94,7 @@ int main() {
     // The add of a sharded counter: the cell of the thread at an offset, one
     // load, one add and one store, with no locked instruction.
     ::foundation::SlotOffset<std::uint64_t> const counter = ::foundation::mint_slot_offset<std::uint64_t>();
-    bench::Report const add = bench::run("own_slot_cell add", [&] {
+    bench::Report add = bench::run("own_slot_cell add", [&] {
         bench::clobber_memory();
         ::foundation::own_slot_cell(counter) += 1;
     });
@@ -102,5 +103,8 @@ int main() {
     print_ratio("current_thread_slot", slot, reference);
     print_ratio("current_thread_slot_key", key, reference);
     print_ratio("own_slot_cell add", add, reference);
+    ::fixy::FixedArray<bench::Report, 4> const reports{std::move(reference), std::move(slot), std::move(key),
+                                                       std::move(add)};
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

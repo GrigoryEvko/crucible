@@ -34,6 +34,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 #include "fp_elementary_rows.h"
@@ -257,43 +258,75 @@ struct Pair {
     Cycles latency{};
 };
 
+// The reports of the two floor rows of each type, and of the two rows of four
+// implementations for three functions of two types.
+using RowReports = ::fixy::FixedList<bench::Report, 52>;
+
+// The names in a report of a pair: the implementation, the function and the
+// type.
+struct PairName {
+    ::fixy::TextView implementation;
+    ::fixy::TextView function;
+    ::fixy::TextView type;
+};
+
+// The name of a type in a report.
+template <class Value>
+constexpr ::fixy::TextView kTypeName =
+    sizeof(Value) == sizeof(double) ? ::fixy::TextView{"double"} : ::fixy::TextView{"float"};
+
+// Keeps the report of a row for the JSON tail, in ns for one input.
+void keep_row(RowReports& reports, PairName const& name, ::fixy::TextView form, bench::Report measured) noexcept {
+    measured.name = bench::format_name("{} {} {}, {}", name.implementation, name.function, name.type, form);
+    bench::add_report(reports, bench::per_operation(std::move(measured), ::fixy::ElementCount{kInputs}));
+}
+
 // The two rows of one implementation, in cycles of the clock that a clock row
 // gives immediately before them.  The clock of the core can change during the
 // bench, so each pair measures its own.
-template <class Value, class XorBody, class ChainBody>
-[[nodiscard]] Pair measure_pair(XorBody const& xor_body, ChainBody const& chain_body) {
+template <class XorBody, class ChainBody>
+[[nodiscard]] Pair measure_pair(RowReports& reports, PairName const& name, XorBody const& xor_body,
+                                ChainBody const& chain_body) {
     double const cycles_per_ns = measure_cycles_per_ns();
-    bench::Report const throughput =
+    bench::Report throughput =
         measure_row(bench::Run{"throughput"}, [&xor_body] { bench::do_not_optimize(xor_body()); });
-    bench::Report const latency =
-        measure_row(bench::Run{"latency"}, [&chain_body] { bench::do_not_optimize(chain_body()); });
-    return Pair{cycles_of(throughput, cycles_per_ns), cycles_of(latency, cycles_per_ns)};
+    bench::Report latency = measure_row(bench::Run{"latency"}, [&chain_body] { bench::do_not_optimize(chain_body()); });
+    Pair const pair{cycles_of(throughput, cycles_per_ns), cycles_of(latency, cycles_per_ns)};
+    keep_row(reports, name, "throughput", std::move(throughput));
+    keep_row(reports, name, "latency", std::move(latency));
+    return pair;
 }
 
 // The rows of one function for one type: fixy/fp, then each reference that
 // the build holds.  The ratio of a row to the fastest reference compares its
 // own form.
 template <class Value, Function Of>
-void run_function(View<Value const> inputs, Value zero) {
+void run_function(RowReports& reports, View<Value const> inputs, Value zero) {
     constexpr bool is_double = sizeof(Value) == sizeof(double);
     ::fixy::TextView const type = is_double ? "double" : "float ";
     Floor const floor = floor_of(Of, is_double);
-    Pair const fixy =
-        measure_pair<Value>([inputs] { return rows::xor_of_results(FixyKernel<Of>{}, inputs); },
-                            [inputs, zero] { return rows::chain_of_results(FixyKernel<Of>{}, inputs, zero); });
-    Pair const glibc = measure_pair<Value>([inputs] { return rows::glibc::xor_of(Of, inputs); },
-                                           [inputs, zero] { return rows::glibc::chain_of(Of, inputs, zero); });
+    auto const name_for = [](::fixy::TextView implementation) noexcept {
+        return PairName{.implementation = implementation, .function = name_of(Of), .type = kTypeName<Value>};
+    };
+    Pair const fixy = measure_pair(
+        reports, name_for("fixy/fp"), [inputs] { return rows::xor_of_results(FixyKernel<Of>{}, inputs); },
+        [inputs, zero] { return rows::chain_of_results(FixyKernel<Of>{}, inputs, zero); });
+    Pair const glibc = measure_pair(
+        reports, name_for("glibc"), [inputs] { return rows::glibc::xor_of(Of, inputs); },
+        [inputs, zero] { return rows::glibc::chain_of(Of, inputs, zero); });
     double fastest_throughput = glibc.throughput.p50;
     double fastest_latency = glibc.latency.p50;
 #if defined(CRUCIBLE_BENCH_CORE_MATH)
-    Pair const core_math = measure_pair<Value>([inputs] { return rows::core_math::xor_of(Of, inputs); },
-                                               [inputs, zero] { return rows::core_math::chain_of(Of, inputs, zero); });
+    Pair const core_math = measure_pair(
+        reports, name_for("CORE-MATH"), [inputs] { return rows::core_math::xor_of(Of, inputs); },
+        [inputs, zero] { return rows::core_math::chain_of(Of, inputs, zero); });
     fastest_throughput = faster_of(fastest_throughput, core_math.throughput.p50);
     fastest_latency = faster_of(fastest_latency, core_math.latency.p50);
 #endif
 #if defined(CRUCIBLE_BENCH_SLEEF)
-    Pair const sleef = measure_pair<Value>([inputs] { return rows::sleef::xor_of(Of, inputs); },
-                                           [inputs, zero] { return rows::sleef::chain_of(Of, inputs, zero); });
+    Pair const sleef = measure_pair(
+        reports, name_for("SLEEF u10"), [inputs] { return rows::sleef::xor_of(Of, inputs); },
+        [inputs, zero] { return rows::sleef::chain_of(Of, inputs, zero); });
     fastest_throughput = faster_of(fastest_throughput, sleef.throughput.p50);
     fastest_latency = faster_of(fastest_latency, sleef.latency.p50);
 #endif
@@ -318,9 +351,11 @@ void run_function(View<Value const> inputs, Value zero) {
 
 // The floor rows of one type: the loops of the two forms with the identity.
 template <class Value>
-void run_floor(View<Value const> inputs, Value zero) {
-    Pair const floor = measure_pair<Value>([inputs] { return rows::xor_of_results(Identity{}, inputs); },
-                                           [inputs, zero] { return rows::chain_of_results(Identity{}, inputs, zero); });
+void run_floor(RowReports& reports, View<Value const> inputs, Value zero) {
+    Pair const floor = measure_pair(
+        reports, PairName{.implementation = "the loop", .function = "identity", .type = kTypeName<Value>},
+        [inputs] { return rows::xor_of_results(Identity{}, inputs); },
+        [inputs, zero] { return rows::chain_of_results(Identity{}, inputs, zero); });
     ::fixy::TextView const type = sizeof(Value) == sizeof(double) ? "double" : "float ";
     bench::print("the loop with the identity, {}\n", type);
     print_row("identity   throughput", floor.throughput, 0.0, 0.0);
@@ -365,13 +400,15 @@ int main() {
                  ::fixy::Fixed<3>{measure_cycles_per_ns()});
     double const zero = opaque_zero<double>();
     float const zero_float = opaque_zero<float>();
-    run_floor<double>(exp_doubles.view(), zero);
-    run_floor<float>(exp_floats.view(), zero_float);
-    run_function<double, Function::Exp>(exp_doubles.view(), zero);
-    run_function<double, Function::Log>(log_doubles.view(), zero);
-    run_function<double, Function::Erf>(erf_doubles.view(), zero);
-    run_function<float, Function::Exp>(exp_floats.view(), zero_float);
-    run_function<float, Function::Log>(log_floats.view(), zero_float);
-    run_function<float, Function::Erf>(erf_floats.view(), zero_float);
+    RowReports reports{};
+    run_floor<double>(reports, exp_doubles.view(), zero);
+    run_floor<float>(reports, exp_floats.view(), zero_float);
+    run_function<double, Function::Exp>(reports, exp_doubles.view(), zero);
+    run_function<double, Function::Log>(reports, log_doubles.view(), zero);
+    run_function<double, Function::Erf>(reports, erf_doubles.view(), zero);
+    run_function<float, Function::Exp>(reports, exp_floats.view(), zero_float);
+    run_function<float, Function::Log>(reports, log_floats.view(), zero_float);
+    run_function<float, Function::Erf>(reports, erf_floats.view(), zero_float);
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

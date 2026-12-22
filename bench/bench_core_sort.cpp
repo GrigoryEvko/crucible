@@ -77,6 +77,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "bench_core_sort_references.h"
 #include "bench_harness.h"
@@ -104,11 +105,28 @@ constexpr std::size_t kShared = std::size_t{1} << 20;
 // A time in nanoseconds, as the nearest integer.
 [[nodiscard]] std::uint64_t nanoseconds(double value) noexcept { return static_cast<std::uint64_t>(value + 0.5); }
 
-// One measured row: its name and its report, which the caller holds.
+// One measured row: its name and its report, which the caller holds until
+// keep_rows takes it.
 struct Row final {
     fixy::TextView name;
-    bench::Report const& report;
+    bench::Report& report;
 };
+
+// The reports of the rows of a run with each reference: 12 of the networks, 28
+// of the floats, 3 of the sorted input, 10 of the words, 10 of the records and
+// 2 of the search.
+using RowReports = fixy::FixedList<bench::Report, 65>;
+
+// Moves the report of each row into the list for the JSON tail, with the name
+// of its row.  No row prints after this call.
+template <class... Rows>
+void keep_rows(RowReports& reports, Rows const&... rows) noexcept {
+    auto const keep = [&reports](Row const& row) noexcept {
+        row.report.name = bench::format_name("{}", row.name);
+        bench::add_report(reports, std::move(row.report));
+    };
+    (keep(rows), ...);
+}
 
 // The row of the base and the row of one of its references.
 struct Pair final {
@@ -530,10 +548,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // The rows of the vector roof for a row of the base of Count elements of T:
 // the two arms of x86-simd-sort, and the ratios of the row to each.
 template <class T, std::size_t Count>
-void bench_simd_roof(Row const& row, RawRun<T> const& raw_pool) {
+void bench_simd_roof(RowReports& reports, Row const& row, RawRun<T> const& raw_pool) {
 #if defined(CRUCIBLE_BENCH_X86_SIMD_SORT)
-    bench::Report const avx2 = measure_reference<T, Count>(bench::Run{"x86-simd-sort avx2"}, raw_pool, SimdAvx2{});
-    bench::Report const host = measure_reference<T, Count>(bench::Run{"x86-simd-sort host"}, raw_pool, SimdHost{});
+    bench::Report avx2 = measure_reference<T, Count>(bench::Run{"x86-simd-sort avx2"}, raw_pool, SimdAvx2{});
+    bench::Report host = measure_reference<T, Count>(bench::Run{"x86-simd-sort host"}, raw_pool, SimdHost{});
     fixy::FixedText<96> avx2_text{};
     fixy::FixedText<96> host_text{};
     Row const avx2_row{name_with_count<Count>(avx2_text, "x86-simd-sort AVX2, not stable"), avx2};
@@ -542,7 +560,9 @@ void bench_simd_roof(Row const& row, RawRun<T> const& raw_pool) {
     print_row<Count>(host_row);
     print_ratio(Pair{.row = row, .reference = avx2_row});
     print_ratio(Pair{.row = row, .reference = host_row});
+    keep_rows(reports, avx2_row, host_row);
 #else
+    static_cast<void>(reports);
     static_cast<void>(row);
     static_cast<void>(raw_pool);
 #endif
@@ -552,13 +572,15 @@ void bench_simd_roof(Row const& row, RawRun<T> const& raw_pool) {
 // Count elements, and the ratio of the row to it.  The raw pool holds signed
 // words for floats, and the words of the row for an integer row.
 template <class T, std::size_t Count>
-void bench_fluxsort(Row const& row, RawRun<T> const& raw_pool, fixy::TextView flux_name) {
+void bench_fluxsort(RowReports& reports, Row const& row, RawRun<T> const& raw_pool, fixy::TextView flux_name) {
 #if defined(CRUCIBLE_BENCH_FLUXSORT)
-    bench::Report const flux = measure_reference<T, Count>(bench::Run{"fluxsort"}, raw_pool, Fluxsort{});
+    bench::Report flux = measure_reference<T, Count>(bench::Run{"fluxsort"}, raw_pool, Fluxsort{});
     Row const flux_row{flux_name, flux};
     print_row<Count>(flux_row);
     print_ratio(Pair{.row = row, .reference = flux_row});
+    keep_rows(reports, flux_row);
 #else
+    static_cast<void>(reports);
     static_cast<void>(row);
     static_cast<void>(raw_pool);
     static_cast<void>(flux_name);
@@ -569,15 +591,14 @@ void bench_fluxsort(Row const& row, RawRun<T> const& raw_pool, fixy::TextView fl
 // caller, the references, and the ratios.  raw_bits holds the bits of the
 // floats of raw_pool, for fluxsort.
 template <std::size_t Count>
-[[gnu::noinline]] void bench_floats(View<float const> pool, RawRun<float> const& raw_pool,
+[[gnu::noinline]] void bench_floats(RowReports& reports, View<float const> pool, RawRun<float> const& raw_pool,
                                     RawRun<std::int32_t> const& raw_bits) {
-    bench::Report const ascending =
+    bench::Report ascending =
         measure_sort_stably<float, Count>(bench::Run{"sort_stably"}, pool, ::foundation::core::Ascending{});
-    bench::Report const ordered =
-        measure_sort_stably<float, Count>(bench::Run{"sort_stably order"}, pool, FloatTotalOrder{});
-    bench::Report const std_stable =
+    bench::Report ordered = measure_sort_stably<float, Count>(bench::Run{"sort_stably order"}, pool, FloatTotalOrder{});
+    bench::Report std_stable =
         measure_reference<float, Count>(bench::Run{"std::stable_sort"}, raw_pool, StdStableSort<FloatTotalOrder>{});
-    bench::Report const std_sort =
+    bench::Report std_sort =
         measure_reference<float, Count>(bench::Run{"std::sort"}, raw_pool, StdSort<FloatTotalOrder>{});
     fixy::FixedText<96> ascending_text{};
     fixy::FixedText<96> ordered_text{};
@@ -597,13 +618,14 @@ template <std::size_t Count>
     print_ratio(Pair{.row = ordered_row, .reference = std_stable_row});
     print_ratio(Pair{.row = ordered_row, .reference = std_sort_row});
     fixy::FixedText<96> flux_text{};
-    bench_fluxsort<std::int32_t, Count>(ordered_row, raw_bits,
+    bench_fluxsort<std::int32_t, Count>(reports, ordered_row, raw_bits,
                                         name_with_count<Count>(flux_text, "fluxsort float by the total order"));
-    bench_simd_roof<float, Count>(ascending_row, raw_pool);
+    bench_simd_roof<float, Count>(reports, ascending_row, raw_pool);
+    keep_rows(reports, ascending_row, ordered_row, std_stable_row, std_sort_row);
 }
 
 // The rows of a sorted input of 2^20 floats.
-[[gnu::noinline]] void bench_sorted(View<float const> pool) {
+[[gnu::noinline]] void bench_sorted(RowReports& reports, View<float const> pool) {
     HeapArray<float> sorted = ::foundation::core::mint_heap_array_copy<float>(
         kAlloc, pool.window(0, kShared).expect("the part fits the pool"));
     HeapArray<float> scratch =
@@ -611,27 +633,28 @@ template <std::size_t Count>
     static_cast<void>(sort_through_frames(sorted, scratch, ::foundation::core::Ascending{}));
     View<float const> const sorted_view{sorted.view()};
     RawRun<float> const raw_sorted = raw_copy_of(sorted_view);
-    bench::Report const ordered =
+    bench::Report ordered =
         measure_sort_stably<float, kShared>(bench::Run{"sort_stably order sorted"}, sorted_view, FloatTotalOrder{});
-    bench::Report const std_stable = measure_reference<float, kShared>(bench::Run{"std::stable_sort sorted"},
-                                                                       raw_sorted, StdStableSort<FloatTotalOrder>{});
+    bench::Report std_stable = measure_reference<float, kShared>(bench::Run{"std::stable_sort sorted"}, raw_sorted,
+                                                                 StdStableSort<FloatTotalOrder>{});
     Row const row{"sort_stably float by an order of the caller, 1048576 sorted", ordered};
     Row const reference{"std::stable_sort float by the total order, 1048576 sorted", std_stable};
     print_row<kShared>(row);
     print_row<kShared>(reference);
     print_ratio(Pair{.row = row, .reference = reference});
-    bench_fluxsort<std::int32_t, kShared>(row, raw_bits_of(raw_sorted),
+    bench_fluxsort<std::int32_t, kShared>(reports, row, raw_bits_of(raw_sorted),
                                           "fluxsort float by the total order, 1048576 sorted");
+    keep_rows(reports, row, reference);
 }
 
 // The rows of 2^20 integer keys by Ascending.  type_name names T in the rows.
 template <class T>
-[[gnu::noinline]] void bench_words(View<T const> pool, fixy::TextView type_name) {
+[[gnu::noinline]] void bench_words(RowReports& reports, View<T const> pool, fixy::TextView type_name) {
     RawRun<T> const raw_pool = raw_copy_of(pool);
-    bench::Report const ascending =
+    bench::Report ascending =
         measure_sort_stably<T, kShared>(bench::Run{"sort_stably words"}, pool, ::foundation::core::Ascending{});
-    bench::Report const std_stable = measure_reference<T, kShared>(bench::Run{"std::stable_sort words"}, raw_pool,
-                                                                   StdStableSort<::foundation::core::Ascending>{});
+    bench::Report std_stable = measure_reference<T, kShared>(bench::Run{"std::stable_sort words"}, raw_pool,
+                                                             StdStableSort<::foundation::core::Ascending>{});
     fixy::FixedText<96> row_text{};
     fixy::FixedText<96> reference_text{};
     Row const row{fixy::format(row_text, "sort_stably {}, {}", type_name, kShared).expect("the name fits"), ascending};
@@ -642,24 +665,26 @@ template <class T>
     print_row<kShared>(reference);
     print_ratio(Pair{.row = row, .reference = reference});
     fixy::FixedText<96> flux_text{};
-    bench_fluxsort<T, kShared>(row, raw_pool,
+    bench_fluxsort<T, kShared>(reports, row, raw_pool,
                                fixy::format(flux_text, "fluxsort {}, {}", type_name, kShared).expect("the name fits"));
-    bench_simd_roof<T, kShared>(row, raw_pool);
+    bench_simd_roof<T, kShared>(reports, row, raw_pool);
+    keep_rows(reports, row, reference);
 }
 
 // The rows of Count records by their float keys: the radix sort of
 // order_by_key in each direction, the comparator form of the same order, and
 // std::stable_sort of that order as the floor.
 template <std::size_t Count>
-[[gnu::noinline]] void bench_records(View<KeyedRecord const> pool, RawRun<KeyedRecord> const& raw_pool) {
-    bench::Report const by_key = measure_sort_stably<KeyedRecord, Count>(
-        bench::Run{"order_by_key"}, pool, ::foundation::core::order_by_key(&KeyedRecord::key));
-    bench::Report const by_key_descending = measure_sort_stably<KeyedRecord, Count>(
+[[gnu::noinline]] void bench_records(RowReports& reports, View<KeyedRecord const> pool,
+                                     RawRun<KeyedRecord> const& raw_pool) {
+    bench::Report by_key = measure_sort_stably<KeyedRecord, Count>(bench::Run{"order_by_key"}, pool,
+                                                                   ::foundation::core::order_by_key(&KeyedRecord::key));
+    bench::Report by_key_descending = measure_sort_stably<KeyedRecord, Count>(
         bench::Run{"order_by_key_descending"}, pool, ::foundation::core::order_by_key_descending(&KeyedRecord::key));
-    bench::Report const by_order =
+    bench::Report by_order =
         measure_sort_stably<KeyedRecord, Count>(bench::Run{"record comparator"}, pool, RecordKeyOrder{});
-    bench::Report const std_stable = measure_reference<KeyedRecord, Count>(bench::Run{"std::stable_sort records"},
-                                                                           raw_pool, StdStableSort<RecordKeyOrder>{});
+    bench::Report std_stable = measure_reference<KeyedRecord, Count>(bench::Run{"std::stable_sort records"}, raw_pool,
+                                                                     StdStableSort<RecordKeyOrder>{});
     fixy::FixedText<96> by_key_text{};
     fixy::FixedText<96> descending_text{};
     fixy::FixedText<96> order_text{};
@@ -678,20 +703,22 @@ template <std::size_t Count>
     print_ratio(Pair{.row = order_row, .reference = std_row});
     print_ratio(Pair{.row = by_key_row, .reference = order_row});
 #if defined(CRUCIBLE_BENCH_X86_SIMD_SORT)
-    bench::Report const roof = measure_keyvalue_roof<Count>(bench::Run{"x86-simd-sort keyvalue"}, raw_pool);
+    bench::Report roof = measure_keyvalue_roof<Count>(bench::Run{"x86-simd-sort keyvalue"}, raw_pool);
     fixy::FixedText<96> roof_text{};
     Row const roof_row{name_with_count<Count>(roof_text, "x86-simd-sort AVX2 keyvalue_qsort, not stable"), roof};
     print_row<Count>(roof_row);
     print_ratio(Pair{.row = by_key_row, .reference = roof_row});
     print_ratio(Pair{.row = order_row, .reference = roof_row});
+    keep_rows(reports, roof_row);
 #endif
+    keep_rows(reports, by_key_row, descending_row, order_row, std_row);
 }
 
 // The rows of the network of N, with std::sort of the same N as the floor.
 template <std::size_t N>
-[[gnu::noinline]] void bench_network(View<float const> pool, RawRun<float> const& raw_pool) {
-    bench::Report const network = measure_network<N>(bench::Run{"sort_by_network"}, pool);
-    bench::Report const std_sort =
+[[gnu::noinline]] void bench_network(RowReports& reports, View<float const> pool, RawRun<float> const& raw_pool) {
+    bench::Report network = measure_network<N>(bench::Run{"sort_by_network"}, pool);
+    bench::Report std_sort =
         measure_reference<float, N>(bench::Run{"std::sort network"}, raw_pool, StdSort<FloatTotalOrder>{});
     fixy::FixedText<96> row_text{};
     fixy::FixedText<96> reference_text{};
@@ -700,11 +727,12 @@ template <std::size_t N>
     print_row<N>(row);
     print_row<N>(reference);
     print_ratio(Pair{.row = row, .reference = reference});
-    bench_simd_roof<float, N>(row, raw_pool);
+    bench_simd_roof<float, N>(reports, row, raw_pool);
+    keep_rows(reports, row, reference);
 }
 
 // The rows of find_lower_bound and std::lower_bound on a sorted run of 2^20.
-[[gnu::noinline]] void bench_search(View<float const> pool) {
+[[gnu::noinline]] void bench_search(RowReports& reports, View<float const> pool) {
     View<float const> const part = pool.window(0, kShared).expect("the part fits the pool");
     HeapArray<float> sorted = ::foundation::core::mint_heap_array_copy<float>(kAlloc, part);
     HeapArray<float> scratch =
@@ -712,13 +740,14 @@ template <std::size_t N>
     static_cast<void>(sort_through_frames(sorted, scratch, ::foundation::core::Ascending{}));
     View<float const> const sorted_view{sorted.view()};
     RawRun<float> const raw_sorted = raw_copy_of(sorted_view);
-    bench::Report const search = measure_row(bench::Run{"find_lower_bound"}, SearchBody{sorted_view});
-    bench::Report const std_search = measure_std_lower_bound(bench::Run{"std::lower_bound"}, raw_sorted);
+    bench::Report search = measure_row(bench::Run{"find_lower_bound"}, SearchBody{sorted_view});
+    bench::Report std_search = measure_std_lower_bound(bench::Run{"std::lower_bound"}, raw_sorted);
     Row const row{"find_lower_bound float, 1048576 sorted", search};
     Row const reference{"std::lower_bound float, 1048576 sorted", std_search};
     print_row<1>(row);
     print_row<1>(reference);
     print_ratio(Pair{.row = row, .reference = reference});
+    keep_rows(reports, row, reference);
 }
 
 }  // namespace
@@ -729,24 +758,26 @@ int main() {
     View<float const> const pool{run.view()};
     RawRun<float> const raw_pool = raw_copy_of(pool);
     RawRun<std::int32_t> const raw_bits = raw_bits_of(raw_pool);
-    bench_network<16>(pool, raw_pool);
-    bench_network<64>(pool, raw_pool);
-    bench_network<256>(pool, raw_pool);
-    bench_floats<256>(pool, raw_pool, raw_bits);
-    bench_floats<1024>(pool, raw_pool, raw_bits);
-    bench_floats<65536>(pool, raw_pool, raw_bits);
-    bench_floats<kShared>(pool, raw_pool, raw_bits);
-    bench_sorted(pool);
+    RowReports reports{};
+    bench_network<16>(reports, pool, raw_pool);
+    bench_network<64>(reports, pool, raw_pool);
+    bench_network<256>(reports, pool, raw_pool);
+    bench_floats<256>(reports, pool, raw_pool, raw_bits);
+    bench_floats<1024>(reports, pool, raw_pool, raw_bits);
+    bench_floats<65536>(reports, pool, raw_pool, raw_bits);
+    bench_floats<kShared>(reports, pool, raw_pool, raw_bits);
+    bench_sorted(reports, pool);
     HeapArray<std::uint32_t> const words = words_of(pool);
-    bench_words(View<std::uint32_t const>{words.view()}, "uint32");
+    bench_words(reports, View<std::uint32_t const>{words.view()}, "uint32");
     HeapArray<std::uint64_t> const wide_words = wide_words_of(pool);
-    bench_words(View<std::uint64_t const>{wide_words.view()}, "uint64");
+    bench_words(reports, View<std::uint64_t const>{wide_words.view()}, "uint64");
     HeapArray<KeyedRecord> const records = records_of(pool);
     View<KeyedRecord const> const record_pool{records.view()};
     RawRun<KeyedRecord> const raw_records = raw_copy_of(record_pool);
-    bench_records<65536>(record_pool, raw_records);
-    bench_records<kShared>(record_pool, raw_records);
-    bench_search(pool);
+    bench_records<65536>(reports, record_pool, raw_records);
+    bench_records<kShared>(reports, record_pool, raw_records);
+    bench_search(reports, pool);
     bench::print("Each reference sort copies with the memcpy of the base, and not with the memcpy of glibc.\n");
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

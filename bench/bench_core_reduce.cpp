@@ -58,6 +58,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -77,14 +78,20 @@ constexpr std::size_t kRowWallMs = 2000;
 // A time in nanoseconds, as the nearest integer.
 [[nodiscard]] std::uint64_t nanoseconds(double value) noexcept { return static_cast<std::uint64_t>(value + 0.5); }
 
-// Writes one line: the name of the row, the core of the row, the percentiles
-// of one call, and the rate of elements at the median.
-void print_row(fixy::TextView name, std::size_t elements, bench::Report const& measured) noexcept {
+// The reports of the rows: 8 of the reduces, 2 of the runs and the segments,
+// 12 of the products, 2 of the parallel segments and 3 of the scans.
+using RowReports = fixy::FixedList<bench::Report, 27>;
+
+// Writes one line, the name of the row, the core of the row, the percentiles
+// of one call, and the rate of elements at the median, and keeps the report
+// for the JSON tail.
+void keep_row(RowReports& reports, fixy::TextView name, std::size_t elements, bench::Report measured) noexcept {
     double const median = measured.pct.p50 > 0.0 ? measured.pct.p50 : 1.0;
     bench::print("{}  core=cpu{}  p50={} ns  p99={} ns  max={} ns  cv={} permille  rate={} elements/us\n", name,
                  bench::printed_cpu(measured.pinned_cpu), nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99),
                  nanoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5),
                  static_cast<std::uint64_t>(static_cast<double>(elements) * 1000.0 / median + 0.5));
+    bench::add_report(reports, std::move(measured));
 }
 
 // Measures one row with the pin of CRUCIBLE_BENCH_CORE and the wall cap of
@@ -353,32 +360,33 @@ template <class Brand, std::size_t Extent>
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-void bench_reduces(View<float const> all, View<double const> wide) {
+void bench_reduces(RowReports& reports, View<float const> all, View<double const> wide) {
     View<float const> const small = first(all, 1024);
     View<float const> const core = first(all, 65536);
     View<float const> const shared = first(all, std::size_t{1} << 20);
     View<float const> const memory = first(all, std::size_t{1} << 24);
-    print_row("sum_by_tree float, 1024", small.size(), measure_row(bench::Run{"sum_by_tree 1024"}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_by_tree(small));
-              }));
-    print_row("sum_by_tree float, 65536", core.size(), measure_row(bench::Run{"sum_by_tree 65536"}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_by_tree(core));
-              }));
-    print_row("sum_by_tree float, 1048576", shared.size(), measure_row(bench::Run{"sum_by_tree 2^20"}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_by_tree(shared));
-              }));
-    print_row("sum_by_tree float, 16777216", memory.size(), measure_row(bench::Run{"sum_by_tree 2^24"}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_by_tree(memory));
-              }));
-    print_row("left fold float, 65536", core.size(),
-              measure_row(bench::Run{"left fold 65536"}, [&] { bench::do_not_optimize(left_fold(core)); }));
-    print_row("sum_by_tree double, 65536", wide.size(), measure_row(bench::Run{"sum_by_tree double 65536"}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_by_tree(wide));
-              }));
+    keep_row(reports, "sum_by_tree float, 1024", small.size(), measure_row(bench::Run{"sum_by_tree 1024"}, [&] {
+                 bench::do_not_optimize(::foundation::core::sum_by_tree(small));
+             }));
+    keep_row(reports, "sum_by_tree float, 65536", core.size(), measure_row(bench::Run{"sum_by_tree 65536"}, [&] {
+                 bench::do_not_optimize(::foundation::core::sum_by_tree(core));
+             }));
+    keep_row(reports, "sum_by_tree float, 1048576", shared.size(), measure_row(bench::Run{"sum_by_tree 2^20"}, [&] {
+                 bench::do_not_optimize(::foundation::core::sum_by_tree(shared));
+             }));
+    keep_row(reports, "sum_by_tree float, 16777216", memory.size(), measure_row(bench::Run{"sum_by_tree 2^24"}, [&] {
+                 bench::do_not_optimize(::foundation::core::sum_by_tree(memory));
+             }));
+    keep_row(reports, "left fold float, 65536", core.size(),
+             measure_row(bench::Run{"left fold 65536"}, [&] { bench::do_not_optimize(left_fold(core)); }));
+    keep_row(reports, "sum_by_tree double, 65536", wide.size(),
+             measure_row(bench::Run{"sum_by_tree double 65536"},
+                         [&] { bench::do_not_optimize(::foundation::core::sum_by_tree(wide)); }));
     auto const add = [](float const& left, float const& right) noexcept { return left + right; };
-    print_row("reduce_by_tree float add, 65536", core.size(), measure_row(bench::Run{"reduce_by_tree 65536"}, [&] {
-                  bench::do_not_optimize(::foundation::core::reduce_by_tree(core, add).value_or(0.0f));
-              }));
+    keep_row(reports, "reduce_by_tree float add, 65536", core.size(),
+             measure_row(bench::Run{"reduce_by_tree 65536"}, [&] {
+                 bench::do_not_optimize(::foundation::core::reduce_by_tree(core, add).value_or(0.0f));
+             }));
     // The raw tree computes the tree of reduce_by_tree, so the two give the
     // same bits, for a count of a power of two and for each other count.
     ::fixy::FixedArray<View<float const>, 2> const checked{core, first(all, 65536 + 1000)};
@@ -388,11 +396,11 @@ void bench_reduces(View<float const> all, View<double const> wide) {
             ::fixy::fatal("the raw tree gives other bits than reduce_by_tree: it is no reference");
         }
     }
-    print_row("raw bottom-up tree float add, 65536", core.size(),
-              measure_row(bench::Run{"raw tree 65536"}, [&] { bench::do_not_optimize(raw_tree(core)); }));
+    keep_row(reports, "raw bottom-up tree float add, 65536", core.size(),
+             measure_row(bench::Run{"raw tree 65536"}, [&] { bench::do_not_optimize(raw_tree(core)); }));
 }
 
-void bench_runs_and_segments(View<float const> all) {
+void bench_runs_and_segments(RowReports& reports, View<float const> all) {
     constexpr std::size_t kCount = 65536;
     ::fixy::FixedArray<View<float const>, 8> runs{};
     for (auto const position : runs.indices())
@@ -400,12 +408,12 @@ void bench_runs_and_segments(View<float const> all) {
     HeapArray<float> sums =
         ::foundation::core::mint_heap_array(kAlloc, ::foundation::core::HeapCount<float>::constant<kCount>(), 0.0f);
     View<View<float const> const> const run_view{runs.view()};
-    print_row("sum_runs_by_tree float, 8 runs of 65536", 8 * kCount,
-              measure_row(bench::Run{"sum_runs_by_tree 8x65536"}, [&] {
-                  sums = with_mut(std::move(sums), [&](auto out) noexcept {
-                      bench::do_not_optimize(::foundation::core::sum_runs_by_tree(run_view, std::move(out)).is_ok());
-                  });
-              }));
+    keep_row(reports, "sum_runs_by_tree float, 8 runs of 65536", 8 * kCount,
+             measure_row(bench::Run{"sum_runs_by_tree 8x65536"}, [&] {
+                 sums = with_mut(std::move(sums), [&](auto out) noexcept {
+                     bench::do_not_optimize(::foundation::core::sum_runs_by_tree(run_view, std::move(out)).is_ok());
+                 });
+             }));
     HeapArray<std::size_t> const offsets = ::foundation::core::mint_heap_array_with<std::size_t>(
         kAlloc, ::foundation::core::HeapCount<std::size_t>::constant<std::size_t{257}>(),
         [](std::size_t segment) noexcept { return segment * 256; });
@@ -413,13 +421,13 @@ void bench_runs_and_segments(View<float const> all) {
         kAlloc, ::foundation::core::HeapCount<float>::constant<std::size_t{256}>(), 0.0f);
     View<float const> const segmented = first(all, kCount);
     View<std::size_t const> const offset_view{offsets.view()};
-    print_row("sum_segments_by_tree float, 256 segments of 256", kCount,
-              measure_row(bench::Run{"sum_segments_by_tree 256x256"}, [&] {
-                  segment_sums = with_mut(std::move(segment_sums), [&](auto out) noexcept {
-                      bench::do_not_optimize(
-                          ::foundation::core::sum_segments_by_tree(segmented, offset_view, std::move(out)).is_ok());
-                  });
-              }));
+    keep_row(reports, "sum_segments_by_tree float, 256 segments of 256", kCount,
+             measure_row(bench::Run{"sum_segments_by_tree 256x256"}, [&] {
+                 segment_sums = with_mut(std::move(segment_sums), [&](auto out) noexcept {
+                     bench::do_not_optimize(
+                         ::foundation::core::sum_segments_by_tree(segmented, offset_view, std::move(out)).is_ok());
+                 });
+             }));
 }
 
 // True when value lies inside the loose bound of a reference with other bits:
@@ -467,7 +475,7 @@ struct DotNames {
 // The rows of the dot product of the first count floats of all and the next
 // count floats, with its three references.  Before the rows, the bench checks
 // the bits of the raw tree and the bound of the roof.
-void bench_dot(View<float const> all, std::size_t count, DotNames const& names) {
+void bench_dot(RowReports& reports, View<float const> all, std::size_t count, DotNames const& names) {
     View<float const> const left = first(all, count);
     View<float const> const right = all.window(count, count).expect("the second run fits");
     float const tree = ::foundation::core::sum_products_by_tree(left, right).expect("the two runs have one count");
@@ -477,15 +485,15 @@ void bench_dot(View<float const> all, std::size_t count, DotNames const& names) 
     if (!is_near_tree(raw_dot_roof(left, right), tree, sum_product_magnitudes(left, right))) {
         ::fixy::fatal("the raw dot of 8 vector accumulators is outside the bound of the tree: it computes another sum");
     }
-    print_row(names.tree, count, measure_row(bench::Run{names.tree}, [&] {
-                  bench::do_not_optimize(::foundation::core::sum_products_by_tree(left, right).value_or(0.0f));
-              }));
-    print_row(names.raw_tree, count,
-              measure_row(bench::Run{names.raw_tree}, [&] { bench::do_not_optimize(raw_product_tree(left, right)); }));
-    print_row(names.fold, count,
-              measure_row(bench::Run{names.fold}, [&] { bench::do_not_optimize(raw_product_fold(left, right)); }));
-    print_row(names.roof, count,
-              measure_row(bench::Run{names.roof}, [&] { bench::do_not_optimize(raw_dot_roof(left, right)); }));
+    keep_row(reports, names.tree, count, measure_row(bench::Run{names.tree}, [&] {
+                 bench::do_not_optimize(::foundation::core::sum_products_by_tree(left, right).value_or(0.0f));
+             }));
+    keep_row(reports, names.raw_tree, count,
+             measure_row(bench::Run{names.raw_tree}, [&] { bench::do_not_optimize(raw_product_tree(left, right)); }));
+    keep_row(reports, names.fold, count,
+             measure_row(bench::Run{names.fold}, [&] { bench::do_not_optimize(raw_product_fold(left, right)); }));
+    keep_row(reports, names.roof, count,
+             measure_row(bench::Run{names.roof}, [&] { bench::do_not_optimize(raw_dot_roof(left, right)); }));
 }
 
 // Two square row-major matrices of one count of floats on each side: the
@@ -537,7 +545,7 @@ struct MultiplyNames {
 // The rows of the matrix product of two square matrices of side floats on
 // each side from all, with the raw i-k-j loop.  Before the rows, the bench
 // checks each output of the raw loop against the bound of the tree.
-void bench_multiply(View<float const> all, std::size_t side, MultiplyNames const& names) {
+void bench_multiply(RowReports& reports, View<float const> all, std::size_t side, MultiplyNames const& names) {
     Square const square{.left = first(all, side * side),
                         .right = all.window(side * side, side * side).expect("the second factor fits"),
                         .side = side};
@@ -570,17 +578,17 @@ void bench_multiply(View<float const> all, std::size_t side, MultiplyNames const
     multiply_raw();
     check_multiply_reference(square, View<float const>{tree_out.view()}, View<float const>{raw_out.view()});
     std::size_t const products = square.count() * side;
-    print_row(names.tree, products, measure_row(bench::Run{names.tree}, multiply));
-    print_row(names.floor, products, measure_row(bench::Run{names.floor}, multiply_raw));
+    keep_row(reports, names.tree, products, measure_row(bench::Run{names.tree}, multiply));
+    keep_row(reports, names.floor, products, measure_row(bench::Run{names.floor}, multiply_raw));
 }
 
-void bench_products(View<float const> all) {
-    bench_dot(all, 1024,
+void bench_products(RowReports& reports, View<float const> all) {
+    bench_dot(reports, all, 1024,
               DotNames{.tree = "sum_products_by_tree float, 1024",
                        .raw_tree = "raw tree of the products float, 1024, same bits",
                        .fold = "left fold of the products float, 1024, other bits",
                        .roof = "raw dot of 8 vector accumulators float, 1024, speed roof, other bits"});
-    bench_dot(all, 65536,
+    bench_dot(reports, all, 65536,
               DotNames{.tree = "sum_products_by_tree float, 65536",
                        .raw_tree = "raw tree of the products float, 65536, same bits",
                        .fold = "left fold of the products float, 65536, other bits",
@@ -593,10 +601,10 @@ void bench_products(View<float const> all) {
                       raw_product_tree(left, right))) {
         ::fixy::fatal("the raw tree of the products gives other bits than sum_products_by_tree: it is no reference");
     }
-    bench_multiply(all, 64,
+    bench_multiply(reports, all, 64,
                    MultiplyNames{.tree = "multiply_by_tree float, 64x64x64",
                                  .floor = "raw i-k-j loop float, 64x64x64, plain-loop floor, other bits"});
-    bench_multiply(all, 256,
+    bench_multiply(reports, all, 256,
                    MultiplyNames{.tree = "multiply_by_tree float, 256x256x256",
                                  .floor = "raw i-k-j loop float, 256x256x256, plain-loop floor, other bits"});
 }
@@ -622,7 +630,7 @@ using SegmentHost = ::fixy::concurrent::PoolHost<kSegmentSeats, 1>;
 // The cost row of the parallel segmented sum: 16 independent shards over 2^20
 // floats in 4096 segments of 256, beside the serial door on the same input.
 // Before the rows, the bench checks that the two give the same bits.
-void bench_parallel_segments(View<float const> all) {
+void bench_parallel_segments(RowReports& reports, View<float const> all) {
     constexpr std::size_t kSegments = 4096;
     constexpr std::size_t kSegmentSize = 256;
     View<float const> const elements = first(all, kSegments * kSegmentSize);
@@ -664,14 +672,15 @@ void bench_parallel_segments(View<float const> all) {
             ::fixy::fatal("the parallel segmented sum gives other bits than the serial door");
         }
     }
-    print_row("sum_segments_by_tree_in_parallel float, 16 shards, 4096 segments of 256, cost row on one core, no "
-              "speedup claim",
-              elements.size(), measure_row(bench::Run{"parallel segments 4096x256, cost row"}, sum_in_parallel));
-    print_row("sum_segments_by_tree float, 4096 segments of 256, serial door of the cost row", elements.size(),
-              measure_row(bench::Run{"serial segments 4096x256"}, sum_serially));
+    keep_row(reports,
+             "sum_segments_by_tree_in_parallel float, 16 shards, 4096 segments of 256, cost row on one core, no "
+             "speedup claim",
+             elements.size(), measure_row(bench::Run{"parallel segments 4096x256, cost row"}, sum_in_parallel));
+    keep_row(reports, "sum_segments_by_tree float, 4096 segments of 256, serial door of the cost row", elements.size(),
+             measure_row(bench::Run{"serial segments 4096x256"}, sum_serially));
 }
 
-void bench_scans(View<float const> all) {
+void bench_scans(RowReports& reports, View<float const> all) {
     View<float const> const core = first(all, 65536);
     View<float const> const shared = first(all, std::size_t{1} << 20);
     HeapArray<float> out = ::foundation::core::mint_heap_array(
@@ -680,21 +689,24 @@ void bench_scans(View<float const> all) {
     HeapArray<float> core_out = ::foundation::core::mint_heap_array(
         kAlloc, ::foundation::core::HeapCount<float>::expect_fits(core.size(), "the count of the test fits a layout"),
         0.0f);
-    print_row("scan_inclusive_sums float, 65536", core.size(), measure_row(bench::Run{"inclusive scan 65536"}, [&] {
-                  core_out = with_mut(std::move(core_out), [&](auto part) noexcept {
-                      bench::do_not_optimize(::foundation::core::scan_inclusive_sums(core, std::move(part)).is_ok());
-                  });
-              }));
-    print_row("scan_exclusive_sums float, 65536", core.size(), measure_row(bench::Run{"exclusive scan 65536"}, [&] {
-                  core_out = with_mut(std::move(core_out), [&](auto part) noexcept {
-                      bench::do_not_optimize(::foundation::core::scan_exclusive_sums(core, std::move(part)).is_ok());
-                  });
-              }));
-    print_row("scan_inclusive_sums float, 1048576", shared.size(), measure_row(bench::Run{"inclusive scan 2^20"}, [&] {
-                  out = with_mut(std::move(out), [&](auto whole) noexcept {
-                      bench::do_not_optimize(::foundation::core::scan_inclusive_sums(shared, std::move(whole)).is_ok());
-                  });
-              }));
+    keep_row(reports, "scan_inclusive_sums float, 65536", core.size(),
+             measure_row(bench::Run{"inclusive scan 65536"}, [&] {
+                 core_out = with_mut(std::move(core_out), [&](auto part) noexcept {
+                     bench::do_not_optimize(::foundation::core::scan_inclusive_sums(core, std::move(part)).is_ok());
+                 });
+             }));
+    keep_row(reports, "scan_exclusive_sums float, 65536", core.size(),
+             measure_row(bench::Run{"exclusive scan 65536"}, [&] {
+                 core_out = with_mut(std::move(core_out), [&](auto part) noexcept {
+                     bench::do_not_optimize(::foundation::core::scan_exclusive_sums(core, std::move(part)).is_ok());
+                 });
+             }));
+    keep_row(reports, "scan_inclusive_sums float, 1048576", shared.size(),
+             measure_row(bench::Run{"inclusive scan 2^20"}, [&] {
+                 out = with_mut(std::move(out), [&](auto whole) noexcept {
+                     bench::do_not_optimize(::foundation::core::scan_inclusive_sums(shared, std::move(whole)).is_ok());
+                 });
+             }));
 }
 
 }  // namespace
@@ -708,10 +720,12 @@ int main() {
         [&all](std::size_t position) noexcept {
             return static_cast<double>(*all.get(position).expect("the element fits the run"));
         });
-    bench_reduces(all, View<double const>{wide.view()});
-    bench_runs_and_segments(all);
-    bench_products(all);
-    bench_parallel_segments(all);
-    bench_scans(all);
+    RowReports reports{};
+    bench_reduces(reports, all, View<double const>{wide.view()});
+    bench_runs_and_segments(reports, all);
+    bench_products(reports, all);
+    bench_parallel_segments(reports, all);
+    bench_scans(reports, all);
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

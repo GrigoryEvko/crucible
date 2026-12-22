@@ -114,11 +114,16 @@ struct Level {
 // A time in nanoseconds, as the nearest integer.
 [[nodiscard]] std::uint64_t nanoseconds(double value) noexcept { return static_cast<std::uint64_t>(value + 0.5); }
 
+// The reports of the 33 rows of each of the four sizes, and of the row of
+// FixedArray.
+using RowReports = ::fixy::FixedList<bench::Report, 133>;
+
 // Writes one line: the size, the name of the row, its percentiles, its
 // bandwidth for bytes in one pass, and that bandwidth as a part of roof, in
-// GB/s.  A roof of zero prints no part.
-void print_row(Level const& level, ::fixy::TextView name, bench::Report const& measured, std::size_t bytes,
-               double roof) noexcept {
+// GB/s.  A roof of zero prints no part.  Keeps the report for the JSON tail,
+// with the size in its name.
+void keep_row(RowReports& reports, Level const& level, ::fixy::TextView name, bench::Report measured, std::size_t bytes,
+              double roof) noexcept {
     double const bandwidth = static_cast<double>(bytes) / measured.pct.p50;
     std::uint64_t const tenths = static_cast<std::uint64_t>(bandwidth * 10.0 + 0.5);
     std::uint64_t const percent = roof > 0.0 ? static_cast<std::uint64_t>(bandwidth / roof * 100.0 + 0.5) : 0;
@@ -126,6 +131,8 @@ void print_row(Level const& level, ::fixy::TextView name, bench::Report const& m
                  level.name, level.rows, level.columns, name, nanoseconds(measured.pct.p50),
                  nanoseconds(measured.pct.p99), nanoseconds(measured.pct.max),
                  static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5), tenths / 10, tenths % 10, percent);
+    measured.name = bench::format_name("{} {}x{} {}", level.name, level.rows, level.columns, name);
+    bench::add_report(reports, std::move(measured));
 }
 
 // The bandwidth of a row in GB/s: bytes in one pass over its median.
@@ -395,7 +402,7 @@ template <class Out>
 }
 
 // The rows of one size.  The result is the roof of the size in GB/s.
-[[nodiscard]] double run_level(Level const& level) noexcept {
+[[nodiscard]] double run_level(RowReports& reports, Level const& level) noexcept {
     auto const test = ::foundation::effects::testing::test();
     std::size_t const rows = level.rows;
     std::size_t const columns = level.columns;
@@ -426,7 +433,7 @@ template <class Out>
     std::size_t const wall = level.wall_ms;
 
     // The roof, with a frame of each owner for each pass.
-    bench::Report const roof_report = measure(bench::Run{"roof"}, wall, [&] {
+    bench::Report roof_report = measure(bench::Run{"roof"}, wall, [&] {
         out = ::fixy::with_mut(std::move(out), [&](auto target) noexcept {
             left = ::fixy::with_mut(std::move(left), [&](auto first) noexcept {
                 right = ::fixy::with_mut(std::move(right),
@@ -435,7 +442,7 @@ template <class Out>
         });
     });
     double const roof = bandwidth_of(roof_report, three_views);
-    print_row(level, "roof, write_each over three frames", roof_report, three_views, roof);
+    keep_row(reports, level, "roof, write_each over three frames", std::move(roof_report), three_views, roof);
 
     ::fixy::View<float const> const left_run = left.view();
     ::fixy::View<float const> const right_run = right.view();
@@ -470,119 +477,119 @@ template <class Out>
     // walk and scope rows write through the unique view of the run, and
     // their sink takes that view.
     out = ::fixy::with_mut(std::move(out), [&](auto run) noexcept {
-        print_row(level, "raw transposed",
-                  measure(bench::Run{"raw transposed"}, wall,
-                          [&] {
-                              add_raw_strided(run, left_run, right_run, rows, columns, 1, rows);
-                              bench::do_not_optimize(run);
-                          }),
-                  three_views, roof);
-        print_row(level, "raw step 2",
-                  measure(bench::Run{"raw step 2"}, wall,
-                          [&] {
-                              add_raw_strided(run, wide_run, right_run, rows, columns, 2 * columns, 2);
-                              bench::do_not_optimize(run);
-                          }),
-                  three_views, roof);
-        print_row(level, "raw transposed blocked",
-                  measure(bench::Run{"raw transposed blocked"}, wall,
-                          [&] {
-                              add_raw_blocked(run, left_run, right_run, rows, columns, rows);
-                              bench::do_not_optimize(run);
-                          }),
-                  three_views, roof);
+        keep_row(reports, level, "raw transposed",
+                 measure(bench::Run{"raw transposed"}, wall,
+                         [&] {
+                             add_raw_strided(run, left_run, right_run, rows, columns, 1, rows);
+                             bench::do_not_optimize(run);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "raw step 2",
+                 measure(bench::Run{"raw step 2"}, wall,
+                         [&] {
+                             add_raw_strided(run, wide_run, right_run, rows, columns, 2 * columns, 2);
+                             bench::do_not_optimize(run);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "raw transposed blocked",
+                 measure(bench::Run{"raw transposed blocked"}, wall,
+                         [&] {
+                             add_raw_blocked(run, left_run, right_run, rows, columns, rows);
+                             bench::do_not_optimize(run);
+                         }),
+                 three_views, roof);
         ::fixy::View<float const> const third_run = third.view();
         ::fixy::View<float const> const fourth_run = fourth.view();
-        print_row(level, "raw four inputs",
-                  measure(bench::Run{"raw four inputs"}, wall,
-                          [&] {
-                              four_raw(run, left_run, right_run, third_run, fourth_run);
-                              bench::do_not_optimize(run);
-                          }),
-                  five_views, roof);
-        print_row(level, "raw three inputs step 2",
-                  measure(bench::Run{"raw three inputs step 2"}, wall,
-                          [&] {
-                              three_raw_strided(run, left_run, right_run, wide_run, rows, columns, 2 * columns, 2);
-                              bench::do_not_optimize(run);
-                          }),
-                  four_views, roof);
-        print_row(level, "raw three inputs step 3",
-                  measure(bench::Run{"raw three inputs step 3"}, wall,
-                          [&] {
-                              three_raw_strided(run, left_run, right_run, wider_run, rows, columns, 3 * columns, 3);
-                              bench::do_not_optimize(run);
-                          }),
-                  four_views, roof);
+        keep_row(reports, level, "raw four inputs",
+                 measure(bench::Run{"raw four inputs"}, wall,
+                         [&] {
+                             four_raw(run, left_run, right_run, third_run, fourth_run);
+                             bench::do_not_optimize(run);
+                         }),
+                 five_views, roof);
+        keep_row(reports, level, "raw three inputs step 2",
+                 measure(bench::Run{"raw three inputs step 2"}, wall,
+                         [&] {
+                             three_raw_strided(run, left_run, right_run, wide_run, rows, columns, 2 * columns, 2);
+                             bench::do_not_optimize(run);
+                         }),
+                 four_views, roof);
+        keep_row(reports, level, "raw three inputs step 3",
+                 measure(bench::Run{"raw three inputs step 3"}, wall,
+                         [&] {
+                             three_raw_strided(run, left_run, right_run, wider_run, rows, columns, 3 * columns, 3);
+                             bench::do_not_optimize(run);
+                         }),
+                 four_views, roof);
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), plane_sizes.view(), plane_strides.view(), 0)
                           .expect("a dense plane has no overlap");
-        print_row(level, "walk dense",
-                  measure(bench::Run{"walk dense"}, wall,
-                          [&] {
-                              walk_add(unique, left_view, right_view);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "walk broadcast",
-                  measure(bench::Run{"walk broadcast"}, wall,
-                          [&] {
-                              walk_add(unique, left_view, broadcast);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "walk step 2",
-                  measure(bench::Run{"walk step 2"}, wall,
-                          [&] {
-                              walk_add(unique, every_second, right_view);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "walk transposed",
-                  measure(bench::Run{"walk transposed"}, wall,
-                          [&] {
-                              walk_add(unique, transposed, right_view);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "walk three inputs",
-                  measure(bench::Run{"walk three inputs"}, wall,
-                          [&] {
-                              walk_three(unique, left_view, right_view, third_view);
-                              bench::do_not_optimize(unique);
-                          }),
-                  four_views, roof);
-        print_row(level, "scope dense",
-                  measure(bench::Run{"scope dense"}, wall,
-                          [&] {
-                              std::size_t const adds = scope_add(unique, left_view, right_view);
-                              bench::do_not_optimize(adds);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "scope transposed",
-                  measure(bench::Run{"scope transposed"}, wall,
-                          [&] {
-                              std::size_t const adds = scope_add(unique, transposed, right_view);
-                              bench::do_not_optimize(adds);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "scope walk dense",
-                  measure(bench::Run{"scope walk dense"}, wall,
-                          [&] {
-                              std::size_t const adds = scope_walk_add(unique, left_view, right_view);
-                              bench::do_not_optimize(adds);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
-        print_row(level, "scope walk transposed",
-                  measure(bench::Run{"scope walk transposed"}, wall,
-                          [&] {
-                              std::size_t const adds = scope_walk_add(unique, transposed, right_view);
-                              bench::do_not_optimize(adds);
-                              bench::do_not_optimize(unique);
-                          }),
-                  three_views, roof);
+        keep_row(reports, level, "walk dense",
+                 measure(bench::Run{"walk dense"}, wall,
+                         [&] {
+                             walk_add(unique, left_view, right_view);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "walk broadcast",
+                 measure(bench::Run{"walk broadcast"}, wall,
+                         [&] {
+                             walk_add(unique, left_view, broadcast);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "walk step 2",
+                 measure(bench::Run{"walk step 2"}, wall,
+                         [&] {
+                             walk_add(unique, every_second, right_view);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "walk transposed",
+                 measure(bench::Run{"walk transposed"}, wall,
+                         [&] {
+                             walk_add(unique, transposed, right_view);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "walk three inputs",
+                 measure(bench::Run{"walk three inputs"}, wall,
+                         [&] {
+                             walk_three(unique, left_view, right_view, third_view);
+                             bench::do_not_optimize(unique);
+                         }),
+                 four_views, roof);
+        keep_row(reports, level, "scope dense",
+                 measure(bench::Run{"scope dense"}, wall,
+                         [&] {
+                             std::size_t const adds = scope_add(unique, left_view, right_view);
+                             bench::do_not_optimize(adds);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "scope transposed",
+                 measure(bench::Run{"scope transposed"}, wall,
+                         [&] {
+                             std::size_t const adds = scope_add(unique, transposed, right_view);
+                             bench::do_not_optimize(adds);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "scope walk dense",
+                 measure(bench::Run{"scope walk dense"}, wall,
+                         [&] {
+                             std::size_t const adds = scope_walk_add(unique, left_view, right_view);
+                             bench::do_not_optimize(adds);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
+        keep_row(reports, level, "scope walk transposed",
+                 measure(bench::Run{"scope walk transposed"}, wall,
+                         [&] {
+                             std::size_t const adds = scope_walk_add(unique, transposed, right_view);
+                             bench::do_not_optimize(adds);
+                             bench::do_not_optimize(unique);
+                         }),
+                 three_views, roof);
     });
 
     // The pointwise rows, in one frame of the output.  The inputs are plain
@@ -590,76 +597,74 @@ template <class Out>
     out = ::fixy::with_mut(std::move(out), [&](auto run) noexcept {
         auto unique = ::fixy::mint_strided_view_mut(std::move(run), plane_sizes.view(), plane_strides.view(), 0)
                           .expect("a dense plane has no overlap");
-        print_row(level, "pointwise dense",
-                  measure(bench::Run{"pointwise dense"}, wall, [&] { pointwise_add(unique, left_view, right_view); }),
-                  three_views, roof);
-        print_row(
-            level, "pointwise broadcast",
-            measure(bench::Run{"pointwise broadcast"}, wall, [&] { pointwise_add(unique, left_view, broadcast); }),
-            three_views, roof);
-        print_row(
-            level, "pointwise step 2",
+        keep_row(reports, level, "pointwise dense",
+                 measure(bench::Run{"pointwise dense"}, wall, [&] { pointwise_add(unique, left_view, right_view); }),
+                 three_views, roof);
+        keep_row(reports, level, "pointwise broadcast",
+                 measure(bench::Run{"pointwise broadcast"}, wall, [&] { pointwise_add(unique, left_view, broadcast); }),
+                 three_views, roof);
+        keep_row(
+            reports, level, "pointwise step 2",
             measure(bench::Run{"pointwise step 2"}, wall, [&] { pointwise_add(unique, every_second, right_view); }),
             three_views, roof);
-        print_row(
-            level, "pointwise step 3",
-            measure(bench::Run{"pointwise step 3"}, wall, [&] { pointwise_add(unique, every_third, right_view); }),
-            three_views, roof);
-        print_row(
-            level, "pointwise transposed",
+        keep_row(reports, level, "pointwise step 3",
+                 measure(bench::Run{"pointwise step 3"}, wall, [&] { pointwise_add(unique, every_third, right_view); }),
+                 three_views, roof);
+        keep_row(
+            reports, level, "pointwise transposed",
             measure(bench::Run{"pointwise transposed"}, wall, [&] { pointwise_add(unique, transposed, right_view); }),
             three_views, roof);
-        print_row(level, "pointwise three inputs",
-                  measure(bench::Run{"pointwise three inputs"}, wall,
-                          [&] { pointwise_three(unique, left_view, right_view, third_view); }),
-                  four_views, roof);
-        print_row(level, "pointwise one input",
-                  measure(bench::Run{"pointwise one input"}, wall, [&] { pointwise_one(unique, left_view); }),
-                  two_views, roof);
-        print_row(level, "pointwise three inputs splat",
-                  measure(bench::Run{"pointwise three inputs splat"}, wall,
-                          [&] { pointwise_three(unique, left_view, right_view, splat); }),
-                  four_views, roof);
-        print_row(level, "pointwise three inputs step 2",
-                  measure(bench::Run{"pointwise three inputs step 2"}, wall,
-                          [&] { pointwise_three(unique, left_view, right_view, every_second); }),
-                  four_views, roof);
-        print_row(level, "pointwise three inputs step 3",
-                  measure(bench::Run{"pointwise three inputs step 3"}, wall,
-                          [&] { pointwise_three(unique, left_view, right_view, every_third); }),
-                  four_views, roof);
-        print_row(level, "pointwise four inputs",
-                  measure(bench::Run{"pointwise four inputs"}, wall,
-                          [&] { pointwise_four(unique, left_view, right_view, third_view, fourth_view); }),
-                  five_views, roof);
-        print_row(level, "pointwise four inputs scaled",
-                  measure(bench::Run{"pointwise four inputs scaled"}, wall,
-                          [&] { pointwise_four(unique, left_view, right_view, splat, broadcast); }),
-                  five_views, roof);
-        print_row(level, "pointwise four inputs step 2",
-                  measure(bench::Run{"pointwise four inputs step 2"}, wall,
-                          [&] { pointwise_four(unique, left_view, right_view, third_view, every_second); }),
-                  five_views, roof);
-        print_row(level, "pointwise four inputs step 3",
-                  measure(bench::Run{"pointwise four inputs step 3"}, wall,
-                          [&] { pointwise_four(unique, left_view, right_view, third_view, every_third); }),
-                  five_views, roof);
-        print_row(level, "pointwise three inputs step 2 rows",
-                  measure(bench::Run{"pointwise three inputs step 2 rows"}, wall,
-                          [&] { pointwise_three(unique, left_view, right_view, apart_second); }),
-                  four_views, roof);
-        print_row(level, "rows dense",
-                  measure(bench::Run{"rows dense"}, wall, [&] { rows_add(unique, left_view, right_view); }),
-                  three_views, roof);
-        print_row(level, "rows transposed",
-                  measure(bench::Run{"rows transposed"}, wall, [&] { rows_add(unique, transposed, right_view); }),
-                  three_views, roof);
+        keep_row(reports, level, "pointwise three inputs",
+                 measure(bench::Run{"pointwise three inputs"}, wall,
+                         [&] { pointwise_three(unique, left_view, right_view, third_view); }),
+                 four_views, roof);
+        keep_row(reports, level, "pointwise one input",
+                 measure(bench::Run{"pointwise one input"}, wall, [&] { pointwise_one(unique, left_view); }), two_views,
+                 roof);
+        keep_row(reports, level, "pointwise three inputs splat",
+                 measure(bench::Run{"pointwise three inputs splat"}, wall,
+                         [&] { pointwise_three(unique, left_view, right_view, splat); }),
+                 four_views, roof);
+        keep_row(reports, level, "pointwise three inputs step 2",
+                 measure(bench::Run{"pointwise three inputs step 2"}, wall,
+                         [&] { pointwise_three(unique, left_view, right_view, every_second); }),
+                 four_views, roof);
+        keep_row(reports, level, "pointwise three inputs step 3",
+                 measure(bench::Run{"pointwise three inputs step 3"}, wall,
+                         [&] { pointwise_three(unique, left_view, right_view, every_third); }),
+                 four_views, roof);
+        keep_row(reports, level, "pointwise four inputs",
+                 measure(bench::Run{"pointwise four inputs"}, wall,
+                         [&] { pointwise_four(unique, left_view, right_view, third_view, fourth_view); }),
+                 five_views, roof);
+        keep_row(reports, level, "pointwise four inputs scaled",
+                 measure(bench::Run{"pointwise four inputs scaled"}, wall,
+                         [&] { pointwise_four(unique, left_view, right_view, splat, broadcast); }),
+                 five_views, roof);
+        keep_row(reports, level, "pointwise four inputs step 2",
+                 measure(bench::Run{"pointwise four inputs step 2"}, wall,
+                         [&] { pointwise_four(unique, left_view, right_view, third_view, every_second); }),
+                 five_views, roof);
+        keep_row(reports, level, "pointwise four inputs step 3",
+                 measure(bench::Run{"pointwise four inputs step 3"}, wall,
+                         [&] { pointwise_four(unique, left_view, right_view, third_view, every_third); }),
+                 five_views, roof);
+        keep_row(reports, level, "pointwise three inputs step 2 rows",
+                 measure(bench::Run{"pointwise three inputs step 2 rows"}, wall,
+                         [&] { pointwise_three(unique, left_view, right_view, apart_second); }),
+                 four_views, roof);
+        keep_row(reports, level, "rows dense",
+                 measure(bench::Run{"rows dense"}, wall, [&] { rows_add(unique, left_view, right_view); }), three_views,
+                 roof);
+        keep_row(reports, level, "rows transposed",
+                 measure(bench::Run{"rows transposed"}, wall, [&] { rows_add(unique, transposed, right_view); }),
+                 three_views, roof);
     });
     return roof;
 }
 
 // The FixedArray row of the L1 size, against the roof of that size.
-void run_small_index_loop(Level const& level, double roof) noexcept {
+void run_small_index_loop(RowReports& reports, Level const& level, double roof) noexcept {
     SmallMatrix left{};
     SmallMatrix right{};
     SmallMatrix out{};
@@ -667,13 +672,13 @@ void run_small_index_loop(Level const& level, double roof) noexcept {
         left.set(index, value_at(index.raw()));
         right.set(index, value_at(index.raw() + 7));
     }
-    print_row(level, "FixedArray Index loop",
-              measure(bench::Run{"FixedArray Index loop"}, level.wall_ms,
-                      [&] {
-                          add_indexed(out, left, right);
-                          bench::do_not_optimize(out);
-                      }),
-              3 * 4 * kSmallCount, roof);
+    keep_row(reports, level, "FixedArray Index loop",
+             measure(bench::Run{"FixedArray Index loop"}, level.wall_ms,
+                     [&] {
+                         add_indexed(out, left, right);
+                         bench::do_not_optimize(out);
+                     }),
+             3 * 4 * kSmallCount, roof);
 }
 
 }  // namespace
@@ -686,9 +691,11 @@ int main() {
         Level{.name = "L3", .rows = 1024, .columns = 512, .wall_ms = 800},
         Level{.name = "memory", .rows = 4096, .columns = 4096, .wall_ms = 2500},
     };
+    RowReports reports{};
     for (Level const& level : levels) {
-        double const roof = run_level(level);
-        if (level.rows == kSmallRows && level.columns == kSmallColumns) run_small_index_loop(level, roof);
+        double const roof = run_level(reports, level);
+        if (level.rows == kSmallRows && level.columns == kSmallColumns) run_small_index_loop(reports, level, roof);
     }
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

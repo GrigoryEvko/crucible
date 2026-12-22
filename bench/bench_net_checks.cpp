@@ -68,6 +68,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -93,6 +94,24 @@ void print_row(fixy::TextView name, bench::Report const& measured) noexcept {
     bench::print("{}  core=cpu{}  p50={} ns  p99={} ns  max={} ns  cv={} permille\n", name,
                  bench::printed_cpu(measured.pinned_cpu), nanoseconds(measured.pct.p50), nanoseconds(measured.pct.p99),
                  nanoseconds(measured.pct.max), static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
+}
+
+// The reports of the rows: 22 of the chain, 3 of the fork tree and 6 of the
+// ring.
+using RowReports = fixy::FixedList<bench::Report, 31>;
+
+// Writes the line of a row that no ratio reads, and keeps its report for the
+// JSON tail.
+void keep_row(RowReports& reports, fixy::TextView name, bench::Report measured) noexcept {
+    print_row(name, measured);
+    bench::add_report(reports, std::move(measured));
+}
+
+// Moves each report into the list for the JSON tail.  No row prints after this
+// call.
+template <class... Reports>
+void keep_each(RowReports& reports, Reports&... measured) noexcept {
+    (bench::add_report(reports, std::move(measured)), ...);
 }
 
 // Writes the ratio of the median of a row to the median of its reference.
@@ -1028,7 +1047,7 @@ template <class System>
          + static_cast<std::uint64_t>(net::find_canonical_form(sealed).hash);
 }
 
-void bench_chain(LineNet const& chain) {
+void bench_chain(RowReports& reports, LineNet const& chain) {
     if (sort_by_kahn(chain) != 1000 || join_by_union_find(chain) != 999) {
         fixy::fatal("the references read the chain as a forest with no cycle of waits");
     }
@@ -1047,65 +1066,62 @@ void bench_chain(LineNet const& chain) {
     auto const sealed = net::seal_net(chain);
     if (sealed.wiring_fault().is_fault()) fixy::fatal("the wiring of the chain is admitted");
     bench::do_not_optimize(sealed);
-    bench::Report const wiring =
-        measure_row(bench::Run{"wiring chain"}, [&] { bench::do_not_optimize(run_wiring(chain)); });
+    bench::Report wiring = measure_row(bench::Run{"wiring chain"}, [&] { bench::do_not_optimize(run_wiring(chain)); });
     print_row("find_wiring_fault, chain of 1000", wiring);
-    print_row("seal_net, chain of 1000",
-              measure_row(bench::Run{"seal chain"}, [&] { bench::do_not_optimize(run_seal(chain)); }));
-    bench::Report const form =
+    keep_row(reports, "seal_net, chain of 1000",
+             measure_row(bench::Run{"seal chain"}, [&] { bench::do_not_optimize(run_seal(chain)); }));
+    bench::Report form =
         measure_row(bench::Run{"canonical form chain"}, [&] { bench::do_not_optimize(run_canonical(chain)); });
     print_row("find_canonical_form, chain of 1000", form);
-    bench::Report const sealed_form =
+    bench::Report sealed_form =
         measure_row(bench::Run{"canonical form sealed chain"}, [&] { bench::do_not_optimize(run_canonical(sealed)); });
     print_row("find_canonical_form, sealed chain of 1000", sealed_form);
-    bench::Report const forest =
-        measure_row(bench::Run{"forest chain"}, [&] { bench::do_not_optimize(run_forest(chain)); });
+    bench::Report forest = measure_row(bench::Run{"forest chain"}, [&] { bench::do_not_optimize(run_forest(chain)); });
     print_row("find_forest_fault, chain of 1000", forest);
-    bench::Report const sealed_forest =
+    bench::Report sealed_forest =
         measure_row(bench::Run{"forest sealed chain"}, [&] { bench::do_not_optimize(run_forest(sealed)); });
     print_row("find_forest_fault, sealed chain of 1000", sealed_forest);
-    print_row("find_proof_net_fault, chain of 1000",
-              measure_row(bench::Run{"proof net chain"}, [&] { bench::do_not_optimize(run_proof_net(chain)); }));
-    bench::Report const sealed_proof_net =
+    keep_row(reports, "find_proof_net_fault, chain of 1000",
+             measure_row(bench::Run{"proof net chain"}, [&] { bench::do_not_optimize(run_proof_net(chain)); }));
+    bench::Report sealed_proof_net =
         measure_row(bench::Run{"proof net sealed chain"}, [&] { bench::do_not_optimize(run_proof_net(sealed)); });
     print_row("find_proof_net_fault, sealed chain of 1000", sealed_proof_net);
-    print_row("find_vicious_fault, chain of 1000",
-              measure_row(bench::Run{"vicious chain"}, [&] { bench::do_not_optimize(run_vicious(chain)); }));
-    bench::Report const sealed_vicious =
+    keep_row(reports, "find_vicious_fault, chain of 1000",
+             measure_row(bench::Run{"vicious chain"}, [&] { bench::do_not_optimize(run_vicious(chain)); }));
+    bench::Report sealed_vicious =
         measure_row(bench::Run{"vicious sealed chain"}, [&] { bench::do_not_optimize(run_vicious(sealed)); });
     print_row("find_vicious_fault, sealed chain of 1000", sealed_vicious);
-    bench::Report const dataflow =
+    bench::Report dataflow =
         measure_row(bench::Run{"dataflow chain"}, [&] { bench::do_not_optimize(run_dataflow(chain)); });
     print_row("find_dataflow_fault, chain of 1000", dataflow);
-    bench::Report const sealed_dataflow =
+    bench::Report sealed_dataflow =
         measure_row(bench::Run{"dataflow sealed chain"}, [&] { bench::do_not_optimize(run_dataflow(sealed)); });
     print_row("find_dataflow_fault, sealed chain of 1000", sealed_dataflow);
-    print_row("five checks of the chain of 1000",
-              measure_row(bench::Run{"five checks chain"}, [&] { bench::do_not_optimize(check_five_times(chain)); }));
-    print_row("seal_net and five checks of the sealed chain of 1000",
-              measure_row(bench::Run{"seal and five checks"}, [&] { bench::do_not_optimize(seal_and_check(chain)); }));
-    bench::Report const kahn =
-        measure_row(bench::Run{"kahn chain"}, [&] { bench::do_not_optimize(sort_by_kahn(chain)); });
+    keep_row(reports, "five checks of the chain of 1000",
+             measure_row(bench::Run{"five checks chain"}, [&] { bench::do_not_optimize(check_five_times(chain)); }));
+    keep_row(reports, "seal_net and five checks of the sealed chain of 1000",
+             measure_row(bench::Run{"seal and five checks"}, [&] { bench::do_not_optimize(seal_and_check(chain)); }));
+    bench::Report kahn = measure_row(bench::Run{"kahn chain"}, [&] { bench::do_not_optimize(sort_by_kahn(chain)); });
     print_row("reference sort of Kahn, chain of 1000", kahn);
-    bench::Report const union_find =
+    bench::Report union_find =
         measure_row(bench::Run{"union-find chain"}, [&] { bench::do_not_optimize(join_by_union_find(chain)); });
     print_row("reference union-find, chain of 1000", union_find);
-    bench::Report const principal_walk =
+    bench::Report principal_walk =
         measure_row(bench::Run{"principal walk chain"}, [&] { bench::do_not_optimize(walk_principal_ports(chain)); });
     print_row("reference walk of the principal ports, chain of 1000", principal_walk);
-    bench::Report const canonical_walk =
+    bench::Report canonical_walk =
         measure_row(bench::Run{"canonical walk chain"}, [&] { bench::do_not_optimize(number_by_walk(chain)); });
     print_row("reference canonical walk, chain of 1000", canonical_walk);
-    bench::Report const checked_kahn =
+    bench::Report checked_kahn =
         measure_row(bench::Run{"checked kahn chain"}, [&] { bench::do_not_optimize(sort_checked_by_kahn(chain)); });
     print_row("reference sort of Kahn with the checks of the input, chain of 1000", checked_kahn);
-    bench::Report const checked_union_find = measure_row(
-        bench::Run{"checked union-find chain"}, [&] { bench::do_not_optimize(join_checked_by_union_find(chain)); });
+    bench::Report checked_union_find = measure_row(bench::Run{"checked union-find chain"},
+                                                   [&] { bench::do_not_optimize(join_checked_by_union_find(chain)); });
     print_row("reference union-find with the checks of the input, chain of 1000", checked_union_find);
-    bench::Report const checked_walk = measure_row(bench::Run{"checked canonical walk chain"},
-                                                   [&] { bench::do_not_optimize(number_checked_by_walk(chain)); });
+    bench::Report checked_walk = measure_row(bench::Run{"checked canonical walk chain"},
+                                             [&] { bench::do_not_optimize(number_checked_by_walk(chain)); });
     print_row("reference canonical walk with the checks of the input, chain of 1000", checked_walk);
-    bench::Report const floor =
+    bench::Report floor =
         measure_row(bench::Run{"floor chain"}, [&] { bench::do_not_optimize(read_each_wire(chain)); });
     print_row("floor: one read of each wire and of its two kinds, chain of 1000", floor);
     print_ratio("find_canonical_form / find_wiring_fault", form, wiring);
@@ -1132,45 +1148,49 @@ void bench_chain(LineNet const& chain) {
     print_light("bare canonical walk        ", canonical_walk, scale);
     print_light("find_wiring_fault          ", wiring, scale);
     print_light("floor row                  ", floor, scale);
+    keep_each(reports, wiring, form, sealed_form, forest, sealed_forest, sealed_proof_net, sealed_vicious, dataflow,
+              sealed_dataflow, kahn, union_find, principal_walk, canonical_walk, checked_kahn, checked_union_find,
+              checked_walk, floor);
 }
 
-void bench_fork_tree(ForkNet const& tree) {
+void bench_fork_tree(RowReports& reports, ForkNet const& tree) {
     if (contract_by_passes(tree) != 1) fixy::fatal("the reference reads the fork tree as a proof net");
-    print_row("find_proof_net_fault, fork tree of 1001",
-              measure_row(bench::Run{"proof net fork tree"}, [&] { bench::do_not_optimize(run_proof_net(tree)); }));
+    keep_row(reports, "find_proof_net_fault, fork tree of 1001",
+             measure_row(bench::Run{"proof net fork tree"}, [&] { bench::do_not_optimize(run_proof_net(tree)); }));
     auto const sealed = net::seal_net(tree);
     bench::do_not_optimize(sealed);
-    bench::Report const sealed_proof_net =
+    bench::Report sealed_proof_net =
         measure_row(bench::Run{"proof net sealed fork tree"}, [&] { bench::do_not_optimize(run_proof_net(sealed)); });
     print_row("find_proof_net_fault, sealed fork tree of 1001", sealed_proof_net);
-    bench::Report const contraction =
+    bench::Report contraction =
         measure_row(bench::Run{"contraction fork tree"}, [&] { bench::do_not_optimize(contract_by_passes(tree)); });
     print_row("reference contraction by passes, fork tree of 1001", contraction);
     print_ratio("find_proof_net_fault sealed / reference contraction by passes", sealed_proof_net, contraction);
+    keep_each(reports, sealed_proof_net, contraction);
 }
 
-void bench_ring(RingSystem const& ring) {
+void bench_ring(RowReports& reports, RingSystem const& ring) {
     if (sort_marked_by_kahn(ring) == 0 || sort_steps_by_kahn(ring) == 0 || sort_checked_steps_by_kahn(ring) == 0) {
         fixy::fatal("the references read the ring as a live system");
     }
     auto const sealed = net::seal_system(ring);
     bench::do_not_optimize(sealed);
-    bench::Report const liveness =
+    bench::Report liveness =
         measure_row(bench::Run{"liveness ring"}, [&] { bench::do_not_optimize(run_liveness(ring)); });
     print_row("find_liveness_fault, ring of 4000 actions", liveness);
-    print_row("seal_system, ring of 4000 actions",
-              measure_row(bench::Run{"seal ring"}, [&] { bench::do_not_optimize(run_seal_system(ring)); }));
-    bench::Report const sealed_liveness =
+    keep_row(reports, "seal_system, ring of 4000 actions",
+             measure_row(bench::Run{"seal ring"}, [&] { bench::do_not_optimize(run_seal_system(ring)); }));
+    bench::Report sealed_liveness =
         measure_row(bench::Run{"liveness sealed ring"}, [&] { bench::do_not_optimize(run_liveness(sealed)); });
     print_row("find_liveness_fault, sealed ring of 4000 actions", sealed_liveness);
-    bench::Report const checked_kahn = measure_row(bench::Run{"checked steps kahn ring"},
-                                                   [&] { bench::do_not_optimize(sort_checked_steps_by_kahn(ring)); });
+    bench::Report checked_kahn = measure_row(bench::Run{"checked steps kahn ring"},
+                                             [&] { bench::do_not_optimize(sort_checked_steps_by_kahn(ring)); });
     print_row("reference sort of Kahn over the arrays of the steps with the checks of the form, ring of 4000 actions",
               checked_kahn);
-    bench::Report const marked_kahn =
+    bench::Report marked_kahn =
         measure_row(bench::Run{"marked kahn ring"}, [&] { bench::do_not_optimize(sort_marked_by_kahn(ring)); });
     print_row("reference sort of Kahn of the marked graph, ring of 4000 actions", marked_kahn);
-    bench::Report const steps_kahn =
+    bench::Report steps_kahn =
         measure_row(bench::Run{"steps kahn ring"}, [&] { bench::do_not_optimize(sort_steps_by_kahn(ring)); });
     print_row("reference sort of Kahn over the arrays of the steps, ring of 4000 actions", steps_kahn);
     print_ratio("find_liveness_fault / reference sort of Kahn of the marked graph", liveness, marked_kahn);
@@ -1179,6 +1199,7 @@ void bench_ring(RingSystem const& ring) {
                 liveness, checked_kahn);
     print_ratio("find_liveness_fault sealed / reference sort of Kahn over the arrays of the steps", sealed_liveness,
                 steps_kahn);
+    keep_each(reports, liveness, sealed_liveness, checked_kahn, marked_kahn, steps_kahn);
 }
 
 }  // namespace
@@ -1193,8 +1214,10 @@ int main() {
     bench::do_not_optimize(chain);
     bench::do_not_optimize(tree);
     bench::do_not_optimize(ring);
-    bench_chain(chain);
-    bench_fork_tree(tree);
-    bench_ring(ring);
+    RowReports reports{};
+    bench_chain(reports, chain);
+    bench_fork_tree(reports, tree);
+    bench_ring(reports, ring);
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

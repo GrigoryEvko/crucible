@@ -418,14 +418,18 @@ template <std::uint32_t Threads, std::size_t... Producers>
     return result;
 }
 
-// Prints one row: its threads, the throughput of the main thread, its pause,
-// and the report of its latency.
-void print_row(RowResult const& row) noexcept {
+// The reports of the latency of each row, at most six.
+using RowReports = ::fixy::FixedList<bench::Report, 6>;
+
+// Prints one row, its threads, the throughput of the main thread, its pause
+// and the report of its latency, and keeps that report for the JSON tail.
+void keep_row(RowReports& reports, RowResult row) noexcept {
     bool const is_paused = row.window_pause.is_over_bound();
     bench::print("  {} threads: {}.{}{} Mops/s of the main thread, window pause {} us{}\n", row.threads.raw(),
                  row.centi_mops / 100, row.centi_mops % 100 / 10, row.centi_mops % 10, row.window_pause.own_ns() / 1000,
                  is_paused ? ::fixy::TextView{"  NOT VALID"} : ::fixy::TextView{});
     row.latency.print_text();
+    bench::add_report(reports, std::move(row.latency));
 }
 
 int run_bench() {
@@ -440,18 +444,21 @@ int run_bench() {
         return 1;
     }
     bool const has_four = spread.count() >= 4;
+    RowReports reports{};
     bench::print("\n=== spsc push ===\n");
-    print_row(spsc_push_row(spread));
+    keep_row(reports, spsc_push_row(spread));
     bench::print("\n=== spsc pop ===\n");
-    print_row(spsc_pop_row(spread));
+    keep_row(reports, spsc_pop_row(spread));
     bench::print("\n=== mpsc push: the last thread is the one consumer ===\n");
-    print_row(mpsc_push_row<2>(spread, bench::Run{"mpsc push, 2 threads"}, std::make_index_sequence<0>{}));
+    keep_row(reports, mpsc_push_row<2>(spread, bench::Run{"mpsc push, 2 threads"}, std::make_index_sequence<0>{}));
     if (has_four) {
-        print_row(mpsc_push_row<4>(spread, bench::Run{"mpsc push, 4 threads"}, std::make_index_sequence<2>{}));
+        keep_row(reports, mpsc_push_row<4>(spread, bench::Run{"mpsc push, 4 threads"}, std::make_index_sequence<2>{}));
     }
     bench::print("\n=== mpsc pop: the main thread is the one consumer ===\n");
-    print_row(mpsc_pop_row<2>(spread, bench::Run{"mpsc pop, 2 threads"}, std::make_index_sequence<1>{}));
-    if (has_four) print_row(mpsc_pop_row<4>(spread, bench::Run{"mpsc pop, 4 threads"}, std::make_index_sequence<3>{}));
+    keep_row(reports, mpsc_pop_row<2>(spread, bench::Run{"mpsc pop, 2 threads"}, std::make_index_sequence<1>{}));
+    if (has_four)
+        keep_row(reports, mpsc_pop_row<4>(spread, bench::Run{"mpsc pop, 4 threads"}, std::make_index_sequence<3>{}));
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
 

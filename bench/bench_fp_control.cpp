@@ -33,6 +33,7 @@
 #include <foundation/os/FpControl.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -46,12 +47,17 @@ namespace os = ::foundation::os;
     return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
 }
 
-// Writes one line: the name of the row and the percentiles of its samples.
-void print_row(fixy::TextView name, bench::Report const& measured) noexcept {
+// The reports of the seven rows, for the JSON tail.
+using RowReports = fixy::FixedList<bench::Report, 7>;
+
+// Writes one line, the name of the row and the percentiles of its samples, and
+// keeps the report for the JSON tail.
+void keep_row(RowReports& reports, fixy::TextView name, bench::Report measured) noexcept {
     bench::print("{}  p50={} ps  p99={} ps  max={} ps  cycles={}  cv={} permille\n", name,
                  picoseconds(measured.pct.p50), picoseconds(measured.pct.p99), picoseconds(measured.pct.max),
                  static_cast<std::uint64_t>(measured.cycles_per_op + 0.5),
                  static_cast<std::uint64_t>(measured.pct.cv * 1000.0 + 0.5));
+    bench::add_report(reports, std::move(measured));
 }
 
 // Eight dependent multiplies.  The factor is one, so the value stays the
@@ -132,12 +138,14 @@ bench::Report scope_other() {
 int main() {
     bench::elevate_priority();
     bench::print("=== fp_control: the cost of one read of the FP control register and of one FP scope\n");
-    print_row("read          ", read_register());
-    print_row("scope, same   ", scope_same());
-    print_row("scope, other  ", scope_other());
-    print_row("mul           ", multiply_alone());
-    print_row("scope + mul   ", scope_and_multiply());
-    print_row("mul chain     ", chain_alone());
-    print_row("scope + chain ", scope_and_chain());
+    RowReports reports{};
+    keep_row(reports, "read          ", read_register());
+    keep_row(reports, "scope, same   ", scope_same());
+    keep_row(reports, "scope, other  ", scope_other());
+    keep_row(reports, "mul           ", multiply_alone());
+    keep_row(reports, "scope + mul   ", scope_and_multiply());
+    keep_row(reports, "mul chain     ", chain_alone());
+    keep_row(reports, "scope + chain ", scope_and_chain());
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

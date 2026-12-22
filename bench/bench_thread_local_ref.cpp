@@ -17,6 +17,7 @@
 #include <foundation/ThreadLocalRef.h>
 
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -76,7 +77,7 @@ int main() {
     // of the index of ThreadLocalRef is an Atomic, and the optimizer loads an
     // atomic in each call, so peek reads the index and its cell in each call
     // with no sink.
-    bench::Report const plain_read = bench::run("plain thread_local read", [&] {
+    bench::Report plain_read = bench::run("plain thread_local read", [&] {
         bench::mark_changed(plain_cell());
         std::uint64_t const value = plain_cell();
         bench::do_not_optimize(value);
@@ -85,19 +86,19 @@ int main() {
 
     // The two rows of a store measure a store, so the barrier keeps the store
     // of each call (the sink of bench_harness.h).
-    bench::Report const plain_write = bench::run("plain thread_local write", [&] {
+    bench::Report plain_write = bench::run("plain thread_local write", [&] {
         plain_cell() = operand;
         bench::clobber_memory();
     });
     print_row("plain thread_local write", plain_write);
 
-    bench::Report const peek = bench::run("ThreadLocalRef::peek", [&] {
+    bench::Report peek = bench::run("ThreadLocalRef::peek", [&] {
         std::uint64_t const value = cell.peek();
         bench::do_not_optimize(value);
     });
     print_row("ThreadLocalRef::peek", peek);
 
-    bench::Report const store = bench::run("ThreadLocalRef::store", [&] {
+    bench::Report store = bench::run("ThreadLocalRef::store", [&] {
         cell.store(operand);
         bench::clobber_memory();
     });
@@ -105,5 +106,8 @@ int main() {
 
     print_ratio("ThreadLocalRef::peek", peek, plain_read);
     print_ratio("ThreadLocalRef::store", store, plain_write);
+    ::fixy::FixedArray<bench::Report, 4> const reports{std::move(plain_read), std::move(plain_write), std::move(peek),
+                                                       std::move(store)};
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

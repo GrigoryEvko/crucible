@@ -47,8 +47,8 @@ int main() {
     for (::fixy::CpuIndex const core : bench::env_core())
         static_cast<void>(run.core(core));
     static_cast<void>(run.max_wall_ms(kRowWallMs));
-    bench::Report const written =
-        run.measure([&] { bench::do_not_optimize(fs::write_full(ctx, file.ref(), byte.view()).is_ok()); });
-    written.print_text();
+    fixy::FixedArray<bench::Report, 1> const reports{
+        run.measure([&] { bench::do_not_optimize(fs::write_full(ctx, file.ref(), byte.view()).is_ok()); })};
+    bench::emit_reports(reports.view(), bench::env_json());
     return 0;
 }

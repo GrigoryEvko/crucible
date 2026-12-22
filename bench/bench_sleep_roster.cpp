@@ -10,7 +10,8 @@
 //                thread sleeps in the kernel (the state S of procfs), so a
 //                post wakes one worker through its slot
 //   Each line gives the p50, the p99 and the most time of the samples in
-//   nanoseconds, and the futex wakes of the row for its posts.  A storm of
+//   nanoseconds, and the futex wakes of the row for its posts.  Each row is a
+//   report of the harness (bench::report_of_samples).  A storm of
 //   wakes shows as more wakes than posts: a post of one job into an empty
 //   queue wakes at most one worker.
 //
@@ -123,22 +124,6 @@ struct RowResult {
     bool has_lost_a_job = false;
 };
 
-// The value of rank in the samples: the value with at most rank samples
-// below it and more than rank samples at or below it.  Complexity: O(n^2) for
-// the n samples.
-[[nodiscard]] std::uint64_t value_of_rank(::fixy::View<std::uint64_t const> samples, std::size_t rank) noexcept {
-    for (std::uint64_t const value : samples) {
-        std::size_t below = 0;
-        std::size_t at_or_below = 0;
-        for (std::uint64_t const other : samples) {
-            below += other < value ? 1 : 0;
-            at_or_below += other <= value ? 1 : 0;
-        }
-        if (below <= rank && at_or_below > rank) return value;
-    }
-    return 0;
-}
-
 // Waits until pred holds, for at most kWaitMost pauses.  True when it held.
 template <class Pred>
 [[nodiscard]] bool wait_until(Pred const& pred) noexcept {
@@ -236,18 +221,29 @@ template <class Pred>
         .expect("the bench starts the workers of the row");
 }
 
-// Prints one row.
-void print_row(WorkerCount count, PostMoment moment, RowResult const& result) noexcept {
+// The reports of the two moments of each count.
+using RowReports = ::fixy::FixedList<bench::Report, 2 * kMostRows>;
+
+// Prints one row, and keeps its report for the JSON tail.
+void keep_row(RowReports& reports, WorkerCount count, PostMoment moment, RowResult const& result) noexcept {
     ::fixy::View<std::uint64_t const> const samples = result.samples.view();
-    std::size_t const size = samples.size();
-    if (result.has_lost_a_job || size == 0) {
+    if (result.has_lost_a_job || samples.size() != kSamples) {
         ::fixy::fatal("a row of {} workers lost a job: a post woke no worker", count.raw());
     }
-    bench::print("roster {} workers {}  p50={} ns  p99={} ns  max={} ns  wakes={} for {} posts\n",
-                 std::uint64_t{count.raw()},
-                 moment == PostMoment::searching ? ::fixy::TextView{"searching"} : ::fixy::TextView{"parked   "},
-                 value_of_rank(samples, size / 2), value_of_rank(samples, size * 99 / 100),
-                 value_of_rank(samples, size - 1), result.wakes, std::uint64_t{size});
+    ::fixy::HeapArray<double> times = ::fixy::mint_heap_array_with<double>(
+        eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kSamples>(),
+        [&samples](std::size_t index) noexcept {
+            return static_cast<double>(*samples.get(index).expect("a row has kSamples samples"));
+        });
+    bench::Report report =
+        bench::report_of_samples(bench::format_name("roster {} workers {}", std::uint64_t{count.raw()},
+                                                    moment == PostMoment::searching ? ::fixy::TextView{"searching"}
+                                                                                    : ::fixy::TextView{"parked"}),
+                                 ::fixy::ElementCount{1}, times);
+    bench::print("{}  p50={} ns  p99={} ns  max={} ns  wakes={} for {} posts\n", report.name.view(),
+                 ::fixy::Fixed<0>{report.pct.p50}, ::fixy::Fixed<0>{report.pct.p99}, ::fixy::Fixed<0>{report.pct.max},
+                 result.wakes, std::uint64_t{kSamples});
+    bench::add_report(reports, std::move(report));
 }
 
 // The counts of workers of the rows: each count after the program name, or
@@ -289,10 +285,12 @@ int main() {
         bench::print("  no claimed core: other work can use the CPUs of the workers, so each row is noisy\n");
     }
     ::fixy::FixedList<WorkerCount, kMostRows> const counts = counts_of(::fixy::os::args(), spread);
+    RowReports reports{};
     for (WorkerCount const count : counts) {
         for (PostMoment const moment : ::fixy::FixedArray<PostMoment, 2>{PostMoment::searching, PostMoment::parked}) {
-            print_row(count, moment, run_row(count, moment, spread));
+            keep_row(reports, count, moment, run_row(count, moment, spread));
         }
     }
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }

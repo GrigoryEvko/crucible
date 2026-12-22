@@ -1,6 +1,8 @@
 #include <foundation/core/Text.h>
 #include <foundation/diag/JsonEmitter.h>
 
+#include <utility>
+
 #include "bench_harness.h"
 
 // The cost of the JSON record of a violation.  Each run writes the record into
@@ -27,7 +29,8 @@ int main() {
         bench::do_not_optimize(is_formatted);
     });
 
-    json.print_text();
+    core::FixedArray<bench::Report, 1> const reports{std::move(json)};
+    bench::emit_reports(reports.view(), bench::env_json());
 
     return 0;
 }
