@@ -13,20 +13,23 @@
 //     bit 15      FTZ, a subnormal result is zero
 //   aarch64, FPCR (64 bits, the high half is reserved and zero):
 //     bit 19      FZ16, the flush of half precision
+//     bits 8-12, 15  the traps of the exceptions, each clear at process start
 //     bits 22-23  RMode: 00 nearest, 01 up, 10 down, 11 toward zero
 //     bit 24      FZ, the flush of subnormal inputs and results of single and
 //                 double precision, while FPCR.AH is zero
 //   The exception flags of aarch64 are in FPSR, not in FPCR.
 //
 // Encoding
-//   FpControlWord::with_mode puts a mode into a word and keeps each other
-//   bit, apart from two.  On x86_64 it clears the sticky flags.  On aarch64
-//   it clears FZ16, because a half result is never flushed on x86_64 either
-//   (the F16C conversions ignore FTZ and DAZ).  On aarch64 without FEAT_AFP
-//   one bit, FZ, flushes the inputs and the results.  So a mode whose two
-//   flush settings differ has no word there, and is_encodable_fp_mode is
-//   false for it.  FpControlWord::mode reads the three settings back, so a
-//   compare of two modes ignores the sticky flags and each other bit.
+//   FpControlWord::with_mode puts a mode into a word.  It also masks each
+//   exception: it sets the masks of x86_64 and clears the traps of aarch64.
+//   It keeps each other bit, apart from two.  On x86_64 it clears the sticky
+//   flags.  On aarch64 it clears FZ16, because a half result is never flushed
+//   on x86_64 either (the F16C conversions ignore FTZ and DAZ).  On aarch64
+//   without FEAT_AFP one bit, FZ, flushes the inputs and the results.  So a
+//   mode whose two flush settings differ has no word there, and
+//   is_encodable_fp_mode is false for it.  FpControlWord::mode reads the three
+//   settings back, so a compare of two modes ignores the sticky flags, the
+//   masks and each other bit.
 //
 // Scope
 //   FpScope<Mode> sets the register of the calling thread to Mode for its
@@ -44,11 +47,20 @@
 //   So a door that runs base code after foreign code reads the register one
 //   time (FpScope::require_register_mode), and a kernel reads it at no call.
 //
+// Exceptions
+//   No exception traps in a scope, also when the caller unmasked it.  An
+//   operation of the base can raise the invalid flag in the form of one level
+//   and not in the form of another, so a trap would let the level decide
+//   whether the process lives.  The end of the scope gives the masks of the
+//   caller back.  A scope that wrote the register also gives the sticky flags
+//   of x86_64 back, so the flags that its body raised are gone.  A scope that
+//   wrote nothing leaves them.  So a caller reads no flag after a scope.
+//
 // Cost
 //   A write of MXCSR can serialize the FP pipeline, so a scope writes the
-//   register only when the mode of the register differs from its mode.  Its
-//   end reads the register one time, and writes it only when the control
-//   differs from the word of before.  A scope also makes two calls (the
+//   register only when the control of the register differs from the control of
+//   its word.  Its end reads the register one time, and writes it only when the
+//   control differs from the word of before.  A scope also makes two calls (the
 //   order).  bench/bench_fp_control.cpp measures one read, and a scope that
 //   writes nothing and a scope that writes two times.
 //
@@ -102,6 +114,7 @@ namespace detail {
 #if defined(__x86_64__)
 inline constexpr std::uint64_t kMxcsrFlags = 0x3F;
 inline constexpr std::uint64_t kMxcsrDaz = std::uint64_t{1} << 6;
+inline constexpr std::uint64_t kMxcsrMasks = std::uint64_t{0x3F} << 7;
 inline constexpr std::uint64_t kMxcsrRoundingShift = 13;
 inline constexpr std::uint64_t kMxcsrRounding = std::uint64_t{3} << kMxcsrRoundingShift;
 inline constexpr std::uint64_t kMxcsrFtz = std::uint64_t{1} << 15;
@@ -110,6 +123,7 @@ inline constexpr std::uint64_t kFpcrFz16 = std::uint64_t{1} << 19;
 inline constexpr std::uint64_t kFpcrRoundingShift = 22;
 inline constexpr std::uint64_t kFpcrRounding = std::uint64_t{3} << kFpcrRoundingShift;
 inline constexpr std::uint64_t kFpcrFz = std::uint64_t{1} << 24;
+inline constexpr std::uint64_t kFpcrTraps = (std::uint64_t{0x1F} << 8) | (std::uint64_t{1} << 15);
 #else
 #error "foundation/os/FpControl.h: the FP control door covers x86_64 and aarch64 only."
 #endif
@@ -198,18 +212,21 @@ public:
 #endif
     }
 
-    // This word with the three settings of MODE.  The register of this
-    // target has a word for the mode (is_encodable_fp_mode).
+    // This word with the three settings of MODE and with no exception that
+    // traps (the encoding).  The register of this target has a word for the
+    // mode (is_encodable_fp_mode).
     [[nodiscard]] constexpr FpControlWord with_mode(core::FpMode mode) const noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_encodable_fp_mode(mode));
 #if defined(__x86_64__)
         std::uint64_t bits =
             bits_ & ~(detail::kMxcsrFlags | detail::kMxcsrDaz | detail::kMxcsrRounding | detail::kMxcsrFtz);
+        bits |= detail::kMxcsrMasks;
         bits |= detail::rounding_bits_of(mode.rounding) << detail::kMxcsrRoundingShift;
         if (mode.ftz == core::FpFtz::FlushToZero) bits |= detail::kMxcsrFtz;
         if (mode.denormal_input == core::FpDenormalInput::DenormalsAreZero) bits |= detail::kMxcsrDaz;
 #else
-        std::uint64_t bits = bits_ & ~(detail::kFpcrFz16 | detail::kFpcrRounding | detail::kFpcrFz);
+        std::uint64_t bits =
+            bits_ & ~(detail::kFpcrFz16 | detail::kFpcrRounding | detail::kFpcrFz | detail::kFpcrTraps);
         bits |= detail::rounding_bits_of(mode.rounding) << detail::kFpcrRoundingShift;
         if (mode.ftz == core::FpFtz::FlushToZero) bits |= detail::kFpcrFz;
 #endif
@@ -349,7 +366,8 @@ private:
         : epoch_{detail::fp_scope_epochs.take()},
           previous_word_{FpControlWord::read()},
           previous_epoch_{detail::fp_scope_epoch_of_thread} {
-        if (previous_word_.mode() != Mode) write_(previous_word_.with_mode(Mode));
+        FpControlWord const word = previous_word_.with_mode(Mode);
+        if (!word.has_same_control(previous_word_)) write_(word);
         detail::fp_scope_epoch_of_thread = epoch_;
     }
 

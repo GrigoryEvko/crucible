@@ -283,6 +283,28 @@ void test_a_foreign_write_ends_with_the_scope() {
     CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeIeee);
 }
 
+// A caller that unmasked the invalid exception gets no trap from an operation
+// inside a scope of its own mode, and it gets its mask back after the scope.
+// aarch64 can leave the traps out, so the case is one of x86_64.
+void test_no_exception_traps_in_a_scope() {
+#if defined(__x86_64__)
+    // The mask of the invalid exception and the sticky flags of the register,
+    // which feenableexcept and fedisableexcept of the C library write.
+    constexpr std::uint32_t kInvalidMask = std::uint32_t{1} << 7;
+    constexpr std::uint32_t kFlags = 0x3F;
+    float const infinity = float_of(0x7F800000u);
+    write_from_outside(ForeignWrite{.cleared = kInvalidMask | kFlags});
+    std::uint64_t const word_of_caller = os::FpControlWord::read().bits();
+    std::uint32_t const product = os::with_fp_scope<core::kFpModeIeee>(
+        [infinity](os::FpScope<core::kFpModeIeee> const&) noexcept { return bits_of(multiply(0.0F, infinity)); });
+    std::uint64_t const word_after = os::FpControlWord::read().bits();
+    write_from_outside(ForeignWrite{.cleared = kFlags, .set = kInvalidMask});
+    CRUCIBLE_FATAL_INVARIANT(word_after == word_of_caller);
+    // The product is a NaN: its bits with no sign are above an infinity.
+    CRUCIBLE_FATAL_INVARIANT((product & 0x7FFFFFFFu) > 0x7F800000u);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -293,5 +315,6 @@ int main() {
     test_each_operation_stays_on_its_side();
     test_the_epoch_of_the_innermost_scope();
     test_a_foreign_write_ends_with_the_scope();
+    test_no_exception_traps_in_a_scope();
     return 0;
 }
