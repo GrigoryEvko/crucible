@@ -645,7 +645,10 @@ void ThreadHeapDuty::end() && noexcept {
 }
 
 PurgeStep HostChunkPurge::step_() noexcept {
-    ensure_root();
+    // A process with no ready root holds no dirty chunk, so each generation is
+    // empty, and the step flips as a step over empty generations does.  A
+    // carried step would ask for the next one at once.
+    if (!alloc_root_.is_ready()) return PurgeStep{.progress = PurgeProgress::flipped};
     // Only the door of the one purger of the host reaches this member, so the
     // proof names the one purger of the host source.
     ChunkPurgeWriter<HostChunkPurge> const writer{};

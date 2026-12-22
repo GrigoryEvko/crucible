@@ -116,7 +116,9 @@
 //   of the older generation back to the kernel, in a bounded step.  The step
 //   is a private member, and its one friend is the door of the purger of
 //   fixy/os/ChunkPurger.h.  That purger holds the singleton claim of its tag,
-//   so the process has one purger of the host at a time.
+//   so the process has one purger of the host at a time.  A step reads the
+//   state word and makes no root.  So a process that takes no block of the
+//   allocator reserves no window, also when a purger runs in it.
 //
 // Init after a fork
 //   A child of a fork holds only the thread that called fork.  A fork while

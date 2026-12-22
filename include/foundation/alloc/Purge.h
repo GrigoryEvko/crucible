@@ -99,10 +99,10 @@ class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
 
     // One step of the purge of the older dirty generation of the host source
     // of the root (purge_step of foundation/alloc/Window.h), with the proof
-    // of its one purger that this class makes.  The call initializes the
-    // root at its first use (src/foundation/alloc/Root.cpp).  Complexity: one
-    // step of the purge of the host source, at most kPurgeRunsPerStep madvise
-    // calls.
+    // of its one purger that this class makes.  In a process whose root is not
+    // ready, the step makes no root: it finds no chunk, and its progress is
+    // flipped (src/foundation/alloc/Root.cpp).  Complexity: one step of the
+    // purge of the host source, at most kPurgeRunsPerStep madvise calls.
     [[nodiscard]] static PurgeStep step_() noexcept;
 };
 
