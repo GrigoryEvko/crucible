@@ -594,10 +594,11 @@ class ReplayOutcome(enum.IntEnum):
     NO_REGION = 1
     # Grad mode is on, and a replay keeps no autograd graph.
     GRAD_MODE = 2
-    # An op of the region has an argument that the record does not hold.
+    # An op of the region has an argument that the record does not hold, changes the view of its own argument, or gives
+    # a result that is no tensor.
     ARGUMENT_KIND = 3
-    # An external input binds to no parameter, buffer or argument, an argument is left over, or a bound tensor
-    # differs from the record in its storage or its layout.
+    # An input that no op of depth zero made binds to no parameter, buffer or argument, an argument is left over, or a
+    # bound tensor differs from the record in its storage or its view.
     BINDING = 4
     # The last op of the region gave no tensor as its first output.
     OUTPUT = 5

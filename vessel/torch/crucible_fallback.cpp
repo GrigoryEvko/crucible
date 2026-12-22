@@ -1513,10 +1513,12 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 // Vigil: the op handle and the template of the arguments of each op of depth
 // zero, and the source of each external slot.  run_replay then runs one
 // forward of a bound module through that plan.  The replay keeps a table of
-// tensors by slot.  It binds the external slots first, then runs each op of
-// depth zero through its ATen kernel at the CPU key.  An op of a larger depth
-// runs inside its parent, so the replay does not run it again.  The replay
-// module (replay_module.cpp) calls the three entries of replay_api.h.
+// tensors by value (RegionValues): a slot holds a storage, and each view of
+// that storage is a value of its own.  It binds the external slots first, then
+// runs each op of depth zero through its ATen kernel at the CPU key.  An op of
+// a larger depth runs inside its parent, so the replay does not run it again.
+// The replay module (replay_module.cpp) calls the three entries of
+// replay_api.h.
 //
 // The copy of the region, the plan and its checks hold base types.  The lines
 // that hold a tensor, an operator handle, a schema, a boxed value or the boxed
@@ -1528,13 +1530,17 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace crucible::vessel::replay {
 
-// True when two records describe one layout: the rank, the sizes, the
-// strides, the element type, the device and the layout.
-[[nodiscard]] static bool has_same_layout(crucible::TensorMeta const& now,
-                                          crucible::TensorMeta const& recorded) noexcept {
+// True when two records describe one view of a storage: the rank, the sizes,
+// the strides, the storage offset, the element type, the device, the layout,
+// and the negative and the conjugate bit.  Two tensors of one storage with one
+// view name the same elements, so a kernel reads the same values through each.
+[[nodiscard]] static bool has_same_view(crucible::TensorMeta const& now,
+                                        crucible::TensorMeta const& recorded) noexcept {
     return now.ndim == recorded.ndim && now.sizes == recorded.sizes && now.strides == recorded.strides
-        && now.dtype == recorded.dtype && now.device_type == recorded.device_type
-        && now.device_idx == recorded.device_idx && now.layout == recorded.layout;
+        && now.storage_offset == recorded.storage_offset && now.dtype == recorded.dtype
+        && now.device_type == recorded.device_type && now.device_idx == recorded.device_idx
+        && now.layout == recorded.layout && now.flags.is_neg() == recorded.flags.is_neg()
+        && now.flags.is_conj() == recorded.flags.is_conj();
 }
 
 // Where the value of one argument of a schema comes from in the record.
@@ -1609,10 +1615,11 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
 // each list of an op with two or more lists (the LENGTH scalars of its tail).
 // is_refused is 1 for an op that a copy cannot hold: more inputs, outputs or
 // scalars than a copy holds, a tail that can miss a scalar, or the saturated
-// mark of the lengths.
+// mark of the lengths.  inputs and outputs hold the slot of each tensor.
 struct RecordedOpPod {
     crucible::SchemaHash schema_hash{};
     ::fixy::FixedArray<crucible::TensorMeta, kReplayMaxInputs> input_metas{};
+    ::fixy::FixedArray<crucible::TensorMeta, kReplayMaxOutputs> output_metas{};
     ::fixy::FixedArray<uint32_t, kReplayMaxInputs> inputs{};
     ::fixy::FixedArray<uint8_t, kReplayMaxInputs> external{};
     ::fixy::FixedArray<uint32_t, kReplayMaxOutputs> outputs{};
@@ -1715,6 +1722,11 @@ struct CopiedRegion {
     position = 0;
     for (crucible::SlotId const slot : op.output_slot_ids()) {
         pod.outputs.set(output_index(position), slot.raw());
+        ++position;
+    }
+    position = 0;
+    for (crucible::TensorMeta const& meta : op.output_metas()) {
+        pod.output_metas.set(output_index(position), meta);
         ++position;
     }
     return pod;
@@ -1823,23 +1835,97 @@ struct TensorPlace {
 // storage is the storage of a bound source at the prepare, and an argument
 // has none.
 struct SlotSource {
-    uint32_t slot = 0;
+    // The value of the slot that the tensor is (RegionValues).
+    uint32_t value = 0;
     uint32_t position = 0;
     TensorPlace place{};
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
 };
 
-// The sources of a plan: the first count elements of sources.
+// The value of each input and of each output of one op of depth zero
+// (RegionValues).  A wrapped number has no value.
+struct OpValues {
+    ::fixy::FixedArray<uint32_t, kReplayMaxInputs> inputs{};
+    ::fixy::FixedArray<uint32_t, kReplayMaxOutputs> outputs{};
+};
+
+// The sources of a plan: the first count elements of sources, the values of
+// each op of depth zero, in order, and the count of the values of the region.
 struct BoundSources {
     ::fixy::HeapArray<SlotSource> sources{};
+    ::fixy::HeapArray<OpValues> ops{};
     uint32_t count = 0;
+    uint32_t value_count = 0;
 };
 
 // The place of one tensor argument of an op: its position in the boxed
-// stack, and the slot whose tensor goes there.
+// stack, and the value whose tensor goes there.
 struct TensorBinding {
     uint32_t position = 0;
-    uint32_t slot = 0;
+    uint32_t value = 0;
+};
+
+// The values of a region.  A slot holds a storage, and the ops of a region
+// read and make views of it, such as x and x.t().  A value is one view of the
+// storage of one slot (has_same_view), so the replay keeps one tensor for
+// each value.  Two tensors of one value name the same bytes in the same way,
+// so an op can read either one.  An op that writes in place writes the
+// storage, and each value of the slot then reads the new bytes.  An op that
+// changes the view of its own argument would change the tensor of a value,
+// so the prepare refuses it (keeps_written_views).
+//
+// The values of a slot are a chain through the list, from the newest one on.
+// A find is linear in the values of its slot.
+class RegionValues {
+public:
+    // No value: the end of a chain, and the chain of a slot with no value.
+    static constexpr uint32_t kNoValue = UINT32_MAX;
+
+    // The values of a region of slot_count slots, at most most_values of them.
+    RegionValues(::foundation::effects::Alloc alloc, uint32_t slot_count, uint32_t most_values) noexcept
+        : newest_{::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of_width(slot_count), kNoValue)},
+          values_{::fixy::mint_heap_array(alloc, ::fixy::HeapCount<Value>::of_width(most_values), Value{})} {}
+
+    // The value of a view of the storage of a slot below the slot count, or
+    // none when no value of the slot has the view.
+    [[nodiscard]] ::fixy::Option<uint32_t> find(uint32_t slot, crucible::TensorMeta const& view) const noexcept {
+        uint32_t value = *newest_.get(slot).expect("a slot below the slots of the plan");
+        while (value != kNoValue) {
+            const auto held = values_.get(value).expect("a chain names a value of the list");
+            if (has_same_view(held->view, view)) return ::fixy::some(value);
+            value = held->older;
+        }
+        return ::fixy::none;
+    }
+
+    // Adds the value of a view that find does not give, and gives it.
+    [[nodiscard]] uint32_t add(uint32_t slot, crucible::TensorMeta const& view) noexcept {
+        const uint32_t value = count_;
+        CRUCIBLE_FATAL_INVARIANT(value < values_.size());
+        values_.set(value,
+                    Value{.view = view, .older = *newest_.get(slot).expect("a slot below the slots of the plan")});
+        newest_.set(slot, value);
+        ++count_;
+        return value;
+    }
+
+    [[nodiscard]] uint32_t find_or_add(uint32_t slot, crucible::TensorMeta const& view) noexcept {
+        for (uint32_t const value : find(slot, view))
+            return value;
+        return add(slot, view);
+    }
+
+    [[nodiscard]] uint32_t count() const noexcept { return count_; }
+
+private:
+    struct Value {
+        crucible::TensorMeta view{};
+        uint32_t older = kNoValue;
+    };
+
+    ::fixy::HeapArray<uint32_t> newest_{};
+    ::fixy::HeapArray<Value> values_{};
+    uint32_t count_ = 0;
 };
 
 // ── The decisions of the replay on own data ─────────────────────────────
@@ -1868,7 +1954,7 @@ using ArgumentShapes = ::fixy::FixedList<ArgumentShape, kReplayMaxArguments>;
 
 // The kind of the boxed value of one argument.
 enum class StepKind : uint8_t {
-    // The tensor of slot.
+    // The tensor of the input at index of the op.
     tensor,
     // A wrapped number of the tag tag and the bits value.
     wrapped,
@@ -1880,7 +1966,7 @@ enum class StepKind : uint8_t {
     boolean,
     // A Scalar of the tag tag and the bits value.
     scalar,
-    // A list of length integers, from the scalar at slot on.
+    // A list of length integers, from the scalar at index on.
     integer_list,
 };
 
@@ -1889,7 +1975,7 @@ struct ArgumentStep {
     StepKind kind = StepKind::none;
     uint32_t tag = 0;
     int64_t value = 0;
-    uint32_t slot = 0;
+    uint32_t index = 0;
     uint32_t length = 0;
 };
 using ArgumentSteps = ::fixy::FixedList<ArgumentStep, kReplayMaxArguments>;
@@ -1985,8 +2071,7 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
             || (plan.source == ArgumentSource::OptionalTensor && are_optionals_present)) {
             if (next_input >= input_count) return false;
             if (!is_wrapped_input(pod, next_input)) {
-                append_step(steps,
-                            ArgumentStep{.kind = StepKind::tensor, .slot = pod.inputs.at(input_index(next_input))});
+                append_step(steps, ArgumentStep{.kind = StepKind::tensor, .index = next_input});
                 ++next_input;
                 continue;
             }
@@ -2013,7 +2098,7 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
             for (uint32_t element = 0; element < length; ++element) {
                 if (scalar_tag_at(pod, next_scalar + element) != kTagInt) return false;
             }
-            append_step(steps, ArgumentStep{.kind = StepKind::integer_list, .slot = next_scalar, .length = length});
+            append_step(steps, ArgumentStep{.kind = StepKind::integer_list, .index = next_scalar, .length = length});
             next_scalar += length;
             continue;
         }
@@ -2245,12 +2330,46 @@ template <class RefusalAt>
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// The output slot of each output of an op, in order.
-[[nodiscard]] static ::fixy::FixedList<uint32_t, kReplayMaxOutputs> output_slots_of(RecordedOpPod const& pod) noexcept {
-    ::fixy::FixedList<uint32_t, kReplayMaxOutputs> slots{};
+// The value of each output of an op, in order.
+[[nodiscard]] static ::fixy::FixedList<uint32_t, kReplayMaxOutputs> output_values_of(RecordedOpPod const& pod,
+                                                                                     OpValues const& values) noexcept {
+    ::fixy::FixedList<uint32_t, kReplayMaxOutputs> listed{};
     for (uint32_t position = 0; position < pod.num_outputs; ++position)
-        append_below_cap(slots, pod.outputs.at(output_index(position)));
-    return slots;
+        append_below_cap(listed, values.outputs.at(output_index(position)));
+    return listed;
+}
+
+// True when an output of the op is the value of the input at input: the slot
+// and the view of the two are equal.  Linear in the outputs.
+[[nodiscard]] static bool has_output_of_input(RecordedOpPod const& pod, uint32_t input) noexcept {
+    for (uint32_t position = 0; position < pod.num_outputs; ++position) {
+        if (pod.outputs.at(output_index(position)) == pod.inputs.at(input_index(input))
+            && has_same_view(pod.output_metas.at(output_index(position)), pod.input_metas.at(input_index(input))))
+            return true;
+    }
+    return false;
+}
+
+// True when each argument that the op writes keeps its view.  An op such as
+// t_ or resize_ changes the sizes, the strides or the storage of its own
+// argument.  The tensor of the value would then name other elements, and an op
+// that reads the value later would read them.  The record gives the view of an
+// argument before the op, and the view of the result after it, so a written
+// argument that comes back as a result with an equal view kept it.  An op that
+// writes an argument and does not give it back gives false.  steps holds the
+// step of each argument of shapes, as decode_steps makes them.  Linear in the
+// arguments and the outputs.
+[[nodiscard]] static bool keeps_written_views(RecordedOpPod const& pod, ::fixy::View<ArgumentShape const> shapes,
+                                              ArgumentSteps const& steps) noexcept {
+    uint32_t argument = 0;
+    for (ArgumentStep const& step : steps.view()) {
+        const bool is_written = shapes.get(argument).expect("each argument has one step")->is_written;
+        if (is_written && step.kind == StepKind::tensor && !has_output_of_input(pod, step.index)) return false;
+        ++argument;
+    }
+    return true;
+}
+
 }
 
 // The own part of the place of a tensor of a supported kind: the rank, the
@@ -2284,38 +2403,58 @@ struct CallTensorFacts {
     bool is_described = false;
 };
 
-// The source of each external slot at its first read, into out, and DONE.
-// The source is the one tensor of the call whose storage is the storage that
-// the last followed forward bound to the slot (Vigil::read_external_data).
-// No such tensor gives BINDING, and two give AMBIGUOUS, such as a buffer that
-// views a parameter.  A slot that an op writes before its read needs no
-// source.  Each argument of the call must be a source.  live_key_of gives the
-// key of the address that the Vigil gives for a slot, storage_at the storage
-// key of the tensor at a position of the call, and facts_at its facts.  The
-// call holds n_bound parameters and buffers, then its arguments, n_tensors in
-// all.  Linear in the inputs of the ops times the tensors of the call.
+// The value of each input and each output of the ops, and the source of each
+// value that no op makes, into out, and DONE.
+//
+// An input is the value that an op of depth zero before it read or made with
+// the slot and the view of the input (RegionValues).  An input with no such
+// value needs a source: the one tensor of the call whose storage is the
+// storage that the last followed forward bound to the slot
+// (Vigil::read_external_data), and whose view is the view of the input.  No
+// such tensor gives BINDING, such as a view that an op made below depth zero
+// or outside of the record.  Two tensors of the storage give AMBIGUOUS, such
+// as a buffer that views a parameter.  Each argument of the call must be a
+// source.  live_key_of gives the key of the address that the Vigil gives for a
+// slot, storage_at the storage key of the tensor at a position of the call,
+// and facts_at its facts.  The call holds n_bound parameters and buffers, then
+// its arguments, n_tensors in all.  Linear in the inputs of the ops times the
+// tensors of the call and the views of one slot.
 template <class LiveKeyOf, class StorageAt, class FactsAt>
 [[nodiscard]] static uint32_t bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tensors,
                                                 crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
                                                 ::foundation::effects::Alloc alloc, BoundSources& out,
                                                 LiveKeyOf&& live_key_of, StorageAt&& storage_at, FactsAt&& facts_at) {
     uint32_t input_total = 0;
-    for (RecordedOpPod const& pod : region.ops)
+    uint32_t output_total = 0;
+    for (RecordedOpPod const& pod : region.ops) {
         input_total += pod.num_inputs;
+        output_total += pod.num_outputs;
+    }
     BoundSources bound{
         .sources = ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<SlotSource>::of_width(input_total), SlotSource{}),
-        .count = 0};
-    ::fixy::HeapArray<uint8_t> is_held =
-        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(region.slot_count), uint8_t{0});
+        .ops = ::fixy::mint_heap_array(
+            alloc, ::fixy::HeapCount<OpValues>::expect_fits(region.ops.size(), "the values of the ops fit a layout"),
+            OpValues{}),
+        .count = 0,
+        .value_count = 0};
+    RegionValues values{alloc, region.slot_count, input_total + output_total};
     const uint32_t n_args = n_tensors - n_bound;
     ::fixy::HeapArray<uint8_t> is_arg_used =
         ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint8_t>::of_width(n_args), uint8_t{0});
+    std::size_t op_index = 0;
     for (RecordedOpPod const& pod : region.ops) {
+        OpValues op_values{};
         for (uint32_t position = 0; position < pod.num_inputs; ++position) {
             // A wrapped number has no slot: the kernel holds its value.
             if (is_wrapped_input(pod, position)) continue;
             const uint32_t slot = pod.inputs.at(input_index(position));
-            if (is_marked(is_held, slot)) continue;
+            crucible::TensorMeta const view = pod.input_metas.at(input_index(position));
+            const ::fixy::Option<uint32_t> known = values.find(slot, view);
+            if (known.is_some()) {
+                for (uint32_t const value : known)
+                    op_values.inputs.set(input_index(position), value);
+                continue;
+            }
             if (pod.external.at(input_index(position)) == 0) return CRUCIBLE_REPLAY_BINDING;
             CRUCIBLE_LET_ELSE(live, vigil.read_external_data(fg, crucible::SlotId{slot}),
                               uint32_t{CRUCIBLE_REPLAY_BINDING});
@@ -2333,25 +2472,30 @@ template <class LiveKeyOf, class StorageAt, class FactsAt>
             if (matches == 0) return CRUCIBLE_REPLAY_BINDING;
             if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
             const CallTensorFacts facts = facts_at(found);
-            if (!facts.is_described || !has_same_layout(facts.layout, pod.input_metas.at(input_index(position))))
-                return CRUCIBLE_REPLAY_BINDING;
+            if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < n_bound;
             if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
+            const uint32_t value = values.add(slot, view);
+            op_values.inputs.set(input_index(position), value);
             bound.sources.set(bound.count,
-                              SlotSource{.slot = slot,
+                              SlotSource{.value = value,
                                          .position = found,
                                          .place = facts.place,
                                          .storage = is_bound ? ::fixy::Option<::fixy::AddressKey>::some(live_key)
                                                              : ::fixy::Option<::fixy::AddressKey>{::fixy::none}});
             ++bound.count;
-            is_held.set(slot, uint8_t{1});
         }
         for (uint32_t position = 0; position < pod.num_outputs; ++position)
-            is_held.set(pod.outputs.at(output_index(position)), uint8_t{1});
+            op_values.outputs.set(output_index(position),
+                                  values.find_or_add(pod.outputs.at(output_index(position)),
+                                                     pod.output_metas.at(output_index(position))));
+        bound.ops.set(op_index, op_values);
+        ++op_index;
     }
     for (uint8_t const is_used : is_arg_used) {
         if (is_used == 0) return CRUCIBLE_REPLAY_BINDING;
     }
+    bound.value_count = values.count();
     out = std::move(bound);
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -2581,7 +2725,7 @@ struct DispatchState {
         case StepKind::integer_list: {
             c10::List<int64_t> elements;
             for (uint32_t element = 0; element < step.length; ++element)
-                elements.push_back(pod.scalars.at(scalar_index(step.slot + element)));
+                elements.push_back(pod.scalars.at(scalar_index(step.index + element)));
             return c10::IValue{std::move(elements)};
         }
         case StepKind::tensor:
@@ -2594,8 +2738,8 @@ struct DispatchState {
 // The kernel of one op of depth zero: its operator handle, the boxed
 // arguments built one time for a plan, with each scalar argument in its place
 // and an empty value in the place of each tensor argument, the place of each
-// tensor argument, and the slot of each output.  A call copies the stack and
-// puts the tensor of each slot in its place.  An operator handle has no
+// tensor argument, and the value of each output.  A call copies the stack and
+// puts the tensor of each value in its place.  An operator handle has no
 // empty value, so the handle has no initializer: build_kernels gives it.
 struct OpCall {
     c10::OperatorHandle handle;
@@ -2604,9 +2748,9 @@ struct OpCall {
     ::fixy::FixedList<uint32_t, kReplayMaxOutputs> outputs{};
 };
 
-// The kernels of a plan.  table holds the tensor of each slot during one
-// call, and stack the boxed arguments of the op that runs.  Between two
-// calls they hold no tensor.
+// The kernels of a plan.  table holds the tensor of each value (RegionValues)
+// during one call, and stack the boxed arguments of the op that runs.
+// Between two calls they hold no tensor.
 struct ReplayKernels {
     ::fixy::HeapArray<OpCall> calls{};
     std::vector<at::Tensor> table{};
@@ -2617,9 +2761,20 @@ struct ReplayKernels {
     std::vector<at::Tensor> bound{};
 };
 
+// True when the schema returns count tensors and no other value.  A list of
+// one tensor is one output in the record and no tensor in the boxed stack, so
+// it gives false.  Linear in the returns.
+[[nodiscard]] static bool returns_tensors(c10::FunctionSchema const& schema, uint32_t count) {
+    for (c10::Argument const& returned : schema.returns()) {
+        if (returned.real_type()->kind() != c10::TypeKind::TensorType) return false;
+    }
+    return schema.returns().size() == count;
+}
+
 // DONE when each op names an operator of the dispatcher whose schema takes
-// the records of the op, else ARGUMENT_KIND.  Linear in the ops and the
-// arguments of each.
+// the records of the op, returns its outputs as tensors, and keeps the view of
+// each argument that it writes, else ARGUMENT_KIND.  Linear in the ops and
+// the arguments of each.
 [[nodiscard]] static uint32_t check_calls(CopiedRegion const& region) {
     for (RecordedOpPod const& pod : region.ops) {
         const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
@@ -2628,7 +2783,8 @@ struct ReplayKernels {
         ArgumentShapes shapes{};
         ArgumentSteps steps{};
         const bool is_complete = read_shapes(schema, shapes) && decode_steps(pod, shapes.view(), steps);
-        if (!is_complete || schema.returns().size() != pod.num_outputs) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+        if (!is_complete || !returns_tensors(schema, pod.num_outputs) || !keeps_written_views(pod, shapes.view(), steps))
+            return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -2673,36 +2829,38 @@ struct ReplayKernels {
                                  [](RecordedOpPod const& pod, OpDepth depth) { return refusal_of_op(pod, depth); });
 }
 
-// The kernels of the ops of a region that check_calls took, and an empty
-// table of its slots.  Linear in the ops, the arguments of each and the
-// slots.
-[[nodiscard]] static ReplayKernels build_kernels(CopiedRegion const& region, ::foundation::effects::Alloc alloc) {
+// The kernels of the ops of a region that check_calls took, with the values
+// that bind_sources gave them, and an empty table of the values.  Linear in
+// the ops, the arguments of each and the values.
+[[nodiscard]] static ReplayKernels build_kernels(CopiedRegion const& region, BoundSources const& sources,
+                                                 ::foundation::effects::Alloc alloc) {
     ::fixy::HeapArray<RecordedOpPod> const& ops = region.ops;
     ReplayKernels kernels{};
     kernels.calls = ::fixy::mint_heap_array_with<OpCall>(
         alloc, ::fixy::HeapCount<OpCall>::expect_fits(ops.size(), "the calls of the ops of a region fit a layout"),
-        [&ops](std::size_t index) noexcept {
+        [&ops, &sources](std::size_t index) noexcept {
             RecordedOpPod const& pod = *ops.get(index).expect("an op of the region");
+            OpValues const& values = *sources.ops.get(index).expect("each op of the region has its values");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
-            OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = output_slots_of(pod)};
+            OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = output_values_of(pod, values)};
             ArgumentShapes shapes{};
             ArgumentSteps steps{};
             const bool is_built = read_shapes(call.handle.schema(), shapes) && decode_steps(pod, shapes.view(), steps);
             CRUCIBLE_FATAL_INVARIANT(is_built);
             // A tensor takes an empty value in the stack, and the binding of
-            // its slot puts the tensor of each call there.
+            // its value puts the tensor of each call there.
             for (ArgumentStep const& step : steps.view()) {
                 if (step.kind == StepKind::tensor)
                     append_below_cap(call.tensors,
                                      TensorBinding{.position = ::fixy::narrow<uint32_t>(call.stack.size())
                                                                    .expect("a stack of the arguments of one op"),
-                                                   .slot = step.slot});
+                                                   .value = values.inputs.at(input_index(step.index))});
                 call.stack.push_back(boxed_value_of(pod, step));
             }
             return call;
         });
-    kernels.table.resize(region.slot_count);
+    kernels.table.resize(sources.value_count);
     return kernels;
 }
 
@@ -2726,13 +2884,13 @@ struct ReplayKernels {
                 bound.reset();
             return false;
         }
-        kernels.table[source.slot] = tensor;
+        kernels.table[source.value] = tensor;
     }
     return true;
 }
 
-// The slot of no result: past each slot of a plan.
-inline constexpr uint32_t kNoResultSlot = UINT32_MAX;
+// The value of no result: past each value of a plan.
+inline constexpr uint32_t kNoResultValue = UINT32_MAX;
 
 // The ops of a plan, at the CPU key, with the Crucible key excluded, so no
 // op of the replay reaches the Vigil.  The table takes the tensor of each
@@ -2740,37 +2898,36 @@ inline constexpr uint32_t kNoResultSlot = UINT32_MAX;
 // prepare gives BINDING with no op run.  result takes the first output of the
 // last op, a tensor that the replay made.  The table and the stack drop each
 // tensor at the end, so the plan holds none between two calls.  An error of
-// PyTorch leaves them full, and the caller drops the plan.  The prepare
-// checked each slot against the size of the table.  Linear in the sources,
-// the ops and the arguments of each.
+// PyTorch leaves them full, and the caller drops the plan.  The table holds
+// one tensor for each value of the plan, so a view and its base are two
+// tensors of one storage, and an op that writes in place writes the bytes of
+// both.  Linear in the sources, the ops and the arguments of each.
 [[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
                                           CallTensors const& tensors, at::Tensor& result) {
     if (!bind_call_sources(kernels, sources, tensors)) return CRUCIBLE_REPLAY_BINDING;
     const c10::impl::ExcludeDispatchKeyGuard no_crucible{c10::DispatchKey::Crucible};
     const c10::DispatchKeySet cpu{c10::DispatchKey::CPU};
-    ::fixy::Option<uint32_t> last_slot{::fixy::none};
+    ::fixy::Option<uint32_t> last_value{::fixy::none};
     for (OpCall const& call : kernels.calls) {
         kernels.stack = call.stack;
         for (TensorBinding const& binding : call.tensors.view())
-            kernels.stack[binding.position] = kernels.table[binding.slot];
+            kernels.stack[binding.position] = kernels.table[binding.value];
         call.handle.redispatchBoxed(cpu, &kernels.stack);
-        last_slot = ::fixy::none;
+        last_value = ::fixy::none;
         uint32_t position = 0;
-        for (uint32_t const slot : call.outputs.view()) {
-            if (kernels.stack[position].isTensor()) {
-                kernels.table[slot] = kernels.stack[position].toTensor();
-                if (position == 0) last_slot = ::fixy::some(slot);
-            }
+        for (uint32_t const value : call.outputs.view()) {
+            kernels.table[value] = kernels.stack[position].toTensor();
+            if (position == 0) last_value = ::fixy::some(value);
             ++position;
         }
     }
     kernels.stack.clear();
     // The result leaves the table one time, after the ops: the exchange moves
-    // the tensor out and leaves an empty tensor in its slot, with no copy.
+    // the tensor out and leaves an empty tensor in its place, with no copy.
     uint32_t outcome = CRUCIBLE_REPLAY_OUTPUT;
-    const uint32_t result_slot = std::move(last_slot).value_or(kNoResultSlot);
-    if (result_slot != kNoResultSlot && kernels.table[result_slot].defined()) {
-        result = std::exchange(kernels.table[result_slot], at::Tensor{});
+    const uint32_t result_value = std::move(last_value).value_or(kNoResultValue);
+    if (result_value != kNoResultValue && kernels.table[result_value].defined()) {
+        result = std::exchange(kernels.table[result_value], at::Tensor{});
         outcome = CRUCIBLE_REPLAY_DONE;
     }
     for (at::Tensor& held : kernels.table)
@@ -2832,14 +2989,10 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (index < replay_plans.size()) replay_plans.set(index, ::fixy::Option<ReplayPlan>{::fixy::none});
 }
 
-// The source of each external slot at its first read, into out, and DONE.
-// The source is the one tensor of the call whose storage is the storage that
-// the last followed forward bound to the slot (Vigil::read_external_data).
-// No such tensor gives BINDING, and two give AMBIGUOUS, such as a buffer that
-// views a parameter.  A slot that an op writes before its read needs no
-// source.  bind_sources_with decides, and this function reads the tensors of
-// the call for it.  Linear in the inputs of the ops times the tensors of the
-// call.
+// The values of the ops of a region and the sources of the values that no op
+// makes, into out, and DONE.  bind_sources_with decides, and this function
+// reads the tensors of the call for it.  Linear in the inputs of the ops
+// times the tensors of the call.
 [[nodiscard]] static uint32_t bind_sources(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            BoundSources& out) {
@@ -2874,7 +3027,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (sources != CRUCIBLE_REPLAY_DONE) return sources;
     plan.n_bound = block.n_bound();
     plan.n_args = block.n_tensors() - block.n_bound();
-    plan.kernels = build_kernels(region, alloc);
+    plan.kernels = build_kernels(region, plan.sources, alloc);
     plan.state = read_dispatch_state();
     return CRUCIBLE_REPLAY_DONE;
 }
