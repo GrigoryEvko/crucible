@@ -15,6 +15,8 @@
 //                       the kernel in an instruction of a program
 //   mint_bpf_raw_tracepoint_link(ctx, program)   the attach of a tracing
 //                       program to its raw tracepoint (BPF_RAW_TRACEPOINT_OPEN)
+//   attach_bpf_program(ctx, program, event)   the attach of a program to a perf
+//                       event of fixy/os/PerfEvent.h, which then holds it
 //   lookup_bpf_map, update_bpf_map          the read and the write of one
 //                       entry of a typed map
 //   update_bpf_map_bytes                    the write of one entry of a map
@@ -64,6 +66,7 @@
 #include <fixy/os/Fd.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
+#include <fixy/os/PerfEvent.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -224,6 +227,10 @@ inline constexpr std::uint8_t kNamesMapByte = 6;  // BPF_PSEUDO_MAP_IDX_VALUE
 inline constexpr std::uint8_t kCall = 0x85;  // BPF_JMP | BPF_CALL
 inline constexpr std::uint8_t kNamesKernelFunction = 2;  // BPF_PSEUDO_KFUNC_CALL
 
+// PERF_EVENT_IOC_SET_BPF of <linux/perf_event.h>, whose argument is the number
+// of the descriptor of a program.
+inline constexpr std::uint32_t kSetProgramOfEvent = 0x40042408;
+
 // The part of union bpf_attr of BPF_MAP_CREATE that the door fills.
 struct MapCreateAttributes final {
     std::uint32_t map_type = 0;
@@ -330,6 +337,11 @@ make_object_(CallKey key, std::uint32_t command, ::foundation::core::View<std::b
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
 issue_command_(CallKey key, std::uint32_t command, ::foundation::core::View<std::byte const> attributes) noexcept;
 
+// Gives the program of the descriptor program to event.
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+attach_to_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ioctl> key, ::foundation::os::OpenNumber event,
+                 std::uint32_t program) noexcept;
+
 // The address of the first byte of a run, as the kernel reads it in an
 // attribute word.
 [[nodiscard]] std::uint64_t address_of_bytes_(::foundation::core::View<std::byte const> bytes) noexcept;
@@ -380,6 +392,16 @@ concept CtxFitsBpfLoad = CtxFitsBpfCall<Ctx> && (Capacity >= kMinimumLogBytes) &
 // holds the right attach.
 template <typename Ctx, ::fixy::os::RightSet Rights>
 concept CtxFitsBpfAttach = CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::attach>;
+
+// The gate of an attach to a perf event.  The attach is an ioctl of the event,
+// which the catalog puts in the file family, and that family lifts to IO and
+// Block.  The borrow of the event holds the right to it.
+using bpf_event_attach_row_t = eff::lift_row_t<::fixy::atom::syscall::per<::fixy::atom::syscall::SyscallId::ioctl>>;
+
+template <typename Ctx, ::fixy::os::RightSet ProgramRights, ::fixy::os::RightSet EventRights>
+concept CtxFitsBpfEventAttach = eff::IsCtx<Ctx> && eff::CtxAdmits<Ctx, bpf_event_attach_row_t>
+                             && ::fixy::os::HoldsRights<ProgramRights, ::fixy::os::RightSet::attach>
+                             && ::fixy::os::HoldsRights<EventRights, ::fixy::os::RightSet::ioctl_perf>;
 
 // The rights of each object (the kinds and rights).
 inline constexpr ::fixy::os::RightSet map_rights =
@@ -906,6 +928,23 @@ mint_bpf_raw_tracepoint_link(Ctx const& ctx, ProgramRef<Rights> program) noexcep
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
     return MakeDoor_<::fixy::os::kind::BpfLink, ::fixy::os::RightSet::none>::make(key, detail::kRawTracepointOpen,
                                                                                   detail::bytes_of_(attributes));
+}
+
+// Attaches a program to a perf event.  A tracepoint program takes the event of
+// a tracepoint, and a perf_event program takes an event with a period, whose
+// samples run it.  The kernel gives einval for a program of another type, and
+// eexist for an event with a period that has a program.  The event holds the
+// program, so the end of the event ends the attach, and the handle of the
+// program can end before.
+template <eff::IsCtx Ctx, ::fixy::os::RightSet ProgramRights, ::fixy::os::RightSet EventRights>
+    requires CtxFitsBpfEventAttach<Ctx, ProgramRights, EventRights>
+[[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
+attach_bpf_program(Ctx const& ctx, ProgramRef<ProgramRights> program,
+                   ::fixy::perf::PerfEventRef<EventRights> event) noexcept {
+    CRUCIBLE_TRY(program_word, detail::descriptor_word_(program));
+    CRUCIBLE_TRY(event_number, ::fixy::os::detail::HandleDoor::number_of(event));
+    return detail::attach_to_event_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::ioctl>(ctx), event_number,
+                                    program_word);
 }
 
 namespace detail {

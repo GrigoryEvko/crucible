@@ -325,7 +325,9 @@ that the axis does not apply to the row.
 | `mint_test_signal_key` | `include/fixy/os/SignalTesting.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_thread_name` | `include/fixy/os/ThreadName.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_timing_sink` | `include/fixy/os/TimingSink.h` | Y | - | Y | Y | token | · | HS14: 5 |
+| `mint_tracepoint_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_tsc_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
+| `mint_typed_bpf_map_ref` | `include/fixy/os/BpfTypedMap.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_untyped_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_verity_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 
@@ -502,4 +504,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 252 | 102 | 146 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 254 | 103 | 147 | 4 | 0 | 0 |

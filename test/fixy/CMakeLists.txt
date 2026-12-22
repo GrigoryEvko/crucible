@@ -9412,6 +9412,12 @@ fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_ctx_lacks_block
 fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_without_attach
   "no matching function for call"
   "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::attach>.")
+fixy_neg_compile_test(neg_os_bpf_attach_to_an_event_of_a_reader
+  "no matching function for call to .attach_bpf_program"
+  "required for the satisfaction of .HoldsRights<EventRights, fixy::os::RightSet::ioctl_perf>. .with EventRights = fixy::os::RightSet::read.")
+fixy_neg_compile_test(neg_os_bpf_attach_to_an_event_ctx_lacks_block
+  "no matching function for call to .attach_bpf_program"
+  "required for the satisfaction of .CtxFitsBpfEventAttach<Ctx, ProgramRights, EventRights>.")
 fixy_neg_compile_test(neg_os_bpf_lookup_with_a_key_of_another_type
   "no matching function for call"
   "deduced conflicting types for parameter .const Key.")
@@ -9455,6 +9461,16 @@ fixy_neg_compile_test(neg_os_perf_event_ctx_lacks_block
 fixy_neg_compile_test(neg_os_perf_event_ctx_lacks_io
   "no matching function for call"
   "mint_perf_event\\(\\{anonymous\\}::BlockOnlyCtx&, const fixy::perf::Event&, fixy::perf::SamplePeriod, fixy::process::ProcessId\\)")
+# The event of a tracepoint has the same gate, and it has no count to read.
+fixy_neg_compile_test(neg_os_tracepoint_event_ctx_lacks_block
+  "no matching function for call"
+  "mint_tracepoint_event\\(\\{anonymous\\}::IoOnlyCtx&, fixy::perf::TracepointId\\)")
+fixy_neg_compile_test(neg_os_tracepoint_event_ctx_lacks_io
+  "no matching function for call"
+  "mint_tracepoint_event\\(\\{anonymous\\}::BlockOnlyCtx&, fixy::perf::TracepointId\\)")
+fixy_neg_compile_test(neg_os_tracepoint_event_has_no_count
+  "no matching function for call to .read_count"
+  "required for the satisfaction of .HoldsRights<Rights, fixy::os::RightSet::read>. .with Rights = fixy::os::RightSet::ioctl_perf.")
 # The read of a count needs a context that admits the row of a read.
 fixy_neg_compile_test(neg_os_perf_event_read_count_ctx_lacks_block
   "no matching function for call"

@@ -2514,6 +2514,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::perf::PmuTypeTag, "the tag of the id of a PMU type: it holds no value and makes no claim"},
     {^^::fixy::perf::EventConfigTag,
      "the tag of the id of the config of an event: it holds no value and makes no claim"},
+    {^^::fixy::perf::TracepointTag, "the tag of the id of a tracepoint: it holds no value and makes no claim"},
     {^^::fixy::perf::Task, kPayload},
     {^^::fixy::bpf::BpfDoor, kDescriptorDoor},
     {^^::fixy::bpf::MakeDoor_, kDescriptorDoor},

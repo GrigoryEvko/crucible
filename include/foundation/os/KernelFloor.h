@@ -633,7 +633,8 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {4, 17, 0},
                              .need = FlagNeed::fallback,
                              .word = "BPF_PROG_TYPE_TRACEPOINT, BPF_PROG_TYPE_PERF_EVENT, BPF_PROG_TYPE_XDP, "
-                                     "BPF_PROG_TYPE_SCHED_CLS, BPF_PROG_TYPE_SOCK_OPS, BPF_PROG_TYPE_SK_MSG",
+                                     "BPF_PROG_TYPE_SCHED_CLS, BPF_PROG_TYPE_SOCK_OPS, BPF_PROG_TYPE_SK_MSG, "
+                                     "PERF_EVENT_IOC_SET_BPF",
                              .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
                                          "unavailable."};
         case KernelFlag::bpf_tracing_program:

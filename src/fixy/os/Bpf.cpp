@@ -62,6 +62,15 @@ core::Result<core::Unit, os::Errno> issue_command_(CallKey key, std::uint32_t co
         .map([](std::uint64_t) noexcept { return core::Unit{}; });
 }
 
+core::Result<core::Unit, os::Errno> attach_to_event_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::ioctl> key,
+                                                     os::OpenNumber event, std::uint32_t program) noexcept {
+    auto const call = ::fixy::granted_call(key);
+    int const descriptor = event.raw();
+    return os::result_of_restarted(
+               [call, descriptor, program] { return os::raw_syscall(call, descriptor, kSetProgramOfEvent, program); })
+        .map([](std::uint64_t) noexcept { return core::Unit{}; });
+}
+
 std::uint64_t address_of_bytes_(core::View<std::byte const> bytes) noexcept { return address_word(bytes); }
 
 std::uint64_t address_of_room_(core::View<char> room) noexcept { return address_word(room); }

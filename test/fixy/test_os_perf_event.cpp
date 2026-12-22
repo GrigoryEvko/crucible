@@ -53,6 +53,7 @@ using Errno = foundation::os::Errno;
 // The words of the door are the words of the kernel header.
 static_assert(perf::detail::kTypeHardware == PERF_TYPE_HARDWARE);
 static_assert(perf::detail::kTypeSoftware == PERF_TYPE_SOFTWARE);
+static_assert(perf::detail::kTypeTracepoint == PERF_TYPE_TRACEPOINT);
 static_assert(perf::detail::kTypeHardwareCache == PERF_TYPE_HW_CACHE);
 static_assert(perf::detail::kCacheOperationRead == PERF_COUNT_HW_CACHE_OP_READ);
 static_assert(perf::detail::kCacheResultMiss == PERF_COUNT_HW_CACHE_RESULT_MISS);
@@ -80,6 +81,12 @@ static_assert(offsetof(perf::detail::EventAttributes, read_format) == offsetof(:
 static_assert(offsetof(perf::detail::EventAttributes, wakeup_events) == offsetof(::perf_event_attr, wakeup_events));
 static_assert(offsetof(perf::detail::EventAttributes, breakpoint_type) == offsetof(::perf_event_attr, bp_type));
 static_assert(offsetof(perf::detail::EventAttributes, config1) == offsetof(::perf_event_attr, config1));
+
+// The attributes of the event of a tracepoint hold its number and no sample.
+inline constexpr perf::detail::EventAttributes kTracepointAttributes =
+    perf::detail::tracepoint_attributes(perf::TracepointId{314});
+static_assert(kTracepointAttributes.type == PERF_TYPE_TRACEPOINT && kTracepointAttributes.config == 314);
+static_assert(kTracepointAttributes.sample_period == 0 && kTracepointAttributes.flags == 0);
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ORACLE[kernel-header-library]: the kernel header and the C library are the models of the perf event door")
 // The bytes of the attributes of the door are the first bytes of a kernel
@@ -259,6 +266,24 @@ constexpr std::uint64_t kChildSteps = 10000000;
             });
 }
 
+// No tracepoint of a kernel has the largest number, so each host refuses the
+// event: einval where the process can trace, and eacces or eperm where it
+// cannot.
+[[nodiscard]] int check_refusal_of_an_unknown_tracepoint() noexcept {
+    IoBlockCtx ctx{eff::testing::test()};
+    return perf::mint_tracepoint_event(ctx, perf::TracepointId{0x7FFFFFFFU})
+        .match(
+            [](fixy::Linear<perf::TracepointEventHandle> opened) -> int {
+                perf::TracepointEventHandle const event = std::move(opened).consume();
+                return 61;
+            },
+            [](Errno error) -> int {
+                bool const is_expected =
+                    error == Errno::einval || error == Errno::eacces || error == Errno::eperm || error == Errno::enosys;
+                return is_expected ? 0 : 62;
+            });
+}
+
 }  // namespace
 
 int main() {
@@ -269,6 +294,7 @@ int main() {
     if (failed == 0) failed = check_children();
     if (failed == 0) failed = check_read_of_a_closed_handle();
     if (failed == 0) failed = check_refusal_of_an_unknown_type();
+    if (failed == 0) failed = check_refusal_of_an_unknown_tracepoint();
     if (failed != 0) {
         fixy::report(fixy::Sink::Err, "test_os_perf_event: check {} failed\n", failed);
         return failed;

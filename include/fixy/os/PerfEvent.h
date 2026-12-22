@@ -3,6 +3,9 @@
 // The perf event door of fixy: the open of one event of the perf events of
 // the kernel (perf_event_open), and the read of the count of an event.
 //
+// mint_tracepoint_event opens the event of a tracepoint, which takes a BPF
+// program and has no count to read.
+//
 // mint_perf_event opens one event of the user space of one task, on each CPU
 // that runs the task.  A Task can include the children that the task starts
 // after the open, and the count then sums them.  An event with a period takes a sample at each period
@@ -71,6 +74,11 @@ enum class Children : std::uint32_t {
     included = 1,
 };
 
+// The number of a tracepoint in the running kernel, which the file
+// events/CATEGORY/NAME/id of tracefs holds.
+struct TracepointTag final {};
+using TracepointId = ::foundation::core::Id<TracepointTag, std::uint32_t>;
+
 // The task that an event follows: one thread, and its later children when
 // children is included.  The kernel reads the id of a process as the id of
 // its first thread, so the event of a ProcessId follows the first thread and
@@ -114,6 +122,7 @@ namespace detail {
 // door compares each word with the word of the kernel header.
 inline constexpr std::uint32_t kTypeHardware = 0;  // PERF_TYPE_HARDWARE
 inline constexpr std::uint32_t kTypeSoftware = 1;  // PERF_TYPE_SOFTWARE
+inline constexpr std::uint32_t kTypeTracepoint = 2;  // PERF_TYPE_TRACEPOINT
 inline constexpr std::uint32_t kTypeHardwareCache = 3;  // PERF_TYPE_HW_CACHE
 inline constexpr std::uint64_t kCacheOperationRead = 0;  // PERF_COUNT_HW_CACHE_OP_READ
 inline constexpr std::uint64_t kCacheResultMiss = 1;  // PERF_COUNT_HW_CACHE_RESULT_MISS
@@ -155,6 +164,18 @@ struct EventAttributes final {
         .flags = kExcludeKernel | kExcludeHypervisor | inherit,
     };
 }
+
+// The attributes of the event of tracepoint, with no sample.
+[[nodiscard]] constexpr EventAttributes tracepoint_attributes(TracepointId tracepoint) noexcept {
+    return EventAttributes{.type = kTypeTracepoint, .config = tracepoint.raw()};
+}
+
+// Opens the event of attributes for each task on the CPU 0, with no group and
+// with PERF_FLAG_FD_CLOEXEC, and gives the descriptor.  A call of the door file.
+// PerfEventDoor is the one caller that keeps the descriptor.
+[[nodiscard]] ::foundation::core::Result<int, ::foundation::os::Errno>
+open_event_of_each_task_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key,
+                         EventAttributes const& attributes) noexcept;
 
 // Opens the event of attributes for the task with the id task on each CPU,
 // with no group and with PERF_FLAG_FD_CLOEXEC, and gives the descriptor.  A
@@ -208,22 +229,47 @@ using PerfEventHandle = ::fixy::os::Handle<::fixy::os::kind::PerfEvent, perf_eve
 template <::fixy::os::RightSet Rights>
 using PerfEventRef = ::fixy::os::HandleRef<::fixy::os::kind::PerfEvent, Rights>;
 
+// The rights and the handle of the event of a tracepoint.  Its count is the
+// count of one CPU, which no reader wants, so the handle holds no read.
+inline constexpr ::fixy::os::RightSet tracepoint_event_rights = ::fixy::os::RightSet::ioctl_perf;
+using TracepointEventHandle = ::fixy::os::Handle<::fixy::os::kind::PerfEvent, tracepoint_event_rights>;
+
 // Declared here and defined below PerfEventDoor, because PerfEventDoor names
-// it as its friend, and a friend must already have been declared.
+// each as its friend, and a friend must already have been declared.
 template <eff::IsCtx Ctx>
     requires CtxFitsPerfEventMint<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>
 mint_perf_event(Ctx const&, Event event, SamplePeriod period, Task task) noexcept;
 
-// The door to perf_event_open.  No object of it exists.  Its member is
-// private, and its one friend is mint_perf_event.  A Handle befriends this
-// class, so the handle of an event comes only from mint_perf_event, after
-// its gate.
+template <eff::IsCtx Ctx>
+    requires CtxFitsPerfEventMint<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<TracepointEventHandle>, ::foundation::os::Errno>
+mint_tracepoint_event(Ctx const&, TracepointId tracepoint) noexcept;
+
+// The door to perf_event_open.  No object of it exists.  Its members are
+// private, and its friends are the two mints.  A Handle befriends this class,
+// so the handle of an event comes only from a mint, after its gate.
 class PerfEventDoor final : ::foundation::NoObject<PerfEventDoor> {
     template <eff::IsCtx FriendCtx>
         requires CtxFitsPerfEventMint<FriendCtx>
     friend auto mint_perf_event(FriendCtx const&, Event, SamplePeriod, Task) noexcept
         -> ::foundation::core::Result<Linear<PerfEventHandle>, ::foundation::os::Errno>;
+
+    template <eff::IsCtx FriendCtx>
+        requires CtxFitsPerfEventMint<FriendCtx>
+    friend auto mint_tracepoint_event(FriendCtx const&, TracepointId) noexcept
+        -> ::foundation::core::Result<Linear<TracepointEventHandle>, ::foundation::os::Errno>;
+
+    // Returns the error of the kernel on failure and no handle.
+    [[nodiscard]] static ::foundation::core::Result<TracepointEventHandle, ::foundation::os::Errno>
+    open_tracepoint_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::perf_event_open> key,
+                     TracepointId tracepoint) noexcept {
+        return ::fixy::fs::detail::OpenedDescriptorDoor::admit<::fixy::fs::OpenedType::of_call>(
+            detail::open_event_of_each_task_(key, detail::tracepoint_attributes(tracepoint)),
+            [](::fixy::fs::OpenedDescriptor<::fixy::fs::OpenedType::of_call> descriptor) noexcept {
+                return TracepointEventHandle{std::move(descriptor)};
+            });
+    }
 
     // Returns the error of the kernel on failure and no handle.
     [[nodiscard]] static ::foundation::core::Result<PerfEventHandle, ::foundation::os::Errno>
@@ -251,6 +297,22 @@ mint_perf_event(Ctx const& ctx, Event event, SamplePeriod period, Task task) noe
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::perf_event_open>(ctx);
     return PerfEventDoor::open_(key, event, period, task).map([](PerfEventHandle handle) noexcept {
         return mint_linear<PerfEventHandle>(std::move(handle));
+    });
+}
+
+// Opens the event of tracepoint, to which a BPF program attaches
+// (attach_bpf_program of fixy/os/Bpf.h).  The kernel runs the program at each
+// event of the tracepoint, for each task and on each CPU, although the event
+// names the CPU 0.  The error of the kernel tells why an open failed: einval for
+// a number of no tracepoint, eacces or eperm for a process that cannot trace,
+// and enodev for a host whose CPU 0 is offline.
+template <eff::IsCtx Ctx>
+    requires CtxFitsPerfEventMint<Ctx>
+[[nodiscard]] inline ::foundation::core::Result<Linear<TracepointEventHandle>, ::foundation::os::Errno>
+mint_tracepoint_event(Ctx const& ctx, TracepointId tracepoint) noexcept {
+    auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::perf_event_open>(ctx);
+    return PerfEventDoor::open_tracepoint_(key, tracepoint).map([](TracepointEventHandle handle) noexcept {
+        return mint_linear<TracepointEventHandle>(std::move(handle));
     });
 }
 

@@ -5,19 +5,23 @@
 // file compares each word and each offset with the kernel header, and it shows
 // that a write that is not one entry of its map makes no call.  Then it
 // makes the objects of the door: type records, a typed array map, a hash map,
-// a freeze, a program that the verifier accepts and one that it refuses, and a
-// run.  A process with no CAP_BPF in its effective set makes none of them, and
-// the test then prints one skip line for that part and passes.
+// a freeze, a program that the verifier accepts and one that it refuses, a run,
+// and an attach to an event of the own thread.  A process with no CAP_BPF or no
+// CAP_PERFMON in its effective set makes none of them, and the test then prints
+// one skip line for that part and ends with the exit code of a skip.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Bpf.h>
+#include <fixy/os/PerfEvent.h>
+#include <fixy/os/Process.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
 
 #include <linux/bpf.h>
+#include <linux/perf_event.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -79,6 +83,7 @@ static_assert(std::to_underlying(bpf::UpdateFlag::only_existing) == BPF_EXIST);
 static_assert(sizeof(bpf::Instruction) == sizeof(::bpf_insn));
 static_assert(bpf::detail::kLoadImmediate64 == (BPF_LD | BPF_DW | BPF_IMM));
 static_assert(bpf::detail::kCall == (BPF_JMP | BPF_CALL));
+static_assert(bpf::detail::kSetProgramOfEvent == PERF_EVENT_IOC_SET_BPF);
 static_assert(bpf::detail::kNamesMapNumber == BPF_PSEUDO_MAP_FD);
 static_assert(bpf::detail::kNamesMapNumberByte == BPF_PSEUDO_MAP_VALUE);
 static_assert(bpf::detail::kNamesKernelVariable == BPF_PSEUDO_BTF_ID);
@@ -493,6 +498,104 @@ void test_programs_with_maps() {
     ::fixy::check::pass(kTest, "  test_programs_with_maps: PASSED\n");
 }
 
+// The program of a load of the address of a counter into r1, which adds one to
+// the counter and gives zero.
+using CountingProgram = core::FixedArray<bpf::Instruction, 6>;
+[[nodiscard]] constexpr CountingProgram program_that_counts(bpf::InstructionPair const& load) noexcept {
+    return CountingProgram{load.first,
+                           load.second,
+                           bpf::Instruction{.opcode = 0xb7, .registers = 0x02, .immediate = 1},
+                           bpf::Instruction{.opcode = 0xdb, .registers = 0x21},
+                           bpf::Instruction{.opcode = 0xb7},
+                           bpf::Instruction{.opcode = 0x95}};
+}
+inline constexpr CountingProgram kPlainCount = program_that_counts(kPlainLoad);
+static_assert(kPlainCount.at(core::index<2>()).opcode == (BPF_ALU64 | BPF_MOV | BPF_K));
+static_assert(kPlainCount.at(core::index<3>()).opcode == (BPF_STX | BPF_DW | BPF_ATOMIC));
+
+// Writes a page range that no earlier code of the process wrote, so the thread
+// takes a page fault.
+void take_page_faults() {
+    constexpr std::size_t kFreshBytes = std::size_t{8} << 20U;
+    core::HeapArray<std::uint8_t> const pages = core::mint_heap_array(
+        eff::testing::test().alloc, core::HeapCount<std::uint8_t>::constant<kFreshBytes>(), std::uint8_t{1});
+    CRUCIBLE_TEST_ASSERT(kTest, pages.size() == kFreshBytes);
+}
+
+// An event of the page faults of the thread runs its program at each fault.
+// The event holds the program after the end of the handle of the program, and
+// the end of the event ends the attach.  A program of another type is refused.
+void test_attaches_to_an_event() {
+    using IdentityCtx =
+        eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
+    IdentityCtx const ctx{eff::testing::test()};
+    auto const load = [&ctx](bpf::ProgramShape const& shape) noexcept {
+        core::FixedText<4096> log{};
+        return bpf::mint_bpf_program(ctx, shape, log).expect("the load of the program").consume();
+    };
+    bpf::UntypedMap const counter =
+        bpf::mint_untyped_bpf_map(ctx, bpf::UntypedMapShape{.type = bpf::UntypedMapType::array,
+                                                            .entries = bpf::EntryCount{1},
+                                                            .name = "door_faults",
+                                                            .key_bytes = core::ByteCount{4},
+                                                            .value_bytes = core::ByteCount{8}})
+            .expect("the make of the counter")
+            .consume();
+    core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 1> const borrows{counter.ref()};
+    bpf::ProgramMaps const maps = maps_of_a_program(borrows.view());
+    bpf::InstructionPair const address =
+        bpf::name_map_byte(kPlainLoad, bpf::ProgramMapIndex{0}, 0).expect("the load names no object");
+
+    ReadingProgram const reads = program_that_reads(address);
+    bpf::ProgramHandle const reader = load(bpf::ProgramShape{.type = bpf::ProgramType::syscall,
+                                                             .instructions = reads.view(),
+                                                             .maps = maps,
+                                                             .license = "GPL",
+                                                             .name = "door_reader"});
+    auto const count = [&ctx, &reader]() noexcept {
+        std::uint64_t context = 0;
+        return bpf::run_bpf_program(ctx, reader.ref(), context).expect("the run of the reader").returned;
+    };
+
+    ::fixy::perf::Event const page_faults{.type = ::fixy::perf::PmuType{PERF_TYPE_SOFTWARE},
+                                          .config = ::fixy::perf::EventConfig{PERF_COUNT_SW_PAGE_FAULTS}};
+    std::uint32_t while_attached = 0;
+    {
+        ::fixy::perf::PerfEventHandle const event =
+            ::fixy::perf::mint_perf_event(ctx, page_faults, ::fixy::perf::SamplePeriod{1},
+                                          ::fixy::process::current_thread(ctx))
+                .expect("the event of the own thread")
+                .consume();
+        CRUCIBLE_TEST_ASSERT(kTest, bpf::attach_bpf_program(ctx, reader.ref(), event.ref()).err()
+                                        == core::some(Errno::einval));
+        CountingProgram const counts = program_that_counts(address);
+        {
+            bpf::ProgramHandle const counting = load(bpf::ProgramShape{.type = bpf::ProgramType::perf_event,
+                                                                       .instructions = counts.view(),
+                                                                       .maps = maps,
+                                                                       .license = "GPL",
+                                                                       .name = "door_counter"});
+            CRUCIBLE_TEST_ASSERT(kTest, bpf::attach_bpf_program(ctx, counting.ref(), event.ref()).is_ok());
+            // One event with a period has one program at most.
+            CRUCIBLE_TEST_ASSERT(kTest, bpf::attach_bpf_program(ctx, counting.ref(), event.ref()).err()
+                                            == core::some(Errno::eexist));
+        }
+        std::uint32_t const before = count();
+        take_page_faults();
+        while_attached = count();
+        CRUCIBLE_TEST_ASSERT(kTest, while_attached > before);
+    }
+    std::uint32_t const at_the_end = count();
+    take_page_faults();
+    CRUCIBLE_TEST_ASSERT(kTest, count() == at_the_end);
+
+    // A closed event has no descriptor.
+    ::fixy::perf::PerfEventHandle const closed{};
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         bpf::attach_bpf_program(ctx, reader.ref(), closed.ref()).err() == core::some(Errno::ebadf));
+    ::fixy::check::pass(kTest, "  test_attaches_to_an_event: {} runs, PASSED\n", while_attached);
+}
+
 }  // namespace
 
 int main() {
@@ -500,8 +603,11 @@ int main() {
     test_refuses_a_write_of_other_bytes_with_no_call();
     test_names_objects_in_a_load();
     test_refuses_names_before_the_call();
-    if ((crucible::test::effective_capabilities() & crucible::test::perf_capabilities_detail::kBpf) == 0) {
-        ::fixy::report(::fixy::Sink::Out, "[skipped] the objects of the bpf door: the process lacks CAP_BPF\n");
+    constexpr std::uint64_t kWanted =
+        crucible::test::perf_capabilities_detail::kBpf | crucible::test::perf_capabilities_detail::kPerfmon;
+    if ((crucible::test::effective_capabilities() & kWanted) != kWanted) {
+        ::fixy::report(::fixy::Sink::Out,
+                       "[skipped] the objects of the bpf door: the process lacks CAP_BPF or CAP_PERFMON\n");
         return crucible::test::kSkippedExit;
     }
     test_type_records();
@@ -509,6 +615,7 @@ int main() {
     test_typed_maps();
     test_programs();
     test_programs_with_maps();
+    test_attaches_to_an_event();
     ::fixy::check::pass(kTest, "test_os_bpf: all PASSED\n");
     return 0;
 }
