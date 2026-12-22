@@ -1896,11 +1896,16 @@ struct SlotSource {
     ::fixy::Option<::fixy::AddressKey> storage{::fixy::none};
 };
 
+// Values of one op: at most its inputs and its outputs.
+using OpValueList = ::fixy::FixedList<uint32_t, kReplayMaxInputs + kReplayMaxOutputs>;
+
 // The value of each input and of each output of one op of depth zero
-// (RegionValues).  A wrapped number has no value.
+// (RegionValues), and the values that no later op reads
+// (list_released_values).  A wrapped number has no value.
 struct OpValues {
     ::fixy::FixedArray<uint32_t, kReplayMaxInputs> inputs{};
     ::fixy::FixedArray<uint32_t, kReplayMaxOutputs> outputs{};
+    OpValueList released{};
 };
 
 // The sources of a plan: the first count elements of sources, the values of
@@ -2490,6 +2495,56 @@ struct CallTensorFacts {
     bool is_described = false;
 };
 
+// The values that an op reads or makes, each one time.  A wrapped number has
+// no value.  Quadratic in the inputs and the outputs, which are few.
+[[nodiscard]] static OpValueList values_of(RecordedOpPod const& pod, OpValues const& values) noexcept {
+    OpValueList listed{};
+    for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+        if (is_wrapped_input(pod, position)) continue;
+        const uint32_t value = values.inputs.at(input_index(position));
+        if (!listed.view().contains(value)) append_below_cap(listed, value);
+    }
+    for (uint32_t position = 0; position < pod.num_outputs; ++position) {
+        const uint32_t value = values.outputs.at(output_index(position));
+        if (!listed.view().contains(value)) append_below_cap(listed, value);
+    }
+    return listed;
+}
+
+// The mark of a value that no op releases.
+inline constexpr uint32_t kNoOp = UINT32_MAX;
+
+// Lists for each op the values that no later op reads or makes, into the
+// released of its values.  The value that the forward returns is in no list.
+// A view and its base are two values, and each tensor holds its storage by
+// itself.  So the storage lives until the last op of its last view, also when
+// the tensor of the base goes before.  Linear in the ops and the values.
+static void list_released_values(CopiedRegion const& region, BoundSources& sources,
+                                 ::foundation::effects::Alloc alloc) noexcept {
+    ::fixy::HeapArray<uint32_t> last_ops =
+        ::fixy::mint_heap_array(alloc, ::fixy::HeapCount<uint32_t>::of_width(sources.value_count), kNoOp);
+    uint32_t op_index = 0;
+    for (RecordedOpPod const& pod : region.ops) {
+        const OpValueList used =
+            values_of(pod, *sources.ops.get(op_index).expect("each op of the region has its values"));
+        for (uint32_t const value : used.view())
+            last_ops.set(value, op_index);
+        ++op_index;
+    }
+    last_ops.set(sources.result_value, kNoOp);
+    op_index = 0;
+    for (RecordedOpPod const& pod : region.ops) {
+        OpValues values = *sources.ops.get(op_index).expect("each op of the region has its values");
+        const OpValueList used = values_of(pod, values);
+        for (uint32_t const value : used.view()) {
+            if (*last_ops.get(value).expect("a value below the count of the values") == op_index)
+                append_below_cap(values.released, value);
+        }
+        sources.ops.set(op_index, values);
+        ++op_index;
+    }
+}
+
 // The value of each input and each output of the ops, and the source of each
 // value that no op makes, into out, and DONE.
 //
@@ -2589,8 +2644,16 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     CRUCIBLE_LET_ELSE(result_value, values.find(returned.slot, returned.view), uint32_t{CRUCIBLE_REPLAY_OUTPUT});
     bound.result_value = result_value;
     bound.value_count = values.count();
+    list_released_values(region, bound, alloc);
     out = std::move(bound);
     return CRUCIBLE_REPLAY_DONE;
+}
+
+// body on each value of a list, in order.
+template <class Body>
+static void for_each_value(OpValueList const& values, Body&& body) {
+    for (uint32_t const value : values.view())
+        body(value);
 }
 
 // True when is_same holds for two of count things: the thing at a position and
@@ -2862,14 +2925,16 @@ struct DispatchState {
 // The kernel of one op of depth zero: its operator handle, the boxed
 // arguments built one time for a plan, with each scalar argument in its place
 // and an empty value in the place of each tensor argument, the place of each
-// tensor argument, and the value of each output.  A call copies the stack and
-// puts the tensor of each value in its place.  An operator handle has no
-// empty value, so the handle has no initializer: build_kernels gives it.
+// tensor argument, the value of each output, and the values that no later op
+// reads.  A call copies the stack and puts the tensor of each value in its
+// place.  An operator handle has no empty value, so the handle has no
+// initializer: build_kernels gives it.
 struct OpCall {
     c10::OperatorHandle handle;
     torch::jit::Stack stack{};
     ::fixy::FixedList<TensorBinding, kReplayMaxInputs> tensors{};
     ::fixy::FixedList<uint32_t, kReplayMaxOutputs> outputs{};
+    OpValueList released{};
 };
 
 // The kernels of a plan.  table holds the tensor of each value (RegionValues)
@@ -2988,7 +3053,11 @@ struct ReplayKernels {
             OpValues const& values = *sources.ops.get(index).expect("each op of the region has its values");
             const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
             CRUCIBLE_FATAL_INVARIANT(handle.has_value());
-            OpCall call{.handle = *handle, .stack = {}, .tensors = {}, .outputs = output_values_of(pod, values)};
+            OpCall call{.handle = *handle,
+                        .stack = {},
+                        .tensors = {},
+                        .outputs = output_values_of(pod, values),
+                        .released = values.released};
             ArgumentShapes shapes{};
             ArgumentSteps steps{};
             const bool is_built = read_shapes(call.handle.schema(), shapes) && decode_steps(pod, shapes.view(), steps);
@@ -3038,12 +3107,15 @@ struct ReplayKernels {
 // op of the replay reaches the Vigil.  The table takes the tensor of each
 // source first, and a source that left the place or the storage of the
 // prepare gives BINDING with no op run.  result takes the tensor of the value
-// that the followed forward returned.  The table and the stack drop each
-// tensor at the end, so the plan holds none between two calls.  An error of
-// PyTorch leaves them full, and the caller drops the plan.  The table holds
-// one tensor for each value of the plan, so a view and its base are two
-// tensors of one storage, and an op that writes in place writes the bytes of
-// both.  Linear in the sources, the ops and the arguments of each.
+// that the followed forward returned.
+//
+// The table drops each tensor right after its last op (OpCall::released), so a
+// replay holds no more memory than the eager forward, and the plan holds no
+// tensor between two calls.  An error of PyTorch leaves tensors in the table,
+// and the caller drops the plan.  The table holds one tensor for each value of
+// the plan, so a view and its base are two tensors of one storage, and an op
+// that writes in place writes the bytes of both.  Linear in the sources, the
+// ops and the arguments of each.
 [[nodiscard]] static uint32_t run_kernels(ReplayKernels& kernels, ::fixy::View<SlotSource const> sources,
                                           uint32_t result_value, CallTensors const& tensors, at::Tensor& result) {
     if (!bind_call_sources(kernels, sources, tensors)) return CRUCIBLE_REPLAY_BINDING;
@@ -3055,17 +3127,18 @@ struct ReplayKernels {
             kernels.stack[binding.position] = kernels.table[binding.value];
         call.handle.redispatchBoxed(cpu, &kernels.stack);
         uint32_t position = 0;
+        // Each output moves out of the stack, so only the table holds it.
         for (uint32_t const value : call.outputs.view()) {
-            kernels.table[value] = kernels.stack[position].toTensor();
+            c10::IValue output = std::exchange(kernels.stack[position], c10::IValue{});
+            kernels.table[value] = std::move(output).toTensor();
             ++position;
         }
+        for_each_value(call.released, [&kernels](uint32_t value) { kernels.table[value].reset(); });
     }
     kernels.stack.clear();
-    // The result leaves the table one time, after the ops: the exchange moves
-    // the tensor out and leaves an empty tensor in its place, with no copy.
+    // The result is the one tensor that no op released.  The exchange moves it
+    // out and leaves an empty tensor in its place, with no copy.
     result = std::exchange(kernels.table[result_value], at::Tensor{});
-    for (at::Tensor& held : kernels.table)
-        held.reset();
     return result.defined() ? CRUCIBLE_REPLAY_DONE : CRUCIBLE_REPLAY_OUTPUT;
 }
 

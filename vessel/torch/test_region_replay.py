@@ -69,6 +69,11 @@ the same order on one thread:
                a hook in the global table of PyTorch: the watch and the hook
                pin refuse
     unpinned   a write to a module that no plan pins leaves the plan live
+    memory     a chain of 24 linear layers and activations holds two
+               activations at its peak in the eager forward.  A replay frees
+               each tensor right after its last op, so its peak is at most one
+               activation higher.  The profiler of PyTorch counts the bytes of
+               each allocation and of each free, so the numbers are exact
     autocast   a call under autocast to bfloat16 gives DISPATCH_STATE, and the
                result of autocast
     inference  a call under inference mode gives DISPATCH_STATE, and runs
@@ -533,6 +538,41 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
+MEMORY = PRELUDE + """
+from torch.profiler import ProfilerActivity, profile
+
+WIDTH, ROWS, LAYERS = 64, 1024, 24
+ACTIVATION = WIDTH * ROWS * 4
+
+def peak_of(call):
+    # The most bytes that the allocations of the call held at one time.
+    with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as profiled:
+        call()
+    events = [event for event in profiled.profiler.kineto_results.events() if event.name() == "[memory]"]
+    held = peak = 0
+    for event in sorted(events, key=lambda event: event.start_ns()):
+        held += event.nbytes()
+        peak = max(peak, held)
+    return peak
+
+model = nn.Sequential(*(layer for _ in range(LAYERS) for layer in (nn.Linear(WIDTH, WIDTH), nn.Tanh()))).eval()
+inputs = torch.randn(ROWS, WIDTH)
+with torch.no_grad():
+    eager_result = model(inputs)
+    eager = peak_of(lambda: model(inputs))
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    before = done(ctx)
+    with torch.no_grad():
+        replay = peak_of(lambda: model(inputs))
+        result = model(inputs)
+    print(f"the two calls are replays: {done(ctx) == before + 2}", flush=True)
+    print(f"the eager forward holds two activations: {eager // ACTIVATION == 2}", flush=True)
+    print(f"the replay holds at most one activation more: {replay <= eager + ACTIVATION} {replay} {eager}", flush=True)
+    print(f"the replay gives the bits of eager: {torch.equal(result, eager_result)}", flush=True)
+print("the child ended", flush=True)
+"""
+
 AUTOCAST = PRELUDE + """
 model = mlp()
 inputs = torch.randn(32, 128)
@@ -650,6 +690,9 @@ CASES = {
                                   "the global hook gives the eager result: True")),
     "unpinned": (UNPINNED, ("the watch and the pins hold: True", "the outcome is DONE: True",
                             "the replay gives the bits of eager: True")),
+    "memory": (MEMORY, ("the two calls are replays: True", "the eager forward holds two activations: True",
+                        "the replay holds at most one activation more: True",
+                        "the replay gives the bits of eager: True")),
     "autocast": (AUTOCAST, ("the outcome is DISPATCH_STATE: True", "autocast runs: True")),
     "inference": (INFERENCE, ("the outcome is DISPATCH_STATE: True", "one replay ran: True",
                               "inference mode runs eagerly: True")),

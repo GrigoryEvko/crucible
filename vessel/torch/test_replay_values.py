@@ -59,6 +59,9 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         argument, gives BINDING
     kernel error        an index past the end in a replay.  The caller gets the
                         IndexError of the eager forward
+    release             a replay frees each tensor after its last op.  An op with
+                        two results gives each one to the op that reads it, and
+                        a result that no op reads goes right away
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
                         call through torch.vmap gives DISPATCH_STATE.  Two
                         arguments that are views of one storage replay
@@ -442,6 +445,18 @@ def give_weight_a_subclass(model: Net) -> None:
     model.lin.weight.__class__ = DoubledParameter
 
 
+def use_both_results(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the two results of one op, of which the second one is read last."""
+    values, order = torch.sort(torch.exp(source), dim=1)
+    return torch.tanh(values) * 2.0 + order
+
+
+def use_one_result(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the second result of an op alone, so no op reads the first one."""
+    _values, order = torch.sort(torch.exp(source), dim=1)
+    return torch.tanh(order * 0.5) * 2.0 + source
+
+
 def add_other(lin: nn.Module, source: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
     """Read two arguments and write none."""
     return torch.tanh(torch.exp(source) * 2.0 + 1.0) + other
@@ -580,6 +595,8 @@ CASES = {
     "attribute of an argument": Case(branch_on_attribute, make_inputs=make_attribute, outcome=ReplayOutcome.BINDING),
     "class of an argument": Case(branch_on_class, make_inputs=make_parameter, outcome=ReplayOutcome.BINDING),
     "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
+    "both results of an op": Case(use_both_results),
+    "one result of an op": Case(use_one_result),
     "views of one storage": Case(add_other, make_inputs=make_one_storage),
     "sparse argument": Case(multiply, make_inputs=make_sparse, outcome=ReplayOutcome.BINDING),
     "quantized argument": Case(clamp_views, make_inputs=make_quantized, outcome=ReplayOutcome.BINDING),
