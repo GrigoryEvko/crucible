@@ -4114,10 +4114,12 @@ struct Compare {
     // of the samples: sort_stably by the key v, a radix sort.  A sample is a
     // time of at least zero with no NaN, so the order of the key is the order
     // of <.  The ranks below read each tie group whole, so the order inside a
-    // group does not change them.
+    // group does not change them.  Each padding byte has a name, so the sort
+    // copies a run of the samples as bytes.
     struct Tagged {
         double v = 0.0;
         uint8_t src = 0;
+        [[= ::fixy::pad_part{}]] ::fixy::FixedArray<uint8_t, 7> pad{};
     };
     const ::fixy::View<const double> a_samples{a.samples.view()};
     const ::fixy::View<const double> b_samples{b.samples.view()};

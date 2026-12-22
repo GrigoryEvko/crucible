@@ -114,14 +114,23 @@ static_assert(!ViewExtent<int, 0>);
 static_assert(ViewExtent<int, max_view_count(sizeof(int))>);
 static_assert(!ViewExtent<int, max_view_count(sizeof(int)) + 1>);
 
-// copy and fill write only an element whose assignment is a byte copy.
-static_assert(RegionCopyElement<int> && RegionCopyElement<Record>);
-static_assert(!RegionCopyElement<int const>);
-static_assert(!RegionCopyElement<NotCopyable>);
 // The probe is a variable template and not a concept, because it gates
 // nothing: it asks which pairs of Views copy accepts.
 template <class Dst, class Src>
 constexpr bool copy_accepts = requires(Dst dst, Src src) { copy(dst, src); };
+// copy, copy_within and fill write only an element that is a CopyElement.  The
+// checks of foundation/core/CopyElement.h hold each kind.
+struct WithGap {
+    std::uint8_t tag = 0;
+    std::uint32_t word = 0;
+};
+template <class Dst, class Value>
+constexpr bool fill_accepts = requires(Dst dst, Value const& value) { fill(dst, value); };
+static_assert(copy_accepts<View<Record>, View<Record const>> && fill_accepts<View<Record>, Record>);
+static_assert(!copy_accepts<View<NotCopyable>, View<NotCopyable const>>
+              && !fill_accepts<View<NotCopyable>, NotCopyable>);
+static_assert(!copy_accepts<View<WithGap>, View<WithGap const>> && !fill_accepts<View<WithGap>, WithGap>);
+static_assert(!copy_accepts<View<int*>, View<int* const>> && !fill_accepts<View<int*>, int*>);
 static_assert(copy_accepts<View<int>, View<int const>>);
 static_assert(copy_accepts<View<int>, View<int>>);
 static_assert(copy_accepts<View<int, 4>, View<int const, 4>>);

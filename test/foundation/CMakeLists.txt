@@ -6241,16 +6241,68 @@ foundation_neg_compile_test(neg_core_copy_extent_mismatch
   "In function .void copy_four_from_eight\\(foundation::core::View<int, 4>, foundation::core::View<const int, 8>\\).")
 foundation_neg_compile_test(neg_core_copy_into_const
   "no matching function for call to .copy\\(foundation::core::View<const int>&, foundation::core::View<const int>&\\)."
-  "required for the satisfaction of .RegionCopyElement<T>. .with T = const int.")
+  "required for the satisfaction of .CopyElement<T>. .with T = const int.")
+set(_byte_door_refusal
+  "the door copies the bytes of the element, and the kind of the element \\(Kind\\) refuses that")
 foundation_neg_compile_test(neg_core_copy_not_byte_copyable
-  "no matching function for call to .copy\\(foundation::core::View<Counted>&, foundation::core::View<const Counted>&\\)."
-  "the expression .is_trivially_copyable_v<T> \\[with T = Counted\\]. evaluated to .false.")
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = Counted.*CopyKind::not_byte_copy\\]"
+  "${_byte_door_refusal}")
 foundation_neg_compile_test(neg_core_copy_result_discarded
   "ignoring return value of .foundation::core::Result<foundation::core::Unit, foundation::core::LengthMismatch> foundation::core::copy"
   "declared with attribute .nodiscard.")
 foundation_neg_compile_test(neg_core_fill_const
   "no matching function for call to .fill\\(foundation::core::View<const int>&, int\\)."
-  "required for the satisfaction of .RegionCopyElement<T>. .with T = const int.")
+  "required for the satisfaction of .FillElement<T>. .with T = const int.")
+# Each byte door refuses an element whose bytes are not its whole value, and the
+# refusal names the kind of the element: a borrow at each depth of the element
+# and the owner word of a Box, a byte with no name in a gap, at the tail and
+# beside a bit-field, a class with no copy, and a secret.
+foundation_neg_compile_test(neg_byte_door_copy_pointer
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = int\\*.*CopyKind::borrow\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_function_pointer
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = void \\(\\*\\)\\(\\) noexcept.*CopyKind::borrow\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_member_pointer
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = int .anonymous.::Holder::\\*.*CopyKind::borrow\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_record_of_pointer
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = Record<int\\*, int>.*CopyKind::borrow\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_array_of_pointers
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = FixedArray<int\\*, 4>.*CopyKind::borrow\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_from_owner_words
+  "deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::copy_from\\(this Owner&, foundation::core::View<const T, N>\\) \\[with foundation::core::CopyKind Kind = foundation::core::CopyKind::borrow.*T = foundation::core::BoxCell<int, Authority>.*\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_gap
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = WithGap.*CopyKind::padded\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_tail_padding
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = WithTail.*CopyKind::padded\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_bit_field_gap
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = WithBitGap.*CopyKind::padded\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_deleted_copy
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = MovesAlone.*CopyKind::deleted_copy\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_secret
+  "deleted function .void foundation::core::copy\\(View<T, Extent>, const Source&\\) \\[with T = Key.*CopyKind::secret\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_fill_gap
+  "deleted function .void foundation::core::fill\\(View<T, Extent>, .*\\) \\[with T = WithGap.*CopyKind::padded.*\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_within_of_pointers
+  "deleted function .void foundation::core::copy_within\\(ViewMut<T, Brand, Extent>&, CopySource, ElementCount, CopyTarget\\) \\[with T = int\\*.*CopyKind::borrow.*\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_written_array_of_gap
+  "deleted function .void foundation::core::mint_heap_array_written\\(Marker, HeapCount<T, Align>, Writer\\) \\[with T = WithGap.*CopyKind::padded\\]"
+  "${_byte_door_refusal}")
+foundation_neg_compile_test(neg_byte_door_copy_prefix_of_gap
+  "deleted function .void foundation::core::FixedRunDoors<Owner, T, N>::copy_prefix_at\\(.*\\[with foundation::core::CopyKind Kind = foundation::core::CopyKind::padded.*T = WithGap.*\\]"
+  "${_byte_door_refusal}")
+unset(_byte_door_refusal)
 # The bytes of a run of unsigned chars as std::byte: a run of another
 # element has no bytes view, and the const of the run stays.
 foundation_test(test_byte_view)

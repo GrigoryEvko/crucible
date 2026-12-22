@@ -69,6 +69,16 @@
 #include <meta>
 #include <type_traits>
 
+// The reason of the deleted overload of each door that copies or fills bytes.
+// The overload takes the kind of the element as its template parameter Kind, so
+// GCC prints that kind beside the text.
+#define CRUCIBLE_COPY_ELEMENT_REFUSAL                                                                                 \
+    "the door copies the bytes of the element, and the kind of the element (Kind) refuses that.  secret: the copy "   \
+    "leaves a second secret that no holder clears.  not_byte_copy: the copy or the end of the element runs code.  "   \
+    "deleted_copy: the class deletes its copy or its assignment.  borrow: the element holds an address, so the copy " \
+    "is a second borrow with no tie to the owner, or a second owner.  padded: a byte of the element has no name, so " \
+    "make each padding byte a member with the mark pad_part"
+
 namespace foundation::core {
 
 // The kind of an element for the byte doors (the kinds).

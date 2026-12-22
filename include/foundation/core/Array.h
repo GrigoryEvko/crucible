@@ -984,7 +984,11 @@ namespace detail {
 // The test oracle of the update door: the bytes of the element at the start
 // of the call, in an OracleCell of foundation/core/Oracle.h.  The cell holds
 // the bytes only with the test oracles, and only for an element that is
-// trivially copyable.  Each other cell is empty.
+// trivially copyable.  Each other cell is empty.  The cell does not ask for a
+// CopyElement (foundation/core/CopyElement.h): the frame compares its bytes with
+// the bytes of the slot and gives them to no one, so an address and a byte with
+// no name take no harm.  No secret is trivially copyable (HoldsSecret of
+// foundation/core/Zeroize.h).
 template <class T>
 using LostUpdateCell = OracleCell<T, std::is_trivially_copyable_v<T>>;
 
@@ -1159,7 +1163,7 @@ namespace detail {
 // so the source can be a View of run, and the copy is one memmove.
 // Complexity: O(source.size()).
 template <class T, std::size_t N>
-    requires RegionCopyElement<T> && (N != dynamic_extent)
+    requires CopyElement<T> && (N != dynamic_extent)
 [[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_into_window_(View<T, N> run, std::size_t start,
                                                                              View<T const> source) noexcept {
     if (start > N || source.size() > N - start) return err(LengthMismatch{});
@@ -1434,14 +1438,19 @@ public:
     // elements of this array is this array, so the order of the elements does
     // not change the result.  A window copy always inlines, so an append of a
     // ring costs no call.  Complexity: O(N), and O(source.size()) for a window.
-    constexpr void fill(this Owner& self, T const& value) noexcept
-        requires RegionCopyElement<T>
-    {
+    //
+    // Each door is a template over the kind of its element, so only a call
+    // walks the parts of T for the kind (foundation/core/CopyElement.h).  A
+    // plain member with a constraint would cost that walk for each array that
+    // reflection reads, also for an array that no code copies.
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind == CopyKind::byte_copy)
+    constexpr void fill(this Owner& self, T const& value) noexcept {
         ::foundation::core::fill(run_of_(self), value);
     }
-    CRUCIBLE_INLINE constexpr void copy_from(this Owner& self, View<T const, N> source) noexcept
-        requires RegionCopyElement<T>
-    {
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind == CopyKind::byte_copy)
+    CRUCIBLE_INLINE constexpr void copy_from(this Owner& self, View<T const, N> source) noexcept {
         View<T, N> const run = run_of_(self);
         if consteval {
             for (Index<N> const index : IndexRange<N>{})
@@ -1450,10 +1459,10 @@ public:
             ::foundation::core::copy(run, source);
         }
     }
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind == CopyKind::byte_copy)
     [[nodiscard]] CRUCIBLE_INLINE Result<Unit, LengthMismatch> copy_window(this Owner& self, std::size_t start,
-                                                                           View<T const> source) noexcept
-        requires RegionCopyElement<T>
-    {
+                                                                           View<T const> source) noexcept {
         return detail::copy_into_window_(run_of_(self), start, source);
     }
 
@@ -1466,11 +1475,11 @@ public:
     // source that does not fit has a meaning, and read the count.  Where a
     // test bounds the source, use copy_window with a check, so a defect of
     // that test stops the process and copies no short run.
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind == CopyKind::byte_copy) && CopyElement<T>
     [[nodiscard]] CRUCIBLE_INLINE ElementCount copy_prefix_at(this Owner& self,
                                                               Ranged<0, static_cast<std::int64_t>(N) - 1> start,
-                                                              View<T const> source) noexcept
-        requires RegionCopyElement<T>
-    {
+                                                              View<T const> source) noexcept {
         std::size_t const at = start.raw();
         std::size_t const room = N - at;
         std::size_t const count = source.size() < room ? source.size() : room;
@@ -1478,6 +1487,23 @@ public:
                           first_of_(detail::BaseLayerRead{}, source), count * sizeof(T));
         return ElementCount{count};
     }
+
+    // An element that the byte doors refuse binds to these overloads of the
+    // value doors of the run, so the refusal gives its reason
+    // (foundation/core/CopyElement.h).
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind != CopyKind::byte_copy)
+    void fill(this Owner& self, T const& value) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind != CopyKind::byte_copy)
+    void copy_from(this Owner& self, View<T const, N> source) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind != CopyKind::byte_copy)
+    void copy_window(this Owner& self, std::size_t start, View<T const> source) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+    template <CopyKind Kind = copy_kind_v<T>>
+        requires(Kind != CopyKind::byte_copy)
+    void copy_prefix_at(this Owner& self, Ranged<0, static_cast<std::int64_t>(N) - 1> start,
+                        View<T const> source) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 
     // The frame door of one element (the element door): body gets the
     // element at a proven index in place, for the time of the call, and the
@@ -2530,7 +2556,7 @@ concept CanMintHeapArrayZeroed = OwnedElement<T> && detail::HeapArrayAlignment<T
 // process when the writer returns.  The lease does not copy and does not
 // move, so it stays in the frame of the mint.
 template <class T>
-    requires RegionCopyElement<T>
+    requires CopyElement<T>
 class [[nodiscard]] WriteLease final {
     T* next_ = nullptr;
     std::size_t remaining_ = 0;
@@ -2584,7 +2610,7 @@ public:
 };
 
 // The arguments of mint_heap_array_written: an element whose lifetime starts
-// over its bytes, and that a move of bytes writes (RegionCopyElement).  The
+// over its bytes, and that a move of bytes writes (CopyElement).  The
 // writer takes the WriteLease with no throw, and it passes the gates of a
 // body (FrameGates of foundation/core/DoorGates.h).  It holds no linear value
 // by value: the mint calls it and ends it, and a call is no consume.  The
@@ -2593,7 +2619,7 @@ public:
 template <class T, std::size_t Align, class Marker, class Writer>
 concept CanMintHeapArrayWritten =
     OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
-    && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && RegionCopyElement<T>
+    && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
     && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&> && FrameGates<Writer>;
 
 // A HeapArray owns its elements alone, so it moves between threads as its
@@ -2806,7 +2832,7 @@ public:
     // plain branch, so it holds under each contract semantic.  Complexity:
     // the writes of the writer.
     template <class Writer>
-        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && RegionCopyElement<T>
+        requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
               && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/,
                                      FreshHeapElements<T, Align> fresh, Writer& writer) noexcept {
@@ -3230,6 +3256,20 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
               && StoringBody<Writer>
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// An element whose lifetime starts over its bytes, and that the byte doors
+// refuse, has no WriteLease.  It binds to this overload, so the refusal gives
+// its reason (foundation/core/CopyElement.h).
+template <class T, std::size_t Align = alignof(T), class Marker, class Writer, CopyKind Kind = copy_kind_v<T>>
+    requires AllocationCapability<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+              && (Kind != CopyKind::byte_copy)
+void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
+                             Writer writer) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+template <class T, std::size_t Align = alignof(T), class Marker, class Writer, CopyKind Kind = copy_kind_v<T>>
+    requires AllocationCapability<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+              && (Kind != CopyKind::byte_copy)
+void try_mint_heap_array_written(Marker allocation, ElementCount count,
+                                 Writer writer) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 
 // MaskedArray
 

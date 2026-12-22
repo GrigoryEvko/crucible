@@ -593,7 +593,7 @@ enum class PivotSide : std::uint8_t {
 // take a loop.
 template <class T>
 constexpr void copy_run_(View<T const> source, View<T> target) noexcept {
-    if constexpr (RegionCopyElement<T>) {
+    if constexpr (CopyElement<T>) {
         if !consteval {
             static_cast<void>(::foundation::core::copy(target, source));
             return;

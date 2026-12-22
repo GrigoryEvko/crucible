@@ -169,6 +169,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/CopyElement.h>
 #include <foundation/core/Cursor.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
@@ -211,13 +212,6 @@ concept ViewElement = std::is_object_v<T> && !std::is_array_v<T> && !std::is_vol
 // count.
 template <class T, std::size_t Extent>
 concept ViewExtent = Extent == dynamic_extent || (Extent > 0 && Extent <= max_view_count(sizeof(T)));
-
-// An element that copy() and fill() can write.  The write is a byte copy,
-// so it must agree with the assignment of the element, and the element
-// must start its lifetime with its bytes.
-template <class T>
-concept RegionCopyElement = std::is_trivially_copyable_v<T> && std::is_trivially_copy_assignable_v<T>
-                         && std::is_implicit_lifetime_v<T> && !std::is_const_v<T>;
 
 template <class T, std::size_t Extent = dynamic_extent>
     requires ViewElement<T> && ViewExtent<T, Extent>
@@ -2232,7 +2226,7 @@ using CopyTarget = Side<side::CopyTarget, ElementCount>;
 // the call, as swap_at does, and it is a free function for the same reason.
 // Complexity: O(count).
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
-    requires RegionCopyElement<T>
+    requires CopyElement<T>
 [[nodiscard]] Result<Unit, LengthMismatch> copy_within(ViewMut<T, Brand, Extent>& view, CopySource source,
                                                        ElementCount count, CopyTarget target) noexcept {
     std::size_t const held = view.size();
@@ -2257,6 +2251,13 @@ void copy_within(ViewMut<T, Brand, Extent> const&, CopySource, ElementCount,
 template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent>
 void copy_within(ViewMut<T, Brand, Extent>&&, CopySource, ElementCount,
                  CopyTarget) = delete("the door borrows the writer: pass the ViewMut by its name");
+
+// An element that the byte doors refuse binds to this overload, so the refusal
+// gives its reason (foundation/core/CopyElement.h).
+template <class T, ::foundation::brand::IsBrand Brand, std::size_t Extent, CopyKind Kind = copy_kind_v<T>>
+    requires(Kind != CopyKind::byte_copy)
+void copy_within(ViewMut<T, Brand, Extent>&, CopySource, ElementCount,
+                 CopyTarget) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 
 namespace detail {
 
@@ -3373,7 +3374,7 @@ inline namespace CRUCIBLE_SIMD_TARGET {
 // each build.  A larger copy is one memmove builtin.  On x86_64, glibc
 // resolves memcpy and memmove to one function.
 template <class T, std::size_t Extent>
-    requires RegionCopyElement<T> && (Extent != dynamic_extent)
+    requires CopyElement<T> && (Extent != dynamic_extent)
 void copy(View<T, Extent> dst, std::type_identity_t<View<T const, Extent>> src) noexcept {
     constexpr std::size_t bytes = Extent * sizeof(T);
     void* const target = first_of_(detail::BaseLayerRead{}, dst);
@@ -3392,13 +3393,24 @@ void copy(View<T, Extent> dst, std::type_identity_t<View<T const, Extent>> src) 
 // differ, and the copy then writes nothing.  A window of the count of src
 // has that count, so the optimizer removes the test of a copy into it.
 template <class T>
-    requires RegionCopyElement<T>
+    requires CopyElement<T>
 [[nodiscard]] Result<Unit, LengthMismatch> copy(View<T> dst, std::type_identity_t<View<T const>> src) noexcept {
     if (dst.size() != src.size()) return err(LengthMismatch{});
     __builtin_memmove(first_of_(detail::BaseLayerRead{}, dst), first_of_(detail::BaseLayerRead{}, src),
                       dst.size() * sizeof(T));
     return Unit{};
 }
+
+// A copy of an element that the byte doors refuse binds to one of these two
+// overloads, for a target View and for the run of a frame, so the refusal
+// gives its reason (foundation/core/CopyElement.h).  A const element writes
+// nothing, so it is no matter of its kind.
+template <class T, std::size_t Extent, class Source, CopyKind Kind = copy_kind_v<T>>
+    requires(!std::is_const_v<T> && Kind != CopyKind::byte_copy)
+void copy(View<T, Extent> dst, Source const& src) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+template <class T, class Brand, std::size_t Extent, class Source, CopyKind Kind = copy_kind_v<T>>
+    requires(Kind != CopyKind::byte_copy)
+void copy(ViewMut<T, Brand, Extent> const& dst, Source const& src) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 
 // ── The doors of a kernel ──────────────────────────────────────────────
 //
@@ -3501,7 +3513,7 @@ template <class T, class Op, class... Elements>
 // ViewMut, such as a second reference parameter that names one object, is the
 // route to such a view.
 template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size_t SourceExtent>
-    requires RegionCopyElement<T>
+    requires CopyElement<T>
 [[nodiscard]] Result<Unit, LengthMismatch> copy(ViewMut<T, Brand, Extent> dst,
                                                 ViewMut<T, SourceBrand, SourceExtent> const& src) noexcept {
     if (dst.size() != src.size()) return err(LengthMismatch{});
@@ -3521,7 +3533,7 @@ template <class T, class Brand, std::size_t Extent, class SourceBrand, std::size
 // Copies the elements of a View into a ViewMut.  A View has no brand, so the
 // copy is one memmove.
 template <class T, class Brand, std::size_t Extent>
-    requires RegionCopyElement<T>
+    requires CopyElement<T>
 [[nodiscard]] Result<Unit, LengthMismatch> copy(ViewMut<T, Brand, Extent> dst,
                                                 std::type_identity_t<View<T const>> src) noexcept {
     if (dst.size() != src.size()) return err(LengthMismatch{});
@@ -3536,7 +3548,7 @@ template <class T, class Brand, std::size_t Extent>
 // copy of two Views: the words of a small run, and one memmove for a larger
 // run.  The source is a View of T or of T const.
 template <class T, class Brand, std::size_t Extent, class Source>
-    requires RegionCopyElement<T> && (Extent != dynamic_extent) && std::same_as<std::remove_const_t<Source>, T>
+    requires CopyElement<T> && (Extent != dynamic_extent) && std::same_as<std::remove_const_t<Source>, T>
 void copy(ViewMut<T, Brand, Extent> dst, View<Source, Extent> src) noexcept {
     View<T const, Extent> const source{src};
     ::foundation::core::copy(detail::run_of_(dst), source);
@@ -3620,7 +3632,7 @@ concept ByteFillElement = sizeof(T) == 1 && !std::is_empty_v<T> && DecodableFrom
 // refuses a memset through a pointer to a class with a member initializer,
 // so the call gives the builtin a void*.
 template <class T, std::size_t Extent>
-    requires RegionCopyElement<T>
+    requires FillElement<T>
 constexpr void fill(View<T, Extent> dst, std::type_identity_t<T> const& value) noexcept {
     if constexpr (detail::ByteFillElement<T>) {
         if !consteval {
@@ -3638,10 +3650,20 @@ constexpr void fill(View<T, Extent> dst, std::type_identity_t<T> const& value) n
 // does.  The door takes the ViewMut by value, as copy and write_each do, so
 // a body that writes more after the fill gives it through reborrow.
 template <class T, class Brand, std::size_t Extent>
-    requires RegionCopyElement<T>
+    requires FillElement<T>
 constexpr void fill(ViewMut<T, Brand, Extent> dst, std::type_identity_t<T> const& value) noexcept {
     ::foundation::core::fill(detail::run_of_(dst), value);
 }
+
+// A fill of an element that the byte doors refuse binds to one of these two
+// overloads, as for copy.
+template <class T, std::size_t Extent, CopyKind Kind = copy_kind_v<T>>
+    requires(!std::is_const_v<T> && Kind != CopyKind::byte_copy)
+void fill(View<T, Extent> dst, std::type_identity_t<T> const& value) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
+template <class T, class Brand, std::size_t Extent, CopyKind Kind = copy_kind_v<T>>
+    requires(Kind != CopyKind::byte_copy)
+void fill(ViewMut<T, Brand, Extent> const& dst,
+          std::type_identity_t<T> const& value) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 
 // A byte that zeroize_range writes: unsigned char or std::byte, with no const.
 template <typename Byte>

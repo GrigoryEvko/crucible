@@ -242,6 +242,21 @@ static_assert(CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 3>> && CopiesPrefixAt
 static_assert(!CopiesPrefixAt<FixedArray<int, 4>, std::size_t> && !CopiesPrefixAt<FixedArray<int, 4>, Ranged<0, 4>>);
 static_assert(HasValueDoors<FixedArray<int, 4>&>);
 static_assert(HasNoValueDoor<FixedArray<int, 4> const&> && HasNoValueDoor<FixedArray<int, 4>>);
+// The four doors that copy or fill bytes refuse an element that is no
+// CopyElement, such as a class with a gap.  set still takes it, because it
+// assigns the element.
+struct WithGap {
+    std::uint8_t tag = 0;
+    std::uint32_t word = 0;
+};
+template <class Array, class T>
+concept HasNoByteDoor =
+    !requires(Array& array, T const& value) { array.fill(value); }
+    && !requires(Array& array, View<T const, 4> source) { array.copy_from(source); }
+    && !requires(Array& array, View<T const> source) { array.copy_window(0, source); }
+    && !requires(Array& array, Ranged<0, 3> start, View<T const> source) { array.copy_prefix_at(start, source); };
+static_assert(HasNoByteDoor<FixedArray<WithGap, 4>, WithGap> && !HasNoByteDoor<FixedArray<int, 4>, int>);
+static_assert(requires(FixedArray<WithGap, 4>& array, WithGap const& value) { array.set(index<0>(), value); });
 // swap exchanges the elements of two arrays of one type, element by element.
 // It takes the second array by its name, an element that moves, and no array
 // of a different count.  The same array two times is no change.

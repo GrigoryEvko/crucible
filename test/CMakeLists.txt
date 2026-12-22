@@ -5305,7 +5305,7 @@ crucible_neg_compile_test(neg_pool_allocator_bytes_write
   "neg_pool_allocator_bytes_write\\.cpp:12:42: error")
 crucible_neg_compile_test(neg_pool_allocator_bytes_fill
   "no matching function for call to .fill\\(foundation::core::View<const unsigned char"
-  "assignment to read-only type .const unsigned char.")
+  "the expression .!\\(is_const_v<T>\\) \\[with T = const unsigned char\\]. evaluated to .false.")
 crucible_neg_compile_test(neg_pool_allocator_addresses_escape
   "no matching function for call to .crucible::PoolAllocator::with_addresses\\("
   "PoolColumnBody<.*lambda.*>")
