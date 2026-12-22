@@ -1,0 +1,260 @@
+// The running kernel accepts each embedded BPF object through the loader of
+// crucible/perf/detail/BpfLoad.h, which uses no libbpf.
+//
+// The test reads the model of each object, loads its maps and each of its
+// programs, and attaches none.  The model tells the rights that a load needs:
+//   * trace: CAP_BPF and CAP_PERFMON
+//   * network: an xdp, tc, sockops or sk_msg program needs CAP_NET_ADMIN too
+//   * steal time: a program that names a variable of the kernel needs the
+//     record steal_time, which only the kernel of a KVM guest whose host shares
+//     steal time has
+// ctest runs the binary one time for each of these rights, because one exit
+// code cannot say that a part of the objects loaded.  The argument names the
+// rights, and no argument names trace.  A run whose rights the process lacks
+// ends with the exit code of a skip (skipped_test.h).
+//
+// The run of the trace objects also reads the maps of sched_switch through
+// their typed borrows, and it gives a load the type records of another kernel,
+// whose refusal must carry its text in the log.  test_bpf_load_prepare.cpp has
+// the refusals of the prepare, which need no kernel.
+
+#include <crucible/perf/detail/BpfLoad.h>
+#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfModel.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Args.h>
+#include <fixy/os/Bpf.h>
+#include <fixy/os/Btf.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Hypervisor.h>
+
+#include "bpf_embedded_objects.h"
+#include "bpf_object_model.h"
+#include "perf_capabilities.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+// The context of the test, which each check of the Check family takes.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+}  // namespace
+
+namespace perf = crucible::perf::detail;
+
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace bpf = ::fixy::bpf;
+namespace btf = ::fixy::btf;
+
+using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
+using Log = ::fixy::FixedText<65536>;
+
+// The rights that the load of one object needs.
+enum class LoadRights : std::uint8_t {
+    trace,
+    network,
+    steal_time,
+};
+
+// The rights of the load of model, from its program types and its uses.
+[[nodiscard]] LoadRights rights_of(perf::ObjectModel const& model) noexcept {
+    for (perf::ObjectUse const& use : model.uses) {
+        bool const is_variable = use.target.match([](perf::WholeMap const&) noexcept { return false; },
+                                                  [](perf::MapByte const&) noexcept { return false; },
+                                                  [](perf::KernelVariable const&) noexcept { return true; });
+        if (is_variable) return LoadRights::steal_time;
+    }
+    for (perf::ObjectProgram const& program : model.programs) {
+        bool const is_network = program.type == bpf::ProgramType::xdp || program.type == bpf::ProgramType::sched_cls
+                             || program.type == bpf::ProgramType::sock_ops || program.type == bpf::ProgramType::sk_msg;
+        if (is_network) return LoadRights::network;
+    }
+    return LoadRights::trace;
+}
+
+// True on a KVM guest whose host shares steal time.  The facts of a
+// hypervisor come from CPUID, so a host that is no x86 host has none.
+[[nodiscard]] bool is_kvm_with_steal_time() noexcept {
+#if defined(__x86_64__)
+    for (::foundation::os::HypervisorFacts const& facts : ::foundation::os::read_hypervisor_facts()) {
+        for (::foundation::os::KvmFacts const& kvm : facts.kvm) {
+            return kvm.features.named.test(::foundation::os::KvmFeature::steal_time);
+        }
+    }
+#endif
+    return false;
+}
+
+// True when the process holds rights.
+[[nodiscard]] bool holds(LoadRights rights) noexcept {
+    if (!crucible::test::can_load_bpf()) return false;
+    if (rights == LoadRights::network) return crucible::test::can_load_network_bpf();
+    return rights == LoadRights::trace || is_kvm_with_steal_time();
+}
+
+// The type records of the running kernel.  A process with the rights of a load
+// can read them.
+[[nodiscard]] btf::TypeRecords kernel_records() noexcept {
+    auto const caps = eff::testing::test();
+    return btf::read_kernel_type_records(caps.io, caps.block, caps.alloc).expect("the kernel gives its type records");
+}
+
+// The programs of an object that a load makes.
+enum class Programs : std::uint8_t {
+    none,
+    all,
+};
+
+// The load of the maps of model and of the programs that wanted names.
+[[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> load(::fixy::TextView name,
+                                                                               perf::ObjectModel model,
+                                                                               btf::TypeRecords const& kernel,
+                                                                               Programs wanted, Log& log) noexcept {
+    auto const caps = eff::testing::test();
+    IoBlockCtx const ctx{caps};
+    perf::ObjectLoadOptions const options{.name = name, .first_constant = ::fixy::some(std::uint32_t{1})};
+    return perf::load_object(
+        ctx, caps.alloc, std::move(model), kernel, options,
+        [wanted](perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, log);
+}
+
+// The counts of the objects of a run.
+struct Counts {
+    std::size_t objects = 0;
+    std::size_t loaded = 0;
+    std::size_t programs = 0;
+};
+
+// Loads each object whose load needs rights.
+void load_each_object(LoadRights rights, btf::TypeRecords const& kernel) noexcept {
+    Counts counts{};
+    Log log{};
+    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+        ++counts.objects;
+        perf::ObjectModel model = crucible::test::model_of(name, bytes);
+        if (rights_of(model) != rights) return;
+        std::size_t const programs = model.programs.size();
+        ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> loaded =
+            load(name, std::move(model), kernel, Programs::all, log);
+        for (perf::ObjectLoadRefusal const refusal : loaded.err())
+            perf::report_load_refusal(name, crucible::test::model_of(name, bytes), refusal, log.view());
+        CRUCIBLE_TEST_ASSERT(kTest, loaded.is_ok());
+        perf::LoadedObject const object = std::move(loaded).expect("the kernel took the object");
+        CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == programs);
+        ::fixy::report(::fixy::Sink::Out, "  {}: {} programs\n", name, programs);
+        ++counts.loaded;
+        counts.programs += programs;
+    };
+    crucible::test::for_each_perf_object(visit);
+    crucible::test::for_each_stub_object(visit);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.objects == crucible::test::kPerfObjects + crucible::test::kStubObjects);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.loaded != 0);
+    ::fixy::check::pass(kTest, "  load_each_object: {} objects with {} programs\n", counts.loaded, counts.programs);
+}
+
+// True when the map of name of object has no borrow as a map of Key and Value,
+// for the reason refusal.
+template <class Key, class Value>
+[[nodiscard]] bool has_no_typed_map(perf::LoadedObject const& object, ::fixy::TextView name,
+                                    perf::MapLookupRefusal refusal) noexcept {
+    return object.typed_map<Key, Value>(name).match(
+        [](auto) noexcept { return false; },
+        [refusal](perf::MapLookupRefusal found) noexcept { return found == refusal; });
+}
+
+// A load with no program gives the maps alone.  A typed borrow of a map moves
+// whole values, and a map gives no borrow of another type.
+void test_reads_typed_maps(btf::TypeRecords const& kernel) noexcept {
+    IoBlockCtx const ctx{eff::testing::test()};
+    Log log{};
+    perf::LoadedObject const object =
+        load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel,
+             Programs::none, log)
+            .expect("the kernel took the maps");
+    CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.model().maps.size() == 8);
+
+    auto const threads = object.typed_map<std::uint32_t, std::uint8_t>("our_tids").expect("the types agree");
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::lookup_bpf_map(ctx, threads, std::uint32_t{77}).expect("the lookup").is_none());
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map(ctx, threads, std::uint32_t{77}, std::uint8_t{1}).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         bpf::lookup_bpf_map(ctx, threads, std::uint32_t{77}).expect("the lookup").value_or(0) == 1);
+    auto const counter = object.typed_map<std::uint32_t, std::uint64_t>("cs_count").expect("the types agree");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         bpf::lookup_bpf_map(ctx, counter, std::uint32_t{0}).expect("the lookup").value_or(1) == 0);
+
+    using perf::MapLookupRefusal;
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         (has_no_typed_map<std::uint32_t, std::uint64_t>(object, "none", MapLookupRefusal::absent)));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (has_no_typed_map<std::uint32_t, std::uint32_t>(object, "cs_count", MapLookupRefusal::type_differs)));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (has_no_typed_map<std::uint64_t, std::uint64_t>(object, "cs_count", MapLookupRefusal::type_differs)));
+    // The map of the stack traces has no types, and the constants have no type
+    // of a key.
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (has_no_typed_map<std::uint32_t, std::uint64_t>(object, "stacks", MapLookupRefusal::type_differs)));
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (has_no_typed_map<std::uint32_t, std::uint32_t>(object, ".rodata", MapLookupRefusal::type_differs)));
+    CRUCIBLE_TEST_ASSERT(kTest, object.map(".rodata").is_some() && object.map("none").is_none());
+    ::fixy::check::pass(kTest, "  test_reads_typed_maps: PASSED\n");
+}
+
+// A load for the records of another kernel gives the step, the place and the
+// text of the refusal, and the maps that it made end with it.  The records of
+// the object itself hold no raw tracepoint.
+void test_explains_a_refusal() {
+    Log log{};
+    perf::ObjectModel const other = crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
+    ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> refused =
+        load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other.types,
+             Programs::all, log);
+    CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
+    perf::ObjectLoadRefusal const refusal = refused.err().expect("a refused load holds its refusal");
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.step == perf::LoadStep::prepare && refusal.place == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, refusal.error == ::foundation::os::Errno::einval);
+    CRUCIBLE_TEST_ASSERT(kTest, log.view() == "handle_sched_switch_btf: the kernel has no raw tracepoint sched_switch");
+    perf::report_load_refusal("sched_tp_btf", other, refusal, log.view());
+    ::fixy::check::pass(kTest, "  test_explains_a_refusal: PASSED\n");
+}
+
+// The rights that the first argument names, trace with no argument, or no
+// value for another word.
+[[nodiscard]] ::fixy::Option<LoadRights> rights_of_the_run() noexcept {
+    ::fixy::CText const argument = ::fixy::os::args().get(1).value_or(::fixy::CText{"trace"});
+    ::fixy::TextView const word = argument.view();
+    if (word == ::fixy::TextView{"trace"}) return ::fixy::some(LoadRights::trace);
+    if (word == ::fixy::TextView{"network"}) return ::fixy::some(LoadRights::network);
+    if (word == ::fixy::TextView{"steal_time"}) return ::fixy::some(LoadRights::steal_time);
+    return ::fixy::none;
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::report(::fixy::Sink::Out, "test_bpf_load:\n");
+    ::fixy::Option<LoadRights> named = rights_of_the_run();
+    if (named.is_none()) {
+        ::fixy::report(::fixy::Sink::Err, "the argument is trace, network or steal_time\n");
+        return 1;
+    }
+    LoadRights const rights = std::move(named).expect("the argument names the rights");
+    if (!holds(rights)) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] the process or the host lacks the rights of the run\n");
+        return crucible::test::kSkippedExit;
+    }
+    btf::TypeRecords const kernel = kernel_records();
+    load_each_object(rights, kernel);
+    if (rights == LoadRights::trace) {
+        test_reads_typed_maps(kernel);
+        test_explains_a_refusal();
+    }
+    ::fixy::check::pass(kTest, "test_bpf_load: all PASSED\n");
+    return 0;
+}

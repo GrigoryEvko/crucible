@@ -1,0 +1,295 @@
+// The part of the load of a BPF object that makes no call of the kernel
+// (crucible/perf/detail/BpfLoad.h): the prepare of a program, the constants,
+// the names, and the report of a refusal.
+
+#include <crucible/perf/detail/BpfLoad.h>
+
+#include <fixy/os/BtfCore.h>
+#include <foundation/os/AbiRecords.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace crucible::perf::detail {
+
+namespace bpf = ::fixy::bpf;
+namespace btf = ::fixy::btf;
+namespace os = ::foundation::os;
+
+namespace {
+
+using Alloc = ::foundation::effects::Alloc;
+using Bytes = ::fixy::View<std::uint8_t const>;
+using Step = ::fixy::Result<::fixy::Unit, PrepareRefusal>;
+
+constexpr std::uint32_t kInstructionBytes = sizeof(bpf::Instruction);
+
+// The characters of the name of an object that the name of its constants
+// takes: the kernel takes 15, and ".rodata" has 7.
+constexpr std::size_t kObjectNameCharacters = 8;
+
+// The pair of the instruction at place and the next one, which is the zero
+// instruction past the end.
+[[nodiscard]] bpf::InstructionPair pair_at(::fixy::HeapArray<bpf::Instruction> const& instructions,
+                                           std::size_t place) noexcept {
+    auto const instruction_at = [&instructions](std::size_t position) noexcept {
+        return instructions.view()
+            .get(position)
+            .map([](auto found) noexcept { return bpf::Instruction{*found}; })
+            .value_or(bpf::Instruction{});
+    };
+    return bpf::InstructionPair{.first = instruction_at(place), .second = instruction_at(place + 1)};
+}
+
+// Puts pair at place.  The second half goes only into a place that exists.
+void put_pair(::fixy::HeapArray<bpf::Instruction>& instructions, std::size_t place,
+              bpf::InstructionPair const& pair) noexcept {
+    instructions.set(place, pair.first);
+    if (place + 1 < instructions.size()) instructions.set(place + 1, pair.second);
+}
+
+// The instructions of program, as records.
+[[nodiscard]] ::fixy::Option<::fixy::HeapArray<bpf::Instruction>> copy_instructions(Alloc alloc,
+                                                                                    Bytes program) noexcept {
+    std::size_t const count = program.size() / kInstructionBytes;
+    CRUCIBLE_LET_ELSE(instructions,
+                      ::fixy::try_mint_heap_array_zeroed<bpf::Instruction>(alloc, ::fixy::ElementCount{count}).ok(),
+                      ::fixy::none);
+    for (std::size_t place = 0; place < count; ++place) {
+        CRUCIBLE_LET_ELSE(instruction, os::read_record<bpf::Instruction>(program, place * kInstructionBytes),
+                          ::fixy::none);
+        instructions.set(place, instruction);
+    }
+    return ::fixy::some(std::move(instructions));
+}
+
+// The text of the bytes of a name, cut at the room of a ModelName.
+[[nodiscard]] ModelName text_of(Bytes name) noexcept {
+    ModelName text{};
+    for (std::uint8_t const byte : name) {
+        if (text.append(::fixy::bit_cast<char>(byte)).is_err()) break;
+    }
+    return text;
+}
+
+// Writes the name of target into the load at place of instructions.  A
+// variable of the kernel gets its type in kernel.
+[[nodiscard]] Step write_use(ObjectModel const& model, ObjectProgram const& program, ObjectUse const& use,
+                             btf::TypeRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
+                             PrepareText& text) noexcept {
+    std::size_t const place = use.instruction.raw();
+    bpf::InstructionPair const load = pair_at(instructions, place);
+    // The type of a variable of the kernel, or void for a use of a map.
+    btf::TypeId const variable = use.target.match([](WholeMap const&) noexcept { return btf::TypeId{0}; },
+                                                  [](MapByte const&) noexcept { return btf::TypeId{0}; },
+                                                  [](KernelVariable const& named) noexcept { return named.variable; });
+    btf::TypeId found{0};
+    if (variable != btf::TypeId{0}) {
+        CRUCIBLE_LET_ELSE(type, model.types.type(variable), ::fixy::err(PrepareRefusal::kernel_variable_absent));
+        ModelName const name = text_of(model.types.name_bytes(type.name).value_or(Bytes{}));
+        found = kernel.find(btf::Kind::variable, name.view()).value_or(btf::TypeId{0});
+        if (found == btf::TypeId{0}) {
+            static_cast<void>(
+                ::fixy::format(text, "{}: the kernel has no variable {}", program.name.view(), name.view()));
+            return ::fixy::err(PrepareRefusal::kernel_variable_absent);
+        }
+    }
+    ::fixy::Option<bpf::InstructionPair> named = use.target.match(
+        [load](WholeMap const& whole) noexcept { return bpf::name_map(load, bpf::ProgramMapIndex{whole.map.raw()}); },
+        [load](MapByte const& byte) noexcept {
+            return bpf::name_map_byte(load, bpf::ProgramMapIndex{byte.map.raw()}, byte.offset);
+        },
+        [load, found](KernelVariable const&) noexcept { return bpf::name_kernel_variable(load, found); });
+    CRUCIBLE_LET_ELSE(written, std::move(named), ::fixy::err(PrepareRefusal::use_of_another_instruction));
+    put_pair(instructions, place, written);
+    return ::fixy::Unit{};
+}
+
+// True when the byte offset of the section of program lies in the program.  The
+// records of a section belong to each of its programs.
+[[nodiscard]] bool holds_offset(ObjectProgram const& program, std::uint32_t offset) noexcept {
+    return offset >= program.first && offset - program.first < program.instructions.size();
+}
+
+// The place in program of the instruction at the byte offset of its section,
+// which lies in the program.  An offset between two instructions names none.
+[[nodiscard]] ::fixy::Result<std::uint32_t, PrepareRefusal> place_of(ObjectProgram const& program,
+                                                                     std::uint32_t offset) noexcept {
+    std::uint32_t const inside = offset - program.first;
+    if (inside % kInstructionBytes != 0) return ::fixy::err(PrepareRefusal::record_between_instructions);
+    return inside / kInstructionBytes;
+}
+
+// Writes the offset of the field of relocation in kernel into the instruction
+// at place.
+[[nodiscard]] Step write_field(ObjectModel const& model, ObjectProgram const& program,
+                               btf::CoreRelocation const& relocation, std::uint32_t place,
+                               btf::TypeRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
+                               PrepareText& text) noexcept {
+    btf::FieldName const field = btf::name_field(model.types, relocation).ok().value_or(btf::FieldName{});
+    auto const reason_of = [](btf::CoreRefusal refusal) noexcept {
+        return ::fixy::enumerator_name_text(refusal).value_or("unknown");
+    };
+    ::fixy::Result<btf::FieldOffset, btf::CoreRefusal> resolved =
+        btf::resolve_field_offset(model.types, relocation, kernel);
+    if (resolved.is_err()) {
+        static_cast<void>(::fixy::format(text, "{}: the field {} has no offset in the kernel: {}", program.name.view(),
+                                         field.view(),
+                                         reason_of(resolved.err().expect("a refused field holds its reason"))));
+        return ::fixy::err(PrepareRefusal::field_refused);
+    }
+    btf::FieldOffset const offset = std::move(resolved).expect("the field has its offset");
+    ::fixy::Result<bpf::InstructionPair, btf::CoreRefusal> patched =
+        btf::patch_field_offset(pair_at(instructions, place), offset);
+    if (patched.is_err()) {
+        static_cast<void>(::fixy::format(text,
+                                         "{}: the field {} has {} bytes in the object and {} bytes in the kernel: {}",
+                                         program.name.view(), field.view(), offset.local_size, offset.target_size,
+                                         reason_of(patched.err().expect("a refused patch holds its reason"))));
+        return ::fixy::err(PrepareRefusal::field_refused);
+    }
+    put_pair(instructions, place, std::move(patched).expect("the instruction holds the offset"));
+    return ::fixy::Unit{};
+}
+
+// The records of the part part of the section of program that lie in the
+// program, with the offset of each in instructions from its first one.  The
+// load needs them in the order of the section, which the compiler gives.
+template <class Record>
+[[nodiscard]] ::fixy::Result<::fixy::HeapArray<Record>, PrepareRefusal>
+copy_records(Alloc alloc, ObjectModel const& model, ObjectProgram const& program, btf::ExtPart part) noexcept {
+    btf::RecordRun const run = model.records.run_of(part, model.types, program.section).value_or(btf::RecordRun{});
+    std::size_t count = 0;
+    for (std::uint32_t index = 0; index < run.count; ++index) {
+        CRUCIBLE_LET_ELSE(record, btf::record_at<Record>(run, index),
+                          ::fixy::err(PrepareRefusal::record_past_the_program));
+        count += holds_offset(program, record.instruction_offset) ? 1U : 0U;
+    }
+    CRUCIBLE_LET_ELSE(records, ::fixy::try_mint_heap_array_zeroed<Record>(alloc, ::fixy::ElementCount{count}).ok(),
+                      ::fixy::err(PrepareRefusal::no_storage));
+    std::size_t kept = 0;
+    for (std::uint32_t index = 0; index < run.count && kept < count; ++index) {
+        CRUCIBLE_LET_ELSE(record, btf::record_at<Record>(run, index),
+                          ::fixy::err(PrepareRefusal::record_past_the_program));
+        if (!holds_offset(program, record.instruction_offset)) continue;
+        CRUCIBLE_TRY(place, place_of(program, record.instruction_offset));
+        record.instruction_offset = place;
+        records.set(kept++, record);
+    }
+    return records;
+}
+
+// The type in kernel of the event of program: the alias btf_trace_EVENT of a
+// tracing program, and void for each other program.
+[[nodiscard]] ::fixy::Result<btf::TypeId, PrepareRefusal>
+find_event(ObjectProgram const& program, btf::TypeRecords const& kernel, PrepareText& text) noexcept {
+    if (program.type != bpf::ProgramType::tracing) return btf::TypeId{0};
+    constexpr ::fixy::TextView kPrefix = "btf_trace_";
+    ::fixy::FixedText<kPrefix.size() + sizeof(ModelName)> name{};
+    bool const is_whole = name.append(kPrefix).is_ok() && name.append(program.event.view()).is_ok();
+    btf::TypeId const event =
+        is_whole ? kernel.find(btf::Kind::type_alias, name.view()).value_or(btf::TypeId{0}) : btf::TypeId{0};
+    if (event == btf::TypeId{0}) {
+        static_cast<void>(
+            ::fixy::format(text, "{}: the kernel has no raw tracepoint {}", program.name.view(), program.event.view()));
+        return ::fixy::err(PrepareRefusal::event_absent);
+    }
+    return event;
+}
+
+}  // namespace
+
+::fixy::Result<PreparedProgram, PrepareRefusal> prepare_program(::foundation::effects::Alloc alloc,
+                                                                ObjectModel const& model, ProgramPlace place,
+                                                                btf::TypeRecords const& kernel,
+                                                                PrepareText& text) noexcept {
+    text.clear();
+    ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program of the model");
+    CRUCIBLE_TRY(event, find_event(program, kernel, text));
+    CRUCIBLE_LET_ELSE(instructions, copy_instructions(alloc, program.instructions),
+                      ::fixy::err(PrepareRefusal::no_storage));
+    for (ObjectUse const& use : model.uses) {
+        if (use.program != place) continue;
+        CRUCIBLE_TRY(_, write_use(model, program, use, kernel, instructions, text));
+    }
+    btf::RecordRun const relocations =
+        model.records.run_of(btf::ExtPart::relocations, model.types, program.section).value_or(btf::RecordRun{});
+    for (std::uint32_t index = 0; index < relocations.count; ++index) {
+        CRUCIBLE_LET_ELSE(relocation, btf::record_at<btf::CoreRelocation>(relocations, index),
+                          ::fixy::err(PrepareRefusal::record_past_the_program));
+        if (!holds_offset(program, relocation.instruction_offset)) continue;
+        CRUCIBLE_TRY(instruction, place_of(program, relocation.instruction_offset));
+        CRUCIBLE_TRY(_, write_field(model, program, relocation, instruction, kernel, instructions, text));
+    }
+    CRUCIBLE_TRY(functions, (copy_records<btf::FunctionRecord>(alloc, model, program, btf::ExtPart::functions)));
+    CRUCIBLE_TRY(lines, (copy_records<btf::LineRecord>(alloc, model, program, btf::ExtPart::lines)));
+    return PreparedProgram{.instructions = std::move(instructions),
+                           .functions = std::move(functions),
+                           .lines = std::move(lines),
+                           .event = event};
+}
+
+::fixy::Option<::fixy::HeapArray<std::uint8_t>> copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
+                                                               ::fixy::Option<std::uint32_t> const& first) noexcept {
+    ::fixy::HeapArray<std::uint8_t> copy = ::fixy::mint_heap_array_copy<std::uint8_t>(alloc, map.constants);
+    if (first.is_none()) return ::fixy::some(std::move(copy));
+    if (copy.size() < sizeof(std::uint32_t)) return ::fixy::none;
+    std::uint32_t const word =
+        first.match([](std::uint32_t given) noexcept { return given; }, []() noexcept { return std::uint32_t{0}; });
+    for (std::size_t index = 0; index < sizeof(word); ++index)
+        copy.set(index, ::fixy::wrapping_narrow<std::uint8_t>(word >> (8 * index)));
+    return ::fixy::some(std::move(copy));
+}
+
+KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcept {
+    KernelName name{};
+    auto const append_start = [&name](::fixy::TextView text, std::size_t most) noexcept {
+        for (char const character : text) {
+            if (name.size() == most || name.append(character).is_err()) return;
+        }
+    };
+    if (!map.constants.is_empty()) append_start(object, kObjectNameCharacters);
+    append_start(map.name.view(), bpf::kMostNameCharacters);
+    return name;
+}
+
+void report_load_refusal(::fixy::TextView name, ObjectModel const& model, ObjectLoadRefusal refusal,
+                         ::fixy::TextView log) noexcept {
+    bool const is_program = refusal.step == LoadStep::program || refusal.step == LoadStep::prepare;
+    bool const is_map =
+        refusal.step == LoadStep::map || refusal.step == LoadStep::constants || refusal.step == LoadStep::freeze;
+    ModelName place{};
+    if (is_program) {
+        place = model.programs.get(refusal.place)
+                    .map([](auto found) noexcept { return ModelName{(*found).name}; })
+                    .value_or(ModelName{});
+    } else if (is_map) {
+        place = model.maps.get(refusal.place)
+                    .map([](auto found) noexcept { return ModelName{(*found).name}; })
+                    .value_or(ModelName{});
+    }
+    ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {}: the step {} of the load failed at \"{}\" (error {})\n",
+                   name, ::fixy::enumerator_name_text(refusal.step).value_or("unknown"), place.view(),
+                   os::error_number(refusal.error));
+    if (log.size() == 0) return;
+    ::fixy::report(::fixy::Sink::Err, "{}\n{}", log,
+                   refusal.is_log_whole ? ::fixy::TextView{}
+                                        : ::fixy::TextView{"(the log is longer than its buffer)\n"});
+}
+
+::fixy::Option<MapPlace> LoadedObject::place_of_map_(::fixy::TextView name) const noexcept {
+    std::uint32_t place = 0;
+    for (ObjectMap const& map : model_.maps) {
+        if (map.name.view() == name) return ::fixy::some(MapPlace{place});
+        ++place;
+    }
+    return ::fixy::none;
+}
+
+::fixy::Option<bpf::UntypedMapRef<bpf::map_rights>> LoadedObject::map(::fixy::TextView name) const& noexcept {
+    CRUCIBLE_LET_ELSE(place, place_of_map_(name), ::fixy::none);
+    return ::fixy::some((*maps_.get(place.raw()).expect("each map of the model is loaded")).ref());
+}
+
+}  // namespace crucible::perf::detail

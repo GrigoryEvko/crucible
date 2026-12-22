@@ -114,7 +114,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 91;
+constexpr std::size_t kRosterRows = 94;
 
 using enum BorrowForm;
 
@@ -319,8 +319,14 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::perf::detail::ObjectModel", forms_of(call_value, through_rows),
               "The records of the programs borrow the bytes of the BPF object that the caller of read_object_model "
               "gives.  Its maps and its programs have rows of their own."},
+    RosterRow{"crucible::perf::detail::ObjectLoadOptions", forms_of(call_value),
+              "The name is a text of the caller of one load."},
+    RosterRow{"crucible::perf::detail::SharedParts", forms_of(call_value),
+              "The type records, the maps and the license of one load, which are locals of load_parts."},
 
     // Borrows through rostered classes.
+    RosterRow{"crucible::perf::detail::LoadedObject", forms_of(through_rows),
+              "It holds the ObjectModel of its load, which has a row of its own."},
     RosterRow{"crucible::BgGraphPublish", forms_of(through_rows),
               "The message of one built region on a channel of the pipeline.  Its BuiltRegion has a row of its own."},
     RosterRow{"crucible::StartedBackgroundThread", forms_of(through_rows),

@@ -995,6 +995,10 @@ if(CRUCIBLE_HAVE_BPF)
   crucible_test(test_bpf_model)
   crucible_test(test_bpf_model_refusals)
   crucible_test(test_bpf_model_against_libbpf)
+  # The prepare of each program for the fixed type records of a kernel: the
+  # instructions, the records of the functions and of the lines, and the text of
+  # each refusal.  The test calls no kernel.
+  crucible_test(test_bpf_load_prepare)
   # Each program of a perf ring writes a slot through its commit word, and no
   # program reads an element that it deleted.  The test reads the instructions
   # of each object.
@@ -1019,12 +1023,16 @@ if(CRUCIBLE_HAVE_BPF)
   # no attach.  One run loads the objects of one kind of rights, so a skip of
   # the network objects hides no trace object.  The run with no argument
   # loads the trace objects.  The runs have the label bpf of the smoke tests
-  # below.
-  crucible_test(test_bpf_object_loads)
-  set(_bpf_load_tests test_bpf_object_loads)
-  foreach(_bpf_rights network steal_time)
-    add_test(NAME test_bpf_object_loads_${_bpf_rights} COMMAND test_bpf_object_loads ${_bpf_rights})
-    list(APPEND _bpf_load_tests test_bpf_object_loads_${_bpf_rights})
+  # below.  test_bpf_object_loads loads through libbpf, and test_bpf_load
+  # through the loader of crucible/perf/detail/BpfLoad.h.
+  set(_bpf_load_tests)
+  foreach(_bpf_load_test test_bpf_object_loads test_bpf_load)
+    crucible_test(${_bpf_load_test})
+    list(APPEND _bpf_load_tests ${_bpf_load_test})
+    foreach(_bpf_rights network steal_time)
+      add_test(NAME ${_bpf_load_test}_${_bpf_rights} COMMAND ${_bpf_load_test} ${_bpf_rights})
+      list(APPEND _bpf_load_tests ${_bpf_load_test}_${_bpf_rights})
+    endforeach()
   endforeach()
   set_property(TEST ${_bpf_load_tests} APPEND PROPERTY LABELS bpf)
   set_property(TEST ${_bpf_load_tests} PROPERTY SKIP_RETURN_CODE 77)

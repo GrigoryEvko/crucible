@@ -1,0 +1,353 @@
+#pragma once
+
+// The load of a BPF object into the kernel from its model
+// (crucible/perf/detail/BpfModel.h), through the bpf door of fixy/os/Bpf.h.
+//
+//   load_object(ctx, alloc, model, kernel, options, wants, log)
+//       the maps and the programs of model in the kernel, or the
+//       ObjectLoadRefusal of the first step that fails
+//   prepare_program(alloc, model, place, kernel, text)
+//       one program as the kernel takes it: its instructions with each name
+//       of a map and each offset of a field, and its records
+//
+// The steps of a load
+//   1. The type records of the object.
+//   2. Each map, in the order of the model.  So the place of a map in the model
+//      is its index in the instructions.
+//   3. The first value of the constants, and the end of each write to them.
+//   4. Each program that wants accepts.  A program of a tracepoint that the
+//      kernel lacks fails its load, so a caller refuses such a program there.
+//
+// The offsets of the fields
+//   A program reads a field of a struct of the kernel at the offset that the
+//   compiler wrote, and a relocation of the object names the field.  The
+//   prepare finds the field in kernel, the type records of the running kernel,
+//   and writes its offset (fixy/os/BtfCore.h).
+//
+// The log
+//   The verifier writes its log into log, the buffer of the caller, and the
+//   refusal tells whether the log is whole.  A refusal of the prepare writes
+//   its text there too: the program, the record, the field and the two sizes
+//   for a field of another size.  report_load_refusal reports both.
+//
+// A LoadedObject owns the maps and the programs, and its end closes them.  It
+// keeps the type records of its maps beside them, so typed_map compares each
+// map with the records of its own object.
+
+#include <crucible/perf/detail/BpfModel.h>
+
+#include <fixy/Core.h>
+#include <fixy/os/Bpf.h>
+#include <fixy/os/BpfTypedMap.h>
+#include <fixy/os/Btf.h>
+#include <fixy/os/BtfExt.h>
+#include <foundation/NoObject.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/Errno.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace crucible::perf::detail {
+
+// The step of a load that failed.
+enum class LoadStep : std::uint8_t {
+    type_records = 1,
+    map,
+    constants,
+    freeze,
+    prepare,
+    program,
+};
+
+// The refusal of a load: the step, the error of the kernel, the place of the
+// map or of the program in the model, and whether log holds the whole log of
+// the kernel.  A refusal of the step prepare holds einval.
+struct ObjectLoadRefusal final {
+    LoadStep step = LoadStep::type_records;
+    bool is_log_whole = true;
+    ::foundation::os::Errno error = ::foundation::os::Errno::einval;
+    std::uint32_t place = 0;
+};
+
+// What a caller gives a load beside the model.
+struct ObjectLoadOptions final {
+    // The start of the name of the map of the constants in the kernel, of which
+    // the load takes the first 8 characters.
+    ::fixy::TextView name{};
+    // The first word of the constants, or no value for the word of the object.
+    // The perf objects hold the id of the process there, whose events a program
+    // counts.
+    ::fixy::Option<std::uint32_t> first_constant{};
+};
+
+// The reason that a program has no prepared form.
+enum class PrepareRefusal : std::uint8_t {
+    no_storage = 1,
+    use_of_another_instruction,
+    kernel_variable_absent,
+    event_absent,
+    field_refused,
+    record_past_the_program,
+    record_between_instructions,
+};
+
+// The text of a refusal of the prepare.
+using PrepareText = ::fixy::FixedText<512>;
+
+// One program as the kernel takes it.  The offset of each record counts the
+// instructions from the first one of the program.
+struct PreparedProgram final {
+    ::fixy::HeapArray<::fixy::bpf::Instruction> instructions{};
+    ::fixy::HeapArray<::fixy::btf::FunctionRecord> functions{};
+    ::fixy::HeapArray<::fixy::btf::LineRecord> lines{};
+    // The type of the event of a tracing program in kernel, or void.
+    ::fixy::btf::TypeId event{0};
+};
+
+// The program at place of model for a kernel with the type records kernel.  A
+// refusal writes its reason into text.  Complexity: linear in the instructions
+// and in the records of the section, and for each relocation linear in the
+// types of kernel.
+[[nodiscard]] ::fixy::Result<PreparedProgram, PrepareRefusal>
+prepare_program(::foundation::effects::Alloc alloc, ObjectModel const& model, ProgramPlace place,
+                ::fixy::btf::TypeRecords const& kernel, PrepareText& text) noexcept;
+
+// The constants of map with the first word first in place of their own, or no
+// value for a map of fewer than 4 bytes and for no storage.
+[[nodiscard]] ::fixy::Option<::fixy::HeapArray<std::uint8_t>>
+copy_constants(::foundation::effects::Alloc alloc, ObjectMap const& map,
+               ::fixy::Option<std::uint32_t> const& first) noexcept;
+
+// The name of map in the kernel, which takes at most 15 characters.  The
+// constants get the first 8 characters of object before their own name.
+using KernelName = ::fixy::FixedText<::fixy::bpf::kMostNameCharacters>;
+[[nodiscard]] KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcept;
+
+// Reports the refusal of the load of the object of name on stderr, with the
+// text of log.
+void report_load_refusal(::fixy::TextView name, ObjectModel const& model, ObjectLoadRefusal refusal,
+                         ::fixy::TextView log) noexcept;
+
+// The part of a LoadedObject that has no typed form.
+enum class MapLookupRefusal : std::uint8_t {
+    absent = 1,
+    type_differs,
+};
+
+// A program of a loaded object: its place in the model and its handle.
+struct LoadedProgram final {
+    ProgramPlace place{0};
+    ::fixy::bpf::ProgramHandle handle{};
+};
+
+// The maps and the programs of one object in the kernel.  Only load_object
+// makes it.
+class LoadedObject final {
+public:
+    LoadedObject(LoadedObject&&) noexcept = default;
+    LoadedObject& operator=(LoadedObject&&) noexcept = default;
+    LoadedObject(LoadedObject const&) = delete("one owner closes the maps and the programs of an object");
+    LoadedObject& operator=(LoadedObject const&) = delete("one owner closes the maps and the programs of an object");
+    ~LoadedObject() = default;
+
+    [[nodiscard]] ObjectModel const& model() const& noexcept { return model_; }
+    void model() const&& = delete("the model of a temporary object ends at the end of the full expression");
+
+    // The programs that the load made, in the order of the model.
+    [[nodiscard]] ::fixy::SegmentList<LoadedProgram> const& programs() const& noexcept { return programs_; }
+    void programs() const&& = delete("the programs of a temporary object end at the end of the full expression");
+
+    // The borrow of the map of name as a map of bytes, or no value for a name
+    // of no map.  Complexity: linear in the maps.
+    [[nodiscard]] ::fixy::Option<::fixy::bpf::UntypedMapRef<::fixy::bpf::map_rights>>
+    map(::fixy::TextView name) const& noexcept;
+    void map(::fixy::TextView name) const&& =
+        delete("the borrow of a map of a temporary object dangles at the end of the full expression");
+
+    // The borrow of the map of name as a map of Key and Value, after a compare
+    // of its type records with the two types (mint_typed_bpf_map_ref).
+    template <class Key, class Value>
+        requires ::fixy::bpf::DescribedEntries<Key, Value>
+    [[nodiscard]] ::fixy::Result<::fixy::bpf::MapRef<Key, Value, ::fixy::bpf::map_rights>, MapLookupRefusal>
+    typed_map(::fixy::TextView name) const& noexcept {
+        CRUCIBLE_LET_ELSE(place, place_of_map_(name), ::fixy::err(MapLookupRefusal::absent));
+        ::fixy::bpf::UntypedMap const& found = *maps_.get(place.raw()).expect("each map of the model is loaded");
+        return ::fixy::bpf::mint_typed_bpf_map_ref<Key, Value>(found, model_.types)
+            .map_err([](::fixy::bpf::MapTypeRefusal) noexcept { return MapLookupRefusal::type_differs; });
+    }
+    template <class Key, class Value>
+    void typed_map(::fixy::TextView name) const&& =
+        delete("the borrow of a map of a temporary object dangles at the end of the full expression");
+
+private:
+    friend class LoadedObjectDoor;
+
+    LoadedObject(ObjectModel model, ::fixy::SegmentList<::fixy::bpf::UntypedMap> maps,
+                 ::fixy::SegmentList<LoadedProgram> programs) noexcept
+        : model_{std::move(model)}, maps_{std::move(maps)}, programs_{std::move(programs)} {}
+
+    // The place of the map of name in the model.
+    [[nodiscard]] ::fixy::Option<MapPlace> place_of_map_(::fixy::TextView name) const noexcept;
+
+    ObjectModel model_;
+    ::fixy::SegmentList<::fixy::bpf::UntypedMap> maps_{};
+    ::fixy::SegmentList<LoadedProgram> programs_{};
+};
+
+// Makes map, the map at place of its model, whose type records are records.
+// The constants get their value here, and no write follows it.
+template <::foundation::effects::IsCtx Ctx>
+    requires ::fixy::bpf::CtxFitsBpfCall<Ctx>
+[[nodiscard]] ::fixy::Result<::fixy::bpf::UntypedMap, ObjectLoadRefusal>
+load_map(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectMap const& map, MapPlace place,
+         ::fixy::bpf::TypeInfoRef records, ObjectLoadOptions const& options) noexcept {
+    namespace bpf = ::fixy::bpf;
+    using ::foundation::os::Errno;
+    auto const refuse_at = [place](LoadStep step) noexcept {
+        return [place, step](Errno error) noexcept {
+            return ObjectLoadRefusal{.step = step, .error = error, .place = place.raw()};
+        };
+    };
+    KernelName const name = kernel_name_of(map, options.name);
+    // A map of stack traces has no types, and the constants have the type of
+    // their value alone.
+    ::fixy::Option<bpf::MapTypeIds> types{};
+    if (map.value != ::fixy::btf::TypeId{0}) {
+        types = ::fixy::some(bpf::MapTypeIds{.records = records, .key = map.key, .value = map.value});
+    }
+    CRUCIBLE_TRY(held, bpf::mint_untyped_bpf_map(ctx, bpf::UntypedMapShape{.type = map.type,
+                                                                           .entries = map.entries,
+                                                                           .flags = map.flags,
+                                                                           .name = name.view(),
+                                                                           .types = types,
+                                                                           .key_bytes = map.key_bytes,
+                                                                           .value_bytes = map.value_bytes})
+                           .map_err(refuse_at(LoadStep::map)));
+    bpf::UntypedMap made = std::move(held).consume();
+    if (map.constants.is_empty()) return made;
+    CRUCIBLE_LET_ELSE(value, copy_constants(alloc, map, options.first_constant),
+                      ::fixy::err(refuse_at(LoadStep::constants)(Errno::enomem)));
+    ::fixy::FixedArray<std::uint8_t, sizeof(std::uint32_t)> const key{};
+    CRUCIBLE_TRY(
+        _, bpf::update_bpf_map_bytes(ctx, made, key.view(), value.view()).map_err(refuse_at(LoadStep::constants)));
+    CRUCIBLE_TRY(_, bpf::freeze_bpf_map(ctx, made.ref()).map_err(refuse_at(LoadStep::freeze)));
+    return made;
+}
+
+// What each program of an object shares at its load: the type records of the
+// object, its maps in the order of the model, and its license.
+struct SharedParts final {
+    ::fixy::bpf::TypeInfoRef records;
+    ::fixy::View<::fixy::bpf::UntypedMapRef<::fixy::bpf::map_rights> const> maps{};
+    ::fixy::CText license{""};
+};
+
+// Prepares and loads the program at place of model.
+template <::foundation::effects::IsCtx Ctx, std::size_t Capacity>
+    requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
+[[nodiscard]] ::fixy::Result<LoadedProgram, ObjectLoadRefusal>
+load_program(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const& model, ProgramPlace place,
+             ::fixy::btf::TypeRecords const& kernel, SharedParts const& shared,
+             ::fixy::FixedText<Capacity>& log) noexcept {
+    namespace bpf = ::fixy::bpf;
+    ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program of the model");
+    PrepareText text{};
+    CRUCIBLE_TRY(
+        ready,
+        prepare_program(alloc, model, place, kernel, text).map_err([place, &text, &log](PrepareRefusal) noexcept {
+            log.clear();
+            for (char const character : text.view()) {
+                if (log.append(character).is_err()) break;
+            }
+            return ObjectLoadRefusal{.step = LoadStep::prepare, .place = place.raw()};
+        }));
+    std::size_t const name_size = ::fixy::min(program.name.view().size(), bpf::kMostNameCharacters);
+    bpf::ProgramShape const shape{.type = program.type,
+                                  .attach = program.attach,
+                                  .instructions = ready.instructions.view(),
+                                  .maps = shared.maps,
+                                  .license = shared.license,
+                                  .name = program.name.view().window(0, name_size).value_or(::fixy::TextView{}),
+                                  .records = ::fixy::some(bpf::ProgramRecords{.records = shared.records,
+                                                                              .functions = ready.functions.view(),
+                                                                              .lines = ready.lines.view()}),
+                                  .attach_type_id = ready.event};
+    CRUCIBLE_TRY(held, bpf::mint_bpf_program(ctx, shape, log).map_err([place](bpf::LoadRefusal refusal) noexcept {
+        return ObjectLoadRefusal{.step = LoadStep::program,
+                                 .is_log_whole = refusal.is_log_whole,
+                                 .error = refusal.error,
+                                 .place = place.raw()};
+    }));
+    return LoadedProgram{.place = place, .handle = std::move(held).consume()};
+}
+
+// The door to the constructor of a LoadedObject.  No object of it exists.  Its
+// member is private, and load_object is its one friend.
+class LoadedObjectDoor final : ::foundation::NoObject<LoadedObjectDoor> {
+    template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
+        requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
+    friend auto load_object(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel model,
+                            ::fixy::btf::TypeRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
+                            ::fixy::FixedText<Capacity>& log) noexcept
+        -> ::fixy::Result<LoadedObject, ObjectLoadRefusal>;
+
+    [[nodiscard]] static LoadedObject make_(ObjectModel model, ::fixy::SegmentList<::fixy::bpf::UntypedMap> maps,
+                                            ::fixy::SegmentList<LoadedProgram> programs) noexcept {
+        return LoadedObject{std::move(model), std::move(maps), std::move(programs)};
+    }
+};
+
+// Loads model into the kernel, whose type records are kernel.  wants(program)
+// tells for each ObjectProgram of model whether the load makes it.
+// Complexity: one call for each map and for each program, and the prepare of
+// each program.
+template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
+    requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
+[[nodiscard]] auto load_object(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel model,
+                               ::fixy::btf::TypeRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
+                               ::fixy::FixedText<Capacity>& log) noexcept
+    -> ::fixy::Result<LoadedObject, ObjectLoadRefusal> {
+    namespace bpf = ::fixy::bpf;
+    using ::foundation::os::Errno;
+    CRUCIBLE_TRY(held,
+                 bpf::mint_bpf_type_info(ctx, model.types.bytes(), log).map_err([](bpf::LoadRefusal refusal) noexcept {
+                     return ObjectLoadRefusal{
+                         .step = LoadStep::type_records, .is_log_whole = refusal.is_log_whole, .error = refusal.error};
+                 }));
+    bpf::TypeInfoHandle const records = std::move(held).consume();
+
+    ::fixy::SegmentList<bpf::UntypedMap> maps{};
+    ::fixy::FixedList<bpf::UntypedMapRef<bpf::map_rights>, bpf::kMostProgramMaps> borrows{};
+    std::uint32_t place = 0;
+    for (ObjectMap const& map : model.maps) {
+        CRUCIBLE_TRY(made, load_map(ctx, alloc, map, MapPlace{place}, records.ref(), options));
+        if (borrows.append(made.ref()).is_err()) {
+            return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::map, .error = Errno::e2big, .place = place});
+        }
+        maps.append(alloc, std::move(made));
+        ++place;
+    }
+
+    // The kernel reads the license up to its zero.
+    ::fixy::FixedText<sizeof(ModelName)> license{};
+    bool const is_license_whole = license.append(model.license.view()).is_ok() && license.append('\0').is_ok();
+    CRUCIBLE_LET_ELSE(license_text, ::fixy::mint_c_text(license.view()),
+                      ::fixy::err(ObjectLoadRefusal{.step = LoadStep::program}));
+    if (!is_license_whole) return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::program, .error = Errno::e2big});
+
+    SharedParts const shared{.records = records.ref(), .maps = borrows.view(), .license = license_text};
+    ::fixy::SegmentList<LoadedProgram> programs{};
+    place = 0;
+    for (ObjectProgram const& program : model.programs) {
+        ProgramPlace const program_place{place++};
+        if (!wants(program)) continue;
+        CRUCIBLE_TRY(made, load_program(ctx, alloc, model, program_place, kernel, shared, log));
+        programs.append(alloc, std::move(made));
+    }
+    return LoadedObjectDoor::make_(std::move(model), std::move(maps), std::move(programs));
+}
+
+}  // namespace crucible::perf::detail

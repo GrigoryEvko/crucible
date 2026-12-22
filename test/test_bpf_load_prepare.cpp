@@ -1,0 +1,344 @@
+// The prepare of the programs of each embedded BPF object
+// (crucible/perf/detail/BpfLoad.h), with no kernel.
+//
+// The fixed type records of bpf_core_known_records.h stand in place of the
+// records of a kernel.  They hold each field that the objects read, at other
+// offsets, and they hold no raw tracepoint and no variable of the kernel.  So
+// each program of a tracepoint has a prepared form, and the programs of tp_btf
+// and of steal_clock give their refusal.
+//
+// For each prepared program the test compares the instructions with the ones of
+// the object.  An instruction changes only at a use of a map and at a
+// relocation of a field.  The offsets of the fields themselves have their
+// known answers in test_bpf_core_known_answers.cpp.  The records of the lines
+// of each section must all belong to one of its programs, so no program takes
+// the lines of another one: pmu_sample holds 8 programs in one section.
+//
+// test_bpf_load.cpp gives each prepared program to the running kernel.
+
+#include <crucible/perf/detail/BpfLoad.h>
+#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfModel.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/os/Bpf.h>
+#include <fixy/os/Btf.h>
+#include <fixy/os/BtfExt.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/AbiRecords.h>
+
+#include "bpf_core_known_records.h"
+#include "bpf_embedded_objects.h"
+#include "bpf_object_model.h"
+#include "bpf_object_reader.h"
+#include "fixy/btf_records_builder.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+// The context of the test, which each check of the Check family takes.
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+}  // namespace
+
+namespace perf = crucible::perf::detail;
+
+namespace {
+
+namespace bpf = ::fixy::bpf;
+namespace btf = ::fixy::btf;
+namespace elf = ::foundation::os::elf;
+
+using ::crucible::test::model_of;
+using perf::PrepareRefusal;
+
+constexpr std::uint32_t kInstructionBytes = sizeof(bpf::Instruction);
+
+[[nodiscard]] auto allocation() noexcept { return ::foundation::effects::testing::test().alloc; }
+
+// The type records of the bytes of blob.
+[[nodiscard]] btf::TypeRecords records_of(::crucible::test::BtfBlob const& blob) noexcept {
+    return btf::TypeRecords::read(allocation(), blob.view()).expect("the built records follow the format");
+}
+
+// True when the use at instruction of place, or a relocation there, changes
+// the instruction or is the first half of a load that does.
+[[nodiscard]] bool can_change(perf::ObjectModel const& model, perf::ProgramPlace place, std::uint32_t instruction,
+                              btf::RecordRun const& relocations) noexcept {
+    for (perf::ObjectUse const& use : model.uses) {
+        bool const is_half_of_use =
+            use.program == place && (use.instruction.raw() == instruction || use.instruction.raw() + 1 == instruction);
+        if (is_half_of_use) return true;
+    }
+    perf::ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program");
+    for (std::uint32_t index = 0; index < relocations.count; ++index) {
+        btf::CoreRelocation const relocation =
+            btf::record_at<btf::CoreRelocation>(relocations, index).expect("the run holds its relocations");
+        std::uint32_t const offset = program.first + instruction * kInstructionBytes;
+        if (relocation.instruction_offset == offset || relocation.instruction_offset + kInstructionBytes == offset) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Makes sure that ready is the program at place of model: an instruction that
+// no use and no relocation changes is the one of the object, each use names
+// its map by its index, and the records start at the first instruction.
+// Gives the count of the lines.
+[[nodiscard]] std::size_t check_program(perf::ObjectModel const& model, perf::ProgramPlace place,
+                                        perf::PreparedProgram const& ready) noexcept {
+    perf::ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program");
+    auto const count = ::fixy::wrapping_narrow<std::uint32_t>(ready.instructions.size());
+    CRUCIBLE_TEST_ASSERT(kTest, std::size_t{count} * kInstructionBytes == program.instructions.size());
+    btf::RecordRun const relocations =
+        model.records.run_of(btf::ExtPart::relocations, model.types, program.section).value_or(btf::RecordRun{});
+    for (std::uint32_t index = 0; index < count; ++index) {
+        bpf::Instruction const own = ::foundation::os::read_record<bpf::Instruction>(
+                                         program.instructions, std::uint64_t{index} * kInstructionBytes)
+                                         .expect("the program holds its instruction");
+        bpf::Instruction const found = *ready.instructions.view().get(index).expect("the index is below the count");
+        bool const is_same = own.opcode == found.opcode && own.registers == found.registers
+                          && own.offset == found.offset && own.immediate == found.immediate;
+        CRUCIBLE_TEST_ASSERT(kTest, is_same || can_change(model, place, index, relocations));
+    }
+    for (perf::ObjectUse const& use : model.uses) {
+        if (use.program != place) continue;
+        bpf::Instruction const load =
+            *ready.instructions.view().get(use.instruction.raw()).expect("the use lies in its program");
+        std::uint32_t const map =
+            use.target.match([](perf::WholeMap const& whole) noexcept { return whole.map.raw(); },
+                             [](perf::MapByte const& byte) noexcept { return byte.map.raw(); },
+                             [](perf::KernelVariable const&) noexcept { return ~std::uint32_t{0}; });
+        bool const names_a_map = bpf::source_register_of(load) == 5 || bpf::source_register_of(load) == 6;
+        CRUCIBLE_TEST_ASSERT(kTest, names_a_map && load.immediate == map && map < model.maps.size());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ready.functions.size() == 1);
+    CRUCIBLE_TEST_ASSERT(
+        kTest, (*ready.functions.view().get(0).expect("the program has its function")).instruction_offset == 0);
+    std::uint32_t last = 0;
+    std::size_t lines = 0;
+    for (btf::LineRecord const& line : ready.lines) {
+        CRUCIBLE_TEST_ASSERT(kTest, (lines == 0) == (line.instruction_offset == 0));
+        CRUCIBLE_TEST_ASSERT(kTest, line.instruction_offset >= last && line.instruction_offset < count);
+        last = line.instruction_offset;
+        ++lines;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, lines != 0);
+    return lines;
+}
+
+// The counts of the programs of a walk.
+struct Counts {
+    std::size_t prepared = 0;
+    std::size_t with_no_event = 0;
+    std::size_t with_no_variable = 0;
+    std::size_t lines = 0;
+};
+
+// Prepares each program of the object of name, and gives the refusal of a
+// program whose part the fixed records lack.
+void prepare_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel,
+                    Counts& counts) noexcept {
+    perf::ObjectModel const model = model_of(name, bytes);
+    std::size_t lines = 0;
+    std::uint32_t refused = 0;
+    std::uint32_t place = 0;
+    for (perf::ObjectProgram const& program : model.programs) {
+        perf::PrepareText text{};
+        perf::ProgramPlace const program_place{place++};
+        ::fixy::Result<perf::PreparedProgram, PrepareRefusal> ready =
+            perf::prepare_program(allocation(), model, program_place, kernel, text);
+        if (ready.is_ok()) {
+            lines += check_program(model, program_place, std::move(ready).expect("the program is prepared"));
+            ++counts.prepared;
+            continue;
+        }
+        ++refused;
+        PrepareRefusal const refusal = ready.err().expect("a refused program holds its reason");
+        ::fixy::FixedText<256> expected{};
+        if (program.type == bpf::ProgramType::tracing) {
+            CRUCIBLE_TEST_ASSERT(kTest, refusal == PrepareRefusal::event_absent);
+            static_cast<void>(::fixy::format(expected, "{}: the kernel has no raw tracepoint {}", program.name.view(),
+                                             program.event.view()));
+            ++counts.with_no_event;
+        } else {
+            CRUCIBLE_TEST_ASSERT(kTest, refusal == PrepareRefusal::kernel_variable_absent && name == "steal_clock");
+            static_cast<void>(
+                ::fixy::format(expected, "{}: the kernel has no variable steal_time", program.name.view()));
+            ++counts.with_no_variable;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, text.view() == expected.view());
+    }
+    if (refused != 0) return;
+    // Each line of the sections of the object is a line of one program.  The
+    // first program of a section starts at its byte 0.
+    std::size_t of_the_sections = 0;
+    for (perf::ObjectProgram const& program : model.programs) {
+        if (program.first != 0) continue;
+        of_the_sections +=
+            model.records.run_of(btf::ExtPart::lines, model.types, program.section).value_or(btf::RecordRun{}).count;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, lines == of_the_sections);
+    counts.lines += lines;
+}
+
+// Each program has a prepared form, or the refusal of the part that the fixed
+// records lack.
+void test_prepares_each_program() {
+    ::crucible::test::BtfBlob const blob = ::crucible::test::known_record_bytes();
+    btf::TypeRecords const kernel = records_of(blob);
+    Counts counts{};
+    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+        prepare_object(name, bytes, kernel, counts);
+    };
+    ::crucible::test::for_each_perf_object(visit);
+    ::crucible::test::for_each_stub_object(visit);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.with_no_event == 3 && counts.with_no_variable == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, counts.prepared != 0 && counts.lines != 0);
+    ::fixy::check::pass(kTest, "  test_prepares_each_program: {} programs with {} lines, {} with no event\n",
+                        counts.prepared, counts.lines, counts.with_no_event);
+}
+
+// The type records of a kernel with the raw tracepoint sched_switch, whose
+// struct task_struct holds tgid and pid as signed integers of size bytes.
+[[nodiscard]] btf::TypeRecords task_records(std::uint32_t size) noexcept {
+    ::crucible::test::RecordsBuilder builder{};
+    std::uint32_t const integer = builder.type(builder.name("pid_t"), btf::Kind::integer, 0, size);
+    builder.word((1U << 24U) | (size * 8));
+    builder.type(builder.name("btf_trace_sched_switch"), btf::Kind::type_alias, 0, integer);
+    builder.type(builder.name("task_struct"), btf::Kind::structure, 2, 64);
+    builder.member(builder.name("tgid"), integer, 0);
+    builder.member(builder.name("pid"), integer, 32 * 8);
+    ::crucible::test::BtfBlob const blob = builder.bytes();
+    return records_of(blob);
+}
+
+// The first program of the object of name with the records kernel must give
+// the refusal of a field with the text expected.
+void expect_field_refusal(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel,
+                          ::fixy::TextView expected) noexcept {
+    perf::ObjectModel const model = model_of(name, bytes);
+    perf::PrepareText text{};
+    ::fixy::Result<perf::PreparedProgram, PrepareRefusal> ready =
+        perf::prepare_program(allocation(), model, perf::ProgramPlace{0}, kernel, text);
+    CRUCIBLE_TEST_ASSERT(kTest, ready.is_err());
+    CRUCIBLE_TEST_ASSERT(kTest, ready.err().expect("the reason") == PrepareRefusal::field_refused);
+    if (text.view() != expected) ::fixy::report(::fixy::Sink::Err, "  the text is \"{}\"\n", text.view());
+    CRUCIBLE_TEST_ASSERT(kTest, text.view() == expected);
+}
+
+// A field of another size gives a refusal that names the program, the record,
+// the field and the two sizes, and a field that the kernel lacks one that names
+// the field.  The program of sched_tp_btf copies the ids of a task with a fixed
+// count of bytes, so it takes no other size.
+void test_names_the_field_of_a_refusal() {
+    btf::TypeRecords const wide = task_records(8);
+    expect_field_refusal("sched_tp_btf", perf::sched_tp_btf_bpf_object(), wide,
+                         "handle_sched_switch_btf: the field task_struct.pid has 4 bytes in the object and 8 bytes in "
+                         "the kernel: field_size_differs");
+    expect_field_refusal("sched_switch", perf::sched_switch_bpf_object(), wide,
+                         "handle_sched_switch: the field trace_event_raw_sched_switch.prev_pid has no offset in the "
+                         "kernel: no_target");
+    // The same program takes ids of the size of the object, at other offsets.
+    btf::TypeRecords const same = task_records(4);
+    perf::PrepareText text{};
+    perf::ObjectModel const model = model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
+    perf::PreparedProgram const ready =
+        perf::prepare_program(allocation(), model, perf::ProgramPlace{0}, same, text).expect("the kernel fits");
+    CRUCIBLE_TEST_ASSERT(kTest, ready.event == btf::TypeId{2} && text.size() == 0);
+    ::fixy::check::pass(kTest, "  test_names_the_field_of_a_refusal: PASSED\n");
+}
+
+// The refusal of the program of a copy of sched_switch whose second record of
+// part has an offset of 4 bytes more, which is the middle of an instruction.
+[[nodiscard]] PrepareRefusal refusal_of_a_moved_record(btf::ExtPart part, btf::TypeRecords const& kernel) noexcept {
+    ::fixy::HeapArray<std::uint8_t> bytes =
+        ::fixy::mint_heap_array_copy<std::uint8_t>(allocation(), perf::view_bytes(perf::sched_switch_bpf_object()));
+    elf::ElfImage const image = ::crucible::test::object_image(bytes.view());
+    std::size_t const section =
+        ::crucible::test::section_at(image, image.find_section(".BTF.ext").expect("the object holds records")).offset;
+    auto const header = ::foundation::os::read_record<btf::ExtHeader>(bytes.view(), section).expect("the header");
+    auto const relocations =
+        ::foundation::os::read_record<btf::ExtRelocationPart>(bytes.view(), section + sizeof(btf::ExtHeader))
+            .expect("the part of the relocations");
+    bool const is_line = part == btf::ExtPart::lines;
+    // A part starts with the size of its records.  A block of it starts with the
+    // name of its section and the count of its records.
+    std::size_t const first = section + header.header_bytes
+                            + (is_line ? header.line_offset : relocations.relocation_offset)
+                            + 3 * sizeof(std::uint32_t);
+    std::size_t const second = first + (is_line ? sizeof(btf::LineRecord) : sizeof(btf::CoreRelocation));
+    std::uint8_t const low = *bytes.view().get(second).expect("the record is inside the object");
+    CRUCIBLE_TEST_ASSERT(kTest, low % kInstructionBytes == 0);
+    bytes.set(second, ::fixy::wrapping_narrow<std::uint8_t>(low + 4U));
+
+    perf::ObjectModel const model =
+        perf::read_object_model(allocation(), bytes.view()).expect("the model reads no offset of a record");
+    perf::PrepareText text{};
+    return perf::prepare_program(allocation(), model, perf::ProgramPlace{0}, kernel, text)
+        .err()
+        .expect("the prepare refuses the record");
+}
+
+// A record between two instructions is a refusal, and the prepare never leaves
+// it out.
+void test_refuses_a_record_between_instructions() {
+    ::crucible::test::BtfBlob const blob = ::crucible::test::known_record_bytes();
+    btf::TypeRecords const kernel = records_of(blob);
+    constexpr ::fixy::FixedArray<btf::ExtPart, 2> kParts{btf::ExtPart::lines, btf::ExtPart::relocations};
+    for (btf::ExtPart const part : kParts) {
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             refusal_of_a_moved_record(part, kernel) == PrepareRefusal::record_between_instructions);
+    }
+    ::fixy::check::pass(kTest, "  test_refuses_a_record_between_instructions: PASSED\n");
+}
+
+// The names of the maps in the kernel, and the first word of the constants.
+void test_names_and_constants() {
+    perf::ObjectModel const model = model_of("sched_switch", perf::sched_switch_bpf_object());
+    std::size_t constants = 0;
+    for (perf::ObjectMap const& map : model.maps) {
+        perf::KernelName const name = perf::kernel_name_of(map, "crucible_sched_switch");
+        if (map.constants.is_empty()) {
+            CRUCIBLE_TEST_ASSERT(kTest, ::fixy::starts_with(map.name.view(), name.view()));
+            continue;
+        }
+        ++constants;
+        CRUCIBLE_TEST_ASSERT(kTest, name.view() == "crucible.rodata");
+        ::fixy::HeapArray<std::uint8_t> const own =
+            perf::copy_constants(allocation(), map, ::fixy::Option<std::uint32_t>{}).expect("the copy of the bytes");
+        ::fixy::HeapArray<std::uint8_t> const given =
+            perf::copy_constants(allocation(), map, ::fixy::some(std::uint32_t{0x04030201})).expect("the copy");
+        CRUCIBLE_TEST_ASSERT(kTest, own.size() == map.constants.size() && given.size() == map.constants.size());
+        for (std::size_t position = 0; position < given.size(); ++position) {
+            std::uint8_t const original = *map.constants.get(position).expect("the position is inside");
+            std::uint8_t const expected = position < 4 ? ::fixy::wrapping_narrow<std::uint8_t>(position + 1) : original;
+            CRUCIBLE_TEST_ASSERT(kTest, *own.view().get(position).expect("the position is inside") == original);
+            CRUCIBLE_TEST_ASSERT(kTest, *given.view().get(position).expect("the position is inside") == expected);
+        }
+        // Constants of fewer than 4 bytes have no room for the word.
+        perf::ObjectMap short_map = map;
+        short_map.constants = map.constants.window(0, 3).expect("the constants have 4 bytes");
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             perf::copy_constants(allocation(), short_map, ::fixy::some(std::uint32_t{1})).is_none());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, constants == 1);
+    ::fixy::check::pass(kTest, "  test_names_and_constants: PASSED\n");
+}
+
+}  // namespace
+
+int main() {
+    ::fixy::report(::fixy::Sink::Out, "test_bpf_load_prepare:\n");
+    test_prepares_each_program();
+    test_names_the_field_of_a_refusal();
+    test_refuses_a_record_between_instructions();
+    test_names_and_constants();
+    ::fixy::check::pass(kTest, "test_bpf_load_prepare: all PASSED\n");
+    return 0;
+}
