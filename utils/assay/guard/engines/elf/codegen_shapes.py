@@ -1361,6 +1361,25 @@ PROBES: tuple[Probe, ...] = (
     # test_core_protocol checks the text that it writes.
     Probe("protocol_equal_double", "equal of a double compares its bits, as a compare of the bit_cast words does"),
     Probe("fixed_array_order", "<=> of a FixedArray is lexicographic, as <=> of a std::array is"),
+    # The typed entries of the memory floor.  An entry of a run-time count calls its own body, and the raw form calls
+    # the C symbol.
+    Probe(
+        "memory_copy_fixed",
+        "copy_fixed of a constant count takes the units of its class, each load before each store, as the inline "
+        "memmove of GCC does",
+    ),
+    Probe(
+        "memory_copy_run",
+        "copy_run of two runs apart is one call of its body, with no branch: no compare of the count with the size of "
+        "an object and no test of an overlap",
+        calls=("foundation::os::detail::copy_apart_by_fact_out_",),
+    ),
+    Probe(
+        "memory_equal_fixed",
+        "equal_fixed of a constant count joins the bits that differ in each pair of units and takes one test",
+    ),
+    Probe("memory_load_word", "load_word is one load"),
+    Probe("memory_store_word", "store_word is one store"),
     # The Scalar family.
     Probe(
         "scalar_checked_add",

@@ -43,6 +43,7 @@
 #include <foundation/core/CyclicCursor.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Seat.h>
 #include <foundation/core/WindowStack.h>
 #include <foundation/effects/Effect.h>
@@ -1808,6 +1809,38 @@ protocol_decode(fixy::View<std::byte const, 16> image) noexcept {
     return std::is_lt(left <=> right);
 }
 
+// ── MemoryRuns ──────────────────────────────────────────────────────────────
+
+using ::foundation::core::foreign_first;
+
+// A copy of a constant count is the inline copy of GCC.  A count of 32 bytes is
+// one that GCC copies in line at each level.
+[[gnu::used]] void memory_copy_fixed(fixy::View<std::uint64_t, 4> to,
+                                     fixy::View<std::uint64_t const, 4> from) noexcept {
+    ::foundation::os::copy_fixed<32, ::foundation::os::RunRelation::may_overlap>(foreign_first(to),
+                                                                                 foreign_first(from));
+}
+
+// A copy of a run-time count is one call of its body, with no compare of the
+// count and no test of an overlap.
+[[gnu::used]] void memory_copy_run(fixy::View<std::uint32_t> to, fixy::View<std::uint32_t const> from) noexcept {
+    ::foundation::os::copy_run<::foundation::os::RunRelation::apart>(foreign_first(to), foreign_first(from),
+                                                                     from.size());
+}
+
+[[gnu::used]] bool memory_equal_fixed(fixy::View<std::uint64_t const, 4> left,
+                                      fixy::View<std::uint64_t const, 4> right) noexcept {
+    return ::foundation::os::equal_fixed<32>(foreign_first(left), foreign_first(right));
+}
+
+[[gnu::used]] std::uint64_t memory_load_word(fixy::View<std::byte const, 8> bytes) noexcept {
+    return ::foundation::os::load_word<8>(foreign_first(bytes));
+}
+
+[[gnu::used]] void memory_store_word(fixy::View<std::byte, 2> bytes, std::uint16_t word) noexcept {
+    ::foundation::os::store_word<2>(foreign_first(bytes), word);
+}
+
 // ── Scalar ──────────────────────────────────────────────────────────────────
 
 [[gnu::used]] fixy::Option<std::uint32_t> scalar_checked_add(std::uint32_t left, std::uint32_t right) noexcept {
@@ -2273,9 +2306,9 @@ struct RawCursor final {
     return true;
 }
 
-[[gnu::used]] bool view_contains_raw(std::uint32_t const* first, std::size_t count, std::uint32_t value) noexcept {
-    for (std::size_t index = 0; index < count; ++index) {
-        if (first[index] == value) return true;
+[[gnu::used]] bool view_contains_raw(RawWindow run, std::uint32_t value) noexcept {
+    for (std::size_t index = 0; index < run.count; ++index) {
+        if (run.first[index] == value) return true;
     }
     return false;
 }
@@ -2538,10 +2571,10 @@ struct RawWindowStack final {
     return sum;
 }
 
-[[gnu::used]] std::uint32_t walk_map_fold_u32_raw(std::uint32_t const* first, std::size_t count) noexcept {
+[[gnu::used]] std::uint32_t walk_map_fold_u32_raw(RawWindow run) noexcept {
     std::uint32_t sum = 0;
-    for (std::size_t index = 0; index < count; ++index) {
-        sum += first[index] * first[index];
+    for (std::size_t index = 0; index < run.count; ++index) {
+        sum += run.first[index] * run.first[index];
     }
     return sum;
 }
@@ -3318,6 +3351,30 @@ struct RawDecodeFault final {
                                          std::array<std::uint32_t, 4> const& right) noexcept {
     return std::is_lt(left <=> right);
 }
+
+// Four words, and a word of 8 or 2 bytes at any address.
+struct RawFourWords final {
+    std::uint64_t first;
+    std::uint64_t second;
+    std::uint64_t third;
+    std::uint64_t fourth;
+};
+typedef std::uint64_t RawLoadedWord __attribute__((aligned(1), may_alias));
+typedef std::uint16_t RawStoredWord __attribute__((aligned(1), may_alias));
+
+[[gnu::used]] void memory_copy_fixed_raw(RawFourWords& to, RawFourWords const& from) noexcept { to = from; }
+
+[[gnu::used]] void memory_copy_run_raw(RawHeap to, RawWindow from) noexcept {
+    std::memcpy(to.first, from.first, from.count * sizeof(std::uint32_t));
+}
+
+[[gnu::used]] bool memory_equal_fixed_raw(RawFourWords const& left, RawFourWords const& right) noexcept {
+    return std::memcmp(&left, &right, sizeof(left)) == 0;
+}
+
+[[gnu::used]] std::uint64_t memory_load_word_raw(RawLoadedWord const& bytes) noexcept { return bytes; }
+
+[[gnu::used]] void memory_store_word_raw(RawStoredWord& bytes, std::uint16_t word) noexcept { bytes = word; }
 
 [[gnu::used]] std::optional<std::uint32_t> scalar_checked_add_raw(std::uint32_t left, std::uint32_t right) noexcept {
     std::uint32_t sum = 0;
