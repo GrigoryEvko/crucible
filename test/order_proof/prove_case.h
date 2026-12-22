@@ -75,6 +75,11 @@ public:
     // The table at the path describes the library whose entry stands at
     // entry_address.
     OrderProver(::fixy::CText table_path, CodeEntry entry, std::uint64_t entry_address, X86Level level) noexcept;
+    OrderProver(OrderProver const&) = delete("the recorder names the terms of this object");
+    OrderProver(OrderProver&&) = delete("the recorder names the terms of this object");
+    OrderProver& operator=(OrderProver const&) = delete("the recorder names the terms of this object");
+    OrderProver& operator=(OrderProver&&) = delete("the recorder names the terms of this object");
+    ~OrderProver() = default;
 
     // Proves one case of a kernel.  selector is the first argument of the
     // entry: the kernel, or the control.
