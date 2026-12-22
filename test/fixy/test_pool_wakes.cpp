@@ -5,8 +5,9 @@
 // The host has 64 seats, and a pause before each round lets them sleep.  The
 // first test gives two callers one searcher for their two jobs, so the job that
 // the searcher leaves needs a wake of a second seat.  The second test counts the
-// wakes of runs that need one helper.  Each wait has a failure bound with the
-// name of the wait (test/bounded_wait.h).
+// wakes of runs that need one helper.  A third test looks for the measured wake
+// cost of the process.  Each wait has a failure bound with the name of the wait
+// (test/bounded_wait.h).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -19,6 +20,7 @@
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Reduce.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/os/WaitBudget.h>
 
 #include "../bounded_wait.h"
 
@@ -169,10 +171,20 @@ void test_a_small_run_wakes_one_helper() {
                         kSmallRuns, loop_wakes, kSmallRuns, join_wakes, kSeats);
 }
 
+// The first host of a process with no host profile measures the wake cost of the
+// process, which each budgeted wait reads.
+void test_a_host_measures_the_wake_of_the_process() {
+    ::fixy::Box<Host> const host = mint_host();
+    static_cast<void>(host);
+    CRUCIBLE_FATAL_INVARIANT(::foundation::os::wait_facts_of_process(kSnapshot).wake.is_some());
+    ::fixy::check::pass(kTestRunner, "  the first host of the process measures its wake cost\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_pool_wakes:\n");
+    test_a_host_measures_the_wake_of_the_process();
     test_the_last_searcher_wakes_a_seat_for_a_left_half();
     test_a_small_run_wakes_one_helper();
     ::fixy::check::pass(kTestRunner, "test_pool_wakes: ALL PASSED\n");

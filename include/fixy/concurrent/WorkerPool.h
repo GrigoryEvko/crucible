@@ -782,7 +782,9 @@ public:
     // from the context (the gate), and a copy of the plan of the workers (the
     // plan).  The tag of Alloc is the capability of the flush of the outbox
     // at each park and at the end of a caller run.  Only an owner of a pool
-    // builds the key (the doors of the pool).
+    // builds the key (the doors of the pool).  The first pool of the process
+    // probes the wake cost, when no host profile gave it, which takes some
+    // milliseconds (fixy/os/WakeProbe.h).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
@@ -793,7 +795,9 @@ public:
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
           alloc_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx)},
           workers_{
-              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {}
+              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {
+        ::fixy::time::probe_wake_cost_once(ctx);
+    }
 
     WorkerPool(WorkerPool const&) = delete("each worker borrows the pool at one address");
     WorkerPool& operator=(WorkerPool const&) = delete("each worker borrows the pool at one address");
@@ -1581,9 +1585,6 @@ struct ScopedPoolRun final : ::foundation::NoObject<ScopedPoolRun> {
     template <std::size_t MaxWorkers, class Ctx, class Body>
     [[nodiscard]] static auto run(Ctx const& ctx, ::fixy::thread::ThreadOptions const& options,
                                   WorkerPlan<MaxWorkers> const& plan, Body& body) noexcept {
-        // The first start of a pool in the process probes the wake cost, when
-        // no host profile gave it (fixy/os/WakeProbe.h).
-        ::fixy::time::probe_wake_cost_once(ctx);
         ::foundation::core::Box<WorkerPool<MaxWorkers, 0>> const owned =
             ::foundation::core::mint_box<WorkerPool<MaxWorkers, 0>>(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
