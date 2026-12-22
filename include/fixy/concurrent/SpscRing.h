@@ -162,10 +162,11 @@ namespace detail {
 // The body of a visit of a ring (the visit in place): the body of a lent run of
 // cells that reaches no writer of the ring.  A pop of the body from the same
 // ring would take the items of the visit a second time and free their cells
-// while the body reads them.
+// while the body reads them.  The concept judges the body alone, and the value
+// of the ring passes RingLendValue of foundation/core/RingCells.h.
 template <class Body, class T, class Ring>
-concept SpscRunBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>
-                   && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
+concept SpscRunBody =
+    ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
 
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.
@@ -319,7 +320,7 @@ public:
     // the producer sees no free cell before the consumer runs
     // publish_tail_proven.  Complexity: the cost of body.
     template <class Body>
-        requires detail::SpscRunBody<Body, T, SpscRing>
+        requires ::foundation::core::RingLendValue<T> && detail::SpscRunBody<Body, T, SpscRing>
     [[nodiscard, gnu::always_inline]] std::size_t try_visit_deferred_proven(consumer_proof const& /*proof*/,
                                                                             std::size_t most, Body&& body) noexcept {
         const std::uint64_t t = own_tail_.get();

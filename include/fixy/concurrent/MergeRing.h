@@ -513,19 +513,30 @@ public:
     [[nodiscard, gnu::hot]] std::size_t try_visit_freeing(ConsumerProof const& /*proof*/,
                                                           ::foundation::effects::cap::Nondet, Body&& body,
                                                           Freed&& freed) noexcept {
-        for (std::size_t visit = 0; visit < lane_count; ++visit) {
-            std::size_t const count = lane_of_(cursor_).ring.try_visit_deferred_proven(
-                prove_lane_consumer_(), quota - taken_, static_cast<Body&&>(body));
-            if (count != 0) [[likely]] {
-                taken_ += count;
-                if (taken_ >= quota) {
-                    leave_cursor_lane_(freed);
-                } else {
-                    publish_cursor_lane_(freed);
+        // The door check of a synchronized class builds this door for a probe
+        // body and for each value (foundation/Transfer.h).  So a value that no
+        // ring lends stops the build here, for each body but the probe.
+        constexpr bool is_lent = ::foundation::core::RingLendValue<T>;
+        static_assert(
+            is_lent || std::is_same_v<std::remove_cvref_t<Body>, ::foundation::transfer::detail::door_probe_body>,
+            "fixy::concurrent::MergeRing::try_visit: a body can copy each cell that it reads, and a copy of a "
+            "value that holds an address, such as the word of a Box, is a second holder of the address.  "
+            "Take such a value with a pop.");
+        if constexpr (is_lent) {
+            for (std::size_t visit = 0; visit < lane_count; ++visit) {
+                std::size_t const count = lane_of_(cursor_).ring.try_visit_deferred_proven(
+                    prove_lane_consumer_(), quota - taken_, static_cast<Body&&>(body));
+                if (count != 0) [[likely]] {
+                    taken_ += count;
+                    if (taken_ >= quota) {
+                        leave_cursor_lane_(freed);
+                    } else {
+                        publish_cursor_lane_(freed);
+                    }
+                    return count;
                 }
-                return count;
+                leave_cursor_lane_(freed);
             }
-            leave_cursor_lane_(freed);
         }
         return 0;
     }

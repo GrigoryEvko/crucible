@@ -7979,10 +7979,13 @@ fixy_neg_compile_test(neg_merge_ring_batch_push_of_a_temporary
   "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
   "neg_merge_ring_batch_push_of_a_temporary\\.cpp")
 # The body of a visit in place reads the cells of a lane, so it reaches no writer
-# of the ring.
+# of the ring, and the ring lends no value that holds an address.
 fixy_neg_compile_test(neg_merge_ring_visit_body_reaches_the_ring
   "no matching function for call to .fixy::concurrent::MergeRing<long unsigned int, .fixy::concurrent::LaneCells.8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::try_visit\\("
   "required for the satisfaction of .ReachesNoWriterOf<")
+fixy_neg_compile_test(neg_merge_ring_visit_of_a_box_word
+  "static assertion failed: fixy::concurrent::MergeRing::try_visit: a body can copy each cell that it reads"
+  "Take such a value with a pop")
 # A pop of the raw MPSC ring is a merge, so it takes the tag of Nondet.  A
 # drain gives the items in the order of the merge, so its drop holds no state.
 fixy_neg_compile_test(neg_mpsc_ring_pop_without_nondet_tag
