@@ -105,6 +105,7 @@ path test/shape/check_alloc_loops.py | a test of the loops of one block of the r
 path test/shape/check_frames.py | a test of the frames of the entry blocks of the hot paths, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_session_send.py | a test of the steady loop of a session send on a local handle, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_spsc_pop.py | a test of the steady loop of an empty pop of the SPSC ring, as a C++ test executable is.  It is outside the utils system
+path test/shape/check_store_fences.py | a test of the store fence after each store past the caches of the memory forms, as a C++ test executable is.  It is outside the utils system
 path test/shape/check_string_instructions.py | a test of the objects of a build with a sanitizer for an inline rep movs or rep stos, as a C++ test executable is.  It is outside the utils system
 path test/start_order/check_start_order.py | a test of the sections of the start functions of the base archives, one for each step of foundation/StartOrder.h, as a C++ test executable is.  It is outside the utils system
 path test/vessel_boundary/check_inline_copies.py | a test of the inline functions that a vessel object and a base archive both hold, which must unwind alike, as a C++ test executable is.  It is outside the utils system
