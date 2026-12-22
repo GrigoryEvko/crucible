@@ -591,6 +591,7 @@ add_library(fixy STATIC
   src/fixy/os/Pages.cpp
   src/fixy/os/PerfEvent.cpp
   src/fixy/os/Process.cpp
+  src/fixy/os/RawThread.cpp
   src/fixy/os/Sched.cpp
   src/fixy/os/Signal.cpp
   src/fixy/os/Socket.cpp

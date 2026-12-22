@@ -358,7 +358,7 @@ door <dlfcn.h> src/fixy/os/Loader.cpp
 door <linux/tcp.h> src/fixy/os/Socket.cpp
 door <linux/ptp_clock.h> src/fixy/os/Time.cpp
 door <linux/ptrace.h> src/fixy/os/Process.cpp
-door <pthread.h> src/fixy/os/ThreadTasks.cpp
+door <pthread.h> src/fixy/os/RawThread.cpp
 door <signal.h> src/foundation/os/Intercepted.cpp
 door <stdlib.h> src/fixy/os/ExitHooks.cpp
 door <time.h> src/fixy/os/MonotonicClock.cpp
@@ -527,6 +527,7 @@ home owner foundation::alloc::HostChunkPurgeDoor include/fixy/os/ChunkPurger.h |
 home owner foundation::os::DecommitRefusalDoor include/fixy/os/DecommitRefusal.h | the door of a test to a refused decommit: DecommitRefusalKey befriends it, and its one definition makes the key only for refuse_decommits and admit_decommits, which take a context that owns Test
 home owner foundation::os::VdsoClockPlantDoor include/fixy/os/ClockPlant.h | the door of a test to a planted clock: VdsoClockPlantKey befriends it, and its one definition makes the key only for plant_clock, which takes a context that owns Test
 home owner foundation::os::SignalTestDoor include/fixy/os/SignalTesting.h | the door of a test to the key of the signal door: SignalKey befriends it, and its one definition makes the key only for mint_test_signal_key, which takes a context that owns Test
+home owner fixy::thread::detail::ThreadDoorKey src/fixy/os/ThreadTasks.cpp | the door of the thread door to the key of the raw start and the raw join of a thread: RawThreadKey befriends it, and its one definition in that file makes the key only for the starts and the joins of the thread door
 home owner foundation::os::AbortSignalDoor src/foundation/os/Abort.cpp | the door of the abort door to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for abort_process, the one door that may reset the disposition of SIGABRT (rule R20)
 home owner foundation::os::FatalSignalDoor src/fixy/os/Signal.cpp | the door of the signal door of fixy to the key of the signal door: SignalKey befriends it, and its one definition in that file makes the key only for the handlers of the fatal signals, the alternate stack of a thread, the two signals of the child door and the child reset
 home owner foundation::os::StatedCensusDoor include/fixy/os/SpanCensus.h | the door of a test to a stated census: StatedCensusKey befriends it, and its one definition makes the key only for mint_test_census, which takes a context that owns Test
@@ -970,6 +971,8 @@ witness <fixy/os/LockedMmap.h> deleted | fixy::mmap::LockedMmapDoor | fixy::mmap
 # only from its two mints, which choose its kind.
 witness <fixy/os/Membarrier.h> private | fixy::membarrier::ExpeditedBarrier | fixy::membarrier::ExpeditedBarrier{forge::rvalue<fixy::membarrier::MembarrierKey>()}
 witness <fixy/os/Membarrier.h> deleted | fixy::membarrier::BarrierDoor | fixy::membarrier::BarrierDoor{}
+# The key of the raw start of a thread comes only from the thread door.
+witness <fixy/os/RawThread.h> private | fixy::thread::RawThreadKey | fixy::thread::RawThreadKey{}
 witness <fixy/concurrent/ParkWord.h> private | fixy::concurrent::ParkSeed | fixy::concurrent::ParkSeed{forge::rvalue<fixy::concurrent::AsymmetricFence>(), forge::rvalue<fixy::futex::FutexKey>()}
 witness <fixy/concurrent/ParkWord.h> deleted | foundation::os::WakeWordDoor | foundation::os::WakeWordDoor{}
 witness <fixy/concurrent/AsymmetricFence.h> private | fixy::concurrent::AsymmetricFence | fixy::concurrent::AsymmetricFence{forge::rvalue<fixy::concurrent::FenceKind>(), forge::rvalue<foundation::core::Option<fixy::membarrier::ExpeditedBarrier>>()}

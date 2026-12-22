@@ -1,19 +1,19 @@
-// The door of fixy/os/ThreadTasks.h: the one owner of <pthread.h>.  POSIX
-// makes <pthread.h> give the symbols of <sched.h>, so the set of CPUs needs
-// no include of its own.  A call of <pthread.h> gives its error number as
-// its result, and the asm-generic numbers of foundation::os::Errno are the
-// numbers of the C library on x86_64 and aarch64.
+// The door of fixy/os/ThreadTasks.h.  The raw start and the raw join of a thread
+// come from fixy/os/RawThread.h, whose source is the one owner of <pthread.h>.
+// A call of <pthread.h> gives its error number as its result, and the
+// asm-generic numbers of foundation::os::Errno are the numbers of the C library
+// on x86_64 and aarch64.
 
 #include <fixy/os/ThreadTasks.h>
 
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/Futex.h>
 #include <fixy/os/GrantKey.h>
+#include <fixy/os/RawThread.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
-#include <foundation/algebra/lattices/AffinityLattice.h>
+#include <foundation/NoObject.h>
 #include <foundation/alloc/Root.h>
-#include <foundation/core/Id.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
@@ -25,11 +25,8 @@
 #include <foundation/os/WaitEngine.h>
 #include <foundation/reflect/TypeList.h>
 
-#include <pthread.h>
-
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 namespace fixy::thread::detail {
 
@@ -57,55 +54,8 @@ namespace fixy::thread::detail {
 
 namespace {
 
-// Set of CPUs: a set of CPUs of the C library is an array of words of 64
-// bits, with the bit of CPU N in the word N / 64 at the place N % 64, on
-// x86_64 and aarch64.  An affinity mask has the same layout and the same
-// size, so the bytes of the mask are the bytes of the set.
-static_assert(::foundation::algebra::lattices::AffinityMask::kBits == CPU_SETSIZE,
-              "an affinity mask must hold each CPU that a set of CPUs of the C library can name, and no more");
-static_assert(sizeof(::foundation::algebra::lattices::AffinityMask) == sizeof(::cpu_set_t),
-              "an affinity mask must have the bytes of a set of CPUs of the C library, and no more");
-static_assert(std::is_trivially_copyable_v<::foundation::algebra::lattices::AffinityMask>
-                  && std::is_trivially_copyable_v<::cpu_set_t>,
-              "the door copies the bytes of an affinity mask into a set of CPUs");
-
 // The error of a call of <pthread.h> that did not give 0.
 [[nodiscard]] ::foundation::os::Errno error_of(int code) noexcept { return ::foundation::os::error_of_code(code); }
-
-// The set of CPUs of the C library that holds each CPU of the mask (the set
-// of CPUs).
-void fill_cpu_set(::foundation::algebra::lattices::AffinityMask const& mask, ::cpu_set_t& set) noexcept {
-    __builtin_memcpy(&set, &mask, sizeof(set));
-}
-
-struct TaskPositionTag final {};
-
-// The position of a task in the list of one call, from 0.
-using TaskPosition = ::foundation::core::Id<TaskPositionTag, std::uint64_t>;
-
-// The set of the one CPU of the task at a position under OneCpuEach: the CPU
-// at that position in the ascending CPUs of the mask, modulo their count.  An
-// empty mask gives the empty set.  The walk reads the set of the C library
-// with its macros, so it runs no contract check of the mask.  Complexity:
-// linear in the CPUs of a set.
-[[nodiscard]] ::cpu_set_t cpu_set_of_task(::foundation::algebra::lattices::AffinityMask const& mask,
-                                          TaskPosition position) noexcept {
-    ::cpu_set_t one{};
-    std::uint64_t const count = mask.popcount();
-    if (count == 0) return one;
-    ::cpu_set_t all{};
-    fill_cpu_set(mask, all);
-    std::uint64_t remaining = position.raw() % count;
-    for (std::size_t cpu = 0; cpu < std::size_t{CPU_SETSIZE}; ++cpu) {
-        if (!CPU_ISSET(cpu, &all)) continue;
-        if (remaining == 0) {
-            CPU_SET(cpu, &one);
-            return one;
-        }
-        --remaining;
-    }
-    return one;
-}
 
 // The key of the futex call of a start gate.
 [[nodiscard]] ::fixy::futex::FutexKey gate_futex_key() noexcept {
@@ -249,61 +199,15 @@ void* start_task(void* argument) noexcept {
         .map([](::foundation::os::KernelSchedAttr attributes) noexcept { return start_policy_of(attributes.policy); });
 }
 
-// The attributes of each thread of one call, or the code of the call that
-// refused an option.  The destructor ends the attributes in each case.  Each
-// thread starts joinable, the default of the attributes, and the join frees
-// its stack and its record (the end of a thread of fixy/os/ThreadTasks.h).
-// An ordinary start policy sets SCHED_OTHER and the priority 0 in the
-// attributes.  The C library takes the policy and the priority of the starter
-// unless the attributes set both.
-class StartAttributes {
-public:
-    StartAttributes(ThreadOptions const& options, StartPolicy policy) noexcept {
-        code_ = ::pthread_attr_init(&attributes_);
-        if (code_ != 0) return;
-        is_initialized_ = true;
-        code_ = ::pthread_attr_setstacksize(&attributes_, options.stack_bytes);
-        if (code_ == 0) code_ = ::pthread_attr_setguardsize(&attributes_, options.guard_bytes);
-        if (code_ == 0 && options.affinity != ::foundation::algebra::lattices::AffinityMask{}) {
-            ::cpu_set_t set{};
-            fill_cpu_set(options.affinity, set);
-            code_ = ::pthread_attr_setaffinity_np(&attributes_, sizeof(set), &set);
-        }
-        if (code_ == 0 && policy == StartPolicy::ordinary) {
-            ::sched_param const ordinary{};
-            code_ = ::pthread_attr_setinheritsched(&attributes_, PTHREAD_EXPLICIT_SCHED);
-            if (code_ == 0) code_ = ::pthread_attr_setschedpolicy(&attributes_, SCHED_OTHER);
-            if (code_ == 0) code_ = ::pthread_attr_setschedparam(&attributes_, &ordinary);
-        }
-    }
-
-    StartAttributes(StartAttributes const&) = delete("the attributes of one call end one time");
-    StartAttributes& operator=(StartAttributes const&) = delete("the attributes of one call end one time");
-
-    ~StartAttributes() {
-        if (is_initialized_) static_cast<void>(::pthread_attr_destroy(&attributes_));
-    }
-
-    [[nodiscard]] int code() const noexcept { return code_; }
-    [[nodiscard]] ::pthread_attr_t const* attributes() const noexcept { return &attributes_; }
-
-    // Gives the next thread of the call the CPU of its task under
-    // OneCpuEach, and gives the code of the C library.  The attributes keep
-    // the mask of the options under SharedMask, and for an empty mask.
-    [[nodiscard]] int place_task(ThreadOptions const& options, TaskPosition position) noexcept {
-        if (options.placement != ThreadPlacement::OneCpuEach) return 0;
-        if (options.affinity == ::foundation::algebra::lattices::AffinityMask{}) return 0;
-        ::cpu_set_t const one = cpu_set_of_task(options.affinity, position);
-        return ::pthread_attr_setaffinity_np(&attributes_, sizeof(one), &one);
-    }
-
-private:
-    ::pthread_attr_t attributes_{};
-    int code_ = 0;
-    bool is_initialized_ = false;
-};
-
 }  // namespace
+
+// The one door of this file to the key of the raw start and the raw join
+// (fixy/os/RawThread.h).  The home row of utils/rule-table.txt names this file
+// as its one home.  No object of the class exists.
+class ThreadDoorKey final : ::foundation::NoObject<ThreadDoorKey> {
+public:
+    [[nodiscard]] static constexpr RawThreadKey make() noexcept { return RawThreadKey{}; }
+};
 
 // prctl(PR_SET_NAME) names the calling thread, as pthread_setname_np of the
 // C library does for its own thread.  The kernel copies at most 15
@@ -322,29 +226,32 @@ void name_calling_thread(ThreadName const& name) noexcept {
 start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
-    StartAttributes attributes{options, policy};
-    if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
-    std::size_t started = 0;
-    for (thread_task& task : tasks) {
-        // A task with a name of its own keeps it, such as a stage of a
-        // pipeline, and each other task takes the name of the options.
-        if (task.name == nullptr) task.name = &options.name;
-        task.start_gate.store_release(StartGate::wait);
-        task.end_word.store_release(EndState::running);
-        ::pthread_t handle{};
-        int code = attributes.place_task(options, TaskPosition{started});
-        if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
-        task.handle = handle;
-        if (code != 0) [[unlikely]] {
-            cancel_started_tasks(
-                tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"));
-            return ::foundation::core::err(error_of(code));
+    auto start_each = [tasks, &options](StartAttributes& attributes) noexcept -> int {
+        std::size_t started = 0;
+        for (thread_task& task : tasks) {
+            // A task with a name of its own keeps it, such as a stage of a
+            // pipeline, and each other task takes the name of the options.
+            if (task.name == nullptr) task.name = &options.name;
+            task.start_gate.store_release(StartGate::wait);
+            task.end_word.store_release(EndState::running);
+            std::uint64_t handle = 0;
+            int code = place_task(attributes, options, TaskPosition{started});
+            if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
+            task.handle = handle;
+            if (code != 0) [[unlikely]] {
+                cancel_started_tasks(
+                    tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"));
+                return code;
+            }
+            ++started;
         }
-        ++started;
-    }
-    for (thread_task& task : tasks) {
-        write_start_gate(task, StartGate::run);
-    }
+        for (thread_task& task : tasks) {
+            write_start_gate(task, StartGate::run);
+        }
+        return 0;
+    };
+    int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_each});
+    if (code != 0) return ::foundation::core::err(error_of(code));
     return ::foundation::core::Unit{};
 }
 
@@ -367,23 +274,22 @@ run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions cons
 start_thread_task(thread_task& task, ThreadOptions const& options) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
-    StartAttributes attributes{options, policy};
-    if (attributes.code() != 0) return ::foundation::core::err(error_of(attributes.code()));
-    // One thread has no peer that can fail to start, so its gate is open.
-    task.start_gate.store_release(StartGate::run);
-    task.end_word.store_release(EndState::running);
-    ::pthread_t handle{};
-    int code = attributes.place_task(options, TaskPosition{0});
-    if (code == 0) code = ::pthread_create(&handle, attributes.attributes(), &start_task, &task);
-    task.handle = handle;
+    auto start_one = [&task, &options](StartAttributes& attributes) noexcept -> int {
+        // One thread has no peer that can fail to start, so its gate is open.
+        task.start_gate.store_release(StartGate::run);
+        task.end_word.store_release(EndState::running);
+        std::uint64_t handle = 0;
+        int code = place_task(attributes, options, TaskPosition{0});
+        if (code == 0) code = start_thread(attributes, handle, &start_task, &task);
+        task.handle = handle;
+        return code;
+    };
+    int const code = with_start_attributes(ThreadDoorKey::make(), options, policy, AttributesCall{start_one});
     if (code != 0) return ::foundation::core::err(error_of(code));
     return ::foundation::core::Unit{};
 }
 
 namespace {
-
-// The handle of a task holds a pthread_t.
-static_assert(sizeof(::pthread_t) == sizeof(std::uint64_t), "the handle of a task holds the pthread_t of its thread");
 
 // The most yields of the wait for the tail of one thread (the end of a
 // thread of fixy/os/ThreadTasks.h).  A yield is a system call of 100 ns or
@@ -399,7 +305,7 @@ constexpr std::uint64_t kTailYields = std::uint64_t{1} << 26U;
 // the tail runs.  Each other code, and a tail past kTailYields yields, end
 // the process with the name of the thread.
 void wait_for_tail(thread_task& task) noexcept {
-    ::pthread_t const handle = task.handle;
+    std::uint64_t const handle = task.handle;
     ::foundation::core::TextView const name =
         task.name == nullptr || !task.name->is_named()
             ? ::foundation::core::TextView{"(no name)"}
@@ -409,7 +315,7 @@ void wait_for_tail(thread_task& task) noexcept {
     bool is_joined = false;
     auto const has_exited = [handle, name, &is_joined]() noexcept {
         if (is_joined) return true;
-        int const code = ::pthread_tryjoin_np(handle, nullptr);
+        int const code = try_join_thread(ThreadDoorKey::make(), handle);
         if (code == 0) {
             is_joined = true;
             return true;

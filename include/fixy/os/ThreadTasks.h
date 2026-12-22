@@ -5,8 +5,8 @@
 // A task is the address of a frame and the function that runs the task from
 // that frame.  run_thread_tasks starts one thread for each task, runs the task
 // on its thread, and joins each thread before it returns.  The door calls
-// pthread_create directly, in src/fixy/os/ThreadTasks.cpp, which is the one
-// owner of <pthread.h>, and it joins through the end word of each task and
+// pthread_create through fixy/os/RawThread.h, whose source is the one owner
+// of <pthread.h>, and it joins through the end word of each task and
 // pthread_tryjoin_np (the end of a thread).  It uses no std::thread, no
 // mutex, no condition variable, no cancellation, no pthread_join and no
 // thread key, so no call of the door is a cancellation point.  The list of
@@ -520,8 +520,8 @@ struct thread_task {
     // writes at its start (the end of a thread).
     ::foundation::os::ThreadExitRecord end_record{};
     // The pthread_t of the thread, which the start writes and the join gives
-    // to pthread_tryjoin_np.  The door file holds that the two types have one
-    // size.
+    // to pthread_tryjoin_np.  The source of fixy/os/RawThread.h holds that the
+    // two types have one size.
     std::uint64_t handle = 0;
 };
 

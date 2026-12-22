@@ -562,7 +562,8 @@ TSAN_WORD = "tsan"
 #     prctl(PR_SET_NAME): only the interceptor of prctl keeps the name of a thread for the reports of the
 #     sanitizer.  As for mmap and munmap, the call is a door call in each build, and a build with no sanitizer
 #     names each thread with a raw prctl and imports no prctl.
-#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call.  The C library
+#   * The thread door of fixy/os/ThreadTasks.h starts each thread with the attributes of the call, through the raw
+#     start and the raw join of fixy/os/RawThread.h, whose member holds the calls.  The C library
 #     starts the thread and holds its TLS.  The door joins through an end word of its own and then through
 #     pthread_tryjoin_np, which never blocks, so it calls no pthread_join.  The C library frees the stack of the
 #     thread at that join.
@@ -594,7 +595,7 @@ DOOR_CALLS = (
     *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("sigaction", "raise", "kill")),
     DoorCall("pthread_atfork", FOUNDATION, "Fork.cpp.o"),
     *(
-        DoorCall(symbol, FIXY, "ThreadTasks.cpp.o")
+        DoorCall(symbol, FIXY, "RawThread.cpp.o")
         for symbol in (
             "pthread_create",
             "pthread_tryjoin_np",

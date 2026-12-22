@@ -373,7 +373,7 @@ def class_cases(expect: testing.Expect) -> None:
             module.mark_for(library, symbol, family, support) == wanted,
         )
     door, routes, other = frozenset({"Fork.cpp.o"}), frozenset({"Intercepted.cpp.o"}), frozenset({"Platform.cpp.o"})
-    clock, threads = frozenset({"MonotonicClock.cpp.o"}), frozenset({"ThreadTasks.cpp.o"})
+    clock, threads = frozenset({"MonotonicClock.cpp.o"}), frozenset({"RawThread.cpp.o"})
     heap, hooks = frozenset({"Heap.cpp.o"}), frozenset({"ExitHooks.cpp.o"})
     loader = frozenset({"Loader.cpp.o"})
     for library, symbol, members, kind, wanted in (

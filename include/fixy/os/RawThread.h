@@ -1,0 +1,99 @@
+#pragma once
+
+// The raw start and the raw join of a thread of the C library.  The source
+// src/fixy/os/RawThread.cpp is the one owner of <pthread.h>, and it makes these
+// uses of it:
+//
+//   with_start_attributes(key, options, policy, call)
+//                    makes the attributes of the threads of one call, gives
+//                    them to call, and ends them
+//   place_task(attributes, options, position)
+//                    gives the next thread the CPU of its task
+//   start_thread(attributes, handle, routine, argument)
+//                    starts one thread
+//   try_join_thread(key, handle)
+//                    one try of the join, which never blocks
+//
+// Attributes
+//   The attributes hold a type of <pthread.h>, whose size is not the same on
+//   each platform.  So the class has its definition in the source, and an
+//   object of it stands only in the frame of with_start_attributes.
+//
+// Caller
+//   Each call takes a RawThreadKey, or the attributes that a call with the key
+//   gave.  Only the thread door of
+//   fixy/os/ThreadTasks.h makes one.
+//   A thread of this door has no gate, no name, no hook of its end, no
+//   alternate signal stack and no duty for its heap.  Each of them comes from
+//   the thread door, so each other caller starts its threads there.
+//
+// Code
+//   A call of <pthread.h> gives its error number as its result, and zero for a
+//   success.  foundation::os::error_of_code gives the Errno of such a code.
+
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/ByteSeal.h>
+#include <foundation/core/CallRef.h>
+#include <foundation/core/Id.h>
+
+#include <cstdint>
+
+namespace fixy::thread {
+
+namespace detail {
+
+// The door of the thread door to the key below (src/fixy/os/ThreadTasks.cpp).
+class ThreadDoorKey;
+
+}  // namespace detail
+
+// The key of the raw calls (the caller).  Its constructor is private, and each
+// friend is a door class with one definition.
+class [[nodiscard]] RawThreadKey final {
+    friend class detail::ThreadDoorKey;
+
+    constexpr RawThreadKey() noexcept = default;
+
+    // A copy of bytes builds no key (foundation/ByteSeal.h).
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+}  // namespace fixy::thread
+
+namespace fixy::thread::detail {
+
+struct TaskPositionTag final {};
+
+// The position of a task in the list of one call, from 0.
+using TaskPosition = ::foundation::core::Id<TaskPositionTag, std::uint64_t>;
+
+// The attributes of each thread of one call (the attributes).
+class StartAttributes;
+
+// The starts of one call, with their type removed.  The result is a code of the
+// C library.
+using AttributesCall = ::foundation::core::CallRef<int(StartAttributes&) noexcept>;
+
+// Makes the attributes of the options and of the policy, and calls call with
+// them.  The code is the one of the call that refused an option, and call then
+// does not run, or else the one that call gives.  The attributes end in each
+// case.
+[[nodiscard]] int with_start_attributes(RawThreadKey key, ThreadOptions const& options, StartPolicy policy,
+                                        AttributesCall const& call) noexcept;
+
+// Gives the next thread of the call the CPU of its task under OneCpuEach, and
+// gives the code of the C library.  The attributes keep the mask of the options
+// under SharedMask, and for an empty mask.
+[[nodiscard]] int place_task(StartAttributes& attributes, ThreadOptions const& options, TaskPosition position) noexcept;
+
+// Starts one thread that runs routine(argument), writes its handle, and gives
+// the code of the C library.  A refused start leaves the handle as it was.
+[[nodiscard]] int start_thread(StartAttributes const& attributes, std::uint64_t& handle, void* (*routine)(void*),
+                               void* argument) noexcept;
+
+// One try of the join of a thread, which never blocks.  The code is 0 after the
+// kernel cleared the thread id of the thread, and the C library frees the
+// thread then.  EBUSY tells that the thread still runs.
+[[nodiscard]] int try_join_thread(RawThreadKey key, std::uint64_t handle) noexcept;
+
+}  // namespace fixy::thread::detail

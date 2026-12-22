@@ -2663,11 +2663,11 @@ cold bodies are in the library `fixy`: the sysfs probe of
 `fixy/os/Topology.h` in `src/fixy/os/Topology.cpp`, the door of
 `fixy/os/ThreadTasks.h` in `src/fixy/os/ThreadTasks.cpp`, and the hooks and the
 reports of the session watch of `fixy/session/Watch.h` in
-`src/fixy/session/Watch.cpp`. The thread door is the one owner of
-`<pthread.h>`. It starts and joins the threads of the fork of
-`fixy/concurrent/PermissionFork.h`, the stage threads of
+`src/fixy/session/Watch.cpp`. The thread door starts and joins the threads of
+the fork of `fixy/concurrent/PermissionFork.h`, the stage threads of
 `fixy/concurrent/Pipeline.h` and the workers of `fixy/concurrent/Spawn.h`, so the
-tree has one copy of that body. The doors of `foundation/os` and `fixy/os` also
+tree has one copy of that body. Its raw calls stand in
+`src/fixy/os/RawThread.cpp`, the one owner of `<pthread.h>`. The doors of `foundation/os` and `fixy/os` also
 have source files of their own (§XXII "The doors (R4, R5)"). A program that
 includes `fixy/session/Handle.h` links `libfixy.a`.
 The other headers are header-only. The dependency rule is the layer
@@ -3214,7 +3214,7 @@ The owner of each door row spells an include of its header. The rule reads the p
 
 `utils/ledgers/door-unit.txt` holds the findings of today, each row with its reason, and its counts can only fall. At this time, two doors are headers of `include/fixy/os/`: `Socket.h` and `Time.h`. `Socket.h` includes the two families. `Time.h` stays the door of `<linux/ptp_clock.h>`, because `PtpClockReader::caps()` returns `::ptp_clock_caps`. Each row names the slice of the plan that moves its door into a source file of `src/fixy/os/`.
 
-At this time, each system header that a base file includes has a `door` row. A base file that includes a system header with no `door` row gets a finding of the kind `layer-header`. `<pthread.h>` has the door `src/fixy/os/ThreadTasks.cpp`, which starts and joins each thread of the base, and registers a fork hook. `<errno.h>`, `<unistd.h>` and `<sys/wait.h>` have the door `src/foundation/os/Intercepted.cpp`: the routes of a build with ThreadSanitizer, among them `wait4` and the `_exit` of the child door `foundation/os/ChildProcess.h`, and the call `fork` of the child door in each build. `<signal.h>` has the door `src/foundation/os/Intercepted.cpp`, for the routes of the signal door in a build with ThreadSanitizer, `<sys/prctl.h>` the same door, for the name of a thread in a build with ThreadSanitizer or AddressSanitizer, `<stdlib.h>` the door `src/fixy/os/ExitHooks.cpp`, and `<time.h>` the door `src/fixy/os/MonotonicClock.cpp`. Each other include of a header with a door is a finding of the kind `door-header`. The ratchet counts these findings, and their count can only decrease.
+At this time, each system header that a base file includes has a `door` row. A base file that includes a system header with no `door` row gets a finding of the kind `layer-header`. `<pthread.h>` has the door `src/fixy/os/RawThread.cpp`, the raw start and the raw join of `fixy/os/RawThread.h`. The thread door `src/fixy/os/ThreadTasks.cpp` starts and joins each thread of the base through it. `<errno.h>`, `<unistd.h>` and `<sys/wait.h>` have the door `src/foundation/os/Intercepted.cpp`: the routes of a build with ThreadSanitizer, among them `wait4` and the `_exit` of the child door `foundation/os/ChildProcess.h`, and the call `fork` of the child door in each build. `<signal.h>` has the door `src/foundation/os/Intercepted.cpp`, for the routes of the signal door in a build with ThreadSanitizer, `<sys/prctl.h>` the same door, for the name of a thread in a build with ThreadSanitizer or AddressSanitizer, `<stdlib.h>` the door `src/fixy/os/ExitHooks.cpp`, and `<time.h>` the door `src/fixy/os/MonotonicClock.cpp`. Each other include of a header with a door is a finding of the kind `door-header`. The ratchet counts these findings, and their count can only decrease.
 
 The session watch of `fixy/session/Watch.h` keeps its cold code in `src/fixy/session/Watch.cpp`, which includes no system header. Rule R20 of the plan, as the owner amended it on 2026-10-11, lets a door change a signal disposition only in a call that takes an Init context, or in its own handler to put back the disposition that such a call replaced. So the hooks of the watch install only through `mint_watch_hooks`, which takes an Init context, and a claim of a session installs none. The mint calls the signal door `fixy/os/Signal.h`, the exit hook door `fixy/os/ExitHooks.h` and the fork hook of the thread door. The signal door sets an alternate signal stack on the thread that installs the handlers, and the thread door sets one on each thread that it starts, from the guarded memory door. A thread that the base does not start gets no alternate stack.
 
