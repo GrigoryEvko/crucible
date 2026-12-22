@@ -52,6 +52,8 @@ the prepare that refuses it.  A refused forward runs eagerly.
     gradient state      a forward that branches on x.requires_grad, and a call
                         with a tangent of forward-mode differentiation, give
                         BINDING after a plan for a plain argument
+    identity            a forward that branches on x is y, called with one
+                        tensor for two arguments, gives BINDING
 
 Usage:
     python test_replay_values.py
@@ -292,6 +294,11 @@ def branch_on_gradient(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.tanh(torch.exp(source) * (3.0 if source.requires_grad else 2.0)) + 1.0
 
 
+def branch_on_identity(lin: nn.Module, source: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
+    """Take the number of a branch that reads the identity of the arguments, which runs no op."""
+    return torch.tanh(torch.exp(source) * (3.0 if source is other else 2.0)) + other
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -376,6 +383,12 @@ def make_early_tangent(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tens
     return make_tangent(shape)[1], make_tangent(shape)[1]
 
 
+def make_one_for_two(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two inputs, and then one input for the two arguments."""
+    source = torch.randn(shape)
+    return (torch.randn(shape), torch.randn(shape)), (source, source)
+
+
 def make_subclass(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return an input, and another one of the class DoubledTensor."""
     return torch.randn(shape), torch.randn(shape).as_subclass(DoubledTensor)
@@ -451,6 +464,8 @@ CASES = {
                                               outcome=ReplayOutcome.BINDING),
     "argument with a tangent": Case(scale, make_inputs=make_tangent, outcome=ReplayOutcome.BINDING),
     "warm-up with a tangent": Case(scale, make_inputs=make_early_tangent, prepare=ReplayOutcome.BINDING),
+    "one tensor for two arguments": Case(branch_on_identity, make_inputs=make_one_for_two,
+                                         outcome=ReplayOutcome.BINDING),
 }
 
 

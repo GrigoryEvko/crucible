@@ -2593,6 +2593,18 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
     return CRUCIBLE_REPLAY_DONE;
 }
 
+// True when is_same holds for two of count things: the thing at a position and
+// one before it.  Quadratic in count: no call for one, and one call for two.
+template <class IsSame>
+[[nodiscard]] static bool has_equal_pair(std::size_t count, IsSame&& is_same) noexcept {
+    for (std::size_t position = 1; position < count; ++position) {
+        for (std::size_t earlier = 0; earlier < position; ++earlier) {
+            if (is_same(position, earlier)) return true;
+        }
+    }
+    return false;
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
@@ -3162,13 +3174,24 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     return CRUCIBLE_REPLAY_DONE;
 }
 
+// True when two arguments of a call are one tensor.  A forward can branch on
+// x is y, which runs no op.  The prepare gives AMBIGUOUS for such a call, so
+// each plan stands for a forward whose arguments are distinct tensors.
+// Quadratic in the arguments: no compare for one, and one compare for two.
+[[nodiscard]] static bool has_equal_arguments(std::span<at::Tensor const> args) noexcept {
+    return has_equal_pair(args.size(), [args](std::size_t position, std::size_t earlier) noexcept {
+        return args[position].unsafeGetTensorImpl() == args[earlier].unsafeGetTensorImpl();
+    });
+}
+
 // One forward through a plan (run_replay), with the tensor arguments of the
 // call and the bound tensors of the prepare.  The caller checked the key of
-// the plan.  Each source must have the place of the prepare, and each bound
-// source its storage, else BINDING and no op runs.  Linear in the sources,
-// the ops and the arguments of each.
+// the plan.  The arguments must be distinct tensors, each source must have the
+// place of the prepare, and each bound source its storage, else BINDING and no
+// op runs.  Linear in the sources, the ops and the arguments of each, and
+// quadratic in the arguments of the call.
 [[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, at::Tensor& result) {
-    if (args.size() != plan.n_args) return CRUCIBLE_REPLAY_BINDING;
+    if (args.size() != plan.n_args || has_equal_arguments(args)) return CRUCIBLE_REPLAY_BINDING;
     if (read_dispatch_state() != plan.state) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
