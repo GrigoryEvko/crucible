@@ -20,9 +20,8 @@
 //   block holds the alignment of the layout with no word of it at the door.
 //     to 2 MiB   a slot of the class, from the bin of the heap of the calling
 //                thread, at an alignment that divides the bytes
-//     past it    a span of the source of the process, at 2 MiB
-//                (foundation/alloc/Spans.h).  A larger alignment has no block,
-//                and the caller refuses it before the take
+//     past it    a span of the source of the process, at 2 MiB, the largest
+//                alignment of a layout (foundation/alloc/Spans.h)
 //   A slot holds the bytes of its last owner.  A span reads zero.
 //
 // Release

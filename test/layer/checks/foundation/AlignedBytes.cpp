@@ -54,17 +54,11 @@ static_assert(!CanMintAlignedBytes<int>, "a tag other than the allocation capabi
 static_assert(aligned_block_bytes(1000, 256) == 1024 && aligned_block_bytes(1024, 256) == 1024);
 static_assert(aligned_block_bytes(3, 8) == 8);
 
-// The storage of a block holds alignment - 1 bytes past the block, so the
-// first address at the alignment in it starts the block.
-// The largest block that rounds up with no wrap leaves room for the
-// alignment - 1 bytes, so the sum does not wrap, and a block that wraps in
-// the round up is no constant expression.
-static_assert(stored_block_bytes(1000, 256) == 1024 + 255 && stored_block_bytes(3, 1) == 3);
-static_assert(stored_block_bytes(max_size - 63, 64) == max_size);
+// A block whose round up to the alignment wraps is no constant expression.
 template <std::size_t Bytes, std::size_t Alignment>
-concept has_constant_stored_size =
-    requires { typename std::integral_constant<std::size_t, stored_block_bytes(Bytes, Alignment)>; };
-static_assert(has_constant_stored_size<64, 64> && !has_constant_stored_size<max_size - 62, 64>,
+concept has_constant_block_size =
+    requires { typename std::integral_constant<std::size_t, aligned_block_bytes(Bytes, Alignment)>; };
+static_assert(has_constant_block_size<max_size - 63, 64> && !has_constant_block_size<max_size - 62, 64>,
               "the round up to the alignment wraps");
 
 // An UnwrittenBytes has the fields of an AlignedBytes and moves in the same
@@ -133,11 +127,19 @@ template <std::size_t Align, std::size_t Bytes>
 inline constexpr bool releases_the_bytes_of_its_layout =
     ::foundation::core::detail::owner::AlignedBytesState<Align>::storage_bytes_of({.storage = nullptr, .bytes = Bytes})
     == ::foundation::alloc::Layout::of_slots(::foundation::alloc::BlockBytes<Align>::template constant<Bytes>())
-           .unaligned_storage()
            .bytes();
 static_assert(releases_the_bytes_of_its_layout<1, 1> && releases_the_bytes_of_its_layout<16, 15>);
 static_assert(releases_the_bytes_of_its_layout<64, 64> && releases_the_bytes_of_its_layout<64, 65>);
 static_assert(releases_the_bytes_of_its_layout<4096, 4095> && releases_the_bytes_of_its_layout<2097152, 2097153>);
+
+// A block takes no byte past its bytes rounded up to the alignment, at each
+// alignment: a block of 2 MiB is a slot of the allocator, and not a span.
+template <std::size_t Align, std::size_t Bytes>
+inline constexpr std::size_t storage_of_a_block =
+    ::foundation::core::detail::owner::AlignedBytesState<Align>::storage_bytes_of({.storage = nullptr, .bytes = Bytes})
+        .raw();
+static_assert(storage_of_a_block<1, 100> == 100 && storage_of_a_block<64, 100> == 128);
+static_assert(storage_of_a_block<4096, 4096> == 4096 && storage_of_a_block<2097152, 2097152> == 2097152);
 
 // The mark gives the two blocks and an Option of a block Send, as the
 // statement by_arguments gives a HeapArray of the same bytes.

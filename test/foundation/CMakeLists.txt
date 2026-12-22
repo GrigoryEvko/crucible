@@ -2798,6 +2798,14 @@ foundation_neg_compile_test(neg_layout_constant_bytes_of_zero
 foundation_neg_compile_test(neg_layout_constant_bytes_past_storage
   "no matching function for call to .foundation::alloc::Layout::of_bytes<foundation::alloc::kMaxBlockBytes, 64>\\(\\)."
   "required for the satisfaction of .BytesLayoutShape<Bytes, Align>. \\[with Bytes = 1099511627776; Align = 64\\]")
+# A constant alignment past 2 MiB stops the build with the text of
+# check_block_alignment, at a constant layout and at a block of bytes.
+foundation_neg_compile_test(neg_layout_alignment_past_a_huge_page
+  "a block has an alignment of at most 2 MiB, the start of each block of more than 2 MiB"
+  "neg_layout_alignment_past_a_huge_page\\.cpp:")
+foundation_neg_compile_test(neg_aligned_bytes_alignment_past_a_huge_page
+  "a block has an alignment of at most 2 MiB, the start of each block of more than 2 MiB"
+  "neg_aligned_bytes_alignment_past_a_huge_page\\.cpp:")
 # A SlotCount holds 1 to the most slots of a layout: its constant door
 # refuses zero and one slot more, and an alignment below the alignment of its
 # type names no count.

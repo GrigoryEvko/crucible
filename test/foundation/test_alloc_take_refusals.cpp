@@ -251,6 +251,10 @@ constexpr core::FixedArray<RefusedPart, 8> kPartsOfSpan{
 
 constexpr core::TextView kGotItsBlock{"the first take got its block"};
 
+// The words of the plain door for the two requests of the test.
+constexpr core::TextView kSlotRequest{"the allocator gave no storage for 4096 bytes at the alignment 64: "};
+constexpr core::TextView kSpanRequest{"the allocator gave no storage for 6291456 bytes at the alignment 64: "};
+
 // The rows of the table of the fork hooks that owners took.
 [[nodiscard]] std::uint32_t fork_hook_rows() noexcept { return os::detail::fork_door.rows_taken.load_acquire(); }
 
@@ -315,7 +319,8 @@ void refuse_each_request(TestRunnerCtx const& test, core::FixedArray<RefusedPart
         // next part of the list.
         if (!has_text(ending, part_at(part).words)) ++part;
         require_death(test, ending, part_at(part).words);
-        CRUCIBLE_TEST_ASSERT(test, has_text(ending, core::TextView{"the allocator gave no storage for "}));
+        // The text starts with the bytes and the alignment of the request.
+        CRUCIBLE_TEST_ASSERT(test, has_text(ending, Count == kSlotBytes ? kSlotRequest : kSpanRequest));
         CRUCIBLE_TEST_ASSERT(test, has_text(failing, core::enum_name_text(part_at(part).error)));
         // The door asks a second time for the reason, and gets the block.
         fp::ChildReport const served =

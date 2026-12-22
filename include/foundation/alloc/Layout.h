@@ -20,6 +20,9 @@
 //                                  error zero_bytes or too_large
 //   mint_layout(bytes, alignment)  the layout of bytes bytes at the
 //                                  alignment, or an error of LayoutError
+//   kMostBlockAlignment            the largest alignment of a Layout, 2 MiB
+//   check_block_alignment<Align>() stops the build at a constant alignment
+//                                  past it, with a text
 //   Layout::of_slots(count)        the layout of a SlotCount, with no check
 //   layout.bytes(), layout.alignment()
 //
@@ -69,16 +72,22 @@
 //   count of bytes and an alignment cannot swap at a call, and no call gives
 //   the door a request that it refuses.  A Layout holds these facts:
 //     - The bytes are more than zero.
-//     - The alignment is a power of two.
+//     - The alignment is a power of two, and at most kMostBlockAlignment, 2 MiB.
+//       Each block of more than 2 MiB starts at a whole count of 2 MiB, so the
+//       allocator of the base has no block at a larger alignment.
 //     - The bytes, rounded up to a whole count of the alignment, with
 //       alignment - 1 bytes more, are at most kMaxBlockBytes, the largest
 //       storage that a door of the base gives.
 //   The three constant doors, of<T>(), of_array<T, Count>() and
 //   of_bytes<Bytes, Align>(), are consteval, and a constraint states the
 //   facts.  So a constant layout runs no check at run time, and a constant
-//   that breaks a fact does not compile.  The two doors of the run time,
+//   that breaks a fact does not compile.  A constant alignment past 2 MiB
+//   stops the build with the text of check_block_alignment, at each constant
+//   door, at a SlotCount and at each block of foundation/AlignedBytes.h.  The
+//   two doors of the run time,
 //   of_array<T>(count) and mint_layout, test the facts once, at the boundary
-//   of a number, and give a Result.  The last fact gives each Layout an
+//   of a number, and give a Result.  So no door of the allocator tests an
+//   alignment.  The last fact gives each Layout an
 //   unaligned_storage(), with no check: the layout of storage at an
 //   alignment of one that holds the block at its alignment.  That storage
 //   holds the facts too, so a door of the allocator gets no request past
@@ -176,6 +185,22 @@ namespace foundation::alloc {
 // the allocator: 1 TiB (the layout, the fallible doors).
 inline constexpr std::size_t kMaxBlockBytes = std::size_t{1} << 40;
 
+// The largest alignment of a Layout, and so of each block of the allocator:
+// the 2 MiB of a huge page, where each block of more than 2 MiB starts (the
+// layout).
+inline constexpr std::size_t kMostBlockAlignment = ::foundation::core::kHugePageBytes.raw();
+
+// Stops the build at a constant alignment that no block has (the layout).  The
+// constant doors and the owners with a constant alignment call it, so each
+// gives the one text.  Complexity: none at run time.
+template <std::size_t Align>
+consteval bool check_block_alignment() noexcept {
+    static_assert(Align <= kMostBlockAlignment,
+                  "a block has an alignment of at most 2 MiB, the start of each block of more than 2 MiB: take a "
+                  "smaller alignment, or reserve pages through foundation/os/PageSource.h");
+    return true;
+}
+
 // The domain of an alignment.
 struct AlignmentTag final {};
 
@@ -189,6 +214,8 @@ enum class LayoutError : std::uint8_t {
     zero_bytes,
     alignment_not_power_of_two,
     too_large,
+    // The alignment is past kMostBlockAlignment.
+    alignment_too_large,
 };
 
 // The reason that a door of the allocation door that can fail gives no
@@ -287,6 +314,7 @@ class Layout {
 public:
     template <LayoutType T>
     [[nodiscard]] static consteval Layout of() noexcept {
+        static_assert(check_block_alignment<alignof(T)>());
         static_assert(kMostLayoutObjects<T> >= 1, "an object of T has no layout");
         return Layout{::foundation::core::ByteCount{sizeof(T)}, alignment_of<T>()};
     }
@@ -297,6 +325,7 @@ public:
     template <class T, std::size_t Count>
         requires ArrayLayoutShape<T, Count>
     [[nodiscard]] static consteval Layout of_array() noexcept {
+        static_assert(check_block_alignment<alignof(T)>());
         return Layout{::foundation::core::ByteCount{Count * sizeof(T)}, alignment_of<T>()};
     }
 
@@ -305,6 +334,7 @@ public:
     template <std::size_t Bytes, std::size_t Align>
         requires BytesLayoutShape<Bytes, Align>
     [[nodiscard]] static consteval Layout of_bytes() noexcept {
+        static_assert(check_block_alignment<Align>());
         return Layout{::foundation::core::ByteCount{Bytes}, Alignment{Align}};
     }
 
@@ -371,6 +401,8 @@ using LayoutResult = ::foundation::core::Result<Layout, LayoutError>;
 template <class T, std::size_t Align>
     requires SlotLayoutShape<T, Align>
 class SlotCount final {
+    static_assert(check_block_alignment<Align>());
+
 public:
     // The most slots of a count.
     static constexpr std::size_t kMostSlots = kMostLayoutObjects<T, Align>;
@@ -465,6 +497,7 @@ constexpr Layout Layout::of_slots(SlotCount<T, Align> count) noexcept {
 
 template <LayoutType T>
 constexpr auto Layout::of_array(::foundation::core::ElementCount count) noexcept {
+    static_assert(check_block_alignment<alignof(T)>());
     if (count.raw() == 0) return LayoutResult{::foundation::core::err(LayoutError::zero_bytes)};
     if (count.raw() > kMostLayoutObjects<T>) return LayoutResult{::foundation::core::err(LayoutError::too_large)};
     return LayoutResult{Layout{::foundation::core::ByteCount{count.raw() * sizeof(T)}, alignment_of<T>()}};
@@ -476,7 +509,9 @@ constexpr auto Layout::of_array(::foundation::core::ElementCount count) noexcept
 [[nodiscard]] constexpr auto mint_layout(::foundation::core::ByteCount bytes, Alignment alignment) noexcept {
     if (bytes.raw() == 0) return LayoutResult{::foundation::core::err(LayoutError::zero_bytes)};
     if (bytes.raw() > kMaxBlockBytes) return LayoutResult{::foundation::core::err(LayoutError::too_large)};
-    if (alignment.value() > kMaxBlockBytes) return LayoutResult{::foundation::core::err(LayoutError::too_large)};
+    if (alignment.value() > kMostBlockAlignment) {
+        return LayoutResult{::foundation::core::err(LayoutError::alignment_too_large)};
+    }
     // The last fact of the layout: the rounded bytes and alignment - 1 more.
     // The bytes and the alignment are each at most kMaxBlockBytes, so the
     // round-up and the subtraction do not wrap.
@@ -715,9 +750,9 @@ class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
 }
 
 // The smallest class whose slot holds the bytes of the layout and is a whole
-// count of its alignment, or none for a layout past kLargestSlotBytes or for
-// an alignment past it (the size classes).  A slot that holds the bytes at the
-// alignment holds the rounded bytes, so it is the class of these.
+// count of its alignment, or none for a layout past kLargestSlotBytes (the
+// size classes).  A slot that holds the bytes at the alignment holds the
+// rounded bytes, so it is the class of these.
 // Complexity: O(1), two compares.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
     return class_of_rounded_bytes(rounded_bytes_of(layout));

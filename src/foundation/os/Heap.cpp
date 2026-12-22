@@ -30,7 +30,6 @@
 #if defined(CRUCIBLE_HEAP_ON_HEARTH)
 #include <foundation/alloc/AmbientBlock.h>
 #include <foundation/alloc/TakeRefusal.h>
-#include <foundation/os/Errno.h>
 #endif
 
 #include <cstddef>
@@ -63,18 +62,6 @@ namespace {
 
 using ::foundation::alloc::AllocError;
 
-// The largest alignment of the zeroed door, and the alignment of each block
-// of malloc of glibc on x86_64 and aarch64 (MALLOC_ALIGNMENT, two words).  A
-// larger alignment of the plain door goes to aligned_alloc.
-constexpr std::size_t kMallocAlignment = 16;
-
-[[noreturn, gnu::cold, gnu::noinline]] void refuse_zeroed_alignment_(std::size_t bytes,
-                                                                     std::size_t alignment) noexcept {
-    fatal("the zeroed allocation door got a request of {} bytes at the alignment {}: calloc gives at most the "
-          "alignment {}.  Take a layout of a smaller alignment, and align inside the block",
-          bytes, alignment, kMallocAlignment);
-}
-
 #if defined(CRUCIBLE_HEAP_ON_HEARTH)
 
 // Why the allocator gave no storage: the part of the allocator of the base
@@ -105,13 +92,10 @@ using Refusal = ::foundation::alloc::TakeRefusal;
 }
 
 // The storage of bytes at the alignment from the allocator of the base, or
-// null when it refuses.  Its blocks of more than 2 MiB start at a whole count
-// of 2 MiB, so it has no block at a larger alignment.  Each door shares this
-// pick.
+// null when it refuses.  The alignment of a Layout is at most 2 MiB, where
+// each block of more than 2 MiB starts, so the door tests no alignment.  Each
+// door shares this pick.
 [[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    if (alignment > kHugePageBytes.raw()) [[unlikely]] {
-        return nullptr;
-    }
     return __builtin_bit_cast(void*,
                               ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
 }
@@ -127,12 +111,8 @@ using Refusal = ::foundation::alloc::TakeRefusal;
 // The zeroed storage of bytes, or null when the allocator refuses.  The bytes
 // come from a Layout, so they are above zero, as the clear asks.  The size
 // decides one time, before the take: a test of the size after the take joins
-// the test of null, and -fharden-compares doubles the compound condition.  The
-// door keeps the largest alignment of the arm of the C library.
+// the test of null, and -fharden-compares doubles the compound condition.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    if (alignment > kMallocAlignment) [[unlikely]] {
-        refuse_zeroed_alignment_(bytes, alignment);
-    }
     if (!is_slot_request_(bytes, alignment)) [[unlikely]] {
         return take_or_null_(bytes, alignment);
     }
@@ -147,9 +127,6 @@ using Refusal = ::foundation::alloc::TakeRefusal;
 // The two takes with the reason of a refusal, for the cold path of each door.
 [[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_storage_(std::size_t bytes,
                                                                             std::size_t alignment) noexcept {
-    if (alignment > kHugePageBytes.raw()) {
-        return err(Refusal{::foundation::alloc::TakePart::span_memory, ::foundation::os::Errno::enomem});
-    }
     CRUCIBLE_TRY(first,
                  ::foundation::alloc::detail::AmbientBlockDoor::take_or_refusal(rounded_request_(bytes, alignment)));
     return __builtin_bit_cast(void*, first);
@@ -169,6 +146,11 @@ using Refusal = ::foundation::alloc::TakeRefusal;
 }
 
 #else
+
+// The alignment of each block of malloc and of calloc of glibc on x86_64 and
+// aarch64 (MALLOC_ALIGNMENT, two words).  A larger alignment goes to
+// aligned_alloc.
+constexpr std::size_t kMallocAlignment = 16;
 
 // Why the allocator gave no storage.  The allocator of the C library gives no
 // reason, so the refusal is out_of_memory.
@@ -197,17 +179,19 @@ using Refusal = AllocError;
     return alignment <= kMallocAlignment ? __builtin_malloc(bytes) : __builtin_aligned_alloc(alignment, bytes);
 }
 
-// The zeroed storage of bytes from calloc, or null when it refuses.  calloc
-// of the C library writes zero only into a block of its own free list.  A
-// block that it maps new comes from fresh pages of the kernel, which hold
-// zero, so a large block costs no write.  The calloc of ThreadSanitizer
-// writes zero into each block.  An alignment above the alignment of calloc
-// ends the process.
+// The zeroed storage of bytes, or null when the allocator refuses.  Up to its
+// own alignment, calloc of the C library writes zero only into a block of its
+// own free list: a block that it maps new comes from fresh pages of the
+// kernel, which hold zero.  The C library has no zeroed form of aligned_alloc,
+// so the door writes zero into each byte of a block at a larger alignment.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    if (alignment > kMallocAlignment) [[unlikely]] {
-        refuse_zeroed_alignment_(bytes, alignment);
+    if (alignment <= kMallocAlignment) return __builtin_calloc(1, bytes);
+    void* const storage = __builtin_aligned_alloc(alignment, bytes);
+    if (storage == nullptr) [[unlikely]] {
+        return nullptr;
     }
-    return __builtin_calloc(1, bytes);
+    zeroize_storage_(storage, bytes);
+    return storage;
 }
 
 // The storage that a function of the C library gave, or out_of_memory for its

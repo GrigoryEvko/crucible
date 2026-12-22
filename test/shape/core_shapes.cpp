@@ -2851,25 +2851,25 @@ struct RawOwnerWords final {
 }
 
 // Takes the address of a block and does nothing.  The compiler cannot see
-// the body, so the address escapes, and a malloc and a free of the block
+// the body, so the address escapes, and an aligned_alloc and a free of the block
 // stay in the code of the caller.  The parameter is not const, so the
 // compiler does not read the call as a read of the unwritten bytes.
 [[gnu::noipa]] void hold_block(void* /*block*/) noexcept {}
 
-// The storage of a block holds its bytes rounded up to the alignment, and
-// alignment - 1 bytes more (the storage of foundation/AlignedBytes.h), at
-// the alignment 64 of the family probe.  Each address goes to hold_block, so
-// the compiler keeps the two mallocs.  Each release gives the bytes of the
-// allocation back with the address (give_block).
+// The storage of a block holds its bytes rounded up to the alignment (the
+// storage of foundation/AlignedBytes.h), at the alignment 64 of the family
+// probe.  Each address goes to hold_block, so the compiler keeps the two
+// allocations.  Each release gives the bytes of the allocation back with the
+// address (give_block).
 [[gnu::used]] std::size_t aligned_bytes_mint_two_raw(std::size_t first_bytes, std::size_t second_bytes) noexcept {
     std::size_t const first_rounded = (first_bytes + 63) & ~std::size_t{63};
     std::size_t const second_rounded = (second_bytes + 63) & ~std::size_t{63};
-    void* const one = __builtin_malloc(first_rounded + 63);
-    void* const two = __builtin_malloc(second_rounded + 63);
+    void* const one = __builtin_aligned_alloc(64, first_rounded);
+    void* const two = __builtin_aligned_alloc(64, second_rounded);
     hold_block(one);
     hold_block(two);
-    give_block(two, second_rounded + 63);
-    give_block(one, first_rounded + 63);
+    give_block(two, second_rounded);
+    give_block(one, first_rounded);
     return first_bytes + second_bytes;
 }
 
@@ -2892,10 +2892,7 @@ struct RawByteWindow final {
 // the first element of each window that holds one.
 [[gnu::used]] bool aligned_bytes_two_windows_raw(RawBlock& block, RawByteWindow first, RawByteWindow second,
                                                  float value) noexcept {
-    std::uint8_t* const base =
-        block.storage == nullptr
-            ? nullptr
-            : block.storage + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & 63);
+    std::uint8_t* const base = block.storage;
     if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
     if (first.length % sizeof(float) != 0) return false;
     if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;
@@ -2918,10 +2915,7 @@ struct RawByteWindow final {
                                                         float value) noexcept {
     RawByteWindow const& first = windows[0];
     RawByteWindow const& second = windows[1];
-    std::uint8_t* const base =
-        block.storage == nullptr
-            ? nullptr
-            : block.storage + ((std::size_t{0} - __builtin_bit_cast(std::uintptr_t, block.storage)) & 63);
+    std::uint8_t* const base = block.storage;
     if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
     if (first.length % sizeof(float) != 0) return false;
     if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;
@@ -2952,7 +2946,7 @@ struct RawByteWindow final {
     source = RawBlock{nullptr, 0};
     RawBlock const held = target;
     target = taken;
-    if (held.storage != nullptr) give_block(held.storage, ((held.bytes + 63) & ~std::size_t{63}) + 63);
+    if (held.storage != nullptr) give_block(held.storage, (held.bytes + 63) & ~std::size_t{63});
 }
 
 // The raw end of a block that the caller gives: the take of the words, the
@@ -2960,7 +2954,7 @@ struct RawByteWindow final {
 [[gnu::used]] void aligned_bytes_option_end_raw(RawBlock& held) noexcept {
     RawBlock const taken = held;
     held = RawBlock{nullptr, 0};
-    if (taken.storage != nullptr) give_block(taken.storage, ((taken.bytes + 63) & ~std::size_t{63}) + 63);
+    if (taken.storage != nullptr) give_block(taken.storage, (taken.bytes + 63) & ~std::size_t{63});
 }
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }

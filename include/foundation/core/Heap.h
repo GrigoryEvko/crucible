@@ -139,13 +139,11 @@ template <class T>
         .expect("the slots of an owner are a layout: at least one slot, and bytes that fit");
 }
 
-// Gives the storage of the layout, and each byte reads zero.  The alignment of
-// the layout is at most the alignment of the allocator of the C library, 16
-// bytes, or the process ends.  heap_release_ takes the storage back with the
-// same layout.  The allocator of the C library, and that of AddressSanitizer,
-// take a large block from fresh pages of the kernel, which hold zero, so they
-// write no byte of such a block.  The allocator of ThreadSanitizer writes each
-// byte.  The result is never null.
+// Gives the storage of the layout, and each byte reads zero, at each alignment
+// of a layout.  heap_release_ takes the storage back with the same layout.  A
+// block that comes from fresh pages of the kernel holds zero, so the allocator
+// writes no byte of it: the calloc of the C library at an alignment to 16, and
+// the spans of the allocator of the base.  The result is never null.
 [[nodiscard, gnu::always_inline]] inline void* heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
     return heap_take_zeroed_words_(layout.bytes().raw(), layout.alignment().value());
 }
@@ -167,9 +165,6 @@ template <class T>
 
 // The zeroed door that can fail: the storage of the layout with zero in each
 // byte, or the reason that it gives none, as try_heap_allocate_ gives it.
-// The alignment of the layout is at most 16 bytes, as for
-// heap_allocate_zeroed_, or the process ends: a larger alignment is a defect
-// of the caller, and no size from outside the program.
 [[nodiscard, gnu::always_inline]] inline HeapTake
 try_heap_allocate_zeroed_(::foundation::alloc::Layout layout) noexcept {
     void* const storage = heap_try_take_zeroed_words_(layout.bytes().raw(), layout.alignment().value());

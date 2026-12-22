@@ -210,7 +210,7 @@ template <class Taken>
 //   - kMaxBlockBytes bytes at the alignment 1 are storage of kMaxBlockBytes
 //     bytes, the largest count: the allocator gets it, and the limit refuses
 //     it with out_of_memory.  The largest count at the alignment 4096 holds
-//     4096 bytes less, so its storage of 4095 bytes more fits the bound.
+//     4096 bytes less, the bound of a layout at that alignment.
 //   - One byte more, and kMaxBlockBytes at the alignment 4096, are no count,
 //     so such a number stops at the check of its count, before a mint.
 void test_try_mints_refuse_counts(::fixy::TestRunnerCtx const& test) {

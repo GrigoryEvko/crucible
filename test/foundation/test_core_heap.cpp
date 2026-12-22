@@ -11,7 +11,9 @@
 
 #include <foundation/core/Heap.h>
 
+#include <foundation/AlignedBytes.h>
 #include <foundation/Platform.h>
+#include <foundation/core/DataAddress.h>
 
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -73,19 +75,47 @@ void test_bad_requests_give_errors(TestRunnerCtx const& test) {
                                    == alloc::LayoutError::too_large);
     CRUCIBLE_TEST_ASSERT(test, alloc::mint_alignment(ByteCount{48}).err().value_or(alloc::LayoutError::zero_bytes)
                                    == alloc::LayoutError::alignment_not_power_of_two);
+    alloc::Alignment const past_a_huge_page =
+        alloc::mint_alignment(ByteCount{2 * alloc::kMostBlockAlignment}).expect("a power of two");
+    CRUCIBLE_TEST_ASSERT(test, error_of(alloc::mint_layout(ByteCount{1}, past_a_huge_page))
+                                   == alloc::LayoutError::alignment_too_large);
 }
 
-// The zeroed door takes at most the alignment of calloc, 16 bytes, and a
-// larger alignment ends the process in a child through expect_dies.
-void test_zeroed_door_refuses_a_large_alignment(TestRunnerCtx const& test) {
-    expect_dies(
+// True when each byte of the block reads zero and its first byte lies at the
+// alignment.  Complexity: linear in the bytes.
+template <std::size_t Align>
+[[nodiscard]] bool is_zero_and_aligned(::foundation::AlignedBytes<Align> const& block) noexcept {
+    std::size_t not_zero = 0;
+    for (std::uint8_t const byte : block.view())
+        not_zero += std::size_t{byte != 0};
+    return not_zero == 0
+        && ::foundation::core::address_of(block.view().get(0).expect("a block has a byte"))
+               .template is_aligned<Align>();
+}
+
+// Writes each byte of a block and gives it back, and then takes a zeroed block
+// of the same bytes from the door that does not fail and from the door that
+// can fail.  Complexity: linear in the bytes.
+template <std::size_t Bytes, std::size_t Align>
+void take_zeroed_after_a_write(TestRunnerCtx const& test) noexcept {
+    ::foundation::effects::Alloc const capability = ::foundation::effects::testing::test().alloc;
+    constexpr alloc::BlockBytes<Align> bytes = alloc::BlockBytes<Align>::template constant<Bytes>();
+    static_cast<void>(::foundation::mint_aligned_bytes(capability, bytes).fill(std::uint8_t{0xEE}));
+    CRUCIBLE_TEST_ASSERT(test, is_zero_and_aligned(::foundation::mint_aligned_bytes_zeroed(capability, bytes)));
+    static_cast<void>(::foundation::mint_aligned_bytes(capability, bytes).fill(std::uint8_t{0xEE}));
+    CRUCIBLE_TEST_ASSERT(
         test,
-        [] noexcept {
-            alloc::Layout const line = alloc::mint_layout(ByteCount{64}, alloc::Alignment{64}).expect("a line layout");
-            take_zeroed_storage(line);
-        },
-        ::foundation::core::TextView{
-            "foundation: fatal: the zeroed allocation door got a request of 64 bytes at the alignment 64"});
+        is_zero_and_aligned(
+            ::foundation::try_mint_aligned_bytes_zeroed(capability, bytes).expect("the host gives a small block")));
+}
+
+// The zeroed doors take each alignment of a layout, up to 2 MiB, and each byte
+// of the block reads zero, also after an owner wrote the storage.
+template <std::size_t Align = 1>
+void test_zeroed_doors_take_each_alignment(TestRunnerCtx const& test) {
+    take_zeroed_after_a_write<Align, Align>(test);
+    take_zeroed_after_a_write<3 * Align, Align>(test);
+    if constexpr (Align < alloc::kMostBlockAlignment) test_zeroed_doors_take_each_alignment<2 * Align>(test);
 }
 
 // The allocator refuses a request that the address space of the child does
@@ -154,7 +184,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_bad_requests_give_errors(test);
     test_wrong_release_bytes_abort(test);
-    test_zeroed_door_refuses_a_large_alignment(test);
+    test_zeroed_doors_take_each_alignment(test);
     test_exhausted_memory_aborts(test);
     return 0;
 }

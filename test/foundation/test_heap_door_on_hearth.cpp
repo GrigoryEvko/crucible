@@ -94,9 +94,9 @@ void take_zeroed_owners(TestRunnerCtx const& test) {
         check_zeroed<Align>(test, array.view());
         array.set(0, kStamp);
         array.set(Bytes - 1, kStamp);
-        // An array of more than 2 MiB is a span.  A block holds the bytes of
-        // its unaligned storage, so it is a span at some smaller counts too.
-        CRUCIBLE_TEST_ASSERT(test, live_spans() >= before + (Bytes > kUnitBytes ? 2U : 0U));
+        // Each owner takes its bytes rounded up to the alignment and no more,
+        // so an owner of 2 MiB is a slot, and an owner of more is a span.
+        CRUCIBLE_TEST_ASSERT(test, live_spans() == before + (Bytes > kUnitBytes ? 2U : 0U));
     }
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before);
 }
@@ -108,20 +108,21 @@ void take_each_size(TestRunnerCtx const& test) {
     take_zeroed_owners<kUnitBytes + 1, Align>(test);
 }
 
-// A block of 1 GiB, two times.  Each mint of a HeapArray writes each element,
-// and a block that comes from a stack of the source takes a fill of its bytes,
-// so a test with such an owner would hold 1 GiB of memory.  The storage of
-// this block is one step more than 1 GiB, so it is a mapping of its own, and
+// A block of one byte more than 1 GiB, two times.  Each mint of a HeapArray
+// writes each element, and a block that comes from a stack of the source takes
+// a fill of its bytes, so a test with such an owner would hold 1 GiB of memory.
+// The stacks hold spans to 1 GiB, so this block is a mapping of its own, and
 // each round maps it fresh.  The test then touches two pages.
 void take_the_largest_block(TestRunnerCtx const& test) {
+    constexpr std::size_t kPastTheStacks = kGiB + 1;
     std::uint64_t const before = live_spans();
     std::uint64_t const unmaps = alloc::process_span_counts().unmaps;
     for (int round = 0; round < 2; ++round) {
         AlignedBytes<64> block =
-            ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kGiB>());
+            ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kPastTheStacks>());
         check_zeroed<64>(test, std::as_const(block).view());
         *block.view().get(0).expect("the first byte") = kStamp;
-        *block.view().get(kGiB - 1).expect("the last byte") = kStamp;
+        *block.view().get(kPastTheStacks - 1).expect("the last byte") = kStamp;
         CRUCIBLE_TEST_ASSERT(test, live_spans() == before + 1);
     }
     CRUCIBLE_TEST_ASSERT(test, live_spans() == before && alloc::process_span_counts().unmaps == unmaps + 2);
@@ -234,10 +235,11 @@ void reuse_written_blocks(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == whole);
     take_zeroed_from_a_written_span<whole>(test);
 
-    static_cast<void>(written_block<kUnitBytes - 63>());
+    std::uint64_t const spans = live_spans();
+    static_cast<void>(written_block<kUnitBytes>());
     AlignedBytes<64> const slot =
-        ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kUnitBytes - 63>());
-    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(slot) == 0);
+        ::foundation::mint_aligned_bytes_zeroed(alloc_of_test(), alloc::BlockBytes<64>::constant<kUnitBytes>());
+    CRUCIBLE_TEST_ASSERT(test, bytes_not_zero(slot) == 0 && live_spans() == spans);
 }
 
 // Runs the case above on a thread that stays on the CPU where this thread runs

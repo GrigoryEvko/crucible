@@ -79,7 +79,16 @@ static_assert(mint_layout(core::ByteCount{kMaxBlockBytes}, Alignment{64}).is_err
 static_assert(mint_layout(core::ByteCount{~std::size_t{0}}, Alignment{1}).is_err());
 static_assert(mint_layout(core::ByteCount{~std::size_t{0} - 4096}, Alignment{4096}).is_err());
 static_assert(mint_layout(core::ByteCount{1}, Alignment{std::size_t{1} << 63}).is_err());
-static_assert(mint_layout(core::ByteCount{1}, Alignment{std::size_t{1} << 39}).is_ok());
+
+// An alignment is at most 2 MiB, where each block of more than 2 MiB starts.
+// The run-time door gives an error of its own past it.  The fixtures of a
+// constant alignment past it read the text of check_block_alignment.
+static_assert(kMostBlockAlignment == kLargestSlotBytes && kMostBlockAlignment == std::size_t{2} << 20);
+static_assert(check_block_alignment<1>() && check_block_alignment<kMostBlockAlignment>());
+static_assert(mint_layout(core::ByteCount{1}, Alignment{kMostBlockAlignment}).is_ok());
+static_assert(mint_layout(core::ByteCount{1}, Alignment{2 * kMostBlockAlignment}).is_err_and([](LayoutError error) {
+    return error == LayoutError::alignment_too_large;
+}));
 static_assert(mint_layout(core::ByteCount{1}, Alignment{kMaxBlockBytes}).is_err());
 
 // The last fact of the layout counts the alignment - 1 bytes of the unaligned
@@ -318,9 +327,10 @@ static_assert(slot_bytes(SizeClass::constant<64>()).raw() == kLargestSlotBytes);
 static_assert(layout_check::classes_hold_their_bounds());
 static_assert(layout_check::classes_hold_each_alignment());
 
-// A request past the largest class, or at an alignment past it, has no class.
+// A request past the largest class has no class.  One byte at the largest
+// alignment has the largest class, so each alignment of a layout has one.
 static_assert(layout_check::class_value_for(kLargestSlotBytes + 1, 1) == 0);
-static_assert(layout_check::class_value_for(16, kLargestSlotBytes * 2) == 0);
+static_assert(layout_check::class_value_for(1, kMostBlockAlignment) == kSizeClassCount);
 static_assert(layout_check::class_value_for(1, 1) == 1);
 static_assert(layout_check::class_value_for(1, 64) == 4);
 

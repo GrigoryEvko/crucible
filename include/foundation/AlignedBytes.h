@@ -26,10 +26,10 @@
 //                   mint of a block of many gigabytes writes no page
 //   mint_aligned_bytes_zeroed(alloc, bytes)
 //                   a new AlignedBytes whose bytes each read zero.  The zeroed
-//                   door of foundation/core/Heap.h takes a large block from
-//                   fresh pages of the kernel, so it writes no page either,
-//                   except under ThreadSanitizer, whose calloc writes each
-//                   byte
+//                   door of foundation/core/Heap.h takes a block of more than
+//                   2 MiB from the span source, which writes no byte of fresh
+//                   pages.  In a build with a sanitizer, the door writes each
+//                   byte of a block at an alignment past 16
 //   try_mint_aligned_bytes(alloc, bytes)
 //   try_mint_aligned_bytes_zeroed(alloc, bytes)
 //                   the try forms of the two mints, for a block that the host
@@ -54,11 +54,11 @@
 //   and is_some() is the null test of the storage word.
 //
 // Storage
-//   A block takes its bytes rounded up to the alignment, and alignment - 1
-//   bytes more, at the alignment of the allocator of the C library: the
-//   unaligned storage of the layout of its count.  Its first byte is the
-//   first address at the alignment in that storage.  So the two mints share
-//   one release, and the zeroed door needs no aligned form.  The state holds
+//   A block takes its bytes rounded up to the alignment, at the alignment: the
+//   layout of its count.  Its first byte is the first byte of that storage, so
+//   no block holds a byte before it and no read rounds an address.  An
+//   alignment is at most 2 MiB, and a larger one stops the build with the text
+//   of check_block_alignment of foundation/alloc/Layout.h.  The state holds
 //   the storage and the count, and the type gives the alignment.  The release
 //   gives the storage and its bytes to heap_release_storage_ of
 //   foundation/core/Heap.h.  The bytes come from the count of the state with
@@ -216,15 +216,6 @@ struct AlignedBytesDoor {
     return std::move(rounded).value_or(0);
 }
 
-// The bytes that the storage of a block holds (the storage): the block
-// rounded up to the alignment, and alignment - 1 bytes more.  The caller
-// gives a power of two.  The rounded count is a multiple of the alignment,
-// so it is at most SIZE_MAX + 1 - alignment, and the sum does not wrap.
-// Complexity: O(1).
-[[nodiscard]] constexpr std::size_t stored_block_bytes(std::size_t bytes, std::size_t alignment) noexcept {
-    return aligned_block_bytes(bytes, alignment) + (alignment - 1);
-}
-
 // The alignment of a block: a power of two at which a layout holds one byte
 // at least (the slot count of foundation/alloc/Layout.h).
 template <std::size_t Align>
@@ -237,15 +228,6 @@ enum class BlockStorage : std::uint8_t {
     zeroed
 };
 
-// The count of bytes from the first byte of the storage to the first byte of
-// the block: the distance to the first address at the alignment (the
-// storage).  The caller gives a power of two, and the count is below it.  The
-// supported targets are 64-bit, so an address is a size_t.  Complexity: O(1).
-[[nodiscard]] inline std::size_t block_lead_bytes(void const* storage, std::size_t alignment) noexcept {
-    std::size_t const address = __builtin_bit_cast(std::size_t, storage);
-    return (std::size_t{0} - address) & (alignment - 1);
-}
-
 }  // namespace detail
 
 namespace core::detail::owner {
@@ -257,6 +239,8 @@ namespace core::detail::owner {
 template <std::size_t Align>
     requires ::foundation::detail::BlockAlignment<Align>
 struct AlignedBytesState {
+    static_assert(::foundation::alloc::check_block_alignment<Align>());
+
     using owner_state_mark = OwnerStateMark;
     static constexpr bool runs_element_code = false;
 
@@ -281,18 +265,17 @@ struct AlignedBytesState {
     // always inline (foundation/core/Owner.h).  Complexity: one allocation.
     [[nodiscard]] CRUCIBLE_INLINE static AlignedBytesState allocated(::foundation::alloc::BlockBytes<Align> bytes,
                                                                      ::foundation::detail::BlockStorage kind) noexcept {
-        ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes).unaligned_storage();
+        ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes);
         void* const taken =
             kind == ::foundation::detail::BlockStorage::zeroed ? heap_allocate_zeroed_(stored) : heap_allocate_(stored);
         return AlignedBytesState{static_cast<std::uint8_t*>(taken), bytes.raw()};
     }
 
-    // The bytes of the storage of the block: the bytes of its unaligned
-    // storage (Layout::unaligned_storage of foundation/alloc/Layout.h).  The
-    // state holds the count of a BlockBytes, so no step wraps.
+    // The bytes of the storage of the block: the bytes of the layout of its
+    // count (the storage).  The state holds the count of a BlockBytes, so no
+    // step wraps.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr ByteCount storage_bytes_of(AlignedBytesState const& state) noexcept {
-        ByteCount const rounded = ::foundation::alloc::bytes_of_slots<std::uint8_t, Align>(ElementCount{state.bytes});
-        return ByteCount{rounded.raw() + (Align - 1)};
+        return ::foundation::alloc::bytes_of_slots<std::uint8_t, Align>(ElementCount{state.bytes});
     }
 
     // Gives the storage and its bytes back to the release door (the
@@ -308,15 +291,15 @@ struct AlignedBytesState {
 // The fields of a block of the count, with the storage from the door of the
 // kind that can fail, or the AllocError of the door (the fallible doors of
 // foundation/alloc/Layout.h).  The storage of a count holds the facts of a
-// layout, so the door gets no request past kMaxBlockBytes, and its one
-// refusal is out_of_memory.  A free function, so the state stays a plain
+// layout, so the door gets no request past kMaxBlockBytes, and each refusal
+// comes from the allocator.  A free function, so the state stays a plain
 // aggregate with no door of its own.  Complexity: one allocation.
 template <std::size_t Align>
 [[nodiscard]] CRUCIBLE_INLINE Result<AlignedBytesState<Align>, ::foundation::alloc::AllocError>
 try_allocate_block_state_(::foundation::alloc::BlockBytes<Align> bytes,
                           ::foundation::detail::BlockStorage kind) noexcept {
     using Taken = Result<AlignedBytesState<Align>, ::foundation::alloc::AllocError>;
-    ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes).unaligned_storage();
+    ::foundation::alloc::Layout const stored = ::foundation::alloc::Layout::of_slots(bytes);
     HeapTake taken = kind == ::foundation::detail::BlockStorage::zeroed ? try_heap_allocate_zeroed_(stored)
                                                                         : try_heap_allocate_(stored);
     CRUCIBLE_TRY(storage, std::move(taken));
@@ -337,13 +320,9 @@ class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_stora
     using Core::run_key_;
     using Core::state_;
 
-    // The first byte of the block: the first address at the alignment in the
-    // storage, or null for the empty block.  The storage holds alignment - 1
-    // bytes past the block, so the block ends inside it.  Complexity: O(1).
-    [[nodiscard]] std::uint8_t* first_() const noexcept {
-        if (state_.storage == nullptr) return nullptr;
-        return state_.storage + detail::block_lead_bytes(state_.storage, Align);
-    }
+    // The first byte of the block, which is the first byte of its storage, or
+    // null for the empty block (the storage).  Complexity: O(1).
+    [[nodiscard]] std::uint8_t* first_() const noexcept { return state_.storage; }
 
 public:
     // The alignment of the first byte of each block of the type.
@@ -425,9 +404,7 @@ class [[nodiscard]][[= ::foundation::transfer::sendable{}]] UnwrittenBytes final
     // part of the surface, so no read reaches a byte with no value.
     // Complexity: O(1).
     [[nodiscard]] static core::View<std::uint8_t> written_run_(State const& given) noexcept {
-        std::uint8_t* const first =
-            given.storage == nullptr ? nullptr : given.storage + detail::block_lead_bytes(given.storage, Align);
-        return core::View<std::uint8_t>{run_key_(), first, given.bytes};
+        return core::View<std::uint8_t>{run_key_(), given.storage, given.bytes};
     }
 
     // The write of an emptied block, which holds no byte: writer gets a lease
@@ -564,9 +541,8 @@ mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Align>
 }
 
 // A block of the count, in new storage of the zeroed allocation door, whose
-// bytes each read zero.  Complexity: one allocation.  A large block comes
-// from fresh pages of the kernel, so the mint writes no page of it, except
-// under ThreadSanitizer (the mints).
+// bytes each read zero.  Complexity: one allocation, and no write of a block
+// that comes from fresh pages of the kernel (the mints).
 template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
 [[nodiscard]] CRUCIBLE_INLINE AlignedBytes<Align>
@@ -579,9 +555,9 @@ mint_aligned_bytes_zeroed(Marker /*allocation*/, ::foundation::alloc::BlockBytes
 // The try form of mint_aligned_bytes, for a block that the host can refuse:
 // the block, or the AllocError of its storage (the fallible doors of
 // foundation/alloc/Layout.h).  A number of bytes from outside the program
-// becomes a count through BlockBytes::check at its boundary, so its one
-// refusal here is out_of_memory.  Complexity: one allocation, and no write
-// of a byte.
+// becomes a count through BlockBytes::check at its boundary, so each refusal
+// here comes from the allocator.  Complexity: one allocation, and no write of
+// a byte.
 template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
 [[nodiscard]] CRUCIBLE_INLINE core::Result<UnwrittenBytes<Align>, ::foundation::alloc::AllocError>
@@ -592,9 +568,8 @@ try_mint_aligned_bytes(Marker /*allocation*/, ::foundation::alloc::BlockBytes<Al
 }
 
 // The try form of mint_aligned_bytes_zeroed, as try_mint_aligned_bytes is the
-// try form of mint_aligned_bytes.  A large block comes from fresh pages of
-// the kernel, so the mint writes no page of it, except under ThreadSanitizer
-// (the mints).  Complexity: one allocation.
+// try form of mint_aligned_bytes.  Complexity: one allocation, and no write of
+// a block that comes from fresh pages of the kernel (the mints).
 template <class Marker, std::size_t Align>
     requires CanMintAlignedBytes<Marker>
 [[nodiscard]] CRUCIBLE_INLINE core::Result<AlignedBytes<Align>, ::foundation::alloc::AllocError>
