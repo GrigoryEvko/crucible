@@ -40,10 +40,13 @@
 //              part of 8 members on 8 cores fits an L3 group of 16 MiB, and each
 //              call gives a part to the same member, so after the warmup the
 //              part of a member lies in its own L3 group
-//   walk far   a read of 16 MiB for each member, which no L3 group of the hosts
-//              holds.  The caller wrote the plane, so its pages lie on the node
-//              of the caller, as the data of a caller of a parallel form does.
-//              The row shows the roof of that memory
+//   walk far   a read of 16 MiB for each member, the same part in each call.  The
+//              caller wrote the plane, so its pages lie on the node of the
+//              caller, as the data of a caller of a parallel form does.  An L3
+//              group of 16 MiB with one or two members holds a part of what they
+//              read.  So the row shows the roof of that memory only with some
+//              more members in each group.  The rows next of the orders read
+//              other data in each call
 //
 //   The ideal time of a walk is the time of one member alone on its part.  Each
 //   walk also prints the GB/s that its members read together, and the GB/s of
