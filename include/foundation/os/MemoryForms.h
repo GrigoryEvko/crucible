@@ -622,13 +622,11 @@ template <std::size_t Width>
 
 // The fill of more than eight chunks: an unaligned chunk at the start, a
 // loop of four aligned chunks up to the block of the end, and four unaligned
-// chunks at the end.  The value comes as a word in a general register, so no
-// vector register crosses the call.
-[[gnu::noinline]] inline void fill_long_(unsigned char* to, std::uint64_t word, std::size_t size) noexcept {
+// chunks at the end.  It stands in the body of the fill, so the value stays in
+// its vector register and a long fill makes no call.
+[[gnu::always_inline]] inline void fill_long_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
-    MemoryChunk chunk{};
-    chunk += word;
     store_chunk_(to, chunk);
     for (std::size_t offset = width - (address_of_(to) & (width - 1)); offset < size - block; offset += block) {
         store_aligned_chunk_(to + offset, chunk);
@@ -673,7 +671,7 @@ template <std::size_t Width>
         store_chunk_(target_end + 2 * width, chunk);
         store_chunk_(target_end + 3 * width, chunk);
     } else {
-        fill_long_(to, chunk[0], size);
+        fill_long_(to, chunk, size);
     }
 }
 
