@@ -5763,6 +5763,18 @@ if(CRUCIBLE_TSAN)
                        "ThreadSanitizer: data race[^\n]*\n[^\n]*\n *#0 [^\n]*(BuiltinAccess|MemoryForms)[.]h")
 endif()
 
+# A struct that a call takes by value and a struct that a call returns have a
+# check of ThreadSanitizer (the patch 0016 of utils/toolchain/gcc/patches).
+# The program races on each of them, so the test needs both reports, and the
+# first report does not end the program.  ThreadSanitizer reports an access of
+# 16 bytes as one of its two words.
+if(CRUCIBLE_TSAN)
+  fixy_test(test_call_operand_race)
+  set_tests_properties(test_call_operand_race PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=0"
+                       PASS_REGULAR_EXPRESSION
+                       "[Rr]ead of size 8 [^\n]*\n *#0 [^\n]*pass_argument.*[Ww]rite of size 8 [^\n]*\n *#0 [^\n]*store_result")
+endif()
+
 # A copy past the caches in one thread, which a release store publishes, gives
 # the bytes of the source to a second thread that reads the flag with acquire
 # loads.  The store fence of the copy keeps the order of a plain copy.
