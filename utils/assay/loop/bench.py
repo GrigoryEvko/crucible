@@ -167,6 +167,20 @@ Cores of a run
     CRUCIBLE_BENCH_CORE takes the same lock and no probe, and a claim of more
     than one core with it is refused.
 
+End of a run
+    The locks of a claim must end after its program, because the next claim
+    of a core measures at once.  SIGTERM, SIGHUP and SIGINT stop the program
+    first: the command sends SIGINT to the process group of the program, and
+    it waits until no process of the group is alive (assay.core.proc, an
+    interrupt).  Then it frees the locks, writes no record, and exits with
+    130.
+
+    SIGKILL ends the command with no such stop.  The kernel then frees the
+    locks, and the program goes on in its scope.  So a claim takes no core of
+    a partition on which a process of the slice can run
+    (assay.loop.bench_leftovers).  It names each such process, and it waits
+    as for a core that another bench holds.
+
 Steal time
     The column steal of the line of a core in /proc/stat counts the time in
     which the hypervisor ran other work while the core had work, in ticks of
@@ -334,6 +348,7 @@ import fcntl
 import io
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -344,7 +359,7 @@ from pathlib import Path
 from assay.core import configuration as build_config
 from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench_compare, bench_record, bench_scale, caps, heavy
+from assay.loop import bench_compare, bench_leftovers, bench_record, bench_scale, caps, heavy
 from assay.loop import history as loop_history
 from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
@@ -579,13 +594,13 @@ class HeldClaim:
         """Lock a free core with no wait and run its probe, and tell whether the claim now holds it (the cores of a
         run).
 
-        A core that another holder locks, or whose probe lost more than probe_bound_ns(), is not taken, and the claim
-        frees the lock that it took for the probe.
+        A core that another holder locks, with a process of a killed run, or whose probe lost more than
+        probe_bound_ns(), is not taken, and the claim frees the lock that it took for the probe.
         """
         descriptor = try_lock(self.directory, core)
         if descriptor is None:
             return False
-        if self.probed.has_lost(core):
+        if self.probed.has_leftover(core) or self.probed.has_lost(core):
             os.close(descriptor)
             return False
         self.hold(core, descriptor)
@@ -1388,21 +1403,48 @@ def try_lock(directory: Path, core: int, kind: int = fcntl.LOCK_EX) -> int | Non
     return descriptor
 
 
+def no_leftovers(core: int) -> tuple[str, ...]:
+    """Give no process for a core, for a claim on a host with no partition (the end of a run)."""
+    return ()
+
+
 class Probed:
     """The probes of one claim: the lost time of a busy loop on a core, whether the claim runs them, and the cores
     that each answer put in the set of the cores that lost too much or in the set of the clean cores.
 
-    The claim probes each core at most one time, so a wait does not run the probe of a core again.
+    The claim probes each core at most one time, so a wait does not run the probe of a core again.  leftovers_of gives
+    the processes of a killed run on a core (the end of a run).  They can end, so the claim reads them at each try, and
+    it names each one time.
     """
 
-    __slots__ = ("clean", "is_run", "lost", "lost_of")
+    __slots__ = ("clean", "is_run", "leftovers_of", "lost", "lost_of", "named")
 
-    def __init__(self, lost_of: Callable[[int], int | None], is_run: bool) -> None:
+    def __init__(
+        self,
+        lost_of: Callable[[int], int | None],
+        is_run: bool,
+        leftovers_of: Callable[[int], tuple[str, ...]] = no_leftovers,
+    ) -> None:
         """Hold a probe with no answer yet."""
         self.lost_of = lost_of
         self.is_run = is_run
+        self.leftovers_of = leftovers_of
         self.lost: set[int] = set()
         self.clean: set[int] = set()
+        self.named: set[str] = set()
+
+    def has_leftover(self, core: int) -> bool:
+        """Tell whether a process of a killed run can run on a core that the claim locked, and warn one time for each
+        such process (the end of a run)."""
+        found = self.leftovers_of(core)
+        for process in found:
+            if process not in self.named:
+                self.named.add(process)
+                warn(
+                    f"{process} runs on cpu{core} with no lock: its `loop bench` ended with no stop.  This claim skips "
+                    "the core until the process ends.  Stop it when nobody needs it"
+                )
+        return bool(found)
 
     def has_lost(self, core: int) -> bool:
         """Probe a core one time, warn when its loop lost more than probe_bound_ns(), and tell whether it did (the cores
@@ -1428,9 +1470,10 @@ def take_cores(
 ) -> list[tuple[int, int]] | None:
     """Lock count free cores of a pool, in the order of the pool, or lock none and return None (the cores of a run).
 
-    A core that another holder locks is skipped.  A core whose probe lost more than probe_bound_ns() is skipped, and
-    its lock is freed.  When the pool has too few free cores, each lock of the try is freed, so a claim never holds a
-    core while it waits.  Complexity: linear in the pool, plus one probe of each core that the claim did not probe.
+    A core that another holder locks is skipped.  A core with a process of a killed run, or whose probe lost more than
+    probe_bound_ns(), is skipped, and its lock is freed.  When the pool has too few free cores, each lock of the try is
+    freed, so a claim never holds a core while it waits.  Complexity: linear in the pool, plus one probe of each core
+    that the claim did not probe.
     """
     held: list[tuple[int, int]] = []
     for core in pool:
@@ -1439,7 +1482,7 @@ def take_cores(
         descriptor = try_lock(directory, core)
         if descriptor is None:
             continue
-        if probed.has_lost(core):
+        if probed.has_leftover(core) or probed.has_lost(core):
             os.close(descriptor)
             continue
         held.append((core, descriptor))
@@ -1489,7 +1532,8 @@ class Hooks:
 
 @dataclass(frozen=True, slots=True)
 class Roots:
-    """The directories that a claim reads and writes: the lock files, the CPUs of sysfs and the cgroup v2 hierarchy.
+    """The directories that a claim reads and writes: the lock files, the CPUs of sysfs, the cgroup v2 hierarchy and the
+    processes of the host.
 
     lock_dir None is the directory of the main work tree.
     """
@@ -1497,6 +1541,7 @@ class Roots:
     lock_dir: Path | None = None
     cpu_root: Path = CPU_ROOT
     cgroup_root: Path = CGROUP_ROOT
+    proc_root: Path = bench_leftovers.PROC_ROOT
 
 
 # The roots and the hooks of a claim on the host.
@@ -1576,7 +1621,17 @@ def claimed(
     """
     reserved = read_reserved(settings.slice_name, roots.cpu_root, roots.cgroup_root)
     cores = cores_of(reserved, roots.cpu_root)
-    probed = Probed(hooks.probe, reserved.source == "isolated")
+    slice_directory = (
+        bench_leftovers.slice_directory(roots.cgroup_root, reserved.slice_name) if reserved.slice_name else None
+    )
+
+    def leftovers_of(core: int) -> tuple[str, ...]:
+        """Give the processes of a killed run in the slice of the partition on one core (the end of a run)."""
+        if slice_directory is None:
+            return ()
+        return bench_leftovers.processes_on(core, slice_directory, reserved.cpus, roots.proc_root)
+
+    probed = Probed(hooks.probe, reserved.source == "isolated", leftovers_of)
     taskset = "taskset"
     if cores:
         found = shutil.which("taskset")
@@ -3239,7 +3294,36 @@ def self_test() -> int:
     return 0
 
 
+def stopped_in_order(body: Callable[[], int]) -> int:
+    """Run the body of a command, and end a stop signal after the program of its run (the end of a run).
+
+    Args:
+        body: The command, which gives its exit status
+
+    Returns:
+        The exit status of the body, or 130 when a signal stopped it
+    """
+    try:
+        with heavy.stop_signals_handled(signal.default_int_handler):
+            return body()
+    except KeyboardInterrupt:
+        warn("a signal stopped the command.  Its program ended first, and the run has no record")
+        return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
+
+
 def main(argv: list[str]) -> int:
+    """Run one command of `loop bench`, whose program ends before the locks of its cores do (the end of a run).
+
+    Args:
+        argv: The words after `loop bench`
+
+    Returns:
+        The exit status
+    """
+    return stopped_in_order(lambda: run_words(argv))
+
+
+def run_words(argv: list[str]) -> int:
     """Run the benches, list the targets, print the usage or run the self-test.
 
     Args:
