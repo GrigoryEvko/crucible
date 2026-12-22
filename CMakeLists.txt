@@ -874,6 +874,7 @@ if (CRUCIBLE_HAVE_BPF)
     src/perf/SchedTpBtf.cpp
     src/perf/SyscallTpBtf.cpp
     src/perf/StealClock.cpp
+    src/perf/BpfModel.cpp
     src/perf/Senses.cpp)
   if (CRUCIBLE_SENSE_HUB_V2)
     list(APPEND _CRUCIBLE_PERF_SOURCES

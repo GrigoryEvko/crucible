@@ -988,6 +988,13 @@ if(CRUCIBLE_HAVE_BPF)
   # The BTF of each stub object agrees with the userspace mirror of each
   # record that it shares, by name, offset and size of each member.
   crucible_test(test_bpf_mirror_btf)
+  # The model of each object: the uses of its maps and the reads of damaged
+  # copies, the refusal of each altered copy, and the compare of the maps, the
+  # programs and the type records with what libbpf reads from the same bytes.
+  # An open of libbpf calls no kernel, so no test here needs a capability.
+  crucible_test(test_bpf_model)
+  crucible_test(test_bpf_model_refusals)
+  crucible_test(test_bpf_model_against_libbpf)
   # Each program of a perf ring writes a slot through its commit word, and no
   # program reads an element that it deleted.  The test reads the instructions
   # of each object.

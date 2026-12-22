@@ -114,7 +114,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 88;
+constexpr std::size_t kRosterRows = 91;
 
 using enum BorrowForm;
 
@@ -310,6 +310,15 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "The reader of one image, which borrows the bytes of the image for one parse."},
     RosterRow{"crucible::CheckedTraceImage", forms_of(call_value),
               "An image that check() accepted, which borrows the bytes of the image.  Only check() makes one."},
+    RosterRow{"crucible::perf::detail::ObjectMap", forms_of(call_value),
+              "The first value of the constants is a View of the bytes of the BPF object that the caller of "
+              "read_object_model gives."},
+    RosterRow{"crucible::perf::detail::ObjectProgram", forms_of(call_value),
+              "The section and the instructions are Views of the bytes of the BPF object that the caller of "
+              "read_object_model gives."},
+    RosterRow{"crucible::perf::detail::ObjectModel", forms_of(call_value, through_rows),
+              "The records of the programs borrow the bytes of the BPF object that the caller of read_object_model "
+              "gives.  Its maps and its programs have rows of their own."},
 
     // Borrows through rostered classes.
     RosterRow{"crucible::BgGraphPublish", forms_of(through_rows),
