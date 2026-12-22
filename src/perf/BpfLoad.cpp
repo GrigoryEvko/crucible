@@ -265,8 +265,25 @@ KernelName kernel_name_of(ObjectMap const& map, ::fixy::TextView object) noexcep
     return proof;
 }
 
-void report_load_refusal(::fixy::TextView name, ObjectModel const& model, ObjectLoadRefusal refusal,
-                         ::fixy::TextView log) noexcept {
+ModelName name_refused_place(ObjectModel const& model, ObjectLoadRefusal refusal) noexcept {
+    auto const name_of = [](auto found) noexcept { return ModelName{(*found).name}; };
+    switch (refusal.step) {
+        case LoadStep::prepare:
+        case LoadStep::program:
+            return model.programs.get(refusal.place).map(name_of).value_or(ModelName{});
+        case LoadStep::map:
+        case LoadStep::constants:
+        case LoadStep::freeze:
+            return model.maps.get(refusal.place).map(name_of).value_or(ModelName{});
+        case LoadStep::type_records:
+        case LoadStep::kernel_release:
+        default:
+            return ModelName{};
+    }
+}
+
+void report_refusal_(::fixy::TextView name, ObjectLoadRefusal refusal, ::fixy::TextView place,
+                     ::fixy::TextView log) noexcept {
     if (refusal.step == LoadStep::kernel_release) {
         os::KernelVersion const needed = os::flag_floor(os::KernelFlag::bpf_map_index).release;
         os::KernelVersion const running = os::running_kernel();
@@ -276,21 +293,8 @@ void report_load_refusal(::fixy::TextView name, ObjectModel const& model, Object
                        name, needed.major, needed.minor, running.major, running.minor, running.patch);
         return;
     }
-    bool const is_program = refusal.step == LoadStep::program || refusal.step == LoadStep::prepare;
-    bool const is_map =
-        refusal.step == LoadStep::map || refusal.step == LoadStep::constants || refusal.step == LoadStep::freeze;
-    ModelName place{};
-    if (is_program) {
-        place = model.programs.get(refusal.place)
-                    .map([](auto found) noexcept { return ModelName{(*found).name}; })
-                    .value_or(ModelName{});
-    } else if (is_map) {
-        place = model.maps.get(refusal.place)
-                    .map([](auto found) noexcept { return ModelName{(*found).name}; })
-                    .value_or(ModelName{});
-    }
     ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {}: the step {} of the load failed at \"{}\" (error {})\n",
-                   name, ::fixy::enumerator_name_text(refusal.step).value_or("unknown"), place.view(),
+                   name, ::fixy::enumerator_name_text(refusal.step).value_or("unknown"), place,
                    os::error_number(refusal.error));
     if (log.size() == 0) return;
     ::fixy::report(::fixy::Sink::Err, "{}\n{}", log,
@@ -309,7 +313,7 @@ void report_load_refusal(::fixy::TextView name, ObjectModel const& model, Object
 
 ::fixy::Option<bpf::UntypedMapRef<bpf::map_rights>> LoadedObject::map(::fixy::TextView name) const& noexcept {
     CRUCIBLE_LET_ELSE(place, place_of_map_(name), ::fixy::none);
-    return ::fixy::some((*maps_.get(place.raw()).expect("each map of the model is loaded")).ref());
+    return ::fixy::some((*parts_.maps.get(place.raw()).expect("each map of the model is loaded")).ref());
 }
 
 }  // namespace crucible::perf::detail

@@ -54,7 +54,7 @@ namespace bpf = ::fixy::bpf;
 namespace btf = ::fixy::btf;
 
 using IoBlockCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect::IO, eff::Effect::Block>>;
-using Log = ::fixy::FixedText<65536>;
+using LoadText = perf::LoadText<65536>;
 
 // The rights that the load of one object needs.
 enum class LoadRights : std::uint8_t {
@@ -113,16 +113,15 @@ enum class Programs : std::uint8_t {
 };
 
 // The load of the maps of model and of the programs that wanted names.
-[[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> load(::fixy::TextView name,
-                                                                               perf::ObjectModel model,
-                                                                               btf::TypeRecords const& kernel,
-                                                                               Programs wanted, Log& log) noexcept {
+[[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal>
+load(::fixy::TextView name, perf::ObjectModel model, btf::TypeRecords const& kernel, Programs wanted,
+     LoadText& text) noexcept {
     auto const caps = eff::testing::test();
     IoBlockCtx const ctx{caps};
     perf::ObjectLoadOptions const options{.name = name, .first_constant = ::fixy::some(std::uint32_t{1})};
     return perf::load_object(
         ctx, caps.alloc, std::move(model), kernel, options,
-        [wanted](perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, log);
+        [wanted](perf::ProgramPlace, perf::ObjectProgram const&) noexcept { return wanted == Programs::all; }, text);
 }
 
 // The counts of the objects of a run.
@@ -135,16 +134,16 @@ struct Counts {
 // Loads each object whose load needs rights.
 void load_each_object(LoadRights rights, btf::TypeRecords const& kernel) noexcept {
     Counts counts{};
-    Log log{};
+    LoadText text{};
     auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
         ++counts.objects;
         perf::ObjectModel model = crucible::test::model_of(name, bytes);
         if (rights_of(model) != rights) return;
         std::size_t const programs = model.programs.size();
         ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> loaded =
-            load(name, std::move(model), kernel, Programs::all, log);
+            load(name, std::move(model), kernel, Programs::all, text);
         for (perf::ObjectLoadRefusal const refusal : loaded.err())
-            perf::report_load_refusal(name, crucible::test::model_of(name, bytes), refusal, log.view());
+            perf::report_load_refusal(name, refusal, text);
         CRUCIBLE_TEST_ASSERT(kTest, loaded.is_ok());
         perf::LoadedObject const object = std::move(loaded).expect("the kernel took the object");
         CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == programs);
@@ -173,10 +172,10 @@ template <class Key, class Value>
 // whole values, and a map gives no borrow of another type.
 void test_reads_typed_maps(btf::TypeRecords const& kernel) noexcept {
     IoBlockCtx const ctx{eff::testing::test()};
-    Log log{};
+    LoadText text{};
     perf::LoadedObject const object =
         load("sched_switch", crucible::test::model_of("sched_switch", perf::sched_switch_bpf_object()), kernel,
-             Programs::none, log)
+             Programs::none, text)
             .expect("the kernel took the maps");
     CRUCIBLE_TEST_ASSERT(kTest, object.programs().size() == 0 && object.model().maps.size() == 8);
 
@@ -210,17 +209,19 @@ void test_reads_typed_maps(btf::TypeRecords const& kernel) noexcept {
 // text of the refusal, and the maps that it made end with it.  The records of
 // the object itself hold no raw tracepoint.
 void test_explains_a_refusal() {
-    Log log{};
+    LoadText text{};
     perf::ObjectModel const other = crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
     ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> refused =
         load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other.types,
-             Programs::all, log);
+             Programs::all, text);
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     perf::ObjectLoadRefusal const refusal = refused.err().expect("a refused load holds its refusal");
     CRUCIBLE_TEST_ASSERT(kTest, refusal.step == perf::LoadStep::prepare && refusal.place == 0);
     CRUCIBLE_TEST_ASSERT(kTest, refusal.error == ::foundation::os::Errno::einval);
-    CRUCIBLE_TEST_ASSERT(kTest, log.view() == "handle_sched_switch_btf: the kernel has no raw tracepoint sched_switch");
-    perf::report_load_refusal("sched_tp_btf", other, refusal, log.view());
+    CRUCIBLE_TEST_ASSERT(kTest, text.place.view() == "handle_sched_switch_btf");
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         text.log.view() == "handle_sched_switch_btf: the kernel has no raw tracepoint sched_switch");
+    perf::report_load_refusal("sched_tp_btf", refusal, text);
     ::fixy::check::pass(kTest, "  test_explains_a_refusal: PASSED\n");
 }
 
