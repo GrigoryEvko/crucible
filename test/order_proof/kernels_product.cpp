@@ -27,16 +27,32 @@ void sum_product_grains(KernelCall<T> const& call) noexcept {
     });
 }
 
-template <class T>
-void multiply(KernelCall<T> const& call) noexcept {
-    with_output(call, [&call](auto run) noexcept {
+// Gives the output of a matrix product and its two factors in their roles to
+// product, which gives the Result of a door.
+template <class T, class Product>
+void run_product(KernelCall<T> const& call, Product const& product) noexcept {
+    with_output(call, [&call, &product](auto run) noexcept {
         auto output = output_matrix_of(call, std::move(run));
-        ::fixy::multiply_by_tree(
+        product(
             output,
             ::fixy::side_as<::fixy::side::LeftFactor>(matrix_of(call.first, call.rows, call.depth, call.first_strides)),
             ::fixy::side_as<::fixy::side::RightFactor>(
                 matrix_of(call.second, call.depth, call.columns, call.second_strides)))
             .expect("the sizes agree, and the output shares no element with a factor");
+    });
+}
+
+template <class T>
+void multiply(KernelCall<T> const& call) noexcept {
+    run_product(call, [](auto& output, auto const& left, auto const& right) noexcept {
+        return ::fixy::multiply_by_tree(output, left, right);
+    });
+}
+
+template <class T>
+void multiply_in_chains(KernelCall<T> const& call) noexcept {
+    run_product(call, [](auto& output, auto const& left, auto const& right) noexcept {
+        return ::fixy::multiply_by_fused_chains(output, left, right);
     });
 }
 
@@ -59,6 +75,8 @@ template <class T>
         multiply(call);
     } else if (kernel == Kernel::SumStridedRuns) {
         sum_strided_runs(call);
+    } else if (kernel == Kernel::ChainedProduct) {
+        multiply_in_chains(call);
     } else {
         return false;
     }

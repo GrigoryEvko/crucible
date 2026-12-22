@@ -6,13 +6,14 @@
 //
 // The sum controls state (x0 + x1) + (x2 + x3) with the canonical NaN, the
 // product controls state x0 * y0 + x1 * y1 with the canonical NaN, and the
-// chain controls state a matrix product in chains of kChainLeaves fused
-// operations (state_fused_chains of stated_order.h).
+// chain controls state a matrix product in fused chains (combine_fused_chains of
+// foundation/core/Product.h).
 
 #include "kernel_call.h"
 #include "order_cases.h"
 
 #include <fixy/Core.h>
+#include <fixy/Reductions.h>
 #include <foundation/Quarantine.h>
 
 #include <cstdint>
@@ -96,7 +97,7 @@ struct ControlCase {
         return Case{.kernel = control.kernel,
                     .rows = 4,
                     .columns = 16,
-                    .depth = 4 * kChainLeaves,
+                    .depth = 4 * ::fixy::fused_chain_length,
                     .first = Layout::Columns,
                     .is_proved = true};
     }

@@ -10,6 +10,11 @@
 // proof of its machine code.  The text comes from the comments of the
 // headers, and it shares no code with the library.
 //
+// The order of the fused chains has no text here.  Its one text is
+// combine_fused_chains of foundation/core/Product.h, which takes an algebra as
+// its operations.  The net of the order proves that text
+// (test_net_reductions_match_product), and it shares no code with it.
+//
 // An algebra A has these members:
 //   A::Node                    a node, which copies
 //   leaf(place)                the element of an input at a Place
@@ -103,26 +108,6 @@ state_prefix(Algebra& algebra, Leaf const& leaf, std::size_t first, std::size_t 
 template <class Algebra>
 [[nodiscard]] typename Algebra::Node state_canonical(Algebra& algebra, typename Algebra::Node node) noexcept {
     return algebra.is_nan(node) ? algebra.canonical_nan() : node;
-}
-
-// The chains of a matrix product: the count leaves from first divide into
-// chains of chain_leaves leaves.  The first leaf of a chain is a rounded
-// product, and each later leaf is fused onto the chain.  The tree of the
-// order then combines the chains.  left(position) and right(position) give
-// the two factors of a leaf.  The count is a multiple of chain_leaves.
-template <class Algebra, class Left, class Right>
-[[nodiscard]] typename Algebra::Node state_fused_chains(Algebra& algebra, Left const& left, Right const& right,
-                                                        std::size_t count, std::size_t chain_leaves) noexcept {
-    using Node = typename Algebra::Node;
-    auto const chain = [&algebra, &left, &right, chain_leaves](std::size_t number) noexcept {
-        std::size_t const first = number * chain_leaves;
-        Node sum = algebra.multiply(left(first), right(first));
-        for (std::size_t position = first + 1; position < first + chain_leaves; ++position) {
-            sum = algebra.fuse(left(position), right(position), sum);
-        }
-        return sum;
-    };
-    return state_tree(algebra, chain, 0, count / chain_leaves);
 }
 
 }  // namespace crucible::test::order

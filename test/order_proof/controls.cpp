@@ -5,6 +5,7 @@
 #include "controls.h"
 
 #include <fixy/Core.h>
+#include <fixy/Reductions.h>
 #include <foundation/Quarantine.h>
 
 #include <cstddef>
@@ -38,13 +39,13 @@ constexpr std::size_t kChains = 4;
 void multiply_in_chains(float const* a, float const* b, float* out) noexcept {
     float chains[kChains][kRows][kColumns];
     for (std::size_t chain = 0; chain < kChains; ++chain) {
-        std::size_t const base = chain * order::kChainLeaves;
+        std::size_t const base = chain * ::fixy::fused_chain_length;
         for (std::size_t row = 0; row < kRows; ++row) {
             for (std::size_t column = 0; column < kColumns; ++column) {
                 chains[chain][row][column] = a[base * kRows + row] * b[base * kColumns + column];
             }
         }
-        for (std::size_t inner = base + 1; inner < base + order::kChainLeaves; ++inner) {
+        for (std::size_t inner = base + 1; inner < base + ::fixy::fused_chain_length; ++inner) {
             for (std::size_t row = 0; row < kRows; ++row) {
                 for (std::size_t column = 0; column < kColumns; ++column) {
                     chains[chain][row][column] = __builtin_fmaf(a[inner * kRows + row], b[inner * kColumns + column],
@@ -63,7 +64,7 @@ void multiply_in_chains(float const* a, float const* b, float* out) noexcept {
 
 void multiply_in_even_and_odd(float const* a, float const* b, float* out) noexcept {
     float sums[2][kRows][kColumns] = {};
-    for (std::size_t inner = 0; inner < kChains * order::kChainLeaves; ++inner) {
+    for (std::size_t inner = 0; inner < kChains * ::fixy::fused_chain_length; ++inner) {
         for (std::size_t row = 0; row < kRows; ++row) {
             for (std::size_t column = 0; column < kColumns; ++column) {
                 sums[inner % 2][row][column] =

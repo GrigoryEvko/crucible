@@ -173,10 +173,10 @@ endfunction()
 # (kernel_call.h).  The last part of each type goes to the last kernel of the
 # type, so it takes each kernel that the enumeration gains.
 foreach(_level IN LISTS ORDER_KERNEL_LEVELS)
-  foreach(_range "0;6" "7;11" "12;15" "16;19" "20;21" "22;23" "24;26" "27;29" "30;last")
+  foreach(_range "0;6" "7;11" "12;15" "16;19" "20;21" "22;22" "23;24" "25;27" "28;30" "31;last")
     order_model_test(order_kernels_${_level} ${_level} float ${_range})
   endforeach()
-  foreach(_range "0;8" "9;13" "14;17" "18;last")
+  foreach(_range "0;8" "9;13" "14;17" "18;21" "22;last")
     order_model_test(order_kernels_${_level} ${_level} double ${_range})
   endforeach()
 endforeach()

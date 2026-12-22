@@ -51,12 +51,15 @@ struct Totals {
     return ::foundation::core::parse<std::uint8_t>(argument(place).view()).expect("a kernel has a number");
 }
 
-// True for a kernel that the check must refuse.  x86-64-v2 has no fused
+// True for a case that the check must refuse.  x86-64-v2 has no fused
 // multiply-add, so the library computes it there with integer operations on
 // the bits of the values.  The check cannot judge these, and only the
-// processor form checks this kernel at this level.
-[[nodiscard]] constexpr bool is_refused_at(order::X86Level level, order::Kernel kernel) noexcept {
-    return level == order::X86Level::V2 && kernel == order::Kernel::BackendAddScaledInPlace;
+// processor form checks such a case at this level.  A product in fused chains
+// has a fused operation from the depth 2 on.
+[[nodiscard]] constexpr bool is_refused_at(order::X86Level level, order::Case const& test) noexcept {
+    return level == order::X86Level::V2
+        && (test.kernel == order::Kernel::BackendAddScaledInPlace
+            || (test.kernel == order::Kernel::ChainedProduct && test.depth >= 2));
 }
 
 // Proves each proved case of a kernel.  The kernel first runs one time on the
@@ -66,9 +69,10 @@ template <class T, class Run>
 void prove_kernel(order::OrderProver& prover, order::CallRig<T>& rig, order::Kernel kernel, Run const& run,
                   order::CodeEntry entry, Totals& totals) noexcept {
     bool has_run = false;
-    bool const is_refused = is_refused_at(level_argument(), kernel);
+    order::X86Level const level = level_argument();
     order::for_each_case(kernel, [&](order::Case const& test) noexcept {
         if (!test.is_proved) return;
+        bool const is_refused = is_refused_at(level, test);
         if (!has_run) {
             order::build_round(rig, test, 0);
             run(kernel, rig.call());

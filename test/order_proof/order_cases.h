@@ -5,8 +5,9 @@
 //
 // state_case gives the outputs of a case as nodes of an algebra
 // (stated_order.h).  Each statement comes from the comment of the header of
-// its kernel.  Nothing here reads the code of the library, and nothing names a
-// machine.
+// its kernel.  Nothing here reads the code of the library, apart from
+// combine_fused_chains, the one text of the order of the fused chains.  Nothing
+// names a machine.
 //
 // A case with is_proved takes part in the proof of the machine code too.  The
 // proved cases of a kernel hit each count of the elements that remain after
@@ -16,6 +17,7 @@
 #include "stated_order.h"
 
 #include <fixy/Core.h>
+#include <fixy/Reductions.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -280,15 +282,22 @@ private:
         }
     }
 
+    // The factors of one output as nodes, for combine_fused_chains.
+    struct OutputFactors {
+        CaseStatement& statement;
+        std::size_t row = 0;
+        std::size_t column = 0;
+
+        [[nodiscard]] Node left(std::size_t inner) const noexcept { return statement.left_factor(row, inner); }
+        [[nodiscard]] Node right(std::size_t inner) const noexcept { return statement.right_factor(inner, column); }
+    };
+
     // One output of a matrix product: the tree of the rounded products, or the
-    // tree of the chains.  A depth of zero gives +0.
+    // tree of the fused chains.  A depth of zero gives +0.
     [[nodiscard]] Node state_product_sum(std::size_t row, std::size_t column) noexcept {
         if (test_.depth == 0) return algebra_.zero();
         if (test_.kernel == Kernel::ChainedProduct) {
-            return state_fused_chains(
-                algebra_, [this, row](std::size_t inner) noexcept { return left_factor(row, inner); },
-                [this, column](std::size_t inner) noexcept { return right_factor(inner, column); }, test_.depth,
-                kChainLeaves);
+            return ::fixy::combine_fused_chains<Node>(OutputFactors{*this, row, column}, test_.depth, algebra_);
         }
         return state_tree(
             algebra_,
@@ -502,6 +511,16 @@ void visit_product_cases(Kernel kernel, Visit const& visit) noexcept {
         give(3, 5, depth, Layout::Spread, Layout::Columns, Layout::Columns, depth == 16);
         give(3, 19, depth, Layout::Columns, Layout::PaddedRows, Layout::PaddedRows, depth == 2);
         give(2, 6, depth, Layout::Spread, Layout::Rows, Layout::Spread, depth == 7);
+    }
+    if (kernel != Kernel::ChainedProduct) return;
+    // The edges of the chains and of the tree of the chains, on the row path and
+    // on the scalar path.  The long depths run on the processor only, with the
+    // columns that a buffer of the rig holds.
+    constexpr ::fixy::FixedArray<std::size_t, 8> edge_depths{15, 17, 31, 32, 33, 64, 256, 257};
+    for (std::size_t const depth : edge_depths) {
+        std::size_t const columns = depth <= 64 ? 11 : 7;
+        give(1, columns, depth, Layout::Rows, Layout::Rows, Layout::Rows, depth == 17 || depth == 32 || depth == 33);
+        give(1, 2, depth, Layout::Rows, Layout::Columns, Layout::Rows, depth == 17 || depth == 64);
     }
 }
 

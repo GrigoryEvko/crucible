@@ -42,6 +42,8 @@ enum class Kernel : std::uint8_t {
     Dot,
     Product,
     SumStridedRuns,
+    // The matrix product in fused chains, multiply_by_fused_chains.
+    ChainedProduct,
     BackendMultiply,
     BackendMultiplyAddBias,
     BackendClampBelowAtZero,
@@ -53,17 +55,11 @@ enum class Kernel : std::uint8_t {
     BackendAddScaledInPlace,
     BackendSumAll,
     BackendSumLeading,
-    // A matrix product in chains of kChainLeaves fused operations, with the
-    // tree over the chains.  Only the library of the controls holds one.
-    ChainedProduct,
 };
 
 // The last kernel that a library of kernels holds for float and for double.
 inline constexpr Kernel kLastFloatKernel = Kernel::BackendSumLeading;
-inline constexpr Kernel kLastDoubleKernel = Kernel::SumStridedRuns;
-
-// The leaves of one chain of a chained product.
-inline constexpr std::size_t kChainLeaves = 16;
+inline constexpr Kernel kLastDoubleKernel = Kernel::ChainedProduct;
 
 // The elements of each grain of the grain forms.
 inline constexpr std::size_t kGrain = 32;
