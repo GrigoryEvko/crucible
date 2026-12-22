@@ -30,6 +30,9 @@ inline constexpr X86FeatureWords kNoYmmStateForCheck{.xcr0 = std::uint64_t{0x3},
 static_assert(x86_level_of(kNoYmmStateForCheck) == X86Level::v2);
 static_assert(first_missing_feature(kNoYmmStateForCheck, X86Level::v3) == X86Feature::ymm_state);
 
+// The calling core is a source of leaves that also gives XCR0.
+static_assert(LeafAndStateSource<CoreLeaves>);
+
 // The parse takes only the four texts.
 static_assert(parse_x86_level("v3").value_or(X86Level::v1) == X86Level::v3);
 static_assert(parse_x86_level("v5").is_none());

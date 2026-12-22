@@ -39,6 +39,9 @@
 //   X86Feature                 a feature of a level, which a refusal names
 //   X86FeatureWords            the words of CPUID and of XCR0 that the check
 //                              reads
+//   decode_x86_feature_words(source)
+//                              the words from a source of leaves that also
+//                              gives XCR0
 //   read_x86_feature_words()   the words of the calling core
 //   has_x86_feature(words, feature)
 //   first_missing_feature(words, level)
@@ -63,18 +66,22 @@
 //                              missing feature.
 //
 // Each function apart from the reader is a pure function of its words, so a
-// test gives it the words of each kind of host.  The reader and the pick read
+// test gives it the words of each kind of host.  The decode takes the leaves
+// of a crafted processor (the leaf sources of foundation/os/Cpuid.h), so a
+// test also gives it a core with a leaf missing.  The reader and the pick read
 // no memory of the process and write none, so a loader can call them before
 // it loads a library of a level.  On aarch64 the header declares nothing.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.
 
+#include <foundation/Platform.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/os/Cpuid.h>
 
 #include <cstdint>
+#include <type_traits>
 
 #if defined(__x86_64__)
 #if !(defined(__SSE3__) && defined(__SSSE3__) && defined(__SSE4_1__) && defined(__SSE4_2__) && defined(__POPCNT__) \
@@ -294,23 +301,37 @@ enum class X86VectorExtension : std::uint8_t {
     return static_cast<X86Level>(CRUCIBLE_X86_LEVEL_OF_TARGET);
 }
 
-// The words of the calling core.  The read checks the largest leaf before it
-// reads leaf 7 or leaf 0x80000001, and it reads XCR0 only when CPUID sets
-// OSXSAVE, because XGETBV faults on a core without it.
-[[nodiscard]] inline X86FeatureWords read_x86_feature_words() noexcept {
+// A source of leaves whose member saved_states() also gives the word XCR0,
+// the register states that the OS saves.
+template <class Source>
+concept LeafAndStateSource = LeafSource<Source> && requires(Source const& source) {
+    requires noexcept(source.saved_states());
+    requires std::is_same_v<decltype(source.saved_states()), std::uint64_t>;
+};
+
+// The words of a core, from source.  The decode checks the largest leaf
+// before it reads leaf 7 or leaf 0x80000001, and it reads the states only when
+// CPUID sets OSXSAVE, because XGETBV faults on a core without it.
+template <LeafAndStateSource Source>
+[[nodiscard]] CRUCIBLE_INLINE constexpr X86FeatureWords decode_x86_feature_words(Source const& source) noexcept {
     constexpr std::uint32_t kLeafOfFeatures = 1;
     constexpr std::uint32_t kLeafOfExtendedFeatures = 7;
     constexpr std::uint32_t kExtendedBase = 0x80000000U;
     constexpr std::uint32_t kExtendedFeatures = 0x80000001U;
     constexpr std::uint32_t kOsxsaveBit = 27;
     X86FeatureWords words{};
-    std::uint32_t const largest = read_cpuid(0, 0).eax;
-    if (largest >= kLeafOfFeatures) words.leaf1_ecx = read_cpuid(kLeafOfFeatures, 0).ecx;
-    if (largest >= kLeafOfExtendedFeatures) words.leaf7_ebx = read_cpuid(kLeafOfExtendedFeatures, 0).ebx;
-    std::uint32_t const largest_extended = read_cpuid(kExtendedBase, 0).eax;
-    if (largest_extended >= kExtendedFeatures) words.extended1_ecx = read_cpuid(kExtendedFeatures, 0).ecx;
-    if (((words.leaf1_ecx >> kOsxsaveBit) & 1U) != 0) words.xcr0 = read_xcr0();
+    std::uint32_t const largest = source.words(0, 0).eax;
+    if (largest >= kLeafOfFeatures) words.leaf1_ecx = source.words(kLeafOfFeatures, 0).ecx;
+    if (largest >= kLeafOfExtendedFeatures) words.leaf7_ebx = source.words(kLeafOfExtendedFeatures, 0).ebx;
+    std::uint32_t const largest_extended = source.words(kExtendedBase, 0).eax;
+    if (largest_extended >= kExtendedFeatures) words.extended1_ecx = source.words(kExtendedFeatures, 0).ecx;
+    if (((words.leaf1_ecx >> kOsxsaveBit) & 1U) != 0) words.xcr0 = source.saved_states();
     return words;
+}
+
+// The words of the calling core (decode_x86_feature_words).
+[[nodiscard]] inline X86FeatureWords read_x86_feature_words() noexcept {
+    return decode_x86_feature_words(CoreLeaves{});
 }
 
 // The level of the text v1, v2, v3 or v4, or no value for each other text.

@@ -35,27 +35,22 @@ namespace {
 constexpr std::uint32_t kCmpxchg16bBit = std::uint32_t{1} << 13;
 constexpr std::uint32_t kAvxBit = std::uint32_t{1} << 28;
 
-// The word ECX of the vendor text of leaf 0 of each vendor that states the
-// fact: "GenuineIntel", "AuthenticAMD", "CentaurHauls" and "  Shanghai  ".
-constexpr std::uint32_t kIntelEcx = 0x6C65746EU;
-constexpr std::uint32_t kAmdEcx = 0x444D4163U;
-constexpr std::uint32_t kCentaurEcx = 0x736C7561U;
-constexpr std::uint32_t kShanghaiEcx = 0x20206961U;
-
 // Centaur states the fact only for the cores above family 6.
 constexpr std::uint32_t kLastCentaurFamilyWithNoFact = 6;
 
 // True when the core has AVX and CMPXCHG16B, and its vendor states that an
-// aligned vector move of 16 bytes is one access.
+// aligned vector move of 16 bytes is one access: Intel, AMD, Shanghai, and
+// Centaur above family 6.
 [[nodiscard]] bool read_atomic_vector_moves() noexcept {
-    CpuidWords const vendor = read_cpuid(0, 0);
-    if (vendor.eax < 1) return false;
+    CpuidWords const base = read_cpuid(0, 0);
+    if (base.eax < 1) return false;
+    CpuVendor const vendor = vendor_of(base);
     CpuidWords const model = read_cpuid(1, 0);
     bool const has_features = (model.ecx & (kAvxBit | kCmpxchg16bBit)) == (kAvxBit | kCmpxchg16bBit);
     if (!has_features) return false;
     std::uint32_t const family = (model.eax >> 8) & 0x0FU;
-    bool const is_stated_centaur = vendor.ecx == kCentaurEcx && family > kLastCentaurFamilyWithNoFact;
-    return vendor.ecx == kIntelEcx || vendor.ecx == kAmdEcx || vendor.ecx == kShanghaiEcx || is_stated_centaur;
+    bool const is_stated_centaur = vendor == CpuVendor::centaur && family > kLastCentaurFamilyWithNoFact;
+    return vendor == CpuVendor::intel || vendor == CpuVendor::amd || vendor == CpuVendor::shanghai || is_stated_centaur;
 }
 
 // The hook of the record, at the start step vector_moves of

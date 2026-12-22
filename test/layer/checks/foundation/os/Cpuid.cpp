@@ -35,6 +35,33 @@ static_assert(cache_level_of(CoreCache::Level3) == 3 && cache_kind_of(CoreCache:
 static_assert(cache_level_of(kZen4Level3ForCheck) == cache_level_of(CoreCache::Level3)
               && cache_kind_of(kZen4Level3ForCheck) == cache_kind_of(CoreCache::Level3));
 
+// Bits 14 to 25 of EAX give the threads less one: zero is one thread, and each
+// bit set is 4096 threads.  A subleaf of no cache has no thread.
+static_assert(cache_threads_of(kZen4Level3ForCheck) == 1);
+static_assert(cache_threads_of(CpuidWords{.eax = (15U << 14) | 3U, .ebx = 0, .ecx = 0, .edx = 0}) == 16);
+static_assert(cache_threads_of(CpuidWords{.eax = ~0U, .ebx = 0, .ecx = 0, .edx = 0}) == 4096);
+static_assert(cache_threads_of(CpuidWords{.eax = ~0x1FU, .ebx = 0, .ecx = 0, .edx = 0}) == 0);
+
+// The words of leaf 0 of each vendor, as the manual of the vendor gives them.
+// A text with one other character names no vendor.
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x756E6547U, .ecx = 0x6C65746EU, .edx = 0x49656E69U})
+              == CpuVendor::intel);
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x68747541U, .ecx = 0x444D4163U, .edx = 0x69746E65U})
+              == CpuVendor::amd);
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x6F677948U, .ecx = 0x656E6975U, .edx = 0x6E65476EU})
+              == CpuVendor::hygon);
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x746E6543U, .ecx = 0x736C7561U, .edx = 0x48727561U})
+              == CpuVendor::centaur);
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x68532020U, .ecx = 0x20206961U, .edx = 0x68676E61U})
+              == CpuVendor::shanghai);
+static_assert(vendor_of(CpuidWords{.eax = 0, .ebx = 0x756E6547U, .ecx = 0x6C65746DU, .edx = 0x49656E69U})
+              == CpuVendor::unknown);
+static_assert(vendor_of(CpuidWords{}) == CpuVendor::unknown);
+
+// The calling core is a source of leaves, and a type with no words is none.
+static_assert(LeafSource<CoreLeaves>);
+static_assert(!LeafSource<CpuidWords>);
+
 #endif
 
 }  // namespace foundation::os
