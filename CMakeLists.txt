@@ -519,8 +519,9 @@ target_link_options(foundation INTERFACE "LINKER:--require-defined=${CRUCIBLE_HE
 # symbol with a body has a larger alignment that keeps it in one page.  So the
 # cost of a short call does not change with the code that links before it.  A
 # static library that links foundation has no link step, so it holds no copy
-# of the four symbols.
-add_library(foundation_memory STATIC src/foundation/os/Memory.cpp)
+# of the four symbols.  MemoryChecked.cpp defines the three _chk symbols that a
+# fortified call of code outside of the base reaches.
+add_library(foundation_memory STATIC src/foundation/os/Memory.cpp src/foundation/os/MemoryChecked.cpp)
 target_include_directories(foundation_memory PRIVATE include/)
 target_link_libraries(foundation_memory PRIVATE crucible_dialect)
 target_compile_options(foundation_memory PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns

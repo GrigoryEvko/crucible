@@ -6575,6 +6575,12 @@ foundation_neg_compile_test(neg_memory_compare_of_address
 foundation_neg_compile_test(neg_memory_word_of_three_bytes
   "no matching function for call to .load_word<3>\\(const std::byte\\*\\)."
   "required for the satisfaction of .WordWidth<Width>. \\[with Width = 3\\]")
+foundation_neg_compile_test(neg_memory_run_past_target_object
+  "call to .foundation::os::detail::run_past_target_. declared with attribute error: a memory run writes past the end of the object of its target"
+  "copy_two_words")
+foundation_neg_compile_test(neg_memory_run_past_source_object
+  "call to .foundation::os::detail::run_past_source_. declared with attribute error: a memory run reads past the end of the object of its source"
+  "copy_two_words")
 foundation_neg_compile_test(neg_memory_constant_copy_past_target
   "non-constant condition for static assertion"
   "build_fixed_array::held\\[1\\].*is not a constant expression")

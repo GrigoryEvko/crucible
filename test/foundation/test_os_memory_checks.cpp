@@ -15,6 +15,14 @@
 //   first access, so the report names the first bad byte and the kind of the
 //   access, also for a memcmp whose first difference comes before that byte.
 //
+// Object
+//   A typed entry compares its count with the size that GCC knows of the
+//   object.  With a count of the run time, a build with the oracles ends the
+//   process.  A count that GCC knows ends the build
+//   (test/foundation/neg/neg_memory_run_past_target_object.cpp).  The _chk
+//   symbols of src/foundation/os/MemoryChecked.cpp make the compare in each
+//   build.
+//
 // Each violation runs in a child process.  A fatal end is SIGABRT, and the
 // runtime of AddressSanitizer ends the child with an exit code, so those
 // cases read the report of the child.
@@ -27,6 +35,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Algorithms.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -50,22 +59,14 @@ using Block = ::foundation::AlignedBytes<1>;
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-memory-symbols]: the C symbols of memory get ranges that overlap or run past a block, which the checks of the symbols must refuse")
 
-// A call of memcpy, memset or memcmp with counts and addresses that the
-// optimizer cannot read, so the call reaches the C symbol.
-[[gnu::noipa]] void copy_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
-                                  std::size_t size) noexcept {
-    std::uint8_t* const first = ::foundation::core::foreign_first(block);
-    __builtin_memcpy(first + to, first + from, size);
-}
-
-[[gnu::noipa]] void move_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
-                                  std::size_t size) noexcept {
-    std::uint8_t* const first = ::foundation::core::foreign_first(block);
-    __builtin_memmove(first + to, first + from, size);
-}
-
+// A call of memcpy, memmove, memset or memcmp with counts and addresses that
+// the optimizer cannot read, so the call reaches the C symbol.
 [[gnu::noipa]] void copy_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
     __builtin_memcpy(::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
+}
+
+[[gnu::noipa]] void move_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
+    __builtin_memmove(::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
 }
 
 [[gnu::noipa]] void fill_block(View<std::uint8_t> to, std::size_t size) noexcept {
@@ -77,23 +78,59 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-memory-symbols]: the C symbols of memor
     return __builtin_memcmp(::foundation::core::foreign_first(left), ::foundation::core::foreign_first(right), size);
 }
 
-// The typed copies of two runs apart, one for each class of stores and one of
-// a batch (foundation/core/MemoryRuns.h).
-template <::foundation::os::StoreClass Store>
-[[gnu::noipa]] void copy_apart_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
-                                        std::size_t size) noexcept {
-    std::uint8_t* const first = ::foundation::core::foreign_first(block);
-    ::foundation::os::copy_run<::foundation::os::RunRelation::apart, Store>(first + to, first + from, size);
-}
-
-[[gnu::noipa]] void copy_batch_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
-                                        std::size_t size) noexcept {
-    std::uint8_t* const first = ::foundation::core::foreign_first(block);
-    ::foundation::os::StreamBatch batch{};
-    batch.copy(first + to, first + from, size);
+// The fortified calls of code outside of the base.  GCC gives the size of the
+// target to a call of the _chk symbol, and it reads no held count here.
+[[gnu::noipa]] void run_fortified_calls(View<std::uint8_t> block, std::size_t size, std::size_t held) noexcept {
+    using ::foundation::core::foreign_first;
+    __builtin___memset_chk(foreign_first(block), 0x105, size, held);
+    __builtin___memmove_chk(foreign_first(block) + 8, foreign_first(block), size, held);
+    __builtin___memcpy_chk(foreign_first(block) + 32, foreign_first(block), size, held);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The window of size bytes of a block from a position.
+[[nodiscard]] View<std::uint8_t> window_of(View<std::uint8_t> block, std::size_t first, std::size_t size) noexcept {
+    return block.window(first, size).expect("the window is in the block");
+}
+
+// A memcpy of size bytes between two windows of one block.
+void copy_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
+    copy_between(window_of(block, to, size), window_of(block, from, size), size);
+}
+
+// The typed copies of two runs apart, one for each class of stores and one of
+// a batch (foundation/core/MemoryRuns.h).
+template <::foundation::os::StoreClass Store>
+[[gnu::noipa]] void copy_apart_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
+    ::foundation::os::copy_run<::foundation::os::RunRelation::apart, Store>(
+        ::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
+}
+
+[[gnu::noipa]] void copy_batch_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
+    ::foundation::os::StreamBatch batch{};
+    batch.copy(::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
+}
+
+// A copy, a fill and a compare of a run that starts at a local object of one
+// element.  GCC knows the object at the call, and the count only at run time.
+[[gnu::noipa]] void copy_into_a_word(View<std::uint64_t const> from, std::size_t count) noexcept {
+    std::uint64_t target = 0;
+    ::foundation::os::copy_run<::foundation::os::RunRelation::apart>(&target, ::foundation::core::foreign_first(from),
+                                                                     count);
+    ::foundation::core::report(::foundation::core::Sink::Out, "the copy ended with {}\n", target);
+}
+
+[[gnu::noipa]] void fill_a_byte(std::size_t count) noexcept {
+    std::uint8_t target = 0;
+    ::foundation::os::fill_run(&target, std::uint8_t{7}, count);
+    ::foundation::core::report(::foundation::core::Sink::Out, "the fill ended with {}\n", target);
+}
+
+[[gnu::noipa, nodiscard]] int compare_with_a_word(View<std::uint64_t const> right, std::size_t count) noexcept {
+    std::uint64_t const left = 0;
+    return ::foundation::os::compare_run(&left, ::foundation::core::foreign_first(right), count);
+}
 
 // A block of count bytes whose byte at each position is its position plus a
 // start.
@@ -129,7 +166,7 @@ void test_ranges_that_pass(TestRunnerCtx const& test) {
     copy_in_block(block.view(), 32, 0, 32);
     CRUCIBLE_TEST_ASSERT(test, holds_ramp(block.view(), 0, 32, 0) && holds_ramp(block.view(), 32, 32, 0));
     Block moved = mint_ramp<kBlockBytes>(test, 0);
-    move_in_block(moved.view(), 16, 0, 32);
+    move_between(window_of(moved.view(), 16, 32), window_of(moved.view(), 0, 32), 32);
     CRUCIBLE_TEST_ASSERT(test, holds_ramp(moved.view(), 16, 32, 0) && holds_ramp(moved.view(), 0, 16, 0));
 }
 
@@ -162,33 +199,56 @@ void test_an_overlap_of_memcpy(TestRunnerCtx const& test) {
 // with the oracles, and it passes two runs that touch in each build.
 void test_an_overlap_of_a_typed_copy(TestRunnerCtx const& test) {
     using ::foundation::os::StoreClass;
-    auto const by_fact = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
-        copy_apart_in_block<StoreClass::by_start_fact>(block, to, from, size);
-    };
-    auto const through = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
-        copy_apart_in_block<StoreClass::through_caches>(block, to, from, size);
-    };
-    auto const past = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
-        copy_apart_in_block<StoreClass::past_caches>(block, to, from, size);
-    };
-    auto const in_batch = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
-        copy_batch_in_block(block, to, from, size);
-    };
+    using Bytes = View<std::uint8_t>;
     auto const check = [&test](auto const& copy) {
         Block touching = mint_ramp<kBlockBytes>(test, 0);
-        copy(touching.view(), 32, 0, 32);
+        copy(window_of(touching.view(), 32, 32), window_of(touching.view(), 0, 32));
         CRUCIBLE_TEST_ASSERT(test, holds_ramp(touching.view(), 0, 32, 0) && holds_ramp(touching.view(), 32, 32, 0));
         if constexpr (::foundation::has_test_oracles) {
             Block block = mint_ramp<kBlockBytes>(test, 0);
             ::fixy::check::expect_dies(
-                test, [&block, &copy]() noexcept { copy(block.view(), 16, 0, 32); },
+                test,
+                [&block, &copy]() noexcept { copy(window_of(block.view(), 16, 32), window_of(block.view(), 0, 32)); },
                 "a copy of two ranges apart got two ranges of 32 bytes that overlap");
         }
     };
-    check(by_fact);
-    check(through);
-    check(past);
-    check(in_batch);
+    check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::by_start_fact>(to, from, 32); });
+    check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::through_caches>(to, from, 32); });
+    check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::past_caches>(to, from, 32); });
+    check([](Bytes to, Bytes from) noexcept { copy_batch_between(to, from, 32); });
+}
+
+// A typed entry whose count goes past an object that GCC knows ends the process
+// in a build with the oracles, with the two sizes.  The lean build makes no
+// compare at run time, so this test runs no such call there.
+void test_a_run_past_its_object(TestRunnerCtx const& test) {
+    ::foundation::core::FixedArray<std::uint64_t, 4> const source{1, 2, 3, 4};
+    copy_into_a_word(source.view(), 1);
+    fill_a_byte(1);
+    CRUCIBLE_TEST_ASSERT(test, compare_with_a_word(source.view(), 1) == -1);
+    if constexpr (::foundation::has_test_oracles) {
+        constexpr ::foundation::core::TextView kWordReport{"goes past the end of its object, which holds 8 bytes"};
+        constexpr ::foundation::core::TextView kByteReport{"goes past the end of its object, which holds 1 bytes"};
+        ::fixy::check::expect_dies(test, [&source]() noexcept { copy_into_a_word(source.view(), 2); }, kWordReport);
+        ::fixy::check::expect_dies(test, []() noexcept { fill_a_byte(2); }, kByteReport);
+        ::fixy::check::expect_dies(
+            test, [&source]() noexcept { static_cast<void>(compare_with_a_word(source.view(), 2)); }, kWordReport);
+    }
+}
+
+// The _chk symbols give the bytes of the plain ones, and they end the process in
+// each build when the count is larger than the target.
+void test_fortified_calls(TestRunnerCtx const& test) {
+    Block block = mint_ramp<kBlockBytes>(test, 0);
+    run_fortified_calls(block.view(), 16, 16);
+    for (std::uint8_t const byte : block.view().window(0, 48).expect("the calls write 48 bytes at most")) {
+        CRUCIBLE_TEST_ASSERT(test, byte == 5 || byte >= 24);
+    }
+    ::fixy::check::expect_dies(
+        test, [&block]() noexcept { run_fortified_calls(block.view(), 16, 15); },
+        "a memory run of 16 bytes at the address");
+    ::fixy::check::expect_dies(
+        test, [&block]() noexcept { run_fortified_calls(block.view(), 16, 15); }, "which holds 15 bytes from there");
 }
 
 // Runs body in a child and tells if AddressSanitizer ended it with a report
@@ -248,6 +308,8 @@ int main() {
     test_ranges_that_pass(test);
     test_an_overlap_of_memcpy(test);
     test_an_overlap_of_a_typed_copy(test);
+    test_a_run_past_its_object(test);
+    test_fortified_calls(test);
     test_a_range_past_a_block(test);
     ::foundation::core::report(::foundation::core::Sink::Out, "test_os_memory_checks: ALL PASSED\n");
     return 0;

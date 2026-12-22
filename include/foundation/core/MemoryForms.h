@@ -128,6 +128,9 @@ enum class LoopStores : std::uint8_t {
 //                     of AddressSanitizer before its first access, so a
 //                     range past a block gives a report of its first bad
 //                     byte, also when memcmp stops at an earlier difference
+//   checks_object     a typed entry compares each run with the size that GCC
+//                     knows of its object, also when GCC knows the size only
+//                     at run time (foundation/core/MemoryRuns.h)
 //   uses_masked_arms  the forms take the masked loads and stores of
 //                     AVX-512BW.  A sanitizer does not see a masked access,
 //                     so a build under AddressSanitizer or ThreadSanitizer
@@ -135,6 +138,7 @@ enum class LoopStores : std::uint8_t {
 struct MemoryProfile {
     bool checks_overlap = false;
     bool checks_shadow = false;
+    bool checks_object = false;
     bool uses_masked_arms = true;
 
     [[nodiscard]] friend constexpr bool operator==(MemoryProfile const&, MemoryProfile const&) noexcept = default;
@@ -152,6 +156,7 @@ struct MemoryBuild {
 [[nodiscard]] consteval MemoryProfile memory_profile_of(MemoryBuild build) noexcept {
     return MemoryProfile{.checks_overlap = build.has_test_oracles,
                          .checks_shadow = build.has_address_sanitizer,
+                         .checks_object = build.has_test_oracles,
                          .uses_masked_arms = !build.has_address_sanitizer && !build.has_thread_sanitizer};
 }
 
@@ -180,6 +185,12 @@ inline constexpr MemoryProfile kMemoryProfile = memory_profile_of(kMemoryBuild);
 // a copy whose contract is two ranges apart (src/foundation/os/MemoryReport.cpp).
 [[noreturn, gnu::cold, gnu::noinline]] void refuse_overlap_(unsigned char const* to, unsigned char const* from,
                                                             std::size_t size) noexcept;
+
+// Ends the process with a report of a run of size bytes that starts at first
+// and goes past the end of its object, which holds held bytes from there
+// (src/foundation/os/MemoryReport.cpp).
+[[noreturn, gnu::cold, gnu::noinline]] void refuse_past_object_(void const* first, std::size_t size,
+                                                                std::size_t held) noexcept;
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 

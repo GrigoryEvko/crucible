@@ -9,17 +9,21 @@ static_assert(memory_profile_of(MemoryBuild{})
               == MemoryProfile{.checks_overlap = false, .checks_shadow = false, .uses_masked_arms = true});
 
 // Each build with the test oracles ends a memcpy of two ranges that
-// overlap.  A build of the full UBSan has the oracles and neither of the
-// other sanitizers, and it keeps the masked arms.
+// overlap and a run past the end of its object.  A build of the full UBSan has
+// the oracles and neither of the other sanitizers, and it keeps the masked
+// arms.
 static_assert(memory_profile_of(MemoryBuild{.has_test_oracles = true})
-              == MemoryProfile{.checks_overlap = true, .checks_shadow = false, .uses_masked_arms = true});
+              == MemoryProfile{
+                  .checks_overlap = true, .checks_shadow = false, .checks_object = true, .uses_masked_arms = true});
 
 // AddressSanitizer and ThreadSanitizer see no masked access, so neither
 // build takes a masked arm, and only AddressSanitizer has a shadow.
 static_assert(memory_profile_of(MemoryBuild{.has_address_sanitizer = true, .has_test_oracles = true})
-              == MemoryProfile{.checks_overlap = true, .checks_shadow = true, .uses_masked_arms = false});
+              == MemoryProfile{
+                  .checks_overlap = true, .checks_shadow = true, .checks_object = true, .uses_masked_arms = false});
 static_assert(memory_profile_of(MemoryBuild{.has_thread_sanitizer = true, .has_test_oracles = true})
-              == MemoryProfile{.checks_overlap = true, .checks_shadow = false, .uses_masked_arms = false});
+              == MemoryProfile{
+                  .checks_overlap = true, .checks_shadow = false, .checks_object = true, .uses_masked_arms = false});
 static_assert(!memory_profile_of(MemoryBuild{.has_address_sanitizer = true}).uses_masked_arms);
 static_assert(!memory_profile_of(MemoryBuild{.has_thread_sanitizer = true}).uses_masked_arms);
 

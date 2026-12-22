@@ -34,6 +34,12 @@
 //   can go behind a load of the same copy.  The floor derives the direction
 //   of a copy, so a door gives none.
 //
+// Object
+//   Each entry reads the size that GCC knows of the object of each run at its
+//   call.  A run that GCC proves past the end of its object ends the build, and
+//   a build with the oracles ends the process when GCC knows the size only at
+//   run time.  The lean build makes no compare at run time
+//
 // Constant evaluation
 //   GCC 16 refuses the forms in a constant evaluation: the vector types, a
 //   cast from a pointer to void, and a relational compare of the pointers of
@@ -108,6 +114,39 @@ template <class T>
     return static_cast<unsigned char const*>(static_cast<void const*>(first));
 }
 
+// A call of one of these functions ends the build.  An entry calls it only for a
+// run that GCC proves past the end of its object, and GCC removes each other
+// call.
+[[gnu::error("a memory run writes past the end of the object of its target")]] void run_past_target_() noexcept;
+[[gnu::error("a memory run reads past the end of the object of its source")]] void run_past_source_() noexcept;
+
+// The compare of a run of size bytes with the size that GCC knows of its
+// object at the call: a variable, a member, an array or a block of an
+// allocation door.  A pointer of a View or of a parameter has no such size, and
+// the compare is then false.  The size is the one of the closest object, so a
+// run of a member array ends at the end of that array.  In each build, a size
+// and a count that GCC knows at compile time end the build when the run goes
+// past the object.  A build with the oracles also compares a size that GCC knows
+// only at run time.  The lean build makes no compare at run time.
+template <class T>
+[[gnu::always_inline]] inline void check_target_(T* first, std::size_t size) noexcept {
+    std::size_t const held = __builtin_dynamic_object_size(first, 1);
+    if (__builtin_constant_p(held < size) && held < size) run_past_target_();
+    if constexpr (kMemoryProfile.checks_object) {
+        if (held < size) [[unlikely]]
+            refuse_past_object_(first, size, held);
+    }
+}
+template <class T>
+[[gnu::always_inline]] inline void check_source_(T const* first, std::size_t size) noexcept {
+    std::size_t const held = __builtin_dynamic_object_size(first, 1);
+    if (__builtin_constant_p(held < size) && held < size) run_past_source_();
+    if constexpr (kMemoryProfile.checks_object) {
+        if (held < size) [[unlikely]]
+            refuse_past_object_(first, size, held);
+    }
+}
+
 // A call of this function ends a constant evaluation of a copy whose two runs
 // overlap although its door gives them as apart.
 void two_runs_apart_overlap_() noexcept;
@@ -161,6 +200,8 @@ template <std::size_t Bytes, RunRelation Relation, core::detail::ByteCopyElement
     if consteval {
         detail::copy_elements_<Relation>(to, from, Bytes / sizeof(T));
     } else {
+        detail::check_target_(to, Bytes);
+        detail::check_source_(from, Bytes);
         if constexpr (Bytes == 0) {
             return;
         } else if constexpr (Bytes <= 8 * detail::kMemoryChunkBytes) {
@@ -183,6 +224,8 @@ template <RunRelation Relation, StoreClass Store = StoreClass::by_start_fact, co
         unsigned char* const target = detail::bytes_of_run_(to);
         unsigned char const* const source = detail::bytes_of_run_(from);
         std::size_t const size = count * sizeof(T);
+        detail::check_target_(to, size);
+        detail::check_source_(from, size);
         if constexpr (Relation == RunRelation::may_overlap) {
             detail::move_bytes_out_(target, source, size);
         } else if constexpr (Store == StoreClass::by_start_fact) {
@@ -202,6 +245,7 @@ template <StoreClass Store = StoreClass::by_start_fact, ByteRunElement T>
         for (std::size_t index = 0; index < count; ++index)
             to[index] = value;
     } else {
+        detail::check_target_(to, count);
         unsigned char const byte = __builtin_bit_cast(unsigned char, value);
         if constexpr (Store == StoreClass::past_caches) {
             detail::fill_past_caches_out_(detail::bytes_of_run_(to), byte, count);
@@ -219,6 +263,8 @@ template <std::size_t Bytes, core::CompareElement T>
     if consteval {
         return detail::compare_elements_(left, right, Bytes / sizeof(T)) == 0;
     } else {
+        detail::check_source_(left, Bytes);
+        detail::check_source_(right, Bytes);
         if constexpr (Bytes <= detail::kEqualConstantBytes) {
             return detail::equal_constant_<Bytes>(detail::bytes_of_run_(left), detail::bytes_of_run_(right));
         } else {
@@ -234,6 +280,8 @@ template <core::CompareElement T>
     if consteval {
         return detail::compare_elements_(left, right, count);
     } else {
+        detail::check_source_(left, count * sizeof(T));
+        detail::check_source_(right, count * sizeof(T));
         return detail::compare_bytes_out_(detail::bytes_of_run_(left), detail::bytes_of_run_(right), count * sizeof(T));
     }
 }
@@ -257,6 +305,7 @@ load_word(std::byte const* at) noexcept {
             image.bytes[index] = static_cast<unsigned char>(at[index]);
         return __builtin_bit_cast(Word, image);
     } else {
+        detail::check_source_(at, Width);
         if constexpr (Width == 1) {
             return static_cast<Word>(*at);
         } else {
@@ -275,6 +324,7 @@ template <std::size_t Width>
         for (std::size_t index = 0; index < Width; ++index)
             at[index] = static_cast<std::byte>(image.bytes[index]);
     } else {
+        detail::check_target_(at, Width);
         if constexpr (Width == 1) {
             *at = static_cast<std::byte>(word);
         } else {
@@ -320,15 +370,18 @@ public:
 
     // Copies count elements of a run that shares no byte with the target.
     template <core::detail::ByteCopyElement T>
-    void copy(T* to, T const* from, std::size_t count) & noexcept {
+    [[gnu::always_inline]] void copy(T* to, T const* from, std::size_t count) & noexcept {
         is_fenced_ = false;
+        detail::check_target_(to, count * sizeof(T));
+        detail::check_source_(from, count * sizeof(T));
         detail::copy_apart_unfenced_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), count * sizeof(T));
     }
 
     // Writes value into count elements of one byte.
     template <ByteRunElement T>
-    void fill(T* to, T value, std::size_t count) & noexcept {
+    [[gnu::always_inline]] void fill(T* to, T value, std::size_t count) & noexcept {
         is_fenced_ = false;
+        detail::check_target_(to, count);
         detail::fill_unfenced_out_(detail::bytes_of_run_(to), __builtin_bit_cast(unsigned char, value), count);
     }
 
