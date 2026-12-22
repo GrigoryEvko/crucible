@@ -87,6 +87,33 @@
 //   `bench_memory KIND` runs the check and the rows of one kind: copy,
 //   move-up, move-down, fill or compare.  With no argument, the bench runs
 //   the rows of each kind.
+//
+// Level of glibc
+//   The IFUNC of glibc picks the bodies of the highest level of the host, not
+//   of the build.  So on a host with AVX-512 the rows of a build at x86-64-v3
+//   compare AVX2 with AVX-512, and they show what such a build loses there.
+//   The record of the level v3 itself masks AVX-512 for glibc with this
+//   variable, as one word:
+//     GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW
+//   The variable stands behind --command, in the words of the command:
+//     loop bench --command -- /usr/bin/env VARIABLE BUILD/bench/bench_memory
+//   sudo and the launcher of the capabilities run in secure mode, where glibc
+//   drops the variable with no message.  So a variable of the shell gives the
+//   AVX-512 bodies again, and no line of the output tells it.
+//
+//   Thus the probe of the body comes before the record, with the same words
+//   and this command in the place of the bench:
+//     /usr/bin/python3 -c 'import ctypes as c; print(hex(
+//       c.cast(c.CDLL("libc.so.6").memcpy, c.c_void_p).value
+//       - min(int(l.split("-")[0], 16) for l in open("/proc/self/maps")
+//             if "libc.so.6" in l)))'
+//   It prints the offset of the body in libc.so.6, and objdump -d with
+//   --start-address names it: __memcpy_avx_unaligned_erms with the mask, and
+//   __memcpy_avx512_unaligned_erms without it, in glibc 2.43.
+//
+//   A command runs one time.  The record takes runs until each report has five
+//   clean copies, and rounds_record() of utils/assay/loop/bench_record.py
+//   judges them together.
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
