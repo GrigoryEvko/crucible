@@ -9,6 +9,9 @@
 //                                  and wraps at the end of the cells
 //   cells.load_run(first, out)     reads the cells from first on into out, and
 //                                  wraps at the end of the cells
+//   cells.lend_run(first, most, body)
+//                                  lends the cells from first on to body, in
+//                                  place, up to the end of the cells
 //   RingCell<T>                    one plain cell: store(value) and load()
 //
 // A cell of a ring is plain.  The protocol of the ring orders each access
@@ -25,17 +28,24 @@
 // write a cell two times.  The run doors end the process for a longer run,
 // in each build.
 //
+// lend_run copies nothing.  The reader of the ring calls it after the acquire
+// of the index that published the cells, and it frees the cells only after the
+// call.  So no writer stores a cell while the body reads it.  The body keeps no
+// borrow of the run after the call (CellRunBody).
+//
 // The protocol hands each value of a cell from one thread to another, so
 // each class states handoff_cell{} of foundation/Transfer.h.  A class that
 // states synchronized{} and holds cells in a plain private part then needs a
 // value that is Sendable, and no value that two threads can match at the same
 // time (the plain state of a synchronized class).
 
+#include <foundation/Linear.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/CopyElement.h>
+#include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -67,6 +77,21 @@ concept IsCellKind = is_cell_kind_(Kind, IsSignal);
 // index and copies no byte of the signal.
 template <class T>
 concept RingCellValue = detail::IsCellKind<copy_kind_v<T>, detail::SignalElement<T>> && !std::is_array_v<T>;
+
+// The value of a cell that a ring lends in place: a cell value that holds no
+// address.  A body can copy each cell that it reads.  A copy of a value that
+// hands an address on, such as the word of a Box, would be a second holder of
+// the address, so a ring gives such a value only through a pop.
+template <class T>
+concept RingLendValue = RingCellValue<T> && copy_kind_v<T> != CopyKind::borrow;
+
+// The body of a lent run of cells: it takes the View of the cells, gives void
+// and throws nothing.  It holds no linear value and stores no borrow outside
+// the call (FrameGates of foundation/core/DoorGates.h), so no code reads a cell
+// through the View after the reader of the ring freed it.
+template <class Body, class T>
+concept CellRunBody = ::foundation::linear::LentNothrowCall<Body&, View<T const>>
+                   && std::is_void_v<::foundation::linear::lent_result_t<Body&, View<T const>>> && FrameGates<Body>;
 
 // One plain cell of a ring, beside the turn word that orders it.
 template <RingCellValue T>
@@ -139,6 +164,22 @@ public:
         if (tail > 0) [[unlikely]] {
             __builtin_memcpy(target + head, &cells_[0], tail * sizeof(T));
         }
+    }
+
+    // Lends the cells from first on to body, in place: at most `most` cells, and
+    // no cell past the end of the cells, so the run is contiguous.  It gives the
+    // count of the lent cells, and it calls no body for a count of zero.  The
+    // caller orders the read, as for load_run.  Complexity: the cost of body.
+    template <class Body>
+        requires RingLendValue<T> && CellRunBody<Body, T>
+    [[nodiscard, gnu::always_inline]] std::size_t lend_run(Index<Capacity> first, std::size_t most,
+                                                           Body&& body) const noexcept {
+        View<T const> const whole{detail::view_of_array_<T const, Capacity>(cells_)};
+        View<T const> const run = whole.suffix_after(first.raw()).prefix_up_to(most);
+        if (run.size() == 0) [[unlikely]]
+            return 0;
+        ::foundation::linear::call_lent(body, run);
+        return run.size();
     }
 
     // The same read into the run of a frame, which a frame door lends.

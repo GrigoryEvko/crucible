@@ -17,6 +17,9 @@
 //     with the single pops, and it calls the callable of the room one time
 //     for each lane whose tail it published.  A batch goes on past the copy of
 //     the head of the consumer.
+//   - A row of visits in place gives the items of a row of single pops, in the
+//     same order.  A visit publishes the tail of its lane after its body
+//     returned, and it then calls the callable of the room one time.
 //   - A batch returns with each cell published, after a full run and after a
 //     short run, so a producer that waits for room goes on while the consumer
 //     waits for its answer.
@@ -444,6 +447,99 @@ void a_batch_is_a_prefix_of_a_row_of_pops(TestRunnerCtx const& test) {
     pass(test, "  a_batch_is_a_prefix_of_a_row_of_pops: PASSED for {} items\n", compared);
 }
 
+// Two rings take the same pushes in each round.  The consumer of one takes a row
+// of single pops, and the consumer of the other takes visits in place until a
+// visit gives no item, after one single pop at the start of each third round.
+// Each visit gives the items that the row gives, in the same order.  A visit
+// leaves its cursor and the count of its quota as the row does, so the two
+// consumers keep one state with no drain between the rounds.
+void a_row_of_visits_is_a_row_of_pops(TestRunnerCtx const& test) {
+    CompareRing rows{};
+    CompareRing visits{};
+    CompareRing::LaneLease row_first = claim(rows);
+    CompareRing::LaneLease row_second = claim(rows);
+    CompareRing::LaneLease row_third = claim(rows);
+    CompareRing::LaneLease visit_first = claim(visits);
+    CompareRing::LaneLease visit_second = claim(visits);
+    CompareRing::LaneLease visit_third = claim(visits);
+    CompareRing::ConsumerProof const proof = TestOwner::consumer<CompareRing>();
+    bool is_same = true;
+    std::uint64_t compared = 0;
+    for (std::size_t round = 0; round < kCompareRounds; ++round) {
+        is_same = is_same && push_round(row_first, round) && push_round(row_second, round)
+               && push_round(row_third, round) && push_round(visit_first, round) && push_round(visit_second, round)
+               && push_round(visit_third, round);
+        if (round % 3 == 0) {
+            std::uint64_t const single = pop_value(visits);
+            is_same = is_same && pop_value(rows) == single;
+            compared += single == kNoValue ? 0 : 1;
+        }
+        std::size_t count = 1;
+        while (count != 0) {
+            // A visit takes at most the quota of five items of one lane.
+            ::fixy::FixedList<std::uint64_t, CompareRing::quota> taken{};
+            count = visits.try_visit(proof, kNondet, [&taken](::fixy::View<std::uint64_t const> items) noexcept {
+                for (std::uint64_t const item : items)
+                    static_cast<void>(taken.append(item).expect("a visit takes at most its quota"));
+            });
+            is_same = is_same && count == taken.size();
+            for (std::uint64_t const item : taken) {
+                std::uint64_t const row_value = pop_value(rows);
+                is_same = is_same && row_value == item;
+            }
+            compared += count;
+        }
+        std::uint64_t const row_end = pop_value(rows);
+        is_same = is_same && row_end == kNoValue;
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_same && compared > 1000);
+    std::move(row_first).release();
+    std::move(row_second).release();
+    std::move(row_third).release();
+    std::move(visit_first).release();
+    std::move(visit_second).release();
+    std::move(visit_third).release();
+    pass(test, "  a_row_of_visits_is_a_row_of_pops: PASSED for {} items\n", compared);
+}
+
+// A visit publishes the tail of its lane after its body returned, together with
+// the deferred pops before it, and it calls the callable one time for that
+// lane.  A visit of an empty ring calls no body and no callable.
+void a_visit_calls_the_freed_lane_after_its_body(TestRunnerCtx const& test) {
+    TinyRing ring{};
+    TinyRing::LaneLease lease = claim(ring);
+    std::size_t freed = 0;
+    std::size_t freed_in_body = 0;
+    std::size_t bodies = 0;
+    auto const count_freed = [&freed](TinyRing::lane_index lane) noexcept {
+        if (lane.raw() == 0) ++freed;
+    };
+    auto const body = [&freed, &freed_in_body, &bodies](::fixy::View<std::uint64_t const> /*items*/) noexcept {
+        freed_in_body += freed;
+        ++bodies;
+    };
+    TinyRing::ConsumerProof const proof = TestOwner::consumer<TinyRing>();
+    for (std::uint64_t value = 0; value < 8; ++value)
+        CRUCIBLE_TEST_ASSERT(test, lease.try_push(value));
+    CRUCIBLE_TEST_ASSERT(test, ring.try_pop_freeing(proof, kNondet, count_freed).value_or(kNoValue) == 0);
+    CRUCIBLE_TEST_ASSERT(test, freed == 0 && !lease.try_push(8));
+    // The eight cells bound a visit at two items.
+    CRUCIBLE_TEST_ASSERT(test, ring.try_visit_freeing(proof, kNondet, body, count_freed) == 2);
+    CRUCIBLE_TEST_ASSERT(test, freed == 1 && freed_in_body == 0 && bodies == 1);
+    // The producer sees the cells of the single pop and of the visit.
+    for (std::uint64_t value = 8; value < 11; ++value)
+        CRUCIBLE_TEST_ASSERT(test, lease.try_push(value));
+    CRUCIBLE_TEST_ASSERT(test, !lease.try_push(11));
+    std::size_t taken = 0;
+    while (std::size_t const count = ring.try_visit(proof, kNondet, [](::fixy::View<std::uint64_t const>) noexcept {}))
+        taken += count;
+    CRUCIBLE_TEST_ASSERT(test, taken == 8);
+    CRUCIBLE_TEST_ASSERT(test, ring.try_visit_freeing(proof, kNondet, body, count_freed) == 0);
+    CRUCIBLE_TEST_ASSERT(test, freed == 1 && bodies == 1);
+    std::move(lease).release();
+    pass(test, "  a_visit_calls_the_freed_lane_after_its_body: PASSED\n");
+}
+
 // A batch publishes the deferred pops of the single pop before it with its
 // own, and it calls the callable one time for that lane.  A batch that fills
 // its run leaves the cursor on its lane, so the single pop after it takes the
@@ -741,6 +837,8 @@ int main() {
     a_drain_gives_the_lanes_in_order(test);
     a_batch_push_keeps_its_rest(test);
     a_batch_is_a_prefix_of_a_row_of_pops(test);
+    a_row_of_visits_is_a_row_of_pops(test);
+    a_visit_calls_the_freed_lane_after_its_body(test);
     a_full_batch_keeps_the_cursor_on_its_lane(test);
     a_batch_shares_the_quota_with_single_pops(test);
     a_batch_reads_past_its_copy_of_the_head(test);

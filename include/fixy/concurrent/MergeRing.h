@@ -54,6 +54,12 @@
 //   reads the head again when they are used up, as a row of single pops does.
 //   So the batch is a prefix of the items that a row of single pops would give
 //   at the same time, in the same order.  It visits each lane at most one time.
+//   A visit in place (try_visit) lends the items of one lane to a body, with no
+//   copy.  It takes the items of the same rule: the first lane from the cursor
+//   that holds an item, and at most the rest of its quota.  The run ends at the
+//   end of the cells of the lane, and the next visit then goes on at their
+//   start.  So a row of visits gives the items of a row of single pops, in the
+//   same order.
 //
 // Room
 //   A pop moves only the copy of the tail of its lane (the deferred tail of
@@ -72,6 +78,11 @@
 //   Quota items.  In the bench of the merge consumer, a tail for each 256 items
 //   in place of 64 costs a push of 16 items up to 10 ns at p50 and 20 ns at p99
 //   (the rows push of bench/bench_merge_consumer.cpp).
+//   A visit in place publishes the tail of its lane after its body returned, so
+//   it returns with no cell that the producer cannot see.  A visit lends at most
+//   the visit_bound of the SPSC ring of the lane.  So the producer of that lane
+//   can meet a full lane for the time of one body over that count of items.
+//   The producers of the other lanes see each cell that the consumer freed.
 //
 // Writers
 //   Each part of the ring has its writer in a type, so two threads can write
@@ -474,6 +485,49 @@ public:
             }
         }
         return written;
+    }
+
+    // Lends the next items of the merged stream to body in their cells, and
+    // gives their count (the order of a receive and the room).  The items are
+    // of one lane, at most the rest of the quota of its visit.  The count is
+    // zero, with no call of the body, when a walk of each lane finds no item.
+    // The body has the limits of the body of a visit of the SPSC ring, and it
+    // reaches no writer of the ring.  The proof names the one consumer.
+    // Complexity: the cost of body, and linear in the lanes.
+    template <class Body>
+        requires detail::SpscRunBody<Body, T, MergeRing>
+    [[nodiscard, gnu::hot]] std::size_t try_visit(ConsumerProof const& proof, ::foundation::effects::cap::Nondet nondet,
+                                                  Body&& body) noexcept {
+        return try_visit_freeing(proof, nondet, static_cast<Body&&>(body), NoFreedCall{});
+    }
+
+    // As try_visit, and it calls freed with the index of each lane after it
+    // published the tail of that lane (the room): after the body returned, and
+    // for a lane that held deferred pops when the cursor left it.  The callable
+    // has the limits of the callable of try_pop_freeing.  A call deduces the two
+    // types.  The default of the callable serves the probe, as in try_pop_batch.
+    template <class Body, class Freed = Body>
+        requires detail::SpscRunBody<Body, T, MergeRing> && MergeFreedCall<Freed, lane_index>
+              && ::foundation::linear::HoldsNoLinearValue<Freed>
+              && ::foundation::core::LentArmStoresNoBorrow<Freed, lane_index>
+    [[nodiscard, gnu::hot]] std::size_t try_visit_freeing(ConsumerProof const& /*proof*/,
+                                                          ::foundation::effects::cap::Nondet, Body&& body,
+                                                          Freed&& freed) noexcept {
+        for (std::size_t visit = 0; visit < lane_count; ++visit) {
+            std::size_t const count = lane_of_(cursor_).ring.try_visit_deferred_proven(
+                prove_lane_consumer_(), quota - taken_, static_cast<Body&&>(body));
+            if (count != 0) [[likely]] {
+                taken_ += count;
+                if (taken_ >= quota) {
+                    leave_cursor_lane_(freed);
+                } else {
+                    publish_cursor_lane_(freed);
+                }
+                return count;
+            }
+            leave_cursor_lane_(freed);
+        }
+        return 0;
     }
 
     // Gives each item that the lanes hold to drop, lane by lane in the order

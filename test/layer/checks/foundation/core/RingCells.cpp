@@ -49,6 +49,18 @@ static_assert(!RingCellValue<Owning> && !RingCellValue<int const> && !RingCellVa
 static_assert(!RingCellValue<int[2]> && !RingCellValue<void>);
 static_assert(!RingCellValue<WithGap> && !RingCellValue<NoCopy>);
 
+// A ring lends a cell in place only when the value holds no address, because
+// the body of the lend can copy the cell.
+static_assert(RingLendValue<std::uint64_t> && RingLendValue<Pair> && RingLendValue<StartSignal>);
+static_assert(!RingLendValue<int*> && !RingLendValue<BoxCell<Pair, StartSignal>> && !RingLendValue<Owning>);
+
+// The body of a lent run takes the View, gives void and does not throw.
+using LendBody = decltype([](View<std::uint64_t const>) noexcept {});
+using CountingBody = decltype([](View<std::uint64_t const> run) noexcept { return run.size(); });
+using ThrowingBody = decltype([](View<std::uint64_t const>) {});
+static_assert(CellRunBody<LendBody, std::uint64_t> && !CellRunBody<LendBody, std::uint32_t>);
+static_assert(!CellRunBody<CountingBody, std::uint64_t> && !CellRunBody<ThrowingBody, std::uint64_t>);
+
 // A cell takes an index of its ring, and no raw number.
 template <class Cells>
 concept LoadsRaw = requires(Cells const& cells) { cells.load(std::size_t{0}); };

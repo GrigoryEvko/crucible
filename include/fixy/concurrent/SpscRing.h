@@ -90,6 +90,28 @@
 //   when the cached head shows no item.  So a row of batches reads the head one
 //   time for all the items that one read found.
 //
+// Visit in place
+//   try_visit_deferred_proven lends the oldest items to a body in their cells,
+//   with no copy, under the rules of the batch pop of the deferred tail.  The
+//   tail moves only after the body returns, so the producer writes no cell that
+//   the body reads.  A body that stores the View, or that reaches the ring, does
+//   not compile (SpscRunBody).
+//
+//   A visit calls the body one time, with one View.  The View ends at the end
+//   of the cells, so a visit of items that wrap gives the items up to that end,
+//   and the next visit gives the rest.
+//
+//   A visit lends at most visit_bound items: a quarter of the cells, at least
+//   one item and at most 256.  The producer sees none of those cells as free
+//   before the body returns.  So the producer of a full ring waits at most for
+//   one body over visit_bound items, and no item is lost while it waits.
+//
+//   The body reads the lines of the producer with no copy between.  The copy of
+//   a batch pop, its loop and the read of the copy take about 25 instructions
+//   for each line of cells in the bench of the merge consumer.  The window of
+//   the core then holds few lines, and few misses on the lines of the producer
+//   overlap.
+//
 // Empty line
 //   One empty line lies between the published tail and the private line of the
 //   consumer.  The producer polls the tail of a full ring.  In a bench of 7
@@ -114,6 +136,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/RingCells.h>
+#include <foundation/core/TypeWalk.h>
 #include <foundation/effects/Effect.h>
 
 #include <bit>
@@ -135,6 +158,14 @@ struct SpscProducerRole final {};
 struct SpscConsumerRole final {};
 
 namespace detail {
+
+// The body of a visit of a ring (the visit in place): the body of a lent run of
+// cells that reaches no writer of the ring.  A pop of the body from the same
+// ring would take the items of the visit a second time and free their cells
+// while the body reads them.
+template <class Body, class T, class Ring>
+concept SpscRunBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>
+                   && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
 
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.
@@ -164,6 +195,8 @@ public:
     // The proofs of the two sides, which only Owner makes (the proofs).
     using producer_proof = ::fixy::SoleWriterProof<Owner, SpscProducerRole>;
     using consumer_proof = ::fixy::SoleWriterProof<Owner, SpscConsumerRole>;
+    // The most items that one visit in place lends (the visit in place).
+    static constexpr std::size_t visit_bound = Capacity / 4 == 0 ? 1 : Capacity / 4 > 256 ? 256 : Capacity / 4;
 
     static_assert(std::has_single_bit(Capacity), "fixy::concurrent::SpscRing<T, Capacity>: Capacity must be a power "
                                                  "of two.  The position-to-slot map is a bitwise AND with "
@@ -273,6 +306,34 @@ public:
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.load_run(cell_of_(t), run.prefix_up_to(count));
         own_tail_.advance(step);
+        deferred_pops_ += count;
+        return count;
+    }
+
+    // Lends the oldest items to body in their cells, and gives their count (the
+    // visit in place).  It lends at most `most` and at most visit_bound items,
+    // no item past the copy of the head and no item past the end of the cells.
+    // It reads the head again only when the copy shows no item, so only the
+    // count zero of a visit with a `most` above zero says that the ring is
+    // empty.  It counts its items as deferred pops after the body returned, so
+    // the producer sees no free cell before the consumer runs
+    // publish_tail_proven.  Complexity: the cost of body.
+    template <class Body>
+        requires detail::SpscRunBody<Body, T, SpscRing>
+    [[nodiscard, gnu::always_inline]] std::size_t try_visit_deferred_proven(consumer_proof const& /*proof*/,
+                                                                            std::size_t most, Body&& body) noexcept {
+        const std::uint64_t t = own_tail_.get();
+        std::uint64_t available = cached_head_.get() - t;
+        if (available == 0) {
+            available = items_after_head_load_();
+            if (available == 0) return 0;
+        }
+        const std::size_t bound = most < visit_bound ? most : visit_bound;
+        const std::size_t count =
+            cells_.lend_run(cell_of_(t), available < bound ? available : bound, static_cast<Body&&>(body));
+        if (count == 0) [[unlikely]]
+            return 0;
+        own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
         deferred_pops_ += count;
         return count;
     }
