@@ -34,6 +34,15 @@
 //   largest time, and the spread: the largest p50 of a round less the
 //   smallest.
 //
+// Reports
+//   Each door of a row gives one report of the harness, with the name
+//   "KIND SIZE B (TARGET,SOURCE) DOOR", such as "copy 513 B (1,0) glibc".  It
+//   is the report of the middle round: the round whose p50 is the median of
+//   the five.  So loop bench judges the steal and the pauses of the loop that
+//   gave the number, and it runs the bench again until each report has its
+//   clean copies.  A ratio of record compares the reports of two doors over
+//   those runs.  The verdict below is the verdict of one run.
+//
 // Verdict
 //   A count of at most 256 bytes compares ours with glibc, each through one
 //   jump of a PLT, because one jump is a large part of a short call.  A
@@ -63,9 +72,8 @@
 //   the step of its grid, makes the row miss (is_floor_beaten).  Each door
 //   line gives that step: the least step of the TSC (bench::Timer) over the
 //   calls of a sample, the least change of a p50.  `bench_memory check` tests
-//   the
-//   arithmetic of the floor on fixed ladders, at each point of a ladder and
-//   at two clocks, and prints each floor of the test.
+//   the arithmetic of the floor on fixed ladders, at each point of a ladder
+//   and at two clocks, and prints each floor of the test.
 //
 // Check
 //   Before the rows, each door of each function runs one time at each count
@@ -92,6 +100,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "bench_harness.h"
 
@@ -434,8 +443,8 @@ template <class Calls, Kind kind>
 }
 
 template <class Calls, Kind kind>
-[[nodiscard]] bench::Report measure_place(Place const place, Sampling const sampling) {
-    bench::Run run{::fixy::TextView{"memory"}};
+[[nodiscard]] bench::Report measure_place(bench::RunName const& name, Place const place, Sampling const sampling) {
+    bench::Run run{name};
     for (::fixy::CpuIndex const core : bench::env_core())
         static_cast<void>(run.core(core));
     static_cast<void>(
@@ -443,14 +452,17 @@ template <class Calls, Kind kind>
     return run.measure([place]() noexcept { static_cast<void>(call_once<Calls, kind>(place)); });
 }
 
-// The report of one door of one row.
+// The report of one door of one row, with the name of the door in its row (the
+// reports).
 template <Kind kind>
-[[nodiscard]] bench::Report measure_door(Door door, Blocks& blocks, Spot spot) {
+[[nodiscard]] bench::Report measure_door(Door door, Blocks& blocks, Spot spot, OffsetPair pair) {
     Place const place = place_of<kind>(blocks, spot);
     Sampling const sampling = sampling_of(spot.size);
-    if (door == Door::Direct) return measure_place<DirectCalls, kind>(place, sampling);
-    if (door == Door::Ours) return measure_place<OursCalls, kind>(place, sampling);
-    return measure_place<GlibcCalls, kind>(place, sampling);
+    bench::RunName const name =
+        bench::format_name("{} {} B ({},{}) {}", name_of(kind), spot.size, pair.target, pair.source, name_of(door));
+    if (door == Door::Direct) return measure_place<DirectCalls, kind>(name, place, sampling);
+    if (door == Door::Ours) return measure_place<OursCalls, kind>(name, place, sampling);
+    return measure_place<GlibcCalls, kind>(name, place, sampling);
 }
 
 // One call of one door of one row, for the check.
@@ -569,10 +581,12 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
 
 // The p50 and the p99 of each round of one door of a row, its largest time,
 // and the largest step of the grid of a round: the least step of the TSC
-// over the calls of a sample, the least change of a time of the round.
+// over the calls of a sample, the least change of a time of the round.  The
+// reports are the ones of the rounds, in their order.
 struct DoorRounds {
     ::fixy::FixedArray<double, kRounds> p50{};
     ::fixy::FixedArray<double, kRounds> p99{};
+    ::fixy::FixedList<bench::Report, kRounds> reports{};
     double max = 0.0;
     double step = 0.0;
 };
@@ -589,13 +603,29 @@ struct RowRounds {
     return row.glibc;
 }
 
-void record(DoorRounds& rounds, std::size_t round, bench::Report const& report) noexcept {
+void record(DoorRounds& rounds, std::size_t round, bench::Report report) noexcept {
     rounds.p50.set(round_at(round), report.pct.p50);
     rounds.p99.set(round_at(round), report.pct.p99);
     if (report.pct.max > rounds.max) rounds.max = report.pct.max;
     double const step = bench::Timer::to_ns(bench::Timer::grain_cycles())
                       / static_cast<double>(::fixy::max(std::size_t{1}, report.batch));
     if (step > rounds.step) rounds.step = step;
+    bench::add_report(rounds.reports, std::move(report));
+}
+
+// The middle round of a door: as many rounds have a smaller p50 as a larger
+// one.  Of two rounds with one p50, the earlier one counts as the smaller.
+[[nodiscard]] RoundIndex middle_round_of(::fixy::FixedArray<double, kRounds> const& p50) noexcept {
+    for (std::size_t candidate = 0; candidate < kRounds; ++candidate) {
+        double const time = p50.at(round_at(candidate));
+        std::size_t smaller = 0;
+        for (std::size_t other = 0; other < kRounds; ++other) {
+            double const other_time = p50.at(round_at(other));
+            if (other_time < time || (!(time < other_time) && other < candidate)) ++smaller;
+        }
+        if (smaller == kRounds / 2) return round_at(candidate);
+    }
+    ::fixy::fatal("bench_memory: the rounds of a door have no middle one, so a time is not a number");
 }
 
 [[nodiscard]] bench::Percentiles percentiles_of(::fixy::FixedArray<double, kRounds> const& values) noexcept {
@@ -966,11 +996,23 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
     if (is_miss) static_cast<void>(tallies.misses.append(row).expect("each row of the bench fits the list"));
 }
 
+// The reports of each door of each row (the reports).
+using RowReports = ::fixy::FixedList<bench::Report, kRowCount * kDoorCount>;
+
+// Moves the report of the middle round of each door of a row into the list.
+void keep_reports(RowReports& reports, RowRounds& rounds) noexcept {
+    for (Door const door : kDoors) {
+        DoorRounds& found = rounds_of(rounds, door);
+        bench::add_report(
+            reports, found.reports.remove(middle_round_of(found.p50)).expect("each round of a door gave its report"));
+    }
+}
+
 // The rows of one function: each count, each pair of offsets, five rounds
 // of each door.  A compare row first writes the bytes of its source range
 // into its target range.
 template <Kind kind>
-void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies) {
+void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& reports) {
     for (std::size_t const size : kSizes) {
         ::fixy::topology::Megahertz const clock = clock_now();
         for (OffsetPair const pair : kPairs) {
@@ -984,11 +1026,11 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies) {
             for (std::size_t round = 0; round < kRounds; ++round) {
                 for (std::size_t step = 0; step < kDoorCount; ++step) {
                     Door const door = kDoors.at(door_at((round + step) % kDoorCount));
-                    bench::Report const report = measure_door<kind>(door, blocks, spot);
-                    record(rounds_of(rounds, door), round, report);
+                    record(rounds_of(rounds, door), round, measure_door<kind>(door, blocks, spot, pair));
                 }
             }
             judge_row(kind, spot, pair, clock, rounds, judge, tallies);
+            keep_reports(reports, rounds);
         }
     }
 }
@@ -1288,11 +1330,13 @@ int main() {
     bench::print_system_info();
     Judge const judge = load_judge();
     Tallies tallies{};
-    if (is_selected(selection, Kind::Copy)) run_rows<Kind::Copy>(blocks, judge, tallies);
-    if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies);
-    if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies);
-    if (is_selected(selection, Kind::Fill)) run_rows<Kind::Fill>(blocks, judge, tallies);
-    if (is_selected(selection, Kind::Compare)) run_rows<Kind::Compare>(blocks, judge, tallies);
+    ::fixy::Box<RowReports> reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
+    if (is_selected(selection, Kind::Copy)) run_rows<Kind::Copy>(blocks, judge, tallies, *reports);
+    if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies, *reports);
+    if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies, *reports);
+    if (is_selected(selection, Kind::Fill)) run_rows<Kind::Fill>(blocks, judge, tallies, *reports);
+    if (is_selected(selection, Kind::Compare)) run_rows<Kind::Compare>(blocks, judge, tallies, *reports);
     print_tallies(tallies);
+    bench::emit_reports_json((*reports).view(), bench::env_json());
     return 0;
 }
