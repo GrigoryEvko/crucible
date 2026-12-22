@@ -28,3 +28,13 @@ compile limits src/limits.cpp
 flag limits -freflection
 exit limits pass
 finding limits quarantine c-array-object src/limits.cpp:164:11 | list
+
+# A known limit of the stores of a borrow: in the unit stored_arms an arm of match
+# stores its payload in a member of the object that it captures.  The store is in
+# the body of the arm, so the member function gives its caller no loan, and the
+# read of dead storage (41) gives no line.  When a change of live.cpp closes
+# this route, this unit fails.  Then move its function to the unit stored_results
+# of the plant plant-stale-borrows, and change the limits in the head of live.cpp.
+compile stored_arms src/stored_arms.cpp
+flag stored_arms -freflection
+exit stored_arms pass

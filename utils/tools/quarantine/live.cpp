@@ -202,17 +202,27 @@
 //     argument: a setter of a holder, or an out argument.  The walk of each body
 //     records the effect: for a parameter by a reference or a pointer, this too,
 //     the parameters whose borrows the body stores in its object, and the steps,
-//     the calls that pass the two on.  The reading of a stored value is strict:
-//     a value that holds no borrow carries none, a call carries a borrow of an
-//     argument that holds a borrow, of a parameter that the mark names and of
-//     each argument by a reference of a door of the base whose result is a
-//     borrow class or a reference, and a value given to a pack names no
-//     parameter, as make() of an arena builds a copy.  At a call, each argument
-//     that writes an object of a class that holds a borrow is a holder.  Its local
-//     gets a loan of each other argument that its class can borrow, with the call
-//     as the condition of the loan, and no loan of itself.  The end of the unit
-//     joins the steps to their least fixed point, with no bound, and it keeps a
-//     use of such a loan only when the callee stores that argument there.
+//     the calls that pass the two on.  A stored value names the parameters that the
+//     loans of a result name: a call carries a borrow of each argument that the
+//     route of its result reaches, with a mark or with none (lent_class).  So the
+//     effect follows a getter, a plain function, a closure of the caller, and a
+//     chain of them.  A value that holds no borrow carries none, and a value given
+//     to a pack names no parameter, as make() of an arena builds a copy.  At a call,
+//     each argument that writes an object of a class that holds a borrow is a
+//     holder.  Its local gets a loan of each other argument that its class can
+//     borrow, with the call as the condition of the loan, and no loan of itself.
+//     The end of the unit joins the steps to their least fixed point, with no
+//     bound, and it keeps a use of such a loan only when the callee stores that
+//     argument there.
+//     A local that a call fills counts as a holder of the parameters too, because
+//     the body can store that local in the object of its caller.  In
+//         Keeper local{}; local.keep(block); inner_ = local;
+//     no assignment gives the local a borrow of block, and the store of inner_
+//     names only the local.  So the local keeps the step of the call keep, and the
+//     store of inner_ passes the step on with the call as its condition.  With no
+//     such step the caller ends block and reads inner_ with no finding.  The unit
+//     stored_results of the plant plant-stale-borrows pins this form, and the same
+//     unit of the control control-live-borrows has a call that stores nothing.
 //     A member with the annotation empties_holder of foundation/Linear.h, as
 //     clear() of a FixedList, ends each element of its object.  So its call
 //     leaves the local of its object with no loan, as a store of an empty value
@@ -491,13 +501,12 @@
 //     takes its step as each parameter does.  So a member function that builds a
 //     closure and stores its result in a member of this gives its caller no loan,
 //     a known route that the control control-live-limits pins (fail open).  A
-//     store that the body of a closure makes, a store through a constructor of a
-//     holder or a maker of an owner with no mark, and a store into a holder that
-//     is no local, as a member of this, give no loan either (fail open).  A loan
-//     of a store gives no second name to
-//     the rule two-names, because only the end of the unit knows whether the
-//     callee stores.  A closure with a declared
-//     result that holds a borrow gives its result the loans of its captures, and a
+//     store that the body of a closure makes, as an arm of match that keeps its
+//     payload in a member of this, gives no loan either, and the unit stored_arms of
+//     that control pins it (fail open).  A loan of a
+//     store gives no second name to the rule two-names, because only the end of the
+//     unit knows whether the callee stores.  A closure with a declared result that
+//     holds a borrow gives its result the loans of its captures, and a
 //     generic closure gives none.  A closure that captures two owners of one class
 //     by reference gives its result a loan of each one, as a call with two
 //     arguments of that class does (fail closed).  A call that consumes an owner beside a plain
@@ -2006,7 +2015,7 @@ private:
     void add_named_parameters(tree value, std::vector<int>& found) {
         // A value that holds no borrow, as a copy of a count or of a capability,
         // carries no borrow into a store (the stores of a borrow).
-        if (is_store_reading_ && value != NULL_TREE && TREE_TYPE(value) != NULL_TREE
+        if (is_store_reading() && value != NULL_TREE && TREE_TYPE(value) != NULL_TREE
             && !is_indirect_type(TREE_TYPE(value)) && !holds_borrow(TREE_TYPE(value))) {
             return;
         }
@@ -2022,47 +2031,26 @@ private:
             add_index(found, place);
             return;
         }
-        auto copy = copies().find(DECL_P(root) ? DECL_UID(root) : 0U);
-        if (copy != copies().end()) {
+        add_held_parameters(root, found);
+    }
+
+    bool is_store_reading() const { return read_steps_ != nullptr; }
+
+    // Adds to FOUND the parameters whose borrows the local ROOT holds: for the ends
+    // beside a borrow, or for the reading of a store.  The reading of a store also
+    // collects the steps of the calls that can store such a borrow in the local (the
+    // stores of a borrow).
+    void add_held_parameters(tree root, std::vector<int>& found) {
+        unsigned const local = DECL_P(root) ? DECL_UID(root) : 0U;
+        auto const& copies = is_store_reading() ? store_copies_ : parameter_copies_;
+        auto const copy = copies.find(local);
+        if (copy != copies.end()) {
             add_indices(found, copy->second);
         }
-    }
-
-    // The locals that hold borrows of the parameters: for the ends beside a borrow,
-    // or for the reading of a store (the stores of a borrow).
-    std::unordered_map<unsigned, std::vector<int>>& copies() {
-        return is_store_reading_ ? store_copies_ : parameter_copies_;
-    }
-
-    // True when the reading of a store follows the argument at INDEX of CALLEE, by
-    // the parameter type PARAMETER, into the result RESULT (the stores of a
-    // borrow).  An argument that holds a borrow carries it on, by value or by a
-    // reference, as the payload of some() does.  A parameter that the mark names
-    // lends its argument, and the unit of the body of the callee proves the mark.
-    // A door of the base whose result is a borrow class or a reference, as to(),
-    // view() and the constructor of a Ref, lends each argument by a reference.
-    // Each other call, as a constructor of a holder or a maker of an owner, can
-    // copy its argument, so the reading follows it only through its mark (fail
-    // open).
-    bool is_lent_argument(tree callee, int index, tree parameter, tree result) const {
-        tree const held = parameter != NULL_TREE && is_indirect_type(parameter) ? TREE_TYPE(parameter) : parameter;
-        if (held != NULL_TREE && holds_borrow(held)) {
-            return true;
+        auto const steps = store_steps_.find(local);
+        if (is_store_reading() && steps != store_steps_.end()) {
+            read_steps_->insert(steps->second.begin(), steps->second.end());
         }
-        if (parameter != NULL_TREE && !is_indirect_type(parameter)) {
-            return false;
-        }
-        if (callee == NULL_TREE) {
-            return false;
-        }
-        if (is_marked_argument(callee, static_cast<std::size_t>(index))) {
-            return true;
-        }
-        tree scope = NULL_TREE;
-        tree const space = enclosing_namespace_of(callee, scope);
-        bool const is_borrow_result =
-            result != NULL_TREE && (is_indirect_type(result) || is_borrow_class(element_class(result)));
-        return is_borrow_result && in_base_namespace(space);
     }
 
     // True when a store reading skips the argument at INDEX of CALLEE, of the class
@@ -2070,7 +2058,7 @@ private:
     // the general declaration.  A pack forwards each value into a new object, as the
     // make door of an arena builds a copy, so the result names no such argument.
     bool is_forwarded_value(tree callee, int index, tree held) const {
-        if (!is_store_reading_ || callee == NULL_TREE || held == NULL_TREE || holds_borrow(held)) {
+        if (!is_store_reading() || callee == NULL_TREE || held == NULL_TREE || holds_borrow(held)) {
             return false;
         }
         tree const general = general_declaration(callee);
@@ -2159,28 +2147,28 @@ private:
         }
         int const place = place_of_lvalue(part);
         tree const root = place != kNoPlace ? places_.root_decl(place) : NULL_TREE;
-        if (root == NULL_TREE) {
-            if (tree const call = base_call(part)) {
-                add_parameters_of(call, found, depth + 1);
-            }
-            return;
-        }
-        if (TREE_CODE(root) == PARM_DECL) {
+        if (root != NULL_TREE && TREE_CODE(root) == PARM_DECL) {
             add_index(found, place);
             return;
         }
-        auto copy = copies().find(DECL_UID(root));
-        if (copy != copies().end()) {
-            add_indices(found, copy->second);
+        if (root != NULL_TREE) {
+            add_held_parameters(root, found);
+        }
+        if (tree const call = base_call(part)) {
+            add_parameters_of(call, found, depth + 1);
         }
     }
 
     // Adds to FOUND the parameters of each argument of CALL that the borrow of its
-    // result reaches (the ends beside a borrow).  A constructor gives each of its
-    // arguments, because the copy or the move of an owner that holds a borrow, as a
-    // handle of a channel, carries the borrow, and the route of an owner to its own
-    // class names no object (fail closed).  The first argument of a constructor is
-    // the object that it builds, also in an AGGR_INIT_EXPR.
+    // result reaches (the ends beside a borrow).  The route of the result into the
+    // class of the argument decides, as it does for the loans of the result
+    // (lent_class).  A constructor gives each of its arguments, because the copy or
+    // the move of an owner that holds a borrow, as a handle of a channel, carries
+    // the borrow, and the route of an owner to its own class names no object (fail
+    // closed).  In the reading of a store it gives only an argument that the route
+    // reaches, that holds a borrow or that the mark names, because a constructor of
+    // a holder can copy each other one.  The first argument of a constructor is the
+    // object that it builds, also in an AGGR_INIT_EXPR.
     void add_derived_parameters(tree call, std::vector<int>& found, int depth) {
         tree const callee = cp_get_callee_fndecl_nofold(call);
         bool const is_constructor = callee != NULL_TREE && DECL_CONSTRUCTOR_P(callee);
@@ -2200,15 +2188,14 @@ private:
                 || (parameter_type != NULL_TREE && VOID_TYPE_P(parameter_type))) {
                 continue;
             }
-            tree const given = parameter_type != NULL_TREE ? parameter_type : TREE_TYPE(argument);
-            tree const held = is_indirect_type(given) ? TREE_TYPE(given) : given;
-            if (is_forwarded_value(callee, index, held)
-                || (is_store_reading_ && !is_lent_argument(callee, index, parameter_type, result))) {
+            tree const held = lent_class(argument, parameter_type);
+            if (is_forwarded_value(callee, index, held)) {
                 continue;
             }
-            bool const is_reached =
-                is_constructor || (held != NULL_TREE && borrow_route(result, held).reach != Reach::none);
-            if (is_reached) {
+            bool const is_passed_on = is_constructor
+                                   && (!is_store_reading() || holds_borrow(held)
+                                       || is_marked_argument(callee, static_cast<std::size_t>(index)));
+            if (is_passed_on || borrow_route(result, held).reach != Reach::none) {
                 add_parameters_of(argument, found, depth);
             }
         }
@@ -2221,25 +2208,32 @@ private:
         if (place == kNoPlace || places_.has_dereference(place) || !VAR_P(places_.root_decl(place))) {
             return;
         }
+        unsigned const local = DECL_UID(places_.root_decl(place));
         std::vector<int> found;
         add_parameters_of(value, found);
         if (!found.empty()) {
-            add_indices(parameter_copies_[DECL_UID(places_.root_decl(place))], found);
+            add_indices(parameter_copies_[local], found);
         }
-        std::vector<int> stored;
-        read_store_sources(value, stored);
+        std::set<StoreStep> steps;
+        std::vector<int> const stored = read_store_sources(value, steps);
         if (!stored.empty()) {
-            add_indices(store_copies_[DECL_UID(places_.root_decl(place))], stored);
+            add_indices(store_copies_[local], stored);
+        }
+        if (!steps.empty()) {
+            store_steps_[local].insert(steps.begin(), steps.end());
         }
     }
 
-    // Adds to FOUND the place of each parameter whose borrow VALUE holds, for a store
-    // (the stores of a borrow): add_parameters_of with the copies of the stores,
-    // where a value given to a pack names no parameter.
-    void read_store_sources(tree value, std::vector<int>& found) {
-        bool const outer = std::exchange(is_store_reading_, true);
+    // The place of each parameter whose borrow VALUE holds, for a store (the stores
+    // of a borrow): add_parameters_of with the copies of the stores, where a value
+    // given to a pack names no parameter.  STEPS gets the steps of the calls that can
+    // store a borrow of a parameter in a local that VALUE names.
+    std::vector<int> read_store_sources(tree value, std::set<StoreStep>& steps) {
+        std::set<StoreStep>* const outer = std::exchange(read_steps_, &steps);
+        std::vector<int> found;
         add_parameters_of(value, found);
-        is_store_reading_ = outer;
+        read_steps_ = outer;
+        return found;
     }
 
     // The loans of the value VALUE of the member FIELD of an object.  CLOSURE is
@@ -2332,6 +2326,17 @@ private:
         return is_derived ? cp_build_qualified_type(derived, cp_type_quals(held)) : held;
     }
 
+    // The class of the object that ARGUMENT lends at a parameter of the type
+    // PARAMETER, or the type of the argument by value.  The route of a result into
+    // this class tells whether the result borrows the argument.  The loans of a
+    // result (loans_of_argument) and the reading of a stored value
+    // (add_derived_parameters) both ask for that route, so the two name the same
+    // arguments.
+    static tree lent_class(tree argument, tree parameter) {
+        tree const given = parameter != NULL_TREE ? parameter : TREE_TYPE(argument);
+        return is_indirect_type(given) ? object_class_at(argument, TREE_TYPE(given)) : given;
+    }
+
     std::vector<int> loans_of_call(tree call) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (is_identity_call(callee) || identity_call(call) != NULL_TREE) {
@@ -2388,11 +2393,12 @@ private:
         if (is_body_argument(argument, result)) {
             return {};
         }
+        tree const held = lent_class(argument, parameter);
+        const BorrowRoute& route = borrow_route(result, held);
+        if (route.reach == Reach::none) {
+            return {};
+        }
         if (!is_indirect_type(parameter)) {
-            tree type = parameter != NULL_TREE ? parameter : TREE_TYPE(argument);
-            if (borrow_route(result, type).reach == Reach::none) {
-                return {};
-            }
             std::vector<int> found;
             for (int source : loans_of_value(value_of_argument(argument))) {
                 if (!add_capture_loans(source, result, found)) {
@@ -2400,11 +2406,6 @@ private:
                 }
             }
             return found;
-        }
-        tree held = object_class_at(argument, TREE_TYPE(parameter));
-        const BorrowRoute& route = borrow_route(result, held);
-        if (route.reach == Reach::none) {
-            return {};
         }
         // An object that the call moves into its result lends nothing, and the
         // borrows that it holds go on.  A View or a Ref of the object owns no
@@ -2898,19 +2899,29 @@ private:
 
     // The body stores VALUE, of a TYPE that holds a borrow, in the object at PLACE.
     // When that object is of the caller, the effect on its parameter keeps each
-    // other parameter whose borrow VALUE holds (the stores).  Complexity: linear in
-    // the nodes of VALUE.
+    // other parameter whose borrow VALUE holds, and each step that a local of VALUE
+    // keeps (the stores).  Complexity: linear in the nodes of VALUE.
     void note_stored(int place, tree value, tree type) {
         int const holder = holder_parameter(place);
         if (holder < 0 || value == NULL_TREE || type == NULL_TREE || !holds_borrow(type)) {
             return;
         }
-        std::vector<int> found;
-        read_store_sources(value, found);
-        for (int named : found) {
+        std::set<StoreStep> steps;
+        for (int named : read_store_sources(value, steps)) {
             int const source = parameter_index(named);
             if (source >= 0 && source != holder) {
                 reading_.effects[parameter_key(function_, holder)].stores.sources.insert(source);
+            }
+        }
+        add_store_steps(holder, steps);
+    }
+
+    // The effect on the parameter HOLDER keeps each step of STEPS that stores a
+    // borrow of a different parameter (the stores of a borrow).
+    void add_store_steps(int holder, const std::set<StoreStep>& steps) {
+        for (const StoreStep& step : steps) {
+            if (step.source != holder) {
+                reading_.effects[parameter_key(function_, holder)].stores.steps.insert(step);
             }
         }
     }
@@ -6155,43 +6166,50 @@ private:
                 }
                 StoreCall const call{taking.key, taking.callee, static_cast<int>(source),
                                      is_marked_argument(facts.callee, source)};
+                // A closure that the body builds names each object that it captures,
+                // and not only the objects that its result borrows, so a holder
+                // takes no step through it (fail open).  A closure parameter that
+                // the body gives on is no closure object here, and its step follows
+                // the parameter.  A local holder also takes the loans of the result
+                // by the route of the holder.
+                std::set<StoreStep> const steps =
+                    given.is_closure ? std::set<StoreStep>{} : store_steps_of(given, call);
                 for (int place : kept.places) {
                     int const parameter = holder_parameter(place);
-                    // A closure that the body builds names each object that it
-                    // captures, and not only the objects that its result borrows,
-                    // so a parameter holder takes no step through it (fail open).
-                    // A closure parameter that the body gives on is no closure
-                    // object here, and its step follows the parameter.  A local
-                    // holder takes the loans of the result by the route of the
-                    // holder.
                     if (parameter >= 0) {
-                        if (!given.is_closure) {
-                            note_store_step(parameter, given, call);
-                        }
+                        add_store_steps(parameter, steps);
                     } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
                         give_stored_loans(place, given, kept.held, call);
+                        if (!steps.empty()) {
+                            store_steps_[DECL_UID(places_.root_decl(place))].insert(steps.begin(), steps.end());
+                        }
                     }
                 }
             }
         }
     }
 
-    // The call CALL can store a borrow of the argument GIVEN in the object of the
-    // parameter HOLDER of this body, so the effect on HOLDER keeps a step for each
-    // other parameter whose borrow GIVEN holds (the stores of a borrow).
-    void note_store_step(int holder, const Argument& given, const StoreCall& call) {
+    // The steps of the call CALL that can store a borrow of the argument GIVEN in a
+    // holder: one for each parameter whose borrow GIVEN holds (the stores of a
+    // borrow).  A borrow that an earlier call can store in a local of GIVEN counts as
+    // one that the local holds (fail closed).
+    std::set<StoreStep> store_steps_of(const Argument& given, const StoreCall& call) {
+        std::set<StoreStep> made;
         // A value that holds no borrow carries none into the holder.
         if (!is_indirect_type(given.parameter) && !holds_borrow(given.parameter)) {
-            return;
+            return made;
         }
-        std::vector<int> found;
-        read_store_sources(given.node, found);
-        for (int named : found) {
+        std::set<StoreStep> earlier;
+        for (int named : read_store_sources(given.node, earlier)) {
             int const source = parameter_index(named);
-            if (source >= 0 && source != holder) {
-                reading_.effects[parameter_key(function_, holder)].stores.steps.insert(StoreStep{call, source});
+            if (source >= 0) {
+                made.insert(StoreStep{call, source});
             }
         }
+        for (const StoreStep& step : earlier) {
+            made.insert(StoreStep{call, step.source});
+        }
+        return made;
     }
 
     // The local at the root of PLACE, a holder of the class HELD, gets the loans that
@@ -6319,8 +6337,12 @@ private:
     // The same map for the reading of a store, where a value given to a pack names
     // no parameter (the stores of a borrow).
     std::unordered_map<unsigned, std::vector<int>> store_copies_;
-    // True while add_parameters_of reads the value of a store.
-    bool is_store_reading_ = false;
+    // The steps of the calls that can store a borrow of a parameter in a local, by
+    // the DECL_UID of the local (the stores of a borrow).
+    std::unordered_map<unsigned, std::set<StoreStep>> store_steps_;
+    // The steps that add_parameters_of collects while it reads the value of a store,
+    // or null for each other reading.
+    std::set<StoreStep>* read_steps_ = nullptr;
     Places places_;
     std::vector<Loan> loans_;
     std::map<decltype(std::declval<Loan>().key(UNKNOWN_LOCATION)), int> loan_index_;

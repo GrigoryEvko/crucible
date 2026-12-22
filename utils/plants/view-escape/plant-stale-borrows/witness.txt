@@ -1140,3 +1140,58 @@ error own_parts src/own_parts.cpp:77 | this use reads a borrow of parts in outer
 error own_parts src/own_parts.cpp:86 | this use reads a borrow of parts in outer after the end of the scope of parts
 error own_parts src/own_parts.cpp:96 | this use reads a borrow of parts in outer after the end of the scope of parts
 error own_parts src/own_parts.cpp:106 | this use reads a borrow of parts in outer after the end of the scope of parts
+
+# In the unit stored_results a member function stores the result of a second
+# function with no mark in a member, and that result borrows the parameter.  A read
+# of the object after an assignment of the argument is stale: a getter of a class
+# (100), a plain function (108), a chain of two functions (116), a closure of the
+# caller (124), a struct (132), an Option (140) and a Result (148) that hold the
+# borrow, a store through a local (156), a move (164), a condition (172), a member
+# of the result (180) and a structured binding (188), a getter that a mixin base
+# gives (196), a member of an object whose constructor keeps the borrow (204), a
+# holder that is a member (226), and a local holder that goes into a member (234).
+# The five free functions carry no mark, so each is the kind missing-mark of the
+# rule lifetime-twin too, and the reading of the store does not depend on the mark.
+# The cast of the mixin is a finding of the rule proof-routes.
+compile stored_results src/stored_results.cpp
+flag stored_results -freflection
+exit stored_results fail
+finding stored_results proof-routes downcast src/stored_results.cpp:41:51 | downcast: planted::GivesView<planted::Mixed> -> planted::Mixed
+finding stored_results lifetime-twin missing-mark src/stored_results.cpp:54:34 | planted::view_of() parameter 1
+finding stored_results lifetime-twin missing-mark src/stored_results.cpp:55:39 | planted::view_of_view() parameter 1
+finding stored_results lifetime-twin missing-mark src/stored_results.cpp:56:36 | planted::named_of() parameter 1
+finding stored_results lifetime-twin missing-mark src/stored_results.cpp:57:48 | planted::option_of() parameter 1
+finding stored_results lifetime-twin missing-mark src/stored_results.cpp:58:57 | planted::result_of() parameter 1
+finding stored_results view-escape stale-borrow src/stored_results.cpp:100:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:108:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:116:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:124:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:132:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:140:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:148:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:156:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:164:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:172:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:180:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:188:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:196:12 | borrow of mixed in keeper after an assignment of mixed.items
+finding stored_results view-escape stale-borrow src/stored_results.cpp:204:12 | borrow of block in keeper after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:226:12 | borrow of block in outer after an assignment of block
+finding stored_results view-escape stale-borrow src/stored_results.cpp:234:12 | borrow of block in outer after an assignment of block
+error stored_results src/stored_results.cpp:41 | quarantine: downcast downcast: planted::GivesView<planted::Mixed> -> planted::Mixed;
+error stored_results src/stored_results.cpp:100 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:108 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:116 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:124 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:132 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:140 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:148 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:156 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:164 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:172 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:180 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:188 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:196 | this use reads a borrow of mixed in keeper after an assignment of mixed.items
+error stored_results src/stored_results.cpp:204 | this use reads a borrow of block in keeper after an assignment of block
+error stored_results src/stored_results.cpp:226 | this use reads a borrow of block in outer after an assignment of block
+error stored_results src/stored_results.cpp:234 | this use reads a borrow of block in outer after an assignment of block

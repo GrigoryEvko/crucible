@@ -369,3 +369,13 @@ exit member_pointees pass
 compile own_parts src/own_parts.cpp
 flag own_parts -freflection
 exit own_parts pass
+
+# In the unit stored_results a member function stores the result of a second
+# function in a member, and no read of the object is stale: the block outlives the
+# keeper, a read comes before the change of the block, the second function gives a
+# count or an array of its own, and a local holder that takes only a count from the
+# block goes into a member.  The step of that local has the call as its condition,
+# and the call stores no borrow.
+compile stored_results src/stored_results.cpp
+flag stored_results -freflection
+exit stored_results pass

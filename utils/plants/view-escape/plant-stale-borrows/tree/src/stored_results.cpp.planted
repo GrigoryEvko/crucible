@@ -1,0 +1,237 @@
+// A member function stores the result of a second function that borrows its
+// parameter, so its object holds a borrow of the argument of the caller.  A read
+// of the object after an assignment of that argument is stale.  The second
+// function carries no mark: a getter of a class, a plain function, a chain of two,
+// a closure of the caller, a function that gives the borrow inside a struct, an
+// Option or a Result, and a store through a local, a move, a condition, a member
+// of the result and a structured binding.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Block {
+public:
+    View view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the block");
+
+private:
+    Items items_{};
+};
+
+struct Named {
+    View view{};
+    int count = 0;
+};
+
+enum class Refusal : unsigned char {
+    none_left,
+};
+
+template <class Self>
+class GivesView {
+public:
+    View view_of_items() const& noexcept { return static_cast<Self const&>(*this).items.view(); }
+    void view_of_items() const&& = delete("the items end with the object");
+};
+
+struct Mixed : GivesView<Mixed> {
+    Items items{};
+};
+
+struct Window {
+    explicit Window(Block const& block) noexcept : view{block.view()} {}
+    View view;
+};
+
+static View view_of(Block const& block) noexcept { return block.view(); }
+static View view_of_view(Block const& block) noexcept { return view_of(block); }
+static Named named_of(Block const& block) noexcept { return Named{block.view(), 1}; }
+static fc::Option<View> option_of(Block const& block) noexcept { return fc::Option<View>::some(block.view()); }
+static fc::Result<View, Refusal> result_of(Block const& block) noexcept { return block.view(); }
+
+class Keeper {
+public:
+    void keep_getter(Block const& block) noexcept { view_ = block.view(); }
+    void keep_function(Block const& block) noexcept { view_ = view_of(block); }
+    void keep_chain(Block const& block) noexcept { view_ = view_of_view(block); }
+    template <class Body>
+    void keep_closure(Block const& block, Body const& body) noexcept {
+        view_ = body(block);
+    }
+    void keep_struct(Block const& block) noexcept { named_ = named_of(block); }
+    void keep_option(Block const& block) noexcept { view_ = option_of(block).expect("a view"); }
+    void keep_result(Block const& block) noexcept { view_ = result_of(block).expect("a view"); }
+    void keep_local(Block const& block) noexcept {
+        View const view = view_of(block);
+        view_ = view;
+    }
+    void keep_move(Block const& block) noexcept {
+        View view = view_of(block);
+        view_ = std::move(view);
+    }
+    void keep_condition(Block const& block, bool is_first) noexcept { view_ = is_first ? view_of(block) : View{}; }
+    void keep_member(Block const& block) noexcept { view_ = named_of(block).view; }
+    void keep_binding(Block const& block) noexcept {
+        auto const [view, count] = named_of(block);
+        view_ = view;
+    }
+    void keep_mixin(Mixed const& mixed) noexcept { view_ = mixed.view_of_items(); }
+    void keep_object(Block const& block) noexcept { named_ = Named{Window{block}.view, 0}; }
+    unsigned long count() const noexcept { return view_.size() + named_.view.size(); }
+
+private:
+    View view_{};
+    Named named_{};
+};
+
+unsigned long store_of_a_getter() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_getter(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_function() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_function(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_chain() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_chain(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_closure() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_closure(block, [](Block const& lent) noexcept -> View { return lent.view(); });
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_struct() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_struct(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_an_option() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_option(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_result() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_result(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_through_a_local() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_local(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_through_a_move() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_move(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_through_a_condition() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_condition(block, true);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_member_of_the_result() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_member(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_through_a_binding() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_binding(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_mixin_getter() noexcept {
+    Keeper keeper{};
+    Mixed mixed{};
+    keeper.keep_mixin(mixed);
+    mixed.items = Items{};
+    return keeper.count();
+}
+
+unsigned long store_of_a_member_of_an_object() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep_object(block);
+    block = Block{};
+    return keeper.count();
+}
+
+class Outer {
+public:
+    void keep_in_a_member(Block const& block) noexcept { inner_.keep_getter(block); }
+    void keep_through_a_local(Block const& block) noexcept {
+        Keeper local{};
+        local.keep_getter(block);
+        inner_ = local;
+    }
+    unsigned long count() const noexcept { return inner_.count(); }
+
+private:
+    Keeper inner_{};
+};
+
+unsigned long store_in_a_member_holder() noexcept {
+    Outer outer{};
+    Block block{};
+    outer.keep_in_a_member(block);
+    block = Block{};
+    return outer.count();
+}
+
+unsigned long store_through_a_local_holder() noexcept {
+    Outer outer{};
+    Block block{};
+    outer.keep_through_a_local(block);
+    block = Block{};
+    return outer.count();
+}
+
+}  // namespace planted

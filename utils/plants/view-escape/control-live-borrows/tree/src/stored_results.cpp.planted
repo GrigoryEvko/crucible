@@ -1,0 +1,93 @@
+// A member function stores the result of a second function in a member, and no read
+// of the object is stale: the block outlives the keeper, a read comes before the
+// change of the block, the second function gives a count or an array of its own, and
+// a local holder takes only a count from the block.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Block {
+public:
+    View view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the block");
+    unsigned long count() const noexcept { return items_.view().size(); }
+    Items copy() const noexcept { return Items{}; }
+
+private:
+    Items items_{};
+};
+
+class Keeper {
+public:
+    void keep(Block const& block) noexcept { view_ = block.view(); }
+    void keep_count(Block const& block) noexcept { count_ = block.count(); }
+    void keep_copy(Block const& block) noexcept { items_ = block.copy(); }
+    unsigned long count() const noexcept { return view_.size() + count_ + items_.view().size(); }
+
+private:
+    View view_{};
+    unsigned long count_ = 0;
+    Items items_{};
+};
+
+unsigned long keeper_ends_first() noexcept {
+    Block const block{};
+    Keeper keeper{};
+    keeper.keep(block);
+    return keeper.count();
+}
+
+unsigned long read_before_the_change() noexcept {
+    Block block{};
+    Keeper keeper{};
+    keeper.keep(block);
+    unsigned long const count = keeper.count();
+    block = Block{};
+    return count;
+}
+
+unsigned long store_of_a_count() noexcept {
+    Block block{};
+    Keeper keeper{};
+    keeper.keep_count(block);
+    block = Block{};
+    return keeper.count();
+}
+
+unsigned long store_of_an_array() noexcept {
+    Block block{};
+    Keeper keeper{};
+    keeper.keep_copy(block);
+    block = Block{};
+    return keeper.count();
+}
+
+class Outer {
+public:
+    void keep_a_reader(Block const& block) noexcept {
+        Keeper local{};
+        local.keep_count(block);
+        inner_ = std::move(local);
+    }
+    unsigned long count() const noexcept { return inner_.count(); }
+
+private:
+    Keeper inner_{};
+};
+
+unsigned long store_of_a_local_that_keeps_no_borrow() noexcept {
+    Block block{};
+    Outer outer{};
+    outer.keep_a_reader(block);
+    block = Block{};
+    return outer.count();
+}
+
+}  // namespace planted

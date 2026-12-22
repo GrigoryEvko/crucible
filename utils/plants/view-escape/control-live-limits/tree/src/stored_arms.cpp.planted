@@ -1,0 +1,44 @@
+// A known limit of the stores of a borrow: an arm of match stores its payload in a
+// member of the object that it captures.  The payload borrows the parameter of
+// the member function, and the store is in the body of the arm.  So the effect of
+// the member function names no store, and the caller gets no loan of the block.
+// The read after the assignment of the block reads dead storage at run time.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Block {
+public:
+    fc::Option<View> view() const& noexcept { return fc::Option<View>::some(items_.view()); }
+    void view() const&& = delete("the items end with the block");
+
+private:
+    Items items_{};
+};
+
+class Keeper {
+public:
+    void keep(Block const& block) noexcept {
+        block.view().match([this](View view) noexcept { view_ = view; }, [] noexcept {});
+    }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    View view_{};
+};
+
+unsigned long store_in_an_arm_of_match() noexcept {
+    Keeper keeper{};
+    Block block{};
+    keeper.keep(block);
+    block = Block{};
+    return keeper.count();
+}
+
+}  // namespace planted
