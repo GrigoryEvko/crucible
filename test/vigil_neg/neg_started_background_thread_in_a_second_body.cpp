@@ -1,8 +1,8 @@
 // Negative-compile test.  This file must fail to compile.
 //
-// A StartedBackgroundThread holds the one Running handle of its thread, and
-// run_on_publish_stage of the holder waits on that handle.  Two threads that
-// post through one holder would share the handle, so the holder is not
+// A StartedBackgroundThread is the one owner of its thread, and
+// run_on_publish_stage of the holder waits for its job.  Two threads that post
+// through one holder would both act as that owner, so the holder is not
 // Shareable, and no body of a second thread captures a reference to it.
 
 #include <crucible/BackgroundThread.h>

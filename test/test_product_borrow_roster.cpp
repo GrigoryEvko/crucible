@@ -330,8 +330,7 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::BgGraphPublish", forms_of(through_rows),
               "The message of one built region on a channel of the pipeline.  Its BuiltRegion has a row of its own."},
     RosterRow{"crucible::StartedBackgroundThread", forms_of(through_rows),
-              "It holds the BackgroundThread, which has a row of its own, and its Running state, a class template "
-              "of the comment rows."},
+              "It holds the BackgroundThread, which has a row of its own, and no handle of it."},
     RosterRow{"crucible::Vigil::ReplayState", forms_of(through_rows),
               "It holds the CrucibleContext of the Vigil, which has a row of its own."},
     RosterRow{"crucible::KernelCache", forms_of(through_rows),

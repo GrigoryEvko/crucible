@@ -1102,13 +1102,6 @@ public:
     // call gives Foreground::Writing.
     using RegionMarksCall = ::fixy::CallRef<RegionMarks(PublishStage const&) noexcept>;
 
-    // The callback of a BackgroundThread that its holder gives no callback.
-    static void ignore_region_(MakeRegionCtx const&, PublishStage const&, PublishedRegion const&) noexcept {}
-
-    // The marks of a BackgroundThread that its holder gives no marks call: the
-    // holder has no foreground and holds no region.
-    [[nodiscard]] static RegionMarks read_no_marks_(PublishStage const&) noexcept { return RegionMarks{}; }
-
     // The parts of a BackgroundThread that its owner chooses: the callback of
     // each published region, or none, the marks call, or none, and the limits.
     // The two calls outlive the BackgroundThread (region_ready_).
@@ -1119,14 +1112,10 @@ public:
     };
 
 private:
-    // The call of ignore_region_ and the call of read_no_marks_.  Each has no
-    // object, so it cannot dangle.  region_ready_ and region_marks_ refer to
-    // them when the holder gives no call.
-    RegionReadyCall const ignore_regions_ = RegionReadyCall::of<&ignore_region_>();
-    RegionMarksCall const no_region_marks_ = RegionMarksCall::of<&read_no_marks_>();
-
     // The callback and the marks call, borrowed from the holder of this
-    // BackgroundThread.
+    // BackgroundThread.  For a holder that gives none, each names a constant of
+    // static storage (kIgnoreRegions and kNoRegionMarks of
+    // src/BackgroundThread.cpp), so no member of this object is borrowed here.
     //
     // The holder keeps each CallRef and its callable alive while the pipeline
     // thread runs.  stop() and the destructor join the pipeline thread, and
@@ -3161,6 +3150,9 @@ class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::tran
 public:
     using scope_type = Scope;
 
+    // The handle that the holder of a thread makes for one job
+    // (StartedBackgroundThread).
+    Running(BackgroundThreadKey const& /*key*/, BackgroundThread& thread) noexcept : Running{thread} {}
     Running(Running&& other) noexcept : thread_{other.thread_.take()} {}
     Running(Running const&) = delete("a BackgroundThread has one handle, and a copy would be a second one");
     Running& operator=(Running const&) = delete("a BackgroundThread has one handle, and an assignment would lose it");
@@ -3265,16 +3257,15 @@ auto with_background_thread(::foundation::effects::Alloc allocation, BackgroundT
 
 // The holder of a BackgroundThread whose pipeline runs for the whole life of the
 // holder.  The Vigil is its one user, and only the Vigil makes one.  The holder
-// keeps the one handle of its thread as its own member, and gives none, so no
-// handle of it leaves the holder.  It does not move, and no two threads share
-// it (not_shareable).  Its end joins the pipeline, so it is the last member of
-// its owner.
+// owns its thread, so it keeps no handle of it: a handle is a Ref of the thread,
+// and a member of the holder that names a different member of it can go stale.
+// The constructor makes the handles of the start and drops them, and
+// run_on_publish_stage makes a handle for one job.  No code outside the holder
+// gets one.  The holder does not move, and no two threads share it
+// (not_shareable).  Its end joins the pipeline, so it is the last member of its
+// owner.
 class[[= ::foundation::transfer::not_shareable{}]] StartedBackgroundThread final {
-    // The brand of the handle of the holder, which no code outside names.
-    struct HolderScope final {};
-
     BackgroundThread thread_;
-    BackgroundThread::Running<HolderScope> running_;
 
     friend class Vigil;
 
@@ -3285,12 +3276,6 @@ class[[= ::foundation::transfer::not_shareable{}]] StartedBackgroundThread final
                             BackgroundThread::TraceRingSide& ring_side, BackgroundThread::MetaLogSide& meta_log_side,
                             BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
                             BackgroundThread::PlanTarget const& target);
-
-    // The start of the constructor.
-    [[nodiscard]] static BackgroundThread::Running<HolderScope> start_(BackgroundThread& thread,
-                                                                       ::fixy::InitLoadCtx const& startup,
-                                                                       FoldableNumericsHash numerics,
-                                                                       BackgroundThread::PlanTarget const& target);
 
 public:
     StartedBackgroundThread(StartedBackgroundThread const&) =
@@ -3312,7 +3297,10 @@ public:
     template <typename Job>
         requires BackgroundThread::is_publish_stage_job_v<Job>
     auto run_on_publish_stage(Job&& job) & noexcept {
-        return running_.run_on_publish_stage(static_cast<Job&&>(job));
+        // The brand of the handle, which ends with this body.
+        struct JobScope final {};
+        BackgroundThread::Running<JobScope> running{BackgroundThreadKey{}, thread_};
+        return running.run_on_publish_stage(static_cast<Job&&>(job));
     }
 };
 

@@ -496,21 +496,38 @@ private:
     static void MakeRegionFn(Input&& in, BgSinkProducerHandle&& out, MakeRegionCtx const& ctx);
 };
 
-// ignore_regions_ and no_region_marks_ come before region_ready_ and
-// region_marks_ in the class, so each is built before the Ref of it.  The
-// region store holds one free slot for each region of the limits, and the
-// list of the keys of a sweep has room for each of them.  No
-// consumer of the ring runs at the construction, so the tail of the ring holds
-// still for the read of ring_base_.
+namespace {
+
+// The callback of a BackgroundThread that its holder gives no callback.
+void ignore_region(MakeRegionCtx const& /*ctx*/, BackgroundThread::PublishStage const& /*stage*/,
+                   BackgroundThread::PublishedRegion const& /*region*/) noexcept {}
+
+// The marks of a BackgroundThread that its holder gives no marks call: the
+// holder has no foreground and holds no region.
+[[nodiscard]] BackgroundThread::RegionMarks read_no_marks(BackgroundThread::PublishStage const& /*stage*/) noexcept {
+    return BackgroundThread::RegionMarks{};
+}
+
+// The calls of the two functions.  A function has no object, so neither call
+// can dangle.
+constexpr BackgroundThread::RegionReadyCall kIgnoreRegions = BackgroundThread::RegionReadyCall::of<&ignore_region>();
+constexpr BackgroundThread::RegionMarksCall kNoRegionMarks = BackgroundThread::RegionMarksCall::of<&read_no_marks>();
+
+}  // namespace
+
+// The region store holds one free slot for each region of the limits, and the
+// list of the keys of a sweep has room for each of them.  No consumer of the
+// ring runs at the construction, so the tail of the ring holds still for the
+// read of ring_base_.
 BackgroundThread::BackgroundThread(BackgroundThreadKey const& /*key*/, ::foundation::effects::Alloc allocation,
                                    TraceRingSide& ring_side, MetaLogSide& meta_log_side, Setup const& setup)
     : ring_{::fixy::erase_brand(::fixy::to(ring_side))},
       meta_log_{::fixy::erase_brand(::fixy::to(meta_log_side))},
       ring_base_{ring_side.with_owner([](TraceRing const& ring) noexcept { return ring.total_consumed(); })},
       region_ready_{::fixy::Option<::fixy::Ref<RegionReadyCall const>>{setup.on_region_ready}.value_or(
-          ::fixy::erase_brand(::fixy::to(ignore_regions_)))},
+          ::fixy::erase_brand(::fixy::to(kIgnoreRegions)))},
       region_marks_{::fixy::Option<::fixy::Ref<RegionMarksCall const>>{setup.region_marks}.value_or(
-          ::fixy::erase_brand(::fixy::to(no_region_marks_)))},
+          ::fixy::erase_brand(::fixy::to(kNoRegionMarks)))},
       scratch_retained_limit_{setup.limits.scratch_retained},
       region_store_{::foundation::core::mint_member_slot_map<RegionMemory, RegionStoreSlots, RegionStoreMember>(
           allocation, setup.limits.region_store)},
@@ -1530,22 +1547,19 @@ void BackgroundThread::stop_() {
     producer_claim_ = ::fixy::concurrent::CpuSetClaim::none();
 }
 
-BackgroundThread::Running<StartedBackgroundThread::HolderScope>
-StartedBackgroundThread::start_(BackgroundThread& thread, ::fixy::InitLoadCtx const& startup,
-                                FoldableNumericsHash numerics, BackgroundThread::PlanTarget const& target) {
-    BackgroundThread::Stopped<HolderScope> stopped{BackgroundThreadKey{}, thread};
-    stopped.set_numerics(numerics);
-    return std::move(stopped).start(startup, target);
-}
-
 StartedBackgroundThread::StartedBackgroundThread(::fixy::InitLoadCtx const& startup,
                                                  ::foundation::effects::Alloc allocation,
                                                  BackgroundThread::TraceRingSide& ring_side,
                                                  BackgroundThread::MetaLogSide& meta_log_side,
                                                  BackgroundThread::Setup const& setup, FoldableNumericsHash numerics,
                                                  BackgroundThread::PlanTarget const& target)
-    : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup},
-      running_{start_(thread_, startup, numerics, target)} {}
+    : thread_{BackgroundThreadKey{}, allocation, ring_side, meta_log_side, setup} {
+    // The brand of the two handles of the start, which end with this body.
+    struct StartScope final {};
+    BackgroundThread::Stopped<StartScope> stopped{BackgroundThreadKey{}, thread_};
+    stopped.set_numerics(numerics);
+    [[maybe_unused]] BackgroundThread::Running<StartScope> const running = std::move(stopped).start(startup, target);
+}
 
 void BackgroundThread::run_pipeline_(PipelineCtx const& ctx) noexcept {
     namespace perm = ::foundation::permissions;
