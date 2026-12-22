@@ -118,6 +118,19 @@ Cores of a run
     order, so slot 0, the measuring thread, gets the quietest core of the
     claim (the cores of a run of bench/bench_harness.h).
 
+    The load and the free of the BPF programs of a bench make objects that
+    the kernel frees later, and it calls back the CPU that made each one.
+    Such a call lands up to 0.4 s after the load, in the first rows of the
+    bench.  So the placement also names one more reserved core, the setup
+    core, in the variable SETUP_VARIABLE, and the harness loads and frees the
+    programs there (the senses of bench/bench_harness.h).  take_setup() gives
+    the role to the core of the worst share of steal that the claim does not
+    hold, so a core that is out of the claims takes it.  Of two cores of one
+    share, it takes the one in the L3 group of slot 0, then the higher number.
+    A run holds a shared lock on its setup core, and a claim takes exclusive
+    locks.  So several runs share a setup core, and no bench measures on one.
+    A claim of each reserved core has no setup core.
+
     claimed() takes the cores of one claim.  It reads the groups of the cores
     that share one L3 cache, from the cache of level 3 in sysfs
     (cpuN/cache/indexK/shared_cpu_list).  When sysfs gives no such cache for
@@ -265,7 +278,8 @@ Scale run
 
     scale_order() of assay.loop.bench_scale gives the CPUs: one thread on each
     core before a second one, one L3 group after the other, and the group of
-    cpu0 stays free.  This command runs on that group while a program runs.  A
+    cpu0 stays free.  This command runs on that group while a program runs, and
+    the highest CPU of the group is the setup core of the run.  A
     bench reads its CPUs from its affinity (the spread of a run of
     bench/bench_harness.h), and its arguments give the counts of its rows.  The
     command prints the steal of the run, its worst CPU and the steal of each
@@ -354,6 +368,8 @@ SYSTEMD_RUN = "/usr/bin/systemd-run"
 # holds the cores in the order of the claim (the cores of a run).
 ENV_PROGRAM = "/usr/bin/env"
 ORDER_VARIABLE = "CRUCIBLE_BENCH_CORE_ORDER"
+# The variable that names the core on which a bench loads and frees its BPF programs (the cores of a run).
+SETUP_VARIABLE = "CRUCIBLE_BENCH_SETUP_CORE"
 # The directory of the lock file of each core, relative to the main work tree (the cores of a run).
 CORE_LOCK_DIR = Path(".worktrees/.grun/bench-cores")
 # The reserved argument of include/fixy/os/Args.h that gives a bench the directory of the host profiles of the user,
@@ -511,10 +527,11 @@ class HeldClaim:
     The claim owns the descriptor of the lock of each of its cores, and close() frees each lock at the end of the
     claim.  take() locks a free core and runs its probe, and release() frees the lock of a core that leaves the claim.
     reserved holds the reserved cores of the host, record the record of the steal time, and clock the time of now in
-    seconds since the epoch.
+    seconds since the epoch.  setup is the setup core of the run, or None, and the claim holds its shared lock beside
+    the locks of its cores (take_setup()).
     """
 
-    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "taskset")
+    __slots__ = ("clock", "cpu_root", "directory", "locks", "probed", "record", "reserved", "setup", "taskset")
 
     def __init__(
         self,
@@ -534,11 +551,29 @@ class HeldClaim:
         self.clock = clock
         self.reserved = reserved
         self.taskset = taskset
+        self.setup: int | None = None
         self.locks: dict[int, int] = {}
 
     def hold(self, core: int, descriptor: int) -> None:
         """Keep the descriptor of the lock of a core that the claim took."""
         self.locks[core] = descriptor
+
+    def take_setup(self, order: tuple[int, ...], load: dict[int, CoreLoad]) -> None:
+        """Take the setup core of a claim on the cores of order, or none when no other reserved core is free of a claim
+        (the cores of a run).
+
+        The core of the worst share of steal comes first, then a core of the L3 group of slot 0, then the higher
+        number.  The lock is shared, so the runs of several claims can hold one setup core, and a claim, which takes
+        exclusive locks, cannot take it.  Complexity: linear in the reserved cores.
+        """
+        group = set(shared_cache_of(order[0], self.cpu_root))
+        others = (core for core in self.reserved if core not in order)
+        for core in sorted(others, key=lambda core: (rank_of(core, load)[:2], core in group, core), reverse=True):
+            descriptor = try_lock(self.directory, core, fcntl.LOCK_SH)
+            if descriptor is not None:
+                self.setup = core
+                self.hold(core, descriptor)
+                return
 
     def take(self, core: int) -> bool:
         """Lock a free core with no wait and run its probe, and tell whether the claim now holds it (the cores of a
@@ -575,8 +610,9 @@ class Placement:
     cores is empty when the bench runs with no pin, and else sorted.  prefix holds the words that start the program on
     the cores.  record is the record of the runs with steal time of the claim, or None for a placement of no claim (the
     steal time).  order holds the cores in the order of the claim, the quietest core first, and prefix gives it to the
-    program in ORDER_VARIABLE (the cores of a run).  claim holds the locks of the cores of a claim, which a change of
-    the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).
+    program in ORDER_VARIABLE (the cores of a run).  setup is the core on which the program loads and frees its BPF
+    programs, which prefix gives it in SETUP_VARIABLE, or None.  claim holds the locks of the cores of a claim, which a
+    change of the cores between two rounds takes and frees, or None for a placement of no claim (reranked()).
     """
 
     cores: tuple[int, ...]
@@ -584,6 +620,7 @@ class Placement:
     prefix: tuple[str, ...]
     record: Path | None = None
     order: tuple[int, ...] = ()
+    setup: int | None = None
     claim: HeldClaim | None = dataclasses.field(default=None, compare=False)
 
     def command(self, words: tuple[str, ...]) -> tuple[str, ...]:
@@ -866,17 +903,19 @@ def ranked_groups(groups: tuple[tuple[int, ...], ...], load: dict[int, CoreLoad]
     return tuple(sorted(ordered, key=group_key))
 
 
-def placement_on(cores: tuple[int, ...], reserved: Reserved, taskset: str) -> Placement:
+def placement_on(cores: tuple[int, ...], reserved: Reserved, taskset: str, setup: int | None = None) -> Placement:
     """Return the placement of each bench on cores of the reserved CPUs, in the slice of a partition.
 
-    cores holds the cores in the order of the claim.  The words of the placement set ORDER_VARIABLE to that order
-    before taskset (the cores of a run).
+    cores holds the cores in the order of the claim, and setup the setup core of the run, or None.  The words of the
+    placement set ORDER_VARIABLE to that order, and SETUP_VARIABLE to a setup core, before taskset (the cores of a
+    run).
     """
     held = tuple(sorted(cores))
     ordered = ",".join(str(core) for core in cores)
-    pin = (ENV_PROGRAM, f"{ORDER_VARIABLE}={ordered}", taskset, "-c", format_cpu_list(held))
+    named = () if setup is None else (f"{SETUP_VARIABLE}={setup}",)
+    pin = (ENV_PROGRAM, f"{ORDER_VARIABLE}={ordered}", *named, taskset, "-c", format_cpu_list(held))
     if reserved.source != "partition":
-        return Placement(held, reserved, pin, order=cores)
+        return Placement(held, reserved, pin, order=cores, setup=setup)
     scope = (
         "sudo",
         "-n",
@@ -889,7 +928,7 @@ def placement_on(cores: tuple[int, ...], reserved: Reserved, taskset: str) -> Pl
         f"--gid={os.getgid()}",
         "--",
     )
-    return Placement(held, reserved, (*scope, *pin), order=cores)
+    return Placement(held, reserved, (*scope, *pin), order=cores, setup=setup)
 
 
 def read_steal_ticks(core: int, stat_file: Path = STAT_FILE) -> int | None:
@@ -1333,15 +1372,16 @@ def note_runs(where: Placement, stolen: dict[int, float], wall_s: float) -> None
         record_run(where.record, core, stolen_ms, wall_s)
 
 
-def try_lock(directory: Path, core: int) -> int | None:
-    """Return the open descriptor of the lock file of a core with its exclusive lock of flock(2), or None when another
-    holder has it.
+def try_lock(directory: Path, core: int, kind: int = fcntl.LOCK_EX) -> int | None:
+    """Return the open descriptor of the lock file of a core with its lock of flock(2), or None when another holder
+    keeps it from the caller.
 
-    The caller closes the descriptor with os.close, and the close frees the lock (the cores of a run).
+    kind is LOCK_EX for a core of a claim, or LOCK_SH for a setup core.  The caller closes the descriptor with
+    os.close, and the close frees the lock (the cores of a run).
     """
     descriptor = os.open(directory / f"cpu{core}.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o644)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, kind | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(descriptor)
         return None
@@ -1603,7 +1643,9 @@ def claimed(
             for core, descriptor in held:
                 claim.hold(core, descriptor)
             try:
-                placed = placement_on(tuple(core for core, _ in held), reserved, taskset)
+                order = tuple(core for core, _ in held)
+                claim.take_setup(order, load)
+                placed = placement_on(order, reserved, taskset, claim.setup)
                 yield dataclasses.replace(placed, record=record, claim=claim)
             finally:
                 claim.close()
@@ -1687,7 +1729,7 @@ def moved(where: Placement, order: tuple[int, ...]) -> Placement:
     """Return the placement of a claim on the cores of a new order, with the record and the locks of the claim."""
     claim = where.claim
     taskset = claim.taskset if claim is not None else "taskset"
-    placed = placement_on(order, where.reserved, taskset)
+    placed = placement_on(order, where.reserved, taskset, where.setup)
     return dataclasses.replace(placed, record=where.record, claim=claim)
 
 
@@ -2019,13 +2061,14 @@ def announce(where: Placement) -> None:
     """Print the reservation and the cores of a claim, and warn when the results are noisy."""
     reserved = where.reserved
     listed = format_cpu_list(reserved.cpus)
+    loads = "" if where.setup is None else f", and cpu{where.setup} takes the load of the BPF programs"
     if reserved.source == "partition":
         log(
             f"reserved partition {reserved.slice_name} on cpus {listed}: the run takes the cpus {where.listed()} in "
-            "the slice, and the SMT sibling of each stays idle"
+            f"the slice, and the SMT sibling of each stays idle{loads}"
         )
     elif reserved.source == "isolated" and where.cores:
-        log(f"isolated cpus {listed}: the run takes the cpus {where.listed()}")
+        log(f"isolated cpus {listed}: the run takes the cpus {where.listed()}{loads}")
     elif reserved.cpus:
         warn(f"the reserved cpus {listed} hold no full SMT group: the SMT sibling of a core can run other work")
     if not where.cores:
@@ -2175,7 +2218,8 @@ def scale_placement(count: int, reserved: Reserved, cpu_root: Path = CPU_ROOT) -
     """Return the placement of a scale run of `count` threads on the CPUs that the host does not reserve, and the CPUs
     that stay free for the kernel and for this command (the scale run).
 
-    The CPUs come from the affinity of this process, less the reserved ones.
+    The CPUs come from the affinity of this process, less the reserved ones.  The highest CPU that stays free is the
+    setup core of the run (the cores of a run).
 
     Raises:
         BenchError: If taskset is not on PATH, or if the host has fewer CPUs than threads
@@ -2190,7 +2234,9 @@ def scale_placement(count: int, reserved: Reserved, cpu_root: Path = CPU_ROOT) -
         order = bench_scale.scale_order(count, usable, caches, siblings)
     except bench_scale.ScaleError as problem:
         raise BenchError(str(problem)) from None
-    return placement_on(order, Reserved(usable, "window"), taskset), bench_scale.housekeeping_cpus(caches, siblings)
+    kept_free = bench_scale.housekeeping_cpus(caches, siblings)
+    setup = max(kept_free.intersection(usable), default=None)
+    return placement_on(order, Reserved(usable, "window"), taskset, setup), kept_free
 
 
 @contextlib.contextmanager
@@ -3022,12 +3068,29 @@ def self_test() -> int:
             and probe_bound_ns() == 2e6,
         )
 
-        with claim(Settings("b", "p")), claim(Settings("b", "p")), claim(Settings("b", "p")), claim(Settings("b", "p")):
+        with (
+            claim(Settings("b", "p")) as one,
+            claim(Settings("b", "p")) as two,
+            claim(Settings("b", "p")) as three,
+        ):
+            expect(
+                "three claims of one core on four cores share the fourth one as their setup core, and the words of each "
+                f"placement name it: {one.setup} {two.setup} {three.setup}",
+                (one.cores, two.cores, three.cores) == ((220,), (222,), (224,))
+                and one.setup == two.setup == three.setup == 226
+                and f"{SETUP_VARIABLE}=226" in three.prefix
+                and three.prefix.index(ENV_PROGRAM) < three.prefix.index("-c"),
+            )
             try:
                 with claim(Settings("b", "p"), pause=stop_waiting):
-                    expect("a claim waits while another holder has each core", False)
+                    expect("a claim waits while other holders have each core, and takes no setup core", False)
             except Waited:
-                expect("a claim waits while another holder has each core", True)
+                expect("a claim waits while other holders have each core, and takes no setup core", True)
+        with claim(Settings("b", "p"), count=CoreCount(4)) as each:
+            expect(
+                "a claim of each reserved core has no setup core, and its words name none",
+                each.setup is None and not any(SETUP_VARIABLE in word for word in each.prefix),
+            )
         stat = Path(work, "stat")
         plant(stat, "cpu  9 0 9 9 0 0 0 7 0 0\ncpu220 1 2 3 4 5 6 7 8 0 0\ncpu222 1 2 3 4 5 6 7 x 0 0\n")
         expect(
@@ -3115,15 +3178,19 @@ def self_test() -> int:
         )
         with claim(Settings("b", "p")) as where:
             expect("a claim tries the core of a low share first", where.cores == (220,) and where.record == record)
-            with (
-                claim(Settings("b", "p")) as second,
-                claim(Settings("b", "p")) as third,
-                claim(Settings("b", "p")) as fourth,
-            ):
+            with claim(Settings("b", "p")) as second, claim(Settings("b", "p")) as third:
                 expect(
-                    "the cores of no run in the record come next, and the core of a raised share comes last",
-                    second.cores == (222,) and third.cores == (226,) and fourth.cores == (224,),
+                    "the cores of no run in the record come next, and the core of a raised share is the setup core of "
+                    f"each claim: {where.setup} {second.setup} {third.setup}",
+                    second.cores == (222,)
+                    and third.cores == (226,)
+                    and where.setup == second.setup == third.setup == 224,
                 )
+        with claim(Settings("b", "p"), count=CoreCount(4)) as each:
+            expect(
+                "a claim of each core puts the core of a raised share last",
+                each.order == (220, 222, 226, 224),
+            )
         noted = Path(work, "noted.txt")
         note_runs(Placement((226, 228), Reserved(), (), noted), stolen_ms_of({226: 5, 228: 1}, {226: 7, 228: 4}), 5.0)
         note_runs(Placement((226,), Reserved(), (), noted), stolen_ms_of({226: 7}, {226: 7}), 5.0)
@@ -3151,6 +3218,13 @@ def self_test() -> int:
             == [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " cpu232 0.000 ms 1.000 s"],
         )
         l3_cases(expect, plant, Path(work, "l3"), now)
+        scaled, kept_free = scale_placement(1, Reserved())
+        expect(
+            f"a scale run on this host takes a CPU that it keeps free as its setup core: {scaled.order} {scaled.setup}",
+            scaled.setup in kept_free
+            and scaled.setup not in scaled.order
+            and f"{SETUP_VARIABLE}={scaled.setup}" in scaled.prefix,
+        )
         expect("a build with no reply of the cache runs each bench with no capabilities", not uses_launcher(Path(work)))
         try:
             run(Path(work), parse([]), Settings("absent", DEFAULT_PRESET))
