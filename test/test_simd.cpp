@@ -351,21 +351,23 @@ static void test_masked_reduce_for_dim_hash_pattern() {
 }
 
 static void test_microarch_detection() {
-    // The compile-time flags describe the build target, and a debug
-    // build names no target at all, so all of them may legitimately be
-    // false.  They are printed and not asserted.
+    // The compile-time flags describe the build target, and a build at
+    // x86-64-v1 has none of them.  They are printed and not asserted.
     //
-    // The runtime probes describe the machine this is running on, and
-    // there at least one extension has to be present: the project's
-    // own baseline already requires more than the oldest of them.
+    // The runtime probes describe the machine this is running on.  The
+    // machine runs this unit, so it holds each feature of the level that
+    // the flags of the unit give.  A unit at v1 demands no feature, and a
+    // unit at v3 demands AVX2.
 #if defined(__x86_64__)
     using ::foundation::os::X86VectorExtension;
     ::foundation::os::X86FeatureWords const host = ::foundation::os::read_x86_feature_words();
     bool const runs_sse42 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::sse4_2);
     bool const runs_avx2 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::avx2);
     bool const runs_avx512 = ::foundation::os::runs_x86_vector_extension(host, X86VectorExtension::avx512f);
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         (runs_sse42 || runs_avx2 || runs_avx512) && "no SIMD ISA detected at runtime on x86-64");
+    bool const holds_level_of_unit =
+        ::foundation::os::first_missing_feature(host, ::foundation::os::x86_level_of_target())
+        == ::foundation::os::X86Feature::none;
+    CRUCIBLE_TEST_ASSERT(kTest, holds_level_of_unit);
 #else
     bool const runs_sse42 = false;
     bool const runs_avx2 = false;
