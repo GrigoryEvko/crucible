@@ -1918,7 +1918,7 @@ namespace detail {
 // its bound to the optimizer (HeapCount::raw), and the caller has tested it
 // for zero, so the check of the slot count folds away, and the layout comes
 // with no test (Layout::of_slots of foundation/alloc/Layout.h).  Only the
-// allocation reads a layout: the release takes none.  The function is not
+// allocation reads a layout: the release takes its bytes.  The function is not
 // forced inline, so a build with no optimization keeps one body for each
 // element type, and an optimized build inlines it and folds the check.
 // Complexity: O(1).
@@ -1931,16 +1931,14 @@ template <class T, std::size_t Align>
 
 // Ends each of the count elements of a HeapArray or of a MaskedArray at
 // first, from the last, and gives their storage back to the allocation door
-// with no layout (heap_release_storage_ of foundation/core/Heap.h).  The
-// allocator behind the door finds the size of the block from its own record
-// of the address.  The door calls the free of the C library, which reads the
-// header of its chunk, also for storage at an alignment above that of
-// max_align_t.  The allocator of the base keeps the same fact in the record
-// of the slab that holds the address, which names the size class of each of
-// its blocks (SlabMeta of foundation/alloc/Metadata.h), and its free reads
-// that record to give the block back to its slab.  So a size from the array
-// would save the allocator no work, and the release computes and tests no
-// layout.
+// with the bytes of its layout (heap_release_storage_ of
+// foundation/core/Heap.h).  The state of the array holds the count of a
+// HeapCount, so the bytes come from one multiply, and the release builds and
+// tests no layout.  The allocator of the base takes the size class of a block
+// from the bytes, and reads no record of the slab at the release.  A block of
+// more than 2 MiB lies outside each slab, so no such record names its size,
+// and the bytes alone tell the release that the block is a span
+// (foundation/alloc/Spans.h).
 //
 // The elements of a T that holds a secret (HoldsSecret of
 // foundation/core/Zeroize.h) first take the kept clear of zeroize_storage_,
@@ -1952,7 +1950,7 @@ template <class T, std::size_t Align>
 // an array reaches past its last element.  So the tail holds no byte of an
 // element, and no byte of a secret.  first is not null, and count is above
 // zero.  Complexity: O(count).
-template <class T>
+template <class T, std::size_t Align>
 constexpr void release_array_elements_(T* first, std::size_t count) noexcept {
     if constexpr (!std::is_trivially_destructible_v<T>) {
         for (std::size_t position = count; position != 0; --position) {
@@ -1962,7 +1960,8 @@ constexpr void release_array_elements_(T* first, std::size_t count) noexcept {
     if constexpr (::foundation::core::HoldsSecret<T>) {
         ::foundation::core::detail::zeroize_storage_(static_cast<void*>(first), count * sizeof(T));
     }
-    heap_release_storage_(static_cast<void*>(first));
+    heap_release_storage_(static_cast<void*>(first),
+                          ::foundation::alloc::bytes_of_slots<T, Align>(ElementCount{count}));
 }
 
 namespace owner {
@@ -1985,7 +1984,7 @@ struct HeapArrayState {
         return HeapArrayState{};
     }
 
-    // Ends the elements and gives the storage back with no layout
+    // Ends the elements and gives the storage back with its bytes
     // (release_array_elements_).  The test of null storage always inlines,
     // so the release of a state that a move or a take emptied folds to no
     // code in its caller, such as a move assignment into an emptied array.
@@ -1993,7 +1992,7 @@ struct HeapArrayState {
     // storage is above zero.
     CRUCIBLE_INLINE static constexpr void release(HeapArrayState const& state) noexcept {
         if (state.first != nullptr) {
-            release_array_elements_<T>(state.first, state.count);
+            release_array_elements_<T, Align>(state.first, state.count);
         }
     }
 };
@@ -2027,13 +2026,13 @@ struct MaskedArrayState {
         return state.mask + std::size_t{state.first != nullptr};
     }
 
-    // Ends the elements and gives the storage back with no layout
+    // Ends the elements and gives the storage back with its bytes
     // (release_array_elements_).  The test of null storage always inlines,
     // so the release of a state that a move or a take emptied folds to no
     // code in its caller.
     CRUCIBLE_INLINE static constexpr void release(MaskedArrayState const& state) noexcept {
         if (state.first != nullptr) {
-            release_array_elements_<T>(state.first, state.mask + 1);
+            release_array_elements_<T, Align>(state.first, state.mask + 1);
         }
     }
 };
@@ -2162,12 +2161,13 @@ public:
     FreshHeapElements& operator=(FreshHeapElements const&) = delete("fresh storage goes to one array");
     FreshHeapElements& operator=(FreshHeapElements&&) = delete("fresh storage goes to one array");
 
-    // Gives storage that no array took back to the allocation door, with no
-    // layout, as the release of an array does (release_array_elements_).  No
+    // Gives storage that no array took back to the allocation door, with its
+    // bytes, as the release of an array does (release_array_elements_).  No
     // element lives in such storage, so no byte of a secret does.
     CRUCIBLE_INLINE ~FreshHeapElements() {
         if (first_ != nullptr) {
-            detail::heap_release_storage_(static_cast<void*>(first_));
+            detail::heap_release_storage_(static_cast<void*>(first_),
+                                          ::foundation::alloc::bytes_of_slots<T, Align>(ElementCount{count_.raw()}));
         }
     }
 

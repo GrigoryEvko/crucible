@@ -29,6 +29,9 @@
 //                                  the count of a number or none, and of a
 //                                  constant
 //   BlockBytes<Align>              a SlotCount of bytes
+//   bytes_of_slots<T, Align>(count)
+//                                  the bytes of the layout of the slots of a
+//                                  raw count, for the release of an owner
 //
 //   kMaxBlockBytes                 the largest storage of a Layout, 1 TiB
 //   kMostLayoutObjects<T, Align>   the most objects of T that a layout at the
@@ -47,6 +50,11 @@
 //   class.value(), key(), row()    the number of the class, 1 to 64, its key
 //                                  of 0 to 63 and its row of 1 to 64
 //   slot_bytes(size_class)         the bytes of one slot of the class
+//   class_of_rounded_bytes(bytes)  the class of the bytes of a layout that
+//                                  are a whole count of its alignment, or
+//                                  none past 2 MiB
+//   rounded_bytes_of(layout)       the bytes of a layout, rounded up to a
+//                                  whole count of its alignment
 //   class_for(layout)              the smallest class whose slot holds the
 //                                  bytes and is a whole count of the
 //                                  alignment, or none past 2 MiB
@@ -119,12 +127,18 @@
 //     to 128 bytes:  (bytes + 15) >> 4
 //     above:         last = bytes - 1, top = the index of the highest bit of
 //                    last, class = (top - 5) * 4 + ((last >> (top - 2)) & 3) + 1
-//   class_for adds one compare of the alignment.  An alignment above 16 steps
-//   up at most three classes, because the last class of a doubling is a power
-//   of two, and that power is a whole count of each smaller power of two.  A
-//   constant layout folds its class at compile time.  Each compare of the
+//   A constant layout folds its class at compile time.  Each compare of the
 //   run-time path is one test, because -fharden-compares doubles a compound
 //   condition.
+//
+//   Bytes that are a whole count of the alignment give the class of the
+//   layout alone.  A slot of the class of such bytes is a whole count of the
+//   alignment too: the slots of a doubling lie at steps of a power of two.
+//   A smaller alignment divides that step.  A larger alignment leaves only
+//   counts of bytes that are slots themselves.  So class_for rounds the bytes
+//   up and takes their class, with no compare of the alignment.  A release
+//   takes the rounded bytes and no alignment (heap_release_storage_ of
+//   foundation/core/Heap.h).
 //
 //   The slab of a class:
 //     small   one unit of 64 KiB, classes 1 to 32 (slots to 8 KiB)
@@ -410,11 +424,27 @@ constexpr auto SlotCount<T, Align>::check(std::size_t raw) noexcept {
     return Checked::some(SlotCount{raw});
 }
 
+// The bytes of the layout of count slots of T at the alignment Align: the
+// bytes of the slots, rounded up to the alignment.  An owner that keeps the
+// raw word of its slot count gives them to its release
+// (heap_release_storage_ of foundation/core/Heap.h).  The count is the count
+// of a SlotCount<T, Align>, so no step wraps, and the function checks
+// nothing.  Complexity: O(1), one multiply and one round-up, which folds for
+// an alignment of T itself.
+template <class T, std::size_t Align>
+    requires SlotLayoutShape<T, Align>
+[[nodiscard]] constexpr ::foundation::core::ByteCount bytes_of_slots(::foundation::core::ElementCount count) noexcept {
+    if constexpr (sizeof(T) % Align == 0) {
+        return ::foundation::core::ByteCount{count.raw() * sizeof(T)};
+    } else {
+        return ::foundation::core::ByteCount{(count.raw() * sizeof(T) + (Align - 1)) & ~(Align - 1)};
+    }
+}
+
 template <class T, std::size_t Align>
 constexpr Layout Layout::of_slots(SlotCount<T, Align> count) noexcept {
     // At most kMostSlots slots round up below kMaxBlockBytes, so no step wraps.
-    std::size_t const bytes = (count.raw() * sizeof(T) + (Align - 1)) & ~(Align - 1);
-    return Layout{::foundation::core::ByteCount{bytes}, Alignment{Align}};
+    return Layout{bytes_of_slots<T, Align>(count.elements()), Alignment{Align}};
 }
 
 template <LayoutType T>
@@ -650,25 +680,31 @@ namespace detail {
 
 }  // namespace detail
 
+// The class of a layout whose bytes are a whole count of its alignment, from
+// the bytes alone (the size classes), or none past kLargestSlotBytes.  The
+// bytes are above zero.  An allocation and its release each call it with the
+// same bytes, so the two name one class.  The number of the formula lies in
+// 1 to 64, so the decode of check folds.  Complexity: O(1), two compares.
+[[nodiscard]] constexpr ::foundation::core::Option<SizeClass>
+class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
+    if (bytes.raw() > kLargestSlotBytes) return ::foundation::core::none;
+    return SizeClass::check(detail::class_of_bytes_(bytes.raw()));
+}
+
+// The bytes of the layout, rounded up to a whole count of its alignment.  The
+// facts of a layout hold the sum, so no step wraps.  Complexity: O(1).
+[[nodiscard]] constexpr ::foundation::core::ByteCount rounded_bytes_of(Layout layout) noexcept {
+    Alignment const alignment = layout.alignment();
+    return ::foundation::core::ByteCount{alignment.align_down(layout.bytes().raw() + alignment.low_mask())};
+}
+
 // The smallest class whose slot holds the bytes of the layout and is a whole
 // count of its alignment, or none for a layout past kLargestSlotBytes or for
-// an alignment past it (the size classes).  The number of the formula lies in
-// 1 to 64, so the decode of check folds.  Complexity: O(1), at most four
-// steps for an alignment above 16.
+// an alignment past it (the size classes).  A slot that holds the bytes at the
+// alignment holds the rounded bytes, so it is the class of these.
+// Complexity: O(1), two compares.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
-    std::size_t const bytes = layout.bytes().raw();
-    std::size_t const alignment = layout.alignment().value();
-    if (alignment <= kSlotStepBytes) {
-        if (bytes > kLargestSlotBytes) return ::foundation::core::none;
-        return SizeClass::check(detail::class_of_bytes_(bytes));
-    }
-    std::size_t const wanted = bytes < alignment ? alignment : bytes;
-    if (wanted > kLargestSlotBytes) return ::foundation::core::none;
-    std::uint8_t number = detail::class_of_bytes_(wanted);
-    while (detail::slot_bytes_of_(number) % alignment != 0) {
-        ++number;
-    }
-    return SizeClass::check(number);
+    return class_of_rounded_bytes(rounded_bytes_of(layout));
 }
 
 [[nodiscard]] constexpr SlabKind slab_kind_of(SizeClass size_class) noexcept {

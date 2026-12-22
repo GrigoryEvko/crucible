@@ -952,8 +952,8 @@ using BrandedColumn = fixy::BrandedView<std::uint32_t const, BrandedProbeBrand>;
 
 // The end of a HeapArray that the caller gives: the take of its two words,
 // the zero words in the source, and the test of the storage with a call of
-// the release door with no layout.  A word is trivially destructible, so
-// the release ends no element, and it builds and tests no layout.
+// the release door with the bytes of the count.  A word is trivially
+// destructible, so the release ends no element, and it tests no layout.
 [[gnu::used]] void heap_array_end(::foundation::core::HeapArray<std::uint64_t>& held) noexcept {
     ::foundation::core::HeapArray<std::uint64_t> const ended{std::move(held)};
 }
@@ -2703,12 +2703,18 @@ struct RawWindowStack final {
     return sum;
 }
 
+// Takes the address of a block and its bytes, and does nothing: a raw release
+// of an owner that keeps its count, as the sized free of C is.  The compiler
+// cannot see the body, so a call stays in the code of the caller.
+[[gnu::noipa]] void give_block(void* /*block*/, std::size_t /*bytes*/) noexcept {}
+
 // The raw end of an array of words: the take of the two words, the zero
-// words in the source, and the test of the storage with a call of free.
+// words in the source, and the test of the storage with a call of the sized
+// release.
 [[gnu::used]] void heap_array_end_raw(RawHeapWords& held) noexcept {
     RawHeapWords const taken = held;
     held = RawHeapWords{nullptr, 0};
-    if (taken.first != nullptr) __builtin_free(taken.first);
+    if (taken.first != nullptr) give_block(taken.first, taken.count * sizeof(std::uint64_t));
 }
 
 [[gnu::used]] bool bit_set_test_raw(std::uint64_t const* words, std::uint32_t position) noexcept {
@@ -2813,8 +2819,8 @@ struct RawOwnerWords final {
 // The storage of a block holds its bytes rounded up to the alignment, and
 // alignment - 1 bytes more (the storage of foundation/AlignedBytes.h), at
 // the alignment 64 of the family probe.  Each address goes to hold_block, so
-// the compiler keeps the two malloc and free pairs.  With no use of the
-// addresses, it removes each pair.
+// the compiler keeps the two mallocs.  Each release gives the bytes of the
+// allocation back with the address (give_block).
 [[gnu::used]] std::size_t aligned_bytes_mint_two_raw(std::size_t first_bytes, std::size_t second_bytes) noexcept {
     std::size_t const first_rounded = (first_bytes + 63) & ~std::size_t{63};
     std::size_t const second_rounded = (second_bytes + 63) & ~std::size_t{63};
@@ -2822,8 +2828,8 @@ struct RawOwnerWords final {
     void* const two = __builtin_malloc(second_rounded + 63);
     hold_block(one);
     hold_block(two);
-    __builtin_free(two);
-    __builtin_free(one);
+    give_block(two, second_rounded + 63);
+    give_block(one, first_rounded + 63);
     return first_bytes + second_bytes;
 }
 
@@ -2898,14 +2904,15 @@ struct RawByteWindow final {
 
 // The raw move assignment of a block: the source words, the zero words in the
 // source, the old target words, the new target words, and the release of the
-// old storage.  The release is a call that the compiler cannot see
-// (hold_block), so the raw form keeps its test and its call.
+// old storage with its bytes, the storage of the block above.  The release is
+// a call that the compiler cannot see (give_block), so the raw form keeps its
+// test and its call.
 [[gnu::used]] void aligned_bytes_option_move_raw(RawBlock& target, RawBlock& source) noexcept {
     RawBlock const taken = source;
     source = RawBlock{nullptr, 0};
     RawBlock const held = target;
     target = taken;
-    if (held.storage != nullptr) hold_block(held.storage);
+    if (held.storage != nullptr) give_block(held.storage, ((held.bytes + 63) & ~std::size_t{63}) + 63);
 }
 
 // The raw end of a block that the caller gives: the take of the words, the
@@ -2913,7 +2920,7 @@ struct RawByteWindow final {
 [[gnu::used]] void aligned_bytes_option_end_raw(RawBlock& held) noexcept {
     RawBlock const taken = held;
     held = RawBlock{nullptr, 0};
-    if (taken.storage != nullptr) hold_block(taken.storage);
+    if (taken.storage != nullptr) give_block(taken.storage, ((taken.bytes + 63) & ~std::size_t{63}) + 63);
 }
 
 [[gnu::used]] std::uint32_t box_read_raw(std::unique_ptr<Payload>& box) noexcept { return box->value; }

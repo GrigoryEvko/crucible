@@ -124,7 +124,20 @@ static_assert(std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Block>
 //    library, which takes a block from each thread.  No parameter names a
 //    thread, and no parameter is a layout.
 static_assert(std::is_same_v<decltype(&BlockState::release), void (*)(BlockState const&) noexcept>);
-static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_storage_), void (*)(void*) noexcept>);
+static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_storage_),
+                             void (*)(void*, ::foundation::core::ByteCount) noexcept>);
+
+// The bytes of the release are the bytes of the layout of the allocation, for
+// a count at a step of the alignment, one byte past it and one byte below it.
+template <std::size_t Align, std::size_t Bytes>
+inline constexpr bool releases_the_bytes_of_its_layout =
+    ::foundation::core::detail::owner::AlignedBytesState<Align>::storage_bytes_of({.storage = nullptr, .bytes = Bytes})
+    == ::foundation::alloc::Layout::of_slots(::foundation::alloc::BlockBytes<Align>::template constant<Bytes>())
+           .unaligned_storage()
+           .bytes();
+static_assert(releases_the_bytes_of_its_layout<1, 1> && releases_the_bytes_of_its_layout<16, 15>);
+static_assert(releases_the_bytes_of_its_layout<64, 64> && releases_the_bytes_of_its_layout<64, 65>);
+static_assert(releases_the_bytes_of_its_layout<4096, 4095> && releases_the_bytes_of_its_layout<2097152, 2097153>);
 
 // The mark gives the two blocks and an Option of a block Send, as the
 // statement by_arguments gives a HeapArray of the same bytes.

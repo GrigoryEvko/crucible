@@ -7,6 +7,9 @@
 // the 64 slots in order.  The check file of the header holds the same facts
 // at each bound of a class, at compile time.
 //
+// Bytes that are a whole count of the alignment have the class of the bytes
+// alone, so a release needs no alignment.
+//
 // The slot of an offset of foundation/alloc/Metadata.h gives the slot of a
 // division at each offset of a small slab and at each bound of each class.
 //
@@ -87,6 +90,24 @@ void test_each_alignment_has_its_class(TestRunnerCtx const& test) {
             }
         }
     }
+    CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
+}
+
+// Bytes that are a whole count of the alignment have the class of the bytes
+// alone, for each such count to 2 MiB at each alignment to 2 MiB.  So a
+// release that gives the rounded bytes and no alignment names the class of
+// the allocation.  An alignment of at most 16 bytes changes no class, so the
+// loop starts above it.  Complexity: O(2^17).
+void test_rounded_bytes_need_no_alignment(TestRunnerCtx const& test) {
+    std::size_t mismatches = 0;
+    std::size_t compared = 0;
+    for (std::size_t alignment = 32; alignment <= alloc::kLargestSlotBytes; alignment *= 2) {
+        for (std::size_t bytes = alignment; bytes <= alloc::kLargestSlotBytes; bytes += alignment) {
+            if (run_time_class(bytes, alignment) != run_time_class(bytes, 1)) ++mismatches;
+            ++compared;
+        }
+    }
+    CRUCIBLE_TEST_ASSERT(test, compared == 2 * (alloc::kLargestSlotBytes / 32) - 1);
     CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
 }
 
@@ -177,6 +198,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_each_size_has_its_class(test);
     test_each_alignment_has_its_class(test);
+    test_rounded_bytes_need_no_alignment(test);
     test_each_offset_has_its_slot(test);
     test_each_byte_decodes_to_its_class(test);
     return 0;

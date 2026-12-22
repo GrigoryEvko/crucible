@@ -9,8 +9,10 @@
 // artifact-symbols).
 // The allocator of the C library owns the state of the
 // heap, so the door issues no raw system call.  In a build with a sanitizer,
-// the file also holds the hook of the default options of the sanitizer, so
-// its allocator gives a null pointer as the allocator of the C library does.
+// each release body compares the bytes of the release with the bytes of the
+// allocation.  The file then also holds the hook of the default options of
+// the sanitizer, so its allocator gives a null pointer as the allocator of
+// the C library does.
 
 #include <foundation/core/Heap.h>
 
@@ -18,6 +20,18 @@
 #include <foundation/os/Poison.h>
 
 #include <cstddef>
+
+// The two reads of the allocator of a sanitizer that the release bodies call:
+// whether it owns a block, and the bytes that the allocation of the block
+// asked for.  AddressSanitizer and ThreadSanitizer share them.  Each
+// declaration is noexcept, because a function of the runtime throws no
+// exception.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+extern "C" {
+int __sanitizer_get_ownership(void const volatile* storage) noexcept;
+std::size_t __sanitizer_get_allocated_size(void const volatile* storage) noexcept;
+}
+#endif
 
 namespace foundation::core::detail {
 
@@ -68,6 +82,26 @@ constexpr std::size_t kMallocAlignment = 16;
     return __builtin_calloc(1, bytes);
 }
 
+// Compares the bytes of a release with the bytes of the allocation, which the
+// allocator of a sanitizer keeps for each block (the bytes of a release of
+// foundation/core/Heap.h).  Other bytes end the process.  A block that the
+// allocator does not own, such as one of a second release, passes to the free,
+// which gives the report of the sanitizer.  A build with no sanitizer compares
+// nothing, and the function is empty.  Complexity: O(1).
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+void compare_release_bytes_(void const* storage, std::size_t bytes) noexcept {
+    if (__sanitizer_get_ownership(storage) == 0) return;
+    std::size_t const taken = __sanitizer_get_allocated_size(storage);
+    if (taken != bytes) [[unlikely]] {
+        fatal("the allocation door got a block of {} bytes back with the count of {} bytes: an owner gives back the "
+              "bytes of the layout of its allocation",
+              taken, bytes);
+    }
+}
+#else
+[[gnu::always_inline]] inline void compare_release_bytes_(void const* /*storage*/, std::size_t /*bytes*/) noexcept {}
+#endif
+
 }  // namespace
 
 // Heap.h gives the declaration the attribute returns_nonnull.  GCC 16 at -O3
@@ -106,11 +140,17 @@ void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noex
     return take_zeroed_storage_(bytes, alignment);
 }
 
-void heap_release_(void* storage, ::foundation::alloc::Layout /*layout*/) noexcept { __builtin_free(storage); }
-
 // The free of the C library finds the size of the storage in its own record
-// of the block.
-void heap_release_storage_(void* storage) noexcept { __builtin_free(storage); }
+// of the block, so each release body gives it the storage alone.
+void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept {
+    compare_release_bytes_(storage, layout.bytes().raw());
+    __builtin_free(storage);
+}
+
+void heap_release_storage_(void* storage, ::foundation::core::ByteCount bytes) noexcept {
+    compare_release_bytes_(storage, bytes.raw());
+    __builtin_free(storage);
+}
 
 #if defined(__SANITIZE_ADDRESS__)
 

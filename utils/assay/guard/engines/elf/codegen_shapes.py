@@ -792,8 +792,9 @@ PROBES: tuple[Probe, ...] = (
     Probe(
         "heap_array_end",
         "the end of a HeapArray of words that the caller gives is the raw take of two words, the zero words in the "
-        "source, and the test of the storage with a call of the release door with no layout in place of the raw "
-        "free.  The release builds and tests no layout, so the family side adds no check and no fatal exit",
+        "source, and the test of the storage with a call of the release door in place of the raw sized release.  The "
+        "bytes come from the count with one shift on each side.  The release builds and tests no layout, so the family "
+        "side adds no check and no fatal exit",
         calls=("foundation::core::detail::heap_release_storage_",),
     ),
     Probe(
@@ -961,10 +962,10 @@ PROBES: tuple[Probe, ...] = (
     Probe(
         "aligned_bytes_mint_two",
         "two mints of a block and their ends are the round ups of the raw form, a call of the allocation door in "
-        "place of each malloc, and the test of the storage and a call of the release door with no layout in place "
-        "of each free.  The count of a block holds the facts of a layout, so no mint and no end checks it.  The raw "
-        "form gives each address to a function that the compiler cannot see, so it keeps its two malloc and free "
-        "pairs.  The mint, the constructor of the block and the take of its storage are always inline, so a caller "
+        "place of each malloc, and the test of the storage and a call of the release door in place of each raw "
+        "sized release.  The count of a block holds the facts of a layout, so no mint and no end checks it.  The raw "
+        "form gives each address to a function that the compiler cannot see, so it keeps its two mallocs and its two "
+        "releases.  The mint, the constructor of the block and the take of its storage are always inline, so a caller "
         "that keeps a function of two calls out of line, as the -O1 build does, makes no other call",
         branches=True,
         calls=(

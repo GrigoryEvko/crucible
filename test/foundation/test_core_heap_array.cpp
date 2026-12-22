@@ -388,7 +388,7 @@ struct[[= ::foundation::core::secret_payload{}]] SecretWord final {
 };
 
 // The end of a full, a moved-from and an empty array of a secret element
-// runs the clear and the release with no layout, one time for each storage:
+// runs the clear and the release with its bytes, one time for each storage:
 // AddressSanitizer reads a second release or a write past the storage, and
 // the leak check reads storage that no release gave back.
 void test_secret_elements_end() {

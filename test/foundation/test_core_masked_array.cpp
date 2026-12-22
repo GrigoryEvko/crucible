@@ -293,10 +293,9 @@ struct alignas(256) WideCounted {
 };
 
 // The end of an array of an over-aligned element ends each element, and
-// gives the storage back with no layout: the allocator finds the size of the
-// block from its own record of the address.  The sanitizer of the build
-// checks that the release matches the aligned take, and the counts check
-// that no element leaks.
+// gives the storage back with the bytes of its layout.  A build with a
+// sanitizer compares these bytes with the bytes of the aligned take, and the
+// counts check that no element leaks.
 void test_over_aligned_elements_end() {
     static_assert(alignof(WideCounted) == 256 && sizeof(WideCounted) == 256);
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;

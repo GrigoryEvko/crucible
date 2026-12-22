@@ -60,9 +60,10 @@
 //   first address at the alignment in that storage.  So the two mints share
 //   one release, and the zeroed door needs no aligned form.  The state holds
 //   the storage and the count, and the type gives the alignment.  The release
-//   gives the storage to heap_release_storage_ of foundation/core/Heap.h,
-//   which takes no layout, so the release of a block builds no layout from
-//   the count of its state and tests nothing but the storage.
+//   gives the storage and its bytes to heap_release_storage_ of
+//   foundation/core/Heap.h.  The bytes come from the count of the state with
+//   one round-up, so the release of a block builds no layout and tests
+//   nothing but the storage.
 //
 // A block owns its bytes alone.  A move gives them to the target and leaves
 // the source empty, and the destructor gives them back to the allocation
@@ -286,12 +287,20 @@ struct AlignedBytesState {
         return AlignedBytesState{static_cast<std::uint8_t*>(taken), bytes.raw()};
     }
 
-    // Gives the storage back to the release door that takes no layout (the
+    // The bytes of the storage of the block: the bytes of its unaligned
+    // storage (Layout::unaligned_storage of foundation/alloc/Layout.h).  The
+    // state holds the count of a BlockBytes, so no step wraps.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr ByteCount storage_bytes_of(AlignedBytesState const& state) noexcept {
+        ByteCount const rounded = ::foundation::alloc::bytes_of_slots<std::uint8_t, Align>(ElementCount{state.bytes});
+        return ByteCount{rounded.raw() + (Align - 1)};
+    }
+
+    // Gives the storage and its bytes back to the release door (the
     // storage), so the release builds no layout and tests no count.  The
     // emptied state holds no storage, and its release gives nothing back.
     CRUCIBLE_INLINE static constexpr void release(AlignedBytesState const& state) noexcept {
         if (state.storage != nullptr) {
-            heap_release_storage_(state.storage);
+            heap_release_storage_(state.storage, storage_bytes_of(state));
         }
     }
 };

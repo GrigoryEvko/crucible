@@ -47,12 +47,25 @@ namespace detail {
 [[= ::foundation::core::free_door{}]] void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept;
 
 // Gives back the storage that heap_allocate_ or heap_allocate_zeroed_ gave,
-// for an owner whose state holds no layout, such as a block of bytes whose
-// count holds the facts of a layout only in its type.  The allocator finds the
-// size of the storage itself, so the owner builds no layout at its release.
+// for an owner whose state holds the raw word of its count, such as an array.
+// bytes are the bytes of the layout of the allocation, rounded up to its
+// alignment.  Such bytes give the size class of the layout alone, and the
+// door needs no alignment (the size classes of foundation/alloc/Layout.h).
+// So the owner builds no layout at its release, and it tests nothing.
 // storage must not be null.  The door carries the mark free_door, as
 // heap_release_ does.
-[[= ::foundation::core::free_door{}]] void heap_release_storage_(void* storage) noexcept;
+//
+// The bytes come from the state of the owner, which no other code writes, so
+// a build with no sanitizer does not compare them with a record of the
+// allocator.  Wrong bytes would name another size class or another kind of
+// block.  The free of the C library reads no count.  The allocator of the
+// base would put the block into the bin of the wrong class, and a later owner
+// of that class could write past its slot into the next block.  A build with
+// AddressSanitizer or ThreadSanitizer compares the bytes with the size of the
+// allocation, and different bytes end the process
+// (src/foundation/os/Heap.cpp).
+[[= ::foundation::core::free_door{}]] void heap_release_storage_(void* storage,
+                                                                 ::foundation::core::ByteCount bytes) noexcept;
 
 // Gives back the storage of objects of T, as heap_release_ does.  When T
 // holds a secret (HoldsSecret of foundation/core/Zeroize.h), each byte of the

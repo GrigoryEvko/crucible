@@ -118,11 +118,42 @@ void test_exhausted_memory_aborts(TestRunnerCtx const& test) {
     require_death(test, zeroed, TextView{"the allocator gave no storage for 2147483648 bytes at the alignment 16"});
 }
 
+// A release with other bytes than the bytes of the allocation ends the
+// process in a build with a sanitizer, at each of the two release doors.  The
+// right bytes pass.  A build with no sanitizer compares nothing, so the wrong
+// releases run only in a build that refuses them.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+void take_and_give_bytes(alloc::Layout layout, ByteCount bytes) noexcept {
+    using namespace ::foundation::core::detail;
+    heap_release_storage_(heap_allocate_(layout), bytes);
+}
+
+void take_and_give_layout(alloc::Layout layout, alloc::Layout given) noexcept {
+    using namespace ::foundation::core::detail;
+    heap_release_(heap_allocate_(layout), given);
+}
+
+void test_wrong_release_bytes_abort(TestRunnerCtx const& test) {
+    constexpr alloc::Layout wide = alloc::Layout::of_bytes<4096, 64>();
+    take_and_give_bytes(wide, wide.bytes());
+    take_and_give_layout(wide, wide);
+    expect_dies(
+        test, [] noexcept { take_and_give_bytes(wide, ByteCount{4095}); },
+        TextView{"the allocation door got a block of 4096 bytes back with the count of 4095 bytes"});
+    expect_dies(
+        test, [] noexcept { take_and_give_layout(wide, alloc::Layout::of_bytes<4160, 64>()); },
+        TextView{"the allocation door got a block of 4096 bytes back with the count of 4160 bytes"});
+}
+#else
+void test_wrong_release_bytes_abort(TestRunnerCtx const& /*test*/) {}
+#endif
+
 }  // namespace
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_bad_requests_give_errors(test);
+    test_wrong_release_bytes_abort(test);
     test_zeroed_door_refuses_a_large_alignment(test);
     test_exhausted_memory_aborts(test);
     return 0;
