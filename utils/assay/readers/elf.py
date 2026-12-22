@@ -220,11 +220,12 @@ PT_INTERP = 3
 PT_TLS = 7
 # The segments of the GNU extensions (the properties).  PT_GNU_STACK gives the permissions of the stack.  The loader
 # makes the part of PT_GNU_RELRO read-only after the relocations.  PT_GNU_PROPERTY holds the program properties.
-# PF_X is the bit of p_flags that makes a segment executable.
+# PF_X is the bit of p_flags that makes a segment executable, and PF_W the bit that makes it writable.
 PT_GNU_STACK = 0x6474E551
 PT_GNU_RELRO = 0x6474E552
 PT_GNU_PROPERTY = 0x6474E553
 PF_X = 0x1
+PF_W = 0x2
 # The note of the program properties, its name, and the multiple of 8 at which each of its parts starts in ELF64
 # (the properties).
 NT_GNU_PROPERTY_TYPE_0 = 5

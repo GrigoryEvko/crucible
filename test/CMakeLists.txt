@@ -6474,6 +6474,7 @@ add_subdirectory(foundation)
 add_subdirectory(fixy)
 add_subdirectory(session_oracle)
 add_subdirectory(ct)
+add_subdirectory(order_proof)
 add_subdirectory(layer)
 add_subdirectory(shape)
 
