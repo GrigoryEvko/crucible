@@ -2850,16 +2850,20 @@ foundation_neg_compile_test(neg_thread_local_ref_value_of_sixteen_bytes
   "template constraint failure for .template<class Tag, class T>  requires"
   "sizeof \\(T\\) <= foundation::thread_local_cell_bytes \\[with T = thread_local_ref_size_fixture::SixteenBytes\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_thread_local_ref_value_not_trivially_copyable
-  "template constraint failure for .template<class Tag, class T>  requires"
-  "is_trivially_copyable_v<T> \\[with T = thread_local_ref_copy_fixture::CountsCopies\\]. evaluated to .false.")
-# A cell starts as zero bytes, so the handle refuses a value whose T{} is not
-# zero bytes: a pointer to a member in a member or in a base.
+  "satisfaction of .CopyElement<T>. \\[with T = thread_local_ref_copy_fixture::CountsCopies\\]"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::not_byte_copy\\]. evaluated to .false.")
+# A cell of a thread lives longer than each borrow, so the handle refuses a
+# value that holds an address: a pointer to an object, and a pointer to a member
+# in a member or in a base, whose T{} is not zero bytes either.
+foundation_neg_compile_test(neg_thread_local_ref_value_holds_pointer
+  "satisfaction of .CopyElement<T>. \\[with T = const int\\*\\]"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_thread_local_ref_value_holds_member_pointer
-  "template constraint failure for .template<class Tag, class T>  requires"
-  "is_default_value_zero_bytes\\(.*\\[with T = thread_local_ref_member_fixture::HoldsMemberPointer\\]. evaluated to .false.")
+  "satisfaction of .CopyElement<T>. \\[with T = thread_local_ref_member_fixture::HoldsMemberPointer\\]"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_thread_local_ref_value_base_holds_member_pointer
-  "template constraint failure for .template<class Tag, class T>  requires"
-  "is_default_value_zero_bytes\\(.*\\[with T = thread_local_ref_base_fixture::DerivesMemberPointer\\]. evaluated to .false.")
+  "satisfaction of .CopyElement<T>. \\[with T = thread_local_ref_base_fixture::DerivesMemberPointer\\]"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
 
 # ── The Report family: texts, reports and the fatal exit ─────────────
 #
@@ -7399,7 +7403,7 @@ foundation_neg_compile_test(neg_core_small_list_copied
   "a copy of a SmallList past its inline slots allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_small_list_owner_element
   "no matching function for call to .mint_small_list<foundation::core::Box<int>, 2>"
-  "the expression .is_trivially_copyable_v<T> \\[with T = foundation::core::Box<int>\\]. evaluated to .false.")
+  "is_byte_copy_or_borrow_\\(foundation::core::CopyKind\\)\\(Kind\\) \\[with Kind = foundation::core::CopyKind::not_byte_copy\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_small_list_no_inline_slot
   "no matching function for call to .mint_small_list<int, 0>"
   "required for the satisfaction of .SmallListInline<T, Inline>. \\[with T = int; Inline = 0\\]")

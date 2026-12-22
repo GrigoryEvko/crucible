@@ -5866,8 +5866,13 @@ fixy_neg_compile_test(neg_sole_writer_proof_many_writers
 # owns anything leaks once per slot per lap.
 fixy_neg_compile_test(neg_ring_value_owns_a_resource
   "template constraint failure"
-  "constraints not satisfied"
-  "satisfaction of .RingValue<T>.")
+  "satisfaction of .RingValue<T>. \\[with T = <unnamed>::Owns\\]"
+  "is_cell_kind_.*\\[with Kind = foundation::core::CopyKind::not_byte_copy.*\\]. evaluated to .false.")
+# A push copies each byte of a value, so a value with a byte that has no name
+# has no ring.
+fixy_neg_compile_test(neg_ring_value_with_a_gap
+  "satisfaction of .RingValue<T>. \\[with T = <unnamed>::WithGap\\]"
+  "is_cell_kind_.*\\[with Kind = foundation::core::CopyKind::padded.*\\]. evaluated to .false.")
 
 # ── The permissioned channels ─────────────────────────────────────────
 #
@@ -7774,6 +7779,11 @@ fixy_neg_compile_test(neg_atomic_snapshot_load_no_div
 fixy_neg_compile_test(neg_atomic_snapshot_publish_without_proof
   "no matching function for call to .fixy::concurrent::AtomicSnapshot<long unsigned int, foundation::SoleWriterProof<SnapshotOwner, PublishRole> >::publish\\(uint64_t\\)."
   "candidate expects 2 arguments, 1 provided")
+# A reader copies the payload with no tie to the object of an address in it, so
+# a payload that holds a pointer has no snapshot.
+fixy_neg_compile_test(neg_atomic_snapshot_of_a_pointer
+  "satisfaction of .SnapshotValue<T>. \\[with T = const long unsigned int\\*\\]"
+  "CopyKind::byte_copy \\[with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
 # A snapshot is Shareable: its const doors only read.  The one door that
 # writes is no const member, so a reference to const gives no publish.
 fixy_neg_compile_test(neg_atomic_snapshot_publish_through_const_reference

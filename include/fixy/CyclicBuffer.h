@@ -246,7 +246,9 @@ private:
     // through a second name.  No body of a door of a held ring reaches the ring,
     // and a held ring does not copy, so that code finds no open door of the
     // ring.  An element that is trivially copyable starts in a local object,
-    // whose bytes go into the slot.
+    // whose bytes go into the slot.  The local ends in this call, so the slot is
+    // the one holder of the element, and the element can hold an address or a
+    // byte with no name.
     [[nodiscard]] T& fresh_slot_() noexcept {
         T* const slot = __builtin_addressof(slot_at_(claim_slot_()));
         if constexpr (std::is_trivially_copyable_v<T>) {

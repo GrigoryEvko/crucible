@@ -35,6 +35,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/CopyElement.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -44,11 +45,28 @@
 
 namespace foundation::core {
 
-// The value of a plain cell of a ring: an object that a memcpy copies, not
-// const and not volatile.
+namespace detail {
+
+// The test of a cell value, from its kind and from the fact that it is a
+// signal.  It is one expression, so the refusal of a ring names the kind.
+[[nodiscard]] consteval bool is_cell_kind_(CopyKind kind, bool is_signal) {
+    return is_signal || is_byte_copy_or_borrow_(kind);
+}
+template <CopyKind Kind, bool IsSignal>
+concept IsCellKind = is_cell_kind_(Kind, IsSignal);
+
+}  // namespace detail
+
+// The value of a plain cell of a ring: an element that the ring copies as
+// bytes (detail::ByteCopyElement of foundation/core/CopyElement.h).  The value
+// can hold an address, such as the word of a Box, because a ring hands each
+// value on: the push that stores a cell gives the value up, and one pop takes
+// it.  So the copy in the cell is the one holder between the two, and the ring
+// makes no second holder of the address.  The value can also be a signal, an
+// empty class that carries no byte (detail::SignalElement): the ring moves its
+// index and copies no byte of the signal.
 template <class T>
-concept RingCellValue = std::is_trivially_copyable_v<T> && std::is_object_v<T> && !std::is_array_v<T>
-                     && !std::is_const_v<T> && !std::is_volatile_v<T>;
+concept RingCellValue = detail::IsCellKind<copy_kind_v<T>, detail::SignalElement<T>> && !std::is_array_v<T>;
 
 // One plain cell of a ring, beside the turn word that orders it.
 template <RingCellValue T>
@@ -96,6 +114,7 @@ public:
     void store_run(Index<Capacity> first, View<T const> items) noexcept {
         std::size_t const count = items.size();
         CRUCIBLE_PRE(count <= Capacity);
+        if constexpr (detail::SignalElement<T>) return;
         std::size_t const room = room_to_end_(first);
         std::size_t const head = room < count ? room : count;
         std::size_t const tail = count - head;
@@ -111,6 +130,7 @@ public:
     void load_run(Index<Capacity> first, View<T> out) const noexcept {
         std::size_t const count = out.size();
         CRUCIBLE_PRE(count <= Capacity);
+        if constexpr (detail::SignalElement<T>) return;
         std::size_t const room = room_to_end_(first);
         std::size_t const head = room < count ? room : count;
         std::size_t const tail = count - head;

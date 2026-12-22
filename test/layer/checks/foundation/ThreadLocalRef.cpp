@@ -76,7 +76,7 @@ static_assert(sizeof(detail::ThreadLocalTable) == thread_local_cell_count * thre
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[walk-value-cell]: the walk of a value of a cell reads raw pointers and pointers to members")
 
 // A cell starts as zero bytes, so a value whose T{} is not zero bytes has no
-// cell: a pointer to a member at each depth of the walk.  A null pointer to a
+// cell: a pointer to a member at each depth of the value.  A null pointer to a
 // data member is all ones on the Itanium ABI.
 struct Holder {
     int field;
@@ -98,11 +98,12 @@ static_assert(!NamesACell<NestsMemberPointer>);
 static_assert(!NamesACell<NestsMemberPointerArray>);
 static_assert(!NamesACell<HoldsMemberPointer const>);
 
-// The null pointer is zero bytes, so a raw pointer has a cell.
+// A cell of a thread lives longer than each borrow, so a raw pointer has no
+// cell, alone and in a member.  A pointer to code has none either.
 struct HoldsPointer {
     Holder const* holder;
 };
-static_assert(NamesACell<HoldsPointer> && NamesACell<Holder const*>);
+static_assert(!NamesACell<HoldsPointer> && !NamesACell<Holder const*> && !NamesACell<void (*)()>);
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

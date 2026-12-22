@@ -94,10 +94,13 @@
 
 namespace foundation::core {
 
-// The element of a SmallList (the element).
+// The element of a SmallList (the element).  The list copies its elements as
+// bytes, and an element can hold an address (detail::ByteCopyElement of
+// foundation/core/CopyElement.h): a growth and a move of the list move the
+// elements to other storage, and the old storage then holds no element, so the
+// list makes no second holder of the address.
 template <class T>
-concept SmallListElement =
-    OwnedElement<T> && std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T> && alignof(T) <= 8;
+concept SmallListElement = OwnedElement<T> && detail::ByteCopyElement<T> && alignof(T) <= 8;
 
 // A count of inline elements: not zero, and not past the largest View.
 template <class T, std::size_t Inline>

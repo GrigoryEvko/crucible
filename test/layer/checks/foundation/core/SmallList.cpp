@@ -53,6 +53,13 @@ static_assert(OwnerState<owner::SmallListState<int, 4>>
 static_assert(SmallListElement<int> && SmallListElement<Id<OpTag, std::uint32_t>> && !SmallListElement<Index<8>>);
 static_assert(!SmallListElement<CountedCopy> && !SmallListElement<Wide> && !SmallListElement<int const>);
 static_assert(!SmallListElement<Box<int>> && !SmallListElement<SmallList<int, 4>>);
+// An element with an address passes, because the list is the one owner of its
+// elements and only moves.  An element with a gap does not pass.
+struct WithGap {
+    std::uint8_t tag = 0;
+    std::uint32_t word = 0;
+};
+static_assert(SmallListElement<int*> && !SmallListElement<WithGap>);
 static_assert(SmallListInline<int, 1> && !SmallListInline<int, 0>);
 
 // An append takes the allocation capability first.  A list gives no View, no

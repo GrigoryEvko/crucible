@@ -83,8 +83,8 @@ namespace fixy::concurrent {
 // swap.
 
 template <typename T>
-concept SnapshotValue = std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T> && sizeof(T) <= 256
-                     && sizeof(T) > 0 && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
+concept SnapshotValue = ::foundation::core::CopyElement<T> && sizeof(T) <= 256 && sizeof(T) > 0
+                     && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
 
 // The writer of a snapshot: the proof of the one writer, which only its owner
 // makes (foundation/SoleWriterProof.h).

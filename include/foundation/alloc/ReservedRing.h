@@ -229,7 +229,7 @@ private:
     CRUCIBLE_INLINE void construct_(std::uint64_t slot, core::View<T const> part) noexcept {
         std::uint8_t* at = first_ + slot * sizeof(T);
         for (T const& record : part) {
-            if constexpr (std::is_trivially_copyable_v<T>) {
+            if constexpr (core::CopyElement<T>) {
                 detail::copy_in_pieces_<sizeof(T)>(at,
                                                    static_cast<std::uint8_t const*>(static_cast<void const*>(&record)));
             } else {

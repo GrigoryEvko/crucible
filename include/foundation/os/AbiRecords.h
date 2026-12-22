@@ -35,8 +35,7 @@ namespace foundation::os {
 
 // The record of type Record at offset in bytes, or no value when the record
 // does not lie inside bytes.
-template <class Record>
-    requires(__is_trivially_copyable(Record))
+template <::foundation::core::CopyElement Record>
 [[nodiscard]] ::foundation::core::Option<Record> read_record(::foundation::core::View<std::uint8_t const> bytes,
                                                              std::uint64_t offset) noexcept {
     if (offset > bytes.size() || bytes.size() - offset < sizeof(Record)) return ::foundation::core::none;

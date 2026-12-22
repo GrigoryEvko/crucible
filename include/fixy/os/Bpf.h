@@ -84,7 +84,7 @@ struct UntypedEntry final {};
 // whose each bit pattern is a value, so a copy from the kernel gives a value
 // of the type.
 template <class T>
-concept MapEntry = !std::is_same_v<T, UntypedEntry> && std::is_trivially_copyable_v<T>
+concept MapEntry = !std::is_same_v<T, UntypedEntry> && ::foundation::core::CopyElement<T>
                 && ::foundation::core::BitValid<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
 
 // The map types of the door: enum bpf_map_type of the kernel.

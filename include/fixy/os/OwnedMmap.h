@@ -601,7 +601,7 @@ using MappingOffset = ::foundation::core::Quantity<::foundation::core::unit::Byt
 // record (BitValid), because the other writer is no code of the program.
 template <typename T>
 concept SharedRecord =
-    std::is_class_v<T> && std::is_trivially_copyable_v<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+    std::is_class_v<T> && ::foundation::core::CopyElement<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
     && ::foundation::core::BitValid<T> && (sizeof(T) % sizeof(std::uint64_t) == 0)
     && (alignof(T) % alignof(std::uint64_t) == 0) && (sizeof(T) <= 256);
 

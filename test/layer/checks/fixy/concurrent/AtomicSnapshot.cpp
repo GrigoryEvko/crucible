@@ -36,13 +36,13 @@ using CheckedSnapshot = SnapshotOf<std::uint64_t>;
 struct[[= transfer::not_sendable{}]] StaysOnItsThread {
     long word = 0;
 };
-// A payload that copies by bytes and holds a pointer to code.
+// A class that holds a pointer to code.
 template <class Held>
 struct Wraps {
     Held held;
 };
 using HoldsCall = Wraps<void (*)() noexcept>;
-// A payload that copies by bytes and holds a pointer to an object.
+// A class that holds a pointer to an object.
 using HoldsPointer = Wraps<int const*>;
 struct HoldsView {
     core::View<int const> view{};
@@ -75,23 +75,15 @@ static_assert(core::detail::type_parts_v<CheckedSnapshot>.is_storage_owner
               && core::detail::type_parts_v<CheckedSnapshot>.states_cell
               && !core::detail::type_parts_v<CheckedSnapshot>.holds_bytes);
 static_assert(core::HoldsNoBorrow<CheckedSnapshot> && core::ArenaKeeps<CheckedSnapshot, SnapshotCheckFamily>);
-// A pointer in the payload is a borrow for the result of a door.  A pointer to
-// code is no borrow that an arena refuses.
-static_assert(!core::HoldsNoBorrow<SnapshotOf<HoldsCall>> && !core::HoldsNoBorrow<HoldsCall>
-              && core::ArenaKeeps<SnapshotOf<HoldsCall>, SnapshotCheckFamily>);
-// A pointer to an object in the payload: the snapshot holds a borrow, an arena
-// keeps no such snapshot, and two threads do not use it at the same time,
-// because it hands the pointer from one thread to another.
-static_assert(SnapshotValue<HoldsPointer> && !core::HoldsNoBorrow<SnapshotOf<HoldsPointer>>
-              && !core::ArenaKeeps<SnapshotOf<HoldsPointer>, SnapshotCheckFamily>);
-static_assert(!transfer::Synchronized<SnapshotOf<HoldsPointer>> && !transfer::Sendable<SnapshotOf<HoldsPointer>>
-              && !transfer::Shareable<SnapshotOf<HoldsPointer>>);
+// A reader takes a copy of the payload that no tie binds to the object of an
+// address.  So no payload holds an address: a pointer to an object, a pointer
+// to code, and the owner word of a Box.
+static_assert(!SnapshotValue<HoldsPointer> && !SnapshotValue<HoldsCall>
+              && !SnapshotValue<core::BoxCell<int, SnapshotCheckOwner>>);
 
-// The payload of a snapshot copies by bytes, and no borrow class of the base
-// does: each one has a copy that the class provides.  So no snapshot holds a
-// borrow of the base.  A change of a borrow class that makes it a payload
-// shows here.
-static_assert(SnapshotValue<std::uint64_t> && SnapshotValue<HoldsCall>);
+// The payload of a snapshot is a CopyElement, and no borrow class of the base
+// is one: each one has a copy that the class provides, and holds an address.
+static_assert(SnapshotValue<std::uint64_t>);
 static_assert(!SnapshotValue<core::View<int const>> && !SnapshotValue<core::View<int const, 4>>
               && !SnapshotValue<core::Ref<int const, SnapshotCheckBrand>>
               && !SnapshotValue<core::RefMut<int, SnapshotCheckBrand>>);
