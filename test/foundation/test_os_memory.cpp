@@ -1,5 +1,5 @@
 // Runs one phase of the differential harness of the memory forms
-// (memory_harness.h) on the forms of foundation/os/MemoryForms.h at the level
+// (memory_harness.h) on the forms of foundation/core/MemoryForms.h at the level
 // of this program, or on the C symbols of src/foundation/os/Memory.cpp.
 //
 //   test_os_memory_LEVEL PHASE FORMS SCOPE

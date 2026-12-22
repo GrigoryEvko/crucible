@@ -5,7 +5,7 @@ usage: check_string_instructions.py BUILD_DIR SOURCE_ROOT
 Claim
     GCC can expand a copy or a fill into rep movs or rep stos, with no call
     of a memory symbol, so the checks of the memory symbols (MemoryProfile of
-    foundation/os/MemoryForms.h) do not run.  For a copy or a clear of a whole
+    foundation/core/MemoryForms.h) do not run.  For a copy or a clear of a whole
     struct, GCC puts a check of the range before it under ThreadSanitizer.
     For a call of memcpy or memset that it expands, it puts none, and
     ThreadSanitizer reports no race through such an instruction.  The two

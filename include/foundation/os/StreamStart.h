@@ -2,7 +2,7 @@
 
 // The start of the stores past the caches: the count of bytes from which a
 // copy of two ranges apart writes to memory with no line in the caches
-// (foundation/os/MemoryForms.h).
+// (foundation/core/MemoryForms.h).
 //
 //   stream_start_of(vendor, level3)   the start of a core, from its vendor and
 //                                     the facts of its cache of level 3

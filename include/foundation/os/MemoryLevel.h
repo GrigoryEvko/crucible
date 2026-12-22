@@ -1,7 +1,7 @@
 #pragma once
 
 // The memory forms of the level of a unit, over Views
-// (foundation/os/MemoryForms.h).
+// (foundation/core/MemoryForms.h).
 //
 //   copy_bytes_of_level(to, from)        the bytes of from in to, two runs of
 //                                        one count, also when they overlap
@@ -30,8 +30,8 @@
 // LengthMismatch, and the copy then writes nothing.  Complexity: linear in
 // the count.
 
+#include <foundation/core/MemoryForms.h>
 #include <foundation/core/Region.h>
-#include <foundation/os/MemoryForms.h>
 
 #include <cstdint>
 

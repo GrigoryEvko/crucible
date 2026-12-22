@@ -1,6 +1,6 @@
-// The compile-time checks of foundation/os/MemoryForms.h.
+// The compile-time checks of foundation/core/MemoryForms.h.
 
-#include <foundation/os/MemoryForms.h>
+#include <foundation/core/MemoryForms.h>
 
 namespace foundation::os::detail {
 

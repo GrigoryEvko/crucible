@@ -6,7 +6,7 @@ Claim
     The differential harness (test/foundation/memory_harness.h) and the check
     of the store fence (test/shape/check_store_fences.py) see each kind of
     defect of the memory forms.  Each row of MUTANTS plants one defect: it
-    replaces a text of foundation/os/MemoryForms.h in a copy of the header,
+    replaces a text of foundation/core/MemoryForms.h in a copy of the header,
     compiles the program of its check against the copy, and runs the check.
     The check must refuse the mutant.  The row with no defect, the control,
     must pass each phase.  A weaker harness then fails this test.  A new arm of
@@ -92,7 +92,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-HEADER = "foundation/os/MemoryForms.h"
+HEADER = "foundation/core/MemoryForms.h"
 PROGRAM = "test/foundation/test_os_memory.cpp"
 FENCES = "test/shape/store_fences.cpp"
 # The check of the store fence, beside the phases of the harness.

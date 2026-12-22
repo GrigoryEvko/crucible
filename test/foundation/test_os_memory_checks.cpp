@@ -1,5 +1,5 @@
 // The checks of the C symbols memcpy, memmove, memset and memcmp of the base
-// (src/foundation/os/Memory.cpp, MemoryProfile of foundation/os/MemoryForms.h).
+// (src/foundation/os/Memory.cpp, MemoryProfile of foundation/core/MemoryForms.h).
 //
 // Overlap
 //   In a build with the test oracles, which is each build with a sanitizer, a

@@ -10,8 +10,8 @@
 
 #include <foundation/Quarantine.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/MemoryForms.h>
 #include <foundation/core/Region.h>
-#include <foundation/os/MemoryForms.h>
 #include <foundation/os/MemoryLevel.h>
 
 #include <cstddef>

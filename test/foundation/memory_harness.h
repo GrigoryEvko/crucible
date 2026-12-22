@@ -1,6 +1,6 @@
 #pragma once
 
-// The differential harness of the memory forms of foundation/os/MemoryForms.h.
+// The differential harness of the memory forms of foundation/core/MemoryForms.h.
 //
 // Each phase compares one form with a loop of one byte, over the sizes, the
 // alignments and the distances of a scope:
@@ -48,12 +48,12 @@
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/MemoryForms.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/GuardedRegion.h>
-#include <foundation/os/MemoryForms.h>
 #include <foundation/os/MemoryLevel.h>
 #include <foundation/os/Poison.h>
 

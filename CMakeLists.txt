@@ -1824,7 +1824,7 @@ endif()
 # On x86_64 GCC can expand the copy or the clear of a large struct into rep
 # movs or rep stos, with no call.  GCC checks the range first under
 # ThreadSanitizer, but the instruction calls no memory symbol, so it takes no
-# check of the symbols (MemoryProfile of foundation/os/MemoryForms.h).  The
+# check of the symbols (MemoryProfile of foundation/core/MemoryForms.h).  The
 # strategy libcall makes each such site a call of the symbol.  A memcpy and a
 # memset of the source stay calls in a build with a sanitizer (the patch 0017
 # of utils/toolchain/gcc/patches).  The test sanitizer_string_instructions

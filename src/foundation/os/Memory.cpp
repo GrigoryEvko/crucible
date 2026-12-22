@@ -1,5 +1,5 @@
 // The C symbols memcpy, memmove, memset and memcmp of the base, on the forms
-// of foundation/os/MemoryForms.h at the level of the build.
+// of foundation/core/MemoryForms.h at the level of the build.
 //
 // GCC emits a call of these symbols for each copy of a struct and for each
 // builtin of a count that is not constant, also under ASan and TSan.  This
@@ -62,7 +62,7 @@
 // base.  The file includes no system header.
 
 #include <foundation/StartOrder.h>
-#include <foundation/os/MemoryForms.h>
+#include <foundation/core/MemoryForms.h>
 #include <foundation/os/StreamStart.h>
 
 #include <cstddef>

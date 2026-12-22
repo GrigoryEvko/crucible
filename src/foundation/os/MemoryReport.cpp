@@ -1,5 +1,5 @@
 // The report of a copy of two ranges apart that overlap
-// (foundation/os/MemoryForms.h).
+// (foundation/core/MemoryForms.h).
 //
 // memcpy of src/foundation/os/Memory.cpp calls the report in a build with
 // the test oracles, which each build with a sanitizer runs.  The report is
@@ -8,7 +8,7 @@
 // report.  The file includes no system header.
 
 #include <foundation/core/Report.h>
-#include <foundation/os/MemoryForms.h>
+#include <foundation/core/MemoryForms.h>
 
 #include <cstddef>
 #include <cstdint>

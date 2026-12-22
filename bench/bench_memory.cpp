@@ -19,7 +19,7 @@
 //   The functions are a copy, a move to a higher address and a move to a
 //   lower address with an overlap of half the count, a fill, and a compare
 //   of two equal ranges, which reads each byte.  The counts are each edge of
-//   a class of foundation/os/MemoryForms.h, the edge less 1 and plus 1, then
+//   a class of foundation/core/MemoryForms.h, the edge less 1 and plus 1, then
 //   each power of two up to 64 MiB.  Each count runs at five pairs of offsets
 //   from a line of 64 bytes, the target first: (0, 0), (1, 0), (0, 3),
 //   (31, 17), and (3963, 3965), where each range of 6 bytes or more crosses

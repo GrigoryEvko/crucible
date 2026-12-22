@@ -1,4 +1,4 @@
-// The memory forms of foundation/os/MemoryForms.h against a loop of one byte,
+// The memory forms of foundation/core/MemoryForms.h against a loop of one byte,
 // for drawn inputs to 64 KiB.
 //
 // The harness of the forms (test/foundation/memory_harness.h) checks each

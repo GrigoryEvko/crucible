@@ -6506,7 +6506,7 @@ else()
   foundation_test(test_core_fma test_core_fma.cpp fma_unit_baseline.cpp fma_unit_wide.cpp)
 endif()
 
-# The memory forms of foundation/os/MemoryForms.h and the C symbols of
+# The memory forms of foundation/core/MemoryForms.h and the C symbols of
 # src/foundation/os/Memory.cpp, against a loop of one byte
 # (memory_harness.h).  On x86_64 the build compiles test_os_memory.cpp one
 # time for each of x86-64, x86-64-v2, x86-64-v3 and x86-64-v4, so each build
