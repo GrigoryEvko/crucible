@@ -43,4 +43,10 @@ static_assert(CasOrders<WordOrder::acq_rel, WordOrder::acquire> && CasOrders<Wor
 static_assert(!CasOrders<WordOrder::acq_rel, WordOrder::acq_rel> && !CasOrders<WordOrder::relaxed, WordOrder::acquire>
               && !CasOrders<WordOrder::seq_cst, WordOrder::release>);
 
+// A fence takes each order that has an effect.
+template <WordOrder Order>
+concept FenceOrder = requires { fence_words<Order>(); };
+static_assert(FenceOrder<WordOrder::acquire> && FenceOrder<WordOrder::release> && FenceOrder<WordOrder::acq_rel>
+              && FenceOrder<WordOrder::seq_cst> && !FenceOrder<WordOrder::relaxed>);
+
 }  // namespace foundation::core::detail::atomic_word_checks

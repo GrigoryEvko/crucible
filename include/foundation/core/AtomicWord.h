@@ -24,6 +24,10 @@
 //                                            word that it read into expected
 //   fetch_add_word<Order>(word, delta)       and fetch_sub, fetch_or, fetch_and,
 //                                            fetch_xor: the word before the step
+//   fence_words<Order>()                     a fence of the calling thread.  A cell gives
+//                                            an acquire or a release order by itself, so
+//                                            only a test of the memory model calls it
+//                                            with such an order
 //
 // Fence
 //   fence_seq_cst() is a fence with the sequentially consistent order.  It
@@ -141,9 +145,16 @@ template <WordOrder Order, RawAtomicWord W>
     return __atomic_fetch_xor(&word, bits, static_cast<int>(Order));
 }
 
+// A relaxed fence has no effect, so no door gives one.
+template <WordOrder Order>
+    requires(Order != WordOrder::relaxed)
+CRUCIBLE_INLINE void fence_words() noexcept {
+    __atomic_thread_fence(static_cast<int>(Order));
+}
+
 }  // namespace detail
 
 // The fence of the store-load order (the fence).
-CRUCIBLE_INLINE void fence_seq_cst() noexcept { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+CRUCIBLE_INLINE void fence_seq_cst() noexcept { detail::fence_words<detail::WordOrder::seq_cst>(); }
 
 }  // namespace foundation::core
