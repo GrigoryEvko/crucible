@@ -2804,10 +2804,11 @@ public:
         requires std::is_nothrow_copy_constructible_v<T>
         : HeapArray{key, tag, source.view(), HeapCount<T, Align>::of(source)} {}
 
-    // Zero in each byte of fresh storage.  The allocation door gives storage
-    // of the allocator of the C library, which starts the lifetime of each
-    // element of an implicit-lifetime type with no write.  Each bit pattern
-    // of T is a value, so each element holds the value of its zero bytes.
+    // Zero in each byte of fresh storage.  The allocation door is an
+    // allocation function (the attribute malloc in foundation/core/Heap.h),
+    // so its storage starts the lifetime of each element of an
+    // implicit-lifetime type with no write.  Each bit pattern of T is a
+    // value, so each element holds the value of its zero bytes.
     // Complexity: one write of count * sizeof(T) bytes.
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/,
                                      FreshHeapElements<T, Align> fresh) noexcept

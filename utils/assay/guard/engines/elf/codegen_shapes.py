@@ -360,7 +360,8 @@ PROBE_KEYS = frozenset({"check", "branch", "calls", "longer"})
 YES = "yes"
 LIST_SEPARATOR = ","
 # The words of a compile command that do not change the code.  An option of SEPARATE_VALUE takes the next word as
-# its value.
+# its value.  The define of the allocator (cmake/HeapDoor.cmake) changes the code of src/foundation/os/Heap.cpp only,
+# and no wrapper and no pair compiles that file.
 SEPARATE_VALUE = frozenset({"-o", "-c", "-MF", "-MT", "-MQ", "-I", "-isystem", "-iquote", "-include", "-x"})
 NOT_CODE_WORDS = frozenset({"-MD", "-MMD"})
 NOT_CODE_PREFIXES = (
@@ -380,6 +381,7 @@ NOT_CODE_PREFIXES = (
     "-I",
     "-isystem",
     "-iquote",
+    "-DCRUCIBLE_HEAP_ON_HEARTH=",
 )
 
 # ── The constants of the constant-time part ────────────────────────

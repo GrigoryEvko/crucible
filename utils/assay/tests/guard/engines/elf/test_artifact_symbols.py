@@ -379,8 +379,11 @@ def class_cases(expect: testing.Expect) -> None:
     for library, symbol, members, kind, wanted in (
         ("foundation", "pthread_atfork", door, "x86_64-debug-asan", module.LIBC_ALLOW),
         ("foundation", "abort", frozenset({"Abort.cpp.o"}), "x86_64-release", module.LIBC_RATCHET),
-        ("foundation", "malloc", heap, "x86_64-release", module.LIBC_ALLOW),
-        ("foundation", "calloc", heap, "x86_64-release", module.LIBC_ALLOW),
+        ("foundation", "malloc", heap, "x86_64-debug-tsan-v3", module.LIBC_ALLOW),
+        ("foundation", "malloc", heap, "x86_64-release", module.DOOR_RATCHET),
+        ("foundation", "calloc", heap, "x86_64-debug-ubsan-strict-v3", module.DOOR_RATCHET),
+        ("foundation", "aligned_alloc", heap, "x86_64-release-v3", module.DOOR_RATCHET),
+        ("foundation", "free", heap, "aarch64-debug", module.DOOR_RATCHET),
         ("foundation", "calloc", heap | other, "x86_64-debug-asan", module.DOOR_RATCHET),
         ("foundation", "aligned_alloc", heap, "x86_64-debug-asan", module.LIBC_ALLOW),
         ("foundation", "free", heap | other, "x86_64-debug-asan", module.DOOR_RATCHET),

@@ -4336,24 +4336,38 @@ foundation_neg_compile_test(neg_node_span_copy
 foundation_neg_compile_test(neg_node_span_view_of_temporary
   "use of deleted function .void foundation::alloc::NodeSpan::view\\(\\) &&."
   "neg_node_span_view_of_temporary\\.cpp:[0-9]+:[0-9]+: error:")
-# The allocation door on the allocator of the base (cmake/HeapDoor.cmake).
-# foundation_on_hearth holds each object of foundation, with the other arm of
-# src/foundation/os/Heap.cpp.  fixy_on_hearth gives a test the headers and the
-# archive of fixy on that library.  It names no target foundation or fixy for
-# the link, because their link takes the arm of the C library.
-add_library(foundation_on_hearth STATIC
-  ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp
-  "$<FILTER:$<TARGET_OBJECTS:foundation>,EXCLUDE,/foundation/os/Heap\\.cpp\\.o$>")
-target_link_libraries(foundation_on_hearth PUBLIC
-  crucible_dialect "$<COMPILE_ONLY:foundation>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
-crucible_heap_on_hearth_target(foundation_on_hearth)
+# The allocation door on the allocator of the base in each build
+# (cmake/HeapDoor.cmake).  heap_door_of_the_other_arm holds the object of
+# src/foundation/os/Heap.cpp with the arm that the library foundation of this
+# build does not take.  fixy_on_hearth gives a test the library fixy on the
+# allocator of the base.
+#   - When foundation takes that allocator, fixy_on_hearth is fixy, so the
+#     tests run on the library of the product.
+#   - In a build with AddressSanitizer or ThreadSanitizer,
+#     foundation_on_hearth holds each object of foundation with the other
+#     arm.  fixy_on_hearth names no target foundation or fixy for the link,
+#     because their link takes the arm of the C library.
+add_library(heap_door_of_the_other_arm OBJECT ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp)
+target_link_libraries(heap_door_of_the_other_arm PRIVATE crucible_dialect "$<COMPILE_ONLY:foundation>")
 add_library(fixy_on_hearth INTERFACE)
-target_link_libraries(fixy_on_hearth INTERFACE "$<COMPILE_ONLY:fixy>" "$<TARGET_FILE:fixy>" foundation_on_hearth)
-# The own link options of fixy: its start-up hook.  A generator expression would
-# also give the options of foundation, with its link guard.
-get_target_property(_fixy_link_options fixy INTERFACE_LINK_OPTIONS)
-target_link_options(fixy_on_hearth INTERFACE ${_fixy_link_options})
-add_dependencies(fixy_on_hearth fixy)
+get_target_property(_foundation_is_on_hearth foundation ${CRUCIBLE_HEAP_ON_HEARTH_PROPERTY})
+if(_foundation_is_on_hearth)
+  target_link_libraries(fixy_on_hearth INTERFACE fixy)
+else()
+  crucible_heap_on_hearth_target(heap_door_of_the_other_arm)
+  add_library(foundation_on_hearth STATIC
+    $<TARGET_OBJECTS:heap_door_of_the_other_arm>
+    "$<FILTER:$<TARGET_OBJECTS:foundation>,EXCLUDE,/foundation/os/Heap\\.cpp\\.o$>")
+  target_link_libraries(foundation_on_hearth PUBLIC
+    crucible_dialect "$<COMPILE_ONLY:foundation>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundation_memory>")
+  set_target_properties(foundation_on_hearth PROPERTIES LINKER_LANGUAGE CXX)
+  target_link_libraries(fixy_on_hearth INTERFACE "$<COMPILE_ONLY:fixy>" "$<TARGET_FILE:fixy>" foundation_on_hearth)
+  # The own link options of fixy: its start-up hook.  A generator expression
+  # would also give the options of foundation, with its link guard.
+  get_target_property(_fixy_link_options fixy INTERFACE_LINK_OPTIONS)
+  target_link_options(fixy_on_hearth INTERFACE ${_fixy_link_options})
+  add_dependencies(fixy_on_hearth fixy)
+endif()
 # The owners of the base on that door: each size around 2 MiB at each
 # alignment, a block that ends on another thread or in a child of a fork, the
 # releases that a wrong count or address ends, and a refused table of the
@@ -4402,12 +4416,13 @@ set_tests_properties(test_alloc_take_refusals PROPERTIES LABELS "foundation")
 if(CRUCIBLE_TSAN)
   set_tests_properties(test_alloc_take_refusals PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
 endif()
-# A link that holds the library foundation and foundation_on_hearth fails with
-# a duplicate symbol (test/shape/check_heap_door_link.py).  The test reads the
-# link commands of Ninja, so another generator registers no test.
+# A link that holds the library foundation and a body of the other arm fails
+# with a duplicate symbol (test/shape/check_heap_door_link.py).  The test reads
+# the link commands of Ninja, so another generator registers no test.
 if(CMAKE_GENERATOR MATCHES "Ninja")
   crucible_script_test(NAME heap_door_link_guard
-    COMMAND python3 ${CMAKE_SOURCE_DIR}/test/shape/check_heap_door_link.py ${CMAKE_BINARY_DIR} ${CMAKE_MAKE_PROGRAM})
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/test/shape/check_heap_door_link.py ${CMAKE_BINARY_DIR} ${CMAKE_MAKE_PROGRAM}
+            $<TARGET_OBJECTS:heap_door_of_the_other_arm>)
 endif()
 # The typed testing door of foundation/heap/HeapScope.h: a scope claims the
 # heap of its thread, its blocks of each slab kind lie in chunks of that heap,
@@ -8955,6 +8970,9 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_past_layout
 foundation_neg_compile_test(neg_core_fixed_heap_array_moved
   "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")
+foundation_neg_compile_test(neg_core_heap_pick_read_outside_its_file
+  "attempt to use poisoned .CRUCIBLE_HEAP_ON_HEARTH."
+  "neg_core_heap_pick_read_outside_its_file\\.cpp:9:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_assigned
   "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>& foundation::core::FixedHeapArray<T, N, Align>::operator=\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")

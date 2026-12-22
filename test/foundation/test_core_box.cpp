@@ -534,9 +534,9 @@ void test_owner_door(::fixy::TestRunnerCtx const& test) {
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
 }
 
-// The allocation door gives malloc storage up to an alignment of 16 and
-// aligned_alloc storage above it.  Each alignment from 8 to 4096 gives a
-// Box at that alignment, and its object holds its value.
+// Each allocator behind the allocation door gives a block at the alignment of
+// its type.  Each alignment from 8 to 4096 gives a Box at that alignment, and
+// its object holds its value.
 template <std::size_t Alignment>
 struct alignas(Alignment) AlignedValue {
     std::uint64_t value = 0;

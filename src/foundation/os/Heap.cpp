@@ -4,30 +4,40 @@
 // The file holds two arms of the door, and the constant
 // CRUCIBLE_HEAP_ON_HEARTH of the build picks one (cmake/HeapDoor.cmake).
 //
-// With no constant, the door calls the allocator of the C library through the
-// builtins of GCC, so the file includes no system header.  Each builtin
-// compiles to a call of the function of the C library with the same name, and
-// this member of the archive of foundation is the one member that imports
-// malloc, calloc, aligned_alloc and free (rule R5, the doors of the rule
-// artifact-symbols).  The allocator of the C library owns the state of the
-// heap, so the door issues no raw system call.  In a build with a sanitizer,
-// each release body compares the bytes of the release with the bytes of the
-// allocation.
-//
 // With the constant, the door takes each block from the allocator of the base
 // (foundation/alloc/AmbientBlock.h), and it imports no function of the
-// allocator of the C library.
+// allocator of the C library.  The library foundation has the constant in each
+// build with no AddressSanitizer and no ThreadSanitizer.
+//
+// With no constant, the door calls the allocator of the C library through the
+// builtins of GCC, so the file includes no system header.  The runtime of the
+// sanitizer puts its own allocator behind these names.  Each builtin compiles
+// to a call of the function with the same name, and this member of the archive
+// of foundation is the one member that imports malloc, calloc, aligned_alloc
+// and free (rule R5, the doors of the rule artifact-symbols).  Each release
+// body compares the bytes of the release with the bytes of the allocation.
+// Two programs of test/ compile this arm with no sanitizer: the test of the
+// clear of a secret in test/ct, which reads the block at the call of free, and
+// the prover of the order proof, which links no library of the base.
 //
 // In a build with a sanitizer, the file also holds the hook of the default
 // options of the sanitizer, so its allocator gives a null pointer as the
 // allocator of the C library does.
+
+// The arm of the file.  The file reads the constant of the build one time,
+// before its first include, because foundation/core/Heap.h poisons the name.
+#if defined(CRUCIBLE_HEAP_ON_HEARTH)
+#define CRUCIBLE_TAKES_FROM_THE_BASE_ 1
+#else
+#define CRUCIBLE_TAKES_FROM_THE_BASE_ 0
+#endif
 
 #include <foundation/core/Heap.h>
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Poison.h>
-#if defined(CRUCIBLE_HEAP_ON_HEARTH)
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
 #include <foundation/alloc/AmbientBlock.h>
 #include <foundation/alloc/TakeRefusal.h>
 #endif
@@ -40,7 +50,7 @@
 // asked for.  AddressSanitizer and ThreadSanitizer share them.  Each
 // declaration is noexcept, because a function of the runtime throws no
 // exception.
-#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(CRUCIBLE_HEAP_ON_HEARTH)
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !CRUCIBLE_TAKES_FROM_THE_BASE_
 extern "C" {
 int __sanitizer_get_ownership(void const volatile* storage) noexcept;
 std::size_t __sanitizer_get_allocated_size(void const volatile* storage) noexcept;
@@ -49,11 +59,15 @@ std::size_t __sanitizer_get_allocated_size(void const volatile* storage) noexcep
 
 namespace foundation::core::detail {
 
-#if !defined(CRUCIBLE_HEAP_ON_HEARTH)
-// The sign of this arm of the door for the linker.  Each link of foundation
-// names it as a need (cmake/HeapDoor.cmake), so the linker takes this member
-// from the archive of foundation.  A second body of the door in the same link
-// then defines each function of the door two times, and the link fails.
+// The sign of the arm for the linker.  Each link of foundation names the sign
+// of the arm that the build picked as a need (cmake/HeapDoor.cmake), so the
+// linker takes this member from the archive of foundation.  A body of the
+// other arm in the same link then defines each function of the door two times,
+// and the link fails.
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+void heap_door_of_the_base_() noexcept;
+void heap_door_of_the_base_() noexcept {}
+#else
 void heap_door_of_the_c_library_() noexcept;
 void heap_door_of_the_c_library_() noexcept {}
 #endif
@@ -62,7 +76,7 @@ namespace {
 
 using ::foundation::alloc::AllocError;
 
-#if defined(CRUCIBLE_HEAP_ON_HEARTH)
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
 
 // Why the allocator gave no storage: the part of the allocator of the base
 // that refused, and the error.
@@ -304,7 +318,7 @@ HeapTake heap_ask_again_zeroed_(std::size_t bytes, std::size_t alignment) noexce
 // allocator of the base takes them rounded up, and the allocator of the C
 // library takes them as the allocation gave them.
 void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept {
-#if defined(CRUCIBLE_HEAP_ON_HEARTH)
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
     give_storage_(storage, ::foundation::alloc::rounded_bytes_of(layout));
 #else
     give_storage_(storage, layout.bytes());

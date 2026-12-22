@@ -499,12 +499,10 @@ add_library(foundation STATIC
 )
 target_include_directories(foundation PUBLIC include/)
 target_link_libraries(foundation PUBLIC crucible_dialect)
-# The link guard of the allocation door.  Each link of foundation takes the
-# door on the allocator of the C library, so a second body of the door in the
-# same link fails it.  The check at the foot of this file refuses a target
-# outside test/ that takes the other body.
+# The allocator behind the allocation door of foundation.  The place that puts
+# the sanitizers on the targets of the build picks it (crucible_pick_heap_door
+# in the section of the sanitizers).
 include(cmake/HeapDoor.cmake)
-target_link_options(foundation INTERFACE "LINKER:--require-defined=${CRUCIBLE_HEAP_DOOR_SIGN}")
 # One object for the process (CRUCIBLE_PROCESS_WIDE of foundation/Platform.h).
 # A program exports each symbol with the ABI tag of the marker, so a library
 # that the program loads binds to the objects of the program, the root of the
@@ -1867,6 +1865,10 @@ if(_crucible_sanitizers)
   target_link_options(crucible_dialect INTERFACE
     -fsanitize=${_crucible_sanitizers})
 endif()
+# The allocator behind the allocation door of foundation: the allocator of the
+# base, or the one of the sanitizer in a build with AddressSanitizer or
+# ThreadSanitizer (cmake/HeapDoor.cmake).
+crucible_pick_heap_door("${_crucible_sanitizers}")
 # Each executable of a build with AddressSanitizer links the hook
 # __asan_default_options of src/foundation/os/Heap.cpp.  A link takes a member
 # of an archive only for a name that some object needs, and a program that
@@ -2068,8 +2070,8 @@ crucible_script_test(NAME contract_ignore_pairs_self_test
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/cmake/ContractSemanticSelfTest.cmake)
 set_tests_properties(contract_ignore_pairs_self_test PROPERTIES LABELS "ci_guard")
 
-# Only a target of test/ puts the allocation door on the allocator of the
-# base (cmake/HeapDoor.cmake).
+# Apart from the library foundation, only a library of test/ puts its
+# allocation door on the allocator of the base (cmake/HeapDoor.cmake).
 crucible_check_heap_door_targets()
 crucible_script_test(NAME heap_door_targets_self_test
   COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/cmake/HeapDoorSelfTest.cmake)

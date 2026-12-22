@@ -5,10 +5,17 @@
 //
 // Each owner of heap storage in the base, such as Box, the arenas and the
 // owners of the Region family, gets its bytes from heap_allocate_ and gives
-// them back through heap_release_.  The bodies are in src/foundation/os/Heap.cpp, and they call the allocator of
-// the C library.  A change of the allocator is then a change of one file,
-// and the rule artifact-symbols holds each call of the allocator in that one
-// member of the archive.
+// them back through heap_release_.  The bodies are in
+// src/foundation/os/Heap.cpp, and one file holds each call of an allocator.
+//
+// The allocator behind the door is the allocator of the base
+// (foundation/alloc/AmbientBlock.h).  A build with AddressSanitizer or
+// ThreadSanitizer takes the allocator of the sanitizer in its place, through
+// the names of the C library, because the sanitizer sees an overflow, a use
+// after a release and a race only in blocks of its own allocator.  The build
+// picks the allocator from the sanitizer alone (cmake/HeapDoor.cmake).  The
+// rule artifact-symbols refuses each call of the allocator of the C library
+// in every other build.
 //
 // The door is in namespace detail, and the rule owners refuses a use of it
 // outside the base and the check files.  Code outside the base gets heap
@@ -24,6 +31,15 @@
 // names start with try_ can fail: they give a Result with an AllocError, for
 // an owner that sizes its storage from data outside the program (the
 // fallible doors of foundation/alloc/Layout.h).
+
+// The build gives its pick of the allocator as this constant to
+// src/foundation/os/Heap.cpp, which reads it before it includes this header.
+// No other code may read it.  A target other than the library foundation does
+// not get the constant, so a header that reads it would have two forms in one
+// program, with no message.  After the poison, a use of the name does not
+// compile.
+#undef CRUCIBLE_HEAP_ON_HEARTH
+#pragma GCC poison CRUCIBLE_HEAP_ON_HEARTH
 
 #include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
@@ -57,13 +73,12 @@ namespace detail {
 //
 // The bytes come from the state of the owner, which no other code writes, so
 // a build with no sanitizer does not compare them with a record of the
-// allocator.  Wrong bytes would name another size class or another kind of
-// block.  The free of the C library reads no count.  The allocator of the
-// base would put the block into the bin of the wrong class, and a later owner
-// of that class could write past its slot into the next block.  A build with
-// AddressSanitizer or ThreadSanitizer compares the bytes with the size of the
-// allocation, and different bytes end the process
-// (src/foundation/os/Heap.cpp).
+// allocator at each release.  Wrong bytes name another size class or another
+// kind of block.  The allocator of the base can put such a block into the bin
+// of the wrong class, and a later owner of that class can write past its slot
+// into the next block.  A build with AddressSanitizer or ThreadSanitizer
+// compares the bytes with the size of the allocation, and different bytes end
+// the process (src/foundation/os/Heap.cpp).
 [[= ::foundation::core::free_door{}]] void heap_release_storage_(void* storage,
                                                                  ::foundation::core::ByteCount bytes) noexcept;
 

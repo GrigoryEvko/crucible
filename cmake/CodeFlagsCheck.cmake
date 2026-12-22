@@ -185,6 +185,8 @@ if(SELF_TEST)
   crucible_code_flag_problems(found "a taint unit"
     "${release_base};-fprofile-use=/profile;-fprofile-partial-training;CRUCIBLE_PGO_PROFILE=\"tier\"" "${taint}")
   _crucible_expect("a Release unit with a profile" FALSE "${found}")
+  crucible_code_flag_problems(found "a taint unit" "${release_base};CRUCIBLE_HEAP_ON_HEARTH=1" "${taint}")
+  _crucible_expect("a Release unit with the pick of the allocator" FALSE "${found}")
   crucible_code_flag_problems(found "a taint unit" "${release_base};-fanalyzer;-Wanalyzer-malloc-leak" "${taint}")
   _crucible_expect("a unit under the analyzer" FALSE "${found}")
   # The fill of a local with no initializer: the base unit of the preset

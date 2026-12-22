@@ -13,23 +13,20 @@
 //
 // Allocators
 //   base       the allocation door of foundation/core/Heap.h through the
-//              owners of the base (the base adapter).  The door calls the
-//              allocator of the C library, glibc
+//              owners of the base (the base adapter).  The door takes each
+//              block from the allocator of the base
 //   jemalloc   je_malloc, je_mallocx and je_sdallocx of the pinned jemalloc
 //   mimalloc   mi_malloc, mi_malloc_aligned, mi_free_size and
 //              mi_free_size_aligned of the pinned mimalloc
 //   snmalloc   sn_malloc, sn_aligned_alloc, sn_free_sized and
 //              sn_free_aligned_sized of the pinned snmalloc
 //   glibc      malloc, aligned_alloc and free of the C library of the host,
-//              with no owner of the base around them.  The base calls the
-//              same three, so the time of the base over the time of glibc
-//              is the cost of the owners and of the door, and the time of
-//              glibc over the time of a reference is the cost of glibc.
-//              That holds only for a run of one allocator.  The base and
-//              glibc share one heap of the C library, and the rows of the
-//              base change its state, such as the threshold of mmap that
-//              glibc raises after each release of a large block.  So a run
-//              of the two gives each row of glibc a different heap
+//              with no owner of the base around them.  The base shares no
+//              heap with it, so no row of the base changes a state of glibc.
+//              A build with AddressSanitizer or ThreadSanitizer puts the
+//              allocator of the sanitizer behind the base and behind glibc
+//              (cmake/HeapDoor.cmake), and no time of such a build measures
+//              one of the two
 //   Each pinned reference is a static library whose symbols take a prefix
 //   (bench/CMakeLists.txt), so no reference interposes the allocator of the
 //   process.  A build with no pin of a reference has no rows of it, and the

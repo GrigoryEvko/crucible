@@ -166,9 +166,12 @@ set(_CRUCIBLE_PER_BUILD_PREFIXES
   -mstringop-strategy=)
 # A build with a sanitizer arms the consume tracker of fixy/Qtt.h on each unit
 # of the tree, and a target of the Release code keeps the Release form.
+# A build with no AddressSanitizer and no ThreadSanitizer picks the allocator
+# of the base with CRUCIBLE_HEAP_ON_HEARTH (cmake/HeapDoor.cmake).  Only
+# src/foundation/os/Heap.cpp reads it, so it changes the code of no other unit.
 set(_CRUCIBLE_PER_BUILD_DEFINITIONS
   NDEBUG _GLIBCXX_ASSERTIONS _GLIBCXX_SANITIZE_VECTOR CRUCIBLE_PGO_PROFILE CRUCIBLE_QUARANTINE_ACTIVE
-  CRUCIBLE_QTT_TRACK_CONSUME)
+  CRUCIBLE_QTT_TRACK_CONSUME CRUCIBLE_HEAP_ON_HEARTH)
 
 # Sets OUT to the code word of WORD, or to an empty string when WORD does not
 # change the code or changes with the kind of build.  A definition becomes

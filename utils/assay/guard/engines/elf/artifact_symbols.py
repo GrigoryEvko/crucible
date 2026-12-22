@@ -529,22 +529,25 @@ class DoorCall:
     """One call of the C library that a door of the base keeps (the doors).
 
     `library` is the target name of the library of the door, and `member` the file name of the member of the door in
-    its archive.  `kind_word` is a word that the build kind must hold, or an empty text for each build kind.
+    its archive.  The build kind must hold one of the `kind_words`, and an empty tuple stands for each build kind.
     """
 
     symbol: str
     library: str
     member: str
-    kind_word: str = ""
+    kind_words: tuple[str, ...] = ()
 
 
-# The libraries of the doors, and the word of the build kind of a build with ThreadSanitizer.
+# The libraries of the doors, the word of the build kind of a build with ThreadSanitizer, and the words of the builds
+# whose allocator is the one of the C library.
 FOUNDATION = "foundation"
 FIXY = "fixy"
 TSAN_WORD = "tsan"
+C_ALLOCATOR_WORDS = ("asan", TSAN_WORD)
 # The calls of the C library that decision D12 of the plan keeps, each with its door (the doors, rule R5).
-#   * The allocation door of foundation/core/Heap.h calls malloc, calloc, aligned_alloc and free.  The allocator of
-#     the C library owns the state of the heap, and the deny row of brk keeps its program break.
+#   * In a build with AddressSanitizer or ThreadSanitizer, the allocation door of foundation/core/Heap.h calls malloc,
+#     calloc, aligned_alloc and free, because the sanitizer puts its own allocator there.  In each other build the door
+#     takes its blocks from the allocator of the base (cmake/HeapDoor.cmake), so its archive imports none of the four.
 #   * In a build with ThreadSanitizer, the door src/foundation/os/Intercepted.cpp of rule R18 calls read and write.
 #     In a build with ThreadSanitizer or AddressSanitizer, it also calls mmap and munmap (the owner decision of
 #     2026-11-14, and the decision of 2026-11-20 for AddressSanitizer): only the interceptors of the two
@@ -583,16 +586,19 @@ TSAN_WORD = "tsan"
 #     lookup of their names.
 DOOR_CALLS = (
     DoorCall("__cxa_thread_atexit_impl", FOUNDATION, "ThreadExit.cpp.o"),
-    *(DoorCall(symbol, FOUNDATION, "Heap.cpp.o") for symbol in ("malloc", "calloc", "aligned_alloc", "free")),
-    DoorCall("read", FOUNDATION, "Intercepted.cpp.o", TSAN_WORD),
-    DoorCall("write", FOUNDATION, "Intercepted.cpp.o", TSAN_WORD),
+    *(
+        DoorCall(symbol, FOUNDATION, "Heap.cpp.o", C_ALLOCATOR_WORDS)
+        for symbol in ("malloc", "calloc", "aligned_alloc", "free")
+    ),
+    DoorCall("read", FOUNDATION, "Intercepted.cpp.o", (TSAN_WORD,)),
+    DoorCall("write", FOUNDATION, "Intercepted.cpp.o", (TSAN_WORD,)),
     DoorCall("mmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("munmap", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("prctl", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("__errno_location", FOUNDATION, "Intercepted.cpp.o"),
     DoorCall("fork", FOUNDATION, "Intercepted.cpp.o"),
-    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("wait4", "_exit")),
-    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", TSAN_WORD) for symbol in ("sigaction", "raise", "kill")),
+    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", (TSAN_WORD,)) for symbol in ("wait4", "_exit")),
+    *(DoorCall(symbol, FOUNDATION, "Intercepted.cpp.o", (TSAN_WORD,)) for symbol in ("sigaction", "raise", "kill")),
     DoorCall("pthread_atfork", FOUNDATION, "Fork.cpp.o"),
     *(
         DoorCall(symbol, FIXY, "RawThread.cpp.o")
@@ -753,7 +759,7 @@ def is_door_call(library: str, symbol: str, members: frozenset[str], kind: str) 
     if call is None or library != call.library or not members:
         return False
     return all(member == call.member for member in members) and (
-        not call.kind_word or call.kind_word in kind.split("-")
+        not call.kind_words or not set(call.kind_words).isdisjoint(kind.split("-"))
     )
 
 
@@ -1548,7 +1554,7 @@ def import_message(
         )
     if mark == DOOR_RATCHET:
         door = DOORS[symbol]
-        build = f" in a build kind with the word {door.kind_word}" if door.kind_word else ""
+        build = f" in a build kind with the word {' or '.join(door.kind_words)}" if door.kind_words else ""
         return (
             f"{archive} uses {symbol} of {provider.label} in {used}.  Decision D12 keeps that call in the C library "
             f"only in its door, the member {door.member} of lib{door.library}.a{build} (THE DOORS, rule R5).  Call "

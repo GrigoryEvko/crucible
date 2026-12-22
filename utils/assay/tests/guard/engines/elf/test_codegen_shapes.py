@@ -392,6 +392,7 @@ def flag_cases(expect: testing.Expect) -> None:
     probe_words = ["g++", "-DX=1", "-std=c++26", "-fno-plt", "-O3", "-fPIC", "-fplugin=q.so", "-g", "-c", "p.cpp"]
     cases: tuple[tuple[str, list[str], list[str], int, tuple[str, ...]], ...] = (
         ("the same code words", base, probe_words, 2, ()),
+        ("the pick of the allocator", [*base, "-DCRUCIBLE_HEAP_ON_HEARTH=1"], probe_words, 2, ()),
         ("a new flag of the base", [*base, "-fno-jump-tables"], probe_words, 2, ("-fno-jump-tables, and the probe",)),
         ("a flag that the base lost", base, [*probe_words, "-fno-common"], 2, ("no foundation unit does",)),
         ("a different level", base, [w.replace("-O3", "-O1") for w in probe_words], 2, ("-O3, and the probe",)),
