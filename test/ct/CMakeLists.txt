@@ -135,6 +135,17 @@ foreach(_march IN ITEMS x86-64 x86-64-v2 x86-64-v3 x86-64-v4)
   endforeach()
 endforeach()
 
+# The clear of a heap block that holds a secret, with the code of the preset
+# release-v3.  The linker gives each call of free to the test, which reads the
+# block before the allocator gets it.
+add_executable(test_ct_release_fixy test_ct_release_fixy.cpp ${CMAKE_SOURCE_DIR}/src/foundation/os/Heap.cpp
+                                    $<TARGET_OBJECTS:ct_call_memory_v3> $<TARGET_OBJECTS:ct_call_support>)
+ct_call_target(test_ct_release_fixy x86-64-v3 O3)
+target_link_options(test_ct_release_fixy PRIVATE -fno-sanitize=all -Wl,--wrap=free)
+add_test(NAME test_ct_release_fixy COMMAND test_ct_release_fixy)
+set_tests_properties(test_ct_release_fixy PROPERTIES LABELS "ct")
+list(APPEND CRUCIBLE_CT_CALL_TESTS test_ct_release_fixy)
+
 if(NOT CRUCIBLE_VALGRIND OR NOT CRUCIBLE_VALGRIND_INCLUDE)
   if(CRUCIBLE_REQUIRE_CT_TAINT)
     message(FATAL_ERROR
