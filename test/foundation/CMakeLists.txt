@@ -4385,7 +4385,6 @@ foreach(_door
     _ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
     _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE
     _ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE
-    pthread_atfork
     __cxa_thread_atexit_impl)
   target_link_options(test_alloc_take_refusals PRIVATE "-Wl,--wrap=${_door}")
 endforeach()

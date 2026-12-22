@@ -4,14 +4,14 @@
 // This binary links the arm of src/foundation/os/Heap.cpp that takes each
 // block from the allocator of the base (cmake/HeapDoor.cmake).  The target also
 // links with the linker option --wrap for each door through which a take asks
-// the host: the reserves, the commits and the advice of the page source, the
-// registration of the fork handlers and the registration of the exit hook of a
-// thread.  A plant in the wrappers refuses the requests that a case names.
+// the host: the reserves, the commits and the advice of the page source, and
+// the registration of the exit hook of a thread.  A plant in the wrappers
+// refuses the requests that a case names.
 //
 //   - The first take of a process, once for each request that it makes: the
-//     host refuses that request and each later one.  The door that can fail
-//     gives its error, and the plain door ends the process with the text of
-//     the part.  The parts come in the order of the take, and none is missing.
+//     host refuses that request each time.  The door that can fail gives its
+//     error, and the plain door ends the process with the text of the part.
+//     The parts come in the order of the take, and none is missing.
 //     With the plant gone, the next take of the same process gets its block,
 //     and the process holds one heap, one chunk, one row of fork hooks and one
 //     record of a span, as with no refusal.  The case runs for a slot and for
@@ -30,13 +30,15 @@
 #include <foundation/AlignedBytes.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/ThreadSlot.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Atomic.h>
-#include <foundation/core/Heap.h>
+#include <foundation/core/Id.h>
+#include <foundation/core/Immortal.h>
 #include <foundation/heap/RootTesting.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
@@ -69,28 +71,59 @@ using ::fixy::TestRunnerCtx;
 using ::fixy::check::expect_dies;
 using ::fixy::check::pass;
 
+// A request to the host, as a word: its door in the low bits, and the bytes or
+// the first byte of its range above them, each a whole count of pages.  The
+// reserves and the commit of the ladder of the window are one request, because
+// a host that has no room refuses them at each rung.
+struct HostRequestTag final {};
+using HostRequest = core::Id<HostRequestTag, std::uint64_t>;
+constexpr HostRequest kNoRequest{0U};
+constexpr HostRequest kWindowLadder{1U};
+constexpr HostRequest kReserve{2U};
+constexpr HostRequest kReserveReadWrite{3U};
+constexpr HostRequest kCommit{4U};
+constexpr HostRequest kWipeOnFork{5U};
+constexpr HostRequest kThreadExitHook{6U};
+
+[[nodiscard]] constexpr HostRequest request_at(HostRequest door, std::uint64_t place) noexcept {
+    return HostRequest{place | door.raw()};
+}
+
 // The plant: of the requests to the host since the plant, the wrappers refuse
-// the ones from first_refused on, while refusals_left is above zero.
+// the ones from first_refused on, while refusals_left is above zero.  With the
+// count kSameRequest, they refuse the request first_refused alone, each time
+// that the process makes it: a door asks a second time for the reason, and a
+// host that lacks one thing refuses it again.
 constinit core::Atomic<std::uint32_t> host_requests{0};
 constinit core::Atomic<std::uint32_t> first_refused{0};
 constinit core::Atomic<std::uint32_t> refusals_left{0};
+constinit core::Atomic<HostRequest> refused_request{kNoRequest};
+constexpr std::uint32_t kSameRequest = 0xFFFFFFFFU;
 
-// The count of a plant that refuses each request.
-constexpr std::uint32_t kEachRequest = 0xFFFFFFFFU;
+// 1 from a reserve of the ladder to the next reserve of another part.
+constinit core::Atomic<std::uint32_t> is_in_ladder{0};
 
 void plant_refusals(std::uint32_t first, std::uint32_t count) noexcept {
     host_requests.store_release(0);
     first_refused.store_release(first);
+    refused_request.store_release(kNoRequest);
     refusals_left.store_release(count);
 }
 
 void remove_plant() noexcept { refusals_left.store_release(0); }
 
 // Counts one request to the host, and takes one refusal of the plant for it.
-[[nodiscard]] bool is_refused_by_plant() noexcept {
-    std::uint32_t const request = host_requests.fetch_add_acq_rel(1);
-    if (request < first_refused.load_acquire()) return false;
+// kNoRequest is a call that the host does not see, so the plant leaves it
+// alone.
+[[nodiscard]] bool is_refused_by_plant(HostRequest request) noexcept {
+    if (request == kNoRequest) return false;
+    std::uint32_t const index = host_requests.fetch_add_acq_rel(1);
     std::uint32_t left = refusals_left.load_acquire();
+    if (left == kSameRequest) {
+        if (index == first_refused.load_acquire()) refused_request.store_release(request);
+        return refused_request.load_acquire() == request;
+    }
+    if (index < first_refused.load_acquire()) return false;
     while (left != 0) {
         core::Result<core::Unit, core::CasRefusal<std::uint32_t>> const taken =
             refusals_left.cas_acq_rel(left, left - 1);
@@ -98,6 +131,70 @@ void remove_plant() noexcept { refusals_left.store_release(0); }
         left = taken.err().expect("a refused compare-and-swap holds the word that it read").observed;
     }
     return false;
+}
+
+// The first bytes of the ranges that the host mapped for reads and writes.  A
+// commit of such a range issues no call (Reservation::commit), so the host
+// cannot refuse it, and the plant leaves it alone.  A process of the test maps
+// two such ranges at each start of the root.
+constexpr std::size_t kMostWritableRanges = 256;
+constinit core::FixedArray<core::Atomic<std::uint64_t>, kMostWritableRanges> writable_ranges{};
+constinit core::Atomic<std::uint32_t> writable_count{0};
+
+using WritableIndex = core::Index<kMostWritableRanges>;
+
+[[nodiscard]] std::uint64_t first_byte_of(os::Reservation const& range) noexcept {
+    return range.address_of(range.whole());
+}
+
+[[nodiscard]] core::Result<os::Reservation, os::Errno>
+note_writable(core::Result<os::Reservation, os::Errno> mapped) noexcept {
+    CRUCIBLE_TRY(range, std::move(mapped));
+    std::uint64_t const first = first_byte_of(range);
+    std::uint32_t const row = writable_count.fetch_add_acq_rel(1);
+    writable_ranges.with_element(WritableIndex::check(row).expect("the table holds each writable range of the test"),
+                                 [first](core::Atomic<std::uint64_t>& noted) noexcept { noted.store_release(first); });
+    return core::Result<os::Reservation, os::Errno>{std::move(range)};
+}
+
+[[nodiscard]] bool is_writable(os::Reservation const& range) noexcept {
+    std::uint64_t const first = first_byte_of(range);
+    for (WritableIndex const row : core::IndexRange<kMostWritableRanges>{}) {
+        if (writable_ranges.at(row).load_acquire() == first) return true;
+    }
+    return false;
+}
+
+// The request of each wrapped door.  A reserve also says whether the commits
+// after it belong to the ladder of the window.
+[[nodiscard]] HostRequest reserve_request(HostRequest door, core::ByteCount bytes) noexcept {
+    is_in_ladder.store_release(0);
+    return request_at(door, bytes.raw());
+}
+
+[[nodiscard]] HostRequest ladder_request() noexcept {
+    is_in_ladder.store_release(1);
+    return kWindowLadder;
+}
+
+[[nodiscard]] HostRequest commit_request(os::Reservation const& owner, os::ReservedRange const& range) noexcept {
+    if (is_writable(owner)) return kNoRequest;
+    return is_in_ladder.load_acquire() != 0 ? kWindowLadder : request_at(kCommit, owner.address_of(range));
+}
+
+// The answer of a wrapper: the refusal, when the plant refuses the request,
+// or what ask gives, which calls the wrapped door.
+template <class Ask>
+[[nodiscard]] auto answer(HostRequest request, os::Errno refusal, Ask ask) noexcept -> decltype(ask()) {
+    if (is_refused_by_plant(request)) return core::err(refusal);
+    return ask();
+}
+
+// The answer to the registration of an exit hook.  The C library gives ENOMEM,
+// 12, when it has no room.
+template <class Ask>
+[[nodiscard]] int answer_hook(Ask ask) noexcept {
+    return is_refused_by_plant(kThreadExitHook) ? 12 : ask();
 }
 
 }  // namespace
@@ -118,7 +215,6 @@ __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation* self, os::ReservedRange const& range) noexcept;
-int __real_pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) noexcept;
 int __real___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept;
 
 core::Result<os::Reservation, os::Errno>
@@ -135,49 +231,50 @@ __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reserva
                                                                      os::ReservedRange const& range) noexcept;
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation* self, os::ReservedRange const& range) noexcept;
-int __wrap_pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) noexcept;
 int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept;
 
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
-    if (is_refused_by_plant()) return core::err(os::Errno::enomem);
-    return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(bytes,
-                                                                                                         alignment);
+    return answer(reserve_request(kReserve, bytes), os::Errno::enomem, [bytes, alignment] noexcept {
+        return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(bytes,
+                                                                                                             alignment);
+    });
 }
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
     core::ByteCount bytes, os::ReserveAlignment alignment, os::ReserveCap cap) noexcept {
-    if (is_refused_by_plant()) return core::err(os::Errno::enomem);
-    return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
-        bytes, alignment, cap);
+    return answer(ladder_request(), os::Errno::enomem, [bytes, alignment, cap] noexcept {
+        return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
+            bytes, alignment, cap);
+    });
 }
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
-    if (is_refused_by_plant()) return core::err(os::Errno::enomem);
-    return __real__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
-        bytes, alignment);
+    return answer(reserve_request(kReserveReadWrite, bytes), os::Errno::enomem, [bytes, alignment] noexcept {
+        return note_writable(
+            __real__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
+                bytes, alignment));
+    });
 }
 core::Result<os::CommittedRange, os::Errno>
 __wrap__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(os::Reservation* self,
                                                                      os::ReservedRange const& range) noexcept {
-    if (is_refused_by_plant()) return core::err(os::Errno::enomem);
-    return __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(self, range);
+    return answer(commit_request(*self, range), os::Errno::enomem, [self, &range] noexcept {
+        return __real__ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE(self, range);
+    });
 }
 core::Result<core::Unit, os::Errno> __wrap__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(
     os::Reservation* self, os::ReservedRange const& range) noexcept {
-    if (is_refused_by_plant()) return core::err(os::Errno::einval);
-    return __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(self, range);
-}
-// The C library gives ENOMEM, 12, from each of the two registrations.
-int __wrap_pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) noexcept {
-    if (is_refused_by_plant()) return 12;
-    return __real_pthread_atfork(prepare, parent, child);
+    return answer(kWipeOnFork, os::Errno::einval, [self, &range] noexcept {
+        return __real__ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE(self, range);
+    });
 }
 int __wrap___cxa_thread_atexit_impl(void (*destructor)(void*), void const* object, void* object_symbol) noexcept {
-    if (is_refused_by_plant()) return 12;
-    return __real___cxa_thread_atexit_impl(destructor, object, object_symbol);
+    return answer_hook([destructor, object, object_symbol] noexcept {
+        return __real___cxa_thread_atexit_impl(destructor, object, object_symbol);
+    });
 }
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -225,9 +322,10 @@ struct RefusedPart final {
     alloc::AllocError error = alloc::AllocError::out_of_memory;
 };
 
-// The parts of the first take of a slot, in the order of the take.
-constexpr core::FixedArray<RefusedPart, 10> kPartsOfSlot{
-    RefusedPart{core::TextView{"refused the fork handlers of the allocator"}, alloc::AllocError::root_refused},
+// The parts of the first take of a slot, in the order of the take.  The fork
+// handlers are no part here: the span cache registers them at the start of
+// the program, before the first take (fill_process_spans_at_start_).
+constexpr core::FixedArray<RefusedPart, 9> kPartsOfSlot{
     RefusedPart{core::TextView{"refused each size of the window"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"no address space for the heap table"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"no address space for the registry of the spans"}, alloc::AllocError::root_refused},
@@ -239,8 +337,7 @@ constexpr core::FixedArray<RefusedPart, 10> kPartsOfSlot{
     RefusedPart{core::TextView{"refused the memory of the records of a chunk"}, alloc::AllocError::out_of_memory}};
 
 // The parts of the first take of a span.  A span needs no heap.
-constexpr core::FixedArray<RefusedPart, 8> kPartsOfSpan{
-    RefusedPart{core::TextView{"refused the fork handlers of the allocator"}, alloc::AllocError::root_refused},
+constexpr core::FixedArray<RefusedPart, 7> kPartsOfSpan{
     RefusedPart{core::TextView{"refused each size of the window"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"no address space for the heap table"}, alloc::AllocError::root_refused},
     RefusedPart{core::TextView{"no address space for the registry of the spans"}, alloc::AllocError::root_refused},
@@ -295,9 +392,10 @@ void take_with_plant(TestRunnerCtx const& test, std::uint32_t first, std::uint32
 // The most requests of one first take that the test accepts.
 constexpr std::uint32_t kMostRequests = 64;
 
-// Refuses each request of the first take from each one on, until the take
-// makes no request that the plant refuses.  The refused parts are the parts
-// of the list, in its order.  Complexity: three children for each request.
+// Refuses one request of the first take, each time that the process makes it,
+// for each request of the take in turn, until the take makes no request that
+// the plant refuses.  The refused parts are the parts of the list, in its
+// order.  Complexity: three children for each request.
 template <std::size_t Count, std::size_t Parts>
 void refuse_each_request(TestRunnerCtx const& test, core::FixedArray<RefusedPart, Parts> const& parts) {
     auto const part_at = [&parts](std::size_t index) noexcept -> RefusedPart {
@@ -308,16 +406,20 @@ void refuse_each_request(TestRunnerCtx const& test, core::FixedArray<RefusedPart
     for (;; ++first) {
         CRUCIBLE_TEST_ASSERT(test, first < kMostRequests);
         fp::ChildReport const failing =
-            run_child(test, [&test, first] noexcept { take_with_plant<Count>(test, first, kEachRequest); });
+            run_child(test, [&test, first] noexcept { take_with_plant<Count>(test, first, kSameRequest); });
         require_clean_exit(test, failing);
         if (has_text(failing, kGotItsBlock)) break;
         fp::ChildReport const ending = run_child(test, [first] noexcept {
-            plant_refusals(first, kEachRequest);
+            plant_refusals(first, kSameRequest);
             take_or_end<Count>();
         });
         // A request belongs to the part of the request before it, or to the
         // next part of the list.
         if (!has_text(ending, part_at(part).words)) ++part;
+        if (!has_text(ending, part_at(part).words)) {
+            core::report(core::Sink::Err, "the request {} belongs to no part of the list at its place: \"{}\"\n", first,
+                         part_at(part).words);
+        }
         require_death(test, ending, part_at(part).words);
         // The text starts with the bytes and the alignment of the request.
         CRUCIBLE_TEST_ASSERT(test, has_text(ending, Count == kSlotBytes ? kSlotRequest : kSpanRequest));
@@ -390,32 +492,47 @@ void each_table_under_a_limit(TestRunnerCtx const& test) {
 
 // The largest slot, which takes a whole chunk, and a small slot whose count in
 // a chunk is no whole count of the blocks of a refill.
-constexpr alloc::Layout kChunkBlock = alloc::Layout::of_bytes<kUnitBytes, 4096>();
-constexpr alloc::Layout kSmallBlock = alloc::Layout::of_bytes<112, 16>();
+constexpr auto kChunkBlock = alloc::BlockBytes<4096>::constant<kUnitBytes>();
+constexpr auto kSmallBlock = alloc::BlockBytes<16>::constant<112>();
+constexpr alloc::SizeClass kSmallClass =
+    alloc::class_for(alloc::Layout::of_bytes<112, 16>()).expect("the small block has a class");
 
-// The chunks of a window of 1 GiB that a heap can own.
+// The chunks of a window of 1 GiB that a heap can own, and the small blocks of
+// one chunk.
 constexpr std::size_t kOwnableChunks = alloc::kChunksPerExtent - 1;
+constexpr std::size_t kSmallBlocksOfChunk = std::size_t{alloc::slab_slots(kSmallClass)} * alloc::kUnitsPerChunk;
 
-[[nodiscard]] core::detail::HeapTake try_storage(alloc::Layout layout) noexcept {
-    return core::detail::try_heap_allocate_(layout);
+// Takes a block that nobody gives back, or gives the error of the refusal.  An
+// Immortal ends no object, so the block ends with the process, a child of the
+// test.
+template <std::size_t Align>
+[[nodiscard]] core::Option<alloc::AllocError> take_and_leak(alloc::BlockBytes<Align> bytes) noexcept {
+    core::Result<::foundation::UnwrittenBytes<Align>, alloc::AllocError> taken =
+        ::foundation::try_mint_aligned_bytes(alloc_of_test(), bytes);
+    if (taken.is_err()) return std::move(taken).err();
+    core::Immortal<::foundation::UnwrittenBytes<Align>> kept{};
+    static_cast<void>(kept.fill(std::move(taken).expect("the test above found a block")));
+    return core::none;
 }
 
-[[nodiscard]] bool is_window_full(core::detail::HeapTake const& taken) noexcept {
-    return taken.is_err_and([](alloc::AllocError error) noexcept { return error == alloc::AllocError::window_full; });
+[[nodiscard]] bool is_window_full(core::Option<alloc::AllocError> const& refusal) noexcept {
+    return refusal.is_some_and(
+        [](alloc::AllocError error) noexcept { return error == alloc::AllocError::window_full; });
 }
 
-// Takes blocks of the layout until the allocator refuses one with window_full,
-// and gives the count.  *last is the storage of the last block.
-[[nodiscard]] std::size_t take_to_the_end(TestRunnerCtx const& test, alloc::Layout layout, void*& last) noexcept {
+// Takes blocks until the allocator refuses one with window_full, and gives the
+// count.
+template <std::size_t Align>
+[[nodiscard]] std::size_t leak_to_the_end(TestRunnerCtx const& test, alloc::BlockBytes<Align> bytes) noexcept {
     std::size_t count = 0;
     for (;;) {
-        core::detail::HeapTake taken = try_storage(layout);
-        if (taken.is_err()) {
-            CRUCIBLE_TEST_ASSERT(test, is_window_full(taken));
-            return count;
+        core::Option<alloc::AllocError> const refusal = take_and_leak(bytes);
+        if (refusal.is_none()) {
+            ++count;
+            continue;
         }
-        last = std::move(taken).expect("the test above found storage");
-        ++count;
+        CRUCIBLE_TEST_ASSERT(test, is_window_full(refusal));
+        return count;
     }
 }
 
@@ -425,20 +542,21 @@ constexpr std::size_t kOwnableChunks = alloc::kChunksPerExtent - 1;
 void full_window(TestRunnerCtx const& test) {
     fp::ChildReport const failing = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfSmallestRoot).is_ok());
-        void* last = nullptr;
-        CRUCIBLE_TEST_ASSERT(test, take_to_the_end(test, kChunkBlock, last) == kOwnableChunks);
-        CRUCIBLE_TEST_ASSERT(test,
-                             is_window_full(try_storage(kSmallBlock)) && is_window_full(try_storage(kChunkBlock)));
-        core::detail::heap_release_(last, kChunkBlock);
-        void* const again = try_storage(kChunkBlock).expect("the released block serves the take");
-        CRUCIBLE_TEST_ASSERT(test, again == last && is_window_full(try_storage(kChunkBlock)));
+        {
+            [[maybe_unused]] ::foundation::UnwrittenBytes<4096> const held =
+                ::foundation::mint_aligned_bytes(alloc_of_test(), kChunkBlock);
+            CRUCIBLE_TEST_ASSERT(test, 1 + leak_to_the_end(test, kChunkBlock) == kOwnableChunks);
+            CRUCIBLE_TEST_ASSERT(test, is_window_full(take_and_leak(kSmallBlock))
+                                           && is_window_full(take_and_leak(kChunkBlock)));
+        }
+        CRUCIBLE_TEST_ASSERT(test, take_and_leak(kChunkBlock).is_none());
+        CRUCIBLE_TEST_ASSERT(test, is_window_full(take_and_leak(kChunkBlock)));
     });
     require_clean_exit(test, failing);
     fp::ChildReport const ending = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfSmallestRoot).is_ok());
-        void* last = nullptr;
-        static_cast<void>(take_to_the_end(test, kChunkBlock, last));
-        static_cast<void>(core::detail::heap_allocate_(kChunkBlock));
+        static_cast<void>(leak_to_the_end(test, kChunkBlock));
+        static_cast<void>(::foundation::mint_aligned_bytes(alloc_of_test(), kChunkBlock));
     });
     require_death(test, ending, core::TextView{"holds no free chunk: a claim took each of its 512 chunks"});
     pass(test, "  full_window: PASSED\n");
@@ -448,21 +566,20 @@ void full_window(TestRunnerCtx const& test) {
 // refill of the chunk gets fewer blocks than it asks for, and the takes give
 // each of them: the count is the count of the slots of the chunk.
 void last_chunk_ends_inside_a_refill(TestRunnerCtx const& test) {
-    std::uint32_t const slots =
-        alloc::slab_slots(alloc::class_for(kSmallBlock).expect("the small block has a class")) * alloc::kUnitsPerChunk;
-    std::uint32_t const refill =
-        alloc::bin_capacity(alloc::class_for(kSmallBlock).expect("the small block has a class")) / 2;
-    CRUCIBLE_TEST_ASSERT(test, slots % refill != 0);
-    fp::ChildReport const report = run_child(test, [&test, slots](fp::ForkedChild const& forked) noexcept {
+    constexpr std::size_t refill = alloc::bin_capacity(kSmallClass) / 2;
+    static_assert(kSmallBlocksOfChunk % refill != 0);
+    fp::ChildReport const report = run_child(test, [&test](fp::ForkedChild const& forked) noexcept {
         CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfSmallestRoot).is_ok());
         for (std::size_t chunk = 0; chunk + 1 < kOwnableChunks; ++chunk) {
-            CRUCIBLE_TEST_ASSERT(test, try_storage(kChunkBlock).is_ok());
+            CRUCIBLE_TEST_ASSERT(test, take_and_leak(kChunkBlock).is_none());
         }
-        void* last = nullptr;
-        CRUCIBLE_TEST_ASSERT(test, take_to_the_end(test, kSmallBlock, last) == slots);
-        core::detail::heap_release_(last, kSmallBlock);
-        void* const again = try_storage(kSmallBlock).expect("the released block serves the take");
-        CRUCIBLE_TEST_ASSERT(test, again == last && is_window_full(try_storage(kSmallBlock)));
+        {
+            [[maybe_unused]] ::foundation::UnwrittenBytes<16> const held =
+                ::foundation::mint_aligned_bytes(alloc_of_test(), kSmallBlock);
+            CRUCIBLE_TEST_ASSERT(test, 1 + leak_to_the_end(test, kSmallBlock) == kSmallBlocksOfChunk);
+        }
+        CRUCIBLE_TEST_ASSERT(test, take_and_leak(kSmallBlock).is_none());
+        CRUCIBLE_TEST_ASSERT(test, is_window_full(take_and_leak(kSmallBlock)));
         CRUCIBLE_TEST_ASSERT(test, alloc::current_heap().census().chunks().raw() == kOwnableChunks);
     });
     require_clean_exit(test, report);
@@ -549,6 +666,11 @@ void threads_share_a_refused_start(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // The mint of an owner takes an identity, whose first take on a thread
+    // claims the slot of the thread and registers a fork hook of the slots.
+    // The claim here gives each child that row, so a child counts only the
+    // rows of the allocator.
+    static_cast<void>(::foundation::current_thread_slot());
     first_take_of_a_slot(test);
     first_take_of_a_span(test);
     each_table_under_a_limit(test);
