@@ -15,6 +15,6 @@ using IoOnlyCtx = eff::Ctx<eff::Init, eff::Row<eff::Effect::Init, eff::Effect::I
 int main() {
     IoOnlyCtx ctx{eff::testing::init()};
     foundation::core::FixedText<4096> log{};
-    [[maybe_unused]] auto records = bpf::mint_bpf_type_info(ctx, foundation::core::View<std::byte const>{}, log);
+    [[maybe_unused]] auto records = bpf::mint_bpf_type_info(ctx, foundation::core::View<std::uint8_t const>{}, log);
     return 0;
 }

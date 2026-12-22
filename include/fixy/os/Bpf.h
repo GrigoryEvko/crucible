@@ -57,6 +57,7 @@
 #include <fixy/Qtt.h>
 #include <fixy/atoms/Syscall.h>
 #include <fixy/os/Btf.h>
+#include <fixy/os/BtfExt.h>
 #include <fixy/os/Fd.h>
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
@@ -549,15 +550,15 @@ name_kernel_variable(InstructionPair load, ::fixy::btf::TypeId variable) noexcep
 }
 
 // The records of the functions and of the lines of a program, as the type
-// records of its object give them (bpf_func_info and bpf_line_info).  Each
-// ProgramRecords names the type records of its object (the borrow of
-// MapTypeIds).
+// records of its object give them (bpf_func_info and bpf_line_info).  The
+// kernel counts the offset of a record in instructions from the first
+// instruction of the program, and an object counts it in bytes from the start
+// of the section.  Each ProgramRecords names the type records of its object
+// (the borrow of MapTypeIds).
 struct ProgramRecords final {
     TypeInfoRef records;
-    ::foundation::core::View<std::byte const> functions{};
-    std::uint32_t function_record_bytes = 0;
-    ::foundation::core::View<std::byte const> lines{};
-    std::uint32_t line_record_bytes = 0;
+    ::foundation::core::View<::fixy::btf::FunctionRecord const> functions{};
+    ::foundation::core::View<::fixy::btf::LineRecord const> lines{};
 };
 
 // What a program is: its type, its attach, its instructions, its maps, its
@@ -718,13 +719,13 @@ settle_load_(::foundation::core::Result<Linear<Handle>, ::foundation::os::Errno>
 template <eff::IsCtx Ctx, std::size_t Capacity>
     requires CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<TypeInfoHandle>, LoadRefusal>
-mint_bpf_type_info(Ctx const& ctx, ::foundation::core::View<std::byte const> records,
+mint_bpf_type_info(Ctx const& ctx, ::foundation::core::View<std::uint8_t const> records,
                    ::foundation::core::FixedText<Capacity>& log) noexcept {
     ::foundation::core::detail::text_resize_(log, 0);
     CRUCIBLE_LET_ELSE(size, detail::kernel_count_(records.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
     detail::TypeInfoLoadAttributes const attributes{
-        .btf = detail::address_of_bytes_(records),
+        .btf = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(records)),
         .btf_log_buf = detail::address_of_room_(::foundation::core::detail::buffer_of_text_(log)),
         .btf_size = size,
         .btf_log_size = std::uint32_t{Capacity},
@@ -798,18 +799,15 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
         [&attributes](ProgramRecords const& records) noexcept -> Filled {
             CRUCIBLE_TRY(descriptor, detail::descriptor_word_(records.records));
             attributes.prog_btf_fd = descriptor;
-            attributes.func_info_rec_size = records.function_record_bytes;
-            attributes.func_info = detail::address_of_bytes_(records.functions);
-            CRUCIBLE_TRY(functions,
-                         detail::kernel_count_(records.function_record_bytes == 0
-                                                   ? 0
-                                                   : records.functions.size() / records.function_record_bytes));
+            CRUCIBLE_TRY(functions, detail::kernel_count_(records.functions.size()));
+            attributes.func_info_rec_size = std::uint32_t{sizeof(::fixy::btf::FunctionRecord)};
+            attributes.func_info =
+                detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(records.functions));
             attributes.func_info_cnt = functions;
-            attributes.line_info_rec_size = records.line_record_bytes;
-            attributes.line_info = detail::address_of_bytes_(records.lines);
-            CRUCIBLE_TRY(lines, detail::kernel_count_(records.line_record_bytes == 0
-                                                          ? 0
-                                                          : records.lines.size() / records.line_record_bytes));
+            CRUCIBLE_TRY(lines, detail::kernel_count_(records.lines.size()));
+            attributes.line_info_rec_size = std::uint32_t{sizeof(::fixy::btf::LineRecord)};
+            attributes.line_info =
+                detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(records.lines));
             attributes.line_info_cnt = lines;
             return ::foundation::core::Unit{};
         },
@@ -909,13 +907,14 @@ update_bpf_map(Ctx const& ctx, MapRef<Key, Value, Rights> map, Key const& key, V
 template <eff::IsCtx Ctx>
     requires CtxFitsBpfCall<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-update_bpf_map_bytes(Ctx const& ctx, UntypedMap const& map, ::foundation::core::View<std::byte const> key,
-                     ::foundation::core::View<std::byte const> value, UpdateFlag flag = UpdateFlag::any) noexcept {
+update_bpf_map_bytes(Ctx const& ctx, UntypedMap const& map, ::foundation::core::View<std::uint8_t const> key,
+                     ::foundation::core::View<std::uint8_t const> value, UpdateFlag flag = UpdateFlag::any) noexcept {
     bool const has_sizes_of_map = key.size() == map.key_bytes().raw() && value.size() == map.value_bytes().raw();
     if (!has_sizes_of_map || is_per_cpu(map.type())) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
-    return detail::update_element_(ctx, map.ref(), key, value, flag);
+    return detail::update_element_(ctx, map.ref(), ::foundation::core::detail::storage_of_run_(key),
+                                   ::foundation::core::detail::storage_of_run_(value), flag);
 }
 
 // Ends each write of the process to a map.  The programs of the map keep their

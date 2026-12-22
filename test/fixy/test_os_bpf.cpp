@@ -140,19 +140,19 @@ static_assert(offsetof(RunRecord, ctx_out) == offsetof(::bpf_attr, test.ctx_out)
 // The type records of one type, int of 4 bytes: the header of 24 bytes, one
 // record of 16 bytes, and the strings "" and "int".
 inline constexpr std::size_t kIntRecordsBytes = 24 + 16 + 5;
-[[nodiscard]] constexpr core::FixedArray<std::byte, kIntRecordsBytes> int_records() noexcept {
-    return core::FixedArray<std::byte, kIntRecordsBytes>{
-        std::byte{0x9F}, std::byte{0xEB}, std::byte{1},   std::byte{0},  // magic, version, flags
-        std::byte{24},   std::byte{0},    std::byte{0},   std::byte{0},  // hdr_len
-        std::byte{0},    std::byte{0},    std::byte{0},   std::byte{0},  // type_off
-        std::byte{16},   std::byte{0},    std::byte{0},   std::byte{0},  // type_len
-        std::byte{16},   std::byte{0},    std::byte{0},   std::byte{0},  // str_off
-        std::byte{5},    std::byte{0},    std::byte{0},   std::byte{0},  // str_len
-        std::byte{1},    std::byte{0},    std::byte{0},   std::byte{0},  // name_off: "int"
-        std::byte{0},    std::byte{0},    std::byte{0},   std::byte{1},  // info: kind INT
-        std::byte{4},    std::byte{0},    std::byte{0},   std::byte{0},  // size: 4 bytes
-        std::byte{32},   std::byte{0},    std::byte{0},   std::byte{1},  // 32 bits, signed
-        std::byte{0},    std::byte{'i'},  std::byte{'n'}, std::byte{'t'}, std::byte{0},
+[[nodiscard]] constexpr core::FixedArray<std::uint8_t, kIntRecordsBytes> int_records() noexcept {
+    return core::FixedArray<std::uint8_t, kIntRecordsBytes>{
+        std::uint8_t{0x9F}, std::uint8_t{0xEB}, std::uint8_t{1},   std::uint8_t{0},  // magic, version, flags
+        std::uint8_t{24},   std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // hdr_len
+        std::uint8_t{0},    std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // type_off
+        std::uint8_t{16},   std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // type_len
+        std::uint8_t{16},   std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // str_off
+        std::uint8_t{5},    std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // str_len
+        std::uint8_t{1},    std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // name_off: "int"
+        std::uint8_t{0},    std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{1},  // info: kind INT
+        std::uint8_t{4},    std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{0},  // size: 4 bytes
+        std::uint8_t{32},   std::uint8_t{0},    std::uint8_t{0},   std::uint8_t{1},  // 32 bits, signed
+        std::uint8_t{0},    std::uint8_t{'i'},  std::uint8_t{'n'}, std::uint8_t{'t'}, std::uint8_t{0},
     };
 }
 
@@ -180,11 +180,11 @@ template <class Handle, class Error>
 void test_type_records() {
     IoBlockCtx const ctx{eff::testing::test()};
     core::FixedText<4096> log{};
-    core::FixedArray<std::byte, kIntRecordsBytes> const records = int_records();
+    core::FixedArray<std::uint8_t, kIntRecordsBytes> const records = int_records();
     CRUCIBLE_TEST_ASSERT(kTest, gives_object(bpf::mint_bpf_type_info(ctx, records.view(), log)));
     // A blob with a wrong magic word is refused, with the error of the kernel.
-    core::FixedArray<std::byte, kIntRecordsBytes> broken = int_records();
-    broken.set(core::index<0>(), std::byte{0});
+    core::FixedArray<std::uint8_t, kIntRecordsBytes> broken = int_records();
+    broken.set(core::index<0>(), std::uint8_t{0});
     CRUCIBLE_TEST_ASSERT(kTest, !gives_object(bpf::mint_bpf_type_info(ctx, broken.view(), log)));
     ::fixy::check::pass(kTest, "  test_type_records: PASSED\n");
 }
@@ -203,8 +203,8 @@ void test_type_records() {
 // into map.  A write with no error ends the test.
 template <std::size_t KeyBytes, std::size_t ValueBytes>
 [[nodiscard]] Errno write_error(IoBlockCtx const& ctx, bpf::UntypedMap const& map) noexcept {
-    core::FixedArray<std::byte, KeyBytes> const key{};
-    core::FixedArray<std::byte, ValueBytes> const value{};
+    core::FixedArray<std::uint8_t, KeyBytes> const key{};
+    core::FixedArray<std::uint8_t, ValueBytes> const value{};
     return bpf::update_bpf_map_bytes(ctx, map, key.view(), value.view()).err().expect("the door refuses the write");
 }
 
@@ -263,8 +263,8 @@ void test_typed_maps() {
     bpf::UntypedMap untyped = bpf::mint_untyped_bpf_map(ctx, shape_of_bytes(bpf::UntypedMapType::array))
                                   .expect("the make of the map of bytes")
                                   .consume();
-    core::FixedArray<std::byte, 4> const zero{};
-    core::FixedArray<std::byte, 16> const value{};
+    core::FixedArray<std::uint8_t, 4> const zero{};
+    core::FixedArray<std::uint8_t, 16> const value{};
     CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, untyped, zero.view(), value.view()).is_ok());
     CRUCIBLE_TEST_ASSERT(kTest, (write_error<4, 8>(ctx, untyped)) == Errno::einval);
     bpf::UntypedMap const moved = std::move(untyped);
@@ -405,13 +405,13 @@ void test_programs_with_maps() {
                                      .name = "door_named",
                                      .key_bytes = core::ByteCount{4},
                                      .value_bytes = core::ByteCount{8}};
-    core::FixedArray<std::byte, 4> const key{};
-    core::FixedArray<std::byte, 8> value{};
+    core::FixedArray<std::uint8_t, 4> const key{};
+    core::FixedArray<std::uint8_t, 8> value{};
     auto first = bpf::mint_untyped_bpf_map(ctx, bytes).expect("the make of the first map").consume();
     auto second = bpf::mint_untyped_bpf_map(ctx, bytes).expect("the make of the second map").consume();
-    value.set(core::index<4>(), std::byte{41});
+    value.set(core::index<4>(), std::uint8_t{41});
     CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, first, key.view(), value.view()).is_ok());
-    value.set(core::index<4>(), std::byte{42});
+    value.set(core::index<4>(), std::uint8_t{42});
     CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, second, key.view(), value.view()).is_ok());
 
     core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 2> const maps{first.ref(), second.ref()};
