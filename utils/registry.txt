@@ -98,6 +98,7 @@ path test/compile_cost/check_ceilings.py | a test of the compile cost of the pro
 path test/compile_cost/check_door_cost.py | a test of the compile cost of one call of the frame door of a holder Keyed of a FixedArray, as a C++ test executable is.  It is outside the utils system
 path test/fixy/check_fp_fma.py | a test of the fma instructions of the probes of exp, log and erf of fixy/fp at x86-64-v3 and x86-64-v4, as a C++ test executable is.  It is outside the utils system
 path test/fixy/storage_float/make_torch_tables.py | the writer of the PyTorch tables of the storage float test, which a person runs one time with the Python of .venv-torch.  It is outside the utils system
+path test/foundation/check_memory_mutants.py | a test that plants one defect at a time in a copy of the memory forms, which the harness or the fence check must refuse, as a C++ test executable is.  It is outside the utils system
 path test/harness/check_output.py | a test of three C++ probes of the product, as a C++ test executable is.  It is outside the utils system
 path test/host_calibrate/check_one_core.py | a test of the calibration of the host profile on one CPU, as on a claim of one core, as a C++ test executable is.  It is outside the utils system
 path test/lowering/check_lowering.py | a test of the calls that the doors of the base take at each level of x86-64 and on aarch64, as a C++ test executable is.  It is outside the utils system

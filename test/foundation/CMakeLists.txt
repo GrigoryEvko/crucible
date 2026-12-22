@@ -6403,6 +6403,17 @@ else()
 endif()
 crucible_memory_harness(test_os_memory_symbols symbols)
 
+# The power of the harness and of the check of the store fence.  The test
+# plants one defect at a time in a copy of MemoryForms.h, and one of the two
+# must refuse each copy (test/foundation/check_memory_mutants.py).  It
+# compiles its programs with no sanitizer, so one build runs it.  It uses at
+# most eight processes at a time.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  crucible_script_test(NAME memory_form_mutants
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_memory_mutants.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+  set_tests_properties(memory_form_mutants PROPERTIES PROCESSORS 8)
+endif()
+
 # A copy before the start step memory_facts and the same copy after it, which
 # stores past the caches, each give the bytes of the source.
 foundation_test(test_os_memory_start)

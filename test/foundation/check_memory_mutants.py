@@ -1,0 +1,394 @@
+"""Plant one defect at a time in a copy of the memory forms, and check that the harness or the fence check refuses it.
+
+usage: check_memory_mutants.py BUILD_DIR SOURCE_ROOT
+
+Claim
+    The differential harness (test/foundation/memory_harness.h) and the check
+    of the store fence (test/shape/check_store_fences.py) see each kind of
+    defect of the memory forms.  Each row of MUTANTS plants one defect: it
+    replaces a text of foundation/os/MemoryForms.h in a copy of the header,
+    compiles the program of its check against the copy, and runs the check.
+    The check must refuse the mutant.  The row with no defect, the control,
+    must pass each phase.  A weaker harness then fails this test.  A new arm of
+    a form adds its row in the same change.
+
+Copy
+    The text of a row must stand in the header one time, so a row that no
+    longer names its arm fails the test.  The copy of each row lives in a
+    directory of its own below SCRATCH of the build directory, which stands
+    before the include directory of the tree on the command line.  A run
+    removes SCRATCH before its first row and after its last one, so no copy
+    outlives a run and no run reads the copy of another.  No file of the tree
+    changes.
+
+Compile
+    A row of a phase compiles test/foundation/test_os_memory.cpp at its level
+    with the command of that source in the build, at -O2, with no plugin and
+    with no sanitizer.  The masked arms of AVX-512BW run only in a build with
+    no sanitizer, and the guards and the pages with no access of the harness
+    see each defect with no sanitizer too.  The program links with the
+    libraries of the build and with their sanitizers.  A row whose level the
+    host does not have does not run.
+
+Refusal
+    The linker keeps one body of each form that is not inline, so the C
+    symbols of a program can run a mutant too, and a program can then end at
+    a copy of its own before the harness sees the defect.  So a phase refuses
+    a mutant only with a report of the harness.  In the phase that puts
+    ranges beside a page with no access, the fault of that page is a refusal
+    too.  A program that ends for another reason, such as a fault in a copy of
+    its own or an abort with no report of the harness, does not count as a
+    refusal.  It fails the test, which prints the exit code and the last text
+    of the program.
+
+Kinds of defect
+    The rows stand for these kinds, each in the arms that it names:
+      * An overlap that runs in the wrong direction: the long copy
+      * A store before the last load of an overlap: the copy of four chunks
+      * A store that the form drops: the stream loop and the long fill
+      * A loop that starts one chunk late: the copy up and the long fill
+      * A masked access of one byte past the range: the fill and the compare
+        at x86-64-v4
+      * A load past the range that keeps the result: the compare of 8 to 16
+        bytes
+      * A later difference that wins over the first one: the compare of two
+        units
+      * A store past the caches with no fence after it: the stream arm and the
+        run of lines
+    No row covers these kinds, so the test does not prove that a check sees
+    them:
+      * A defect of another arm.  No row names the copies of at most two chunks
+        and of four to eight chunks, the copy down, the fills with no mask up
+        to eight chunks, and the compares of less than 8 bytes and of more
+        than two units.  The harness runs each of them
+      * A defect of the arms of x86-64-v2 only, or of aarch64
+      * A defect that keeps each byte, such as a wrong stream threshold or a
+        slow arm.  No check of the harness sees one
+      * A store more than 64 bytes outside a range.  It lands behind the
+        guards, and only a page with no access can show it
+      * A defect of the C symbols, of the start step that sets the stream
+        threshold, or of the checks of a build with a sanitizer.  Those are
+        not in the header, or no row compiles them, and test_os_memory_start
+        and test_os_memory_checks run them
+
+Verdict
+    Exit 0 when each row holds.  Exit 1 when a check does not refuse a mutant,
+    the control does not pass, a text does not stand in the header one time or
+    a source does not compile, and 2 on a usage error.  Complexity: one
+    compile and one run for each row.
+"""
+
+from __future__ import annotations
+
+import argparse
+import enum
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+HEADER = "foundation/os/MemoryForms.h"
+PROGRAM = "test/foundation/test_os_memory.cpp"
+FENCES = "test/shape/store_fences.cpp"
+# The check of the store fence, beside the phases of the harness.
+FENCE_CHECK = "store-fence"
+WORKERS = 8
+# The directory of the copies in the build directory (the copy).
+SCRATCH = "test/foundation/memory-mutants"
+# The start of each report of the harness, and the phase that puts ranges beside a page with no access (the refusal).
+HARNESS_REPORT = "the memory harness at chunks of "
+PAGE_PHASE = "fence"
+# The options that leave the fault of a page to the kernel, so its signal ends the program in each build (the refusal).
+FAULT_OPTIONS = {name: "handle_segv=0" for name in ("ASAN_OPTIONS", "TSAN_OPTIONS", "UBSAN_OPTIONS")}
+
+
+class Outcome(enum.Enum):
+    """The end of one check on the code of a row (the refusal)."""
+
+    PASSES = "passes the forms"
+    REFUSES = "refuses the forms"
+    BREAKS = "ends with no report of the harness"
+
+
+@dataclass(frozen=True, slots=True)
+class Mutant:
+    """One planted defect: its name, the check that must refuse it, its level, the text and its replacement."""
+
+    name: str
+    check: str
+    level: str
+    text: str
+    planted: str
+
+
+MUTANTS = (
+    Mutant(
+        "an overlapping long copy runs in the wrong direction",
+        "move",
+        "x86-64-v3",
+        ") != 0 : target < source;",
+        ") != 0 : source < target;",
+    ),
+    Mutant(
+        "a masked fill writes one byte past its range",
+        "fill",
+        "x86-64-v4",
+        "unsigned long long const keep = __builtin_ia32_bzhi_di(~0ULL, size);",
+        "unsigned long long const keep = __builtin_ia32_bzhi_di(~0ULL, size + 1);",
+    ),
+    Mutant(
+        "a masked compare reads one byte past its range",
+        "compare",
+        "x86-64-v4",
+        "static_cast<unsigned>(size & 0xFFU));",
+        "static_cast<unsigned>((size + 1) & 0xFFU));",
+    ),
+    Mutant(
+        "the stream loop drops the first store of its block",
+        "copy",
+        "x86-64-v3",
+        "            stream_aligned_chunk_(to + offset, first);\n",
+        "            static_cast<void>(first);\n",
+    ),
+    Mutant(
+        "the stream arm has no store fence",
+        FENCE_CHECK,
+        "x86-64-v3",
+        "    if constexpr (IsStreaming) fence_stores_past_caches_();\n",
+        "",
+    ),
+    Mutant(
+        "the end of a run of lines has no store fence",
+        FENCE_CHECK,
+        "x86-64",
+        "    __builtin_ia32_sfence();\n",
+        "",
+    ),
+    Mutant(
+        "the copy up starts its loop one chunk late",
+        "copy",
+        "x86-64",
+        "    std::size_t offset = width - (address_of_(to) & (width - 1));\n    do {\n",
+        "    std::size_t offset = 2 * width - (address_of_(to) & (width - 1));\n    do {\n",
+    ),
+    Mutant(
+        "the long fill starts its loop one chunk late",
+        "fill",
+        "x86-64",
+        "for (std::size_t offset = width - (address_of_(to) & (width - 1)); offset < size - block;",
+        "for (std::size_t offset = 2 * width - (address_of_(to) & (width - 1)); offset < size - block;",
+    ),
+    Mutant(
+        "the copy of four chunks stores its first chunk before its last load",
+        "move",
+        "x86-64",
+        "    MemoryChunk const fourth = load_chunk_(from + size - width);\n    store_chunk_(to, first);\n",
+        "    store_chunk_(to, first);\n    MemoryChunk const fourth = load_chunk_(from + size - width);\n",
+    ),
+    Mutant(
+        "a fill of more than eight chunks drops the last chunk",
+        "fill",
+        "x86-64-v3",
+        "    store_chunk_(target_end + 3 * width, chunk);\n}\n",
+        "}\n",
+    ),
+    Mutant(
+        "the compare of two units looks at the tail first",
+        "compare",
+        "x86-64-v3",
+        "    if (head != 0) return masked_difference_(left, right, 0, head);\n"
+        "    return masked_difference_(left, right, size - Width, tail);\n",
+        "    if (tail != 0) return masked_difference_(left, right, size - Width, tail);\n"
+        "    return masked_difference_(left, right, 0, head);\n",
+    ),
+    Mutant(
+        "the compare of 8 to 16 bytes loads a word past the range",
+        "fence",
+        "x86-64",
+        "        std::uint64_t const left_tail = load_unit_<8>(left + size - 8);\n",
+        "        std::uint64_t const left_tail = load_unit_<8>(left + size - 7) << 8 | left[size - 8];\n",
+    ),
+)
+# The words of the command of a source that the compile of a row drops: the level, the optimization, the plugin and the
+# sanitizers (the compile).
+DROPPED_PREFIXES = ("-march=", "-mtune=", "-O", "-fplugin", "-fsanitize", "-fno-sanitize")
+DROPPED_WORDS = frozenset({"-DCRUCIBLE_QUARANTINE_ACTIVE"})
+SANITIZER_WORD = "-fsanitize="
+# The number of each x86-64 level, as the level reader of the host gives it.
+LEVEL_NUMBERS = {"x86-64": 1, "x86-64-v2": 2, "x86-64-v3": 3, "x86-64-v4": 4}
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    """One compile of a check: the copy of the header, the level and the checks that run on the program."""
+
+    label: str
+    level: str
+    checks: tuple[str, ...]
+    header: str
+    is_control: bool
+
+
+def command_of(build: Path, source: str):
+    """Return the entry of a source in the compile database of the build.
+
+    Raises:
+        RuntimeError: If the database holds no command of the source
+    """
+    from assay.readers import compdb
+
+    entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + source)), None)
+    if entry is None:
+        raise RuntimeError(f"the compile database of {build} holds no {source}")
+    return entry
+
+
+def compile_row(entry, row: Row, copies: Path, obj: Path) -> None:
+    """Compile the source of an entry against the copy of the header of a row, into obj (the compile).
+
+    Raises:
+        RuntimeError: If the source does not compile
+    """
+    words: list[str] = []
+    arguments = entry.argv()
+    output = arguments.index("-o") + 1
+    include = next(index for index, word in enumerate(arguments) if word.startswith("-I"))
+    for index, word in enumerate(arguments):
+        if index == include:
+            words += ["-I", str(copies)]
+        if index == output:
+            words.append(str(obj))
+        elif not word.startswith(DROPPED_PREFIXES) and word not in DROPPED_WORDS:
+            words.append(word)
+    words += ["-O2", f"-march={row.level}"]
+    done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"{row.label}: {entry.file} does not compile:\n{done.stderr[-4000:]}")
+
+
+def link_program(build: Path, entry, obj: Path, program: Path) -> None:
+    """Link the program of the harness with the libraries of the build and their sanitizers.
+
+    The libraries need each other, so they stand in one group.
+
+    Raises:
+        RuntimeError: If the program does not link
+    """
+    arguments = entry.argv()
+    compiler = next(word for word in arguments if Path(word).name.startswith("g++"))
+    sanitizers = [word for word in arguments if word.startswith(SANITIZER_WORD)]
+    libraries = [str(build / f"lib{name}.a") for name in ("fixy", "foundation", "foundation_memory")]
+    words = [compiler, *sanitizers, str(obj), "-Wl,--start-group", *libraries, "-Wl,--end-group", "-o", str(program)]
+    done = subprocess.run(words, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"the program of the harness does not link:\n{done.stderr[-4000:]}")
+
+
+def outcome_of(build: Path, check: str, objects: dict[str, Path], scratch: Path) -> tuple[Outcome, str]:
+    """Return the outcome of a check on the code of a row, and its last text (the refusal).
+
+    The check is a phase of the harness, or the check of the store fence.
+    """
+    if check == FENCE_CHECK:
+        import check_store_fences as fences
+        from assay.guard.engines.elf import codegen_shapes as shapes
+
+        codes = shapes.codes_of(shapes.disassembled(objects[FENCES]))
+        open_names = [name for name in fences.FENCED if fences.unfenced_ends(codes[fences.NAMESPACE + name])[1]]
+        return (Outcome.REFUSES if open_names else Outcome.PASSES), " ".join(open_names)
+    program = scratch / "program"
+    if not program.exists():
+        link_program(build, command_of(build, PROGRAM), objects[PROGRAM], program)
+    words = [program, check, "level", "split"]
+    done = subprocess.run(words, env=os.environ | FAULT_OPTIONS, capture_output=True, text=True, check=False)
+    if done.returncode == 0:
+        return Outcome.PASSES, ""
+    text = f"code {done.returncode}, {done.stderr[-600:].strip()}"
+    is_page_fault = check == PAGE_PHASE and done.returncode == -signal.SIGSEGV
+    return (Outcome.REFUSES if HARNESS_REPORT in done.stderr or is_page_fault else Outcome.BREAKS), text
+
+
+def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
+    """Return each problem of a row: a check of a mutant that does not refuse it, or of the control that does not pass."""
+    copies = scratch / "include"
+    (copies / HEADER).parent.mkdir(parents=True)
+    (copies / HEADER).write_text(row.header, encoding="utf-8")
+    sources = {FENCES if check == FENCE_CHECK else PROGRAM for check in row.checks}
+    objects = {source: scratch / f"{Path(source).stem}.o" for source in sources}
+    for source, obj in objects.items():
+        compile_row(command_of(build, source), row, copies, obj)
+    expected = Outcome.PASSES if row.is_control else Outcome.REFUSES
+    found = {check: outcome_of(build, check, objects, scratch) for check in row.checks}
+    return [
+        f"{row.label}: the check {check} {outcome.value}, and it must be the check that {expected.value}. {text}"
+        for check, (outcome, text) in found.items()
+        if outcome is not expected
+    ]
+
+
+def rows_of(header: str) -> tuple[list[Row], list[str]]:
+    """Return the rows of the mutants and of the control at each of their levels, and each text that does not stand in
+    the header one time (the copy)."""
+    problems = [
+        f"{mutant.name}: its text stands in {HEADER} {header.count(mutant.text)} times, and not one time"
+        for mutant in MUTANTS
+        if header.count(mutant.text) != 1
+    ]
+    rows = [
+        Row(mutant.name, mutant.level, (mutant.check,), header.replace(mutant.text, mutant.planted), False)
+        for mutant in MUTANTS
+    ]
+    for level in dict.fromkeys(mutant.level for mutant in MUTANTS):
+        checks = tuple(dict.fromkeys(mutant.check for mutant in MUTANTS if mutant.level == level))
+        rows.append(Row(f"the control at {level}", level, checks, header, True))
+    return rows, problems
+
+
+def main(arguments: Sequence[str]) -> int:
+    """Check each mutant and the control at each level, and print the verdict."""
+    parser = argparse.ArgumentParser(prog="check_memory_mutants.py")
+    parser.add_argument("build", type=Path)
+    parser.add_argument("root", type=Path)
+    try:
+        options = parser.parse_args(arguments)
+    except SystemExit:
+        return 2
+    build, root = options.build.resolve(), options.root.resolve()
+    sys.path.insert(0, str(root / "utils"))
+    sys.path.insert(0, str(root / "test" / "shape"))
+    from assay.core import x86level
+
+    rows, problems = rows_of((root / "include" / HEADER).read_text(encoding="utf-8"))
+    host = x86level.host_level(build)
+    kept = [row for row in rows if LEVEL_NUMBERS[row.level] <= host]
+    scratch = build / SCRATCH
+    shutil.rmtree(scratch, ignore_errors=True)
+    try:
+        if not problems:
+            places = [scratch / str(number) for number in range(len(kept))]
+            with ThreadPoolExecutor(WORKERS) as pool:
+                found = list(pool.map(lambda row, place: check_row(build, row, place), kept, places))
+            problems = [problem for row in found for problem in row]
+    except RuntimeError as problem:
+        problems = [str(problem)]
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    for problem in problems:
+        print(f"check_memory_mutants: {problem}")
+    if problems:
+        return 1
+    mutants = sum(not row.is_control for row in kept)
+    print(
+        f"check_memory_mutants: the harness and the fence check refuse each of {mutants} mutants, and pass the forms. "
+        f"{len(rows) - len(kept)} rows need a level that this host does not have."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
