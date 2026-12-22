@@ -32,8 +32,7 @@ Run
         fence, which `loop bench` shares.  The first reason, or else the
         first drop, is the reason of the skip.
         The run adds one
-        sample of the quantity 1.  A bench that does not use the reports of
-        the harness prints no JSON tail.  Its run counts on a quiet host.
+        sample of the quantity 1.
       * A run that counts gets the mark AGAIN_MARK in the fact `mark` when a
         report has a coefficient of variation or a spread of its windows
         above RERUN_BOUND.  The fact `again` gives the reason.  Such a
@@ -45,9 +44,13 @@ Run
         the reason in the fact `skip`.  Its wall time stays in the record.
         An entry then knows the time of a run of the bench on this host.
       * A failure keeps the failure of the key.  A failure is a run with a
-        different status, a run over its time limit, or a run with a tail
-        that does not read.  The failure holds the command, the status and
-        the last line of the error output.
+        different status, a run over its time limit, a run with a tail
+        that does not read, or a run with no report of the harness.  Nothing
+        judged the times of a run with no report, so it is no evidence, and
+        `loop bench` refuses such a bench too.  Only a bench of
+        PROFILE_WRITERS of assay.loop.bench_record gives no report and
+        counts.  The failure holds the command, the status and the last line
+        of the error output.
     Each sample holds the largest variation of the reports, the share of the
     other processes and the cores.  It also tells how the host reserves the
     cores, and the slice of its partition.
@@ -215,8 +218,9 @@ def run_once(path: Path, where: bench.Placement, cwd: Path, limit_s: float) -> R
     )
 
 
-def judged(ran: Ran, core_facts: Sequence[tuple[str, str]]) -> Judged:
-    """Return the judgment of one run: a run that counts, a run that does not count, or a failure (the run)."""
+def judged(ran: Ran, core_facts: Sequence[tuple[str, str]], name: str) -> Judged:
+    """Return the judgment of one run of the bench of a name: a run that counts, a run that does not count, or a
+    failure (the run)."""
     share = "" if ran.others_pct is None else f"{ran.others_pct:.1f}"
     stolen = "" if ran.steal_ms is None else f"{ran.steal_ms:.0f}"
     facts: tuple[tuple[str, str], ...] = (*core_facts, ("others_pct", share), ("steal_ms", stolen))
@@ -228,6 +232,8 @@ def judged(ran: Ran, core_facts: Sequence[tuple[str, str]]) -> Judged:
         found = bench_reader.reports(ran.completed.out)
     except bench_reader.BenchError as problem:
         return Judged(0.0, facts, str(problem))
+    if not found and name not in bench_record.PROFILE_WRITERS:
+        return Judged(0.0, facts, "the bench gave no report of the harness, so its run is no evidence")
     largest = max((report.cv for report in found or ()), default=0.0)
     spread = max((report.window_spread for report in found or ()), default=0.0)
     facts = (*facts, ("cv", f"{largest:.4f}"), ("spread", f"{spread:.4f}"), ("reports", str(len(found or ()))))
@@ -356,7 +362,7 @@ def run_benches(
             break
         with place(measured.cores) as where:
             ran = run_one(measured.path, where, cwd, max(LIMIT_FLOOR_S, LIMIT_FACTOR * measured.run_s))
-        verdict = judged(ran, where.facts())
+        verdict = judged(ran, where.facts(), measured.name)
         measured.runs_now += 1
         runs += 1
         counted += int(verdict.quantity > 0)

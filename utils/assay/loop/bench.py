@@ -41,8 +41,11 @@ Record
     isolated CPUs is fenced, and a busy host is then a note and not a
     reason.  The command writes the record of the run
     (assay.loop.bench_record) and prints its name, with "valid", "usable"
-    or "NOT VALID", each reason and each note.  A form --command writes the
-    record of the target "command", and it runs one time.
+    or "NOT VALID", each reason and each note.  A run with no report never
+    reads as valid: its line says that no number of it is of record.  A form
+    --command writes the record of the target "command" with the words of
+    the command, and it runs one time.  Its exit is the exit of the command,
+    also when the command gives no report.
 
     Each report of record needs ROUNDS clean copies of
     assay.loop.bench_record, or the count of --rounds.  The command runs the
@@ -52,7 +55,9 @@ Record
     prints its verdict: for each report the median of its p50 with the
     first and the third quartile, the median of its p99, its largest max,
     the rounds that it needed and its drops.  A report with fewer copies
-    makes the verdict a refusal that names it, and the exit is 1.
+    makes the verdict a refusal that names it, and the exit is 1.  A bench
+    with no report gets a refusal and the exit 1 too, unless it writes the
+    host profile (PROFILE_WRITERS of assay.loop.bench_record).
 
     The form --command runs one command on a claim of cores in place of the
     benches: the same locks, the same slice and the same steal check, with no
@@ -2057,6 +2062,7 @@ def run_placed(
         judgment.notes,
         judgment.drops,
         where.order,
+        words,
     )
     try:
         bench_record.written(record, records)
@@ -2064,13 +2070,8 @@ def run_placed(
         warn(f"the record of the run is not written: {problem}")
         return record
     noted = f"; note: {'; '.join(judgment.notes)}" if judgment.notes else ""
-    if record.is_valid:
-        log(f"the run is recorded as {record.run} (valid{noted})")
-    elif record.is_usable:
-        dropped = ", ".join(sorted(record.drops))
-        warn(f"the run is recorded as {record.run} (usable, with the reports {dropped} dropped{noted})")
-    else:
-        warn(f"the run is recorded as {record.run} (NOT VALID: {'; '.join(reasons)}{noted})")
+    verdict = record.verdict()
+    (log if verdict == "valid" else warn)(f"the run is recorded as {record.run} ({verdict}{noted})")
     return record
 
 

@@ -227,6 +227,30 @@ def record_cases(expect: testing.Expect) -> None:
             "a record with a drop reads back with it, and it is usable and not valid",
             read_dropped == dropped and read_dropped.is_usable and not read_dropped.is_valid,
         )
+        named = replace(
+            record_of("20261211T140205-command-3fac"), target="command", words=("python3", "-V"), reports=()
+        )
+        bench_record.written(named, folder)
+        expect(
+            "the record of a command reads back with its words",
+            bench_record.read_record(named.run, folder) == named,
+        )
+        quiet = record_of("20261211T140206-bench_a-3fad")
+        verdicts = [
+            quiet.verdict(),
+            record.verdict(),
+            dropped.verdict(),
+            named.verdict(),
+            replace(quiet, reports=()).verdict(),
+            *(replace(quiet, reports=(), target=writer).verdict() for writer in sorted(bench_record.PROFILE_WRITERS)),
+        ]
+        silent = "no report of the harness, so no number of this run is of record"
+        expect(
+            f"only a usable run with a report, or of a bench that writes the profile, reads as valid: {verdicts}",
+            verdicts
+            == ["valid", "NOT VALID: a reason", "usable, with the reports push dropped", silent, silent]
+            + ["valid"] * len(bench_record.PROFILE_WRITERS),
+        )
         earlier = folder / "earlier.json"
         old_form = {key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items() if key != "drops"}
         earlier.write_text(json.dumps(old_form), encoding="utf-8")
@@ -387,8 +411,23 @@ def rounds_cases(expect: testing.Expect) -> None:
         "the rounds stop at a round with an exit other than 0",
         [item.run for item in records] == ["f1"] and "the rounds stop at f1" in said[-1],
     )
-    status, lines = bench_record.rounds_lines(bench_record.rounds_record((), 2, "bench_a", 1794835123.0))
-    expect(f"rounds with no report give no report of record and no refusal: {lines}", status == 0 and len(lines) == 1)
+    silent = replace(round_of("n1", 10.0), reports=())
+    records = bench_record.run_rounds(lambda: silent, 2, said.append)
+    status, lines = bench_record.rounds_lines(bench_record.rounds_record(records, 2, "bench_a", 1794835123.0))
+    expect(
+        f"a bench with no report stops after one round, and the verdict refuses it, because no number of it is of "
+        f"record: {len(records)} {lines}",
+        len(records) == 1
+        and status == 1
+        and len(lines) == 1
+        and lines[0].startswith("loop bench: REFUSED, the rounds of bench_a gave no report of the harness"),
+    )
+    for writer in sorted(bench_record.PROFILE_WRITERS):
+        status, lines = bench_record.rounds_lines(bench_record.rounds_record(records, 2, writer, 1794835123.0))
+        expect(
+            f"a bench that writes the host profile gives no report and no refusal: {lines}",
+            status == 0 and lines == [f"loop bench: {writer} writes the host profile, and it gives no report"],
+        )
     moved = (replace(round_of("m1", 10.0), order=(224, 226)), replace(round_of("m2", 10.0), order=(228, 226)))
     moved_record = bench_record.rounds_record(moved, 2, "bench_a", 1794835123.0)
     expect(

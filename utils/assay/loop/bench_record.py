@@ -54,8 +54,11 @@ The rounds
     median of its p50 with the first and the third quartile, the median of
     its p99, its largest max, and the notes.  rounds_lines() refuses the
     rounds when a report has fewer clean copies than it needs, and it names
-    each such report.  The record of the rounds is RUN.json in ROUNDS_DIR,
-    with the names of the records of its rounds.
+    each such report.  It refuses the rounds of a bench that gave no report
+    too, because no number of such a run is of record: nothing judged its
+    steal, its pauses or its spread.  Only a bench of PROFILE_WRITERS gives
+    no report and no refusal.  The record of the rounds is RUN.json in
+    ROUNDS_DIR, with the names of the records of its rounds.
 
 The record
     Each run of `loop bench` writes one record, RUN.json in RUNS_DIR of the
@@ -130,6 +133,8 @@ DROP_ABSENT = "absent"
 ROUNDS = 5
 ROUND_FACTOR = 3
 ROUNDS_DIR = Path("bench") / "rounds"
+# The benches whose result is the host profile, which they write themselves, and not a row of a report (the rounds).
+PROFILE_WRITERS = frozenset({"bench_host_calibrate"})
 VOICE = "loop bench"
 
 
@@ -146,7 +151,8 @@ class RunRecord:
     report of the JSON tail.  `reasons` holds each reason of judgment_of(), and a usable run has none.  `notes` holds
     each note of judgment_of(), such as a busy host outside the fenced cores of the run.  `drops` maps the name of each
     report that judgment_of() drops to the kind of the drop, DROP_STEAL or DROP_PAUSE.  `order` holds the cores of the
-    run in the order of the claim, slot 0 first, or nothing for a run of no claim.
+    run in the order of the claim, slot 0 first, or nothing for a run of no claim.  `words` holds the program and its
+    arguments, so a record of the target "command" names its command.
     """
 
     run: str
@@ -165,6 +171,7 @@ class RunRecord:
     notes: tuple[str, ...] = ()
     drops: dict[str, str] = field(default_factory=dict)
     order: tuple[int, ...] = ()
+    words: tuple[str, ...] = ()
 
     @property
     def is_usable(self) -> bool:
@@ -198,6 +205,20 @@ class RunRecord:
         """Return one line for each report that the run drops, with the facts of the report (the judgment)."""
         found = self.report_map()
         return [drop_line(name, kind, found.get(name, {})) for name, kind in sorted(self.drops.items())]
+
+    def verdict(self) -> str:
+        """Return the words that the command prints beside the name of the record (the record).
+
+        A usable run with no report has no valid number: nothing judged its times.  So its verdict says that and never
+        "valid", unless its bench writes the host profile.
+        """
+        if not self.is_usable:
+            return f"NOT VALID: {'; '.join(self.reasons)}"
+        if self.drops:
+            return f"usable, with the reports {', '.join(sorted(self.drops))} dropped"
+        if not self.reports and self.target not in PROFILE_WRITERS:
+            return "no report of the harness, so no number of this run is of record"
+        return "valid"
 
 
 # ── The judgment ───────────────────────────────────────────────────────────
@@ -477,6 +498,7 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["notes"] = tuple(value.get("notes", ()))
         value["drops"] = dict(value.get("drops", {}))
         value["order"] = tuple(value.get("order", ()))
+        value["words"] = tuple(value.get("words", ()))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None
@@ -715,11 +737,17 @@ def rounds_lines(record: RoundsRecord) -> tuple[int, list[str]]:
     """Return the exit and the lines of the verdict of the rounds of one bench (the rounds).
 
     The verdict refuses the rounds when a report has fewer clean copies than it needs, and the refusal names each such
-    report.  Rounds with no report, such as the rounds of a bench with no JSON tail, give no report of record and no
-    refusal.
+    report.  It refuses rounds with no report, such as the rounds of a bench with no JSON tail, unless the bench is one
+    of PROFILE_WRITERS.
     """
     if not record.rows:
-        return 0, [f"{VOICE}: the rounds of {record.target} gave no report of the harness, so no report is of record"]
+        if record.target in PROFILE_WRITERS:
+            return 0, [f"{VOICE}: {record.target} writes the host profile, and it gives no report"]
+        refusal = (
+            f"{VOICE}: REFUSED, the rounds of {record.target} gave no report of the harness, so no number of this run "
+            f"is of record.  Give each row of the bench as a bench::Report, and call bench::emit_reports at its end"
+        )
+        return 1, [refusal]
     short = record.short
     if short:
         named = ", ".join(

@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 from assay.core import cache, proc, testing
-from assay.loop import bench
+from assay.loop import bench, bench_record
 from assay.loop.evidence import measurement, targets
 from assay.loop.evidence import store as evidence_store
 from assay.readers import bench as bench_reader
@@ -42,8 +42,8 @@ def tail(cv: float, spread: float = 0.0) -> str:
 def judged_cases(expect: testing.Expect) -> None:
     """Hold the judgment of one run (the run)."""
 
-    def judge(result: proc.Completed | None, share: float | None) -> measurement.Judged:
-        return measurement.judged(measurement.Ran(("planted",), result, 1.0, share), CORE_FACTS)
+    def judge(result: proc.Completed | None, share: float | None, name: str = "bench_a") -> measurement.Judged:
+        return measurement.judged(measurement.Ran(("planted",), result, 1.0, share), CORE_FACTS, name)
 
     counted = judge(completed(0, tail(0.01)), 2.0)
     facts = dict(counted.facts)
@@ -84,7 +84,7 @@ def judged_cases(expect: testing.Expect) -> None:
             verdict.quantity == 0.0 and not verdict.failure and word in dict(verdict.facts).get("skip", ""),
         )
     stolen = measurement.judged(
-        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 30.0}), CORE_FACTS
+        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 30.0}), CORE_FACTS, "bench_a"
     )
     expect(
         "a run on a core that lost time to steal does not count, and gives the steal time",
@@ -93,23 +93,26 @@ def judged_cases(expect: testing.Expect) -> None:
         and dict(stolen.facts).get("steal_ms") == "30",
     )
     unstolen = measurement.judged(
-        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 0.0}), CORE_FACTS
+        measurement.Ran(("planted",), completed(0, tail(0.01)), 1.0, 2.0, {224: 0.0}), CORE_FACTS, "bench_a"
     )
     expect("a run with no steal time counts", unstolen.quantity == 1.0 and dict(unstolen.facts).get("steal_ms") == "0")
     paused_tail = f"{bench_reader.MARKER}\n{json.dumps([dict(REPORT, pause_ns=2_400_000, paused=1)])}\n"
     paused = measurement.judged(
-        measurement.Ran(("planted",), completed(0, paused_tail), 1.0, 2.0, {224: 0.0}), CORE_FACTS
+        measurement.Ran(("planted",), completed(0, paused_tail), 1.0, 2.0, {224: 0.0}), CORE_FACTS, "bench_a"
     )
     expect(
         "a run with a report over the bound of the pause check does not count, and gives the pause",
         paused.quantity == 0.0 and "2.40 ms to a pause" in dict(paused.facts).get("skip", ""),
     )
-    plain = judge(completed(0, "plain text\n"), 2.0)
-    expect(
-        "a quiet run of a bench with no JSON tail counts",
-        plain.quantity == 1.0 and dict(plain.facts).get("reports") == "0",
-    )
+    for writer in sorted(bench_record.PROFILE_WRITERS):
+        plain = judge(completed(0, "plain text\n"), 2.0, writer)
+        expect(
+            f"a quiet run of {writer}, which writes the host profile, counts with no JSON tail",
+            plain.quantity == 1.0 and not plain.failure and dict(plain.facts).get("reports") == "0",
+        )
     failures: tuple[tuple[str, proc.Completed | None, str], ...] = (
+        ("a quiet run of a bench with no JSON tail", completed(0, "plain text\n"), "no report of the harness"),
+        ("a quiet run with an empty JSON tail", completed(0, f"{bench_reader.MARKER}\n[\n]\n"), "no report"),
         ("a run at its time limit", None, "limit"),
         ("a run with the status 3", completed(3, tail(0.01)), "status 3"),
         ("a run with a JSON tail that does not read", completed(0, f"{bench_reader.MARKER}\n[{{\n"), "does not read"),
