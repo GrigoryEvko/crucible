@@ -13,7 +13,10 @@
 # (23).  The plugin of main gave no line there.  Append of a value that holds
 # a Ref of a local number into a FixedList of the object of a member function
 # is a store of a borrow of that number (38): the number is a part of no list,
-# but the Ref names it.
+# but the Ref names it.  A call that gives a View of a local list to an object
+# with a list of Views in a member is the same store, one level below the object
+# (58) and two levels below it (63).  A walk that reads only the members of the
+# object itself gives neither line.
 
 compile stores src/stores.cpp
 flag stores -freflection
@@ -98,9 +101,13 @@ exit holders fail
 finding holders view-escape stored-borrow src/holders.cpp:15:33 | borrow of the local list into the parameter out
 finding holders view-escape stored-borrow src/holders.cpp:23:39 | borrow of the local list into the object of the member function
 finding holders view-escape stored-borrow src/holders.cpp:38:39 | borrow of the local number into the object of the member function
+finding holders view-escape stored-borrow src/holders.cpp:58:18 | borrow of the local list into the parameter registry
+finding holders view-escape stored-borrow src/holders.cpp:63:17 | borrow of the local list into the parameter library
 error holders src/holders.cpp:15 | this function stores a borrow of the local list into the parameter out, and the borrowed object can end before the object that keeps the borrow
 error holders src/holders.cpp:23 | this function stores a borrow of the local list into the object of the member function, and the borrowed object can end before the object that keeps the borrow
 error holders src/holders.cpp:38 | this function stores a borrow of the local number into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error holders src/holders.cpp:58 | this function stores a borrow of the local list into the parameter registry, and the borrowed object can end before the object that keeps the borrow
+error holders src/holders.cpp:63 | this function stores a borrow of the local list into the parameter library, and the borrowed object can end before the object that keeps the borrow
 
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an

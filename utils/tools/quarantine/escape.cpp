@@ -194,15 +194,16 @@
 //   class has a mutable member that holds a borrow.  The call can store
 //   another argument when the type of its parameter, with no reference and no
 //   const, holds a borrow and the class of the holder keeps a value of that
-//   type: as a type argument, as the type of a member, or as the type of a
-//   member of a base (carries_type).  Then the store copies the borrows of
-//   that argument.  An argument at a parameter that CRUCIBLE_LIFETIMEBOUND
-//   marks is stored itself, also when the holder keeps it only through a Ref:
-//   the mark states the store, and the kind unmarked-store of the rule
-//   lifetime-twin asks a body that stores a parameter for the mark.  A local
-//   holder takes those origins, and a holder outside
-//   the frame is a store (the stores).  The holder itself is no origin of its
-//   own store, because the call writes that storage.  The cost: a callee that
+//   type: as a type argument, as the type of a member, or as such a type of a
+//   base or of the class of a member, at each depth (carries_type).  So a call
+//   that gives a View to an object with a list of Views as a member is a store.
+//   Then the store copies the borrows of that argument.  An argument at a
+//   parameter that CRUCIBLE_LIFETIMEBOUND marks is stored itself, also when the
+//   holder keeps it only through a Ref: the mark states the store, and the kind
+//   unmarked-store of the rule lifetime-twin asks a body that stores a parameter
+//   for the mark.  A local holder takes those origins, and a holder outside the
+//   frame is a store (the stores).  The holder itself is no origin of its own
+//   store, because the call writes that storage.  The cost: a callee that
 //   keeps the address of an argument by a reference in a raw pointer member
 //   gives no origin.  Outside the base, such a member is a finding of the
 //   rule quarantine.  A door that keeps no argument of such a type gives a
@@ -1184,14 +1185,10 @@ tree parameter_type_at(tree call, tree callee, int index) {
     return argument != NULL_TREE ? TREE_TYPE(argument) : NULL_TREE;
 }
 
-// True when the class HOLDER can keep a value of the type KEPT: KEPT is a type
-// argument of HOLDER, the type of a member or the element of a member of an
-// array type, or such a type of a base (the byte reading, and the stores into
-// a holder).  Complexity: linear in the members and the bases that the walk
-// reads.
-bool carries_type(tree holder, tree kept, int depth) {
+// The walk of carries_type below HOLDER, with the classes that it read.
+bool carries_type_in(tree holder, tree kept, ReadClasses& visited, int depth) {
     holder = holder != NULL_TREE ? TYPE_MAIN_VARIANT(holder) : NULL_TREE;
-    if (holder == NULL_TREE || !CLASS_TYPE_P(holder) || depth > kTypeDepth) {
+    if (holder == NULL_TREE || !CLASS_TYPE_P(holder) || depth > kTypeDepth || !visited.insert(holder).second) {
         return false;
     }
     bool is_carried = false;
@@ -1202,13 +1199,26 @@ bool carries_type(tree holder, tree kept, int depth) {
         while (type != NULL_TREE && TREE_CODE(type) == ARRAY_TYPE) {
             type = TREE_TYPE(type);
         }
-        is_carried = type != NULL_TREE && TYPE_MAIN_VARIANT(type) == kept;
+        is_carried =
+            type != NULL_TREE && (TYPE_MAIN_VARIANT(type) == kept || carries_type_in(type, kept, visited, depth + 1));
     }
     tree binfo = TYPE_BINFO(holder);
     for (unsigned index = 0; !is_carried && binfo != NULL_TREE && index < BINFO_N_BASE_BINFOS(binfo); ++index) {
-        is_carried = carries_type(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kept, depth + 1);
+        is_carried = carries_type_in(BINFO_TYPE(BINFO_BASE_BINFO(binfo, index)), kept, visited, depth + 1);
     }
     return is_carried;
+}
+
+// True when the class HOLDER can keep a value of the type KEPT: KEPT is a type
+// argument of HOLDER, the type of a member or the element of a member of an
+// array type, or such a type of a base or of the class of a member, at each
+// depth (the byte reading, and the stores into a holder).  So a class with a
+// list of Views as a member keeps a View, as the list does.  Complexity: linear
+// in the members and the bases of the classes that the walk reads, and it reads
+// each class one time.
+bool carries_type(tree holder, tree kept) {
+    ReadClasses visited;
+    return carries_type_in(holder, kept, visited, 0);
 }
 
 // True when CALLEE has a parameter at INDEX that CRUCIBLE_LIFETIMEBOUND marks.
@@ -1673,8 +1683,7 @@ public:
             bool const is_any_class = takes_object_of_each_class(callee, index);
             tree const argument_class = TYPE_MAIN_VARIANT(TREE_TYPE(type));
             bool const keeps_argument_class =
-                is_any_class
-                && (TYPE_MAIN_VARIANT(result) == argument_class || carries_type(result, argument_class, 0));
+                is_any_class && (TYPE_MAIN_VARIANT(result) == argument_class || carries_type(result, argument_class));
             ByteReading const reading =
                 is_any_class && !keeps_argument_class ? ByteReading::each_object : ByteReading::held_bytes;
             // A reference argument at a parameter that is no pointer and no
@@ -1929,7 +1938,7 @@ public:
             tree const value = is_reference ? TREE_TYPE(parameter) : parameter;
             tree const kept = value != NULL_TREE ? TYPE_MAIN_VARIANT(value) : NULL_TREE;
             bool const is_marked = parameter != NULL_TREE && is_marked_parameter_at(callee, index);
-            bool const is_carried = kept != NULL_TREE && can_hold_borrow(kept) && carries_type(holder, kept, 0);
+            bool const is_carried = kept != NULL_TREE && can_hold_borrow(kept) && carries_type(holder, kept);
             if (type == NULL_TREE || kept == NULL_TREE || (!is_marked && !is_carried)) {
                 continue;
             }

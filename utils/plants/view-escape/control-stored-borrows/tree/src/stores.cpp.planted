@@ -7,6 +7,7 @@
 // run of a region that a constructor consumes.  The run lives in the storage
 // of the arena, not in the region.  The mark on the list of keep_of_caller
 // states the store of its body, and a deleted twin refuses a temporary list.
+// The last store goes into a list that a local object holds as a member.
 #include <fixy/OwnedRegion.h>
 #include <foundation/Brand.h>
 #include <foundation/Platform.h>
@@ -78,5 +79,20 @@ public:
 private:
     IntView run_;
 };
+
+// A class with a list of Views as a member keeps a View of a local list, and
+// the object ends with the frame of that list.
+struct Registry {
+    fc::FixedList<IntView, 4> views{};
+
+    void keep(IntView view) noexcept { static_cast<void>(views.append(view)); }
+};
+
+int count_of_local_registry() noexcept {
+    IntList const local{};
+    Registry registry{};
+    registry.keep(local.view());
+    return registry.views.size() == 1 ? 1 : 0;
+}
 
 }  // namespace planted

@@ -1,6 +1,6 @@
 // Each call stores a borrow of a local into a holder outside the frame: a
-// FixedList of Views of a parameter by reference, and a FixedList of Views
-// that the object of a member function holds.
+// FixedList of Views of a parameter by reference or of the object of a member
+// function, and an object that holds such a list in a member at some depth.
 #include <foundation/core/List.h>
 #include <foundation/core/Region.h>
 
@@ -38,5 +38,29 @@ struct Pool {
         static_cast<void>(slots.append(Slot{fc::some(fc::erase_brand(fc::to(number)))}));
     }
 };
+
+// A class with a list of Views as a member keeps a View, one level below the
+// class and two levels below it.
+struct Registry {
+    fc::FixedList<fc::View<int const>, 4> views{};
+
+    void keep(fc::View<int const> view) { static_cast<void>(views.append(view)); }
+};
+
+struct Library {
+    Registry registry{};
+
+    void keep(fc::View<int const> view) { registry.keep(view); }
+};
+
+void fill_registry(Registry& registry) {
+    fc::FixedList<int, 4> list{};
+    registry.keep(std::as_const(list).view());
+}
+
+void fill_library(Library& library) {
+    fc::FixedList<int, 4> list{};
+    library.keep(std::as_const(list).view());
+}
 
 }  // namespace planted

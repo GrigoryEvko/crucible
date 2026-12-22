@@ -10,7 +10,8 @@
 # constructor consumes, because the run lives outside the region.  The mark on
 # the list of keep_of_caller states the store of its body, so the kind
 # unmarked-store of the rule lifetime-twin gives no line, and a deleted twin
-# refuses a temporary list.
+# refuses a temporary list.  A local object with a list of Views as a member
+# keeps a View of a local list, and the two end with one frame.
 
 compile stores src/stores.cpp
 flag stores -freflection

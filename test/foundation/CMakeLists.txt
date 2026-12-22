@@ -7071,6 +7071,11 @@ foundation_neg_compile_test(neg_core_segment_list_returned_ref_of_local
 foundation_neg_compile_test(neg_core_segment_list_returned_run_of_local
   "neg_core_segment_list_returned_run_of_local\\.cpp:14:[0-9]+: error: this function gives back a borrow of the local list"
   "and that object ends with the frame of the function")
+# A class with a SegmentList of Views as a member keeps the View that a call
+# gives it, as the list does.
+foundation_neg_compile_test(neg_core_segment_list_member_keeps_a_view_of_local
+  "neg_core_segment_list_member_keeps_a_view_of_local\\.cpp:25:[0-9]+: error: this function stores a borrow of the local list into the parameter registry"
+  "and the borrowed object can end before the object that keeps the borrow")
 foundation_neg_compile_test(neg_core_segment_list_run_kept_past_the_walk
   "use of deleted function .void foundation::core::Walk<Stage>::any_of\\(Holds\\) &&"
   "a body of a frame door stores no borrow outside the frame")
