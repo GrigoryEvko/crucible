@@ -38,7 +38,8 @@
 //   A load of type records or of a program takes a FixedText of the caller
 //   for the log of the kernel, of at least kMinimumLogBytes characters.  The
 //   kernel writes the log of a refusal there, and the refusal of the door
-//   holds the error of the kernel and tells whether the log is whole.  The
+//   holds the error of the kernel and tells whether the log is whole.  A load
+//   that the kernel accepts asks for no log, so its length plays no part.  The
 //   caller reports the text through the report of the base.  The door writes
 //   no log to a stream.
 //
@@ -62,6 +63,7 @@
 #include <fixy/os/GrantKey.h>
 #include <fixy/os/Handle.h>
 #include <foundation/Lifetime.h>
+#include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -711,26 +713,43 @@ map_descriptors_(::foundation::core::View<UntypedMapRef<map_rights> const> maps)
 [[nodiscard]] bool names_only_known_objects_(::foundation::core::View<Instruction const> instructions,
                                              std::size_t map_count) noexcept;
 
-// The result of a load: the log of the kernel up to its first zero in the
-// text of the caller, and the refusal of an error.  The kernel gives enospc
-// when the log is longer than its room, and the room then holds the start of
-// the log.
-template <class Handle, std::size_t Capacity>
+// The object of a load, or the refusal with the log of the kernel in log.
+// load(room) makes the object, and asks for a log when room holds a character.
+//
+// The first load asks for no log.  The kernel refuses a good object with enospc
+// when its log is longer than the room, and it writes each log one line at a
+// time.  A refusal loads the object a second time for the log alone, so it
+// holds the error of the first load, and enospc of the second tells that the
+// log is cut.
+template <class Handle, std::size_t Capacity, class Load>
 [[nodiscard]] ::foundation::core::Result<Linear<Handle>, LoadRefusal>
-settle_load_(::foundation::core::Result<Linear<Handle>, ::foundation::os::Errno> made,
-             ::foundation::core::FixedText<Capacity>& log) noexcept {
-    ::foundation::core::detail::text_resize_(log, log_length_(::foundation::core::detail::buffer_of_text_(log)));
-    return std::move(made).map_err([](::foundation::os::Errno error) noexcept {
-        return LoadRefusal{.error = error, .is_log_whole = error != ::foundation::os::Errno::enospc};
-    });
+load_and_explain_(::foundation::core::FixedText<Capacity>& log, Load&& load) noexcept {
+    using Loaded = ::foundation::core::Result<Linear<Handle>, LoadRefusal>;
+    using ::foundation::os::Errno;
+    return ::foundation::linear::call_lent(load, ::foundation::core::View<char>{})
+        .match([](Linear<Handle> held) noexcept -> Loaded { return held; },
+               [&load, &log](Errno error) noexcept -> Loaded {
+                   // The kernel writes no log for some refusals.  The zero at
+                   // the start then ends the log, and no character of an
+                   // earlier one stays.
+                   log.clear();
+                   static_cast<void>(log.append('\0'));
+                   ::foundation::core::View<char> const room = ::foundation::core::detail::buffer_of_text_(log);
+                   Loaded explained =
+                       ::foundation::linear::call_lent(load, room).map_err([error](Errno again) noexcept {
+                           return LoadRefusal{.error = error, .is_log_whole = again != Errno::enospc};
+                       });
+                   ::foundation::core::detail::text_resize_(log, log_length_(room));
+                   return explained;
+               });
 }
 
 }  // namespace detail
 
 // Loads the type records of an object.  The kernel checks each record, and a
 // refusal holds the error and tells whether log holds the whole log of the
-// kernel.  Complexity: one call, and the check of the kernel is linear in the
-// records.
+// kernel.  Complexity: one call, a second one for the log of a refusal, and the
+// check of the kernel is linear in the records.
 template <eff::IsCtx Ctx, std::size_t Capacity>
     requires CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<TypeInfoHandle>, LoadRefusal>
@@ -739,16 +758,19 @@ mint_bpf_type_info(Ctx const& ctx, ::foundation::core::View<std::uint8_t const> 
     ::foundation::core::detail::text_resize_(log, 0);
     CRUCIBLE_LET_ELSE(size, detail::kernel_count_(records.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
-    detail::TypeInfoLoadAttributes const attributes{
-        .btf = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(records)),
-        .btf_log_buf = detail::address_of_room_(::foundation::core::detail::buffer_of_text_(log)),
-        .btf_size = size,
-        .btf_log_size = std::uint32_t{Capacity},
-        .btf_log_level = detail::kLogLevel};
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
-    return detail::settle_load_(MakeDoor_<::fixy::os::kind::BpfTypeInfo, ::fixy::os::RightSet::none>::make(
-                                    key, detail::kTypeInfoLoad, detail::bytes_of_(attributes)),
-                                log);
+    return detail::load_and_explain_<TypeInfoHandle>(
+        log, [key, records, size](::foundation::core::View<char> room) noexcept {
+            bool const has_log = room.size() != 0;
+            detail::TypeInfoLoadAttributes const attributes{
+                .btf = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(records)),
+                .btf_log_buf = detail::address_of_room_(room),
+                .btf_size = size,
+                .btf_log_size = has_log ? std::uint32_t{Capacity} : 0,
+                .btf_log_level = has_log ? detail::kLogLevel : 0};
+            return MakeDoor_<::fixy::os::kind::BpfTypeInfo, ::fixy::os::RightSet::none>::make(
+                key, detail::kTypeInfoLoad, detail::bytes_of_(attributes));
+        });
 }
 
 // Makes a map of the key Key and the value Value.  The kernel refuses a shape
@@ -779,8 +801,9 @@ mint_untyped_bpf_map(Ctx const& ctx, UntypedMapShape const& shape) noexcept {
 // refusal holds the error and tells whether log holds the whole log of the
 // verifier.  An instruction that names a map past the maps of shape, or an
 // object by the number of its descriptor, gives einval and no call.
-// Complexity: one call, one pass over the instructions, and the check of the
-// verifier is bounded by its limit of instructions.
+// Complexity: one call, a second one for the log of a refusal, one pass over
+// the instructions, and the check of the verifier is bounded by its limit of
+// instructions.
 template <eff::IsCtx Ctx, std::size_t Capacity>
     requires CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ProgramHandle>, LoadRefusal>
@@ -799,9 +822,6 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
         .insn_cnt = count,
         .insns = detail::address_of_bytes_(::foundation::core::detail::storage_of_run_(shape.instructions)),
         .license = detail::address_of_text_(shape.license),
-        .log_level = detail::kLogLevel,
-        .log_size = std::uint32_t{Capacity},
-        .log_buf = detail::address_of_room_(::foundation::core::detail::buffer_of_text_(log)),
         .prog_name = detail::name_bytes_(shape.name),
         .expected_attach_type = std::to_underlying(shape.attach),
         .attach_btf_id = shape.attach_type_id.raw()};
@@ -838,9 +858,15 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
             });
     }
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
-    return detail::settle_load_(MakeDoor_<::fixy::os::kind::BpfProgram, program_rights>::make(
-                                    key, detail::kProgramLoad, detail::bytes_of_(attributes)),
-                                log);
+    return detail::load_and_explain_<ProgramHandle>(
+        log, [key, &attributes](::foundation::core::View<char> room) noexcept {
+            bool const has_log = room.size() != 0;
+            attributes.log_buf = detail::address_of_room_(room);
+            attributes.log_size = has_log ? std::uint32_t{Capacity} : 0;
+            attributes.log_level = has_log ? detail::kLogLevel : 0;
+            return MakeDoor_<::fixy::os::kind::BpfProgram, program_rights>::make(key, detail::kProgramLoad,
+                                                                                 detail::bytes_of_(attributes));
+        });
 }
 
 // Attaches a tracing program to the raw tracepoint that its load named.  The

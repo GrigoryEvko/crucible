@@ -189,6 +189,55 @@ void test_type_records() {
     ::fixy::check::pass(kTest, "  test_type_records: PASSED\n");
 }
 
+// The refusal of the load of the program shape with log.  A load with no
+// refusal ends the test.
+template <std::size_t Capacity>
+[[nodiscard]] bpf::LoadRefusal refusal_of(IoBlockCtx const& ctx, bpf::ProgramShape const& shape,
+                                          core::FixedText<Capacity>& log) noexcept {
+    core::Option<bpf::LoadRefusal> refusal = bpf::mint_bpf_program(ctx, shape, log)
+                                                 .match(
+                                                     [](::fixy::Linear<bpf::ProgramHandle> held) noexcept {
+                                                         bpf::ProgramHandle const program = std::move(held).consume();
+                                                         return core::Option<bpf::LoadRefusal>{};
+                                                     },
+                                                     [](bpf::LoadRefusal found) noexcept { return core::some(found); });
+    return std::move(refusal).expect("the kernel refuses the program");
+}
+
+// The log of a load.  A good load takes a buffer that its log would not fit.  A
+// refusal keeps the error of the kernel when the log is cut, and a refusal for
+// which the kernel writes nothing leaves no character of an earlier log.
+void test_logs() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    core::FixedArray<std::uint8_t, kIntRecordsBytes> const records = int_records();
+    core::FixedText<bpf::kMinimumLogBytes> short_log{};
+    CRUCIBLE_TEST_ASSERT(kTest, gives_object(bpf::mint_bpf_type_info(ctx, records.view(), short_log)));
+    CRUCIBLE_TEST_ASSERT(kTest, short_log.size() == 0);
+
+    // The verifier prints a line for each instruction, and the last one reads r3,
+    // which no instruction set.
+    core::FixedArray<bpf::Instruction, 24> reads_unset{};
+    for (std::size_t place = 0; place < 23; ++place) {
+        reads_unset.set(core::Index<24>::check(place).expect("the place is inside the program"),
+                        bpf::Instruction{.opcode = 0xB7, .registers = 0x00, .immediate = 1});
+    }
+    reads_unset.set(core::index<23>(), bpf::Instruction{.opcode = 0xBF, .registers = 0x30});
+    bpf::ProgramShape const refused{.instructions = reads_unset.view(), .license = "GPL", .name = "door_refused"};
+    core::FixedText<4096> long_log{};
+    bpf::LoadRefusal const whole = refusal_of(ctx, refused, long_log);
+    CRUCIBLE_TEST_ASSERT(kTest, whole.is_log_whole && long_log.size() > bpf::kMinimumLogBytes);
+    bpf::LoadRefusal const cut = refusal_of(ctx, refused, short_log);
+    CRUCIBLE_TEST_ASSERT(kTest, cut.error == whole.error && cut.error != Errno::enospc);
+    CRUCIBLE_TEST_ASSERT(kTest, !cut.is_log_whole && short_log.size() != 0);
+
+    // The kernel takes no space in a name, and it says so with no log.
+    bpf::ProgramShape const named{.instructions = kReturnSeven.view(), .license = "GPL", .name = "no space"};
+    bpf::LoadRefusal const silent = refusal_of(ctx, named, long_log);
+    CRUCIBLE_TEST_ASSERT(kTest, silent.error == Errno::einval && silent.is_log_whole);
+    CRUCIBLE_TEST_ASSERT(kTest, long_log.size() == 0);
+    ::fixy::check::pass(kTest, "  test_logs: PASSED\n");
+}
+
 // The shape of a map of bytes of the type type, with one entry, a key of 4
 // bytes and a value of 16 bytes.
 [[nodiscard]] bpf::UntypedMapShape shape_of_bytes(bpf::UntypedMapType type) noexcept {
@@ -444,6 +493,7 @@ int main() {
         return crucible::test::kSkippedExit;
     }
     test_type_records();
+    test_logs();
     test_typed_maps();
     test_programs();
     test_programs_with_maps();
