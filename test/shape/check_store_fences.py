@@ -63,8 +63,8 @@ FENCES = frozenset({"sfence", "mfence"})
 MARKER = 0x5EFE7CE
 
 
-def compile_at(build: Path, level: str, obj: Path) -> None:
-    """Compile the source of the probes at one x86-64 level with its own command of the build.
+def compile_at(build: Path, source: str, level: str, obj: Path) -> None:
+    """Compile a source at one x86-64 level with its own command of the build.
 
     Raises:
         RuntimeError: If the database holds no command of the source, the build compiles at a level below -O2, or the
@@ -72,9 +72,9 @@ def compile_at(build: Path, level: str, obj: Path) -> None:
     """
     from assay.readers import compdb
 
-    entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + SOURCE)), None)
+    entry = next((item for item in compdb.entries(build) if item.file.endswith("/" + source)), None)
     if entry is None:
-        raise RuntimeError(f"the compile database of {build} holds no {SOURCE}")
+        raise RuntimeError(f"the compile database of {build} holds no {source}")
     arguments = entry.argv()
     levels = [word for word in arguments if word.startswith("-O")]
     if not levels or levels[-1] not in STEADY_LEVELS:
@@ -88,7 +88,7 @@ def compile_at(build: Path, level: str, obj: Path) -> None:
     ]
     done = subprocess.run([*words, f"-march={level}"], cwd=entry.directory, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise RuntimeError(f"{SOURCE} does not compile at {level}:\n{done.stderr[-6000:]}")
+        raise RuntimeError(f"{source} does not compile at {level}:\n{done.stderr[-6000:]}")
 
 
 def is_store_past_caches(instruction) -> bool:
@@ -137,7 +137,7 @@ def check_level(build: Path, level: str) -> list[str]:
 
     with tempfile.TemporaryDirectory(prefix="store-fences-") as scratch:
         obj = Path(scratch) / "unit.o"
-        compile_at(build, level, obj)
+        compile_at(build, SOURCE, level, obj)
         codes = shapes.codes_of(shapes.disassembled(obj))
     problems: list[str] = []
     for name in (*FENCED, CONTROL):

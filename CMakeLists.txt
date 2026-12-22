@@ -515,7 +515,8 @@ target_link_options(foundation INTERFACE "LINKER:--require-defined=${CRUCIBLE_HE
 # them.  The unit compiles with -ffreestanding and
 # -fno-tree-loop-distribute-patterns, so GCC turns no loop of a form into a
 # call of the symbol that the form implements.  Each function of the unit
-# starts a line of 64 bytes, as each string function of glibc does, so the
+# starts a line of 64 bytes, as each string function of glibc does, and each
+# symbol with a body has a larger alignment that keeps it in one page.  So the
 # cost of a short call does not change with the code that links before it.  A
 # static library that links foundation has no link step, so it holds no copy
 # of the four symbols.

@@ -79,6 +79,10 @@ def section_cases(expect: testing.Expect) -> None:
         and [section.name for section in member.sections() if section.is_data] == [".data"],
     )
     expect("data() gives the bytes of a section", member.data(member.named(".data")[0]) == b"D")
+    expect(
+        "the parse reads the alignment of a section",
+        [(section.alignment, section.entry_size) for section in member.named(".text")] == [(1, 0)],
+    )
     texts = elf.Member(elf.make_file([elf.Planted(elf.COMMENT, b"GCC: (GNU) 16.2.1\0  \0 GNU ld 2.45 \0")]), "x")
     expect(
         "comments() gives each text of .comment with no white space at its ends, and no empty text",
@@ -110,7 +114,7 @@ def section_cases(expect: testing.Expect) -> None:
     expect("a record with a different part is different", shifted != elf.Section(8, ".data", 1, 2, 0, 8, 0, 0, 0))
     expect(
         "the text of a record names its class and its parts",
-        repr(shifted).startswith("Section(address=0, entry_size=0, "),
+        repr(shifted).startswith("Section(address=0, alignment=0, entry_size=0, "),
     )
     expect("a record holds only the fields of its slots", has_no_field(shifted, "other"))
 

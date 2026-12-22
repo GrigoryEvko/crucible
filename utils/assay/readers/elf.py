@@ -354,9 +354,25 @@ class Record:
 
 
 class Section(Record):
-    """One entry of the section header table, with its name.  `address` is the virtual address, sh_addr."""
+    """One entry of the section header table, with its name.
 
-    __slots__ = ("address", "entry_size", "flags", "index", "info", "kind", "link", "name", "offset", "size")
+    `address` is the virtual address, sh_addr, and `alignment` is the
+    alignment of the first byte of the section, sh_addralign.
+    """
+
+    __slots__ = (
+        "address",
+        "alignment",
+        "entry_size",
+        "flags",
+        "index",
+        "info",
+        "kind",
+        "link",
+        "name",
+        "offset",
+        "size",
+    )
 
     def __init__(
         self,
@@ -370,6 +386,7 @@ class Section(Record):
         info: int,
         entry_size: int,
         address: int = 0,
+        alignment: int = 0,
     ) -> None:
         """Hold the parts of one section header."""
         self.index = index
@@ -382,6 +399,7 @@ class Section(Record):
         self.info = info
         self.entry_size = entry_size
         self.address = address
+        self.alignment = alignment
 
     @property
     def is_code(self) -> bool:
@@ -741,7 +759,10 @@ class Member:
     def raw_entry(self, index: int, names: bytes) -> Section:
         """Return one entry of the section header table, with its name from the given section names."""
         row = SECTION_LAYOUT.unpack_from(self.buffer, self.start + self.table_offset + index * SECTION_HEADER_SIZE)
-        return Section(index, name_at(names, row[0]), row[1], row[2], row[4], row[5], row[6], row[7], row[9], row[3])
+        name, kind, flags, address, offset, size, link, info, alignment, entry_size = row
+        return Section(
+            index, name_at(names, name), kind, flags, offset, size, link, info, entry_size, address, alignment
+        )
 
     def sections(self) -> tuple[Section, ...]:
         """Return each entry of the section header table.  Complexity: linear in the number of sections."""
