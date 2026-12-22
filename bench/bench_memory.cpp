@@ -45,9 +45,11 @@
 //
 // Verdict
 //   A count of at most 256 bytes compares ours with glibc, each through one
-//   jump of a PLT, because one jump is a large part of a short call.  A
-//   larger count compares direct with glibc.  A row misses when one of these
-//   holds:
+//   jump of a PLT, because one jump is a large part of a short call.  The jump
+//   of ours leads to another page of code, which costs one cycle, and a caller
+//   of the base pays no jump.  So a record gives the doors ours and direct for
+//   such a count.  A larger count compares direct with glibc.  A row misses
+//   when one of these holds:
 //   - Its p50 is above the p50 of glibc by more than the larger spread.
 //   - Its p99 is more than 10% above the p99 of glibc.
 //   - It is a large row, and its rate is below 90% of the floor of its kind.
@@ -95,14 +97,23 @@
 //   The record of the level v3 itself masks AVX-512 for glibc with this
 //   variable, as one word:
 //     GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW
-//   The variable stands behind --command, in the words of the command:
-//     loop bench --command -- /usr/bin/env VARIABLE BUILD/bench/bench_memory
 //   sudo and the launcher of the capabilities run in secure mode, where glibc
 //   drops the variable with no message.  So a variable of the shell gives the
 //   AVX-512 bodies again, and no line of the output tells it.
 //
-//   Thus the probe of the body comes before the record, with the same words
-//   and this command in the place of the bench:
+//   Thus a script behind the launcher sets the variable.  The record takes a
+//   second build directory with the CMakeCache.txt and the .cmake of the build,
+//   and with this script as its bench/bench_memory:
+//     #!/bin/sh
+//     /usr/bin/env VARIABLE PROBE
+//     exec /usr/bin/env VARIABLE BUILD/bench/bench_memory "$@"
+//   CRUCIBLE_BENCH_BUILD names that directory, and `loop bench --no-build
+//   --rounds 5 bench_memory` runs it.  So one claim holds all rounds, loop
+//   bench judges them, and each round proves the bodies.  The run of a command
+//   (--command) claims a core for each round, and the steal of one round can
+//   put that core out of the next claim.
+//
+//   PROBE prints the body of a function that glibc picks, such as this one:
 //     /usr/bin/python3 -c 'import ctypes as c; print(hex(
 //       c.cast(c.CDLL("libc.so.6").memcpy, c.c_void_p).value
 //       - min(int(l.split("-")[0], 16) for l in open("/proc/self/maps")
@@ -111,9 +122,25 @@
 //   --start-address names it: __memcpy_avx_unaligned_erms with the mask, and
 //   __memcpy_avx512_unaligned_erms without it, in glibc 2.43.
 //
-//   A command runs one time.  The record takes runs until each report has five
-//   clean copies, and rounds_record() of utils/assay/loop/bench_record.py
-//   judges them together.
+// Other benches
+//   A core shares its cache of level 3 and its way to the memory with each
+//   other core of its L3 group, and loop bench lets a different bench run
+//   there.  A row of 1 MiB and more then takes longer.  The copy of 64 KiB
+//   keeps its time.  These counts of the copy of 16 MiB of glibc come from the
+//   records of 351 runs on the bench VM, and not from an experiment:
+//     no other bench                   45 runs, median  836 us, p90  851 us
+//     a bench only in another group    10 runs, median 1015 us, p90 1142 us
+//     a bench in the same group       296 runs, median 1323 us, p90 3058 us
+//   The three doors of one run move together.  So the ratio to glibc in one
+//   run is a result at each count.  The time of a row of 1 MiB and more is one
+//   only when no other bench ran in the group.
+//
+// Two states of the compare
+//   A compare of 1 to 4 MiB whose two offsets differ has two times, about 10%
+//   apart: 75 or 83 us at 2 MiB.  Each door goes from one to the other between
+//   two loops of one run, also the door of glibc.  The cause is not known.  So
+//   a ratio of one such row shows no difference below 12% (rows with two
+//   states of utils/assay/loop/bench_compare.py).
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/concurrent/ParallelismRule.h>
