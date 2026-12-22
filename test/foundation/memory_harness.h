@@ -1,0 +1,844 @@
+#pragma once
+
+// The differential harness of the memory forms of foundation/os/MemoryForms.h.
+//
+// Each phase compares one form with a loop of one byte, over the sizes, the
+// alignments and the distances of a scope:
+//
+//   copy     two ranges apart, at each pair of alignments of the two starts
+//            for a short size, and at a set of pairs and five distances of
+//            the two ranges in the page for a long one.  A size past eight
+//            chunks runs with a stream threshold of 0, of 2048 and of the
+//            largest count, so the stores past the caches and the plain
+//            stores each run
+//   move     two ranges of one block at each distance in each direction,
+//            from one start to one byte past the end of the range
+//   fill     each alignment of the target at the start and at the end of a
+//            page, with three values
+//   compare  each pair of alignments, for a size of at most 64 bytes also at
+//            the end of a page: two equal ranges, one byte that differs at a
+//            set of positions, and a second one after it.  The form gives the
+//            exact difference of the first two bytes that differ
+//   fence    each range starts at the first byte after a page with no access
+//            or ends at the last byte before one, so an access of one byte
+//            outside a range ends the process in each build
+//   doors    the typed doors of foundation/os/MemoryLevel.h: a copy, a fill
+//            and a compare over Views, a refusal of two counts, and a run of
+//            stores of lines past the caches (PastCacheStores)
+//
+// Each check reads each byte of the target and kGuard bytes on each side of
+// it.  Under AddressSanitizer the guards of each range are poisoned, so a
+// form that reads one byte outside a range ends the process too.
+//
+// The functions that hold a byte loop of the harness have no check of
+// ThreadSanitizer (gnu::no_sanitize_thread).  The harness has one thread, so
+// no such loop can race, and the check of each of its bytes makes the copy
+// phase run 14 times the instructions.  A form is a call out of such a
+// function, and GCC does not inline a function with the check into one with
+// no check, so each access of a form keeps its check.
+//
+// The scope split is the scope of each run of the suite, and the scope whole
+// is the scope of the nightly.  A failure ends the process with the form, the
+// size, the two offsets and the position of the byte.
+//
+// Each name is in an unnamed namespace, so each unit that includes the header
+// keeps its own body of the harness.
+
+#include <foundation/AlignedBytes.h>
+#include <foundation/Quarantine.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Quantity.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/Report.h>
+#include <foundation/effects/Effect.h>
+#include <foundation/os/GuardedRegion.h>
+#include <foundation/os/MemoryForms.h>
+#include <foundation/os/MemoryLevel.h>
+#include <foundation/os/Poison.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace memory_harness {
+
+namespace forms = ::foundation::os::detail;
+
+// The phases of the harness.
+enum class MemoryPhase : std::uint8_t {
+    copy,
+    move,
+    fill,
+    compare,
+    fence,
+    doors,
+};
+
+// The scope of a run: the split of each run of the suite, or the whole set of
+// sizes and distances of the nightly.
+enum class MemoryScope : std::uint8_t {
+    split,
+    whole,
+};
+
+// The bounds of a scope.  A short size is a size to pairs_to or moves_to.  A
+// long size is a size after it to kLongest: each one when has_each_long_size
+// holds, or else the sizes next to each multiple of 32.
+struct Bounds {
+    std::size_t pairs_to = 0;
+    std::size_t moves_to = 0;
+    bool has_each_long_size = false;
+};
+
+[[nodiscard]] constexpr Bounds bounds_of(MemoryScope scope) noexcept {
+    return scope == MemoryScope::whole ? Bounds{.pairs_to = 1100, .moves_to = 600, .has_each_long_size = true}
+                                       : Bounds{.pairs_to = 520, .moves_to = 300, .has_each_long_size = false};
+}
+
+// The bytes of a chunk of the forms of the level of the unit.
+inline constexpr std::size_t kChunkBytes = forms::kMemoryChunkBytes;
+
+inline constexpr std::size_t kLongest = 4224;
+inline constexpr std::size_t kGuard = 64;
+inline constexpr std::size_t kPage = 4096;
+inline constexpr std::size_t kAlignments = 64;
+inline constexpr unsigned char kGuardByte = 0xA5;
+
+// A stream threshold that no size reaches.
+inline constexpr std::size_t kNoStream = ~std::size_t{0};
+
+// The alignments of a long size, and the distances of the target past the
+// source in the page of 4096 bytes.  A copy runs down below a distance of
+// eight chunks and up from there, so the distances hold eight chunks of 16,
+// 32 and 64 bytes, and the alignments move each of them one byte below.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 6> kLongOffsets{0, 1, 15, 31, 32, 63};
+inline constexpr ::foundation::core::FixedArray<std::size_t, 5> kPageDistances{0, 128, 256, 512, 3000};
+
+// The first bytes of a range, before its alignment: beside the start of a
+// page, and in the last 64 bytes of a page.  A masked store and a masked load
+// of AVX-512BW take another path for a range that starts there.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 2> kPagePlaces{kGuard, kPage - 64};
+
+// The bytes of a block of the harness: the longest range at the largest
+// distance, its alignment and its guards, up to a multiple of a page.
+inline constexpr std::size_t kBlockBytes = 4 * kPage;
+inline constexpr std::size_t kMoveBlockBytes = 8 * kPage;
+
+[[nodiscard]] constexpr bool is_long_size_of(std::size_t size, Bounds const& bounds) noexcept {
+    std::size_t const rest = size % 32;
+    return bounds.has_each_long_size || rest <= 1 || rest == 31;
+}
+
+// The byte of the pattern at a position.  The three terms move the pattern
+// from one block of 128 bytes to the next, so a block that lands at another
+// place gives another byte.
+[[nodiscard, gnu::no_sanitize_thread]] constexpr unsigned char pattern_at(std::size_t position) noexcept {
+    std::size_t const mixed = position ^ (position >> 7) ^ (position >> 13);
+    return static_cast<unsigned char>((mixed * 167U + 59U) & 0xFFU);
+}
+
+// Ends the process with a check that failed.
+[[noreturn, gnu::cold, gnu::noinline]] void refuse(::foundation::core::TextView check, std::size_t size,
+                                                   std::size_t first, std::size_t second, std::size_t at) noexcept {
+    ::foundation::core::fatal("the memory harness at chunks of {} bytes: the {} of {} bytes at the offsets {} and {} "
+                              "is wrong at the byte {}",
+                              kChunkBytes, check, size, first, second, at);
+}
+
+// The doors phase.
+
+using DoorBlock = ::foundation::AlignedBytes<kPage>;
+using DoorBytes = ::foundation::core::View<std::uint8_t>;
+using DoorSource = ::foundation::core::View<std::uint8_t const>;
+
+// The offsets of the two windows of a door for a short size.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 10> kDoorOffsets{0, 1, 3, 7, 8, 15, 16, 31, 32, 63};
+
+[[nodiscard]] DoorBlock mint_door_block() noexcept {
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    return ::foundation::mint_aligned_bytes(alloc, ::foundation::alloc::BlockBytes<kPage>::constant<2 * kPage>())
+        .fill(kGuardByte);
+}
+
+// Writes the pattern of the positions from first to each byte.
+void write_pattern(DoorBytes bytes, std::size_t first) noexcept {
+    std::size_t position = first;
+    for (std::uint8_t& byte : bytes) {
+        byte = pattern_at(position);
+        ++position;
+    }
+}
+
+[[nodiscard]] std::uint8_t byte_at(DoorBlock const& block, std::size_t position) noexcept {
+    return *block.view().get(position).expect("the position is in the block");
+}
+
+// A fill, a copy and a compare of two windows of one count through the doors
+// over Views, against a loop of one byte.  The compare also gives the exact
+// difference of one byte that differs.  The byte on each side of the target
+// keeps its value.
+void check_door_windows(DoorBlock& target, DoorBlock const& source, std::size_t size, std::size_t to_first,
+                        std::size_t from_first) noexcept {
+    namespace os = ::foundation::os;
+    DoorBytes const to = target.view().window(to_first, size).expect("the window is in the block");
+    DoorSource const from = source.view().window(from_first, size).expect("the window is in the block");
+    os::fill_bytes_of_level(to, 0x5A);
+    for (std::uint8_t const byte : to) {
+        if (byte != 0x5A) refuse("fill of a view", size, to_first, from_first, 0);
+    }
+    if (os::copy_bytes_of_level(to, from).is_err()) refuse("copy of a view", size, to_first, from_first, 0);
+    std::size_t position = from_first;
+    for (std::uint8_t const byte : to) {
+        if (byte != pattern_at(position)) refuse("copy of a view", size, to_first, from_first, position - from_first);
+        ++position;
+    }
+    if (os::compare_bytes_of_level(to, from).expect("the two views have one count") != 0) {
+        refuse("compare of two views", size, to_first, from_first, size);
+    }
+    if (size > 0) {
+        std::uint8_t& changed = *to.get(size / 2).expect("the middle is in the window");
+        int const kept = changed;
+        changed = static_cast<std::uint8_t>(changed ^ 0x80U);
+        if (os::compare_bytes_of_level(to, from).expect("the two views have one count") != int{changed} - kept) {
+            refuse("compare of two views", size, to_first, from_first, size / 2);
+        }
+    }
+    if (byte_at(target, to_first - 1) != kGuardByte || byte_at(target, to_first + size) != kGuardByte) {
+        refuse("guard of a view", size, to_first, from_first, 0);
+    }
+    os::fill_bytes_of_level(to, kGuardByte);
+}
+
+// A copy of two windows of one block that overlap, or that lie a shift
+// apart, through the door over Views.
+void check_door_move(DoorBlock& block, std::size_t size, std::size_t to_first, std::size_t from_first) noexcept {
+    std::size_t const low = to_first < from_first ? to_first : from_first;
+    std::size_t const high = (to_first < from_first ? from_first : to_first) + size;
+    write_pattern(block.view().window(low - 1, high - low + 2).expect("the range is in the block"), low - 1);
+    DoorBytes const to = block.view().window(to_first, size).expect("the window is in the block");
+    DoorSource const from = block.view().window(from_first, size).expect("the window is in the block");
+    if (::foundation::os::copy_bytes_of_level(to, from).is_err())
+        refuse("move of a view", size, to_first, from_first, 0);
+    for (std::size_t at = low - 1; at <= high; ++at) {
+        bool const is_target = at >= to_first && at < to_first + size;
+        if (byte_at(block, at) != pattern_at(is_target ? from_first + (at - to_first) : at)) {
+            refuse("move of a view", size, to_first, from_first, at);
+        }
+    }
+}
+
+// Two Views of two counts give LengthMismatch, and the copy then writes
+// nothing.
+void check_door_mismatch(DoorBlock& target, DoorBlock const& source) noexcept {
+    DoorBytes const to = target.view().window(kGuard, 100).expect("the window is in the block");
+    DoorSource const from = source.view().window(kGuard, 101).expect("the window is in the block");
+    bool const is_refused = ::foundation::os::copy_bytes_of_level(to, from).is_err()
+                         && ::foundation::os::compare_bytes_of_level(to, from).is_err();
+    bool is_kept = true;
+    for (std::uint8_t const byte : to) {
+        is_kept = is_kept && byte == kGuardByte;
+    }
+    if (!is_refused || !is_kept) refuse("pair of views of two counts", 100, 0, 0, 0);
+}
+
+// The doors over Views at each size of the split scope: each pair of
+// kDoorOffsets for a short size and of kLongOffsets for a long one, and each
+// move of a size to 300 by up to 72 bytes.
+[[nodiscard]] std::uint64_t check_view_doors() noexcept {
+    constexpr Bounds bounds = bounds_of(MemoryScope::split);
+    DoorBlock source = mint_door_block();
+    write_pattern(source.view(), 0);
+    DoorBlock target = mint_door_block();
+    std::uint64_t checks = 1;
+    check_door_mismatch(target, source);
+    auto const check_pairs = [&target, &source, &checks](std::size_t size, auto const& offsets) noexcept {
+        for (std::size_t const to_offset : offsets) {
+            for (std::size_t const from_offset : offsets) {
+                check_door_windows(target, source, size, kGuard + to_offset, kGuard + from_offset);
+                ++checks;
+            }
+        }
+    };
+    for (std::size_t size = 0; size <= kPage; ++size) {
+        if (size <= bounds.pairs_to) {
+            check_pairs(size, kDoorOffsets);
+        } else if (is_long_size_of(size, bounds)) {
+            check_pairs(size, kLongOffsets);
+        }
+    }
+    constexpr std::size_t base = kGuard + 32;
+    for (std::size_t size = 0; size <= bounds.moves_to; ++size) {
+        for (std::size_t shift = 0; shift <= 72; ++shift) {
+            check_door_move(target, size, base + shift, base);
+            check_door_move(target, size, base, base + shift);
+            checks += 2;
+        }
+    }
+    return checks;
+}
+
+// A run of PastCacheStores writes a word of its own to each line of an array,
+// and a second run copies those lines to a second array.  After the end of
+// each run, each word of each line holds its value, and the source of the
+// copy keeps its words.
+[[nodiscard]] std::uint64_t run_lines() noexcept {
+    using ::foundation::os::MemoryLine;
+    using ::foundation::os::PastCacheStores;
+    constexpr std::size_t line_count = 1024;
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    ::foundation::core::HeapArray<MemoryLine> source = ::foundation::core::mint_heap_array(
+        alloc, ::foundation::core::HeapCount<MemoryLine>::constant<line_count>(), MemoryLine{});
+    source = ::foundation::core::with_mut(std::move(source), [](auto run) noexcept {
+        PastCacheStores stores{};
+        std::uint64_t word = 1;
+        for (MemoryLine& line : run) {
+            stores.store(line, MemoryLine{word});
+            ++word;
+        }
+    });
+    ::foundation::core::HeapArray<MemoryLine> target = ::foundation::core::mint_heap_array(
+        alloc, ::foundation::core::HeapCount<MemoryLine>::of(source), MemoryLine{0xFFFFFFFFFFFFFFFFULL});
+    target = ::foundation::core::with_mut(std::move(target), [&source](auto run) noexcept {
+        PastCacheStores stores{};
+        auto read = source.view().begin();
+        for (MemoryLine& line : run) {
+            stores.store(line, *read);
+            ++read;
+        }
+    });
+    std::uint64_t expected = 1;
+    auto copied = target.view().begin();
+    for (MemoryLine const& line : source.view()) {
+        for (std::uint64_t const word : line.words()) {
+            if (word != expected) refuse("line that a copy reads", sizeof(MemoryLine), expected, word, 0);
+        }
+        for (std::uint64_t const word : (*copied).words()) {
+            if (word != expected) refuse("copy of a line", sizeof(MemoryLine), expected, word, 0);
+        }
+        ++copied;
+        ++expected;
+    }
+    return line_count;
+}
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[memory-forms-harness]: the forms take raw addresses, and the harness poisons the guards beside each range and puts ranges beside a page with no access.  The base has no View of writable bytes over mapped pages, so the region can go when it has one")
+
+// The forms of the level of the unit.  Only the phases read takes_threshold,
+// and the property program runs no phase.
+struct LevelForms final {
+    static void copy(unsigned char* to, unsigned char const* from, std::size_t size, std::size_t stream) noexcept {
+        forms::copy_bytes_(to, from, size, stream);
+    }
+    static void move(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+        forms::copy_bytes_(to, from, size, kNoStream);
+    }
+    static void fill(unsigned char* to, unsigned char value, std::size_t size) noexcept {
+        forms::fill_bytes_(to, value, size);
+    }
+    [[nodiscard]] static int compare(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+        return forms::compare_bytes_(left, right, size);
+    }
+    [[maybe_unused]] static constexpr bool takes_threshold = true;
+};
+
+// The C symbols of the program, through calls that the optimizer cannot read
+// (src/foundation/os/Memory.cpp).  They read the stream threshold of the
+// start fact, so the harness gives them no other one.
+struct SymbolForms final {
+    [[gnu::noipa]] static void copy(unsigned char* to, unsigned char const* from, std::size_t size,
+                                    std::size_t) noexcept {
+        __builtin_memcpy(to, from, size);
+    }
+    [[gnu::noipa]] static void move(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+        __builtin_memmove(to, from, size);
+    }
+    [[gnu::noipa]] static void fill(unsigned char* to, unsigned char value, std::size_t size) noexcept {
+        __builtin_memset(to, value, size);
+    }
+    [[nodiscard, gnu::noipa]] static int compare(unsigned char const* left, unsigned char const* right,
+                                                 std::size_t size) noexcept {
+        return __builtin_memcmp(left, right, size);
+    }
+    [[maybe_unused]] static constexpr bool takes_threshold = false;
+};
+
+// The blocks of the harness, each at the start of a page.
+struct Blocks final {
+    unsigned char* first = nullptr;
+    unsigned char* second = nullptr;
+    unsigned char* moving = nullptr;
+};
+
+// The guards of a range: the value kGuardByte in kGuard bytes on each side.
+[[gnu::no_sanitize_thread]] void set_guards(unsigned char* first, std::size_t size) noexcept {
+    for (std::size_t step = 0; step < kGuard; ++step) {
+        *(first - kGuard + step) = kGuardByte;
+        first[size + step] = kGuardByte;
+    }
+}
+
+void poison_guards(unsigned char const* first, std::size_t size) noexcept {
+    ::foundation::os::poison_bytes(first - kGuard, kGuard);
+    ::foundation::os::poison_bytes(first + size, kGuard);
+}
+
+void unpoison_guards(unsigned char const* first, std::size_t size) noexcept {
+    ::foundation::os::unpoison_bytes(first - kGuard, kGuard);
+    ::foundation::os::unpoison_bytes(first + size, kGuard);
+}
+
+[[gnu::no_sanitize_thread]] void check_guards(::foundation::core::TextView check, unsigned char const* first,
+                                              std::size_t size, std::size_t to_offset,
+                                              std::size_t from_offset) noexcept {
+    for (std::size_t step = 0; step < kGuard; ++step) {
+        if (*(first - kGuard + step) != kGuardByte) refuse(check, size, to_offset, from_offset, step - kGuard);
+        if (first[size + step] != kGuardByte) refuse(check, size, to_offset, from_offset, size + step);
+    }
+}
+
+// The copy phase.
+
+template <class Forms>
+[[gnu::no_sanitize_thread]] void check_copy(unsigned char* target, unsigned char const* source, std::size_t size,
+                                            std::size_t to_offset, std::size_t from_offset,
+                                            std::size_t stream) noexcept {
+    unsigned char* const to = target + kGuard + to_offset;
+    unsigned char const* const from = source + kGuard + from_offset;
+    for (std::size_t at = 0; at < size; ++at) {
+        to[at] = static_cast<unsigned char>(from[at] ^ 0xFFU);
+    }
+    set_guards(to, size);
+    poison_guards(to, size);
+    poison_guards(from, size);
+    Forms::copy(to, from, size, stream);
+    unpoison_guards(from, size);
+    unpoison_guards(to, size);
+    check_guards("copy", to, size, to_offset, from_offset);
+    for (std::size_t at = 0; at < size; ++at) {
+        if (to[at] != from[at]) refuse("copy", size, to_offset, from_offset, at);
+    }
+}
+
+// The source block keeps its pattern after a phase that reads it.
+[[gnu::no_sanitize_thread]] void check_pattern(unsigned char const* block, std::size_t bytes) noexcept {
+    for (std::size_t at = 0; at < bytes; ++at) {
+        if (block[at] != pattern_at(at)) refuse("source of the copies", bytes, 0, 0, at);
+    }
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_copies(Blocks const& blocks, Bounds const& bounds) noexcept {
+    std::uint64_t checks = 0;
+    for (std::size_t at = 0; at < kBlockBytes; ++at) {
+        blocks.second[at] = pattern_at(at);
+    }
+    // A size below the threshold takes the plain stores, which the pass of
+    // the largest threshold runs.
+    ::foundation::core::FixedArray<std::size_t, 3> const streams{kNoStream, 0, 2048};
+    for (std::size_t const stream : streams) {
+        if (!Forms::takes_threshold && stream != kNoStream) continue;
+        std::size_t const eight_chunks = 8 * kChunkBytes + 1;
+        std::size_t const first_size = stream == kNoStream ? 0 : (stream > eight_chunks ? stream : eight_chunks);
+        for (std::size_t size = first_size; size <= bounds.pairs_to; ++size) {
+            for (std::size_t to_offset = 0; to_offset < kAlignments; ++to_offset) {
+                for (std::size_t from_offset = 0; from_offset < kAlignments; ++from_offset) {
+                    check_copy<Forms>(blocks.first, blocks.second, size, to_offset, from_offset, stream);
+                    ++checks;
+                }
+            }
+        }
+        for (std::size_t size = first_size > bounds.pairs_to ? first_size : bounds.pairs_to + 1; size <= kLongest;
+             ++size) {
+            if (!is_long_size_of(size, bounds)) continue;
+            for (std::size_t const distance : kPageDistances) {
+                for (std::size_t const to_offset : kLongOffsets) {
+                    for (std::size_t const from_offset : kLongOffsets) {
+                        check_copy<Forms>(blocks.first, blocks.second, size, distance + to_offset, from_offset, stream);
+                        ++checks;
+                    }
+                }
+            }
+        }
+    }
+    check_pattern(blocks.second, kBlockBytes);
+    return checks;
+}
+
+// The move phase.
+
+template <class Forms>
+[[gnu::no_sanitize_thread]] void check_move(unsigned char* block, std::size_t size, std::size_t to_first,
+                                            std::size_t from_first) noexcept {
+    std::size_t const low = (to_first < from_first ? to_first : from_first) - kGuard;
+    std::size_t const high = (to_first < from_first ? from_first : to_first) + size + kGuard;
+    for (std::size_t at = low; at < high; ++at) {
+        block[at] = pattern_at(at);
+    }
+    ::foundation::os::poison_bytes(block + low, kGuard);
+    ::foundation::os::poison_bytes(block + high - kGuard, kGuard);
+    Forms::move(block + to_first, block + from_first, size);
+    ::foundation::os::unpoison_bytes(block + low, kGuard);
+    ::foundation::os::unpoison_bytes(block + high - kGuard, kGuard);
+    for (std::size_t at = low; at < high; ++at) {
+        bool const is_target = at >= to_first && at < to_first + size;
+        if (block[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
+            refuse("move", size, to_first, from_first, at);
+        }
+    }
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_moves(Blocks const& blocks, Bounds const& bounds) noexcept {
+    constexpr std::size_t base = kGuard + 2 * kLongest + 128;
+    std::uint64_t checks = 0;
+    auto const check_both = [&blocks, &checks](std::size_t size, std::size_t first, std::size_t shift) noexcept {
+        check_move<Forms>(blocks.moving, size, first + shift, first);
+        check_move<Forms>(blocks.moving, size, first, first + shift);
+        checks += 2;
+    };
+    for (std::size_t const offset : kLongOffsets) {
+        for (std::size_t size = 0; size <= bounds.moves_to; ++size) {
+            for (std::size_t shift = 0; shift <= size + 1; ++shift) {
+                check_both(size, base + offset, shift);
+            }
+        }
+        for (std::size_t size = bounds.moves_to + 1; size <= kLongest; ++size) {
+            if (!is_long_size_of(size, bounds)) continue;
+            ::foundation::core::FixedArray<std::size_t, 17> const shifts{
+                1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 72, 255, 512, size / 2, size - 1, size + 1};
+            for (std::size_t const shift : shifts) {
+                check_both(size, base + offset, shift);
+            }
+        }
+    }
+    return checks;
+}
+
+// The fill phase.
+
+template <class Forms>
+[[gnu::no_sanitize_thread]] void check_fill(unsigned char* target, std::size_t size, std::size_t offset,
+                                            unsigned char value) noexcept {
+    unsigned char* const to = target + offset;
+    for (std::size_t at = 0; at < size; ++at) {
+        to[at] = static_cast<unsigned char>(value ^ 0xFFU);
+    }
+    set_guards(to, size);
+    poison_guards(to, size);
+    Forms::fill(to, value, size);
+    unpoison_guards(to, size);
+    check_guards("fill", to, size, offset, value);
+    for (std::size_t at = 0; at < size; ++at) {
+        if (to[at] != value) refuse("fill", size, offset, value, at);
+    }
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_fills(Blocks const& blocks, Bounds const& bounds) noexcept {
+    std::uint64_t checks = 0;
+    ::foundation::core::FixedArray<unsigned char, 3> const values{0x00, 0x5A, 0xFF};
+    for (std::size_t size = 0; size <= kLongest; ++size) {
+        if (size > bounds.pairs_to && !is_long_size_of(size, bounds)) continue;
+        for (std::size_t const place : kPagePlaces) {
+            for (std::size_t offset = 0; offset < kAlignments; ++offset) {
+                for (unsigned char const value : values) {
+                    check_fill<Forms>(blocks.first, size, place + offset, value);
+                    ++checks;
+                }
+            }
+        }
+    }
+    return checks;
+}
+
+// The compare phase.
+
+// Two ranges of the same bytes at two alignments, with their guards poisoned
+// for the whole life of the pair.  The guards beside the two ranges differ,
+// so a form that reads one gives a difference in each build.
+struct ComparePair final {
+    unsigned char* left = nullptr;
+    unsigned char* right = nullptr;
+    std::size_t size = 0;
+    std::size_t left_offset = 0;
+    std::size_t right_offset = 0;
+};
+
+template <class Forms>
+void expect_order(ComparePair const& pair, int expected, std::size_t at) noexcept {
+    if (Forms::compare(pair.left, pair.right, pair.size) != expected) {
+        refuse("compare", pair.size, pair.left_offset, pair.right_offset, at);
+    }
+}
+
+// One byte that differs at a position gives the difference of the two bytes
+// as unsigned char, and a second one after it changes nothing.
+template <class Forms>
+[[gnu::no_sanitize_thread]] void check_difference(ComparePair const& pair, std::size_t at) noexcept {
+    ::foundation::core::FixedArray<unsigned char, 4> const lefts{0x01, 0x80, 0xFF, 0x00};
+    ::foundation::core::FixedArray<unsigned char, 4> const rights{0x02, 0x7F, 0x00, 0xFF};
+    ::foundation::core::Index<4> const which =
+        ::foundation::core::Index<4>::check((at + pair.left_offset) % 4).expect("a rest of 4");
+    unsigned char const left = lefts.at(which);
+    unsigned char const right = rights.at(which);
+    unsigned char const kept = pair.left[at];
+    int const expected = static_cast<int>(left) - static_cast<int>(right);
+    pair.left[at] = left;
+    pair.right[at] = right;
+    expect_order<Forms>(pair, expected, at);
+    std::size_t const last = pair.size - 1;
+    if (at < last) {
+        unsigned char const kept_last = pair.left[last];
+        pair.left[last] = right;
+        pair.right[last] = left;
+        expect_order<Forms>(pair, expected, at);
+        pair.left[last] = kept_last;
+        pair.right[last] = kept_last;
+    }
+    pair.left[at] = kept;
+    pair.right[at] = kept;
+}
+
+// Compares two equal ranges, then runs the body on the pair, whose guards
+// stay poisoned.
+template <class Forms, class Body>
+[[gnu::no_sanitize_thread]] void with_equal_pair(Blocks const& blocks, std::size_t size, std::size_t left_offset,
+                                                 std::size_t right_offset, Body&& body) noexcept {
+    ComparePair const pair{.left = blocks.first + left_offset,
+                           .right = blocks.second + right_offset,
+                           .size = size,
+                           .left_offset = left_offset,
+                           .right_offset = right_offset};
+    for (std::size_t at = 0; at < size; ++at) {
+        unsigned char const value = pattern_at(at);
+        pair.left[at] = value;
+        pair.right[at] = value;
+    }
+    *(pair.left - 1) = 0x00;
+    *(pair.right - 1) = 0xFF;
+    pair.left[size] = 0x00;
+    pair.right[size] = 0xFF;
+    poison_guards(pair.left, size);
+    poison_guards(pair.right, size);
+    expect_order<Forms>(pair, 0, size);
+    body(pair);
+    unpoison_guards(pair.right, size);
+    unpoison_guards(pair.left, size);
+}
+
+// Checks each position of a range of at most 64 bytes at some of the pairs,
+// and else the positions at the two ends, beside the edge of a unit and in
+// the middle.
+template <class Forms>
+[[nodiscard]] std::uint64_t check_pair(Blocks const& blocks, std::size_t size, std::size_t left_offset,
+                                       std::size_t right_offset) noexcept {
+    std::uint64_t checks = 1;
+    with_equal_pair<Forms>(blocks, size, left_offset, right_offset, [&checks](ComparePair const& pair) noexcept {
+        if (pair.size <= 64 && (pair.left_offset + pair.right_offset) % 8 == 0) {
+            for (std::size_t at = 0; at < pair.size; ++at) {
+                check_difference<Forms>(pair, at);
+            }
+            checks += pair.size;
+        } else if (pair.size > 0) {
+            ::foundation::core::FixedArray<std::size_t, 8> const positions{
+                0, 1, 31, 32, pair.size / 3, pair.size / 2, pair.size < 2 ? 0 : pair.size - 2, pair.size - 1};
+            for (std::size_t const at : positions) {
+                if (at >= pair.size) continue;
+                check_difference<Forms>(pair, at);
+                ++checks;
+            }
+        }
+    });
+    return checks;
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_compares(Blocks const& blocks, Bounds const& bounds) noexcept {
+    std::uint64_t checks = 0;
+    for (std::size_t const place : kPagePlaces) {
+        std::size_t const last = place == kGuard ? bounds.pairs_to : std::size_t{64};
+        for (std::size_t size = 0; size <= last; ++size) {
+            for (std::size_t left_offset = 0; left_offset < kAlignments; ++left_offset) {
+                for (std::size_t right_offset = 0; right_offset < kAlignments; ++right_offset) {
+                    checks += check_pair<Forms>(blocks, size, place + left_offset, place + right_offset);
+                }
+            }
+        }
+    }
+    for (std::size_t size = bounds.pairs_to + 1; size <= kLongest; ++size) {
+        if (!is_long_size_of(size, bounds)) continue;
+        for (std::size_t const left_offset : kLongOffsets) {
+            for (std::size_t const right_offset : kLongOffsets) {
+                checks += check_pair<Forms>(blocks, size, kGuard + left_offset, kGuard + right_offset);
+            }
+        }
+    }
+    return checks;
+}
+
+// The fence phase.
+
+// The bytes with access between two pages with no access.
+struct FencedBytes final {
+    unsigned char* first = nullptr;
+    unsigned char* end = nullptr;
+};
+
+// Two ranges of the size, each at the start or at the end of the bytes
+// between two pages with no access: a fill, a copy with each class of
+// stores, a compare, and a move by one byte in each direction.
+template <class Forms>
+void check_fences(FencedBytes const& target, FencedBytes const& source, std::size_t size) noexcept {
+    ::foundation::core::FixedArray<bool, 2> const sides{false, true};
+    ::foundation::core::FixedArray<std::size_t, 2> const streams{kNoStream, 0};
+    for (bool const is_target_end : sides) {
+        unsigned char* const to = is_target_end ? target.end - size : target.first;
+        for (bool const is_source_end : sides) {
+            unsigned char const* const from = is_source_end ? source.end - size : source.first;
+            for (std::size_t const stream : streams) {
+                if (!Forms::takes_threshold && stream != kNoStream) continue;
+                Forms::fill(to, kGuardByte, size);
+                Forms::copy(to, from, size, stream);
+                if (Forms::compare(to, from, size) != 0) {
+                    refuse("copy beside a page with no access", size, is_target_end, is_source_end, 0);
+                }
+            }
+        }
+        if (size >= 1) {
+            unsigned char* const beside = is_target_end ? to - 1 : to + 1;
+            Forms::move(to, beside, size);
+            Forms::move(beside, to, size);
+        }
+    }
+}
+
+// Maps bytes between two pages with no access, and gives them to the body.
+// A region has a guard below its bytes only.  So the range of one map that
+// ended holds two regions one after the other, and the guard of the second
+// one is the fence at the end of the first one.
+template <class Body>
+void with_fenced_bytes(Body&& body) noexcept {
+    namespace os = ::foundation::os;
+    constexpr ::foundation::core::ByteCount usable{os::kGuardBytes};
+    constexpr ::foundation::core::ByteCount range{4 * os::kGuardBytes};
+    os::RegionAddress const address = [] {
+        os::GuardedRegion const region = os::map_guarded_region(range).expect("the fence maps its range");
+        return region.address();
+    }();
+    os::RegionAddress const next{static_cast<std::uint64_t>(address) + 2 * os::kGuardBytes};
+    os::GuardedRegion low = os::map_guarded_region_at(address, usable).expect("the fence maps its bytes");
+    os::GuardedRegion const high = os::map_guarded_region_at(next, usable).expect("the fence maps its end");
+    unsigned char* const first = __builtin_bit_cast(unsigned char*, low.data_mut());
+    body(FencedBytes{.first = first, .end = first + low.usable_bytes()});
+}
+
+template <class Forms>
+[[nodiscard]] std::uint64_t run_fences() noexcept {
+    std::uint64_t checks = 0;
+    with_fenced_bytes([&checks](FencedBytes const& target) noexcept {
+        with_fenced_bytes([&target, &checks](FencedBytes const& source) noexcept {
+            std::size_t position = 0;
+            for (unsigned char* at = source.first; at != source.end; ++at) {
+                *at = pattern_at(position);
+                ++position;
+            }
+            for (std::size_t size = 0; size <= kLongest; ++size) {
+                check_fences<Forms>(target, source, size);
+                ++checks;
+            }
+        });
+    });
+    return checks;
+}
+
+// Runs one phase of the harness on the forms, and gives the count of the
+// checks.  Complexity: the checks of the scope, each linear in its size.
+template <class Forms>
+[[nodiscard]] std::uint64_t run_phase(MemoryPhase phase, MemoryScope scope) noexcept {
+    alignas(kPage) static constinit unsigned char first[kBlockBytes]{};
+    alignas(kPage) static constinit unsigned char second[kBlockBytes]{};
+    alignas(kPage) static constinit unsigned char moving[kMoveBlockBytes]{};
+    Blocks const blocks{.first = first, .second = second, .moving = moving};
+    Bounds const bounds = bounds_of(scope);
+    switch (phase) {
+        case MemoryPhase::copy:
+            return run_copies<Forms>(blocks, bounds);
+        case MemoryPhase::move:
+            return run_moves<Forms>(blocks, bounds);
+        case MemoryPhase::fill:
+            return run_fills<Forms>(blocks, bounds);
+        case MemoryPhase::compare:
+            return run_compares<Forms>(blocks, bounds);
+        case MemoryPhase::fence:
+            return run_fences<Forms>();
+        case MemoryPhase::doors:
+            return check_view_doors() + run_lines();
+        default:
+            ::foundation::core::fatal("the memory harness got a phase that it does not know");
+    }
+}
+
+// One call of a form with the inputs of a property
+// (test/fuzz/property/prop_memory_forms.cpp): a size of at most
+// kLongestDrawn, two offsets of at most kFarthestDrawn, the stream threshold
+// of a copy, and the position of the byte that differs in a compare, which
+// counts from the start of the range again after its end.
+inline constexpr std::size_t kLongestDrawn = 16 * kPage;
+inline constexpr std::size_t kFarthestDrawn = 2 * kPage;
+
+struct DrawnCall {
+    MemoryPhase phase = MemoryPhase::copy;
+    std::uint8_t value = 0;
+    std::size_t size = 0;
+    std::size_t first_offset = 0;
+    std::size_t second_offset = 0;
+    std::size_t stream = 0;
+    std::size_t position = 0;
+};
+
+// Checks a drawn call of the copy, the move, the fill or the compare.
+// Complexity: linear in the size.
+template <class Forms>
+void check_drawn_call(DrawnCall const& call) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(call.size <= kLongestDrawn && call.first_offset <= kFarthestDrawn
+                             && call.second_offset <= kFarthestDrawn);
+    constexpr std::size_t bytes = kLongestDrawn + kFarthestDrawn + 2 * kGuard;
+    alignas(kPage) static constinit unsigned char first[bytes]{};
+    alignas(kPage) static constinit unsigned char second[bytes]{};
+    Blocks const blocks{.first = first, .second = second};
+    switch (call.phase) {
+        case MemoryPhase::copy: {
+            for (std::size_t at = 0; at < bytes; ++at) {
+                second[at] = pattern_at(at);
+            }
+            check_copy<Forms>(first, second, call.size, call.first_offset, call.second_offset, call.stream);
+            check_pattern(second, bytes);
+            break;
+        }
+        case MemoryPhase::move:
+            check_move<Forms>(first, call.size, kGuard + call.first_offset, kGuard + call.second_offset);
+            break;
+        case MemoryPhase::fill:
+            check_fill<Forms>(first, call.size, kGuard + call.first_offset, call.value);
+            break;
+        case MemoryPhase::compare:
+            with_equal_pair<Forms>(blocks, call.size, kGuard + call.first_offset, kGuard + call.second_offset,
+                                   [&call](ComparePair const& pair) noexcept {
+                                       if (pair.size > 0) check_difference<Forms>(pair, call.position % pair.size);
+                                   });
+            break;
+        case MemoryPhase::fence:
+        case MemoryPhase::doors:
+        default:
+            ::foundation::core::fatal("the memory harness draws no call of the phase fence or doors");
+    }
+}
+
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+}  // namespace memory_harness
+
+}  // namespace

@@ -78,6 +78,10 @@ crucible_property_fuzzer(prop_trace_graph_csr)
 crucible_property_fuzzer(prop_iteration_detector)
 crucible_property_fuzzer(prop_is_power_of_two_le)
 crucible_property_fuzzer(prop_fractional_lattice)
+# The memory forms, whose harness is in test/foundation.  Each loop of a form
+# stays a loop and turns into no call of memmove, as in that harness.
+crucible_property_fuzzer(prop_memory_forms)
+target_compile_options(prop_memory_forms PRIVATE -fno-tree-loop-distribute-patterns)
 crucible_property_fuzzer(prop_header_roundtrip)
 crucible_property_fuzzer(prop_philox_determinism)
 crucible_property_fuzzer(prop_philox_simd_equivalence)

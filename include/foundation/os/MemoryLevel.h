@@ -24,10 +24,11 @@
 // of the level of its build (src/foundation/os/Memory.cpp).  These doors run
 // the forms of the level of the unit that calls them, because the forms are in
 // the inline namespace CRUCIBLE_SIMD_TARGET.  So a program with units of
-// several levels runs the forms of each level, as the test of the memory
-// forms does (test/foundation/test_os_memory.cpp).  Two counts that differ
-// give LengthMismatch, and the copy then writes nothing.  Complexity: linear
-// in the count.
+// several levels runs the forms of each level, and a program of one level runs
+// the forms of that level, as each program of the harness of the forms does
+// (test/foundation/memory_harness.h).  Two counts that differ give
+// LengthMismatch, and the copy then writes nothing.  Complexity: linear in
+// the count.
 
 #include <foundation/core/Region.h>
 #include <foundation/os/MemoryForms.h>

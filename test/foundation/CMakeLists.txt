@@ -4,13 +4,10 @@
 # flags come from the enclosing test/CMakeLists.txt, which adds this
 # directory after it computes them.
 
-function(foundation_test name)
-  if(ARGN)
-    set(_sources ${ARGN})
-  else()
-    set(_sources ${name}.cpp)
-  endif()
-  add_executable(${name} ${_sources})
+# The program of a foundation test, with no test of its own: a caller that
+# gives its program arguments registers each test itself.
+function(foundation_program name)
+  add_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE foundation)
   # Assertions stay armed in every configuration; see crucible_test.
   target_compile_options(${name} PRIVATE -UNDEBUG)
@@ -18,6 +15,15 @@ function(foundation_test name)
     target_compile_options(${name} PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
     target_link_options(${name} PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
   endif()
+endfunction()
+
+function(foundation_test name)
+  if(ARGN)
+    set(_sources ${ARGN})
+  else()
+    set(_sources ${name}.cpp)
+  endif()
+  foundation_program(${name} ${_sources})
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "foundation")
   if(CRUCIBLE_TSAN)
@@ -6367,32 +6373,35 @@ else()
 endif()
 
 # The memory forms of foundation/os/MemoryForms.h and the C symbols of
-# src/foundation/os/Memory.cpp, against a loop of one byte (memory_checks.h).
-# On x86_64 four more units run the forms of x86-64, x86-64-v2, x86-64-v3 and
-# x86-64-v4, so each build tests the forms of each level.  The program calls
-# the units of x86-64-v3 and x86-64-v4 only on a host of that level or a
-# higher one.  The baseline unit comes
-# first on the link line, so the link keeps its copy of each shared body.
-# Each unit compiles with -fno-tree-loop-distribute-patterns, so each loop of
-# a form stays the loop of its level and turns into no call of memmove.
+# src/foundation/os/Memory.cpp, against a loop of one byte
+# (memory_harness.h).  On x86_64 the build compiles test_os_memory.cpp one
+# time for each of x86-64, x86-64-v2, x86-64-v3 and x86-64-v4, so each build
+# tests the forms of each level, and the test launcher skips a program whose
+# level the host does not have.  One program more runs the harness on the C
+# symbols at the level of the build.  Each phase of a program is one test.
+# Each program compiles with -fno-tree-loop-distribute-patterns, so each loop
+# of a form stays the loop of its level and turns into no call of memmove.  A
+# Debug build compiles it at -O2, because the harness reads each byte in
+# loops.  CRUCIBLE_MEMORY_HARNESS gives the scope.
+function(crucible_memory_harness name forms)
+  foundation_program(${name} test_os_memory.cpp)
+  target_link_libraries(${name} PRIVATE fixy)
+  target_compile_options(${name} PRIVATE ${ARGN} -fno-tree-loop-distribute-patterns $<$<CONFIG:Debug>:-O2>)
+  foreach(_phase IN ITEMS copy move fill compare fence doors)
+    add_test(NAME ${name}_${_phase} COMMAND ${name} ${_phase} ${forms} ${CRUCIBLE_MEMORY_HARNESS})
+    set_tests_properties(${name}_${_phase} PROPERTIES LABELS "foundation")
+  endforeach()
+endfunction()
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  foundation_test(test_os_memory memory_unit_baseline.cpp test_os_memory.cpp memory_unit_v2.cpp memory_unit_v3.cpp
-                  memory_unit_wide.cpp)
-  set_source_files_properties(memory_unit_baseline.cpp PROPERTIES COMPILE_OPTIONS
-                                                                  "-march=x86-64;-fno-tree-loop-distribute-patterns")
-  set_source_files_properties(memory_unit_v2.cpp PROPERTIES COMPILE_OPTIONS
-                                                            "-march=x86-64-v2;-fno-tree-loop-distribute-patterns")
-  set_source_files_properties(memory_unit_v3.cpp PROPERTIES COMPILE_OPTIONS
-                                                            "-march=x86-64-v3;-fno-tree-loop-distribute-patterns")
-  set_source_files_properties(memory_unit_wide.cpp PROPERTIES COMPILE_OPTIONS
-                                                              "-march=x86-64-v4;-fno-tree-loop-distribute-patterns")
-  set_source_files_properties(test_os_memory.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-loop-distribute-patterns)
-  target_compile_definitions(test_os_memory PRIVATE CRUCIBLE_TEST_HAS_LEVEL_UNITS=1)
+  crucible_memory_harness(test_os_memory_v1 level -march=x86-64)
+  crucible_memory_harness(test_os_memory_v2 level -march=x86-64-v2)
+  crucible_memory_harness(test_os_memory_v3 level -march=x86-64-v3)
+  crucible_memory_harness(test_os_memory_v4 level -march=x86-64-v4)
 else()
-  foundation_test(test_os_memory)
-  set_source_files_properties(test_os_memory.cpp PROPERTIES COMPILE_OPTIONS -fno-tree-loop-distribute-patterns)
-  target_compile_definitions(test_os_memory PRIVATE CRUCIBLE_TEST_HAS_LEVEL_UNITS=0)
+  crucible_memory_harness(test_os_memory_level level)
 endif()
+crucible_memory_harness(test_os_memory_symbols symbols)
 
 # A copy before the start step memory_facts and the same copy after it, which
 # stores past the caches, each give the bytes of the source.

@@ -1059,6 +1059,16 @@ if(CRUCIBLE_UBSAN_STRICT AND CRUCIBLE_ANALYZER)
   message(FATAL_ERROR "CRUCIBLE_UBSAN_STRICT and CRUCIBLE_ANALYZER are separate presets")
 endif()
 
+# The scope of the differential harness of the memory forms
+# (test/foundation/memory_harness.h): split, the scope of each run of the
+# suite, or whole, each size and each distance.  Two presets of the nightly
+# take whole: no-bpf, whose AddressSanitizer checks each access of a form, and
+# release-v4, whose forms take the masked arms of AVX-512BW.
+set(CRUCIBLE_MEMORY_HARNESS "split" CACHE STRING "The scope of the harness of the memory forms: split or whole")
+if(NOT CRUCIBLE_MEMORY_HARNESS MATCHES "^(split|whole)$")
+  message(FATAL_ERROR "CRUCIBLE_MEMORY_HARNESS is ${CRUCIBLE_MEMORY_HARNESS}: give split or whole")
+endif()
+
 # The pointer pair checks of AddressSanitizer.  Each place that puts
 # -fsanitize=address on a unit also gives it these flags: crucible_dialect
 # below, the fuzz harnesses (test/fuzz/CMakeLists.txt) and the debug set of

@@ -82,7 +82,8 @@
       "binaryDir": "${sourceDir}/build-release-v4",
       "cacheVariables": {
         "CMAKE_CXX_FLAGS": "-O1 -march=x86-64-v4 -DNDEBUG -g",
-        "CRUCIBLE_X86_LEVEL": "v4"
+        "CRUCIBLE_X86_LEVEL": "v4",
+        "CRUCIBLE_MEMORY_HARNESS": "whole"
       },
       "vendor": { "crucible": { "tier": "nightly", "configuration": "x86_64-release-v4" } }
     },
@@ -202,7 +203,8 @@
       "binaryDir": "${sourceDir}/build-no-bpf",
       "cacheVariables": {
         "_comment_bpf": "With CRUCIBLE_HAVE_BPF off, crucible_perf holds only the Senses aggregate, and each load attaches nothing. The build links each target, so a direct call of a facade member outside an arm of CRUCIBLE_HAVE_BPF stops its link",
-        "CRUCIBLE_HAVE_BPF": "OFF"
+        "CRUCIBLE_HAVE_BPF": "OFF",
+        "CRUCIBLE_MEMORY_HARNESS": "whole"
       },
       "vendor": { "crucible": { "tier": "nightly" } }
     },

@@ -455,17 +455,21 @@ template <bool IsStreaming>
 // store of the block before it, and the core waits for each such store,
 // which the match of 12 bits of the two addresses makes it take for a store
 // to the bytes of the load.  A copy down loads each block below the stores.
-// On x86-64, two ranges apart of at least memory_stream_bytes_ run up with
-// stores past the caches, as in the memmove of glibc: a store past the caches
-// reads no line of the target, and it leaves the caches to the other data
-// of the program.
-[[gnu::always_inline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+// On x86-64, two ranges apart of at least stream_bytes run up with stores
+// past the caches, as in the memmove of glibc: a store past the caches reads
+// no line of the target, and it leaves the caches to the other data of the
+// program.  The threshold comes by reference, so the form reads the start fact
+// only for two ranges apart, and the harness of the forms gives its own one
+// (test/foundation/memory_harness.h).  Each other target stores through the
+// caches and reads no threshold.
+[[gnu::always_inline]] inline void copy_long_(unsigned char* to, unsigned char const* from, std::size_t size,
+                                              [[maybe_unused]] std::size_t const& stream_bytes) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     std::uintptr_t const target = address_of_(to);
     std::uintptr_t const source = address_of_(from);
     bool const is_apart = target - source >= size && source - target >= size;
 #if defined(__x86_64__)
-    if (is_apart && size >= __atomic_load_n(&memory_stream_bytes_, __ATOMIC_ACQUIRE)) [[unlikely]] {
+    if (is_apart && size >= __atomic_load_n(&stream_bytes, __ATOMIC_ACQUIRE)) [[unlikely]] {
         copy_up_<true>(to, from, size);
         return;
     }
@@ -500,9 +504,10 @@ template <bool IsStreaming>
 // The classes of the copy come in the order of the memmove of glibc: a copy of
 // one to two chunks tests two counts and takes no jump, a shorter copy jumps
 // to the units of its count, and a longer copy jumps to four, eight or more
-// chunks.
-[[gnu::always_inline]] inline void copy_bytes_(unsigned char* to, unsigned char const* from,
-                                               std::size_t size) noexcept {
+// chunks.  A copy of more than eight chunks takes the stream threshold of the
+// start fact, or the one of the caller.
+[[gnu::always_inline]] inline void copy_bytes_(unsigned char* to, unsigned char const* from, std::size_t size,
+                                               std::size_t const& stream_bytes = memory_stream_bytes_) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     if (size < width) [[unlikely]] {
         copy_less_than_chunk_(to, from, size);
@@ -513,7 +518,7 @@ template <bool IsStreaming>
     } else if (size <= 8 * width) {
         copy_eight_(to, from, size);
     } else {
-        copy_long_(to, from, size);
+        copy_long_(to, from, size, stream_bytes);
     }
 }
 
