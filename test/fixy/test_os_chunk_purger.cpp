@@ -9,6 +9,8 @@
 //     from the allocator of the base, that Box makes the root.  A purge and a
 //     trim leave the root as the mint of the purger left it, in each build,
 //     and they need no address space.
+//   - The testing door that takes a step with no root ends the process when
+//     the root is ready, so it never purges.
 //   - One purger lives at a time: a second mint gives no value, and the end
 //     of the first frees the claim for the next mint.
 //   - The first purge starts the period and purges nothing.  With a decay of
@@ -169,6 +171,17 @@ void block_needs_a_window(TestRunnerCtx const& test) {
     pass(test, "  block_needs_a_window: PASSED\n");
 }
 
+// The testing door of a step with no root is no second purger.  The host holds
+// a dirty chunk, which a step would purge, and the call ends the process before
+// it.
+void step_with_a_ready_root_ends(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::alloc_root_.is_ready());
+    ::fixy::check::expect_dies(
+        test, [] noexcept { static_cast<void>(step_makes_no_root()); },
+        ::fixy::TextView{"fatal invariant failed: !alloc_root_.is_ready()"});
+    pass(test, "  step_with_a_ready_root_ends: PASSED\n");
+}
+
 void one_purger_lives_at_a_time(TestRunnerCtx const& test) {
     {
         ::fixy::Box<pages::HostChunkPurger> const first = mint_or_end(test, pages::kHostChunkDecay);
@@ -278,6 +291,7 @@ int main() {
     block_needs_a_window(test);
     purge_makes_no_root(test);
     ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
+    step_with_a_ready_root_ends(test);
     one_purger_lives_at_a_time(test);
     first_purge_starts_the_period(test);
     long_decay_waits(test);

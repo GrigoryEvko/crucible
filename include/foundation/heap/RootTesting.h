@@ -107,9 +107,11 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
     }
 
     // One step of the purge of the host while no root is ready, so the step
-    // finds no source and purges nothing.
+    // finds no source and purges nothing.  A step with a ready root would be
+    // the step of a second purger, so the check holds in each build and under
+    // each contract semantic (test/fixy/test_os_chunk_purger.cpp).
     [[nodiscard]] static PurgeStep purge_with_no_root_() noexcept {
-        CRUCIBLE_PRE(!alloc_root_.is_ready());
+        CRUCIBLE_FATAL_INVARIANT(!alloc_root_.is_ready());
         return HostChunkPurge::step_();
     }
 
@@ -167,8 +169,9 @@ public:
     // One step of the purge of the host in a process with no ready root.  The
     // purger of fixy/os/ChunkPurger.h lives in a Box, and the first block of
     // the allocator of the base makes the root, so a test takes the step of
-    // such a process here.  A ready root ends the process, so the door never
-    // is a second purger.  Complexity: one load.
+    // such a process here.  A call with a ready root ends the process, so the
+    // door never is a second purger.  The test calls it on its one thread, so
+    // no other thread makes the root during the call.  Complexity: one load.
     [[nodiscard]] static ::foundation::alloc::PurgeStep
     purge_with_no_root(::foundation::effects::Test const& test) noexcept {
         static_cast<void>(test);
