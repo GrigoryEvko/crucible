@@ -168,10 +168,31 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             [](Errno error) -> int { return is_refusal(error) ? 0 : 23; });
 }
 
+// The steps of one counted loop.  Each step runs more than one user
+// instruction, so the loop runs more instructions than this count.
+constexpr std::uint64_t kCountedSteps = 10000000;
+
+// The most runs of a counted loop whose count must reach kCountedSteps.  The
+// counter of a virtual machine can lose the events of up to 160 ms with no
+// sign (a lost count of utils/assay/core/meter.py), and a counter that the
+// kernel shares counts a part of the time.  Each of the two only lowers a
+// count.  So one count that reaches the steps proves the counter, and a wrong
+// event or a lost inherit bit stays below the steps in each run.  One loop
+// takes some milliseconds, so all runs together last longer than one loss.
+constexpr std::uint32_t kCountRuns = 64;
+
+// Runs the counted loop on the calling thread.
+void run_counted_steps() noexcept {
+    std::uint64_t volatile sum = 0;
+    for (std::uint64_t step = 0; step < kCountedSteps; ++step) {
+        sum = sum + step;
+    }
+}
+
 // The counter of the instructions of the calling thread in user space.  A
 // host whose perf_event_paranoid is 2 or less opens it with no privilege,
-// unless it has no hardware PMU, as some virtual machines do.  A loop of user
-// instructions then raises the count, and the count never falls.
+// unless it has no hardware PMU, as some virtual machines do.  A counted loop
+// then raises the count by its steps or more, in one of kCountRuns runs.
 [[nodiscard]] int check_instruction_counter() noexcept {
     IoBlockCtx ctx{eff::testing::test()};
     perf::Event const instructions = perf::hardware_event(perf::HardwareEvent::instructions);
@@ -180,30 +201,26 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
             [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> int {
                 perf::PerfEventHandle const handle = std::move(opened).consume();
                 auto const counter = handle.ref();
-                std::uint64_t const before = perf::read_count(ctx, counter).value_or(0);
-                std::uint64_t volatile sum = 0;
-                for (std::uint64_t step = 0; step < 100000; ++step) {
-                    sum = sum + step;
+                std::uint64_t before = perf::read_count(ctx, counter).value_or(0);
+                for (std::uint32_t run = 0; run < kCountRuns; ++run) {
+                    run_counted_steps();
+                    auto read = perf::read_count(ctx, counter);
+                    if (read.is_err()) return 41;
+                    std::uint64_t const after = std::move(read).expect("the read of the counter gave its count");
+                    if (after < before) return 44;
+                    if (after - before >= kCountedSteps) return 0;
+                    before = after;
                 }
-                auto read = perf::read_count(ctx, counter);
-                if (read.is_err()) return 41;
-                std::uint64_t const after = std::move(read).expect("the read of the counter gave its count");
-                if (after <= before) return 42;
-                return 0;
+                return 42;
             },
             [](Errno error) -> int { return is_refusal(error) ? 0 : 43; });
 }
 
-// The steps of the loop of the child thread of the check of the children.
-// Each step runs more than one user instruction, so the loop runs more
-// instructions than this count.  The parent only starts and joins the child,
-// and in each build that runs far fewer instructions.
-constexpr std::uint64_t kChildSteps = 10000000;
-
 // Opens a counter of the user instructions of the calling thread with
-// children, runs one child thread that loops kChildSteps steps, joins it, and
-// gives the count.  The error is the error of the open.  A start or a read
-// that fails ends the process.
+// children, runs the counted loop on one child thread, joins it, and gives the
+// count.  The parent only starts and joins the child, and in each build that
+// runs far fewer instructions than kCountedSteps.  The error is the error of
+// the open.  A start or a read that fails ends the process.
 [[nodiscard]] foundation::core::Result<std::uint64_t, Errno> count_across_a_child(perf::Children children) noexcept {
     using Count = foundation::core::Result<std::uint64_t, Errno>;
     ThreadCtx const ctx{eff::testing::bg()};
@@ -213,12 +230,7 @@ constexpr std::uint64_t kChildSteps = 10000000;
         .match(
             [&ctx](fixy::Linear<perf::PerfEventHandle> opened) -> Count {
                 perf::PerfEventHandle const counter = std::move(opened).consume();
-                auto child = []() noexcept {
-                    std::uint64_t volatile sum = 0;
-                    for (std::uint64_t step = 0; step < kChildSteps; ++step) {
-                        sum = sum + step;
-                    }
-                };
+                auto child = []() noexcept { run_counted_steps(); };
                 fixy::thread::run_joined(ctx, fixy::thread::ThreadOptions{}, std::move(child))
                     .expect("the thread door starts the child thread");
                 return perf::read_count(ctx, counter.ref()).expect("the read of the counter gave its count");
@@ -226,18 +238,28 @@ constexpr std::uint64_t kChildSteps = 10000000;
             [](Errno error) -> Count { return foundation::core::err(error); });
 }
 
+// The largest count of a counter with its children across one child, in runs
+// that end when a count reaches kCountedSteps, kCountRuns runs at most.
+[[nodiscard]] foundation::core::Result<std::uint64_t, Errno> largest_count_with_children() noexcept {
+    std::uint64_t largest = 0;
+    for (std::uint32_t run = 0; run < kCountRuns && largest < kCountedSteps; ++run) {
+        CRUCIBLE_TRY(count, count_across_a_child(perf::Children::included));
+        largest = fixy::max(largest, count);
+    }
+    return largest;
+}
+
 // A counter with its children counts the instructions of a thread that the
 // task starts after the open.  A counter of the task alone does not.
 [[nodiscard]] int check_children() noexcept {
-    return count_across_a_child(perf::Children::included)
-        .match(
-            [](std::uint64_t with_children) -> int {
-                if (with_children < kChildSteps) return 62;
-                return count_across_a_child(perf::Children::excluded)
-                    .match([](std::uint64_t alone) -> int { return alone < kChildSteps ? 0 : 63; },
-                           [](Errno error) -> int { return is_refusal(error) ? 0 : 61; });
-            },
-            [](Errno error) -> int { return is_refusal(error) ? 0 : 61; });
+    return largest_count_with_children().match(
+        [](std::uint64_t with_children) -> int {
+            if (with_children < kCountedSteps) return 62;
+            return count_across_a_child(perf::Children::excluded)
+                .match([](std::uint64_t alone) -> int { return alone < kCountedSteps ? 0 : 63; },
+                       [](Errno error) -> int { return is_refusal(error) ? 0 : 61; });
+        },
+        [](Errno error) -> int { return is_refusal(error) ? 0 : 61; });
 }
 
 // The borrow of an empty handle has no count.
@@ -275,12 +297,12 @@ constexpr std::uint64_t kChildSteps = 10000000;
         .match(
             [](fixy::Linear<perf::TracepointEventHandle> opened) -> int {
                 perf::TracepointEventHandle const event = std::move(opened).consume();
-                return 61;
+                return 71;
             },
             [](Errno error) -> int {
                 bool const is_expected =
                     error == Errno::einval || error == Errno::eacces || error == Errno::eperm || error == Errno::enosys;
-                return is_expected ? 0 : 62;
+                return is_expected ? 0 : 72;
             });
 }
 
