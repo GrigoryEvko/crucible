@@ -84,12 +84,15 @@ endfunction()
 # of its own, with no valgrind, so it also reads the code of x86-64-v4.
 #   test_ct_residue_fixy   the bytes of a key that a door leaves on the dead
 #                          stack and in the call-used registers
-# Each test compiles for each x86-64 level at -O2 and at -O3, because the
-# optimizer picks the registers and the inlined calls.  The memory symbols of
-# the base have the level of the test too: a copy of a key runs through their
-# registers.  The other sources that a test needs hold no form, so one object
-# library at x86-64 serves each level.  A host below the level of a test skips
-# it (cmake/TestLevel.cmake).
+#   test_ct_trace_fixy     the instructions of each constant-time form, for
+#                          many secrets
+# Each test compiles for each x86-64 level at -O3, as a Release library does.
+# The residue test also compiles at -O2, where GCC keeps more calls out of
+# line, and a value that one body holds in a register can be in the frame of
+# another.  The memory symbols of the base have the level of the test too: a
+# copy of a key runs through their registers.  The other sources that a test
+# needs hold no form, so one object library at x86-64 serves each level.  A
+# host below the level of a test skips it (cmake/TestLevel.cmake).
 set(CRUCIBLE_CT_CALL_FLAGS
   -DNDEBUG -g -fno-sanitize=all
   -freflection -fcontracts -fannotations-on-definition-only -fcontract-evaluation-semantic=observe)
@@ -118,17 +121,17 @@ foreach(_march IN ITEMS x86-64 x86-64-v2 x86-64-v3 x86-64-v4)
   ct_call_target(ct_call_memory_${_level} ${_march} O3)
   target_compile_options(ct_call_memory_${_level} PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns
                                                           -falign-functions=64)
-  foreach(_opt IN ITEMS O2 O3)
-    foreach(_source IN ITEMS test_ct_residue_fixy)
-      set(_name ${_source}_${_level}_${_opt})
-      add_executable(${_name} ${_source}.cpp $<TARGET_OBJECTS:ct_call_memory_${_level}>
-                              $<TARGET_OBJECTS:ct_call_support>)
-      ct_call_target(${_name} ${_march} ${_opt})
-      target_link_options(${_name} PRIVATE -fno-sanitize=all)
-      add_test(NAME ${_name} COMMAND ${_name})
-      set_tests_properties(${_name} PROPERTIES LABELS "ct")
-      list(APPEND CRUCIBLE_CT_CALL_TESTS ${_name})
-    endforeach()
+  foreach(_test IN ITEMS "test_ct_residue_fixy;O2" "test_ct_residue_fixy;O3" "test_ct_trace_fixy;O3")
+    list(GET _test 0 _source)
+    list(GET _test 1 _opt)
+    set(_name ${_source}_${_level}_${_opt})
+    add_executable(${_name} ${_source}.cpp $<TARGET_OBJECTS:ct_call_memory_${_level}>
+                            $<TARGET_OBJECTS:ct_call_support>)
+    ct_call_target(${_name} ${_march} ${_opt})
+    target_link_options(${_name} PRIVATE -fno-sanitize=all)
+    add_test(NAME ${_name} COMMAND ${_name})
+    set_tests_properties(${_name} PROPERTIES LABELS "ct")
+    list(APPEND CRUCIBLE_CT_CALL_TESTS ${_name})
   endforeach()
 endforeach()
 
