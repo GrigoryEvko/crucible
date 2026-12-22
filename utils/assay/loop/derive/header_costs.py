@@ -400,14 +400,6 @@ def included_headers(root: Path) -> set[str]:
     return found
 
 
-def has_accurate_count() -> bool:
-    """Return True when the host gives an accurate count of the user instructions of a child (the rows)."""
-    from assay.core import meter
-
-    probe = meter.open_instruction_counter()
-    return probe is not None and meter.read_instruction_counter(probe) is not None
-
-
 def counted_run(argv: list[str], directory: Path) -> tuple[int | None, int]:
     """Run one compile in the calling thread, and return its user instructions or None, and its status.
 
@@ -531,6 +523,7 @@ def measured(root: Path, build_dir: Path, extra: list[str], jobs: int) -> ExitCo
     """
     from concurrent.futures import ThreadPoolExecutor
 
+    from assay.core import meter
     from assay.loop import gauge_sample
 
     reference_unit = gauge_sample.HEADER_REFERENCE
@@ -552,7 +545,7 @@ def measured(root: Path, build_dir: Path, extra: list[str], jobs: int) -> ExitCo
             f"{PROGRAM}: the compile database of {build_dir} has no single row of {reference_unit}", is_error=True
         )
         return ExitCode.MISSING_INPUT
-    if not has_accurate_count():
+    if not meter.host_gives_counter():
         check_report.write_line(
             f"{PROGRAM}: this host gives no accurate count of the user instructions of a compile (THE INSTRUCTION "
             f"COUNT of assay.core.meter), and no header gets a measure.  Measure on a host with a hardware counter",

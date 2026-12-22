@@ -1,9 +1,11 @@
-"""The test of the stable count of the instruction meter (stable_count of assay.core.meter, a lost count).
+"""The test of the read of the instruction counter and of its stable count (assay.core.meter, a lost count).
 
-`guard selftest tests.core.test_meter` runs the test.  Each case counts
-scripted runs and writes one line.  Exit 0 when each case holds, else 1.
+`guard selftest tests.core.test_meter` runs the test.  Each case reads a
+scripted record of the kernel or counts scripted runs, and writes one line.
+Exit 0 when each case holds, else 1.
 """
 
+import os
 from collections.abc import Callable, Sequence
 
 from assay.core import meter, testing
@@ -76,6 +78,23 @@ def stable_cases(expect: testing.Expect) -> None:
     expect("the error of a run that fails reaches the caller", is_raised)
 
 
+def count_of_record(words: Sequence[int]) -> int | None:
+    """Return the count that read_instruction_counter() gives for one record of the kernel, which a pipe holds."""
+    reader, writer = os.pipe()
+    os.write(writer, b"".join(word.to_bytes(8, "little") for word in words))
+    os.close(writer)
+    return meter.read_instruction_counter(reader)
+
+
+def record_cases(expect: testing.Expect) -> None:
+    """Check the count of each kind of record: the value, the time that the counter was on, and the time that it ran."""
+    expect("a counter that ran for its full time gives its count", count_of_record((WORK, 900, 900)) == WORK)
+    expect("a counter that the kernel shared gives no count", count_of_record((WORK, 900, 899)) is None)
+    expect("a zero of a counter that ran is a lost count, so it is no count", count_of_record((0, 900, 900)) is None)
+    expect("a counter that no process ran under gives no count", count_of_record((0, 0, 0)) is None)
+    expect("a short record gives no count", count_of_record((WORK, 900)) is None)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
-    return testing.run(__name__.removeprefix("assay."), argv, (stable_cases,))
+    return testing.run(__name__.removeprefix("assay."), argv, (record_cases, stable_cases))

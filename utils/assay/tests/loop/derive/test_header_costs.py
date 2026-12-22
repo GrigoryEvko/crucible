@@ -13,8 +13,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from assay.core import meter, testing
 from assay.core import registry as rule_registry
-from assay.core import testing
 from assay.core.exit import ExitCode
 from assay.loop import gauge_sample
 from assay.loop.derive import header_costs as writer
@@ -209,7 +209,7 @@ def measure_cases(expect: testing.Expect) -> None:
         expect("--measure without a compile database is a missing input", status == ExitCode.MISSING_INPUT)
         status, text = testing.captured(lambda: writer.measured(root, build, ["broken.h", "warned.h", "nolog.h"], 4))
         written = (root / writer.TABLE).read_text(encoding="utf-8")
-        if not writer.has_accurate_count():
+        if not meter.host_gives_counter():
             expect(
                 "--measure on a host with no accurate instruction count is a missing input and writes no row",
                 status == ExitCode.MISSING_INPUT and "no accurate count" in text and "<heavy.h>" not in written,

@@ -507,11 +507,14 @@ def host_gives_counter() -> bool:
 def read_instruction_counter(descriptor: int) -> int | None:
     """Read the count of a counter of open_instruction_counter() after each counted process ended, and close it.
 
+    Each process that ran has user instructions.  So a count of zero is no count: no process ran under the counter,
+    or the host lost the whole count (a lost count).  host_gives_counter() tells if the host has a counter.
+
     Args:
         descriptor: The file descriptor of the counter
 
     Returns:
-        The user instructions of the counted processes, or None when the count is not exact
+        The user instructions of the counted processes, or None when the count is not exact or is zero
     """
     try:
         data = os.read(descriptor, 24)
@@ -522,7 +525,7 @@ def read_instruction_counter(descriptor: int) -> int | None:
     if len(data) != 24:
         return None
     value, enabled, running = (int.from_bytes(data[start:start + 8], "little") for start in (0, 8, 16))
-    return value if running == enabled else None
+    return value if value > 0 and running == enabled else None
 
 
 def stable_count(count_once: Callable[[], int | None]) -> tuple[int | None, tuple[int, ...]]:

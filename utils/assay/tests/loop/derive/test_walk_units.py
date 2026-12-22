@@ -173,8 +173,7 @@ def measure_cases(expect: testing.Expect) -> None:
             and list_path.read_text(encoding="utf-8") == listed,
         )
         compdb.plant(build, [unit_command(build)])
-        probe = cost_meter.open_instruction_counter()
-        has_counter = probe is not None and cost_meter.read_instruction_counter(probe) is not None
+        has_counter = cost_meter.host_gives_counter()
         status, text = testing.captured(lambda: writer.measured(build, list_path, 2, 3))
         rows = writer.read_list(list_path).rows
         if has_counter:

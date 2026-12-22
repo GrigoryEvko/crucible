@@ -714,6 +714,10 @@ class Planted:
         a counter.  So each case of a launched run judges by the record of that run: a run with an exact count must
         get the verdict of the rule, and a run with no count must pass with no line.  The verdicts of the rule at a
         fixed count come from judge() with a planted measurement, which no load changes (count_verdict_cases()).
+
+        A lost count (assay.core.meter) is lower than the work of its run, also under the limit.  So the case of the
+        limit repeats its run until a count is above the limit, STABLE_COUNT_RUNS runs at most.  A loss only lowers a
+        count, so a launcher that does not judge the count fails the case on each run.
         """
         self.ledger("step-memory", "")
         self.ledger("step-cost", "")
@@ -738,9 +742,13 @@ class Planted:
             and "[step-cost]" not in said
             and ((count is None or (isinstance(count, int) and count > 0)) if host_counts else count is None),
         )
-        self.budget(2000, 0.0002)
-        status, said = self.launch(worker)
-        measured = self._count_of("test_working")
+        limit_g = 0.0002
+        self.budget(2000, limit_g)
+        for _ in range(cost_meter.STABLE_COUNT_RUNS):
+            status, said = self.launch(worker)
+            measured = self._count_of("test_working")
+            if not isinstance(measured, int) or measured > limit_g * test_launcher.GIGA:
+                break
         if isinstance(measured, int):
             expect(
                 "a passed test with an exact count above the limit of the kind test of step-cost fails, with an "
