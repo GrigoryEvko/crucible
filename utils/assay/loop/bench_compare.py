@@ -44,6 +44,23 @@ The A/B
     `loop bench --ab` of assay.loop.bench holds one claim for each run of
     the A/B.
 
+Rows with two states
+    The p50 of some rows, such as a call of 1 us on a pool, takes one of two
+    values in each run.  The median of a few runs then jumps from one value to
+    the other, and the pairs of an A/B do not change in one direction.  This
+    module does not decide such a row.  The way to decide it has these steps:
+      1. Link each program in at least three orders of its sections
+         (--shuffle-sections=SEED of the linker), because the order alone can
+         move such a row.
+      2. Run the programs in turn, at least four times for each order.
+      3. Inside each order, take the change of the mean of the p50.  The
+         mean of these changes is the result.
+      4. Do a permutation test.  Mix the runs of the two programs inside each
+         order some thousand times.  The chance is the share of the mixes
+         whose result is at least as far from zero.
+    A table of 100 rows holds about one row with a chance of 0.01 by luck, so
+    run such a row again before a decision.
+
 Usage
     loop bench --compare RUN_A RUN_B
     loop bench --ab --a PATH --b PATH [--pairs N] TARGET
