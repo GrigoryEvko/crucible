@@ -11,6 +11,8 @@
 //                       its shape, for a map that an object names
 //   mint_bpf_program(ctx, shape, log)       a program that the verifier of
 //                       the kernel accepts (BPF_PROG_LOAD)
+//   name_map, name_map_byte, name_kernel_variable   the name of an object of
+//                       the kernel in an instruction of a program
 //   mint_bpf_raw_tracepoint_link(ctx, program)   the attach of a tracing
 //                       program to its raw tracepoint (BPF_RAW_TRACEPOINT_OPEN)
 //   lookup_bpf_map, update_bpf_map          the read and the write of one
@@ -61,6 +63,8 @@
 #include <foundation/Lifetime.h>
 #include <foundation/NoObject.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
+#include <foundation/core/Id.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
@@ -200,6 +204,18 @@ inline constexpr std::uint32_t kLogLevel = 1;  // the level of a log of the veri
 // BPF_F_SLEEPABLE: the kernel loads a syscall program only with this flag.
 inline constexpr std::uint32_t kSleepable = std::uint32_t{1} << 4U;
 inline constexpr std::size_t kNameBytes = 16;  // BPF_OBJ_NAME_LEN
+// The opcode of a load of a 64-bit immediate, and the source registers with
+// which it names an object of the kernel.
+inline constexpr std::uint8_t kLoadImmediate64 = 0x18;  // BPF_LD | BPF_DW | BPF_IMM
+inline constexpr std::uint8_t kNamesMapNumber = 1;  // BPF_PSEUDO_MAP_FD
+inline constexpr std::uint8_t kNamesMapNumberByte = 2;  // BPF_PSEUDO_MAP_VALUE
+inline constexpr std::uint8_t kNamesKernelVariable = 3;  // BPF_PSEUDO_BTF_ID
+inline constexpr std::uint8_t kNamesMap = 5;  // BPF_PSEUDO_MAP_IDX
+inline constexpr std::uint8_t kNamesMapByte = 6;  // BPF_PSEUDO_MAP_IDX_VALUE
+// The opcode of a call, and the source register of a call of a function of
+// the kernel.
+inline constexpr std::uint8_t kCall = 0x85;  // BPF_JMP | BPF_CALL
+inline constexpr std::uint8_t kNamesKernelFunction = 2;  // BPF_PSEUDO_KFUNC_CALL
 
 // The part of union bpf_attr of BPF_MAP_CREATE that the door fills.
 struct MapCreateAttributes final {
@@ -263,6 +279,9 @@ struct ProgramLoadAttributes final {
     std::uint64_t line_info = 0;
     std::uint32_t line_info_cnt = 0;
     std::uint32_t attach_btf_id = 0;
+    std::uint32_t attach_btf_obj_fd = 0;
+    std::uint32_t core_relo_cnt = 0;
+    std::uint64_t fd_array = 0;
 };
 
 // The part of union bpf_attr of BPF_RAW_TRACEPOINT_OPEN.  A tracing program
@@ -466,6 +485,69 @@ struct InstructionPair final {
     Instruction second{};
 };
 
+// The source register of instruction, in the high four bits of its registers.
+[[nodiscard]] constexpr std::uint8_t source_register_of(Instruction instruction) noexcept {
+    return ::foundation::core::wrapping_narrow<std::uint8_t>(instruction.registers >> 4U);
+}
+
+// The index of a map in the maps of a program (ProgramShape::maps).
+struct ProgramMapTag final {};
+using ProgramMapIndex = ::foundation::core::Id<ProgramMapTag, std::uint32_t>;
+
+// The most maps of one program: MAX_USED_MAPS of the kernel.
+inline constexpr std::size_t kMostProgramMaps = 64;
+
+// True when load is a load of a 64-bit immediate that names no object of the
+// kernel.  A compiler writes such a load for each object that the loader of
+// the program must name.
+[[nodiscard]] constexpr bool is_plain_immediate_load(InstructionPair const& load) noexcept {
+    return load.first.opcode == detail::kLoadImmediate64 && source_register_of(load.first) == 0
+        && load.first.offset == 0 && load.second.opcode == 0 && load.second.registers == 0 && load.second.offset == 0;
+}
+
+namespace detail {
+
+// load with the name source and the two immediates of the name, or no value
+// when load is no plain load of an immediate.
+[[nodiscard]] constexpr ::foundation::core::Option<InstructionPair>
+name_in_load_(InstructionPair load, std::uint8_t source, std::uint32_t first, std::uint32_t second) noexcept {
+    if (!is_plain_immediate_load(load)) return ::foundation::core::none;
+    std::uint32_t const registers = load.first.registers | (std::uint32_t{source} << 4U);
+    load.first.registers = ::foundation::core::wrapping_narrow<std::uint8_t>(registers);
+    load.first.immediate = first;
+    load.second.immediate = second;
+    return ::foundation::core::some(load);
+}
+
+}  // namespace detail
+
+// The names that a load of a 64-bit immediate gives to an object of the
+// kernel.  The kernel puts the address of the object in the place of the
+// immediate at the load of the program.  Each function gives no value for an
+// instruction that is no plain load of an immediate.
+//
+//   name_map                the map at index in the maps of the program
+//   name_map_byte           the byte at offset of the one entry of an array map
+//   name_kernel_variable    the variable whose type is variable in the type
+//                           records of the running kernel
+//
+// The name of a map is an index and no number of a descriptor.  So the
+// instructions stay plain data, and mint_bpf_program checks each index.
+[[nodiscard]] constexpr ::foundation::core::Option<InstructionPair> name_map(InstructionPair load,
+                                                                             ProgramMapIndex index) noexcept {
+    return detail::name_in_load_(load, detail::kNamesMap, index.raw(), 0);
+}
+
+[[nodiscard]] constexpr ::foundation::core::Option<InstructionPair>
+name_map_byte(InstructionPair load, ProgramMapIndex index, std::uint32_t offset) noexcept {
+    return detail::name_in_load_(load, detail::kNamesMapByte, index.raw(), offset);
+}
+
+[[nodiscard]] constexpr ::foundation::core::Option<InstructionPair>
+name_kernel_variable(InstructionPair load, ::fixy::btf::TypeId variable) noexcept {
+    return detail::name_in_load_(load, detail::kNamesKernelVariable, variable.raw(), 0);
+}
+
 // The records of the functions and of the lines of a program, as the type
 // records of its object give them (bpf_func_info and bpf_line_info).  Each
 // ProgramRecords names the type records of its object (the borrow of
@@ -478,14 +560,16 @@ struct ProgramRecords final {
     std::uint32_t line_record_bytes = 0;
 };
 
-// What a program is: its type, its attach, its instructions, its license and
-// its name.  attach_type_id is the id in the types of the kernel of the
+// What a program is: its type, its attach, its instructions, its maps, its
+// license and its name.  An instruction names a map by its index in maps
+// (name_map).  attach_type_id is the id in the types of the kernel of the
 // event of a tracing program, such as btf_trace_sched_switch, and zero for
 // each other program.  license is a text with a zero at its end.
 struct ProgramShape final {
     ProgramType type = ProgramType::syscall;
     ExpectedAttach attach = ExpectedAttach::none;
     ::foundation::core::View<Instruction const> instructions{};
+    ::foundation::core::View<UntypedMapRef<map_rights> const> maps{};
     ::foundation::core::CText license{""};
     ObjectName name{};
     ::foundation::core::Option<ProgramRecords> records{};
@@ -581,6 +665,36 @@ map_attributes_(Shape const& shape, std::size_t key_bytes, std::size_t value_byt
         [&attributes]() noexcept -> Filled { return attributes; });
 }
 
+// The descriptors of the maps of a program, in their order, for the word
+// fd_array of the kernel.
+using MapDescriptors = ::foundation::core::FixedArray<std::uint32_t, kMostProgramMaps>;
+
+// The descriptors of maps.  More than kMostProgramMaps maps give e2big, and an
+// empty or a closed handle gives ebadf.
+[[nodiscard]] inline ::foundation::core::Result<MapDescriptors, ::foundation::os::Errno>
+map_descriptors_(::foundation::core::View<UntypedMapRef<map_rights> const> maps) noexcept {
+    MapDescriptors descriptors{};
+    std::size_t place = 0;
+    for (UntypedMapRef<map_rights> const map : maps) {
+        CRUCIBLE_TRY(descriptor, descriptor_word_(map));
+        CRUCIBLE_LET_ELSE(index, ::foundation::core::Index<kMostProgramMaps>::check(place),
+                          ::foundation::core::err(::foundation::os::Errno::e2big));
+        descriptors.set(index, descriptor);
+        ++place;
+    }
+    return descriptors;
+}
+
+// True when each name in instructions is one that the door can check: an index
+// below map_count, or an object of the running kernel.  The kernel reads the
+// descriptor of an index from fd_array with no bound, so an index past the
+// list would read other bytes of the process.  A number of a descriptor in an
+// instruction names an object that no handle of the door holds, so the door
+// refuses each one: a map by its number, and a variable or a function of a
+// module.  Complexity: linear in instructions.
+[[nodiscard]] bool names_only_known_objects_(::foundation::core::View<Instruction const> instructions,
+                                             std::size_t map_count) noexcept;
+
 // The result of a load: the log of the kernel up to its first zero in the
 // text of the caller, and the refusal of an error.  The kernel gives enospc
 // when the log is longer than its room, and the room then holds the start of
@@ -647,8 +761,10 @@ mint_untyped_bpf_map(Ctx const& ctx, UntypedMapShape const& shape) noexcept {
 
 // Loads a program.  The verifier of the kernel checks each path of it, and a
 // refusal holds the error and tells whether log holds the whole log of the
-// verifier.  Complexity: one call, and the check of the verifier is bounded by
-// its limit of instructions.
+// verifier.  An instruction that names a map past the maps of shape, or an
+// object by the number of its descriptor, gives einval and no call.
+// Complexity: one call, one pass over the instructions, and the check of the
+// verifier is bounded by its limit of instructions.
 template <eff::IsCtx Ctx, std::size_t Capacity>
     requires CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] inline ::foundation::core::Result<Linear<ProgramHandle>, LoadRefusal>
@@ -656,6 +772,12 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
     ::foundation::core::detail::text_resize_(log, 0);
     CRUCIBLE_LET_ELSE(count, detail::kernel_count_(shape.instructions.size()).ok(),
                       ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::e2big}));
+    if (!detail::names_only_known_objects_(shape.instructions, shape.maps.size())) {
+        return ::foundation::core::err(LoadRefusal{.error = ::foundation::os::Errno::einval});
+    }
+    CRUCIBLE_TRY(descriptors, detail::map_descriptors_(shape.maps).map_err([](::foundation::os::Errno error) noexcept {
+        return LoadRefusal{.error = error};
+    }));
     detail::ProgramLoadAttributes attributes{
         .prog_type = std::to_underlying(shape.type),
         .insn_cnt = count,
@@ -668,6 +790,9 @@ mint_bpf_program(Ctx const& ctx, ProgramShape const& shape, ::foundation::core::
         .expected_attach_type = std::to_underlying(shape.attach),
         .attach_btf_id = shape.attach_type_id.raw()};
     if (shape.type == ProgramType::syscall) attributes.prog_flags = detail::kSleepable;
+    // A program with no map leaves the word at zero, so a kernel before Linux
+    // 5.14, which lacks the word, takes the program too.
+    if (shape.maps.size() != 0) attributes.fd_array = detail::address_of_bytes_(detail::bytes_of_(descriptors));
     using Filled = ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>;
     Filled filled = shape.records.match(
         [&attributes](ProgramRecords const& records) noexcept -> Filled {

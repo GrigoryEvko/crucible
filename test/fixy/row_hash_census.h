@@ -2526,6 +2526,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::bpf::UntypedMap, kDescriptor},
     {^^::fixy::bpf::Instruction, kPayload},
     {^^::fixy::bpf::InstructionPair, kPayload},
+    {^^::fixy::bpf::ProgramMapTag,
+     "the tag of the index of a map in the maps of a program: it holds no value and makes no claim"},
     {^^::fixy::bpf::ProgramRecords, kPayload},
     {^^::fixy::bpf::ProgramShape, kPayload},
     {^^::fixy::bpf::RunResult, kPayload},

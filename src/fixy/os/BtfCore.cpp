@@ -77,7 +77,6 @@ constexpr std::uint8_t kClassStoreMemory = 3;
 constexpr std::uint8_t kClassArithmetic = 4;
 constexpr std::uint8_t kClassArithmetic64 = 7;
 constexpr std::uint8_t kSourceRegister = 0x08;
-constexpr std::uint8_t kLoadImmediate64 = 0x18;
 constexpr std::uint32_t kMostMemoryOffset = 0x7FFF;
 constexpr std::uint32_t kMostImmediate = 0x7FFFFFFF;
 
@@ -527,10 +526,7 @@ core::Result<::fixy::bpf::InstructionPair, CoreRefusal> patch_field_offset(::fix
             pair.first.offset = core::wrapping_narrow<std::uint16_t>(offset.target);
             return pair;
         case kClassLoad: {
-            bool const is_plain_immediate = opcode == kLoadImmediate64 && (pair.first.registers >> 4U) == 0
-                                         && pair.first.offset == 0 && pair.second.opcode == 0
-                                         && pair.second.registers == 0 && pair.second.offset == 0;
-            if (!is_plain_immediate) return core::err(CoreRefusal::instruction_of_no_offset);
+            if (!::fixy::bpf::is_plain_immediate_load(pair)) return core::err(CoreRefusal::instruction_of_no_offset);
             std::uint64_t const immediate =
                 std::uint64_t{pair.first.immediate} | (std::uint64_t{pair.second.immediate} << 32U);
             if (immediate != offset.local) return core::err(CoreRefusal::local_offset_differs);

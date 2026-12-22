@@ -257,6 +257,9 @@ enum class KernelFlag : std::uint8_t {
     bpf_tracing_program,
     // BPF_PROG_TYPE_SYSCALL, a program that only a run of the process starts.
     bpf_syscall_program,
+    // BPF_PSEUDO_MAP_IDX and fd_array of a program that names its maps by their
+    // index in a list (ProgramShape::maps of fixy/os/Bpf.h).
+    bpf_map_index,
     // MFD_CLOEXEC and MFD_ALLOW_SEALING of the sealed memory of fixy/os/Fs.h,
     // and the seals of its F_ADD_SEALS.
     memory_file_seals,
@@ -643,6 +646,12 @@ inline constexpr KernelVersion kBpfAtomics{5, 12, 0};
             return FlagFloor{.release = {5, 14, 0},
                              .need = FlagNeed::fallback,
                              .word = "BPF_PROG_TYPE_SYSCALL",
+                             .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
+                                         "unavailable."};
+        case KernelFlag::bpf_map_index:
+            return FlagFloor{.release = {5, 14, 0},
+                             .need = FlagNeed::fallback,
+                             .word = "BPF_PSEUDO_MAP_IDX",
                              .fallback = "The bpf door gives the error of the kernel. The loader reports the facade "
                                          "unavailable."};
         case KernelFlag::memory_file_seals:

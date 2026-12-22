@@ -74,6 +74,14 @@ static_assert(std::to_underlying(bpf::UpdateFlag::any) == BPF_ANY);
 static_assert(std::to_underlying(bpf::UpdateFlag::only_new) == BPF_NOEXIST);
 static_assert(std::to_underlying(bpf::UpdateFlag::only_existing) == BPF_EXIST);
 static_assert(sizeof(bpf::Instruction) == sizeof(::bpf_insn));
+static_assert(bpf::detail::kLoadImmediate64 == (BPF_LD | BPF_DW | BPF_IMM));
+static_assert(bpf::detail::kCall == (BPF_JMP | BPF_CALL));
+static_assert(bpf::detail::kNamesMapNumber == BPF_PSEUDO_MAP_FD);
+static_assert(bpf::detail::kNamesMapNumberByte == BPF_PSEUDO_MAP_VALUE);
+static_assert(bpf::detail::kNamesKernelVariable == BPF_PSEUDO_BTF_ID);
+static_assert(bpf::detail::kNamesMap == BPF_PSEUDO_MAP_IDX);
+static_assert(bpf::detail::kNamesMapByte == BPF_PSEUDO_MAP_IDX_VALUE);
+static_assert(bpf::detail::kNamesKernelFunction == BPF_PSEUDO_KFUNC_CALL);
 
 // Each record of the door has the offsets of the fields of union bpf_attr.
 using CreateRecord = bpf::detail::MapCreateAttributes;
@@ -115,6 +123,9 @@ static_assert(offsetof(LoadRecord, line_info_rec_size) == offsetof(::bpf_attr, l
 static_assert(offsetof(LoadRecord, line_info) == offsetof(::bpf_attr, line_info));
 static_assert(offsetof(LoadRecord, line_info_cnt) == offsetof(::bpf_attr, line_info_cnt));
 static_assert(offsetof(LoadRecord, attach_btf_id) == offsetof(::bpf_attr, attach_btf_id));
+static_assert(offsetof(LoadRecord, attach_btf_obj_fd) == offsetof(::bpf_attr, attach_btf_obj_fd));
+static_assert(offsetof(LoadRecord, core_relo_cnt) == offsetof(::bpf_attr, core_relo_cnt));
+static_assert(offsetof(LoadRecord, fd_array) == offsetof(::bpf_attr, fd_array));
 using RawRecord = bpf::detail::RawTracepointAttributes;
 static_assert(offsetof(RawRecord, name) == offsetof(::bpf_attr, raw_tracepoint.name));
 static_assert(offsetof(RawRecord, prog_fd) == offsetof(::bpf_attr, raw_tracepoint.prog_fd));
@@ -295,11 +306,139 @@ void test_programs() {
     ::fixy::check::pass(kTest, "  test_programs: PASSED\n");
 }
 
+// The load r1 = 0 of a 64-bit immediate, which names no object.
+inline constexpr bpf::InstructionPair kPlainLoad{.first = {.opcode = 0x18, .registers = 0x01}, .second = {}};
+
+// The program of a load of r1, r0 = *(u32 *)r1 and exit.
+using ReadingProgram = core::FixedArray<bpf::Instruction, 4>;
+[[nodiscard]] constexpr ReadingProgram program_that_reads(bpf::InstructionPair const& load) noexcept {
+    return ReadingProgram{load.first, load.second, bpf::Instruction{.opcode = 0x61, .registers = 0x10},
+                          bpf::Instruction{.opcode = 0x95}};
+}
+
+// The names of a load, and the instructions that hold no plain load.
+void test_names_objects_in_a_load() {
+    constexpr bpf::ProgramMapIndex kThird{2};
+    bpf::InstructionPair const map = bpf::name_map(kPlainLoad, kThird).expect("the load names no object");
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::source_register_of(map.first) == BPF_PSEUDO_MAP_IDX);
+    CRUCIBLE_TEST_ASSERT(kTest, map.first.registers == 0x51 && map.first.immediate == 2 && map.second.immediate == 0);
+    bpf::InstructionPair const byte = bpf::name_map_byte(kPlainLoad, kThird, 12).expect("the load names no object");
+    CRUCIBLE_TEST_ASSERT(kTest, byte.first.registers == 0x61 && byte.first.immediate == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, byte.second.immediate == 12 && byte.second.opcode == 0);
+    bpf::InstructionPair const variable =
+        bpf::name_kernel_variable(kPlainLoad, ::fixy::btf::TypeId{99}).expect("the load names no object");
+    CRUCIBLE_TEST_ASSERT(kTest, variable.first.registers == 0x31 && variable.first.immediate == 99);
+
+    // A load that names an object already, another instruction, and a second
+    // half that is an instruction of its own.
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::name_map(map, kThird).is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest, bpf::name_map(bpf::InstructionPair{.first = kReturnSeven.at(core::index<0>())}, kThird).is_none());
+    CRUCIBLE_TEST_ASSERT(
+        kTest,
+        bpf::name_map(bpf::InstructionPair{.first = kPlainLoad.first, .second = kPlainLoad.first}, kThird).is_none());
+    ::fixy::check::pass(kTest, "  test_names_objects_in_a_load: PASSED\n");
+}
+
+// The load of instructions with maps must give the error expected and no log.
+template <std::size_t Count>
+void expect_load_error(IoBlockCtx const& ctx, core::FixedArray<bpf::Instruction, Count> const& instructions,
+                       core::View<bpf::UntypedMapRef<bpf::map_rights> const> maps, Errno expected) noexcept {
+    core::FixedText<4096> log{};
+    bpf::ProgramShape const shape{
+        .instructions = instructions.view(), .maps = maps, .license = "GPL", .name = "door_refused"};
+    bool const is_refused_as_expected =
+        bpf::mint_bpf_program(ctx, shape, log)
+            .match(
+                [](::fixy::Linear<bpf::ProgramHandle> held) noexcept {
+                    bpf::ProgramHandle const program = std::move(held).consume();
+                    return false;
+                },
+                [expected](bpf::LoadRefusal refusal) noexcept { return refusal.error == expected; });
+    CRUCIBLE_TEST_ASSERT(kTest, is_refused_as_expected && log.size() == 0);
+}
+
+// The door refuses each name that it cannot check with einval and before any
+// call.  A process with no capability gets eperm from the kernel for each
+// load, and one with the capability gets a program or a log of the verifier.
+// So einval with no log is the answer of the door, and the test needs no
+// capability.
+void test_refuses_names_before_the_call() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    bpf::UntypedMapHandle const empty{};
+    core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 1> const one_map{empty.ref()};
+    auto const named = [](std::uint8_t source, std::uint32_t second) noexcept {
+        bpf::InstructionPair load = kPlainLoad;
+        load.first.registers = core::wrapping_narrow<std::uint8_t>(0x01U | (std::uint32_t{source} << 4U));
+        load.second.immediate = second;
+        return program_that_reads(load);
+    };
+    // The kernel reads the descriptor of an index with no bound.
+    bpf::InstructionPair const past =
+        bpf::name_map(kPlainLoad, bpf::ProgramMapIndex{1}).expect("the load names no object");
+    bpf::InstructionPair const byte_past =
+        bpf::name_map_byte(kPlainLoad, bpf::ProgramMapIndex{1}, 0).expect("the load names no object");
+    expect_load_error(ctx, program_that_reads(past), one_map.view(), Errno::einval);
+    expect_load_error(ctx, program_that_reads(byte_past), one_map.view(), Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_IDX, 0), {}, Errno::einval);
+    // The number of a descriptor: of a map, and of the type records of a module
+    // for a variable and for a function.
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_FD, 0), one_map.view(), Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_VALUE, 0), one_map.view(), Errno::einval);
+    expect_load_error(ctx, named(BPF_PSEUDO_BTF_ID, 3), one_map.view(), Errno::einval);
+    core::FixedArray<bpf::Instruction, 2> const calls_module{
+        bpf::Instruction{.opcode = 0x85, .registers = 0x20, .offset = 1, .immediate = 5},
+        bpf::Instruction{.opcode = 0x95}};
+    expect_load_error(ctx, calls_module, one_map.view(), Errno::einval);
+    // An empty handle has no descriptor.
+    expect_load_error(ctx, named(BPF_PSEUDO_MAP_IDX, 0), one_map.view(), Errno::ebadf);
+    ::fixy::check::pass(kTest, "  test_refuses_names_before_the_call: PASSED\n");
+}
+
+// A program reads its maps through their indexes: each of two maps gives its
+// own bytes.
+void test_programs_with_maps() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    core::FixedText<4096> log{};
+    bpf::UntypedMapShape const bytes{.type = bpf::UntypedMapType::array,
+                                     .entries = bpf::EntryCount{1},
+                                     .name = "door_named",
+                                     .key_bytes = core::ByteCount{4},
+                                     .value_bytes = core::ByteCount{8}};
+    core::FixedArray<std::byte, 4> const key{};
+    core::FixedArray<std::byte, 8> value{};
+    auto first = bpf::mint_untyped_bpf_map(ctx, bytes).expect("the make of the first map").consume();
+    auto second = bpf::mint_untyped_bpf_map(ctx, bytes).expect("the make of the second map").consume();
+    value.set(core::index<4>(), std::byte{41});
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, first, key.view(), value.view()).is_ok());
+    value.set(core::index<4>(), std::byte{42});
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, second, key.view(), value.view()).is_ok());
+
+    core::FixedArray<bpf::UntypedMapRef<bpf::map_rights>, 2> const maps{first.ref(), second.ref()};
+    for (std::uint32_t index = 0; index < 2; ++index) {
+        ReadingProgram const instructions = program_that_reads(
+            bpf::name_map_byte(kPlainLoad, bpf::ProgramMapIndex{index}, 4).expect("the load names no object"));
+        bpf::ProgramShape const shape{.type = bpf::ProgramType::syscall,
+                                      .instructions = instructions.view(),
+                                      .maps = maps.view(),
+                                      .license = "GPL",
+                                      .name = "door_reads"};
+        auto program = bpf::mint_bpf_program(ctx, shape, log).expect("the load of the program").consume();
+        std::uint64_t context = 0;
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             bpf::run_bpf_program(ctx, program.ref(), context).expect("the run of the program").returned
+                                 == 41 + index);
+    }
+    ::fixy::check::pass(kTest, "  test_programs_with_maps: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_os_bpf:\n");
     test_refuses_a_write_of_other_bytes_with_no_call();
+    test_names_objects_in_a_load();
+    test_refuses_names_before_the_call();
     if ((crucible::test::effective_capabilities() & crucible::test::perf_capabilities_detail::kBpf) == 0) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the objects of the bpf door: the process lacks CAP_BPF\n");
         return crucible::test::kSkippedExit;
@@ -307,6 +446,7 @@ int main() {
     test_type_records();
     test_typed_maps();
     test_programs();
+    test_programs_with_maps();
     ::fixy::check::pass(kTest, "test_os_bpf: all PASSED\n");
     return 0;
 }

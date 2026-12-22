@@ -21,13 +21,13 @@ namespace {
 namespace core = ::foundation::core;
 namespace os = ::foundation::os;
 
-// The address of the first element of a run, as a word of the kernel.  An
-// empty run gives zero.
 // The address of a byte as a word of the kernel.
 [[nodiscard]] std::uint64_t word_of(void const* address) noexcept {
     return std::uint64_t{__builtin_bit_cast(std::uintptr_t, address)};
 }
 
+// The address of the first element of a run, as a word of the kernel.  An
+// empty run gives zero.
 template <class T>
 [[nodiscard]] std::uint64_t address_word(core::View<T> run) noexcept {
     if (run.size() == 0) return 0;
@@ -77,6 +77,25 @@ core::FixedArray<char, kNameBytes> name_bytes_(ObjectName name) noexcept {
         ++place;
     }
     return bytes;
+}
+
+bool names_only_known_objects_(core::View<Instruction const> instructions, std::size_t map_count) noexcept {
+    // The first half of a load of an immediate that waits for its second half.
+    bool is_kernel_variable = false;
+    for (Instruction const instruction : instructions) {
+        // The second half of the name of a variable holds the descriptor of the
+        // type records of a module, or zero for the running kernel.
+        if (is_kernel_variable && instruction.immediate != 0) return false;
+        is_kernel_variable = false;
+        std::uint8_t const source = source_register_of(instruction);
+        if (instruction.opcode == kCall && source == kNamesKernelFunction && instruction.offset != 0) return false;
+        if (instruction.opcode != kLoadImmediate64) continue;
+        if (source == kNamesMapNumber || source == kNamesMapNumberByte) return false;
+        bool const is_index = source == kNamesMap || source == kNamesMapByte;
+        if (is_index && instruction.immediate >= map_count) return false;
+        is_kernel_variable = source == kNamesKernelVariable;
+    }
+    return true;
 }
 
 std::size_t log_length_(core::View<char> room) noexcept {
