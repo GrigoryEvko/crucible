@@ -20,8 +20,11 @@
 //                 the lanes and stays on a lane for at most kQuota items.  The
 //                 indexes of each side lie on the lane, as in an SPSC ring of
 //                 fixy/concurrent/SpscRing.h
-//     merge pull  the merge ring with pushes of kPush items through the lease of
-//                 each writer and runs of 64 or 256 items
+//     merge pull  the merge ring with pushes of kPush or kWidePush items through
+//                 the lease of each writer and runs of 64 or 256 items
+//     visit pull  the merge ring with the same pushes and the visit in place:
+//                 the reader adds the items in the cells of the lane, with no
+//                 copy into a run of its own
 //
 // Lines of a lane
 //   The writer polls the tail, and the reader keeps its own indexes on a line of
@@ -46,6 +49,9 @@
 //   floor    line pulls of 1, 2, 4 and 8 writers and of each core of a tier,
 //            and each other kind with each core of the tier.  Then a line pull
 //            and a merge pull take the cores of each tier together
+//   scale    line pulls, merge pulls and visit pulls with 1, 2, 4 and each writer
+//            of tier 1 and of tier 2, so a row reads as a multiple of the row of
+//            one writer, and as a part of the floor of its line pull
 //   lines    lane pulls with each order of the lines, with and without the visit
 //            kept, on tier 1, and with the visit kept on tier 2
 //   tails    lane pulls with one empty line and each rule of the tail (TailRule),
@@ -128,6 +134,8 @@ constexpr std::size_t kItemsPerBuffer = kLinesPerBuffer * kItemsPerLine;
 // it moves on, which is the quota of the merge ring.
 constexpr std::size_t kRingCells = 1024;
 constexpr std::size_t kPush = 16;
+// The items of a wide push, eight whole lines.
+constexpr std::size_t kWidePush = 64;
 constexpr std::size_t kPop = 64;
 constexpr std::size_t kQuota = 256;
 static_assert(kQuota <= kRingCells / 4, "a visit that holds its tail leaves room for the writer");
@@ -643,13 +651,14 @@ struct MergeOwner final {
     [[nodiscard]] static Ring::ConsumerProof consumer() noexcept { return Ring::ConsumerProof{}; }
 };
 
-// The kind of the merge pull with runs of at most Pop items.
-template <std::size_t Pop>
+// The kind of the merge pull with runs of at most Pop items and pushes of Push
+// items.
+template <std::size_t Pop, std::size_t Push = kPush>
 struct MergePull {
     struct State {
         RowControl control{};
         MergeOwner::Ring ring{};
-        PushItems batch{};
+        ::fixy::FixedArray<Item, Push> batch{};
     };
 
     // The writer of one lane, which claims it for its life.
@@ -699,6 +708,25 @@ struct MergePull {
                 sum += sum_of(run.view().prefix_up_to(count));
                 return count;
             });
+        });
+        bench::do_not_optimize(sum);
+    }
+};
+
+// The kind of the visit pull with pushes of Push items: the writers of the merge
+// pull, and a reader that adds each run in the cells of its lane.
+template <std::size_t Push = kPush>
+struct VisitPull : MergePull<kPop, Push> {
+    using State = typename MergePull<kPop, Push>::State;
+
+    template <class Body>
+    static void read(State& state, std::size_t /*writers*/, Body const& body) noexcept {
+        eff::cap::Nondet const nondet = eff::testing::test().nondet;
+        std::uint64_t sum = 0;
+        body([&state, &sum, nondet] [[gnu::always_inline]] () noexcept {
+            return state.ring.try_visit(
+                MergeOwner::consumer(), nondet,
+                [&sum] [[gnu::always_inline]] (::fixy::View<Item const> items) noexcept { sum += sum_of(items); });
         });
         bench::do_not_optimize(sum);
     }
@@ -983,6 +1011,29 @@ void run_floor_rows(RowPlace const& place, Reports& reports) {
     run_full_row<MergePull<kPop>>(place, "merge pull", "each tier", every, ", pop 64", reports);
 }
 
+// The rows of scale: the floor, the merge ring with its runs and the visit in
+// place, over the count of the writers of tier 1 and of tier 2.
+void run_scale_rows(RowPlace const& place, Reports& reports) {
+    for (std::size_t tier = 1; tier <= ::fixy::min(place.tiers, std::size_t{2}); ++tier) {
+        CpuList const cpus = cores_of_tier(place.cores, tier);
+        ::fixy::TextView const scope = tier == 1 ? ::fixy::TextView{"tier 1"} : ::fixy::TextView{"tier 2"};
+        for (std::size_t const asked : ::fixy::FixedArray<std::size_t, 4>{1, 2, 4, kMaxWriters}) {
+            std::size_t const count = ::fixy::min(asked, cpus.size());
+            auto const name = [&place, scope, count](::fixy::TextView kind, ::fixy::TextView words) noexcept {
+                return name_row(place.prefix, kind, scope, count, words);
+            };
+            run_row<LinePull>(place.reader, name("line pull", ""), cpus, count, reports);
+            run_row<MergePull<kPop>>(place.reader, name("merge pull", ", push 16, run 64"), cpus, count, reports);
+            run_row<MergePull<kQuota>>(place.reader, name("merge pull", ", push 16, run 256"), cpus, count, reports);
+            run_row<MergePull<kQuota, kWidePush>>(place.reader, name("merge pull", ", push 64, run 256"), cpus, count,
+                                                  reports);
+            run_row<VisitPull<>>(place.reader, name("visit pull", ", push 16"), cpus, count, reports);
+            run_row<VisitPull<kWidePush>>(place.reader, name("visit pull", ", push 64"), cpus, count, reports);
+            if (count == cpus.size()) break;
+        }
+    }
+}
+
 // The rows of lines: each order of the lines of a lane.
 void run_line_rows(RowPlace const& place, Reports& reports) {
     CpuList const near = cores_of_tier(place.cores, 1);
@@ -1035,6 +1086,8 @@ void run_push_rows(RowPlace const& place, Reports& reports) {
     run_push_row<RingPull<64>>(place.reader, name(", ring, tail 64"), near, reports);
     run_push_row<RingPull<256>>(place.reader, name(", ring, tail 256"), near, reports);
     run_push_row<MergePull<kPop>>(place.reader, name(", merge ring, pop 64"), near, reports);
+    run_push_row<MergePull<kQuota>>(place.reader, name(", merge ring, pop 256"), near, reports);
+    run_push_row<VisitPull<>>(place.reader, name(", merge ring, visit"), near, reports);
 }
 
 // The rows of one kind with one reader in each of two groups: each group alone,
@@ -1063,6 +1116,7 @@ void run_group_rows(RowPlace const& place, Reports& reports) {
     run_group_kind<RingPull<256>>(place.prefix, "ring pull", first, second, reports);
     run_group_kind<KeptPull>(place.prefix, "kept pull", first, second, reports);
     run_group_kind<MergePull<kPop>>(place.prefix, "merge pull", first, second, reports);
+    run_group_kind<VisitPull<>>(place.prefix, "visit pull", first, second, reports);
 }
 
 // Keeps the reader of one kind on tier 1 busy for kHoldNs, so a tool can count
@@ -1214,6 +1268,7 @@ void print_round_trip_map(bench::Spread const& spread) {
 enum class Rows : std::uint8_t {
     floor_and_cost,
     floor,
+    scale,
     lines,
     tails,
     push,
@@ -1225,6 +1280,7 @@ enum class Rows : std::uint8_t {
     hold_lane,
     hold_kept,
     hold_merge,
+    hold_visit,
 };
 
 // The names of the arguments of the rows.
@@ -1234,8 +1290,9 @@ struct RowsName {
 };
 
 [[nodiscard]] Rows rows_of(::fixy::os::Args const& arguments) noexcept {
-    ::fixy::FixedArray<RowsName, 12> const names{
+    ::fixy::FixedArray<RowsName, 14> const names{
         RowsName{"floor", Rows::floor},
+        RowsName{"scale", Rows::scale},
         RowsName{"lines", Rows::lines},
         RowsName{"tails", Rows::tails},
         RowsName{"push", Rows::push},
@@ -1247,6 +1304,7 @@ struct RowsName {
         RowsName{"hold-lane", Rows::hold_lane},
         RowsName{"hold-kept", Rows::hold_kept},
         RowsName{"hold-merge", Rows::hold_merge},
+        RowsName{"hold-visit", Rows::hold_visit},
     };
     Rows rows = Rows::floor_and_cost;
     for (::fixy::CText const argument : arguments) {
@@ -1286,6 +1344,9 @@ void run_writer_rows(Rows rows, bench::Spread const& spread, ::fixy::CpuIndex re
         case Rows::floor:
             run_floor_rows(place, reports);
             break;
+        case Rows::scale:
+            run_scale_rows(place, reports);
+            break;
         case Rows::lines:
             run_line_rows(place, reports);
             break;
@@ -1312,6 +1373,9 @@ void run_writer_rows(Rows rows, bench::Spread const& spread, ::fixy::CpuIndex re
             break;
         case Rows::hold_merge:
             hold_kind<MergePull<kPop>>(place);
+            break;
+        case Rows::hold_visit:
+            hold_kind<VisitPull<>>(place);
             break;
         case Rows::cost:
         case Rows::map:
