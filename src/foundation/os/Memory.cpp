@@ -26,7 +26,8 @@
 // copy of a whole struct.
 //
 // memcpy runs the body of memmove, so an overlap of its two ranges gives the
-// bytes of the source at run time.  That is no permission to overlap them:
+// bytes of the source at run time.  In the lean build the two names have one
+// address.  That is no permission to overlap the ranges of memcpy:
 // GCC treats each call of memcpy as a call with two ranges apart at the call
 // site, so a caller of the base passes no overlapping ranges to memcpy.
 // Where an overlap can occur, the base calls memmove.  A build with the
@@ -158,8 +159,8 @@ namespace {
 // code at each link order (test/shape/check_symbol_places.py).  A core fetches a
 // path that runs over the end of a page slower, so without the alignment the
 // code that links before a symbol sets the cost of a short call: a compare of 16
-// bytes takes 2.2 ns inside a page and 2.6 ns over its end.  memmove is one jump,
-// and it keeps the alignment of the unit.
+// bytes takes 2.2 ns inside a page and 2.6 ns over its end.  In the lean build
+// memmove is a second name of memcpy, so it stands where memcpy stands.
 constexpr std::size_t kCopyAlignment = 2048;
 constexpr std::size_t kFillAlignment = 1024;
 constexpr std::size_t kCompareAlignment = 2048;
@@ -194,6 +195,15 @@ void* memcpy(void* to, void const* from, std::size_t size) noexcept {
     return to;
 }
 
+// memmove has a body of its own only in a build with the test oracles: memcpy
+// refuses an overlap there, and memmove must take it.  In each other build the
+// two run the same code, so memmove is an alias of memcpy: one address, one
+// body and no jump.  An attribute takes no constant as its condition, so the
+// unit reads the macro of has_test_oracles, and the assertion of each arm ties
+// the arm to the profile.
+#if defined(CRUCIBLE_QTT_TRACK_CONSUME) && CRUCIBLE_QTT_TRACK_CONSUME
+static_assert(::foundation::os::detail::kMemoryProfile.checks_overlap,
+              "memmove has a body of its own only beside a memcpy that refuses an overlap");
 void* memmove(void* to, void const* from, std::size_t size) noexcept {
     namespace memory = ::foundation::os::detail;
     unsigned char* const target = static_cast<unsigned char*>(to);
@@ -203,6 +213,11 @@ void* memmove(void* to, void const* from, std::size_t size) noexcept {
     memory::copy_bytes_(target, source, size);
     return to;
 }
+#else
+static_assert(!::foundation::os::detail::kMemoryProfile.checks_overlap,
+              "memmove cannot be an alias of a memcpy that refuses an overlap");
+extern "C" [[gnu::alias("memcpy")]] void* memmove(void* to, void const* from, std::size_t size) noexcept;
+#endif
 
 // The C interface gives the byte as an int, and the fill takes its low 8
 // bits, as the C standard states.  The bits of the int as unsigned, masked to

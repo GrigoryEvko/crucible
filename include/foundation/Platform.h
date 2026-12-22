@@ -367,8 +367,9 @@ struct lifetime_bound final {};
 //   of the tag of a sum of foundation/core/Choice.h, and the check of a proof
 //   of fixy/Fn.h.  A build that sets nothing, or sets 0, runs none of them.
 //   has_test_oracles reads the macro one time, and each oracle and each test
-//   of an oracle reads has_test_oracles.  Only fixy/Qtt.h reads the macro
-//   again, for the ABI tag of a tracked build.
+//   of an oracle reads has_test_oracles.  Two files read the macro again,
+//   because no constant can stand there: fixy/Qtt.h for the ABI tag of a
+//   tracked build, and src/foundation/os/Memory.cpp for an alias attribute.
 namespace foundation {
 
 #ifdef CRUCIBLE_QTT_TRACK_CONSUME

@@ -7,10 +7,12 @@ Claim
     page.  The bench of record measures a compare of 16 bytes at 2.2 ns inside
     a page and at 2.6 ns over its end, with the same instructions
     (bench/bench_memory.cpp).  The link order places a symbol, so a change of
-    other code moves the cost of a short call.  Each symbol of PLACED then has
-    a section of its own, and the alignment of that section is a power of two
-    from the end of the symbol to the size of a page.  So the symbol cannot run
-    over the end of a page.
+    other code moves the cost of a short call.  Each symbol of PLACED then
+    starts a section, and the alignment of that section is a power of two from
+    the end of the symbol to the size of a page.  So the symbol cannot run over
+    the end of a page.  PLACED holds each C symbol of the unit, also one that
+    GCC can merge with a different one: a change of an attribute can end such
+    a merge, and the symbol then has a body of its own.
 
 Compile
     The check compiles src/foundation/os/Memory.cpp with its own command of the
@@ -35,8 +37,8 @@ import tempfile
 from pathlib import Path
 
 SOURCE = "src/foundation/os/Memory.cpp"
-# The symbols with a body.  memmove is one jump to the body of memcpy.
-PLACED = ("memcpy", "memset", "memcmp")
+# The C symbols of memory.  In a release build memmove is a second name of memcpy, in the section of memcpy.
+PLACED = ("memcpy", "memmove", "memset", "memcmp")
 PAGE_BYTES = 4096
 
 
