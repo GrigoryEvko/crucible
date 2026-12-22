@@ -165,7 +165,7 @@ def check_prepare(replay: Any) -> list[str]:
     cases = (("an int", 3, TypeError, NOT_TENSOR_TEXT),
              ("an object whose __class__ raises", RaisingClass(), RuntimeError, RAISED_TEXT))
     for name, value, expected, text in cases:
-        error = error_of(lambda item: replay.prepare(0, (empty,) * 6, (item,), empty), value)
+        error = error_of(lambda item: replay.prepare(0, (empty,) * 6, (item,), empty, None), value)
         if type(error) is not expected or text not in str(error):
             problems.append(f"prepare: a bound argument of {name} gives {error!r}, not {expected.__name__} with "
                             f"the text {text!r}")

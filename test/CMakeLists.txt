@@ -545,7 +545,7 @@ crucible_test(test_contract_message)
 crucible_test(test_vigil_dispatch test_vigil_dispatch.cpp test_vigil_dispatch_threads.cpp
   test_vigil_dispatch_replay.cpp test_vigil_dispatch_alignment.cpp test_vigil_dispatch_pool.cpp
   test_vigil_dispatch_pure.cpp test_vigil_dispatch_pure_recovery.cpp test_vigil_dispatch_scalars.cpp
-  test_vigil_dispatch_built.cpp test_vigil_dispatch_tails.cpp)
+  test_vigil_dispatch_built.cpp test_vigil_dispatch_tails.cpp test_vigil_dispatch_watch.cpp)
 # The run of each model test is in several source files: the op packets,
 # the compiled replay, and the run up to the memory plan with main.
 crucible_test(test_mlp_trace test_mlp_trace.cpp test_mlp_trace_ops.cpp test_mlp_trace_replay.cpp)

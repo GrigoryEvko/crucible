@@ -353,9 +353,10 @@ public:
         // path, so a nest can tell if its own op reached it
         // (OpNest::is_unrecorded).
         op_record_stack_.note_given(depth);
-        // An op with a tail takes the cold path, which takes the tail.
-        if (op_record_stack_.has_live_tail()) [[unlikely]]
-            return dispatch_tailed_(fg, op, scope_hash, callsite_hash, depth);
+        // An op with a tail takes the cold path, which takes the tail, and so
+        // does each op while the Vigil watches the outputs.
+        if (op_record_stack_.needs_cold_dispatch()) [[unlikely]]
+            return dispatch_cold_(fg, op, scope_hash, callsite_hash, depth);
 
         // The scope of the context is open only while the context replays, so
         // the advance runs only in the compiled mode.  The body advances, binds
@@ -436,10 +437,9 @@ public:
         // The same gate of the thread as dispatch_op.
         const VigilFgCtx fg = assert_producer_thread_();
         op_record_stack_.note_given(depth);
-        // An op with a tail builds its entry on the stack, and takes the cold
-        // path of dispatch_op.
-        if (op_record_stack_.has_live_tail()) [[unlikely]]
-            return dispatch_built_tailed_(fg, source, scope_hash, callsite_hash, depth);
+        // An op of the cold path of dispatch_op builds its entry on the stack.
+        if (op_record_stack_.needs_cold_dispatch()) [[unlikely]]
+            return dispatch_built_cold_(fg, source, scope_hash, callsite_hash, depth);
 
         ::fixy::Option<ReplayStep> replayed =
             replay_.with_compiled([&slot = compiled_entry_, &bound = bound_scalars_,
@@ -872,6 +872,59 @@ public:
     void with_bound_scalars(VigilFgCtx const&, Body&& body) const&& =
         delete("a temporary Vigil releases its slots at the end of the statement. Use a Vigil that has a name");
 
+    // The watch of the outputs of one iteration.  A front end that needs to
+    // know which value of the region a tensor of the iteration is, such as the
+    // tensor that a forward returned, starts the watch before the iteration
+    // and ends it after.  Between the two, each op that the replay matches
+    // leaves the storage of each of its outputs.  A storage has one key for the
+    // life of the process (StorageKey), so find_watched_slot answers for a
+    // tensor that still lives, and never for a tensor of an earlier iteration.
+    //
+    // The hot path pays nothing for the watch: the mark shares the test of the
+    // live tail (OpRecordStack::needs_cold_dispatch), and each op of a watch
+    // takes the cold dispatch.  The start mints one element for each output of
+    // the replayed region.  While the Vigil records, the watch keeps no output.
+    // Complexity: linear in the ops of the region.
+    [[gnu::cold]] void start_output_watch(VigilFgCtx const& /*fg*/) noexcept {
+        const uint32_t most_outputs = replay_.context()
+                                          .with_active_region([](RegionNode const& region) noexcept {
+                                              uint32_t outputs = 0;
+                                              for (TraceEntry const& op : region.ops.view())
+                                                  outputs += op.num_outputs();
+                                              return outputs;
+                                          })
+                                          .value_or(uint32_t{0});
+        watched_outputs_ =
+            WatchedOutputs{.outputs = ::fixy::mint_heap_array(
+                               allocation_, ::fixy::HeapCount<WatchedOutput>::of_width(most_outputs), WatchedOutput{}),
+                           .count = 0,
+                           .has_each_output = true};
+        op_record_stack_.mark_watched_outputs(true);
+    }
+    [[gnu::cold]] void end_output_watch(VigilFgCtx const& /*fg*/) noexcept {
+        op_record_stack_.mark_watched_outputs(false);
+    }
+
+    // The slot of the replayed region that holds the storage, when an op of the
+    // last watch gave an output with it, or none.  Linear in the outputs of the
+    // region.
+    [[nodiscard, gnu::cold]] ::fixy::Option<SlotId> find_watched_slot(VigilFgCtx const& /*fg*/,
+                                                                      StorageKey const& storage) const noexcept {
+        CRUCIBLE_LET_ELSE(output, watched_outputs_.find(storage), ::fixy::none);
+        const SlotId slot =
+            replay_.context()
+                .with_active_region([output](RegionNode const& region) noexcept {
+                    // The guard of the op reads its inputs, so the live op can
+                    // have an output that the op of the region does not have.
+                    for (auto const& recorded : region.op_at(output.op.raw()).output_slot_ids().get(output.position))
+                        return *recorded;
+                    return SlotId{};
+                })
+                .value_or(SlotId{});
+        if (!slot.is_valid()) return ::fixy::none;
+        return ::fixy::some(slot);
+    }
+
     // The count of the data scalars past the tail of an op whose values folded
     // into the digest of the op (OpRecordStack::note_folded_data_scalars).  A
     // changed value of such a scalar diverges the replay, so a count above
@@ -1146,20 +1199,22 @@ private:
         return record_proven_tailed_(fg, op, scope_hash, callsite_hash, depth, tail);
     }
 
-    // The dispatch of an op with a tail (OpRecordStack::give_live_tail).  It
-    // takes the tail, so the next op finds the slot empty.  It follows the
-    // paths of dispatch_op with the tail:
+    // The dispatch of an op with a tail (OpRecordStack::give_live_tail), and
+    // of each op while the Vigil watches the outputs (start_output_watch).
+    // It takes the tail, so the next op finds the slot empty.  It follows the
+    // paths of dispatch_op with the tail, or with the empty tail of an op that
+    // has none:
     //   - the compiled mode replays the op and binds each scalar of the tail
-    //     (bind_matched_op_)
+    //     (bind_matched_op_), and the watch keeps the storages of its outputs
     //   - a divergence switches to a region that matches with the tail, or
     //     records nothing, as for each op
     //   - the record mode records the op with its tail (record_proven_tailed_)
     //   - an alignment records nothing, so the tail goes with the op.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_tailed_(VigilFgCtx const& fg, ValidatedOp op,
-                                                                               ScopeHash scope_hash,
-                                                                               CallsiteHash callsite_hash,
-                                                                               OpDepth depth) {
-        const ScalarTail tail = op_record_stack_.take_live_tail();
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_cold_(VigilFgCtx const& fg, ValidatedOp op,
+                                                                             ScopeHash scope_hash,
+                                                                             CallsiteHash callsite_hash,
+                                                                             OpDepth depth) {
+        const ScalarTail tail = op_record_stack_.has_live_tail() ? op_record_stack_.take_live_tail() : kNoTail;
         const SchemaHash schema_hash = op.entry().schema_hash;
         const ShapeHash shape_hash = op.entry().shape_hash;
         ::fixy::Option<ReplayStep> replayed =
@@ -1170,7 +1225,11 @@ private:
         return std::move(replayed).match(
             [this, &fg, &op, &tail](ReplayStep step) -> DispatchResult {
                 return step.match(
-                    [](MatchedStep matched) noexcept { return DispatchResult::compiled(matched); },
+                    [this, &op](MatchedStep matched) noexcept {
+                        if (op_record_stack_.has_watched_outputs())
+                            watched_outputs_.note(matched.op_index().value(), op);
+                        return DispatchResult::compiled(matched);
+                    },
                     [this, &fg, &op, &tail]() -> DispatchResult { return handle_divergence_(fg, op, tail); });
             },
             [this, &fg, &op, &tail, scope_hash, callsite_hash, depth]() -> DispatchResult {
@@ -1181,15 +1240,15 @@ private:
             });
     }
 
-    // The dispatch of a built op with a tail: the entry starts on the stack
-    // from the same source, and the op takes dispatch_tailed_.
+    // The cold dispatch of a built op: the entry starts on the stack from the
+    // same source, and the op takes dispatch_cold_.
     template <uint32_t Capacity, class Build>
-    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_built_tailed_(VigilFgCtx const& fg,
-                                                                      RecordedOpSource<Capacity, Build> const& source,
-                                                                      ScopeHash scope_hash, CallsiteHash callsite_hash,
-                                                                      OpDepth depth) {
+    [[nodiscard]] CRUCIBLE_COLD DispatchResult dispatch_built_cold_(VigilFgCtx const& fg,
+                                                                    RecordedOpSource<Capacity, Build> const& source,
+                                                                    ScopeHash scope_hash, CallsiteHash callsite_hash,
+                                                                    OpDepth depth) {
         return source.with_local_op([this, &fg, scope_hash, callsite_hash, depth](ValidatedOp const& op) noexcept {
-            return dispatch_tailed_(fg, op, scope_hash, callsite_hash, depth);
+            return dispatch_cold_(fg, op, scope_hash, callsite_hash, depth);
         });
     }
 
@@ -1370,6 +1429,60 @@ private:
         uint32_t next = 0;
     };
 
+    // The storage of one output of an op that the replay matched during a
+    // watch, and the place of the output in the region.
+    struct WatchedOutput {
+        StorageKey storage{};
+        OpIndex op{};
+        uint16_t position = 0;
+        uint16_t pad = 0;
+    };
+
+    // The outputs of a watch (start_output_watch): the first count elements of
+    // outputs, in the order of the ops.  The start makes one element for each
+    // output of the region.  An output past them comes from a second iteration
+    // or from another region, so the watch then misses an output and answers
+    // nothing.  Only the producer thread reads or writes it.
+    struct WatchedOutputs {
+        ::fixy::HeapArray<WatchedOutput> outputs{};
+        uint32_t count = 0;
+        bool has_each_output = false;
+
+        // Keeps the storage of each output of the live op, which matched the
+        // op of the region at matched.  Linear in the outputs of the op.
+        void note(OpIndex matched, ValidatedOp const& op) noexcept {
+            uint32_t record = 0;
+            for (TensorMeta const& meta : op.metas()) {
+                const uint32_t inputs = op.entry().num_inputs;
+                if (record >= inputs) {
+                    if (count >= outputs.size()) {
+                        has_each_output = false;
+                        return;
+                    }
+                    outputs.set(count, WatchedOutput{.storage = storage_key(meta),
+                                                     .op = matched,
+                                                     .position = ::fixy::narrow<uint16_t>(record - inputs)
+                                                                     .expect("an entry counts its outputs in 16 bits"),
+                                                     .pad = 0});
+                    ++count;
+                }
+                ++record;
+            }
+        }
+
+        // The newest output that holds the storage, or none.  Linear in the
+        // outputs.
+        [[nodiscard]] ::fixy::Option<WatchedOutput> find(StorageKey const& storage) const noexcept {
+            if (!has_each_output) return ::fixy::none;
+            for (uint32_t later = count; later > 0; --later) {
+                const WatchedOutput output =
+                    *outputs.get(later - 1).expect("a watched output is below the count of the outputs");
+                if (output.storage == storage) return ::fixy::some(output);
+            }
+            return ::fixy::none;
+        }
+    };
+
     // Binds the inputs of the op that the replay matched to the live op: each
     // external tensor to the data of the live op, and each data slot to the
     // value of the live op.  An external is a tensor that no op of the region
@@ -1504,7 +1617,7 @@ private:
     // op comes by value, as in dispatch_transition_, so the op of dispatch_op
     // has no address outside its frame.
     //
-    // tail is the tail of the op (dispatch_tailed_), which a switch binds.
+    // tail is the tail of the op (dispatch_cold_), which a switch binds.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult handle_divergence_(VigilFgCtx const& fg, ValidatedOp op,
                                                                                  ScalarTail const& tail = kNoTail) {
         const SchemaHash schema_hash = op.entry().schema_hash;
@@ -1599,7 +1712,7 @@ private:
     // that op an address outside the frame, and then the stack protector
     // puts a canary on each path of dispatch_op.
     //
-    // tail is the tail of the op (dispatch_tailed_), which the record takes.
+    // tail is the tail of the op (dispatch_cold_), which the record takes.
     [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE DispatchResult dispatch_transition_(VigilFgCtx const& fg, ValidatedOp op,
                                                                                    ScopeHash scope_hash,
                                                                                    CallsiteHash callsite_hash,
@@ -2294,6 +2407,9 @@ private:
     // The data slots of the active region and the cursor of the iteration
     // (BoundScalars).
     BoundScalars bound_scalars_{};
+
+    // The outputs of the last watch (start_output_watch).
+    WatchedOutputs watched_outputs_{};
 
     // The slot of the entry of a built op that the compiled mode replays
     // (dispatch_built_op).  The entry of each such op starts here, so the

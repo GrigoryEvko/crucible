@@ -20,6 +20,17 @@ the prepare that refuses it.  A refused forward runs eagerly.
     element type        a view of the bytes as another element type
     changed view        t_ and squeeze_ change the view of their own argument,
                         so the prepare refuses them with ARGUMENT_KIND
+    returned value      a forward returns an activation and not the result of
+                        its last op, a view that it made earlier, or an
+                        argument that the layer views.  The replay gives the
+                        value that the forward returned
+    unknown result      a tuple, a dict, a parameter, an argument that no op
+                        views and a tensor that the module kept are no known
+                        value of the region, so the prepare refuses them with
+                        OUTPUT
+    ops of the script   ops between two forwards make the Vigil diverge.  The
+                        plan holds no part of the Vigil, so the next call
+                        replays
 
 Usage:
     python test_replay_values.py
@@ -149,6 +160,66 @@ def squeeze_in_place(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.relu(activation) - source
 
 
+def return_before_last_op(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return an activation after an op whose result nobody reads."""
+    activation = lin(source) * 100.0
+    activation.clamp(-9.0, 9.0)
+    return activation
+
+
+def return_earlier_view(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a view of an activation that a later op writes in place."""
+    activation = lin(source)
+    turned = activation.t()
+    activation.mul_(3.0)
+    return turned
+
+
+def return_tuple(lin: nn.Module, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return two tensors."""
+    activation = lin(source) * 2.0
+    return activation, activation.relu()
+
+
+def return_dict(lin: nn.Module, source: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Return a dict of one tensor."""
+    return {"activation": (lin(source) * 2.0).relu()}
+
+
+def return_parameter(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the weight of the layer."""
+    (lin(source) * 2.0).relu()
+    return lin.weight
+
+
+def return_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the argument, which the layer views inside, so the argument is a value that the region knows."""
+    (lin(source) * 2.0).relu()
+    return source
+
+
+def return_unviewed_argument(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return the argument after elementwise ops alone, which make no view of it."""
+    torch.tanh(torch.exp(source * 2.0) + 1.0).relu()
+    return source
+
+
+# The tensor that return_kept_tensor returns: the value of a forward on ones,
+# which judge_case makes before the session.
+KEPT: dict[str, torch.Tensor] = {}
+
+
+def return_kept_tensor(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Return a tensor that an earlier call made, whose bits are the bits of this call on the warm-up."""
+    activation = lin(source) * 2.0
+    return KEPT.get("kept", activation)
+
+
+def run_ops_of_script(_model: Net) -> None:
+    """Run ops between two forwards, as a script does.  The Vigil then diverges and replays no region for a time."""
+    torch.ones(WIDTH).clone().mul_(2.0)
+
+
 def make_random(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return two random inputs."""
     return torch.randn(shape), torch.randn(shape)
@@ -194,7 +265,27 @@ CASES = {
     "element type": Case(read_as_other_type),
     "transpose in place": Case(transpose_in_place, prepare=ReplayOutcome.ARGUMENT_KIND),
     "squeeze in place": Case(squeeze_in_place, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "return before the last op": Case(return_before_last_op, make_inputs=make_zero_warm),
+    "return of an earlier view": Case(return_earlier_view, make_inputs=make_zero_warm),
+    "return of a tuple": Case(return_tuple, prepare=ReplayOutcome.OUTPUT),
+    "return of a dict": Case(return_dict, prepare=ReplayOutcome.OUTPUT),
+    "return of a parameter": Case(return_parameter, prepare=ReplayOutcome.OUTPUT),
+    "return of the argument": Case(return_argument),
+    "return of an argument that no op views": Case(return_unviewed_argument, prepare=ReplayOutcome.OUTPUT),
+    "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
+    "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
 }
+
+
+def has_same_bits(result: Any, eager: Any) -> bool:
+    """Return True when two results of a forward have one class and the same bits in each tensor."""
+    if type(result) is not type(eager):
+        return False
+    if isinstance(result, dict):
+        return result.keys() == eager.keys() and all(has_same_bits(result[key], eager[key]) for key in result)
+    if isinstance(result, tuple):
+        return len(result) == len(eager) and all(map(has_same_bits, result, eager))
+    return same_bits(result, eager)
 
 
 def judge_case(case: Case) -> list[str]:
@@ -202,6 +293,10 @@ def judge_case(case: Case) -> list[str]:
     torch.manual_seed(SEED)
     model = Net(case.compute).eval()
     warm, live = case.make_inputs(case.shape)
+    KEPT.clear()
+    if case.compute is return_kept_tensor:
+        with torch.no_grad():
+            KEPT["kept"] = model(warm)
     with CrucibleNative() as ctx, torch.no_grad():
         ctx.enable_region_replay(model)
         for _ in range(MAX_ITERATIONS):
@@ -238,7 +333,7 @@ def judge_case(case: Case) -> list[str]:
         problems.append("the call after the mode does not replay, so the mode dropped the plan")
     if divergences != 0:
         problems.append(f"{divergences} follows diverged")
-    if not same_bits(result, eager):
+    if not has_same_bits(result, eager):
         problems.append("the result differs from the eager forward")
     return problems
 

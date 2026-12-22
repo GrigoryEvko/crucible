@@ -89,4 +89,7 @@ void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test);
 void test_dispatch_binds_each_scalar_of_a_tail();
 void test_a_data_scalar_past_the_tail_is_counted();
 
+// The watch of the outputs of an iteration (test_vigil_dispatch_watch.cpp).
+void test_output_watch_names_the_slot_of_each_output();
+
 }  // namespace test_vigil_dispatch

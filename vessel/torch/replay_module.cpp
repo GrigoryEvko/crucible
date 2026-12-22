@@ -1,9 +1,12 @@
 // The CPython module _crucible_replay: the hot entries of the replay of a
 // region (replay_api.h), called from Python with no ctypes.
 //
-//   prepare(handle, pinned, bound, args) -> (int, str | None)
-//       The plan of the active region of the Vigil of handle for the
-//       parameters and the buffers bound and the tensor arguments args.
+//   prepare(handle, pinned, bound, args, returned) -> (int, str | None)
+//       The plan of the replayed region of the Vigil of handle for the
+//       parameters and the buffers bound, the tensor arguments args and the
+//       object returned that the last followed forward gave.  A returned
+//       object that is no tensor of the class torch.Tensor, or that no op of
+//       the armed forward gave, gives OUTPUT.
 //       pinned is the pinned Python state of the bound module that a replay
 //       skips, the tuple (dicts, globals, types, functions, cells, objects).
 //       With the outcome DONE, the module watches each dict of the tuple
@@ -18,8 +21,9 @@
 //       The second item is the name of the refused op of the outcomes
 //       HOST_READ, MUTATES_INPUT and RANDOM.
 //   replay(handle, *args) -> Tensor | int
-//       One forward through the plan: the first output of the last op, or
-//       the CRUCIBLE_REPLAY_* outcome that refused the call and ran no op.
+//       One forward through the plan: the tensor of the value that the
+//       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
+//       refused the call.
 //       An argument whose isinstance with torch.Tensor fails raises its
 //       error, as THPVariable_Check of PyTorch.
 //   drop(handle) -> None
@@ -28,12 +32,14 @@
 //       watched_writes, the events of the watched dicts, and stale_calls, the
 //       calls that a watched write or a changed reference sent to the eager
 //       path.
-//   arm(dicts) -> None, disarm() -> None | (dict, key)
+//   arm(handle, dicts) -> None, disarm() -> None | (dict, key)
 //       Watch the pinned dicts across one eager forward that can build a
 //       plan, and give the first write to one of them in that forward.  A
 //       replay runs no Python of the forward, so a forward that writes its
 //       own pinned state would replay with a stale state: the wrap refuses
-//       such a module for good.
+//       such a module for good.  The arm also watches the outputs of the ops
+//       of the Vigil of handle (Vigil::start_output_watch), so the prepare
+//       after it finds the value that the forward returned.
 //
 // The watch: one dict watcher, one type watcher and one function watcher of
 // the process, each with one callback.  Each event of a watched dict (a
@@ -148,6 +154,30 @@ private:
     ::fixy::FixedArray<Kept, kVigilSlots> slots_{};
 };
 
+// The watch of the outputs of one Vigil across an armed forward
+// (set_output_watch of replay_api.h).  The GIL guards it.
+class OutputArm {
+public:
+    // Starts the watch of the Vigil of handle, and gives the status of the
+    // handle.  A status other than LIVE starts no watch.
+    [[nodiscard]] uint32_t start(CrucibleHandle handle) noexcept {
+        const uint32_t handle_status = replay::set_output_watch(handle, replay::OutputWatch::on);
+        if (handle_status == CRUCIBLE_HANDLE_LIVE) watched_ = ::fixy::Option<CrucibleHandle>::some(handle);
+        return handle_status;
+    }
+
+    // Ends the watch, when there is one.  A Vigil that ended inside the
+    // forward has no watch to end, so the status of its handle says nothing.
+    void end() noexcept {
+        for (CrucibleHandle const handle : watched_)
+            static_cast<void>(replay::set_output_watch(handle, replay::OutputWatch::off));
+        watched_ = ::fixy::none;
+    }
+
+private:
+    ::fixy::Option<CrucibleHandle> watched_{::fixy::none};
+};
+
 // The parts of the pinned state of a plan, in the order of the tuple that a
 // prepare takes.
 enum class PinnedPart : uint8_t {
@@ -218,10 +248,11 @@ struct ModuleState {
     WatchTable table{};
     std::array<PyObject*, crucible::vessel::kVigilSlots> plans{};
     PyObject* handle_status_error = nullptr;
-    // The arm of an eager forward (arm and disarm): the tuple of the dicts
-    // that it watches, a strong reference or null, and the first dict of
-    // the tuple that an event changed, with the key of the event, each a
-    // strong reference or null.
+    // The arm of an eager forward (arm and disarm): the watch of the outputs
+    // of its Vigil, the tuple of the dicts that it watches, a strong reference
+    // or null, and the first dict of the tuple that an event changed, with the
+    // key of the event, each a strong reference or null.
+    OutputArm armed_outputs{};
     PyObject* armed_dicts = nullptr;
     PyObject* written_dict = nullptr;
     PyObject* written_key = nullptr;
@@ -507,9 +538,9 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 }
 
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 4) {
-        PyErr_SetString(PyExc_TypeError,
-                        "prepare takes a handle, the tuple of the pinned state, and two tuples of tensors");
+    if (nargs != 5) {
+        PyErr_SetString(PyExc_TypeError, "prepare takes a handle, the tuple of the pinned state, two tuples of "
+                                         "tensors, and the object that the forward returned");
         return nullptr;
     }
     CrucibleHandle handle = 0;
@@ -521,7 +552,8 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     release_watch(index);
     if (!holds_references(args[1]))
         return prepare_result(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_STALE});
-    const crucible::vessel::replay::ReplayStatus status = crucible::vessel::replay::prepare_replay(handle, bound, call);
+    const crucible::vessel::replay::ReplayStatus status =
+        crucible::vessel::replay::prepare_replay(handle, bound, call, crucible::vessel::exact_tensor_of(args[4]));
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome == CRUCIBLE_REPLAY_DONE) {
         // The plan keeps the pinned state first, so a failed watch below
@@ -603,10 +635,11 @@ static PyObject* counts(PyObject* /*module*/, PyObject* const* /*args*/, Py_ssiz
                          "stale_calls", static_cast<unsigned long long>(state.table.stale_calls()));
 }
 
-// Ends the arm of an eager forward: unwatches each armed dict that no plan
-// watches, and gives the dict and the key of the first write, each a new
-// reference, through dict and key, or null for both.
+// Ends the arm of an eager forward: ends the watch of the outputs, unwatches
+// each armed dict that no plan watches, and gives the dict and the key of the
+// first write, each a new reference, through dict and key, or null for both.
 static void end_arm(PyObject*& dict, PyObject*& key) {
+    state.armed_outputs.end();
     PyObject* const dicts = state.armed_dicts;
     dict = state.written_dict;
     key = state.written_key;
@@ -619,19 +652,33 @@ static void end_arm(PyObject*& dict, PyObject*& key) {
     Py_DECREF(dicts);
 }
 
-// arm(dicts) -> None: watches each dict of the tuple dicts across one eager
-// forward of a bound module, and keeps the first write to one of them.
+// arm(handle, dicts) -> None: watches the outputs of the ops of the Vigil of
+// handle and each dict of the tuple dicts across one eager forward of a bound
+// module, and keeps the first write to one of the dicts.
 static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 1) {
-        PyErr_SetString(PyExc_TypeError, "arm takes a tuple of dicts");
+    if (nargs != 2) {
+        PyErr_SetString(PyExc_TypeError, "arm takes a handle and a tuple of dicts");
         return nullptr;
     }
     if (state.armed_dicts != nullptr) {
         PyErr_SetString(PyExc_RuntimeError, "arm runs inside an armed forward: disarm the first forward before");
         return nullptr;
     }
-    if (!is_dict_tuple(args[0]) || has_item(args[0], fails_to_watch)) return nullptr;
-    state.armed_dicts = Py_NewRef(args[0]);
+    CrucibleHandle handle = 0;
+    if (!read_handle(args[0], handle) || !is_dict_tuple(args[1])) return nullptr;
+    const uint32_t handle_status = state.armed_outputs.start(handle);
+    if (handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(handle_status);
+    state.armed_dicts = Py_NewRef(args[1]);
+    if (has_item(args[1], fails_to_watch)) {
+        PyObject* const error = PyErr_GetRaisedException();
+        PyObject* dict = nullptr;
+        PyObject* key = nullptr;
+        end_arm(dict, key);
+        Py_XDECREF(dict);
+        Py_XDECREF(key);
+        PyErr_SetRaisedException(error);
+        return nullptr;
+    }
     Py_RETURN_NONE;
 }
 
@@ -683,7 +730,8 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 7> methods{{
      "Run one forward through the plan: the output tensor, or the outcome that refused the call."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "Drop the plan of a handle and its watch."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
-    {"arm", _PyCFunction_CAST(arm), METH_FASTCALL, "Watch the pinned dicts across one eager forward."},
+    {"arm", _PyCFunction_CAST(arm), METH_FASTCALL,
+     "Watch the outputs of a Vigil and the pinned dicts across one eager forward."},
     {"disarm", _PyCFunction_CAST(disarm), METH_FASTCALL,
      "End the arm, and give the dict and the key of the first write in the forward, or None."},
     {nullptr, nullptr, 0, nullptr},

@@ -251,7 +251,7 @@ void test_a_second_live_tail_is_refused(::fixy::TestRunnerCtx const& test) {
             give_tail(vigil, fused_of(0));
             give_tail(vigil, fused_of(1));
         },
-        ::fixy::TextView{"foundation: fatal invariant failed: !is_tail_live_"});
+        ::fixy::TextView{"foundation: fatal invariant failed: !has_live_tail()"});
     ::fixy::check::pass(test, "  test_a_second_live_tail_is_refused: PASSED\n");
 }
 

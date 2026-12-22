@@ -47,6 +47,18 @@ struct ThpVariableLayout {
     PyObject* post_accumulate_grad_hooks = nullptr;
 };
 
+// The tensor of an object that a check found to be a THPVariable.
+[[nodiscard]] inline at::Tensor const* tensor_in(PyObject* object) noexcept {
+    return &static_cast<ThpVariableLayout const*>(static_cast<void const*>(object))->cdata;
+}
+
+// True when the class of an object is cls itself, and no subclass of it.
+// Before the import of torch, THPVariableClass and ParameterClass are null,
+// and no object has them.
+[[nodiscard]] inline bool has_class(PyObject* object, PyObject* cls) noexcept {
+    return cls != nullptr && &Py_TYPE(object)->ob_base.ob_base == cls;
+}
+
 // The read of a Python object as a tensor (read_thp_variable), in one of
 // three states: the object is a tensor, the object is no tensor, or the
 // isinstance of the check failed.  match is the only reader, and it takes one
@@ -85,11 +97,6 @@ private:
 
     constexpr ThpVariableRead(Kind kind, at::Tensor const* tensor) noexcept : kind_{kind}, tensor_{tensor} {}
 
-    // The tensor of object, which the check found to be a THPVariable.
-    [[nodiscard]] static at::Tensor const* tensor_of_(PyObject* object) noexcept {
-        return &static_cast<ThpVariableLayout const*>(static_cast<void const*>(object))->cdata;
-    }
-
     Kind kind_ = Kind::not_variable;
     at::Tensor const* tensor_ = nullptr;
 };
@@ -106,13 +113,22 @@ private:
 [[nodiscard]] inline ThpVariableRead read_thp_variable(PyObject* object) noexcept {
     using Kind = ThpVariableRead::Kind;
     if (THPVariableClass == nullptr) return ThpVariableRead{Kind::not_variable, nullptr};
-    PyObject* const type = &Py_TYPE(object)->ob_base.ob_base;
-    if (type == THPVariableClass || type == ParameterClass)
-        return ThpVariableRead{Kind::variable, ThpVariableRead::tensor_of_(object)};
-    if (PyObject_IsInstance(object, THPVariableClass) == 1)
-        return ThpVariableRead{Kind::variable, ThpVariableRead::tensor_of_(object)};
+    if (has_class(object, THPVariableClass) || has_class(object, ParameterClass)
+        || PyObject_IsInstance(object, THPVariableClass) == 1)
+        return ThpVariableRead{Kind::variable, tensor_in(object)};
     if (PyErr_Occurred() != nullptr) return ThpVariableRead{Kind::python_error, nullptr};
     return ThpVariableRead{Kind::not_variable, nullptr};
+}
+
+// The tensor of an object whose class is torch.Tensor itself and that holds
+// no attribute of its own, or an undefined tensor for each other object.  A
+// replay wraps its result in a new object of torch.Tensor, so only such an
+// object says no more than its tensor.
+[[nodiscard]] inline at::Tensor exact_tensor_of(PyObject* object) noexcept {
+    if (!has_class(object, THPVariableClass)) return at::Tensor{};
+    PyObject* const* const attributes = _PyObject_GetDictPtr(object);
+    const bool has_attributes = attributes != nullptr && *attributes != nullptr && PyDict_GET_SIZE(*attributes) != 0;
+    return has_attributes ? at::Tensor{} : *tensor_in(object);
 }
 
 }  // namespace crucible::vessel

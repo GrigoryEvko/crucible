@@ -600,7 +600,7 @@ class ReplayOutcome(enum.IntEnum):
     # An input that no op of depth zero made binds to no parameter, buffer or argument, an argument is left over, or a
     # bound tensor differs from the record in its storage or its view.
     BINDING = 4
-    # The last op of the region gave no tensor as its first output.
+    # The verified forward returned something other than one plain tensor that is a known value of the region.
     OUTPUT = 5
     # The cursor of the Vigil is not at the start of its region, so the
     # forward does not start where the region starts.
@@ -635,6 +635,11 @@ CONTRACT_OUTCOMES: frozenset[ReplayOutcome] = frozenset(
 # module whose forward keeps changing would otherwise run an eager forward, a
 # replay and a compare at each call.
 FOLLOW_DIVERGENCES_TO_EAGER = 3
+
+# The prepares in a row with the outcome OUTPUT before the wrap runs the module
+# eagerly for the rest of the session.  A forward that returns a tuple returns
+# one at each call, and each verify of it would cost a traced forward.
+UNKNOWN_RESULTS_TO_EAGER = 3
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -2346,16 +2351,20 @@ class _DispatchLib:
             self._replay_module = load_replay_module(path)
         return self._replay_module
 
-    def replay_prepare(self, handle: int, pins: ReplayPins,
-                       args: tuple[Any, ...]) -> tuple[ReplayOutcome, str | None]:
-        """Build the plan of the active region for the bound tensors of pins and args, and watch the state of pins.
+    def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...],
+                       returned: Any) -> tuple[ReplayOutcome, str | None]:
+        """Build the plan of the replayed region for the bound tensors of pins and args, and watch the state of pins.
 
-        The Vigil followed the last forward eagerly, so each external slot of
-        its region holds the storage of that forward.  The module watches the
-        dicts, the globals, the types and the functions of pins, and each
-        replay compares the references of its cells and its objects.  Each
-        outcome other than DONE leaves the handle with no plan and no watch.
-        The name is the refused op of an outcome of CONTRACT_OUTCOMES, such as
+        The Vigil followed the last forward eagerly between arm and disarm of
+        the module, so each external slot of its region holds the storage of
+        that forward, and the watch of the outputs holds each storage that an
+        op gave.  returned is the object that this forward returned.  The plan
+        gives the tensor of the same value, and an object that no op gave has
+        the outcome OUTPUT.  The module watches the dicts, the globals, the
+        types and the functions of pins, and each replay compares the
+        references of its cells and its objects.  Each outcome other than DONE
+        leaves the handle with no plan and no watch.  The name is the refused
+        op of an outcome of CONTRACT_OUTCOMES, such as
         "aten::_local_scalar_dense", and None for each other outcome.
 
         Raises:
@@ -2364,7 +2373,7 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args)
+            code, name = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise
@@ -2893,8 +2902,13 @@ class CrucibleNative:
         follows and the divergent follows.
         A keyword argument, an argument that is no tensor and grad mode run
         the forward eagerly.  prepare_outcomes counts the outcome of each
-        prepare.  The end of the session gives model its forward back and
-        drops the plan.
+        prepare.  A replay returns the one value of the region that the
+        verified forward returned.  So a forward that returns a tuple, a dict,
+        a parameter or a tensor that no op of the forward gave has the outcome
+        OUTPUT and no plan, and after UNKNOWN_RESULTS_TO_EAGER of them in a
+        row the module runs eagerly for the rest of the session.
+        The end of the session gives model its forward back and drops the
+        plan.
 
         Raises:
             RuntimeError: If the session has no dispatch library
@@ -2925,6 +2939,8 @@ class CrucibleNative:
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
         divergences_in_row: list[int] = [0]
+        # The prepares in a row that did not know the returned object.
+        unknown_results_in_row: list[int] = [0]
         # The names that the forward computed for getattr in its traced runs,
         # which the next walk of the pins follows (NameRecorder).
         learned: set[str] = set()
@@ -2975,7 +2991,7 @@ class CrucibleNative:
                     refusals["recorder"] = refusals.get("recorder", 0) + 1
                     return run_eagerly(*args)
                 try:
-                    module.arm(pins.dicts)
+                    module.arm(self._handle, pins.dicts)
                     try:
                         with trace:
                             result = run_eagerly(*args)
@@ -3009,8 +3025,19 @@ class CrucibleNative:
                     f"pure function of its parameters, buffers and tensor arguments.  Keep each value that it reads "
                     f"in the module, in a class, in a dict, in a tuple of numbers or in an object with a __dict__ "
                     f"(enable_region_replay)")
-            outcome, refused_op = dispatch.replay_prepare(self._handle, pins, args)
+            outcome, refused_op = dispatch.replay_prepare(self._handle, pins, args, result)
             prepares[outcome] += 1
+            if outcome == ReplayOutcome.OUTPUT:
+                unknown_results_in_row[0] += 1
+                if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
+                    refused[0] = True
+                    log.warning(
+                        "the calls of %s run eagerly for the rest of the session, because a replay cannot give what the "
+                        "forward returns: an object of %s. A forward that replays returns one tensor of the class "
+                        "torch.Tensor with no attribute, which one of its ops gave (enable_region_replay)",
+                        type(model).__name__, type(result).__name__)
+            else:
+                unknown_results_in_row[0] = 0
             if outcome in CONTRACT_OUTCOMES:
                 refused[0] = True
                 raise ReplayContractError(

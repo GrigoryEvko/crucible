@@ -488,7 +488,9 @@ enum {
     // left over, or a bound tensor has another storage or view than the
     // record.
     CRUCIBLE_REPLAY_BINDING = 4,
-    // The last op of the region gave no tensor as its first output.
+    // The followed forward returned something other than one tensor of the
+    // class torch.Tensor that is a known value of the region, such as a tuple,
+    // a dict, a parameter or a tensor that the module kept.
     CRUCIBLE_REPLAY_OUTPUT = 5,
     // The cursor of the Vigil is not at the start of its region, so the
     // forward does not start where the region starts.

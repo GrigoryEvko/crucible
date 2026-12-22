@@ -208,11 +208,28 @@ public:
     // no tail.
     void give_live_tail(ScalarTail const& tail) noexcept {
         CRUCIBLE_PRE(!tail.empty());
-        CRUCIBLE_FATAL_INVARIANT(!is_tail_live_);
+        CRUCIBLE_FATAL_INVARIANT(!has_live_tail());
         live_tail_ = tail;
-        is_tail_live_ = true;
+        cold_marks_ |= kTailLive;
     }
-    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return is_tail_live_; }
+    [[nodiscard]] constexpr bool has_live_tail() const noexcept { return (cold_marks_ & kTailLive) != 0; }
+
+    // The mark of the watch of the outputs of an iteration
+    // (Vigil::start_output_watch).  While it is set, each dispatch takes its
+    // cold path, which keeps the storage of each output.
+    constexpr void mark_watched_outputs(bool is_watched) noexcept {
+        // The byte holds two marks, so a mask of one of them clears the other.
+        if (is_watched)
+            cold_marks_ |= kOutputsWatched;
+        else
+            cold_marks_ &= kTailLive;
+    }
+    [[nodiscard]] constexpr bool has_watched_outputs() const noexcept { return (cold_marks_ & kOutputsWatched) != 0; }
+
+    // True when the next dispatch takes its cold path: a tail is live, or the
+    // Vigil watches the outputs.  The two marks share one byte, so the hot
+    // path makes one test for both.
+    [[nodiscard]] constexpr bool needs_cold_dispatch() const noexcept { return cold_marks_ != 0; }
 
     // Takes the live tail: one copy out of the slot, and the slot is empty
     // after the take, so a second take ends the process in each build.  The
@@ -220,8 +237,8 @@ public:
     // this stack, and a reference into the slot could see a later give.
     // O(1).
     [[nodiscard]] ScalarTail take_live_tail() noexcept {
-        CRUCIBLE_FATAL_INVARIANT(is_tail_live_);
-        is_tail_live_ = false;
+        CRUCIBLE_FATAL_INVARIANT(has_live_tail());
+        cold_marks_ &= kOutputsWatched;
         return live_tail_;
     }
 
@@ -295,11 +312,16 @@ private:
     // The slots and their top.  A frame door takes its slots through a window
     // door of the window stack, which opens only when its slots fit.
     OpRecordSlots slots_{};
-    // The live tail (give_live_tail) and its flag.  The flag follows the
-    // tail, so the test of each dispatch (has_live_tail) reads the line of
-    // the fields that follow, which note_given writes.
+    // The bits of cold_marks_: a tail is live (give_live_tail), and the Vigil
+    // watches the outputs (mark_watched_outputs).
+    static constexpr uint8_t kTailLive = 1;
+    static constexpr uint8_t kOutputsWatched = 2;
+
+    // The live tail and the marks of the cold dispatch.  The marks follow the
+    // tail, so the test of each dispatch (needs_cold_dispatch) reads the line
+    // of the fields that follow, which note_given writes.
     ScalarTail live_tail_{};
-    bool is_tail_live_ = false;
+    uint8_t cold_marks_ = 0;
     OpDepth depth_{};
     // The depth of the last op that note_given saw.
     OpDepth last_given_depth_{};

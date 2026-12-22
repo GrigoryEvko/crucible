@@ -20,6 +20,8 @@
 //                                         divergence and a recovery
 //   ..._scalars.cpp                       the data scalars of a replayed
 //                                         region
+//   ..._watch.cpp                         the watch of the outputs of an
+//                                         iteration
 
 #include "vigil_dispatch.h"
 
@@ -177,6 +179,7 @@ int main() {
     test_dispatch_binds_each_data_scalar();
     test_dispatch_binds_each_scalar_of_a_tail();
     test_a_data_scalar_past_the_tail_is_counted();
+    test_output_watch_names_the_slot_of_each_output();
     ::fixy::check::pass(kTest, "test_vigil_dispatch: all tests passed\n");
     return 0;
 }

@@ -3,14 +3,15 @@
 // The replay of a region through the ATen kernels, as the dispatch library
 // gives it to the replay module (replay_module.cpp).
 //
-// A plan holds, for the active region of one Vigil, the operator handle and
-// the boxed arguments of each op of depth zero, and the source of each
-// external slot: a parameter or a buffer of the bound module, or a tensor
-// argument of the forward.  prepare_replay builds the plan from the tensors
-// of the forward that the Vigil followed last.  run_replay runs one forward
-// through it and gives the first output of the last op.  drop_replay drops
-// it.  Each entry runs under the GIL, on the thread that holds the Vigil of
-// the handle.
+// A plan holds, for the region that one Vigil replays, the operator handle and
+// the boxed arguments of each op of depth zero, the source of each external
+// slot, and the value that the forward returns.  A source is a parameter or a
+// buffer of the bound module, or a tensor argument of the forward.
+// prepare_replay builds the plan from the tensors of the forward that the
+// Vigil followed last, which ran under set_output_watch.  run_replay runs one
+// forward through it and gives the tensor of the returned value.  drop_replay
+// drops it.  Each entry runs under the GIL, on the thread that holds the Vigil
+// of the handle.
 //
 // The outcome is a CRUCIBLE_REPLAY_* code (vessel_api.h), and the handle
 // status a CRUCIBLE_HANDLE_* code.  An error of PyTorch gives the status
@@ -45,20 +46,35 @@ struct ReplayStatus {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
-// The plan of the active region of the Vigil of handle for the parameters
-// and the buffers bound and the tensor arguments args.  The plan keeps a
+// The plan of the replayed region of the Vigil of handle for the parameters
+// and the buffers bound, the tensor arguments args and the tensor returned of
+// the last followed forward.  An undefined tensor returned stands for a result
+// that is no plain tensor.  The outcome OUTPUT tells that no op of the region
+// gave the returned tensor during the watch of its outputs.  The plan keeps a
 // reference of each bound tensor.  Each outcome other than DONE leaves the
 // handle with no plan.
 CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
-                                         std::span<at::Tensor const> args) noexcept;
+                                         std::span<at::Tensor const> args, at::Tensor const& returned) noexcept;
 
 // One forward through the plan of handle for the tensor arguments args.  With
-// the outcome DONE, result holds the first output of the last op.  Each other
-// outcome ran no op.
+// the outcome DONE, result holds the tensor of the value that the followed
+// forward returned.  Each other outcome leaves result undefined, and wrote no
+// argument, no parameter and no buffer.
 CRUCIBLE_API ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args,
                                      at::Tensor& result) noexcept;
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// The state of the watch of the outputs of a Vigil (Vigil::start_output_watch).
+enum class OutputWatch : uint8_t {
+    off,
+    on,
+};
+
+// Starts or ends the watch of the outputs of the Vigil of handle, and gives
+// the handle status.  The caller starts it before the forward that a prepare
+// reads, and ends it after.
+CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
 
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table
