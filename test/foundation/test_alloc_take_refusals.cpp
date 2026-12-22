@@ -24,8 +24,9 @@
 //     middle of a refill: the take gives each block of the chunk first.  A
 //     release then serves the next take.
 //   - A heap table with no free heap, on a thread with no heap.
-//   - Eight threads start one root while the host refuses some requests.  Each
-//     thread gets its error or its block, and each gets its block in the end.
+//   - Eight threads start one root while the host refuses each request.  The
+//     eighth refused take ends the refusals in the middle of the starts of the
+//     other threads, and each thread gets its block in the end.
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Platform.h>
@@ -99,6 +100,9 @@ constinit core::Atomic<std::uint32_t> first_refused{0};
 constinit core::Atomic<std::uint32_t> refusals_left{0};
 constinit core::Atomic<HostRequest> refused_request{kNoRequest};
 constexpr std::uint32_t kSameRequest = 0xFFFFFFFFU;
+// More refusals than a process of the test makes requests, so the plant
+// refuses each request until remove_plant.
+constexpr std::uint32_t kEachRequest = kSameRequest - 1;
 
 // 1 from a reserve of the ladder to the next reserve of another part.
 constinit core::Atomic<std::uint32_t> is_in_ladder{0};
@@ -629,21 +633,24 @@ constinit core::Atomic<std::uint32_t> threads_with_empty_root{0};
 constinit core::Atomic<std::uint32_t> refused_takes{0};
 constinit core::Atomic<std::uint32_t> is_plant_set{0};
 constexpr std::uint32_t kStarters = 8;
-constexpr std::uint32_t kSharedRefusals = 40;
 
 // Waits for each other thread, and then takes a slot until it gets one.  The
-// last thread at the plant sets it.
+// last thread at the plant sets it.  The plant refuses each request, so no
+// take gets a slot before the refused take number kStarters removes it.  So
+// the count of the refused takes needs no order of the threads and no count
+// of the requests of a start.
 void start_a_shared_root() noexcept {
     if (!alloc::alloc_root_.is_ready()) static_cast<void>(threads_with_empty_root.fetch_add_acq_rel(1));
     if (threads_at_the_plant.fetch_add_acq_rel(1) + 1 == kStarters) {
-        plant_refusals(0, kSharedRefusals);
+        plant_refusals(0, kEachRequest);
         is_plant_set.store_release(1);
     }
     while (is_plant_set.load_acquire() == 0) {
         CRUCIBLE_SPIN_PAUSE;
     }
-    while (try_take<kSlotBytes>().is_err())
-        static_cast<void>(refused_takes.fetch_add_acq_rel(1));
+    while (try_take<kSlotBytes>().is_err()) {
+        if (refused_takes.fetch_add_acq_rel(1) + 1 == kStarters) remove_plant();
+    }
 }
 
 void threads_share_a_refused_start(TestRunnerCtx const& test) {
@@ -654,7 +661,7 @@ void threads_share_a_refused_start(TestRunnerCtx const& test) {
                                    starter(), starter(), starter(), starter())
             .expect("the host starts the threads of the test");
         CRUCIBLE_TEST_ASSERT(test, threads_with_empty_root.load_acquire() == kStarters);
-        CRUCIBLE_TEST_ASSERT(test, refused_takes.load_acquire() != 0 && refusals_left.load_acquire() == 0);
+        CRUCIBLE_TEST_ASSERT(test, refused_takes.load_acquire() >= kStarters && refusals_left.load_acquire() == 0);
         CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.is_ready());
         CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.claimed_heaps() <= kStarters);
     });
