@@ -25,7 +25,8 @@
 //   the caller names for r.  The map is a function of the caller and W alone,
 //   so two calls with the same caller, G and W give each grain to the same
 //   member first, and its data stays in the cache of that core, as the
-//   affinity partitioner of oneTBB does.
+//   affinity partitioner of oneTBB does.  A full mailbox sends the ticket to
+//   the next members of the map.
 //
 // Takes
 //   One word holds the front and the back of the grains of a range that no
@@ -42,9 +43,10 @@
 // No range blocks the call
 //   A member that took a ticket runs its own range first, and then takes
 //   from the back of each other range of the call.  So does the caller after
-//   range 0.  A busy member that never takes its ticket blocks nothing: the
-//   caller and the other members take each grain of its range, and the
-//   caller takes the ticket back from the mailbox at the end of the call.
+//   range 0.  A busy member that never takes its ticket blocks nothing: an
+//   idle member of the pool can take the ticket from the mailbox, the caller
+//   and the other members take each grain of its range, and the caller takes a
+//   ticket that is left back from the mailbox at the end of the call.
 //
 // Life of a call
 //   The slot of a call is a part of the pool, one for each member and each
@@ -271,26 +273,38 @@ private:
 // The one ticket that a member holds for the call of another member (the
 // map).  The word holds a cache line of its own, because callers post to it
 // and its member reads it in each search.  Each step of the word is atomic,
-// so the members of a pool share it.
+// so the members of a pool share it.  The word gives one ticket to one taker:
+// its member, another member of the pool, or the caller that takes it back.
 class alignas(64)[[= ::foundation::transfer::synchronized{}]] Mailbox : ::foundation::Pinned<Mailbox> {
 public:
     constexpr Mailbox() noexcept = default;
 
     // The caller: posts the ticket when the mailbox is empty.  True when it
-    // posted.  A full mailbox keeps the ticket of another call, and the range
-    // of this ticket then goes to the takes from its back.
+    // posted.  A full mailbox keeps the ticket of another call.
     [[nodiscard]] bool try_post(Ticket ticket) noexcept {
         return word_.cas_acq_rel(TicketBits{}, ticket.bits_).is_ok();
     }
 
-    // The member of the mailbox: takes its ticket, or no value for an empty
-    // mailbox.  An empty mailbox costs one acquire load.
+    // A member of the pool: takes the ticket, or no value for an empty mailbox.
+    // An empty mailbox costs one acquire load.
     [[nodiscard]] ::foundation::core::Option<Ticket> take() noexcept {
         if (word_.load_acquire() == TicketBits{}) return ::foundation::core::none;
         TicketBits const taken = word_.exchange_acq_rel(TicketBits{});
         if (taken == TicketBits{}) return ::foundation::core::none;
         return ::foundation::core::Option<Ticket>::some(Ticket{taken});
     }
+
+    // The mark of the member: it runs work, so it does not come to its mailbox
+    // before the end of that work.  Only the member writes it, and callers read
+    // it after a post (the tickets of others of fixy/concurrent/WorkerPool.h).
+    void mark_running() noexcept { is_running_.store_release(true); }
+    void clear_running() noexcept { is_running_.store_release(false); }
+    [[nodiscard]] bool is_marked_running() const noexcept { return is_running_.load_acquire(); }
+
+    // True when the mailbox held a ticket, or this ticket, at the read.  A taker
+    // can empty the mailbox after it.
+    [[nodiscard]] bool has_ticket() const noexcept { return word_.load_acquire() != TicketBits{}; }
+    [[nodiscard]] bool holds(Ticket ticket) const noexcept { return word_.load_acquire() == ticket.bits_; }
 
     // The caller at the end of its call: takes its ticket back when no member
     // took it.  True when it took the ticket back.
@@ -300,8 +314,12 @@ public:
 
 private:
     ::foundation::core::Atomic<TicketBits> word_{};
+    // The mark lies in the line of the word, which a post and a take move
+    // anyway.
+    ::foundation::core::Atomic<bool> is_running_{false};
     // The rest of the cache line, so the mailbox holds no padding byte.
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<TicketBits>)> const pad_{};
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::foundation::core::Atomic<TicketBits>)
+                                                     - sizeof(::foundation::core::Atomic<bool>)> const pad_{};
 };
 
 // What a member gives the job of a call: its worker and the range of its

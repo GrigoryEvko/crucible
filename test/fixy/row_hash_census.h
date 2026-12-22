@@ -2764,6 +2764,7 @@ inline constexpr StatedZero kZeros[] = {
      "a kernel signature"},
     {^^::fixy::concurrent::VictimWorker, "a victim of a walk of a worker plan: a plain value that makes no claim"},
     {^^::fixy::concurrent::WorkerCountTag, "the tag of the count of the workers of a plan: it holds no value"},
+    {^^::fixy::concurrent::CallerSlotIdTag, "the tag of the index of a caller slot of a pool: it holds no value"},
     {^^::fixy::concurrent::SeatBrand, "the brand of the Ref of the pool that a seat holds: it holds no value"},
     {^^::fixy::concurrent::LeaseBrand, "the brand of the Ref of the merge ring that a lease holds: it holds no value"},
     {^^::fixy::concurrent::SeatKey, "the key of the constructor of a seat, which only the host builds, never a value"},

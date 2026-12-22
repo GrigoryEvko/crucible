@@ -27,12 +27,12 @@
 //
 // Worker
 //   seat.find_work(ctx, search) enters the searching count and calls search
-//   until it gives a value.  The context owns Alloc, the capability of the
-//   flush of step 5:
+//   with the reach of each round until it gives a value (the reach).  The
+//   context owns Alloc, the capability of the flush of step 5:
 //     1. kRoundsUntilSleepy rounds of search, with a spin pause after each.
 //     2. The worker becomes sleepy: it reads the events counter, and an even
 //        counter becomes odd, so a post sees that a worker watches it.
-//     3. One more round of search.
+//     3. One more round of search, with the wide reach.
 //     4. The worker marks its slot sleeping, sets its bit in the sleeper map,
 //        and moves itself from searching to sleeping with one CAS of the
 //        state, which holds only while the counter holds the value of step
@@ -45,6 +45,18 @@
 //        from sleeping to searching, and searches again from step 1.
 //   A value of search ends the call, and the worker leaves the searching
 //   count.
+//
+// Reach
+//   A search takes its reach, SearchReach::near or SearchReach::wide.  A
+//   search of the wide reach must look at each place that can hold work for
+//   the worker.  A search of the near reach can leave out a place that costs
+//   more, such as a cache line that another worker spins on.  The round of
+//   step 3 has the wide reach, so the proof of the order holds for each
+//   place of the wide search.  A post can wake a worker, or make its CAS of
+//   step 4 fail, for work in such a place.  So the first round of step 1
+//   after a park and after a failed CAS has the wide reach.  Each other round
+//   has the near reach, because a worker that ends one job most often finds
+//   the next one near.
 //
 // Post
 //   post(ctx, poster, jobs, before) runs after the caller published its jobs,
@@ -65,8 +77,15 @@
 //   wake_one(ctx, worker) runs after the caller published an event that one
 //   worker waits for, such as the open of the latch of a join that the
 //   worker waits on in its search.  It runs a seq_cst fence and moves an odd
-//   events counter, as a post does.  It then claims the bit of that worker
-//   and wakes its slot when the bit was set.
+//   events counter, as a post does.  When the state then counts no sleeper,
+//   the call ends.  Else it claims the bit of that worker and wakes its slot
+//   when the bit was set.
+//
+//   A caller that published a job for each of some workers that it names
+//   takes the two steps apart: announce_jobs() one time after the last job,
+//   and wake_sleeper(key, worker) for each named worker when it gave true.
+//   wake_sleeper gives false for a worker that does not sleep.  Such a worker
+//   can search already, or it can be busy with a job for a long time.
 //
 // Order
 //   A post publishes its work, runs a seq_cst fence and reads the state.  A
@@ -80,7 +99,8 @@
 //   lost.  wake_one takes the same steps as a post, and then it claims the bit
 //   of its worker.  So its worker sees the event in the search of step 3,
 //   fails its CAS of step 4, or set its bit before a CAS that the move of
-//   wake_one reads, and then the claim finds the bit.
+//   wake_one reads.  In the last case the state counts a sleeper, and the
+//   claim finds the bit.
 //
 // Stop
 //   wake_each(ctx) moves the counter and wakes each sleeper, so each worker
@@ -170,11 +190,20 @@ struct RosterCounts {
     std::uint32_t sleeping = 0;
 };
 
-// A search of a worker: it gives an Option, whose value ends find_work.
+// The reach of one search of a worker (the reach): the places where the
+// worker finds its next job most often, or each place that can hold work for
+// it.
+enum class SearchReach : std::uint8_t {
+    near = 0,
+    wide = 1,
+};
+
+// A search of a worker: it takes its reach and gives an Option, whose value
+// ends find_work.
 template <class Search>
-concept WorkSearch = requires(Search& search) {
-    { search() } noexcept;
-    { search().is_some() } -> std::same_as<bool>;
+concept WorkSearch = requires(Search& search, SearchReach reach) {
+    { search(reach) } noexcept;
+    { search(reach).is_some() } -> std::same_as<bool>;
 };
 
 template <std::size_t MaxWorkers>
@@ -303,18 +332,35 @@ public:
 
     // After the caller published the event that one worker waits for, such
     // as the open of the latch of a join: wakes that worker when it parks or
-    // is about to park (the wake of one slot).  Complexity: one fence, one
-    // load and one fetch_and, and a futex wake only when the worker parks.
+    // is about to park (the wake of one slot).  Complexity: one fence and one
+    // load, one fetch_and when a worker sleeps, and a futex wake only when the
+    // worker parks.
     template <class Ctx>
         requires ::fixy::futex::CtxMayUseFutex<Ctx>
     void wake_one(Ctx const& ctx, RosterWorker worker) noexcept {
         wake_one(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx), worker);
     }
     void wake_one(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
-        CRUCIBLE_PRE(worker.raw() < workers_);
+        if (announce_jobs()) static_cast<void>(wake_sleeper(key, worker));
+    }
+
+    // After the caller published a job for each of the workers that it names,
+    // one time for all of them (the wake of one slot).  True when a worker
+    // sleeps, so the caller calls wake_sleeper for each named worker.
+    // Complexity: one fence and one load.
+    [[nodiscard]] bool announce_jobs() noexcept {
         ::foundation::core::fence_seq_cst();
-        static_cast<void>(move_odd_events_());
-        if (sleepers_.take(worker)) wake_slot_(key, worker.raw());
+        return sleeping_of_(move_odd_events_()) != 0;
+    }
+
+    // Wakes the worker when it is in the sleeper map, after announce_jobs gave
+    // true.  False for a worker that does not sleep.  Complexity: one
+    // fetch_and, and a futex wake only when the worker parks.
+    [[nodiscard]] bool wake_sleeper(::fixy::futex::FutexKey key, RosterWorker worker) noexcept {
+        CRUCIBLE_PRE(worker.raw() < workers_);
+        if (!sleepers_.take(worker)) return false;
+        wake_slot_(key, worker.raw());
+        return true;
     }
 
     // Moves the events counter and wakes each sleeper, so each worker calls
@@ -335,6 +381,15 @@ public:
     [[nodiscard]] RosterCounts counts(::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
         std::uint64_t const state = state_.load_acquire();
         return RosterCounts{.searching = searching_of_(state), .sleeping = sleeping_of_(state)};
+    }
+
+    // True when a waker marked the slot of the worker and the worker did not
+    // run since then.  The first search of the worker after its park has the
+    // wide reach (the reach).  The answer changes with the threads, so the
+    // read takes the bare tag of Nondet.
+    [[nodiscard]] bool is_waking(RosterWorker worker, ::foundation::effects::cap::Nondet /*nondet*/) const noexcept {
+        CRUCIBLE_PRE(worker.raw() < workers_);
+        return slots_.at(slot_of_(worker.raw())).word.load_acquire() == SlotState::notified;
     }
 
     // The futex wakes that the roster made since its construction, for a test
@@ -474,16 +529,18 @@ private:
                                         RosterWorker worker, Search&& search) noexcept {
         CRUCIBLE_PRE(worker.raw() < workers_);
         static_cast<void>(state_.fetch_add_acq_rel(kSearchingOne));
+        SearchReach first_reach = SearchReach::near;
         while (true) {
             for (std::uint32_t round = 0; round < kRoundsUntilSleepy; ++round) {
-                auto found = ::foundation::linear::call_lent(search);
+                auto found = ::foundation::linear::call_lent(search, round == 0 ? first_reach : SearchReach::near);
                 if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
                 CRUCIBLE_SPIN_PAUSE;
             }
             std::uint64_t const sleepy = become_sleepy_();
-            auto found = ::foundation::linear::call_lent(search);
+            auto found = ::foundation::linear::call_lent(search, SearchReach::wide);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
             if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox(alloc));
+            first_reach = SearchReach::wide;
         }
     }
 

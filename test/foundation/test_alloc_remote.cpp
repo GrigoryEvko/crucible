@@ -617,13 +617,12 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
     auto const searcher = [&roster, &has_ended, &should_stop]() noexcept {
         ParkCtx const ctx{::foundation::effects::testing::bg()};
         Roster::Seat seat = roster.claim_seat(::fixy::concurrent::RosterWorker{0});
-        bool const was_flushed = seat.find_work(ctx,
-                                                [&should_stop]() noexcept -> ::fixy::Option<bool> {
-                                                    if (open_envelopes_of_thread() == 0) return ::fixy::some(true);
-                                                    if (should_stop.load_acquire()) return ::fixy::some(false);
-                                                    return ::fixy::none;
-                                                })
-                                     .expect("a search of the seat gives a value");
+        auto const search = [&should_stop](::fixy::concurrent::SearchReach /*reach*/) noexcept -> ::fixy::Option<bool> {
+            if (open_envelopes_of_thread() == 0) return ::fixy::some(true);
+            if (should_stop.load_acquire()) return ::fixy::some(false);
+            return ::fixy::none;
+        };
+        bool const was_flushed = seat.find_work(ctx, search).expect("a search of the seat gives a value");
         std::move(seat).release();
         has_ended.store_release(true);
         return was_flushed;

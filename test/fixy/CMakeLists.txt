@@ -6796,6 +6796,13 @@ target_compile_definitions(test_worker_pool PRIVATE TWO_PACKAGE_SYSFS_ROOT="${CR
 fixy_test(test_range_call)
 set_tests_properties(test_range_call PROPERTIES PROCESSORS 4)
 
+# test_pool_tickets runs calls whose tickets a member that the map does not name
+# must take: four callers on eight seats, the ticket of a busy worker with the
+# same bits, a ticket that a full mailbox refused, a ticket that a woken worker
+# leaves, and a ticket that a waiting joiner and a waiting caller take.
+fixy_test(test_pool_tickets)
+set_tests_properties(test_pool_tickets PROPERTIES PROCESSORS 12)
+
 # test_concurrent_loop_bits runs the parallel sum, scan, pointwise walk and
 # reduce on a host of 224 seats for 1 to 224 ranges, and 100 drawn reduces
 # under drawn spins: each result has the bits of its form of one thread.

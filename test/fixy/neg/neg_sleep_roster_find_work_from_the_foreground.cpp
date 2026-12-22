@@ -17,8 +17,9 @@ int main() {
     ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
     ::fixy::concurrent::SleepRoster<1> roster{places.view()};
     ::fixy::concurrent::SleepRoster<1>::Seat seat = roster.claim_seat(::fixy::concurrent::RosterWorker{0});
-    auto const found = seat.find_work(::foundation::effects::testing::foreground(),
-                                      []() noexcept { return ::fixy::Option<int>{::fixy::some(1)}; });
+    auto const found = seat.find_work(
+        ::foundation::effects::testing::foreground(),
+        [](::fixy::concurrent::SearchReach /*reach*/) noexcept { return ::fixy::Option<int>{::fixy::some(1)}; });
     static_cast<void>(found);
     std::move(seat).release();
     return 0;

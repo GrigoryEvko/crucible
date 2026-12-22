@@ -45,11 +45,12 @@
 //   of a job never counts in the budget.  When the budget passes with no
 //   job, the joiner marks the latch parked and searches and parks through the
 //   SleepRoster as each worker does: its search gives the open of the latch
-//   first, then a job of the thief, then a job of another member.  So a post
-//   of new work wakes a parked joiner to help, and a joiner never sleeps
-//   where no post reaches it.  A thief that opens a latch marked parked wakes
-//   the slot of the joiner (wake_one of fixy/concurrent/SleepRoster.h).  The
-//   roster holds a slot for each worker and for each caller slot.
+//   first, then a job of the thief, then the work that each member finds, a
+//   ticket or a job.  So a post of new work wakes a parked joiner to help, and
+//   a joiner never sleeps where no post reaches it.  A thief that opens a latch
+//   marked parked wakes the slot of the joiner (wake_one of
+//   fixy/concurrent/SleepRoster.h).  The roster holds a slot for each worker
+//   and for each caller slot.
 //
 // Life of a published job
 //   A join returns only when b ended, on each path: a pop of its own depth
@@ -67,17 +68,70 @@
 //   grain, by shard_start of foundation/core/Arithmetic.h.  The caller runs
 //   range 0.  The pool posts the ticket of each other range to the mailbox
 //   of the worker that the map of the caller names, and wakes that worker
-//   alone (wake_one of fixy/concurrent/SleepRoster.h).  The map of a worker
-//   is its steal order, and the map of a caller slot is the workers from
-//   worker 0, so two calls of one caller with one count of grains give each
-//   grain to the same worker first.  The owner of a range takes grains from
-//   its front, and a member that ended its own range takes whole grains from
-//   the back of each other range, so no range blocks the call: a worker that
-//   is busy and never takes its ticket leaves its range to the others, and
-//   the caller takes its ticket back.  The slot of a call is a part of the
-//   pool, one for each member and each depth, and the call returns only when
-//   each grain and each ticket settled.  A call of one range, and a call of a
-//   worker at the depth of its deque, runs the grains inline in order.
+//   (wake_one of fixy/concurrent/SleepRoster.h).  The map of a worker is its
+//   steal order, and the map of a caller slot is the workers from the first
+//   worker of the slot (first_worker_of_slot of fixy/concurrent/WorkerPlan.h).
+//   So two calls of one caller with one count of grains give each grain to
+//   the same worker first, and the calls of some callers with few ranges name
+//   different workers.  A mailbox that holds the ticket of another call sends
+//   the new ticket to the next workers of the map.  The owner of a range
+//   takes grains from its front, and a member that ended its own range takes
+//   whole grains from the back of each other range, so no range blocks the
+//   call: a worker that is busy and never takes its ticket leaves its range to
+//   the others, and the caller takes its ticket back.  The slot of a call is a
+//   part of the pool, one for each member and each depth, and the call returns
+//   only when each grain and each ticket settled.  A call of one range, and a
+//   call of a worker at the depth of its deque, runs the grains inline in
+//   order.
+//
+// Tickets of others
+//   A ticket names its call and its range, and not the member that runs it.
+//   So each member can take the ticket of the mailbox of another worker.  It
+//   reads the mailboxes of others only in a search of the wide reach (the
+//   reach of fixy/concurrent/SleepRoster.h), after its own mailbox and the
+//   deques.  Each such read copies a line that the named worker spins on.
+//
+//   A named worker that does not sleep can come back to its mailbox at once,
+//   or it can be busy for a long time.  Its mark tells the two apart: the loop
+//   of a worker sets the mark before it runs what it found, and clears it at
+//   the end.  When some member sleeps, the call wakes one sleeper for each
+//   ticket that lies in the mailbox of a marked worker.  A worker that sets its
+//   mark runs a seq_cst fence and reads its mailbox one more time.  The caller
+//   posts the ticket, runs its fence and reads the mark.  So the caller sees
+//   the mark, or the worker sees the ticket and wakes a sleeper for it.  A
+//   worker with a clear mark comes to its ticket by itself.  So a call in a
+//   short loop makes no system call for a worker that just ended its last
+//   ticket, and each grain stays with the worker whose cache holds its data.
+//
+//   One taker gets a ticket.  A worker takes the ticket of a mailbox with an
+//   exchange of its word to empty, and the caller takes its ticket back with a
+//   compare-and-swap from the ticket to empty.  The first of these steps gets
+//   the ticket, and each later step finds another word.  The ticket is one
+//   part of the pending count of its call until its taker settles it, after
+//   the last read of the call by the taker.  So the slot of a call neither
+//   ends nor takes the next job while a ticket is in a mailbox or in the
+//   hands of a member.
+//
+//   No wake is lost.  The caller puts its tickets in the mailboxes, and then
+//   announce_jobs runs a seq_cst fence and moves an odd events counter to
+//   even.  A member makes the counter odd and runs its fence before its last
+//   search, which reads each mailbox.  So the last search finds the ticket,
+//   or the move of the counter refuses the sleep of the member, whose next
+//   search is wide again.  A member that slept before the announce is a
+//   sleeper in the count that the announce reads, so the caller goes on to
+//   the marks.
+//
+//   A woken member can find another ticket than the one that it woke for.  So
+//   a member whose wide search found an end looks at the mailboxes one more
+//   time, and it wakes one more sleeper when a ticket is left.  It saw the
+//   wake, so it sees each ticket that its waker saw.  Thus no ticket waits
+//   while a member sleeps, and no waker counts on a member that searches,
+//   which can find other work first.  When each member is busy, the call ends
+//   also with no taker, because each member of the call takes grains from the
+//   back of that range, and the caller takes the ticket back.
+//
+//   A ticket runs its range by the takes of the range, whoever took it.  So a
+//   taker changes which worker runs a grain, and no bit of a result.
 //
 // Determinism
 //   reduce_grains writes map(grain) in the slot of the grain, and the caller
@@ -98,9 +152,10 @@
 //   stealer end of each one (mint_chase_lev_stealer), so each thief can steal
 //   from the start.  A worker mints the owner end of its own deque on its own
 //   thread.  A worker with no work takes the ticket of its mailbox first,
-//   then searches by the plan, and parks through the SleepRoster.  The caller is worker 0 of its own call.  The pool lives
-//   in the frame of run_worker_pool, which joins each worker before it
-//   returns.
+//   then searches by the plan, then looks for a ticket of another worker (the
+//   tickets of others), and parks through the SleepRoster.  The caller is
+//   worker 0 of its own call.  The pool lives in the frame of
+//   run_worker_pool, which joins each worker before it returns.
 //
 // Plan
 //   The pool holds the WorkerPlan of its workers by value
@@ -878,29 +933,19 @@ private:
     };
     using PostedTickets = ::foundation::core::FixedList<PostedTicket, kMembers>;
 
-    // The end of the wait of a caller of a call: each part of the call
-    // settled.
-    struct CallSettled {};
-
     // A job that a search took: the victim and the depth of its frame.
     struct StolenJob {
         std::uint32_t victim = 0;
         FrameDepth depth{::foundation::core::index<0>()};
     };
 
-    // The stop of the pool, which a search of a worker of the loop finds in
-    // place of a job.
-    struct PoolStop {};
-
-    // What a search of a worker of the loop found: a job, a ticket of a call,
-    // or the stop.
-    using LoopStep = ::foundation::core::OneOf<StolenJob, Ticket, PoolStop>;
-
-    // What a search of a waiter of a call found: a job or a ticket of a call.
+    // The help that a search of a member found: a job or a ticket of a call.
     using HelpStep = ::foundation::core::OneOf<StolenJob, Ticket>;
 
-    // The open of the latch of a joiner, which ends its wait in the roster.
-    struct FrameOpened {};
+    // What a search through the roster found: help, or the end of the wait of
+    // the member (help_until_).
+    struct WaitEnd {};
+    using WaitStep = ::foundation::core::OneOf<HelpStep, WaitEnd>;
 
     // The deque of a worker and the frame of a depth of a worker.  The rows
     // are shared rows of foundation/core/SharedRow.h: the workers share a
@@ -933,40 +978,56 @@ private:
         return mailbox_(member).take();
     }
 
-    // Visits count members of the map of the caller, near first (the map of
-    // fixy/concurrent/RangeCall.h).  A worker visits the other workers in its
-    // steal order, each one time.  A caller slot visits the workers from
-    // worker 0.  So the map depends on the caller alone.  Complexity:
-    // O(workers).
+    // The ticket of the mailbox of another worker, from the worker after the
+    // member on, or no value (the tickets of others).  Complexity: one load
+    // for each worker.
+    [[nodiscard]] ::foundation::core::Option<Ticket> take_other_ticket_(std::uint32_t member) const noexcept {
+        ::foundation::core::Option<Ticket> ticket{};
+        for (std::uint32_t step = 1; step <= workers_ && ticket.is_none(); ++step) {
+            std::uint32_t const other = (member + step) % workers_;
+            if (other != member) ticket = mailbox_(other).take();
+        }
+        return ticket;
+    }
+
+    // Visits the members of the map of the caller, near first, until visit
+    // gives false (the map of fixy/concurrent/RangeCall.h).  A worker visits
+    // the other workers in its steal order, each one time.  A caller slot
+    // visits each worker one time, from the first worker of its slot on
+    // (first_worker_of_slot of fixy/concurrent/WorkerPlan.h), so the calls of
+    // some callers with few ranges name different workers.  The map depends on
+    // the caller alone.  Complexity: O(workers).
     template <class Visit>
-    void visit_call_members_(std::uint32_t caller, std::uint32_t count, Visit const& visit) const noexcept {
+    void visit_call_members_(std::uint32_t caller, Visit const& visit) const noexcept {
         if (caller >= workers_) {
-            for (std::uint32_t member = 0; member < count && member < workers_; ++member) {
-                ::foundation::linear::call_lent(visit, member);
+            std::uint32_t const first =
+                first_worker_of_slot(CallerSlotId{caller - workers_}, WorkerCount{workers_}).raw();
+            for (std::uint32_t step = 0; step < workers_; ++step) {
+                std::uint32_t const member = first + step < workers_ ? first + step : first + step - workers_;
+                if (!::foundation::linear::call_lent(visit, member)) return;
             }
             return;
         }
-        if (count == 0) return;
         using ::fixy::topology::StealStep;
         ::foundation::core::BitSet<MaxWorkers> seen{};
-        std::uint32_t visited = 0;
-        auto const visit_victim = [caller, count, &seen, &visited, &visit](VictimWorker victim) noexcept {
+        auto const visit_victim = [caller, &seen, &visit](VictimWorker victim) noexcept {
             std::uint32_t const member = victim.worker.raw();
             ::foundation::core::Index<MaxWorkers> const key =
                 ::foundation::core::Index<MaxWorkers>::check(member).expect("a victim is a worker of the plan");
             if (member == caller || seen.test(key)) return StealStep::next;
             seen.set(key);
-            ::foundation::linear::call_lent(visit, member);
-            ++visited;
-            return visited == count ? StealStep::stop : StealStep::next;
+            return ::foundation::linear::call_lent(visit, member) ? StealStep::next : StealStep::stop;
         };
         plan_.visit_victims(::foundation::core::Option<RosterWorker>::some(RosterWorker{caller}), visit_victim);
     }
 
     // Posts the ticket of each range after range 0 to the mailbox of the
-    // member that the map names for it, then wakes each member that took a
-    // post (the map).  A full mailbox keeps the ticket of another call, and its
-    // range goes to the takes from its back.
+    // member that the map names for it, then wakes the members (the map).  A
+    // full mailbox keeps the ticket of another call.  The ticket that it
+    // refused then goes to the next members of the map, after the members
+    // that the map names for the other ranges, so those ranges keep their
+    // members.  Each member gets at most one try, and a ticket that no mailbox
+    // takes leaves its range to the takes from its back.
     //
     // Each ticket goes into its mailbox before the first wake.  A wake of a
     // parked member is a system call, and a member that still searches takes
@@ -976,24 +1037,109 @@ private:
     // Complexity: O(workers).
     [[nodiscard]] PostedTickets post_tickets_(std::uint32_t caller, FrameDepth depth, std::uint32_t ranges,
                                               CallSlot& slot) const noexcept {
+        using RangeKey = ::foundation::core::Index<kMembers>;
         PostedTickets posted{};
+        ::foundation::core::BitSet<kMembers> refused{};
+        auto const post_or_keep = [this, caller, depth, &posted, &refused](std::uint32_t member,
+                                                                           RangeKey range) noexcept {
+            if (mailbox_(member).try_post(Ticket::of(caller, depth.raw(), range.raw()))) {
+                PostedTicket const ticket{.member = member, .range = static_cast<std::uint32_t>(range.raw())};
+                static_cast<void>(posted.append(ticket).expect("a call posts one ticket for each member"));
+            } else {
+                refused.set(range);
+            }
+        };
         std::uint32_t range = 1;
-        visit_call_members_(caller, ranges - 1,
-                            [this, caller, depth, &range, &posted, &slot](std::uint32_t member) noexcept {
-                                Ticket const ticket = Ticket::of(caller, depth.raw(), range);
-                                slot.count_ticket();
-                                if (mailbox_(member).try_post(ticket)) {
-                                    static_cast<void>(posted.append(PostedTicket{.member = member, .range = range})
-                                                          .expect("a call posts one ticket for each member"));
-                                } else {
-                                    static_cast<void>(slot.settle(1));
-                                }
-                                ++range;
-                            });
-        for (PostedTicket const& ticket : posted) {
-            roster_.wake_one(key_, RosterWorker{ticket.member});
-        }
+        auto const visit = [ranges, &range, &refused, &slot, &post_or_keep](std::uint32_t member) noexcept {
+            if (range < ranges) {
+                slot.count_ticket();
+                post_or_keep(member, RangeKey::check(range).expect("a call has at most one range for each member"));
+                ++range;
+            } else {
+                for (RangeKey const waiting : refused.take_lowest()) {
+                    post_or_keep(member, waiting);
+                }
+            }
+            return range < ranges || refused.size() != 0;
+        };
+        visit_call_members_(caller, visit);
+        if (refused.size() != 0) static_cast<void>(slot.settle(refused.size()));
+        if (roster_.announce_jobs()) wake_for_tickets_(caller, depth, posted);
         return posted;
+    }
+
+    // Wakes the members for the posted tickets of a call when some member
+    // sleeps (the tickets of others): each named worker that sleeps, and one
+    // sleeper for each ticket that lies in the mailbox of a worker which runs
+    // other work.  The caller posted its tickets before the fence of the
+    // announce, so a worker with a clear mark comes to its ticket.
+    // Complexity: O(ranges).
+    void wake_for_tickets_(std::uint32_t caller, FrameDepth depth, PostedTickets const& posted) const noexcept {
+        std::uint32_t open = 0;
+        for (PostedTicket const& ticket : posted) {
+            if (roster_.wake_sleeper(key_, RosterWorker{ticket.member})) continue;
+            Mailbox const& mailbox = mailbox_(ticket.member);
+            if (mailbox.is_marked_running() && mailbox.holds(Ticket::of(caller, depth.raw(), ticket.range))) ++open;
+        }
+        if (open != 0) wake_sleepers_(caller, PostedJobs{open});
+    }
+
+    // Wakes one sleeper near the member for each of the tickets that wait, with
+    // no regard to the members that search: they can find other work first.
+    void wake_sleepers_(std::uint32_t member, PostedJobs tickets) const noexcept {
+        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{member}), tickets,
+                     QueueBefore::holding);
+    }
+
+    // A member whose wide search found an end: wakes one sleeper when it leaves
+    // a ticket in a mailbox (the tickets of others).  A ticket of a worker
+    // whose wake is on its way needs no other wake, because that worker looks
+    // for it first.  Complexity: one load, and one load for each worker while
+    // a member sleeps.
+    //
+    // The rule prevents this order of steps, which most runs never show:
+    //   1. Worker A is busy, and B and C sleep.  Call 1 posts its ticket to A
+    //      and wakes B for it.
+    //   2. Before B runs, call 2 posts its ticket to B.  B is out of the
+    //      sleeper map and its mark is clear, so call 2 wakes nobody.
+    //   3. B wakes and takes the ticket of call 2 from its own mailbox.
+    // With no look, the ticket of call 1 waits for A while C sleeps.
+    void wake_for_a_left_ticket_(std::uint32_t member) const noexcept {
+        if (roster_.counts(nondet_).sleeping == 0) return;
+        for (std::uint32_t worker = 0; worker < workers_; ++worker) {
+            if (mailbox_(worker).has_ticket() && !roster_.is_waking(RosterWorker{worker}, nondet_)) {
+                wake_sleepers_(member, PostedJobs{1});
+                return;
+            }
+        }
+    }
+
+    // The mark of a worker that runs work (the tickets of others).  start_run_
+    // sets the mark, runs a fence, and wakes one sleeper for a ticket that came
+    // to the mailbox before its caller could read the mark.  end_run_ clears
+    // the mark.  Both change the mark only at depth 0: a worker that waits
+    // inside its work keeps the mark.  A caller slot has no mailbox and no
+    // mark.
+    //
+    // The second read of the mailbox prevents this order of steps, whose time
+    // window is some nanoseconds, so no test shows it:
+    //   1. Worker A takes work, and its mark is still clear.  B sleeps.
+    //   2. A call posts its ticket to A.  It reads the clear mark, expects A to
+    //      come to its mailbox, and wakes nobody.
+    //   3. A sets its mark and runs its work, which can take long.
+    // With no second read, the ticket waits for A while B sleeps.
+    [[nodiscard]] bool is_in_loop_(Worker const& self) const noexcept {
+        return self.depth_ == 0 && self.index_ < workers_;
+    }
+    void start_run_(Worker const& self) const noexcept {
+        if (!is_in_loop_(self)) return;
+        Mailbox& own = mailbox_(self.index_);
+        own.mark_running();
+        ::foundation::core::fence_seq_cst();
+        if (own.has_ticket() && roster_.counts(nondet_).sleeping != 0) wake_sleepers_(self.index_, PostedJobs{1});
+    }
+    void end_run_(Worker const& self) const noexcept {
+        if (is_in_loop_(self)) mailbox_(self.index_).clear_running();
     }
 
     // Takes back each posted ticket that no member took, and settles it (no
@@ -1009,13 +1155,15 @@ private:
 
     // A member that took a ticket runs the job of its call, then settles the
     // ticket.  The member that settles the last part wakes the caller (the
-    // life of a call).
+    // life of a call).  A worker clears its mark before it settles, so the next
+    // call of the caller finds the marks of the workers of this call clear.
     void run_ticket_(Worker& self, Ticket ticket) const noexcept {
         std::uint32_t const caller = ticket.caller();
         CallSlot& slot =
             call_slot_(caller, FrameDepth::check(ticket.depth()).expect("a ticket names a depth of the deque"));
         CallArg arg{.worker = self, .range = ticket.range()};
         slot.run(arg);
+        end_run_(self);
         if (slot.settle(1)) roster_.wake_one(key_, RosterWorker{caller});
     }
 
@@ -1043,14 +1191,21 @@ private:
         return done;
     }
 
-    // A ticket of the mailbox of the member first, then a job of a victim, or
-    // no value (the life of a call).
-    [[nodiscard]] ::foundation::core::Option<HelpStep> find_any_help_(std::uint32_t member) const noexcept {
+    // A ticket of the mailbox of the member first, then a job of a victim,
+    // then, with the wide reach, a ticket of the mailbox of another worker, or
+    // no value (the tickets of others).  Each search of a member for work of
+    // the pool ends in this one.
+    [[nodiscard]] ::foundation::core::Option<HelpStep> find_any_help_(std::uint32_t member,
+                                                                      SearchReach reach) const noexcept {
         using Answer = ::foundation::core::Option<HelpStep>;
         ::foundation::core::Option<Ticket> ticket = take_ticket_(member);
-        if (ticket.is_some()) return Answer::some(HelpStep{std::move(ticket).expect("a ticket of the mailbox")});
-        return search_jobs_(member).match([](StolenJob job) noexcept { return Answer::some(HelpStep{job}); },
-                                          []() noexcept { return Answer{}; });
+        if (ticket.is_none()) {
+            ::foundation::core::Option<StolenJob> job = search_jobs_(member);
+            if (job.is_some()) return Answer::some(HelpStep{std::move(job).expect("a job of a victim")});
+            if (reach == SearchReach::wide) ticket = take_other_ticket_(member);
+        }
+        return std::move(ticket).match([](Ticket found) noexcept { return Answer::some(HelpStep{found}); },
+                                       []() noexcept { return Answer{}; });
     }
 
     void run_help_(Worker& self, HelpStep step) const noexcept {
@@ -1067,7 +1222,7 @@ private:
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
         ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
         while (!slot.is_settled()) {
-            ::foundation::core::Option<HelpStep> help = find_any_help_(self.index_);
+            ::foundation::core::Option<HelpStep> help = find_any_help_(self.index_, SearchReach::near);
             if (help.is_some()) {
                 run_help_(self, std::move(help).expect("help for the caller of a call"));
                 deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
@@ -1080,38 +1235,43 @@ private:
         }
     }
 
-    // The park of a caller of a call: it searches and parks through the roster
-    // until its search reads that each part of the call settled.  A search
-    // reads only the index of the caller, so the seat of the caller is the one
-    // object of the caller that the call of the roster takes.
-    void park_call_(Worker& self, CallSlot const& slot) const noexcept {
-        using Step = ::foundation::core::OneOf<StolenJob, Ticket, CallSettled>;
-        std::uint32_t const index = self.index_;
-        auto const search = [this, index, &slot]() noexcept {
-            using Answer = ::foundation::core::Option<Step>;
-            if (slot.is_settled()) return Answer::some(Step{CallSettled{}});
-            return find_any_help_(index).match(
-                [](HelpStep help) noexcept {
-                    return std::move(help).match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
-                                                 [](Ticket ticket) noexcept { return Answer::some(Step{ticket}); });
-                },
-                []() noexcept { return Answer{}; });
+    // The wait of a member in the roster: it runs the help that
+    // find_help(reach) gives until has_ended() holds, and it parks through the
+    // roster while a search finds neither.  The two calls read only the index
+    // of the member, so the seat of the member is the one object of the member
+    // that the call of the roster takes.  After a wide search it looks for a
+    // ticket that it leaves, before it runs its help, which can take long.
+    template <class HasEnded, class FindHelp>
+    void help_until_(Worker& self, HasEnded const& has_ended, FindHelp const& find_help) const noexcept {
+        SearchReach last_reach = SearchReach::near;
+        auto const search = [&has_ended, &find_help, &last_reach](SearchReach reach) noexcept {
+            using Answer = ::foundation::core::Option<WaitStep>;
+            last_reach = reach;
+            if (::foundation::linear::call_lent(has_ended)) return Answer::some(WaitStep{WaitEnd{}});
+            return ::foundation::linear::call_lent(find_help, reach)
+                .match([](HelpStep help) noexcept { return Answer::some(WaitStep{std::move(help)}); },
+                       []() noexcept { return Answer{}; });
         };
-        while (true) {
-            Step step =
-                self.seat_.find_work(key_, alloc_, search).expect("a search of a caller of a call gives a value");
-            bool const has_settled = std::move(step).match(
-                [this, &self](StolenJob job) noexcept {
-                    run_stolen_(self, job);
-                    return false;
+        bool is_waiting = true;
+        while (is_waiting) {
+            WaitStep step = self.seat_.find_work(key_, alloc_, search).expect("a search of a member gives a value");
+            if (last_reach == SearchReach::wide) wake_for_a_left_ticket_(self.index_);
+            is_waiting = std::move(step).match(
+                [this, &self](HelpStep help) noexcept {
+                    start_run_(self);
+                    run_help_(self, std::move(help));
+                    return true;
                 },
-                [this, &self](Ticket ticket) noexcept {
-                    run_ticket_(self, ticket);
-                    return false;
-                },
-                [](CallSettled) noexcept { return true; });
-            if (has_settled) return;
+                [](WaitEnd) noexcept { return false; });
         }
+    }
+
+    // The park of a caller of a call: it helps through the roster until each
+    // part of the call settled.
+    void park_call_(Worker& self, CallSlot const& slot) const noexcept {
+        help_until_(
+            self, [&slot]() noexcept { return slot.is_settled(); },
+            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); });
     }
 
     // The stealer end of each deque of a worker and of a caller slot, before
@@ -1139,6 +1299,8 @@ private:
         auto ends = mint_chase_lev_ends(deque_(index));
         Seat seat = roster_.claim_seat(RosterWorker{index});
         Worker self{*this, nondet_, index, ends.owner, seat};
+        // Worker 0 runs the body and not the loop, so its mark stays set.
+        start_run_(self);
         auto result = ::foundation::linear::call_lent(body, self);
         std::move(seat).release();
         std::move(ends.owner).release();
@@ -1174,37 +1336,11 @@ private:
     static constexpr std::size_t kSlotCount = MaxCallers == 0 ? 1 : MaxCallers;
     using CallerSlot = ::foundation::core::Index<kSlotCount>;
 
-    // The loop of a worker: it takes jobs through the roster until the stop.
-    // A search reads only the index of the worker, so the seat of the worker
-    // is the one object of the worker that the call of the roster takes.
+    // The loop of a worker: it helps through the roster until the stop.
     void serve_(Worker& self) const noexcept {
-        std::uint32_t const index = self.index_;
-        while (true) {
-            LoopStep step = self.seat_.find_work(key_, alloc_, [this, index]() noexcept { return search_(index); })
-                                .expect("a search of a worker gives a value");
-            bool const has_stopped = std::move(step).match(
-                [this, &self](StolenJob job) noexcept {
-                    run_stolen_(self, job);
-                    return false;
-                },
-                [this, &self](Ticket ticket) noexcept {
-                    run_ticket_(self, ticket);
-                    return false;
-                },
-                [](PoolStop) noexcept { return true; });
-            if (has_stopped) return;
-        }
-    }
-
-    // One search of the worker of the index in the loop: the stop, the ticket
-    // of its mailbox, a job of a victim, or no value.
-    [[nodiscard]] ::foundation::core::Option<LoopStep> search_(std::uint32_t searcher) const noexcept {
-        using Answer = ::foundation::core::Option<LoopStep>;
-        if (stop_mark_.get() != 0) return Answer::some(LoopStep{PoolStop{}});
-        ::foundation::core::Option<Ticket> ticket = take_ticket_(searcher);
-        if (ticket.is_some()) return Answer::some(LoopStep{std::move(ticket).expect("a ticket of the mailbox")});
-        return search_jobs_(searcher).match([](StolenJob job) noexcept { return Answer::some(LoopStep{job}); },
-                                            []() noexcept { return Answer{}; });
+        help_until_(
+            self, [this]() noexcept { return stop_mark_.get() != 0; },
+            [this, index = self.index_](SearchReach reach) noexcept { return find_any_help_(index, reach); });
     }
 
     // One search of the member of the index for a job of a victim, or no
@@ -1263,37 +1399,36 @@ private:
         ::foundation::SoleWriterProof<WorkerPool, FrameThief> const proof{};
         bool const has_parked_joiner =
             frame_(job.victim, job.depth).run_stolen(typename JobFrame::ThiefKey{proof}, self, self.index_);
+        end_run_(self);
         if (has_parked_joiner) roster_.wake_one(key_, RosterWorker{job.victim});
     }
 
-    // A job for the joiner of the index while a thief runs its b: a job of the
-    // thief first, then a job of another member (the join).  The search reads
-    // no stop: a joiner waits for its b also when the pool stops.
-    [[nodiscard]] ::foundation::core::Option<StolenJob> find_help_(std::uint32_t joiner,
-                                                                   JobFrame const& frame) const noexcept {
-        ::foundation::core::Option<StolenJob> from_thief = frame.thief().match(
-            [this](std::uint32_t thief) noexcept {
-                ::foundation::core::Option<StolenJob> found{};
-                static_cast<void>(steal_step_(thief, found));
-                return found;
-            },
-            []() noexcept { return ::foundation::core::Option<StolenJob>{}; });
-        if (from_thief.is_some()) return from_thief;
-        return search_jobs_(joiner);
+    // The help for the joiner of the index while a thief runs its b: a job of
+    // the thief first, then the help that each member finds (the join).  The
+    // search reads no stop: a joiner waits for its b also when the pool stops.
+    [[nodiscard]] ::foundation::core::Option<HelpStep> find_help_(std::uint32_t joiner, JobFrame const& frame,
+                                                                  SearchReach reach) const noexcept {
+        ::foundation::core::Option<StolenJob> from_thief{};
+        for (std::uint32_t const thief : frame.thief()) {
+            static_cast<void>(steal_step_(thief, from_thief));
+        }
+        return std::move(from_thief)
+            .match([](StolenJob job) noexcept { return ::foundation::core::Option<HelpStep>::some(HelpStep{job}); },
+                   [this, joiner, reach]() noexcept { return find_any_help_(joiner, reach); });
     }
 
-    // The spin of a joiner (the wait of a joiner): it runs the jobs that
+    // The spin of a joiner (the wait of a joiner): it runs the help that
     // find_help_ gives until the latch opens, and it spins for kJoinSpin
-    // between two jobs.  True when the latch opened, and false when the budget
-    // passed with no job.
+    // between two steps of help.  True when the latch opened, and false when
+    // the budget passed with no help.
     [[nodiscard]] bool spin_while_helping_(Worker& self, JobFrame const& frame,
                                            typename JobFrame::WaitKey const& key) const noexcept {
         ::foundation::os::SpinArm const arm = ::foundation::os::spin_choice_of_process().plain;
         ::fixy::time::SpinDeadline deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
         while (!frame.is_open(key)) {
-            ::foundation::core::Option<StolenJob> job = find_help_(self.index_, frame);
-            if (job.is_some()) {
-                run_stolen_(self, std::move(job).expect("a job for the joiner"));
+            ::foundation::core::Option<HelpStep> help = find_help_(self.index_, frame, SearchReach::near);
+            if (help.is_some()) {
+                run_help_(self, std::move(help).expect("help for the joiner"));
                 deadline = ::fixy::time::SpinDeadline::after(nondet_, kJoinSpin);
             } else if (deadline.has_passed(nondet_)) {
                 return false;
@@ -1305,33 +1440,14 @@ private:
     }
 
     // The park of a joiner that marked its latch parked (the wait of a
-    // joiner): it searches and parks through the roster until its search
-    // reads the open of the latch.  A post of new work wakes it to help, and
-    // the thief wakes its slot after the open.  A search reads only the index
-    // of the joiner, so the seat of the joiner is the one object of the
-    // joiner that the call of the roster takes.
+    // joiner): it helps through the roster until the latch opens.  A post of
+    // new work wakes it to help, and the thief wakes its slot after the open.
     void wait_in_roster_(Worker& self, JobFrame const& frame, typename JobFrame::WaitKey const& key) const noexcept {
-        using Step = ::foundation::core::OneOf<StolenJob, FrameOpened>;
-        std::uint32_t const index = self.index_;
-        while (true) {
-            Step step = self.seat_
-                            .find_work(key_, alloc_,
-                                       [this, index, &frame, &key]() noexcept {
-                                           using Answer = ::foundation::core::Option<Step>;
-                                           if (frame.is_open(key)) return Answer::some(Step{FrameOpened{}});
-                                           return find_help_(index, frame)
-                                               .match([](StolenJob job) noexcept { return Answer::some(Step{job}); },
-                                                      []() noexcept { return Answer{}; });
-                                       })
-                            .expect("a search of a joiner gives a value");
-            bool const has_opened = std::move(step).match(
-                [this, &self](StolenJob job) noexcept {
-                    run_stolen_(self, job);
-                    return false;
-                },
-                [](FrameOpened) noexcept { return true; });
-            if (has_opened) return;
-        }
+        help_until_(
+            self, [&frame, &key]() noexcept { return frame.is_open(key); },
+            [this, index = self.index_, &frame](SearchReach reach) noexcept {
+                return find_help_(index, frame, reach);
+            });
     }
 
     // The roster of the members (the wait of a joiner): the place of each

@@ -20,8 +20,9 @@ using RosterCtx =
 int main() {
     ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
     ::fixy::concurrent::SleepRoster<1> roster{places.view()};
-    auto const found = roster.find_work(RosterCtx{eff::testing::bg()}, ::fixy::concurrent::RosterWorker{0},
-                                        []() noexcept { return ::fixy::Option<int>{::fixy::some(1)}; });
+    auto const found = roster.find_work(
+        RosterCtx{eff::testing::bg()}, ::fixy::concurrent::RosterWorker{0},
+        [](::fixy::concurrent::SearchReach /*reach*/) noexcept { return ::fixy::Option<int>{::fixy::some(1)}; });
     static_cast<void>(found);
     return 0;
 }

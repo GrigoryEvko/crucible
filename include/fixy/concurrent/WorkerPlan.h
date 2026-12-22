@@ -43,6 +43,15 @@
 //   slot of a pool, walks each worker one time from worker 0, as the ring
 //   Remote.  The pool walks its caller slots itself.
 //
+// First worker of a slot
+//   first_worker_of_slot gives the worker where the map of the calls of a
+//   caller slot starts (the map of fixy/concurrent/RangeCall.h).  It reads the
+//   bits of the index of the slot in the reverse order, as a fraction of the
+//   workers.  So the slots 0, 1, 2 and 3 start at 0, 1/2, 1/4 and 3/4 of the
+//   workers.  A claim of a slot takes the lowest free one, so a few callers
+//   hold the lowest slots.  Their first workers lie evenly over the workers
+//   for each count of callers.
+//
 // Flat plan
 //   flat(count) gives count workers in one group and one node, with no CPU
 //   and one ring of all: the plan of a test, or of a host with no topology.
@@ -85,6 +94,20 @@ struct WorkerCountTag final {};
 
 // The count of the workers that a caller asks a plan for.
 using WorkerCount = ::foundation::core::Id<WorkerCountTag, std::uint32_t>;
+
+// The index of a caller slot of a pool (the first worker of a slot).
+using CallerSlotId = ::foundation::core::Id<struct CallerSlotIdTag, std::uint32_t>;
+
+// The worker of a pool of the count of workers where the map of a caller slot
+// starts (the first worker of a slot).  Complexity: the 10 bits of an index.
+[[nodiscard]] constexpr RosterWorker first_worker_of_slot(CallerSlotId slot, WorkerCount workers) noexcept {
+    constexpr std::uint32_t kIndexBits = 10;
+    CRUCIBLE_PRE(slot.raw() < 1u << kIndexBits && workers.raw() < 1u << kIndexBits);
+    std::uint32_t reversed = 0;
+    for (std::uint32_t bit = 0; bit < kIndexBits; ++bit)
+        reversed = reversed << 1 | (slot.raw() >> bit & 1);
+    return RosterWorker{reversed * workers.raw() >> kIndexBits};
+}
 
 // Whether worker 0 of a plan is the thread of the caller (the caller).
 enum class CallerPlace : std::uint8_t {

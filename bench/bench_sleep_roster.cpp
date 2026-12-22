@@ -179,7 +179,7 @@ template <class Pred>
         Roster::Seat seat = roster.claim_seat(cc::RosterWorker{index.raw()});
         while (true) {
             bool const is_stop = seat.find_work(ctx,
-                                                [&board]() noexcept -> ::fixy::Option<bool> {
+                                                [&board](cc::SearchReach /*reach*/) noexcept -> ::fixy::Option<bool> {
                                                     if (board.is_stopped.load_acquire()) return ::fixy::some(true);
                                                     std::uint64_t jobs = board.available.load_acquire();
                                                     while (jobs > 0) {
