@@ -711,7 +711,8 @@ private:
     // clears the mark posted, because the search of step 3 found no job.
     //
     // A clear in a step after the CAS lets this order of steps lose a job.  Its
-    // time window is some nanoseconds, so no test shows it:
+    // time window is some nanoseconds, so no test with threads shows it.  The
+    // large size of test/model/test_model_sleep_roster.cpp does:
     //   1. Worker A goes to sleep with the CAS, and worker B searches.
     //   2. A post beside the sleeper A counts B as its searcher, wakes nobody,
     //      and sets the mark.

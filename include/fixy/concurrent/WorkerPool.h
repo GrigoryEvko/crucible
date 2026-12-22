@@ -1152,7 +1152,8 @@ private:
     // for it first.  Complexity: one load, and one load for each worker while
     // a member sleeps.
     //
-    // The rule prevents this order of steps, which most runs never show:
+    // The rule prevents this order of steps, which most runs never show
+    // (test/model/test_model_pool_tickets.cpp shows it):
     //   1. Worker A is busy, and B and C sleep.  Call 1 posts its ticket to A
     //      and wakes B for it.
     //   2. Before B runs, call 2 posts its ticket to B.  B is out of the
@@ -1176,8 +1177,9 @@ private:
     // inside its work keeps the mark.  A caller slot has no mailbox and no
     // mark.
     //
-    // The second read of the mailbox prevents this order of steps, whose time
-    // window is some nanoseconds, so no test shows it:
+    // The second read of the mailbox prevents this order of steps.  Its time
+    // window is some nanoseconds, so no test with threads shows it, and
+    // test/model/test_model_pool_tickets.cpp does:
     //   1. Worker A takes work, and its mark is still clear.  B sleeps.
     //   2. A call posts its ticket to A.  It reads the clear mark, expects A to
     //      come to its mailbox, and wakes nobody.
