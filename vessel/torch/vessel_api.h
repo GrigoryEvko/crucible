@@ -523,7 +523,12 @@ enum {
     // for aten::nonzero.  The forward can read such a size as a Python number
     // with no op, and a replay would repeat the number of the followed
     // forward.  The prepare gives the op.
-    CRUCIBLE_REPLAY_DYNAMIC_SHAPE = 13
+    CRUCIBLE_REPLAY_DYNAMIC_SHAPE = 13,
+    // A kernel of the plan raised an error of PyTorch, and the library dropped
+    // the plan.  The error of the eager forward has the class that a caller
+    // catches, such as an IndexError, so the caller runs the forward eagerly.
+    // crucible_dispatch_last_error gives the text of the error of the kernel.
+    CRUCIBLE_REPLAY_KERNEL_ERROR = 14
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in

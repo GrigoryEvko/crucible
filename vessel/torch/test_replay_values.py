@@ -57,6 +57,8 @@ the prepare that refuses it.  A refused forward runs eagerly.
     object              a forward that branches on an attribute that Python
                         code gave its argument, or on the class of its
                         argument, gives BINDING
+    kernel error        an index past the end in a replay.  The caller gets the
+                        IndexError of the eager forward
 
 Usage:
     python test_replay_values.py
@@ -312,6 +314,11 @@ def branch_on_class(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.tanh(torch.exp(source) * (3.0 if isinstance(source, nn.Parameter) else 2.0)) + 1.0
 
 
+def look_up(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read rows of the weight by their index, so an index past the end raises an IndexError."""
+    return torch.tanh(torch.relu(nn.functional.embedding(source, lin.weight)) * 2.0) + 1.0
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -414,6 +421,11 @@ def make_parameter(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.randn(shape), nn.Parameter(torch.randn(shape), requires_grad=False)
 
 
+def make_index_past_end(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return indexes of the rows of the weight, and indexes with one past the end."""
+    return torch.randint(0, WIDTH, shape), torch.full(shape, WIDTH)
+
+
 def make_subclass(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return an input, and another one of the class DoubledTensor."""
     return torch.randn(shape), torch.randn(shape).as_subclass(DoubledTensor)
@@ -493,6 +505,7 @@ CASES = {
                                          outcome=ReplayOutcome.BINDING),
     "attribute of an argument": Case(branch_on_attribute, make_inputs=make_attribute, outcome=ReplayOutcome.BINDING),
     "class of an argument": Case(branch_on_class, make_inputs=make_parameter, outcome=ReplayOutcome.BINDING),
+    "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
 }
 
 

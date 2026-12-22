@@ -25,7 +25,8 @@
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
 //       refused the call.  An argument whose class is not torch.Tensor or
 //       torch.nn.Parameter itself, that has another of the two classes than at
-//       the prepare, or that holds an attribute gives BINDING.
+//       the prepare, or that holds an attribute gives BINDING.  An error of a
+//       kernel gives KERNEL_ERROR and drops the plan.
 //   is_plain_call(*args) -> bool
 //       Whether a replay can stand for a forward of these arguments on the
 //       calling thread: the class of each argument is torch.Tensor or
@@ -221,6 +222,14 @@ template <class Holds>
     for (std::size_t position = 0; position < count; ++position)
         mask |= holds(position) ? uint32_t{1} << position : uint32_t{0};
     return mask;
+}
+
+// The status of a run as the wrap reads it.  An error of a kernel is an
+// outcome of the replay, and the handle stays live.
+[[nodiscard]] constexpr replay::ReplayStatus status_of_run(replay::ReplayStatus status) noexcept {
+    if (status.handle_status != CRUCIBLE_HANDLE_FOREIGN_ERROR) return status;
+    return replay::ReplayStatus{
+        .handle_status = CRUCIBLE_HANDLE_LIVE, .outcome = CRUCIBLE_REPLAY_KERNEL_ERROR, .refused_op = {}};
 }
 
 // True when holds gives true for the place of each entry of a flat run of size
@@ -649,8 +658,8 @@ static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
         != state.parameter_arguments[slot_of(handle)])
         return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     at::Tensor result;
-    const crucible::vessel::replay::ReplayStatus status =
-        crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, result);
+    const crucible::vessel::replay::ReplayStatus status = status_of_run(
+        crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, result));
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome != CRUCIBLE_REPLAY_DONE) return PyLong_FromUnsignedLong(status.outcome);
     return THPVariable_Wrap(std::move(result));

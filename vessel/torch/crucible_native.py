@@ -621,6 +621,8 @@ class ReplayOutcome(enum.IntEnum):
     RANDOM = 12
     # The sizes of an output of an op depend on values, as for nonzero(), and the forward can read one as a number.
     DYNAMIC_SHAPE = 13
+    # A kernel of the plan raised an error, and the plan is gone.  The eager forward raises its own error.
+    KERNEL_ERROR = 14
 
 
 # Each outcome at the index of its value, for the read of an outcome on each
@@ -3095,6 +3097,25 @@ class CrucibleNative:
                     and after.compiled_iterations == before.compiled_iterations + 1
                     and after.diverged_count == before.diverged_count)
 
+        def run_after_refusal(outcome: ReplayOutcome, *args: Any) -> Any:
+            """Count the outcome of a replay that gave no tensor, and run the call eagerly.
+
+            An index past the end is an IndexError of the eager forward, and
+            the replay entry knows only the text of the error of the kernel.
+            So a call with KERNEL_ERROR runs again, and the caller gets the
+            error of the eager forward.  A replay changes no argument, no
+            parameter and no buffer, so the second run starts from the same
+            state.  An eager forward with no error shows a defect of the
+            replay, and the log says so.
+            """
+            outcomes[outcome] += 1
+            error = dispatch.last_error_text() if outcome == ReplayOutcome.KERNEL_ERROR else None
+            result = verify(*args) if is_plain_call(*args) else run_eagerly(*args)
+            if error is not None:
+                log.error("a replay of %s raised an error that the eager forward does not raise: %s. That is a defect of "
+                          "Crucible: report it with the code of the forward", type(model).__name__, error)
+            return result
+
         def follow_call(*args: Any) -> Any:
             """Run the call as a follow of the plan, and drop the plan when the call shows a divergence.
 
@@ -3113,8 +3134,7 @@ class CrucibleNative:
                 check_handle_status(error.args[0], "_crucible_replay.replay")
                 raise
             if type(replayed) is int:
-                outcomes[REPLAY_OUTCOMES[replayed]] += 1
-                return verify(*args)
+                return run_after_refusal(REPLAY_OUTCOMES[replayed], *args)
             follows["follow_calls"] += 1
             before = vessel.status(self._handle)
             result = run_eagerly(*args)
@@ -3169,10 +3189,7 @@ class CrucibleNative:
             if type(result) is not int:
                 outcomes[done] += 1
                 return result
-            outcomes[REPLAY_OUTCOMES[result]] += 1
-            if not is_plain_call(*args):
-                return run_eagerly(*args)
-            return verify(*args)
+            return run_after_refusal(REPLAY_OUTCOMES[result], *args)
 
         model.forward = forward
         self._replay_model = model
