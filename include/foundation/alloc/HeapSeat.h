@@ -85,6 +85,11 @@
 //   5. A watcher that is awake and does not read the word again before its next
 //      sleep ends its duty with go_silent and the second read.  A thread that
 //      parked during the duty found the word taken, so it counts on the watcher.
+//   6. A thread that keeps the duty over a sleep sleeps with a timer, and it
+//      steps after the sleep.  The word taken tells each other thread that
+//      somebody steps, so with no step the memory of all of them stays.  The
+//      thread can park its heap for that sleep, and it always gets the heap
+//      back, because no other thread steps.
 //
 // Fences
 //   A thread that parks or ends stores its seat and then reads the word of the
@@ -453,9 +458,9 @@ public:
 
     // The duty for a thread that is awake and steps now, such as the end of a
     // model or a stage with a clock, or none while a different thread watches.
-    // That thread then gives the memory back at its next step.  The thread can
-    // keep the duty over its sleeps.  Else it ends the duty as rule 5 of the
-    // watcher tells.  Complexity: as try_watch.
+    // That thread then gives the memory back at its steps.  The thread can keep
+    // the duty over its sleeps (rule 6 of the watcher).  Else it ends the duty as
+    // rule 5 tells.  Complexity: as try_watch.
     [[nodiscard]] ::foundation::core::Option<WatchDuty> try_watch_awake() noexcept { return try_take_(); }
 
     // Asks for a watcher at the end of a thread, when no thread watches.

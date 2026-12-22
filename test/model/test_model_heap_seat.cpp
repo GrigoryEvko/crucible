@@ -67,6 +67,8 @@ enum class Missing : std::uint8_t {
     ask_at_the_end,
     // A thread that stepped while it was awake goes silent as a watcher does.
     go_silent_awake,
+    // A thread that keeps the duty over a sleep steps after it.
+    step_after_a_sleep,
 };
 
 constexpr std::uint32_t kHeaps = 2;
@@ -176,6 +178,31 @@ public:
         watcher_.release(std::move(duty));
     }
 
+    // A stage with a clock takes the duty while it is awake, and it keeps the duty over its
+    // sleeps.  It parks its heap before each sleep and steps after it.  No other thread
+    // steps, so the heap is there when the stage wakes.  At the end the stage sleeps for
+    // good.  When a different thread watches, the stage sleeps as each other thread.
+    void run_stage(std::uint32_t sleeps) noexcept {
+        can_another_watch_.store_release(1);
+        ::fixy::Option<WatchDuty> taken = watcher_.try_watch_awake();
+        if (taken.is_none()) return sleep_for_good(kHeapOfWatcher);
+        WatchDuty duty = std::move(taken).expect("the test above found the duty");
+        Heap& heap = heap_(kHeapOfWatcher);
+        for (std::uint32_t sleep = 0; sleep < sleeps; ++sleep) {
+            use_(kHeapOfWatcher);
+            ParkedHeap parked = heap.seat.park(read_epoch_());
+            static_cast<void>(purge(duty));
+            run_.require(std::move(parked).wake() == SeatReturn::kept, "a thread with the duty lost its heap");
+        }
+        use_(kHeapOfWatcher);
+        heap.sleeper.parked.fill(heap.seat.park(read_epoch_()));
+        if constexpr (Rule == Missing::step_after_a_sleep) {
+            heap.sleeper.duty.fill(std::move(duty));
+        } else {
+            watch(std::move(duty));
+        }
+    }
+
     // A thread uses its heap and sleeps for good.
     void sleep_for_good(std::uint32_t index) noexcept {
         use_(index);
@@ -257,6 +284,8 @@ public:
                     run_.require(std::move(parked).wake() == SeatReturn::kept, "a step has a heap with no watcher");
                 },
                 []() noexcept {});
+            heap.sleeper.duty.take().match([this](WatchDuty held) noexcept { watcher_.release(std::move(held)); },
+                                           []() noexcept {});
         }
     }
 
@@ -381,6 +410,21 @@ void run_silence(model::Run run) noexcept {
     hall.require_rest();
 }
 
+// A stage that keeps the duty over its sleeps beside a thread that sleeps for good or ends.
+// The word of the watcher is free at the start, so either thread can take the duty.
+template <Missing Rule, std::uint32_t Sleeps, Second Other>
+void run_stage(model::Run run) noexcept {
+    Hall<Rule> hall{run};
+    run.threads([&]() noexcept { hall.run_stage(Sleeps); },
+                [&]() noexcept {
+                    if constexpr (Other == Second::free_and_sleep) hall.free_into(kHeapOfWatcher);
+                    if constexpr (Other != Second::end_and_join) return hall.sleep_for_good(kHeap);
+                    hall.end_thread();
+                    hall.sleep_with_no_heap();
+                });
+    hall.require_rest();
+}
+
 // A thread ends, and a second one claims a heap and sleeps, beside a whole watcher.  Its
 // joiner has no heap.
 void run_silence_with_a_claim(model::Run run) noexcept {
@@ -433,7 +477,7 @@ void run_each_small_program(model::Run run) noexcept {
 }
 
 void run_each_program(model::Run run) noexcept {
-    switch (run.pick(6)) {
+    switch (run.pick(7)) {
         case 0:
             return run_each_small_program(run);
         case 1:
@@ -444,6 +488,8 @@ void run_each_program(model::Run run) noexcept {
             return run_awake_steps<kWhole>(run);
         case 4:
             return run_silence<kWhole, First::gets_work, Second::sleep>(run);
+        case 5:
+            return run_stage<kWhole, 1, Second::free_and_sleep>(run);
         default:
             return run_silence<kWhole, First::gets_work, Second::end_and_join>(run);
     }
@@ -499,9 +545,13 @@ constexpr ::fixy::TextView kQuestions{"hold_fresh: load acquire: relaxed\n"
 // of 2 preemptions for the three threads.  Its result of 2026-12-22: no failure, and the
 // same list of orders.
 //   an end beside a watcher with work        7221 executions
+//   an end beside a stage                    4609 executions
+//   a free beside a stage with two sleeps    4644 executions
 //   an end and a claim beside a watcher      502054 executions
 void check_large_programs() noexcept {
     expect_success("an end beside a watcher with work", run_silence<kWhole, First::gets_work, Second::end_and_join>);
+    expect_success("an end beside a stage", run_stage<kWhole, 1, Second::end_and_join>);
+    expect_success("a free beside a stage with two sleeps", run_stage<kWhole, 2, Second::free_and_sleep>);
     expect_orders("HeapSeat.h", kQuestions, run_each_program);
     expect_success("an end and a claim beside a watcher", run_silence_with_a_claim,
                    {.executions = 1000000000, .preemptions = 2});
@@ -530,6 +580,7 @@ int main() {
     expect_success("an end beside a watcher", run_silence<kWhole, First::whole, Second::end_and_join>);
     expect_success("a sleep beside a watcher with work", run_silence<kWhole, First::gets_work, Second::sleep>);
     expect_success("steps of an awake thread", run_awake_steps<kWhole>);
+    expect_success("a stage that keeps the duty", run_stage<kWhole, 1, Second::free_and_sleep>);
     // Three threads have too many executions, so this search has a bound.  A green answer
     // holds for the executions with at most one preemption.
     expect_success("an end and a claim beside a watcher", run_silence_with_a_claim, {.preemptions = 1});
@@ -543,6 +594,8 @@ int main() {
     expect_failure("an end that asks nobody", kKept,
                    run_silence<Missing::ask_at_the_end, First::last_step, Second::end_and_join>);
     expect_failure("an awake thread that only ends its duty", kKept, run_awake_steps<Missing::go_silent_awake>);
+    expect_failure("a stage that sleeps with the duty and does not step", kKept,
+                   run_stage<Missing::step_after_a_sleep, 1, Second::free_and_sleep>);
     // The watcher finds the same heap for ever.
     expect_failure("a step that settles nothing", "an execution has too many",
                    run_silence<Missing::settle, First::last_step, Second::sleep>);
