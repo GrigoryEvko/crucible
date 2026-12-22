@@ -480,8 +480,9 @@ enum {
     CRUCIBLE_REPLAY_GRAD_MODE = 2,
     // An op of the region has an argument that the record does not hold,
     // such as a list or a string, so no replay can rebuild its call.  Or it
-    // changes the view of its own argument, as aten::t_, or it gives a result
-    // that is no tensor.
+    // changes the view of its own argument, as aten::t_, gives a result that is
+    // no tensor, or reads an input with the negative or the conjugate bit,
+    // which its kernel does not apply.
     CRUCIBLE_REPLAY_ARGUMENT_KIND = 3,
     // An input of the region that no op of depth zero made matches no
     // parameter, no buffer and no argument of the forward, an argument is

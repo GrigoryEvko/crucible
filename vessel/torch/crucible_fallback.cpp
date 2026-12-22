@@ -1809,8 +1809,9 @@ inline constexpr uint32_t kTagNone = 3;
 
 // The place of a tensor that a call of a plan checks: the rank, the sizes,
 // the strides, the storage offset, the element type, the device and the
-// layout, each as the integer of its PyTorch enum.  The check reads them from
-// the TensorImpl with no record of the tensor.
+// layout, each as the integer of its PyTorch enum, and the negative and the
+// conjugate bit as the bits of crucible::meta_flags.  The check reads them
+// from the TensorImpl with no record of the tensor.
 struct TensorPlace {
     ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> sizes{};
     ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> strides{};
@@ -1820,8 +1821,8 @@ struct TensorPlace {
     int8_t device_type = 0;
     int8_t device_index = 0;
     int8_t layout = 0;
-    uint8_t pad0 = 0;
-    uint16_t pad1 = 0;
+    uint8_t value_bits = 0;
+    uint16_t pad0 = 0;
 
     // Each place starts as the zero place, and a fill writes the lanes below
     // the rank, so two places of one tensor compare equal field by field.
@@ -2382,12 +2383,22 @@ template <class RefusalAt>
     return true;
 }
 
+// True when an input of the op has the negative or the conjugate bit.
+// PyTorch applies the bit in a fallback above the CPU key, so a kernel that a
+// replay calls at the CPU key would read the bytes with no sign change and no
+// conjugate.  Linear in the inputs.
+[[nodiscard]] static bool has_value_bit_input(RecordedOpPod const& pod) noexcept {
+    for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+        crucible::TensorMeta const& meta = pod.input_metas.at(input_index(position));
+        if (meta.flags.is_neg() || meta.flags.is_conj()) return true;
+    }
+    return false;
 }
 
 // The own part of the place of a tensor of a supported kind: the rank, the
-// sizes, the strides and the storage offset.  The region writes the element
-// type, the device and the layout, which are enums of PyTorch.  Linear in
-// the rank.
+// sizes, the strides, the storage offset, and the negative and the conjugate
+// bit.  The region writes the element type, the device and the layout, which
+// are enums of PyTorch.  Linear in the rank.
 static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
     place.ndim = tensor.rank();
     uint8_t axis = 0;
@@ -2403,6 +2414,8 @@ static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noe
         ++axis;
     }
     place.storage_offset = tensor.storage_offset();
+    place.value_bits = static_cast<uint8_t>((tensor.is_neg() ? crucible::meta_flags::IS_NEG : 0)
+                                            | (tensor.is_conj() ? crucible::meta_flags::IS_CONJ : 0));
 }
 
 // The facts of one tensor of a call that the binding of a source reads: the
@@ -2791,10 +2804,19 @@ struct ReplayKernels {
     return schema.returns().size() == count;
 }
 
+// True when a call of the operator at the CPU key gives an input with the
+// negative or the conjugate bit to a kernel that does not apply it
+// (has_value_bit_input).  An operator with a kernel of
+// CompositeImplicitAutograd runs other operators through the dispatcher, and
+// the fallback of the bit then runs for each of them, as in the eager forward.
+[[nodiscard]] static bool loses_value_bit(RecordedOpPod const& pod, c10::OperatorHandle const& handle) {
+    return has_value_bit_input(pod) && !handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd);
+}
+
 // DONE when each op names an operator of the dispatcher whose schema takes
-// the records of the op, returns its outputs as tensors, and keeps the view of
-// each argument that it writes, else ARGUMENT_KIND.  Linear in the ops and
-// the arguments of each.
+// the records of the op, returns its outputs as tensors, keeps the view of
+// each argument that it writes, and applies the value bits of its inputs, else
+// ARGUMENT_KIND.  Linear in the ops and the arguments of each.
 [[nodiscard]] static uint32_t check_calls(CopiedRegion const& region) {
     for (RecordedOpPod const& pod : region.ops) {
         const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
@@ -2803,7 +2825,8 @@ struct ReplayKernels {
         ArgumentShapes shapes{};
         ArgumentSteps steps{};
         const bool is_complete = read_shapes(schema, shapes) && decode_steps(pod, shapes.view(), steps);
-        if (!is_complete || !returns_tensors(schema, pod.num_outputs) || !keeps_written_views(pod, shapes.view(), steps))
+        if (!is_complete || !returns_tensors(schema, pod.num_outputs) || !keeps_written_views(pod, shapes.view(), steps)
+            || loses_value_bit(pod, *handle))
             return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
     return CRUCIBLE_REPLAY_DONE;

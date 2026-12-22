@@ -594,8 +594,9 @@ class ReplayOutcome(enum.IntEnum):
     NO_REGION = 1
     # Grad mode is on, and a replay keeps no autograd graph.
     GRAD_MODE = 2
-    # An op of the region has an argument that the record does not hold, changes the view of its own argument, or gives
-    # a result that is no tensor.
+    # An op of the region has an argument that the record does not hold, changes the view of its own argument, gives a
+    # result that is no tensor, or reads an input with the negative or the conjugate bit, which its kernel does not
+    # apply.
     ARGUMENT_KIND = 3
     # An input that no op of depth zero made binds to no parameter, buffer or argument, an argument is left over, or a
     # bound tensor differs from the record in its storage or its view.
@@ -690,11 +691,16 @@ class ReplayFollow:
 
 
 def same_bits(left: torch.Tensor, right: torch.Tensor) -> bool:
-    """True when two tensors have one element type, one shape and the same bytes, so a NaN compares by its bits."""
+    """True when two tensors have one element type, one shape and the same bytes, so a NaN compares by its bits.
+
+    The bytes are the bytes of the values: a tensor with the negative or the
+    conjugate bit applies it first, because its storage holds the values
+    without the bit.
+    """
     if left.dtype != right.dtype or left.shape != right.shape:
         return False
-    return torch.equal(left.contiguous().reshape(-1).view(torch.uint8),
-                       right.contiguous().reshape(-1).view(torch.uint8))
+    return torch.equal(*(tensor.resolve_neg().resolve_conj().contiguous().reshape(-1).view(torch.uint8)
+                         for tensor in (left, right)))
 
 
 # The library names of the two vessel libraries, and their build commands.

@@ -31,6 +31,12 @@ the prepare that refuses it.  A refused forward runs eagerly.
     ops of the script   ops between two forwards make the Vigil diverge.  The
                         plan holds no part of the Vigil, so the next call
                         replays
+    value bits          an argument with the negative or the conjugate bit
+                        after a plan for an argument without it gives BINDING.
+                        A forward that makes a conjugate view and gives it to
+                        an elementwise kernel is refused with ARGUMENT_KIND,
+                        because the kernel at the CPU key does not apply the
+                        bit.  A linear layer applies the bit of its argument
 
 Usage:
     python test_replay_values.py
@@ -220,6 +226,17 @@ def run_ops_of_script(_model: Net) -> None:
     torch.ones(WIDTH).clone().mul_(2.0)
 
 
+def scale(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run elementwise ops alone, whose kernels do not apply the negative or the conjugate bit."""
+    return torch.exp(source * 2.0) + source * 3.0 + 1.0
+
+
+def conjugate_inside(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Give a conjugate view of an activation to elementwise kernels."""
+    activation = source * 2.0
+    return torch.exp(activation.conj()) + activation
+
+
 def make_random(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return two random inputs."""
     return torch.randn(shape), torch.randn(shape)
@@ -228,6 +245,23 @@ def make_random(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
 def make_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return a warm-up of zeros and a random input."""
     return torch.zeros(shape), torch.randn(shape)
+
+
+def make_negative(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return two imaginary parts of one place in a storage, the second one with the negative bit."""
+    source = torch.randn(shape, dtype=torch.complex64)
+    return source.imag, source.conj().imag
+
+
+def make_conjugate(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return a complex input and its conjugate view, which has the conjugate bit."""
+    source = torch.randn(shape, dtype=torch.complex64)
+    return source, source.conj()
+
+
+def make_complex_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return a complex warm-up of zeros and a complex input."""
+    return torch.zeros(shape, dtype=torch.complex64), torch.randn(shape, dtype=torch.complex64)
 
 
 class Case(NamedTuple):
@@ -274,6 +308,10 @@ CASES = {
     "return of an argument that no op views": Case(return_unviewed_argument, prepare=ReplayOutcome.OUTPUT),
     "return of a kept tensor": Case(return_kept_tensor, make_inputs=make_zero_warm, prepare=ReplayOutcome.OUTPUT),
     "ops of the script between two forwards": Case(base_after_view, change=run_ops_of_script),
+    "negative argument": Case(scale, make_inputs=make_negative, outcome=ReplayOutcome.BINDING),
+    "conjugate argument": Case(scale, make_inputs=make_conjugate, outcome=ReplayOutcome.BINDING),
+    "conjugate view inside": Case(conjugate_inside, make_inputs=make_complex_zero_warm,
+                                  prepare=ReplayOutcome.ARGUMENT_KIND),
 }
 
 
