@@ -55,6 +55,7 @@ rule artifacts
 @build/tests | static-member | 1 | libc_nonshared.a(atexit.oS) | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | static-member | 1 | libc_nonshared.a(pthread_atfork.oS) | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tests | static-member | 1 | libgcc.a(cpuinfo.o) | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
+@build/tests | static-member | 1 | libsail_x86.a(sail_x86.o) | order_prover links the model of x86-64 that setup sail-x86 builds (test/order_proof).  No product artifact links it.
 @build/tools | needed | 1 | libasan.so.8 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tools | needed | 1 | libc.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts
 @build/tools | needed | 1 | libstdc++.so.6 | a kind of fact that the rule did not read before: the first ledger of the link facts of the linked artifacts

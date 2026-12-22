@@ -982,6 +982,7 @@ test/foundation/ | opted-out | 16 | PROBE[violation-report-blocks] | The child d
 test/foundation/ | opted-out | 1 | PROBE[walk-extract-gate] | -
 test/foundation/ | opted-out | 4 | PROBE[walk-protocol-family] | the float rule of Equatable over a C array of a float, in a class with an own == and in a class with ieee_equality
 test/foundation/ | opted-out | 1 | PROBE[watched-list] | An oracle of the run-time order of foundation/core/Owner.h: the code of an element reaches its owner through a static on purpose.  The kind loan-key-static refuses such a static outside a PROBE region.  The arm gate of a borrow match refuses a capture of the owner, so each death test of a lend count reaches its owner through a static, one test for each run-time check
+test/foundation/ | opted-out | 1 | PROBE[write-read-only-byte] | The test writes into a byte that the region refuses to lend, and it reads the segmentation fault of the child.  No door of the base gives such a byte.
 test/foundation/ | raw-function-pointer | 9 | - | -
 test/foundation/ | region | 1 | ABI[kernel-pages-map] | the entry view_entry.cpp of a fuzz harness of base types takes the input and the seeds of the runner as a std::span and a std::vector in one ABI region, and the test of the cap of a heap image takes a View of a map of 4 GiB of the guarded region door in one ABI region
 test/foundation/ | region | 1 | ABI[linker-bounds-section] | -
@@ -1102,6 +1103,7 @@ test/foundation/ | region | 1 | PROBE[violation-report-blocks] | The child door 
 test/foundation/ | region | 1 | PROBE[walk-extract-gate] | -
 test/foundation/ | region | 1 | PROBE[walk-protocol-family] | -
 test/foundation/ | region | 1 | PROBE[watched-list] | An oracle of the run-time order of foundation/core/Owner.h: the code of an element reaches its owner through a static on purpose.  The kind loan-key-static refuses such a static outside a PROBE region.  The arm gate of a borrow match refuses a capture of the owner, so each death test of a lend count reaches its owner through a static, one test for each run-time check
+test/foundation/ | region | 1 | PROBE[write-read-only-byte] | The test writes into a byte that the region refuses to lend, and it reads the segmentation fault of the child.  No door of the base gives such a byte.
 test/foundation/ | std-entity | 118 | - | -
 test/foundation/ | std-object | 28 | - | -
 test/foundation/neg/ | c-array-object | 21 | - | -
@@ -1286,6 +1288,22 @@ test/layer/checks/foundation/reflect/ | raw-pointer-object | 5 | - | -
 test/layer/checks/foundation/reflect/ | region | 1 | PROBE[layout-digest-reads] | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage
 test/layer/checks/foundation/reflect/ | std-entity | 36 | - | -
 test/layer/checks/foundation/reflect/ | std-object | 10 | - | -
+test/order_proof/ | opted-out | 2 | ABI[dlsym-finds-control] | dlsym finds the entries of a library of controls by their C names, so the declarations have C linkage.
+test/order_proof/ | opted-out | 3 | ABI[dlsym-finds-kernel] | dlsym finds the entries of a library of kernels by their C names, so the declarations have C linkage.
+test/order_proof/ | opted-out | 1 | ABI[host-memory-address] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | opted-out | 1 | ABI[host-memory-read] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | opted-out | 1 | ABI[host-memory-write] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | opted-out | 1 | ABI[kernel-entry-address] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | opted-out | 72 | ABI[sail-x86-model] | The unit defines the extern functions of the generated class x86::Model and reads its registers through GMP.  The class and its C runtime come from setup sail-x86, and no base type can stand in their place.
+test/order_proof/ | opted-out | 46 | PROBE[order-control-kernels] | Each control holds a wrong access or a wrong use of the bits of a value, which a base type refuses.  The check of the order must see each one.
+test/order_proof/ | region | 1 | ABI[dlsym-finds-control] | dlsym finds the entries of a library of controls by their C names, so the declarations have C linkage.
+test/order_proof/ | region | 1 | ABI[dlsym-finds-kernel] | dlsym finds the entries of a library of kernels by their C names, so the declarations have C linkage.
+test/order_proof/ | region | 1 | ABI[host-memory-address] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | region | 1 | ABI[host-memory-read] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | region | 1 | ABI[host-memory-write] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | region | 1 | ABI[kernel-entry-address] | A library of kernels and the model of x86-64 name the memory of the process by addresses.
+test/order_proof/ | region | 1 | ABI[sail-x86-model] | The unit defines the extern functions of the generated class x86::Model and reads its registers through GMP.  The class and its C runtime come from setup sail-x86, and no base type can stand in their place.
+test/order_proof/ | region | 1 | PROBE[order-control-kernels] | Each control holds a wrong access or a wrong use of the bits of a value, which a base type refuses.  The check of the order must see each one.
 test/perf_neg/ | opted-out | 1 | PROBE[forges-object-bytes] | -
 test/perf_neg/ | region | 1 | PROBE[forges-object-bytes] | -
 test/session_oracle/ | c-array-object | 37 | - | -
