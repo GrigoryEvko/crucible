@@ -3,13 +3,13 @@
 // each return statement.  The quarantine plugin of utils/tools/quarantine/
 // applies the rule in each build.
 //
-// The function is not noexcept.  On a specifier of a noexcept function in a
-// unit with no exceptions, GCC 16 ends with an internal error in
-// gimplify_return_expr, before the plugin gives its error.
+// The function is noexcept, as each function of the tree is, and the unit
+// has no exceptions.  The patch 0015 of utils/toolchain/gcc/patches lets
+// GCC 16 compile that form, so the plugin gives its error.
 
 namespace {
 
-[[nodiscard]] int doubled(int const value) post(result : result == value * 2) { return value * 2; }
+[[nodiscard]] int doubled(int const value) noexcept post(result : result == value * 2) { return value * 2; }
 
 }  // namespace
 
