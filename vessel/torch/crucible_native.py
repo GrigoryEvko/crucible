@@ -106,7 +106,7 @@ STORAGE_GENERATION_UNKNOWN_BIT = 1 << 31
 # dispatch library reads (kStorageGenerationAbi of storage_generation.h).
 EXPECTED_STORAGE_GENERATION_ABI = 1
 
-# The bytes of the buffer of _DispatchLib.last_error_text: more than the 224
+# The bytes of the buffer of _DispatchLib.last_error_text: more than the 208
 # bytes of text that the dispatch library keeps for one thread, and its zero.
 FOREIGN_ERROR_BUFFER_BYTES = 256
 
@@ -2255,7 +2255,7 @@ class _DispatchLib:
     def last_error_text(self) -> str:
         """The text of the last error of PyTorch on this thread, which an entry of the library gave as FOREIGN_ERROR.
 
-        The library keeps at most 224 bytes of the text.  A longer text ends with a cut mark that gives the full
+        The library keeps at most 208 bytes of the text.  A longer text ends with a cut mark that gives the full
         length of the text of PyTorch.
         """
         buffer = ctypes.create_string_buffer(FOREIGN_ERROR_BUFFER_BYTES)

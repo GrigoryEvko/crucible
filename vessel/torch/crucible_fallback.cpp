@@ -1401,8 +1401,9 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 namespace crucible::vessel {
 
 // The most bytes of the text of the slot.  The slot lives in the static TLS
-// of the library, whose limit is 256 bytes (the rule static-tls).
-inline constexpr std::size_t kForeignErrorBytes = 224;
+// of the library, whose limit is 256 bytes (the rule static-tls).  The cells of
+// the base in this library take 21 of them, one of them the heap of the thread.
+inline constexpr std::size_t kForeignErrorBytes = 208;
 
 // The most characters of the text of an exception that a catch arm reads
 // before the zero of the text.  A text that passes it keeps its first

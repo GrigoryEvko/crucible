@@ -9,7 +9,7 @@ error, and Python raises RuntimeError with that text.
 
 The getters of the TF32 bits of PyTorch raise an error for a mix of the legacy
 and the new API: here cuDNN conv and cuDNN RNN with two different TF32 flags.
-The text of that error is longer than the 224 bytes that the library keeps,
+The text of that error is longer than the 208 bytes that the library keeps,
 so the Python text ends with a cut mark.
 
 The check runs in a child process, because the defect that it finds ends the
@@ -41,7 +41,7 @@ VESSEL_DIRECTORY = Path(__file__).resolve().parent
 CHILD_SECONDS = 600
 
 # The bytes of the text of an error that the dispatch library keeps.
-KEPT_BYTES = 224
+KEPT_BYTES = 208
 
 # The child prints what it sees, so the parent judges each line.
 MIX = """
