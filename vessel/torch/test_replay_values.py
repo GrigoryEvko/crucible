@@ -59,6 +59,12 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         argument, gives BINDING
     kernel error        an index past the end in a replay.  The caller gets the
                         IndexError of the eager forward
+    kinds of tensors    a sparse and a quantized argument give BINDING, and a
+                        call through torch.vmap gives DISPATCH_STATE.  Two
+                        arguments that are views of one storage replay
+    flags of kernels    deterministic kernels, the count of the threads and
+                        oneDNN are flags that a kernel reads at each call, so
+                        a replay under another flag gives the bits of eager
 
 Usage:
     python test_replay_values.py
@@ -70,7 +76,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -436,6 +442,72 @@ def give_weight_a_subclass(model: Net) -> None:
     model.lin.weight.__class__ = DoubledParameter
 
 
+def add_other(lin: nn.Module, source: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
+    """Read two arguments and write none."""
+    return torch.tanh(torch.exp(source) * 2.0 + 1.0) + other
+
+
+def multiply(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run elementwise ops alone that take a sparse tensor too."""
+    return source * 2.0 * 3.0 * 4.0 * 5.0 * 6.0
+
+
+def clamp_views(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run ops that take a quantized tensor too."""
+    return source.relu().view(-1).reshape(source.shape).relu().relu()
+
+
+def make_one_storage(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two inputs, and then two views of one storage."""
+    source = torch.randn(shape)
+    return (torch.randn(shape), torch.randn(shape)), (source, source.view(shape))
+
+
+def make_sparse(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and a sparse one."""
+    return torch.randn(shape), torch.randn(shape).relu().to_sparse()
+
+
+def make_quantized(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and a quantized one."""
+    return torch.randn(shape), torch.quantize_per_tensor(torch.randn(shape), 0.1, 0, torch.quint8)
+
+
+def make_batch(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and a batch of three of them."""
+    return torch.randn(shape), torch.randn(3, *shape)
+
+
+@contextlib.contextmanager
+def deterministic_algorithms() -> Iterator[None]:
+    """Ask PyTorch for deterministic kernels in the body."""
+    torch.use_deterministic_algorithms(True)
+    try:
+        yield
+    finally:
+        torch.use_deterministic_algorithms(False)
+
+
+@contextlib.contextmanager
+def two_threads() -> Iterator[None]:
+    """Give the kernels two threads in the body."""
+    torch.set_num_threads(2)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(1)
+
+
+def call_model(model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
+    """Call the model with its arguments."""
+    return model(*inputs)
+
+
+def call_with_vmap(model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
+    """Call the model through torch.vmap, whose arguments are batches."""
+    return torch.vmap(model)(*inputs)
+
+
 class Case(NamedTuple):
     """One forward and its inputs.
 
@@ -450,6 +522,7 @@ class Case(NamedTuple):
         change: What the case does to the model before the judged call
         change_early: What the case does to the model between the recording
             and the verified forward
+        call: How the judged call reaches the model
     """
 
     compute: Compute
@@ -460,6 +533,7 @@ class Case(NamedTuple):
     around: Callable[[], contextlib.AbstractContextManager[Any]] = contextlib.nullcontext
     change: Callable[[Net], None] | None = None
     change_early: Callable[[Net], None] | None = None
+    call: Callable[[Net, tuple[torch.Tensor, ...]], Any] = call_model
 
 
 CASES = {
@@ -506,6 +580,13 @@ CASES = {
     "attribute of an argument": Case(branch_on_attribute, make_inputs=make_attribute, outcome=ReplayOutcome.BINDING),
     "class of an argument": Case(branch_on_class, make_inputs=make_parameter, outcome=ReplayOutcome.BINDING),
     "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
+    "views of one storage": Case(add_other, make_inputs=make_one_storage),
+    "sparse argument": Case(multiply, make_inputs=make_sparse, outcome=ReplayOutcome.BINDING),
+    "quantized argument": Case(clamp_views, make_inputs=make_quantized, outcome=ReplayOutcome.BINDING),
+    "vmap": Case(activate, make_inputs=make_batch, call=call_with_vmap, outcome=ReplayOutcome.DISPATCH_STATE),
+    "deterministic kernels": Case(activate, around=deterministic_algorithms),
+    "threads of the kernels": Case(activate, around=two_threads),
+    "oneDNN off": Case(activate, around=lambda: torch.backends.mkldnn.flags(enabled=False)),
 }
 
 
@@ -526,12 +607,15 @@ def has_same_bits(result: Any, eager: Any) -> bool:
     return same_bits(result, eager) and (tangents == (None, None) or has_same_bits(*tangents))
 
 
-def result_of(model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
-    """Return the result of a call, or the error of PyTorch that it raises."""
+def result_of(case: Case, model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
+    """Return the result of the judged call, dense and not quantized, or the error of PyTorch that it raises."""
     try:
-        return model(*inputs)
+        result = case.call(model, inputs)
     except (RuntimeError, IndexError) as error:
         return error
+    if isinstance(result, torch.Tensor) and result.is_quantized:
+        return result.int_repr()
+    return result.to_dense() if isinstance(result, torch.Tensor) and result.is_sparse else result
 
 
 def judge_case(case: Case) -> list[str]:
@@ -560,7 +644,7 @@ def judge_case(case: Case) -> list[str]:
             case.change(model)
         before = dict(ctx.replay_outcomes)
         with case.around():
-            result = result_of(model, live)
+            result = result_of(case, model, live)
         outcomes = {outcome for outcome, count in ctx.replay_outcomes.items() if count != before[outcome]}
         before = dict(ctx.replay_outcomes)
         if case.around is not contextlib.nullcontext:
@@ -568,7 +652,7 @@ def judge_case(case: Case) -> list[str]:
         replays_after = ctx.replay_outcomes[ReplayOutcome.DONE] - before[ReplayOutcome.DONE]
         divergences = ctx.follow_counts["follow_divergences"]
     with torch.no_grad(), case.around():
-        eager = result_of(model, live)
+        eager = result_of(case, model, live)
     problems = []
     if prepares != {case.prepare}:
         problems.append(f"the prepares give {sorted(outcome.name for outcome in prepares)}, not {case.prepare.name}")
