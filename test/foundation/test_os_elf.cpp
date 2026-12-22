@@ -9,12 +9,13 @@
 // (test/test_bpf_ring_writers.cpp and test/test_bpf_mirror_btf.cpp) read the
 // objects of the BPF compiler with the reader too.
 //
-// The built object holds eight sections: the null section, .text, .data,
-// .bss, .symtab, .strtab, .shstrtab and a program section of the name
-// tp_btf/sched_switch.  The test reads each section by its index and by its
-// name, the bytes of each section, the flags, and the symbols of .symtab with
-// their names.  Each defect of a built object gives no image, or no record of
-// the read that crosses the bytes of the object.
+// The built object holds nine sections: the null section, .text, .data,
+// .bss, .symtab, .strtab, .shstrtab, a program section of the name
+// tp_btf/sched_switch and the section of its relocations.  The test reads
+// each section by its index and by its name, the bytes of each section, the
+// flags, the symbols of .symtab with their names, and the relocations.  Each
+// defect of a built object gives no image, or no record of the read that
+// crosses the bytes of the object.
 
 #include <foundation/os/Elf.h>
 
@@ -54,7 +55,9 @@ constexpr std::size_t kSymbolCount = 3;
 constexpr std::size_t kStringOffset = 160;
 constexpr std::size_t kSectionNameOffset = 192;
 constexpr std::size_t kSectionOffset = 320;
-constexpr std::size_t kSectionCount = 8;
+constexpr std::size_t kSectionCount = 9;
+constexpr std::size_t kRelocationOffset = kSectionOffset + kSectionCount * sizeof(elf::SectionHeader);
+constexpr std::size_t kRelocationCount = 2;
 
 // The change that a test makes to a built object.
 enum class Defect : std::uint8_t {
@@ -70,6 +73,8 @@ enum class Defect : std::uint8_t {
     section_table_at_the_end_of_the_range,
     symbol_entry_of_another_size,
     name_past_the_strings,
+    relocation_entry_of_another_size,
+    relocations_past_the_bytes,
 };
 
 // Writes the bytes of record at offset of object.  A record past the end of
@@ -137,7 +142,24 @@ constexpr std::uint64_t kDataFlags =
     return header;
 }
 
-// A relocatable BPF object with the eight sections of the note at the top,
+// The info word of a relocation of type for the symbol of index symbol.
+[[nodiscard]] constexpr std::uint64_t relocation_info(std::uint32_t symbol, std::uint32_t type) noexcept {
+    return (std::uint64_t{symbol} << 32U) | type;
+}
+
+// The section of the relocations of section 7, with the defect defect.
+[[nodiscard]] elf::SectionHeader relocations_of(std::uint32_t name, Defect defect) noexcept {
+    std::size_t const offset =
+        defect == Defect::relocations_past_the_bytes ? kObjectBytes - sizeof(elf::Relocation) : kRelocationOffset;
+    elf::SectionHeader section =
+        section_of(name, elf::SectionType::relocations, 0, offset, kRelocationCount * sizeof(elf::Relocation));
+    section.link = 4;
+    section.info = 7;
+    section.entry_size = defect == Defect::relocation_entry_of_another_size ? 24 : sizeof(elf::Relocation);
+    return section;
+}
+
+// A relocatable BPF object with the nine sections of the note at the top,
 // with the defect defect.
 [[nodiscard]] BuiltObject build_object(Defect defect) noexcept {
     BuiltObject object{};
@@ -175,7 +197,12 @@ constexpr std::uint64_t kDataFlags =
     std::uint32_t const strings_name = put_text(object, kSectionNameOffset, cursor, ".strtab");
     std::uint32_t const names_name = put_text(object, kSectionNameOffset, cursor, ".shstrtab");
     std::uint32_t const program_name = put_text(object, kSectionNameOffset, cursor, "tp_btf/sched_switch");
+    std::uint32_t const relocations_name = put_text(object, kSectionNameOffset, cursor, ".reltp_btf/sched_switch");
     std::size_t const name_bytes = cursor - kSectionNameOffset;
+
+    put(object, kRelocationOffset, elf::Relocation{.offset = 0, .info = relocation_info(2, 1)});
+    put(object, kRelocationOffset + sizeof(elf::Relocation),
+        elf::Relocation{.offset = 8, .info = relocation_info(1, 10)});
 
     std::size_t const data_offset = defect == Defect::data_past_the_bytes ? kObjectBytes - 4 : kDataOffset;
     elf::SectionHeader symbols =
@@ -198,6 +225,7 @@ constexpr std::uint64_t kDataFlags =
         section_of(names_name, elf::SectionType::string_table, 0, kSectionNameOffset, name_bytes));
     put(object, at += sizeof(elf::SectionHeader),
         section_of(program_name, elf::SectionType::program_bits, kInstructionFlags, kTextOffset, kTextBytes));
+    put(object, at += sizeof(elf::SectionHeader), relocations_of(relocations_name, defect));
     return object;
 }
 
@@ -326,7 +354,31 @@ void test_reads_a_built_object() {
     CRUCIBLE_FATAL_INVARIANT(image.is_symbol_named(symbols, counter, "counter"));
     CRUCIBLE_FATAL_INVARIANT(image.symbol(symbols, elf::SymbolIndex{3}).is_none());
     CRUCIBLE_FATAL_INVARIANT(image.symbol(text, elf::SymbolIndex{0}).is_none());
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(image.symbol_name(symbols, entry), "entry"));
+    CRUCIBLE_FATAL_INVARIANT(is_bytes_of(image.symbol_name(symbols, counter), "counter"));
     core::report(core::Sink::Out, "  test_reads_a_built_object: PASSED\n");
+}
+
+// The reads of the relocations: each offset, symbol and type in the order of
+// the section, and no relocation of a section of another type.
+void test_reads_the_relocations() {
+    BuiltObject const object = build_object(Defect::none);
+    elf::ElfImage const image = image_of(object);
+    elf::SectionHeader const relocations = section_at(image, 8);
+    CRUCIBLE_FATAL_INVARIANT(relocations.info == 7 && relocations.link == 4);
+    CRUCIBLE_FATAL_INVARIANT(image.relocation_count(relocations) == kRelocationCount);
+    elf::Relocation const first = image.relocation(relocations, 0).expect("the section holds the first relocation");
+    CRUCIBLE_FATAL_INVARIANT(first.offset == 0);
+    CRUCIBLE_FATAL_INVARIANT(elf::symbol_of(first) == elf::SymbolIndex{2} && elf::type_of(first) == 1);
+    elf::Relocation const second = image.relocation(relocations, 1).expect("the section holds the second relocation");
+    CRUCIBLE_FATAL_INVARIANT(second.offset == 8);
+    CRUCIBLE_FATAL_INVARIANT(elf::symbol_of(second) == elf::SymbolIndex{1} && elf::type_of(second) == 10);
+    CRUCIBLE_FATAL_INVARIANT(image.relocation(relocations, kRelocationCount).is_none());
+
+    elf::SectionHeader const symbols = section_at(image, 4);
+    CRUCIBLE_FATAL_INVARIANT(image.relocation_count(symbols) == 0);
+    CRUCIBLE_FATAL_INVARIANT(image.relocation(symbols, 0).is_none());
+    core::report(core::Sink::Out, "  test_reads_the_relocations: PASSED\n");
 }
 
 // An object with the defect defect gives no image.
@@ -386,6 +438,16 @@ void test_refuses_each_read_past_the_bytes() {
     elf::SectionHeader const symbols = section_at(far_name_image, 4);
     elf::Symbol const entry = far_name_image.symbol(symbols, elf::SymbolIndex{1}).expect("the table holds the entry");
     CRUCIBLE_FATAL_INVARIANT(!far_name_image.is_symbol_named(symbols, entry, "entry"));
+    CRUCIBLE_FATAL_INVARIANT(far_name_image.symbol_name(symbols, entry).is_none());
+
+    BuiltObject const other_relocations = build_object(Defect::relocation_entry_of_another_size);
+    elf::ElfImage const other_relocation_image = image_of(other_relocations);
+    CRUCIBLE_FATAL_INVARIANT(other_relocation_image.relocation_count(section_at(other_relocation_image, 8)) == 0);
+    CRUCIBLE_FATAL_INVARIANT(other_relocation_image.relocation(section_at(other_relocation_image, 8), 0).is_none());
+
+    BuiltObject const far_relocations = build_object(Defect::relocations_past_the_bytes);
+    elf::ElfImage const far_relocation_image = image_of(far_relocations);
+    CRUCIBLE_FATAL_INVARIANT(far_relocation_image.relocation(section_at(far_relocation_image, 8), 0).is_none());
     core::report(core::Sink::Out, "  test_refuses_each_read_past_the_bytes: PASSED\n");
 }
 
@@ -449,7 +511,13 @@ void test_reads_names_and_records_inside_the_bytes() {
         for (std::uint32_t place = 0; place < image.symbol_count(section); ++place) {
             core::Option<elf::Symbol> found = image.symbol(section, elf::SymbolIndex{place});
             if (found.is_none()) break;
-            values += image.is_symbol_named(section, std::move(found).expect("the symbol was read"), "entry") ? 1U : 0U;
+            elf::Symbol const symbol = std::move(found).expect("the symbol was read");
+            values += image.is_symbol_named(section, symbol, "entry") ? 1U : 0U;
+            values += image.symbol_name(section, symbol).is_some() ? 1U : 0U;
+        }
+        for (std::uint32_t place = 0; place < image.relocation_count(section); ++place) {
+            if (image.relocation(section, place).is_none()) break;
+            ++values;
         }
     }
     values += image.find_section(".absent").is_some() ? 1U : 0U;
@@ -485,6 +553,7 @@ void test_reads_damaged_objects() {
 int main() {
     test_reads_damaged_objects();
     test_reads_a_built_object();
+    test_reads_the_relocations();
     test_refuses_a_broken_header();
     test_refuses_each_read_past_the_bytes();
     test_reads_names_and_records_inside_the_bytes();

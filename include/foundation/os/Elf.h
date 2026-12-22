@@ -4,7 +4,8 @@
 // ABI, and the bounded reads of an image of them from a View of its bytes.
 //
 // The vDSO door (foundation/os/Vdso.h) reads the vDSO of the process with it,
-// and the tests of the BPF objects of the build read each object with it.
+// and the model of a BPF object (crucible/perf/detail/BpfModel.h) reads the
+// object with it.
 // Each read of a record checks its bounds against the View, so an image that
 // breaks a rule gives no value and reads no byte outside the View.  The
 // reader reads only ELF64 images of little-endian data, the data of each
@@ -27,6 +28,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -176,6 +178,13 @@ struct Symbol {
     std::uint64_t size = 0;
 };
 
+// A relocation with no addend of its own (Elf64_Rel): the offset in the
+// section that it changes, and the index of its symbol and its type in info.
+struct Relocation {
+    std::uint64_t offset = 0;
+    std::uint64_t info = 0;
+};
+
 // An entry of the dynamic section: a tag and its value (Elf64_Dyn).
 struct DynamicEntry {
     std::int64_t tag = 0;
@@ -207,6 +216,16 @@ struct VersionName {
 
 [[nodiscard]] constexpr bool has_binding(Symbol const& symbol, SymbolBinding binding) noexcept {
     return (symbol.info >> 4U) == std::to_underlying(binding);
+}
+
+// The index of the symbol of relocation, and its type, whose values the ABI
+// of the machine gives.
+[[nodiscard]] constexpr SymbolIndex symbol_of(Relocation const& relocation) noexcept {
+    return SymbolIndex{::foundation::core::wrapping_narrow<std::uint32_t>(relocation.info >> 32U)};
+}
+
+[[nodiscard]] constexpr std::uint32_t type_of(Relocation const& relocation) noexcept {
+    return ::foundation::core::wrapping_narrow<std::uint32_t>(relocation.info);
 }
 
 // True when the flags of section hold flag.
@@ -275,6 +294,19 @@ public:
     // name.
     [[nodiscard]] bool is_symbol_named(SectionHeader const& table, Symbol const& symbol,
                                        ::foundation::core::TextView name) const noexcept;
+
+    // The bytes of the name of symbol in the string table that table links,
+    // without its zero, or no value when that table holds no such name.  The
+    // bytes borrow the image.
+    [[nodiscard]] ::foundation::core::Option<::foundation::core::View<std::uint8_t const>>
+    symbol_name(SectionHeader const& table, Symbol const& symbol) const noexcept;
+
+    // The count of the relocations of section, and its relocation of index.  A
+    // section of another type, also one of relocations with addends, holds no
+    // such relocation.
+    [[nodiscard]] std::uint32_t relocation_count(SectionHeader const& section) const noexcept;
+    [[nodiscard]] ::foundation::core::Option<Relocation> relocation(SectionHeader const& section,
+                                                                    std::uint32_t index) const noexcept;
 
 private:
     ElfImage(::foundation::core::View<std::uint8_t const> bytes, FileHeader const& header) noexcept

@@ -108,4 +108,21 @@ bool ElfImage::is_symbol_named(SectionHeader const& table, Symbol const& symbol,
     return has_name_at(strings, symbol.name, name);
 }
 
+core::Option<core::View<std::uint8_t const>> ElfImage::symbol_name(SectionHeader const& table,
+                                                                   Symbol const& symbol) const noexcept {
+    CRUCIBLE_LET_ELSE(strings, strings_of(table.link), core::none);
+    return name_bytes_at(strings, symbol.name);
+}
+
+std::uint32_t ElfImage::relocation_count(SectionHeader const& section) const noexcept {
+    if (section.type != SectionType::relocations || section.entry_size != sizeof(Relocation)) return 0;
+    return core::narrow<std::uint32_t>(section.size / sizeof(Relocation)).value_or(0);
+}
+
+core::Option<Relocation> ElfImage::relocation(SectionHeader const& section, std::uint32_t index) const noexcept {
+    if (index >= relocation_count(section)) return core::none;
+    CRUCIBLE_LET_ELSE(entries, contents(section), core::none);
+    return read_record<Relocation>(entries, std::uint64_t{index} * sizeof(Relocation));
+}
+
 }  // namespace foundation::os::elf

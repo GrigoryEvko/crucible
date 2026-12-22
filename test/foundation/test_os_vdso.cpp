@@ -147,6 +147,9 @@ static_assert(__builtin_offsetof(elf::Symbol, section) == __builtin_offsetof(Elf
 static_assert(__builtin_offsetof(elf::Symbol, value) == __builtin_offsetof(Elf64_Sym, st_value));
 static_assert(__builtin_offsetof(elf::Symbol, size) == __builtin_offsetof(Elf64_Sym, st_size));
 
+static_assert(sizeof(elf::Relocation) == sizeof(Elf64_Rel));
+static_assert(__builtin_offsetof(elf::Relocation, info) == __builtin_offsetof(Elf64_Rel, r_info));
+
 static_assert(sizeof(elf::DynamicEntry) == sizeof(Elf64_Dyn));
 static_assert(sizeof(elf::VersionDefinition) == sizeof(Elf64_Verdef));
 static_assert(__builtin_offsetof(elf::VersionDefinition, index) == __builtin_offsetof(Elf64_Verdef, vd_ndx));
