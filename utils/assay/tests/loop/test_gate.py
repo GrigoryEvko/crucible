@@ -359,6 +359,12 @@ if words[0] == "check":
         sys.exit(1)
     if mode == "vessel-skip" and words[2] == "lifetime-twin":
         sys.exit(77)
+    if mode == "vessel-import" and words[2] == "artifact-symbols":
+        sys.exit(1)
+    if mode == "vessel-unread" and words[2] == "static-tls":
+        sys.exit(77)
+    if words[2] in ("artifact-symbols", "static-tls"):
+        sys.exit(0)
     if "--target" in words:
         sys.exit(0)
     if mode == "parse-falls":
@@ -3370,6 +3376,8 @@ def vessel_run_cases(expect: testing.Expect) -> None:
 # The planted registry with one plugin rule with no ledger, which the vessel step checks (the vessel).
 VESSEL_REGISTRY = REGISTRY + (
     "rule lifetime-twin engine=plugin scope=tracked ledger=none kinds=missing-mark doc=XVI | a borrow | mark it\n"
+    "rule artifact-symbols engine=elf scope=builddir ledger=count doc=XII | an import | call a door\n"
+    "rule static-tls engine=elf scope=builddir ledger=max limit=256 unit=bytes doc=XXII.R19 | a TLS block | cut it\n"
 )
 # The planted registry with a counted plugin rule of the vessel and a counted plugin rule that needs the target all.
 VESSEL_COUNTED_REGISTRY = VESSEL_REGISTRY + (
@@ -3413,6 +3421,12 @@ def vessel_rule_cases(expect: testing.Expect) -> None:
     expect(f"no rule is in both tuples of the vessel: {sorted(read & whole)}", not read & whole)
     unknown = sorted((read | whole) - counted.keys())
     expect(f"each rule of the two tuples of the vessel is a counted plugin rule: {unknown}", not unknown)
+    linked = {rule_id for rule_id, rule in registry.rules.items() if rule.engine == rule_registry.Engine.ELF}
+    decided = [*gate.VESSEL_LIBRARY_RULES, *gate.VESSEL_UNREAD_LIBRARY_RULES]
+    expect(
+        f"each rule of the engine elf has one decision for the vessel: {sorted(linked)} against {sorted(decided)}",
+        sorted(linked) == sorted(decided),
+    )
 
 
 def vessel_check_cases(expect: testing.Expect) -> None:
@@ -3496,6 +3510,20 @@ def vessel_check_cases(expect: testing.Expect) -> None:
             for problem in skipped.problems
         )
         label = f"a rule that reads no object of the vessel targets rejects the commit: {skipped.problems}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        imported, printed = checked("vessel-import")
+        holds = not imported.is_accepted and any(
+            problem.startswith("vessel: the rule artifact-symbols gives findings, see ")
+            for problem in imported.problems
+        )
+        label = f"an import of a vessel library with no row rejects the commit: {imported.problems}"
+        expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        unread, printed = checked("vessel-unread")
+        holds = not unread.is_accepted and any(
+            problem.startswith("vessel: the rule static-tls reads no library of the build")
+            for problem in unread.problems
+        )
+        label = f"a rule that reads no library of the vessel build rejects the commit: {unread.problems}"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 

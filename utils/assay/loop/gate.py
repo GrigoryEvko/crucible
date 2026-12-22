@@ -174,7 +174,13 @@ Vessel
          so a rule that reads no object of them did not check the vessel.
          The plant plant-vessel of utils/plants/lifetime-twin/ holds a
          finding at a path of vessel/torch
-      5. `ctest --label-regex` of VESSEL_LABEL, with the jobs of the lease.
+      5. `guard check --rule RULE --build-dir BUILD` of each rule of
+         VESSEL_LIBRARY_RULES (vessel_library_rules()).  Each one reads the
+         libraries of the build: the imports of the vessel library, the
+         dispatch library and the replay module, and their static TLS.  No
+         other configuration makes these three.  A finding is a problem, and
+         so is the exit 77, because the build made the libraries
+      6. `ctest --label-regex` of VESSEL_LABEL, with the jobs of the lease.
          Each red test runs one more time apart from the suite, as in step 3
          of the run of a configuration.  A disabled test, and a run in which
          no test runs, are problems too.  The fixtures with the label
@@ -1018,6 +1024,13 @@ VESSEL_COUNTED_RULES = (
 # gives errors that are no findings of the vessel.  Each counted plugin rule whose scope reaches VESSEL_PREFIX is in
 # one of the two tuples, and the test of the gate holds that.
 VESSEL_WHOLE_RULES = ("definition-home", "home", "must-consume", "syscalls")
+# The rules of the engine elf that the vessel step checks over its build (the vessel).  Each one reads the static
+# libraries of the root and the shared libraries, and the build of VESSEL_TARGETS makes each of them.
+VESSEL_LIBRARY_RULES = ("artifact-symbols", "static-tls")
+# The rules of the engine elf that the vessel step does not check.  artifacts reads the programs of the target all, and
+# codegen-shapes compiles the hot operations of the core headers, which hold no unit of the vessel.  Each rule of the
+# engine elf is in one of the two tuples, and the test of the gate holds that.
+VESSEL_UNREAD_LIBRARY_RULES = ("artifacts", "codegen-shapes")
 VESSEL_LABEL = "vessel"
 VESSEL_PREFIX = "vessel/"
 TORCH_VENVS = (".venv-torch", ".venv-torch-gen")
@@ -1609,6 +1622,21 @@ def vessel_rules(tree: Path) -> tuple[str, ...]:
         if rule.engine == rule_registry.Engine.PLUGIN
         and (rule.policy == rule_registry.Policy.NONE or rule_id in VESSEL_COUNTED_RULES)
     )
+
+
+def vessel_library_rules(tree: Path) -> tuple[str, ...]:
+    """Return the rules of VESSEL_LIBRARY_RULES that the registry of a tree holds, sorted (the vessel).
+
+    Raises:
+        GateError: If the registry does not read
+
+    Complexity: one read of the registry.
+    """
+    try:
+        registry = rule_registry.load(tree / rule_registry.REGISTRY_PATH)
+    except (OSError, ValueError) as problem:
+        raise GateError(f"the registry of {tree} does not read: {problem}") from None
+    return tuple(rule_id for rule_id in sorted(VESSEL_LIBRARY_RULES) if rule_id in registry.rules)
 
 
 def counted_rules(tree: Path) -> tuple[str, ...]:
@@ -3288,16 +3316,19 @@ class Step:
         share: heavy.Share,
         is_again: bool = False,
         targets: Sequence[str] = (),
+        must_apply: bool = False,
     ) -> list[str]:
         """Run `guard check --build-dir` of each rule on a build at the same time, and give a problem for each exit other
         than 0 or 77.
 
         With targets, each rule reads the objects of the targets in place of all (`guard check --target`), and the
         exit 77 is a problem too: the build made the targets, so a rule that does not apply reads no object of them.
+        With must_apply, the exit 77 is a problem with no targets too.
         """
         build = build_directory(self.gate.tree, configuration)
         target_words = [word for target in targets for word in ("--target", target)]
-        passed = (ExitCode.OK,) if targets else (ExitCode.OK, ExitCode.SKIPPED)
+        passed = (ExitCode.OK,) if targets or must_apply else (ExitCode.OK, ExitCode.SKIPPED)
+        subject = f"object of {' and '.join(targets)}" if targets else "library of the build"
 
         def check_one(rule: str) -> str | None:
             """Run the check of one rule, and give its problem or None."""
@@ -3308,8 +3339,8 @@ class Step:
                 return None
             if status == ExitCode.SKIPPED:
                 return (
-                    f"{configuration.name}: the rule {rule} reads no object of {' and '.join(targets)}, so the gate "
-                    f"cannot check the build, see {self.gate.logs / log}"
+                    f"{configuration.name}: the rule {rule} reads no {subject}, so the gate cannot check the build, "
+                    f"see {self.gate.logs / log}"
                 )
             return self.fixed_problem(
                 f"{configuration.name}: the rule {rule} gives findings, see {self.gate.logs / log}", log, status
@@ -3892,6 +3923,8 @@ class Step:
             problem = f"{configuration.name}: the build of {targets} gives an error, see {logs / log}"
             return [self.fixed_problem(problem, log, status)], (), ()
         checked = self.checked(configuration, vessel_rules(self.gate.tree), share, is_again, VESSEL_TARGETS)
+        libraries = vessel_library_rules(self.gate.tree)
+        checked += self.checked(configuration, libraries, share, is_again, must_apply=True)
         if checked:
             return checked, (), ()
         if is_read_by_vessel(self.candidate.built):
