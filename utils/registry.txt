@@ -102,6 +102,7 @@ path test/foundation/check_memory_mutants.py | a test that plants one defect at 
 path test/harness/check_output.py | a test of three C++ probes of the product, as a C++ test executable is.  It is outside the utils system
 path test/host_calibrate/check_one_core.py | a test of the calibration of the host profile on one CPU, as on a claim of one core, as a C++ test executable is.  It is outside the utils system
 path test/lowering/check_lowering.py | a test of the calls that the doors of the base take at each level of x86-64 and on aarch64, as a C++ test executable is.  It is outside the utils system
+path test/model/check_model_mutants.py | a run that plants one defect at a time in a copy of the model checker, which a model test must refuse.  A person runs it after a change of the checker.  It is outside the utils system
 path test/order_proof/instruction_table.py | the writer of the instruction table of a library of kernels, a step of the build of the model form of the check of the order, with its self-test.  It is outside the utils system
 path test/order_proof/prove_order.py | a test of the order of the float operations of the kernels in the model of x86-64, as a C++ test executable is.  It keeps the result of a proof while no input of it changes.  It is outside the utils system
 path test/shape/check_alloc_loops.py | a test of the loops of one block of the refill and the flush of the allocator, as a C++ test executable is.  It is outside the utils system

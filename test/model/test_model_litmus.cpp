@@ -9,6 +9,16 @@
 //
 // The one difference from C++20 is load buffering (test/model/Memory.h).  Its
 // program states the set of the checker, and the outcome that is missing.
+//
+// The run with planted defects
+//   A checker that loses an execution keeps each test green, and the test then proves
+//   less.  So a person who changes the checker runs
+//
+//     python3 utils/bin/loop heavy -j 8 -- python3 test/model/check_model_mutants.py build-tsan .
+//
+//   after a build of the preset tsan.  The script plants one defect at a time in a copy
+//   of the checker, and at least one test of this directory must fail for each defect.
+//   It takes about a minute, and no preset runs it.
 
 #include "Litmus.h"
 #include "Runtime.h"
