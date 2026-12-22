@@ -392,3 +392,10 @@ exit stored_results pass
 compile siblings src/siblings.cpp
 flag siblings -freflection
 exit siblings pass
+
+# The unit cures holds each form that a note of the kinds stale-borrow, stored-borrow,
+# sibling-borrow and two-names tells a person to write.  A comment before each form
+# quotes its note.  A form that gets a finding makes the note wrong.
+compile cures src/cures.cpp
+flag cures -freflection
+exit cures pass

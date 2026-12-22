@@ -2432,6 +2432,10 @@ bool outlives_static_place(tree origin, tree place) {
         && (!DECL_THREAD_LOCAL_P(origin) || DECL_THREAD_LOCAL_P(place));
 }
 
+// The places of the findings whose store is a call that gives a borrow to an object
+// (the stores into a holder), so the notes of the error tell why the call counts.
+std::unordered_set<location_t> call_stores;
+
 // Gives the line stored-borrow for each store of STORES whose value has an
 // origin that can end before the object of the store (the stores): an origin
 // that ends with the frame, and for an object of static or thread storage each
@@ -2465,6 +2469,9 @@ void check_stores(OriginWalk& origins, const std::vector<Store>& stores, tree fu
             if (place.file != nullptr) {
                 add_finding(Kind::stored_borrow, nullptr, place,
                             "borrow of " + object_text(origin) + " into " + place_text(store.place));
+                if (store.holder_index >= 0) {
+                    call_stores.insert(place.spelling);
+                }
             }
             break;
         }
@@ -2844,7 +2851,16 @@ void report_view_escape(const Finding& finding) {
             inform(finding.spelling, "a View, a Ref and an address own nothing, so a later read of the store reads "
                                      "the dead stack frame of the call");
             inform(finding.spelling, "store a value that owns its storage, or a borrow of an object that outlives the "
-                                     "store, such as an object of the caller or a member that the object holds");
+                                     "store, such as an object of the caller behind a parameter that "
+                                     "%<CRUCIBLE_LIFETIMEBOUND%> marks");
+            if (call_stores.count(finding.spelling) != 0) {
+                inform(
+                    finding.spelling,
+                    "the call counts as a store, because the object can keep a value of this type, in a member or in "
+                    "a list that it holds, or because %<CRUCIBLE_LIFETIMEBOUND%> marks the parameter.  When the "
+                    "callee keeps nothing, declare the member function const, or take the object by a reference to "
+                    "const");
+            }
         }
         inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
         inform(finding.spelling, "a run-time test of a stored borrow takes a route that the plugin does not see by "

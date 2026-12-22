@@ -90,4 +90,7 @@ error owners src/owners.cpp:107 | this call gives one object to two parameters: 
 error owners src/owners.cpp:112 | this call gives one object to two parameters: argument 0 and argument 1 of planted::pass_on name shelf, an owner planted::Shelf
 error owners src/owners.cpp:118 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_through_holders name table, an owner planted::Table
 error owners src/owners.cpp:134 | this use reads a borrow of rows.items in row after a call of planted::Rows::push with rows
+text owners | the argument 0 is the object of the member function
+text owners | with one object for the two, this line of the callee can give back the storage of a borrow that it took before
 text owners | the callee reads a borrow here after it can end the borrowed object under the other name
+text owners | give the callee two different objects.  Or change the callee: let it read the borrow before the line that ends the object

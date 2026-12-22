@@ -82,17 +82,20 @@ MESSAGES = {
     ),
     "stale-borrow": (
         "a use reads a borrow of an object that ended ({entity}), so it reads dead storage.  Take the borrow again "
-        "after the change, or change the owner after the last use of the borrow, or assign an empty value to the "
-        "holder of the borrow before the end of its object"
+        "after the change, or change the owner after the last use of the borrow.  When an object keeps the borrow in "
+        "a member, assign an empty value to the whole object, or use a new object, before it takes the next borrow"
     ),
     "two-names": (
         "a call gives one linear object, one unique borrow or one owner to two parameters ({entity}), so the callee "
-        "can write, move or end it under one name and then use it under the other name.  Give the object once"
+        "can write, move or end it under one name and then use it under the other name.  Give the object once, or let "
+        "the callee read each borrow of an owner before the line that ends it"
     ),
     "sibling-borrow": (
         "a store keeps a borrow of one member of an object in a different member of it ({entity}), so a later read of "
-        "the borrow can read an ended object.  Hold the two in a Paired of foundation/core/Paired.h, or take the "
-        "borrow again at each use, or let no code replace the owner and move the object, and declare the owner first"
+        "the borrow can read an ended object.  When a line can assign the owner, hold the two in a Paired of "
+        "foundation/core/Paired.h, or take the borrow again at each use, or make the owner const.  When the owner "
+        "ends first, declare it before the member that borrows.  When the object can move, delete its copy and its "
+        "move, and hold it in a Box when it must go to a new owner"
     ),
     "number-borrow": (
         "a borrow class names no object by a pointer ({entity}), so no end of an owner can reach its loans.  A class "

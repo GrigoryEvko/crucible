@@ -108,6 +108,7 @@ error holders src/holders.cpp:23 | this function stores a borrow of the local li
 error holders src/holders.cpp:38 | this function stores a borrow of the local number into the object of the member function, and the borrowed object can end before the object that keeps the borrow
 error holders src/holders.cpp:58 | this function stores a borrow of the local list into the parameter registry, and the borrowed object can end before the object that keeps the borrow
 error holders src/holders.cpp:63 | this function stores a borrow of the local list into the parameter library, and the borrowed object can end before the object that keeps the borrow
+text holders | the call counts as a store, because the object can keep a value of this type
 
 # A closure stores a borrow of its own parameter by value or of its own local
 # into an object of its caller that it captures by reference: an arm of an

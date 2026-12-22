@@ -231,6 +231,9 @@
 //     clear() keeps its loans, and so does a local whose part the call takes
 //     (fail closed).  The units empties of the plant plant-stale-borrows and of
 //     the control control-live-borrows pin these forms.
+//     The borrow checker of Rust draws the same line.  It accepts a new value of the
+//     whole holder before the next store, and a new value of a local slice.  It refuses a
+//     second keep(block) and a second assignment of one member after block changed.
 //
 // Verified mark
 //     A callee with no body in the unit stores a borrow only of a parameter that
@@ -1058,6 +1061,7 @@ struct StaleUse {
     bool is_receiver = false;  // the lent object is the object of a member function
     Taking lender;  // the parameter that gets the lent object
     StoreCall store;  // the call that stores the borrow in the holder, when the loan has one (the stores)
+    location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
 };
 
 // A call whose two arguments name one object (the two names).
@@ -1080,6 +1084,7 @@ struct AliasCall {
     unsigned caller = 0;  // the body and its two parameters, or none for one object
     int caller_first = -1;
     int caller_second = -1;
+    bool has_object = false;  // the callee is a member function, so the argument 0 is its object
     std::string entity;
 };
 
@@ -1093,6 +1098,16 @@ struct SiblingBorrow {
     // member of its source, or 0.  The store is a finding only when the unit stores a
     // borrow of the own bytes of an object in that member (own_borrow_members).
     unsigned copied_member = 0;
+    std::string reason;  // why the store is wrong, and what to write in its place
+    std::string cure;
+};
+
+// The way in which a borrowed member ends or stays behind (sibling_end), with the texts
+// for a person who reads the error.  An empty text is no finding.
+struct SiblingEnd {
+    std::string text;
+    std::string reason;
+    std::string cure;
 };
 
 // One event that can leave an object moved from (the moves): a move constructor
@@ -1214,9 +1229,30 @@ std::unordered_map<unsigned, TypeSet> taken_owners;
 // The end of the borrow of each finding, by the place of its use.
 std::unordered_map<location_t, location_t> end_locations;
 
-// The read in the body of the callee, for each call that gives one object with an owner
-// to two parameters, by the place of the call (one owner for two parameters).
-std::unordered_map<location_t, location_t> alias_reads;
+// The call that keeps the borrow of each finding in the object that the use reads, by
+// the place of the use.
+std::unordered_map<location_t, location_t> store_locations;
+
+// The two lines of the callee for a call that gives one object with an owner to two
+// parameters: the line that can end the object, and the line that reads the borrow after
+// it.  HAS_OBJECT tells that the callee is a member function, so its argument 0 is the
+// object (one owner for two parameters).
+struct AliasLines {
+    location_t end = UNKNOWN_LOCATION;
+    location_t read = UNKNOWN_LOCATION;
+    bool has_object = false;
+};
+
+// The place and the entity of a finding.  One place can have two findings, such as a call
+// with two pairs of arguments, or a store in two instances of a template.
+using FindingKey = std::pair<location_t, std::string>;
+
+// The lines of each such finding.
+std::map<FindingKey, AliasLines> alias_lines;
+
+// Why the store of each finding of the kind sibling-borrow is wrong, and what to write in
+// its place.
+std::map<FindingKey, std::pair<std::string, std::string>> sibling_texts;
 
 // The places of the uses that read an object after an unbind, so the notes of the
 // error name the unbind and no move (the unbinds).
@@ -1278,6 +1314,7 @@ struct Loan {
     TypeSet targets;
     TypeSet types;  // each type that the borrow names, or none for the whole object (route.cpp, the targets)
     StoreCall store;  // the call that stores the borrow in the local that holds the loan (the stores)
+    location_t stored_at = UNKNOWN_LOCATION;  // the place of that call, for the text
 
     auto key(location_t location) const {
         return std::make_tuple(place, named, static_cast<int>(source), is_unique, is_erased, is_moved, is_class_borrow,
@@ -3167,11 +3204,19 @@ private:
     // TARGET keeps the loan, or no text (the borrow of a sibling).  MEMBER is the
     // member of the object of LOAN that TARGET does not share, or kNoPlace when LOAN
     // names an object that holds TARGET.
-    std::string sibling_end(const Loan& loan, int member, int target) {
+    SiblingEnd sibling_end(const Loan& loan, int member, int target) {
+        std::string const kept = places_.text(target);
         if (member != kNoPlace) {
             int const replaced = replaceable_part(loan, member);
             if (replaced != kNoPlace) {
-                return "an assignment of " + places_.text(replaced) + " ends the borrow";
+                std::string const owner = places_.text(replaced);
+                return SiblingEnd{"an assignment of " + owner + " ends the borrow",
+                                  "this line is correct today, but any later line that assigns " + owner
+                                      + " gives its storage back, and " + kept
+                                      + " then names freed storage with no error",
+                                  "hold the two in a Paired of foundation/core/Paired.h.  Or keep no borrow in " + kept
+                                      + ", and take it from " + owner + " at each use.  Or make " + owner
+                                      + " const, so that no line can assign it"};
             }
             tree const type = places_.type(member);
             End by_assignment = make_end(EndKind::assignment, member);
@@ -3182,16 +3227,28 @@ private:
             if (keeper != kNoPlace && places_.kind(keeper) == StepKind::field && has_end(places_.type(keeper))
                 && (is_ended || ends_loan(loan, member, by_scope, type))
                 && ends_after(places_.decl(keeper), places_.decl(member))) {
-                return places_.text(member) + " ends before " + places_.text(keeper) + ", whose end runs code";
+                std::string const first = places_.text(member);
+                std::string const last = places_.text(keeper);
+                return SiblingEnd{
+                    first + " ends before " + last + ", whose end runs code",
+                    "the members of an object end from the last one to the first one, so the destructor of " + last
+                        + " can read " + first + " after its end",
+                    "declare " + first + " before " + last + ", so that it ends after it"};
             }
         }
         int const holder = member != kNoPlace ? places_.parent(member) : loan.place;
         tree const object = element_class(places_.type(holder));
         if (object != NULL_TREE && CLASS_TYPE_P(object) && !is_closure_type(object) && names_own_bytes(holder, loan)
             && can_move_bytes(object, true)) {
-            return "a copy or a move of " + type_text(object) + " leaves the borrow with the old object";
+            std::string const type = type_text(object);
+            return SiblingEnd{"a copy or a move of " + type + " leaves the borrow with the old object",
+                              "the compiler writes the copy or the move of " + type + ", and it copies the address in "
+                                  + kept + ", so the new object reads a member of the old one",
+                              "delete the copy and the move of " + type
+                                  + ".  When the object must go to a new owner, hold it in a Box and move the Box, so "
+                                    "that the object stays in one place"};
         }
-        return std::string();
+        return SiblingEnd{};
     }
 
     // The object at TARGET, which is of the caller, keeps a value with the loans
@@ -3216,13 +3273,13 @@ private:
             if (places_.kind(target) == StepKind::field && names_own_bytes(holder, loan)) {
                 own_borrow_members.insert(DECL_UID(places_.decl(target)));
             }
-            std::string const end = sibling_end(loan, member, target);
-            if (!end.empty()) {
+            SiblingEnd end = sibling_end(loan, member, target);
+            if (!end.text.empty()) {
                 reading_.sibling_borrows.push_back(
                     SiblingBorrow{location_,
                                   "borrow of " + places_.text(member != kNoPlace ? member : loan.place) + " in "
-                                      + places_.text(target) + ": " + end,
-                                  call});
+                                      + places_.text(target) + ": " + end.text,
+                                  call, 0, std::move(end.reason), std::move(end.cure)});
                 return;
             }
         }
@@ -3248,7 +3305,12 @@ private:
         }
         std::string const text = "borrow of an old object in " + places_.text(target) + ": " + places_.text(source)
                                + " names the bytes of its own object";
-        reading_.sibling_borrows.push_back(SiblingBorrow{location_, text, StoreCall{}, DECL_UID(places_.decl(target))});
+        std::string const reason = "a constructor of the class stores a borrow of its own object in "
+                                 + places_.text(target) + ", so this copy of it names the old object";
+        std::string const cure = "delete this copy or move.  When the object must go to a new owner, hold it in a Box "
+                                 "and move the Box, so that the object stays in one place";
+        reading_.sibling_borrows.push_back(
+            SiblingBorrow{location_, text, StoreCall{}, DECL_UID(places_.decl(target)), reason, cure});
     }
 
     // The effect on the parameter HOLDER keeps each step of STEPS that stores a
@@ -3943,6 +4005,7 @@ private:
         use.location = location_;
         use.borrow = "borrow of " + places_.text(loans_[loan].named) + " in " + name;
         use.store = loans_[loan].store;
+        use.stored_at = loans_[loan].stored_at;
         for (int index : ends) {
             const End& end = ends_[index];
             JudgedEnd judged{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only};
@@ -6030,6 +6093,7 @@ private:
                 made.callee = DECL_UID(callee);
                 made.first = static_cast<int>(first);
                 made.second = static_cast<int>(second);
+                made.has_object = DECL_LANG_SPECIFIC(callee) != nullptr && DECL_OBJECT_MEMBER_FUNCTION_P(callee);
                 int const caller_first = holder_parameter(one);
                 int const caller_second = holder_parameter(other);
                 if (places_.overlaps(one, other)) {
@@ -6761,6 +6825,7 @@ private:
             Loan stored = loans_[loan];
             if (stored.store.source < 0) {
                 stored.store = call;
+                stored.stored_at = location_;
             }
             add_index(made, add_derived_loan(std::move(stored), loan));
         }
@@ -7987,11 +8052,11 @@ constexpr std::size_t kFactFields = 8;
 // parameters on, and adds a finding for each call that gives one object to the two
 // parameters of a fact (one owner for two parameters).  Complexity: the facts times the
 // calls, for each step of a pair through a body.
-void judge_alias_calls(std::map<AliasPair, location_t>& facts) {
-    std::vector<std::pair<AliasPair, location_t>> work(facts.begin(), facts.end());
-    std::map<std::pair<location_t, std::string>, location_t> found;
+void judge_alias_calls(std::map<AliasPair, AliasLines>& facts) {
+    std::vector<std::pair<AliasPair, AliasLines>> work(facts.begin(), facts.end());
+    std::map<std::pair<location_t, std::string>, AliasLines> found;
     while (!work.empty()) {
-        auto const [fact, read] = std::move(work.back());
+        auto const [fact, lines] = std::move(work.back());
         work.pop_back();
         for (const AliasCall& call : alias_calls) {
             AliasPair pair = pair_of_call(fact, call);
@@ -8000,19 +8065,20 @@ void judge_alias_calls(std::map<AliasPair, location_t>& facts) {
             }
             if (call.caller == 0) {
                 if (pair.writer_path == pair.reader_path) {
-                    found.emplace(std::make_pair(call.location, call.entity), read);
+                    found.emplace(std::make_pair(call.location, call.entity),
+                                  AliasLines{lines.end, lines.read, call.has_object});
                 }
             } else if (pair.writer_path.size() <= kFactFields && pair.reader_path.size() <= kFactFields
-                       && facts.emplace(pair, read).second) {
-                work.emplace_back(std::move(pair), read);
+                       && facts.emplace(pair, lines).second) {
+                work.emplace_back(std::move(pair), lines);
             }
         }
     }
-    for (const auto& [call, read] : found) {
+    for (const auto& [call, lines] : found) {
         Place const place = place_of(call.first, Scope::quarantine);
         if (place.file != nullptr) {
             add_finding(Kind::two_names, nullptr, place, call.second);
-            alias_reads.emplace(place.spelling, read);
+            alias_lines.emplace(FindingKey{place.spelling, call.second}, lines);
         }
     }
     alias_calls.clear();
@@ -8030,7 +8096,7 @@ void finish_live_borrows() {
     // A use through a capture comes after each other use, so a finding of a
     // different form at the same place keeps its text.  A plain borrow beside a
     // writer keeps its place in the first pass.
-    std::map<AliasPair, location_t> alias_facts;
+    std::map<AliasPair, AliasLines> alias_facts;
     for (bool const is_through_pass : {false, true}) {
         for (const StaleUse& use : stale_uses) {
             bool const is_late = use.is_through && !use.is_plain;
@@ -8046,7 +8112,7 @@ void finish_live_borrows() {
             // body, and a call that gives the two names is the finding.
             if (use.alias.function != 0) {
                 if (!judged_text(use.ends.front()).empty()) {
-                    alias_facts.emplace(use.alias, use.location);
+                    alias_facts.emplace(use.alias, AliasLines{use.ends.front().location, use.location, false});
                 }
                 continue;
             }
@@ -8058,6 +8124,9 @@ void finish_live_borrows() {
                 if (!text.empty()) {
                     add_finding(Kind::stale_borrow, nullptr, place, use.borrow + " after " + text);
                     end_locations.emplace(place.spelling, end.location);
+                    if (use.stored_at != UNKNOWN_LOCATION) {
+                        store_locations.emplace(place.spelling, use.stored_at);
+                    }
                     break;
                 }
             }
@@ -8071,6 +8140,7 @@ void finish_live_borrows() {
         bool const is_borrow = store.copied_member == 0 || own_borrow_members.count(store.copied_member) != 0;
         if (place.file != nullptr && is_stored && is_borrow) {
             add_finding(Kind::sibling_borrow, nullptr, place, store.entity);
+            sibling_texts.emplace(FindingKey{place.spelling, store.entity}, std::make_pair(store.reason, store.cure));
         }
     }
     check_hidden_moves();
@@ -8112,13 +8182,20 @@ void report_hidden_move(const Finding& finding) {
 
 void report_stale_borrow(const Finding& finding) {
     error_at(finding.spelling, "this use reads a %s", finding.entity.c_str());
+    auto const store = store_locations.find(finding.spelling);
+    if (store != store_locations.end()) {
+        inform(store->second, "this call keeps the borrow in the object that the use reads later");
+    }
     auto end = end_locations.find(finding.spelling);
     if (end != end_locations.end()) {
         inform(end->second, "the borrowed object can end here, so the use reads dead storage");
     }
     inform(finding.spelling, "take the borrow again after the change, or change the owner after the last use of the "
-                             "borrow, or assign an empty value to the holder of the borrow before the end of its "
-                             "object");
+                             "borrow");
+    inform(finding.spelling,
+           "an object that keeps a borrow in a member counts as a holder of each borrow that it got.  So assign an "
+           "empty value to the whole object, or use a new object, before it takes the next borrow and before the "
+           "borrowed object ends");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
     inform(finding.spelling, "a run-time test of a stale borrow takes a route that the plugin does not see by design, "
                              "such as a number word");
@@ -8126,11 +8203,17 @@ void report_stale_borrow(const Finding& finding) {
 
 void report_two_names(const Finding& finding) {
     error_at(finding.spelling, "this call gives one object to two parameters: %s", finding.entity.c_str());
-    auto const read = alias_reads.find(finding.spelling);
-    if (read != alias_reads.end()) {
-        inform(read->second, "the callee reads a borrow here after it can end the borrowed object under the other name");
-        inform(finding.spelling, "give the callee two objects, or let its body read the borrow before the end or take "
-                                 "the borrow again after it");
+    auto const lines = alias_lines.find(FindingKey{finding.spelling, finding.entity});
+    if (lines != alias_lines.end()) {
+        if (lines->second.has_object) {
+            inform(finding.spelling, "the argument 0 is the object of the member function");
+        }
+        inform(lines->second.end, "with one object for the two, this line of the callee can give back the storage of a "
+                                  "borrow that it took before");
+        inform(lines->second.read,
+               "the callee reads a borrow here after it can end the borrowed object under the other name");
+        inform(finding.spelling, "give the callee two different objects.  Or change the callee: let it read the borrow "
+                                 "before the line that ends the object, or take the borrow again after that line");
         inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
         return;
     }
@@ -8142,11 +8225,11 @@ void report_two_names(const Finding& finding) {
 
 void report_sibling_borrow(const Finding& finding) {
     error_at(finding.spelling, "this store keeps a %s", finding.entity.c_str());
-    inform(finding.spelling, "no type of the two members tells that they belong together, so a later read of the "
-                             "borrow can read an ended object");
-    inform(finding.spelling, "hold the two in a Paired of foundation/core/Paired.h, which ends the borrow before its "
-                             "owner, or take the borrow again at each use, or let no code replace the owner and move "
-                             "the object, and declare the owner first");
+    auto const texts = sibling_texts.find(FindingKey{finding.spelling, finding.entity});
+    if (texts != sibling_texts.end()) {
+        inform(finding.spelling, "%s", texts->second.first.c_str());
+        inform(finding.spelling, "%s", texts->second.second.c_str());
+    }
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 

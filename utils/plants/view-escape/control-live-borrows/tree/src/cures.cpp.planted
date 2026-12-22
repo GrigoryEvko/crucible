@@ -1,0 +1,261 @@
+// Each form that a note of the kinds stale-borrow, stored-borrow, sibling-borrow and
+// two-names tells a person to write.  Each one compiles with no finding.  A change of a
+// note changes its form here.
+#include <fixy/Core.h>
+#include <foundation/core/Paired.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+using ::foundation::effects::Alloc;
+using Rows = ::fixy::HeapArray<int>;
+using RowsView = ::fixy::View<int const>;
+
+class Block {
+public:
+    explicit Block(Rows rows) noexcept : rows_{std::move(rows)} {}
+    RowsView rows() const& noexcept { return rows_.view(); }
+    void rows() const&& = delete("the rows end with the block");
+
+private:
+    Rows rows_;
+};
+
+class Keeper {
+public:
+    void keep(Block const& block) noexcept { kept_ = block.rows(); }
+    unsigned long count() const noexcept { return kept_.size(); }
+
+private:
+    RowsView kept_{};
+};
+
+// stale-borrow: "take the borrow again after the change".
+unsigned long take_the_borrow_again(Block block, Block next) noexcept {
+    RowsView rows = block.rows();
+    unsigned long const before = rows.size();
+    block = std::move(next);
+    rows = block.rows();
+    return before + rows.size();
+}
+
+// stale-borrow: "change the owner after the last use of the borrow".
+unsigned long change_the_owner_last(Block block, Block next) noexcept {
+    Keeper keeper{};
+    keeper.keep(block);
+    unsigned long const count = keeper.count();
+    block = std::move(next);
+    return count;
+}
+
+// stale-borrow: "assign an empty value to the whole object ... before it takes the next
+// borrow".
+unsigned long empty_the_keeper(Block block, Block next) noexcept {
+    Keeper keeper{};
+    keeper.keep(block);
+    unsigned long const before = keeper.count();
+    block = std::move(next);
+    keeper = Keeper{};
+    keeper.keep(block);
+    return before + keeper.count();
+}
+
+// stale-borrow: "assign an empty value to the whole object ... before the borrowed object
+// ends".
+unsigned long empty_the_keeper_before_the_end(Rows rows) noexcept {
+    Keeper keeper{};
+    unsigned long count = 0;
+    {
+        Block const block{std::move(rows)};
+        keeper.keep(block);
+        count = keeper.count();
+        keeper = Keeper{};
+    }
+    return count + keeper.count();
+}
+
+// stale-borrow: "or use a new object".
+unsigned long use_a_new_keeper(Block block, Block next) noexcept {
+    Keeper keeper{};
+    keeper.keep(block);
+    unsigned long const before = keeper.count();
+    block = std::move(next);
+    Keeper other{};
+    other.keep(block);
+    return before + other.count();
+}
+
+class Registry {
+public:
+    void add(Alloc alloc, RowsView rows) noexcept { runs_.append(alloc, rows); }
+    unsigned long measure(RowsView rows) const noexcept { return runs_.size() + rows.size(); }
+
+private:
+    ::fixy::SegmentList<RowsView> runs_{};
+};
+
+class OwningRegistry {
+public:
+    void add(Alloc alloc, Rows rows) noexcept { runs_.append(alloc, std::move(rows)); }
+
+private:
+    ::fixy::SegmentList<Rows> runs_{};
+};
+
+// stored-borrow: "store a value that owns its storage".
+void store_an_owner(Alloc alloc, OwningRegistry& registry, Rows rows) noexcept { registry.add(alloc, std::move(rows)); }
+
+// stored-borrow: "a borrow of an object that outlives the store, such as an object of the
+// caller behind a parameter that CRUCIBLE_LIFETIMEBOUND marks".
+void store_a_borrow_of_the_caller(Alloc alloc, Registry& registry, RowsView rows CRUCIBLE_LIFETIMEBOUND) noexcept {
+    registry.add(alloc, rows);
+}
+
+// stored-borrow: "declare the member function const".
+unsigned long call_a_const_member(Registry& registry, Rows rows) noexcept { return registry.measure(rows.view()); }
+
+// stored-borrow: "take the object by a reference to const".
+unsigned long measure_beside(Registry const& registry, RowsView rows) noexcept { return registry.measure(rows); }
+unsigned long call_with_a_const_object(Registry& registry, Rows rows) noexcept {
+    return measure_beside(registry, rows.view());
+}
+
+// sibling-borrow, an assignment: "hold the two in a Paired".
+class InAPair {
+public:
+    void take(Rows rows) noexcept {
+        pair_.replace(
+            std::move(rows), RowsView{}, [](int const& value) noexcept -> int { return value; },
+            [](RowsView storage, auto) noexcept -> RowsView { return storage; });
+    }
+    unsigned long count() const noexcept { return pair_.peek().size(); }
+
+private:
+    ::foundation::core::Paired<Rows, RowsView> pair_{};
+};
+
+// sibling-borrow, an assignment: "keep no borrow ..., and take it from ... at each use".
+class TakesItAtEachUse {
+public:
+    explicit TakesItAtEachUse(Rows rows) noexcept : rows_{std::move(rows)} {}
+    void replace(Rows rows) noexcept { rows_ = std::move(rows); }
+    unsigned long count() const noexcept { return rows_.view().size(); }
+
+private:
+    Rows rows_;
+};
+
+// sibling-borrow, an assignment: "make ... const, so that no line can assign it".
+class ConstOwner {
+public:
+    explicit ConstOwner(Rows rows) noexcept : rows_{std::move(rows)}, first_{rows_.view()} {}
+    unsigned long count() const noexcept { return first_.size(); }
+
+private:
+    Rows const rows_;
+    RowsView first_;
+};
+
+struct State {
+    Rows rows{};
+};
+
+// A reader whose end reads the state.
+struct ClosingReader {
+    explicit ClosingReader(State const& state) noexcept : named{::fixy::erase_brand(::fixy::to(state))} {}
+    ClosingReader(ClosingReader const&) = delete("one reader for each state");
+    ClosingReader& operator=(ClosingReader const&) = delete("one reader for each state");
+    ~ClosingReader() { static_cast<void>(named->rows.view().size()); }
+    ::fixy::Ref<State const> named;
+};
+
+struct Reader {
+    explicit Reader(State const& state) noexcept : named{::fixy::erase_brand(::fixy::to(state))} {}
+    ::fixy::Ref<State const> named;
+};
+
+// sibling-borrow, the order of the members: "declare ... before ..., so that it ends after
+// it".
+class StateFirst {
+public:
+    StateFirst() noexcept : reader_{state_} {}
+    StateFirst(StateFirst const&) = delete("the reader names a member");
+    StateFirst& operator=(StateFirst const&) = delete("the reader names a member");
+    unsigned long count() const noexcept { return reader_.named->rows.view().size(); }
+
+private:
+    State state_{};
+    ClosingReader reader_;
+};
+
+// sibling-borrow, a copy or a move of the compiler or of the class: "delete the copy and
+// the move of ...".
+class StaysInPlace {
+public:
+    explicit StaysInPlace(Rows rows) noexcept : state_{std::move(rows)}, reader_{state_} {}
+    StaysInPlace(StaysInPlace const&) = delete("the reader names a member");
+    StaysInPlace& operator=(StaysInPlace const&) = delete("the reader names a member");
+    unsigned long count() const noexcept { return reader_.named->rows.view().size(); }
+
+private:
+    State state_;
+    Reader reader_;
+};
+
+// sibling-borrow, a copy or a move: "hold it in a Box and move the Box, so that the object
+// stays in one place".
+unsigned long move_the_box(Alloc alloc, Rows rows) noexcept {
+    ::fixy::Box<StaysInPlace> box = ::fixy::mint_box<StaysInPlace>(alloc, std::move(rows));
+    ::fixy::Box<StaysInPlace> const moved = std::move(box);
+    return moved->count();
+}
+
+unsigned long use_each_object(Rows first, Rows second, Rows third, Rows fourth) noexcept {
+    InAPair pair{};
+    pair.take(std::move(first));
+    TakesItAtEachUse at_each_use{std::move(second)};
+    at_each_use.replace(Rows{});
+    ConstOwner const owner{std::move(third)};
+    StateFirst const state_first{};
+    StaysInPlace const in_place{std::move(fourth)};
+    return pair.count() + at_each_use.count() + owner.count() + state_first.count() + in_place.count();
+}
+
+struct Document {
+    Rows name{};
+    unsigned long length = 0;
+    void rename(Rows const& letters, Rows storage) noexcept {
+        RowsView const source = letters.view();
+        name = std::move(storage);
+        length = source.size();
+    }
+    void rename_with_the_read_first(Rows const& letters, Rows storage) noexcept {
+        RowsView const source = letters.view();
+        length = source.size();
+        name = std::move(storage);
+    }
+    void rename_with_the_borrow_again(Rows const& letters, Rows storage) noexcept {
+        unsigned long const before = letters.view().size();
+        name = std::move(storage);
+        length = before + letters.view().size();
+    }
+};
+
+// two-names: "give the callee two different objects".
+void rename_by_another(Document& document, Document const& other, Rows storage) noexcept {
+    document.rename(other.name, std::move(storage));
+}
+
+// two-names: "let it read the borrow before the line that ends the object".
+void rename_and_read_first(Document& document, Rows storage) noexcept {
+    document.rename_with_the_read_first(document.name, std::move(storage));
+}
+
+// two-names: "or take the borrow again after that line".
+void rename_and_take_again(Document& document, Rows storage) noexcept {
+    document.rename_with_the_borrow_again(document.name, std::move(storage));
+}
+
+}  // namespace planted
