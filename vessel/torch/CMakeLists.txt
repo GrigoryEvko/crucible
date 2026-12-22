@@ -318,7 +318,11 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         # An extension module takes the symbols of CPython from the
         # interpreter that imports it, so its link leaves them undefined: the
         # dialect gives a MODULE_LIBRARY no -z defs.
+        # The module links the dispatch library, which holds the allocator and
+        # the start hook of the base, so the module holds no part of the two
+        # (cmake/HeapDoor.cmake).
         set_target_properties(crucible_replay PROPERTIES
+            CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY TRUE
             PREFIX ""
             OUTPUT_NAME "_crucible_replay"
             SUFFIX "${_crucible_module_suffix}"

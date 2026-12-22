@@ -26,6 +26,15 @@
 # member Heap.cpp from the archive of foundation.  A link that also holds a
 # body of the other arm then has each function of the door two times, and the
 # linker refuses it.  A rename of the symbol fails each link too.
+#
+# The need also puts the member and its imports into a link that calls no
+# function of the door.  A module that links a shared library of the build has
+# the base of that library: the allocator, and the start hook of the wait facts
+# (CMakeLists.txt).  Such a module sets the property
+# CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY, and its link names none of the two needs.
+# When its code calls the door in spite of the property, the call takes the
+# member from the archive as before, and the rule artifact-symbols shows the
+# new imports.
 
 set(CRUCIBLE_HEAP_ON_HEARTH_DEFINE CRUCIBLE_HEAP_ON_HEARTH)
 set(CRUCIBLE_HEAP_ON_HEARTH_PROPERTY CRUCIBLE_HEAP_ON_HEARTH_TARGET)
@@ -51,7 +60,9 @@ function(crucible_heap_door_is_on_hearth out sanitizers)
 endfunction()
 
 # Picks the arm of the library foundation from the SANITIZERS that the build
-# puts on it, and names the sign of the arm in each link of foundation.
+# puts on it, and names the sign of the arm in each link of foundation, except
+# the link of a target with the property CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY.  A
+# TARGET_PROPERTY with no target reads the property of the target that links.
 function(crucible_pick_heap_door sanitizers)
   crucible_heap_door_is_on_hearth(is_on_hearth "${sanitizers}")
   if(is_on_hearth)
@@ -60,7 +71,8 @@ function(crucible_pick_heap_door sanitizers)
   else()
     set(sign ${CRUCIBLE_HEAP_DOOR_SIGN_OF_THE_C_LIBRARY})
   endif()
-  target_link_options(foundation INTERFACE "LINKER:--require-defined=${sign}")
+  target_link_options(foundation INTERFACE
+    "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY>>>:LINKER:--require-defined=${sign}>")
 endfunction()
 
 # Sets OUT to an error text for a scope that breaks the rule, and to an empty

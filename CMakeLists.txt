@@ -631,8 +631,11 @@ target_link_libraries(fixy PUBLIC foundation)
 # foundation/os/WaitBudget.h, which names no symbol of that member.  The
 # option makes the name of the hook a need of each link, so the member comes
 # in from libfixy.a, and the hook runs in each program and in each shared
-# library that links fixy.  A rename of the hook fails the link.
-target_link_options(fixy INTERFACE "LINKER:--require-defined=_ZN4fixy4time6detail27settle_wait_facts_at_start_Ev")
+# library that links fixy.  A rename of the hook fails the link.  A module with
+# the property CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY reads the facts that the hook of
+# its library settled (cmake/HeapDoor.cmake).
+target_link_options(fixy INTERFACE
+  "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY>>>:LINKER:--require-defined=_ZN4fixy4time6detail27settle_wait_facts_at_start_Ev>")
 
 # The crucible headers call the topology probe of fixy, so crucible links
 # fixy, and libfixy.a follows libcrucible.a on a consumer's link line.
