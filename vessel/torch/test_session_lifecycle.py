@@ -4,9 +4,14 @@
 The checks run in child processes, so that a refusal that ends the process
 ends only the child:
 
-    table     the symbol of the table of the handles (vigil_handles.h) has one
-              address in the vessel library and in the dispatch library.  A
-              session that the dispatch library opens has a handle that the
+    shared    the vessel library, the dispatch library and the replay module
+              each link the base.  Each process-wide object that two of them
+              define has one address in the process.  The root of the
+              allocator, the heap cell of a thread, the row table of the fork
+              hooks and the table of the handles (vigil_handles.h) are such
+              objects, so the process has one heap and one set of fork
+              hooks.  The replay module defines no part of the allocator
+    table     a session that the dispatch library opens has a handle that the
               vessel library reads, and after the close of the dispatch
               library the vessel library finds it stale.  A Vigil that the
               vessel library creates is a context that the dispatch library
@@ -78,14 +83,36 @@ def is_stale(read):
     return False
 """
 
+SHARED = PRELUDE + """
+import subprocess
+
+def process_wide_names(path):
+    # CRUCIBLE_PROCESS_WIDE of foundation/Platform.h puts this ABI tag into the name of each marked object.
+    table = subprocess.run(["nm", "--dynamic", "--defined-only", "--format=posix", path], capture_output=True, text=True,
+                           check=True).stdout
+    return {line.split()[0] for line in table.splitlines() if "B12process_wide" in line.split()[0]}
+
+dispatch = _DispatchLib()
+paths = {"vessel": _VesselLib()._lib.path, "dispatch": dispatch._lib.path, "replay": dispatch.replay_module().__file__}
+names = {library: process_wide_names(path) for library, path in paths.items()}
+libraries = {library: ctypes.CDLL(path) for library, path in paths.items()}
+addresses = {}
+for library, defined in names.items():
+    for name in defined:
+        addresses.setdefault(name, []).append(ctypes.addressof(ctypes.c_char.in_dll(libraries[library], name)))
+split = sorted(name for name, places in addresses.items() if len(set(places)) != 1)
+print(f"the objects with two addresses: {split}", flush=True)
+both = names["vessel"] & names["dispatch"]
+for word in ("11alloc_root_B", "9tls_heap_B", "9fork_doorB", "13vigil_handlesB"):
+    print(f"the two libraries define {word}: {sum(word in name for name in both)}", flush=True)
+allocator = sorted(name for name in names["replay"] if name.startswith("_ZN10foundation5alloc"))
+print(f"the parts of the allocator in the replay module: {allocator}", flush=True)
+print("the child ended", flush=True)
+"""
+
 TABLE = PRELUDE + """
-SYMBOL = "_ZN8crucible6vessel13vigil_handlesE"
 dispatch = _DispatchLib()
 vessel = _VesselLib()
-addresses = {ctypes.addressof(ctypes.c_char.in_dll(ctypes.CDLL(path), SYMBOL))
-             for path in (vessel._lib.path, dispatch._lib.path)}
-print(f"the two libraries have one table: {len(addresses) == 1}", flush=True)
-
 session = dispatch.open_session(0)
 print(f"the vessel library reads a handle of the dispatch library: {vessel.status(session.handle).pad2 == 0}",
       flush=True)
@@ -194,7 +221,11 @@ def check_child(problems: list[str], name: str, code: str, *markers: str) -> Non
 def main() -> int:
     """Run each check and report."""
     problems: list[str] = []
-    check_child(problems, "table", TABLE, "the two libraries have one table: True",
+    check_child(problems, "shared", SHARED, "the objects with two addresses: []",
+                "the two libraries define 11alloc_root_B: 1", "the two libraries define 9tls_heap_B: 1",
+                "the two libraries define 9fork_doorB: 1", "the two libraries define 13vigil_handlesB: 1",
+                "the parts of the allocator in the replay module: []", "the child ended")
+    check_child(problems, "table", TABLE,
                 "the vessel library reads a handle of the dispatch library: True",
                 "the vessel library finds it stale after the close: True",
                 "the dispatch library takes a handle of the vessel library",
