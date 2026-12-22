@@ -6808,6 +6808,12 @@ set_tests_properties(test_range_call PROPERTIES PROCESSORS 4)
 fixy_test(test_pool_tickets)
 set_tests_properties(test_pool_tickets PROPERTIES PROCESSORS 12)
 
+# test_pool_wakes counts on the futex wakes of a host of 64 seats with little
+# work: two joins that relied on one searcher each get a thief, and a loop of
+# two ranges and a join wake at most one helper and their caller.
+fixy_test(test_pool_wakes)
+set_tests_properties(test_pool_wakes PROPERTIES PROCESSORS 8)
+
 # test_concurrent_loop_bits runs the parallel sum, scan, pointwise walk and
 # reduce on a host of 224 seats for 1 to 224 ranges, and 100 drawn reduces
 # under drawn spins: each result has the bits of its form of one thread.

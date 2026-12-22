@@ -784,6 +784,12 @@ public:
         return steals_.read(nondet);
     }
 
+    // The futex wakes that the pool made, for a test and a bench.  The read
+    // takes the bare tag of Nondet.
+    [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return roster_.count_wakes(nondet);
+    }
+
     // The life of the thread of a worker other than the caller (the workers).
     // The thread holds the deque and the seat of the worker for its life.
     void serve_worker(std::uint32_t index) const noexcept {
@@ -1081,14 +1087,7 @@ private:
             Mailbox const& mailbox = mailbox_(ticket.member);
             if (mailbox.is_marked_running() && mailbox.holds(Ticket::of(caller, depth.raw(), ticket.range))) ++open;
         }
-        if (open != 0) wake_sleepers_(caller, PostedJobs{open});
-    }
-
-    // Wakes one sleeper near the member for each of the tickets that wait, with
-    // no regard to the members that search: they can find other work first.
-    void wake_sleepers_(std::uint32_t member, PostedJobs tickets) const noexcept {
-        roster_.post(key_, ::foundation::core::Option<RosterWorker>::some(RosterWorker{member}), tickets,
-                     QueueBefore::holding);
+        if (open != 0) roster_.wake_sleepers(key_, RosterWorker{caller}, PostedJobs{open});
     }
 
     // A member whose wide search found an end: wakes one sleeper when it leaves
@@ -1108,7 +1107,7 @@ private:
         if (roster_.counts(nondet_).sleeping == 0) return;
         for (std::uint32_t worker = 0; worker < workers_; ++worker) {
             if (mailbox_(worker).has_ticket() && !roster_.is_waking(RosterWorker{worker}, nondet_)) {
-                wake_sleepers_(member, PostedJobs{1});
+                roster_.wake_sleepers(key_, RosterWorker{member}, PostedJobs{1});
                 return;
             }
         }
@@ -1136,7 +1135,7 @@ private:
         Mailbox& own = mailbox_(self.index_);
         own.mark_running();
         ::foundation::core::fence_seq_cst();
-        if (own.has_ticket() && roster_.counts(nondet_).sleeping != 0) wake_sleepers_(self.index_, PostedJobs{1});
+        if (own.has_ticket()) roster_.wake_sleepers(key_, RosterWorker{self.index_}, PostedJobs{1});
     }
     void end_run_(Worker const& self) const noexcept {
         if (is_in_loop_(self)) mailbox_(self.index_).clear_running();
@@ -1256,6 +1255,9 @@ private:
         while (is_waiting) {
             WaitStep step = self.seat_.find_work(key_, alloc_, search).expect("a search of a member gives a value");
             if (last_reach == SearchReach::wide) wake_for_a_left_ticket_(self.index_);
+            roster_.wake_for_left_jobs(
+                key_, RosterWorker{self.index_},
+                [this, index = self.index_](std::uint32_t most) noexcept { return count_held_deques_(index, most); });
             is_waiting = std::move(step).match(
                 [this, &self](HelpStep help) noexcept {
                     start_run_(self);
@@ -1365,6 +1367,40 @@ private:
             }
         });
         return found;
+    }
+
+    // The count of the deques that hold a job, at most most of them (the end of
+    // a search of fixy/concurrent/SleepRoster.h).  The look goes from the
+    // worker after the member on, so it reads the deques of its own group
+    // first, and then the claimed caller slots.  The caller ran the fence of
+    // the end of a search, so the look sees each job whose post counted on a
+    // searcher.  An owner or a thief can empty a deque after the read, and then
+    // a woken worker finds nothing and sleeps again.  Complexity: two loads for
+    // each worker and for each claimed caller slot, until the count is most.
+    //
+    // When no job waits, the look reads each deque.  At 224 deques the median
+    // of one look is 0.33 us when no owner changes a deque, and 5.0 us when
+    // other cores change each deque without a stop.  A futex wake that finds
+    // nothing costs its caller some microseconds too.  These are the times of
+    // 224 deques and not of 224 running workers: 12 cores measured them.
+    [[nodiscard]] std::uint32_t count_held_deques_(std::uint32_t member, std::uint32_t most) const noexcept {
+        std::uint32_t held = 0;
+        auto const look = [this, &held](std::uint32_t other) noexcept {
+            auto const& stealer = *stealers_.get(other).expect("a worker of the pool has a stealer end");
+            if (!stealer.empty_approx(nondet_)) ++held;
+        };
+        for (std::uint32_t step = 1; step <= workers_ && held < most; ++step) {
+            look((member + step) % workers_);
+        }
+        if (MaxCallers == 0 || held >= most) return held;
+        ::foundation::core::BitSet<kSlotCount> const claimed = claimed_slots_.snapshot();
+        claimed.with_keys([this, &look, &held, most](auto const& slots) noexcept {
+            for (CallerSlot const slot : slots) {
+                if (held >= most) break;
+                look(workers_ + static_cast<std::uint32_t>(slot.raw()));
+            }
+        });
+        return held;
     }
 
     // One steal from a victim, as a step of a walk: stop when the steal took

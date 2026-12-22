@@ -63,6 +63,10 @@ struct Board {
     // True when the jobs lie in a place that only a search of the wide reach
     // looks at.
     Atomic<bool> is_far{false};
+    // While it holds, a worker that took a job stays busy with it.
+    Atomic<bool> is_busy{false};
+    // The looks at the jobs that the ends of the searches made.
+    Atomic<std::uint64_t> looks{0};
 
     // A search: a stop, a job of the count, or no value.  A worker that the
     // test holds spins in its search while it holds, so it stays a searcher.
@@ -120,12 +124,19 @@ enum class JobEnd : std::uint8_t {
 }
 
 // Runs count workers of roster on board, and gives the value of the poster,
-// which runs on the calling thread beside them.  The poster stops the run and
-// wakes each worker at its end.
+// which runs on the calling thread beside them.  A worker that took a job posts
+// the jobs that it leaves, as the member of a pool does.  The poster stops the
+// run and wakes each worker at its end.
 template <std::size_t Count, class Poster>
 [[nodiscard]] auto run_workers(Roster& roster, Board& board, Poster const& poster) {
     auto const worker = [&roster, &board](::fixy::thread::BesideIndex index) noexcept {
         RosterCtx const ctx{eff::testing::bg()};
+        auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx);
+        auto const count_left = [&board](std::uint32_t most) noexcept {
+            static_cast<void>(board.looks.fetch_add_acq_rel(1));
+            std::uint64_t const left = ::fixy::min(board.available.load_acquire(), std::uint64_t{most});
+            return ::fixy::narrow<std::uint32_t>(left).expect("at most most jobs");
+        };
         std::uint32_t const self = index.raw();
         if (self == 0) {
             for (std::uint64_t pause = 0; pause < board.late_start.load_acquire(); ++pause)
@@ -138,7 +149,10 @@ template <std::size_t Count, class Poster>
                                [&board, self](cc::SearchReach reach) noexcept { return board.search(self, reach); })
                     .expect("a search of the run gives a value");
             if (took == Took::stop) break;
+            roster.wake_for_left_jobs(key, cc::RosterWorker{self}, count_left);
             static_cast<void>(board.taken.fetch_add_acq_rel(1));
+            while (board.is_busy.load_acquire() && !board.is_stopped.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
         }
         std::move(seat).release();
     };
@@ -387,6 +401,69 @@ void test_a_post_past_the_searchers_wakes_a_sleeper() {
                         "is held\n");
 }
 
+// Two posts into empty queues count one searcher, and wake nobody.  Worker 0
+// is the searcher, which the test holds until both posts ended.  It takes one
+// job and stays busy with it.  So it must wake a sleeper for the job that it
+// leaves, and the three sleepers need one wake for it.
+void test_the_last_searcher_wakes_a_sleeper_for_a_left_job() {
+    auto const places = one_group<4>();
+    Roster roster{places.view()};
+    Board board{};
+    board.is_held.store_release(true);
+    board.is_busy.store_release(true);
+    auto const poster = [&roster, &board](RosterCtx const& ctx) noexcept {
+        wait_for("the sleep of three workers beside the held searcher", [&roster]() noexcept {
+            cc::RosterCounts const counts = roster.counts(kSnapshot);
+            return counts.sleeping == 3 && counts.searching == 1;
+        });
+        for (std::uint32_t post = 0; post < 2; ++post) {
+            static_cast<void>(board.available.fetch_add_acq_rel(1));
+            roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
+        }
+        std::uint64_t const wakes_at_posts = roster.count_wakes(kSnapshot);
+        board.is_held.store_release(false);
+        wait_for("the take of the job that a busy searcher left",
+                 [&board]() noexcept { return board.taken.load_acquire() == 2; });
+        return wakes_at_posts == 0 && roster.count_wakes(kSnapshot) == 1;
+    };
+    CRUCIBLE_FATAL_INVARIANT(run_workers<4>(roster, board, poster));
+    ::fixy::check::pass(kTestRunner, "  the last searcher that leaves wakes one sleeper for the job that it leaves\n");
+}
+
+// The end of a search looks at the jobs only after a post beside a sleeper, and
+// a sleep ends that.  Three jobs come one at a time to four sleepers.  The
+// first and the third have no post, only a wake of one slot, as a ticket of a
+// pool has.  So the workers that take them make no look.  The worker that takes
+// the second one, which has a post, makes one look.  Each worker sleeps again
+// between two jobs, so the third job sees the end of the mark.
+void test_only_a_post_beside_a_sleeper_costs_a_look() {
+    auto const places = one_group<4>();
+    Roster roster{places.view()};
+    Board board{};
+    auto const poster = [&roster, &board](RosterCtx const& ctx) noexcept {
+        auto const wait_for_sleep_after = [&roster, &board](std::uint64_t taken) noexcept {
+            wait_for("the sleep of four workers with each job taken", [&roster, &board, taken]() noexcept {
+                return board.taken.load_acquire() == taken && roster.counts(kSnapshot).sleeping == 4
+                    && roster.count_marked_sleepers(kSnapshot) == 4;
+            });
+            return board.looks.load_acquire();
+        };
+        static_cast<void>(wait_for_sleep_after(0));
+        static_cast<void>(board.available.fetch_add_acq_rel(1));
+        roster.wake_one(ctx, cc::RosterWorker{1});
+        std::uint64_t const looks_with_no_post = wait_for_sleep_after(1);
+        static_cast<void>(board.available.fetch_add_acq_rel(1));
+        roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
+        std::uint64_t const looks_after_a_post = wait_for_sleep_after(2);
+        static_cast<void>(board.available.fetch_add_acq_rel(1));
+        roster.wake_one(ctx, cc::RosterWorker{2});
+        std::uint64_t const looks_after_a_sleep = wait_for_sleep_after(3);
+        return looks_with_no_post == 0 && looks_after_a_post == 1 && looks_after_a_sleep == 1;
+    };
+    CRUCIBLE_FATAL_INVARIANT(run_workers<4>(roster, board, poster));
+    ::fixy::check::pass(kTestRunner, "  the end of a search looks at the jobs only after a post beside a sleeper\n");
+}
+
 // Raises jobs for the one worker of a roster one at a time, with a delay of a
 // Philox stream before each, and wakes its slot with wake_one.  Gives the
 // count of the jobs whose wake was lost.  The race stops at the first lost
@@ -542,6 +619,8 @@ int main() {
     test_a_post_wakes_one_sleeper_of_the_group_of_the_poster();
     test_a_post_while_a_worker_searches_makes_no_wake();
     test_a_post_past_the_searchers_wakes_a_sleeper();
+    test_the_last_searcher_wakes_a_sleeper_for_a_left_job();
+    test_only_a_post_beside_a_sleeper_costs_a_look();
     test_no_wake_of_one_slot_is_lost();
     test_a_wake_of_one_slot_wakes_its_worker_while_another_searches();
     test_a_worker_has_one_live_seat();

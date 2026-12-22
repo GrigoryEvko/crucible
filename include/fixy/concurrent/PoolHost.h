@@ -317,9 +317,13 @@ public:
     // child of a fork (the fork).
     [[nodiscard]] std::uint32_t workers() const noexcept { return has_seats_here_() ? pool_.workers() : 0; }
 
-    // The steals that the workers made, for a test and a bench.
+    // The steals and the futex wakes that the workers and the callers made, for
+    // a test and a bench.
     [[nodiscard]] std::uint64_t count_steals(::foundation::effects::cap::Nondet nondet) const noexcept {
         return pool_.count_steals(nondet);
+    }
+    [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return pool_.count_wakes(nondet);
     }
 
     // The first refused start of a seat, with the count of the seats that

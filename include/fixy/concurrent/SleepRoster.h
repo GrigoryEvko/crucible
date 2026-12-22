@@ -7,10 +7,12 @@
 // the group of the poster first.
 //
 // State
-//   One word on its own cache line holds three counts:
+//   One word on its own cache line holds three counts and one mark:
 //     searching  the workers that look for work, bits 0 to 9
 //     sleeping   the workers that park or are about to park, bits 10 to 19
-//     events     the job event counter, bits 20 to 63
+//     posted     the mark of a job that can wait beside a sleeper, bit 20 (the
+//                end of a search)
+//     events     the job event counter, bits 21 to 63
 //   A roster holds at most 1023 workers, so each count fits its 10 bits.  The
 //   events counter wraps, and only its change and its parity count.
 //
@@ -86,6 +88,32 @@
 //   and wake_sleeper(key, worker) for each named worker when it gave true.
 //   wake_sleeper gives false for a worker that does not sleep.  Such a worker
 //   can search already, or it can be busy with a job for a long time.
+//
+// End of a search
+//   A post into an empty queue wakes no sleeper for a job that a searcher can
+//   take.  But the searcher can find other work first, such as the job of
+//   another post that counted the same searcher.  So a worker that ended a
+//   search calls wake_for_left_jobs(key, worker, count_left).  When a worker
+//   sleeps and none searches, the call runs a seq_cst fence and looks at the
+//   queues.  It wakes one sleeper for each job that waits, at most
+//   kMostWakesOfASearch of them, and each woken worker goes on in the same way.
+//   The post ran its fence after its push and before its read of the state.  So
+//   it counted no searcher and woke a sleeper, or the last worker that leaves
+//   the search sees the job.  Thus no job waits while a worker sleeps and no
+//   worker searches.  A searcher that lost its CPU still counts, so a job that
+//   relies on it waits until it runs again or until the next post.
+//
+//   A look reads the lines of each queue, so the mark posted says when one is
+//   of use.  A post beside a sleeper sets the mark, and each later post finds
+//   it set and writes nothing for it.  A worker that goes to sleep clears it in
+//   the CAS of step 4: its search of step 3 found no job, and a post since then
+//   makes the CAS fail.  Loops that post no job, such as the calls of ranges of
+//   a pool, leave the mark clear, and then the end of a search costs one load.
+//
+//   rayon wakes up to two sleepers when a searcher finds work, and it does not
+//   look at the queues (work_found of rayon-core/src/sleep).  This roster
+//   looks, so it wakes a worker only for a job that waits, and a small loop on
+//   a large host does not wake each worker in a chain.
 //
 // Order
 //   A post publishes its work, runs a seq_cst fence and reads the state.  A
@@ -213,6 +241,10 @@ class SleepRoster : ::foundation::Pinned<SleepRoster<MaxWorkers>> {
 public:
     // The rounds of search before a worker becomes sleepy (the worker).
     static constexpr std::uint32_t kRoundsUntilSleepy = 32;
+    // The most wakes of one end of a search (the end of a search).  A wake is a
+    // system call before the work of the worker that found it, and two wakes
+    // for each woken worker reach n workers in log2(n) steps.
+    static constexpr std::uint32_t kMostWakesOfASearch = 2;
 
     // Takes the place of each worker (the places).  Complexity: O(n * g) for
     // the n workers and the g changes of a group or a node, for the check that
@@ -320,14 +352,40 @@ public:
               QueueBefore before) noexcept {
         CRUCIBLE_PRE(jobs.raw() >= 1);
         ::foundation::core::fence_seq_cst();
-        std::uint64_t const state = move_odd_events_();
+        std::uint64_t const state = move_odd_events_(kPostedMark);
         std::uint32_t const sleeping = sleeping_of_(state);
         if (sleeping == 0) [[likely]]
             return;
-        std::uint32_t const wakes = wakes_of_post(jobs, before, searching_of_(state), sleeping);
-        for (std::uint32_t wake = 0; wake < wakes; ++wake) {
-            if (!wake_near_(key, ::foundation::core::Option<RosterWorker>{poster})) break;
+        wake_some_(key, poster, wakes_of_post(jobs, before, searching_of_(state), sleeping));
+    }
+
+    // Wakes at most count sleepers near the worker, for work that is no job of
+    // a post, such as a ticket of a pool that each member can take.  The caller
+    // knows that a worker can miss this work, so the call reads no count of
+    // the searchers.  Complexity: a scan of the sleeper map for each wake.
+    void wake_sleepers(::fixy::futex::FutexKey key, RosterWorker near, PostedJobs count) noexcept {
+        CRUCIBLE_PRE(near.raw() < workers_);
+        wake_some_(key, ::foundation::core::Option<RosterWorker>::some(near), count.raw());
+    }
+
+    // After find_work gave the worker a value: when a job can wait, no worker
+    // searches and one sleeps, wakes a sleeper near the worker for each job
+    // that count_left(most) finds, at most most of them (the end of a search).
+    // Complexity: one load, and the look at the queues only when the last
+    // searcher left beside a sleeper and the mark posted is set.
+    template <class CountLeft>
+        requires requires(CountLeft const& count_left, std::uint32_t most) {
+            { count_left(most) } noexcept -> std::same_as<std::uint32_t>;
         }
+    void wake_for_left_jobs(::fixy::futex::FutexKey key, RosterWorker worker, CountLeft const& count_left) noexcept {
+        std::uint64_t const state = state_.load_acquire();
+        if ((state & kPostedMark) == 0) [[likely]]
+            return;
+        if (sleeping_of_(state) == 0 || searching_of_(state) != 0) return;
+        ::foundation::core::fence_seq_cst();
+        std::uint32_t const left = ::foundation::linear::call_lent(count_left, kMostWakesOfASearch);
+        CRUCIBLE_FATAL_INVARIANT(left <= kMostWakesOfASearch);
+        wake_some_(key, ::foundation::core::Option<RosterWorker>::some(worker), left);
     }
 
     // After the caller published the event that one worker waits for, such
@@ -411,7 +469,8 @@ public:
 private:
     static constexpr std::uint64_t kSearchingOne = 1;
     static constexpr std::uint64_t kSleepingOne = std::uint64_t{1} << 10;
-    static constexpr std::uint64_t kEventsOne = std::uint64_t{1} << 20;
+    static constexpr std::uint64_t kPostedMark = std::uint64_t{1} << 20;
+    static constexpr std::uint64_t kEventsOne = std::uint64_t{1} << 21;
     static constexpr std::uint64_t kCountMask = 0x3FF;
 
     // The state of a slot: the worker runs, parks, or a waker marked it.
@@ -446,7 +505,7 @@ private:
     [[nodiscard]] static constexpr std::uint32_t sleeping_of_(std::uint64_t state) noexcept {
         return static_cast<std::uint32_t>((state >> 10) & kCountMask);
     }
-    [[nodiscard]] static constexpr std::uint64_t events_of_(std::uint64_t state) noexcept { return state >> 20; }
+    [[nodiscard]] static constexpr std::uint64_t events_of_(std::uint64_t state) noexcept { return state >> 21; }
 
     [[nodiscard]] static ::foundation::core::Index<MaxWorkers> slot_of_(std::uint32_t index) noexcept {
         return ::foundation::core::Index<MaxWorkers>::check(index).expect("a worker of the roster has a slot");
@@ -551,15 +610,17 @@ private:
     }
 
     // The move of an odd events counter to even of a post and of wake_one, so
-    // each sleepy worker fails its CAS of step 4.  Gives the state after the
-    // move.
-    [[nodiscard]] std::uint64_t move_odd_events_() noexcept {
+    // each sleepy worker fails its CAS of step 4.  A post gives kPostedMark,
+    // which the same step sets when a worker sleeps (the end of a search).
+    // Gives the state after the move, and writes nothing when nothing changes.
+    [[nodiscard]] std::uint64_t move_odd_events_(std::uint64_t mark_beside_a_sleeper = 0) noexcept {
         std::uint64_t state = state_.load_acquire();
-        while ((events_of_(state) & 1) != 0) {
-            if (state_.cas_seq_cst(state, state + kEventsOne).is_ok()) return state + kEventsOne;
+        while (true) {
+            std::uint64_t const moved = state + ((events_of_(state) & 1) != 0 ? kEventsOne : 0);
+            std::uint64_t const next = moved | (sleeping_of_(state) != 0 ? mark_beside_a_sleeper : 0);
+            if (next == state || state_.cas_seq_cst(state, next).is_ok()) return next;
             state = state_.load_acquire();
         }
-        return state;
     }
 
     // Step 2: the events counter that the worker watches, odd.
@@ -577,7 +638,16 @@ private:
     }
 
     // Step 4: true when the worker moved itself from searching to sleeping,
-    // and false when a post moved the counter since step 2.
+    // and false when a post moved the counter since step 2.  The same CAS
+    // clears the mark posted, because the search of step 3 found no job.
+    //
+    // A clear in a step after the CAS lets this order of steps lose a job.  Its
+    // time window is some nanoseconds, so no test shows it:
+    //   1. Worker A goes to sleep with the CAS, and worker B searches.
+    //   2. A post beside the sleeper A counts B as its searcher, wakes nobody,
+    //      and sets the mark.
+    //   3. A clears the mark.  B finds other work and leaves the search as the
+    //      last one.  It sees no mark, so it does not look for the job.
     [[nodiscard]] bool try_mark_sleeping_(RosterWorker worker, std::uint64_t sleepy) noexcept {
         std::uint32_t const index = worker.raw();
         slots_.with_element(slot_of_(index),
@@ -585,7 +655,8 @@ private:
         sleepers_.set(worker);
         std::uint64_t state = state_.load_acquire();
         while (events_of_(state) == sleepy) {
-            if (state_.cas_seq_cst(state, state - kSearchingOne + kSleepingOne).is_ok()) return true;
+            std::uint64_t const asleep = (state - kSearchingOne + kSleepingOne) & ~kPostedMark;
+            if (state_.cas_seq_cst(state, asleep).is_ok()) return true;
             state = state_.load_acquire();
         }
         sleepers_.reset(worker);
@@ -610,6 +681,15 @@ private:
                             [](ParkSlot& owned) noexcept { owned.word.store_release(SlotState::awake); });
         sleepers_.reset(worker);
         static_cast<void>(state_.fetch_sub_acq_rel(kSleepingOne - kSearchingOne));
+    }
+
+    // Wakes at most count sleepers near the poster, and stops when the sleeper
+    // map holds no more.
+    void wake_some_(::fixy::futex::FutexKey key, ::foundation::core::Option<RosterWorker> const& poster,
+                    std::uint32_t count) noexcept {
+        for (std::uint32_t wake = 0; wake < count; ++wake) {
+            if (!wake_near_(key, ::foundation::core::Option<RosterWorker>{poster})) return;
+        }
     }
 
     // Wakes one sleeper near the poster: in its group, its node, then the
