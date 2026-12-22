@@ -20,8 +20,9 @@
 //   states the bits of a float result states them for a thread in this mode.
 //   Another mode of the thread changes them, such as the flush that
 //   torch.set_flush_denormal(True) sets in the register of its thread.  A
-//   caller that does not know the mode of its thread opens a scope of
-//   kFpModeIeee (with_fp_scope of foundation/os/FpControl.h).
+//   caller that does not know the mode of its thread runs the function in
+//   kFpModeIeee (run_in_fp_mode of foundation/os/FpControl.h).  The parallel
+//   forms of fixy/concurrent do that themselves.
 
 #include <cstdint>
 

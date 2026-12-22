@@ -6820,6 +6820,11 @@ set_tests_properties(test_pool_wakes PROPERTIES PROCESSORS 8)
 fixy_test(test_pool_fp_mode)
 set_tests_properties(test_pool_fp_mode PROPERTIES PROCESSORS 8)
 
+# test_parallel_fp_mode compares the bits of the parallel forms with the forms
+# of one thread for callers of the same modes.
+fixy_test(test_parallel_fp_mode)
+set_tests_properties(test_parallel_fp_mode PROPERTIES PROCESSORS 8)
+
 # test_concurrent_loop_bits runs the parallel sum, scan, pointwise walk and
 # reduce on a host of 224 seats for 1 to 224 ranges, and 100 drawn reduces
 # under drawn spins: each result has the bits of its form of one thread.
@@ -10113,7 +10118,7 @@ fixy_neg_compile_test(neg_spawn_parallel_for_input_not_in_reads
   "static assertion failed: mint_parallel_for: the body captures .unnamed. \\(field __unnamed, type const foundation::core::View<const long unsigned int>\\)"
   "Give the run to the door in reads\\(\\)")
 fixy_neg_compile_test(neg_parallel_reduce_combine_holds_a_view
-  "static assertion failed: for_each_grain_range: the body captures .combine. \\(field __combine, type \\{anonymous\\}::AddsTheFirstPartial\\)"
+  "static assertion failed: for_each_grain_range: the body captures .combiner. \\(field __combiner, type const \\{anonymous\\}::AddsTheFirstPartial\\)"
   "Read the run of the door through the range of the body"
   "The first part that refuses it: foundation::core::View<const long unsigned int>"
   "neg_parallel_reduce_combine_holds_a_view\\.cpp:32:[0-9]+: error: this call gives one object to two parameters: argument 3 and a loan of argument 4 of .*reduce_by_tree_in_parallel name region")

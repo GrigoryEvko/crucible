@@ -1,9 +1,9 @@
 #pragma once
 
 // The parallel form of the pointwise walk of foundation/core/Pointwise.h.  The
-// result has the bits of write_pointwise for each count of ranges, each count
-// of threads and each schedule, when each thread of the call is in the mode of
-// the base (foundation/core/FpMode.h).
+// result has the bits of write_pointwise in the mode of the base
+// (foundation/core/FpMode.h), for each count of ranges, each count of threads,
+// each schedule and each mode of the calling thread.
 //
 //   write_pointwise_in_parallel(ctx, parts, out, op, inputs...)
 //                       writes op(input...) into the element of out at each
@@ -28,6 +28,14 @@
 //   over its rows and its windows.  The walk computes each element alone from
 //   the input elements at its index (the lanes of Pointwise.h), so the cut
 //   changes no bit.
+//
+// Mode
+//   The form runs in one frame of the mode of the base (run_in_fp_mode of
+//   foundation/os/FpControl.h), also when it does not split.  Each range
+//   carries that mode to its member (the mode of a job of
+//   fixy/concurrent/WorkerPool.h), and so does the thread of a waiting part,
+//   which starts in the mode of its starter.  So the op runs in the mode of the
+//   base and not in the mode of the caller, and the caller gets its mode back.
 //
 // Alias proof
 //   The form takes the plan of write_pointwise over the whole views one time,
@@ -68,6 +76,7 @@
 #include <foundation/core/Strided.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/FpControl.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -99,24 +108,15 @@ template <class... Inputs, class T, std::size_t Rank>
         .read_bytes = read, .write_bytes = ::foundation::core::saturating_mul(count, sizeof(T)), .item_count = count};
 }
 
-}  // namespace detail
-
 inline namespace CRUCIBLE_SIMD_TARGET {
 
-// Writes op(input...) into the element of out at each index, by the split,
-// with the bits of write_pointwise.  It gives ShapeMismatch, and writes
-// nothing, when the sizes of an input differ from the sizes of out.
-// Complexity: O(count) calls of the op in the spans of the loop,
-// O(rank^2 * views) for the plan on the calling thread and in each span, and
-// O(rank) for the cut of the views of each span.
+// The walk of the form, in the mode of the calling thread: the split, or
+// write_pointwise for a walk that does not split.
 template <typename Ctx, typename Parts, class T, std::size_t Rank, class Brand, class Op, class... Inputs>
-    requires(Rank != ::foundation::core::dynamic_rank)
-         && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
-write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
-                            Inputs const&... inputs) noexcept {
+write_pointwise_in_ranges_(Ctx const& ctx, Parts parts, ::foundation::core::StridedViewMut<T, Rank, Brand>& out,
+                           Op const& op, Inputs const&... inputs) noexcept {
     namespace core = ::foundation::core;
-    ::foundation::linear::lend_kept(op);
     if constexpr (Rank == 0) {
         static_cast<void>(ctx);
         static_cast<void>(parts);
@@ -169,6 +169,33 @@ write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::Str
         // the type of the result of write_pointwise.
         return std::move(looped).map_err([](core::GrainError /*error*/) noexcept { return core::ShapeMismatch{}; });
     }
+}
+
+}  // namespace CRUCIBLE_SIMD_TARGET
+
+}  // namespace detail
+
+inline namespace CRUCIBLE_SIMD_TARGET {
+
+// Writes op(input...) into the element of out at each index, by the split,
+// with the bits of write_pointwise in the mode of the base (the mode).  It
+// gives ShapeMismatch, and writes nothing, when the sizes of an input differ
+// from the sizes of out.  Complexity: O(count) calls of the op in the spans of
+// the loop, O(rank^2 * views) for the plan on the calling thread and in each
+// span, and O(rank) for the cut of the views of each span.
+template <typename Ctx, typename Parts, class T, std::size_t Rank, class Brand, class Op, class... Inputs>
+    requires(Rank != ::foundation::core::dynamic_rank)
+         && spawn::CtxRunsParts<Parts, Ctx> && ::foundation::core::CanWritePointwise<Op, T, Rank, Inputs...>
+[[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::core::ShapeMismatch>
+write_pointwise_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::StridedViewMut<T, Rank, Brand>& out, Op op,
+                            Inputs const&... inputs) noexcept {
+    ::foundation::linear::lend_kept(op);
+    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(
+        [&ctx, &parts, &op](::foundation::core::StridedViewMut<T, Rank, Brand>& target,
+                            Inputs const&... reads) noexcept {
+            return detail::write_pointwise_in_ranges_(ctx, parts, target, op, reads...);
+        },
+        out, inputs...);
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET

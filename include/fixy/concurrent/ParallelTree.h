@@ -1,9 +1,9 @@
 #pragma once
 
 // The parallel forms of the tree reduce and the scans of foundation/core.
-// Each one gives the bits of the form of one thread, for each count of
-// shards, each count of threads and each schedule, when each thread of the
-// call is in the mode of the base (foundation/core/FpMode.h).
+// Each one gives the bits of the form of one thread in the mode of the base
+// (foundation/core/FpMode.h), for each count of ranges, each count of threads,
+// each schedule and each mode of the calling thread.
 //
 //   sum_by_tree_in_parallel(ctx, parts, elements, partials)
 //   sum_by_tree_in_parallel(ctx, parts, alloc, elements)
@@ -47,6 +47,17 @@
 //   host of the parts, as many as the parallelism rule gives for the size of
 //   the run.  Waiting parts give each range its own thread, and a test uses
 //   them to run a stated count of threads.
+//
+// Mode
+//   Each form computes in one frame of the mode of the base (run_in_fp_mode of
+//   foundation/os/FpControl.h): the loops, the combine of the slots, and the
+//   whole run when the loop has one range.  Each range carries that mode to its
+//   member (the mode of a job of fixy/concurrent/WorkerPool.h), and so does the
+//   thread of a waiting part, which starts in the mode of its starter.  So the
+//   combine of a caller runs in the mode of the base and not in the mode of the
+//   caller, and the caller gets its mode back.  A caller that wants a reduce in
+//   a mode of its own takes reduce_grains of the pool, whose grains run in the
+//   mode of the caller.
 //
 // Writes of a scan
 //   A scan takes three phases: the tree sum of each grain into its slot, the
@@ -128,6 +139,7 @@
 #include <foundation/core/Scan.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/FpControl.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Instance.h>
 
@@ -243,16 +255,20 @@ template <typename Ctx, typename Parts, typename T, typename Whole, typename Bra
 [[nodiscard]] TreeSumParts<T, Whole, Brand>
 sum_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                         ::fixy::OwnedRegion<T, Whole, Brand>&& partials) noexcept {
-    WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
-    auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements](auto slots) noexcept {
-        return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-            ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
-            [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
-    });
-    ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
-    auto sum = std::move(looped).map(
-        [slots](::foundation::core::Unit /*looped*/) noexcept { return ::foundation::core::sum_by_tree(slots); });
-    return TreeSumParts<T, Whole, Brand>{std::move(sum), std::move(whole)};
+    auto const form = [&ctx, &parts, elements](::fixy::OwnedRegion<T, Whole, Brand>&& taken) noexcept {
+        WorkBudget const budget = detail::budget_of_<T>(elements.size(), taken.size());
+        auto [looped, whole] =
+            ::fixy::with_mut(std::move(taken), [&ctx, &parts, budget, elements](auto slots) noexcept {
+                return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
+                    ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
+                    [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
+            });
+        ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
+        auto sum = std::move(looped).map(
+            [slots](::foundation::core::Unit /*looped*/) noexcept { return ::foundation::core::sum_by_tree(slots); });
+        return TreeSumParts<T, Whole, Brand>{std::move(sum), std::move(whole)};
+    };
+    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(form, std::move(partials));
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
@@ -272,18 +288,28 @@ template <typename Ctx, typename Parts, typename T, typename Whole, typename Bra
 reduce_by_tree_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::View<T const> elements,
                            ::fixy::OwnedRegion<T, Whole, Brand>&& partials, Combine combine) noexcept {
     ::foundation::linear::lend_kept(combine);
-    WorkBudget const budget = detail::budget_of_<T>(elements.size(), partials.size());
-    auto [looped, whole] = ::fixy::with_mut(std::move(partials), [&ctx, &parts, budget, elements,
-                                                                  combine](auto slots) noexcept {
-        return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-            ctx, parts, budget, detail::plan_of_(elements.size()), elements, std::move(slots), spawn::cuts(),
-            [combine](auto range) noexcept { ::foundation::core::reduce_grains_by_tree(std::move(range), combine); });
-    });
-    ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
-    auto value = std::move(looped).map([slots, combine](::foundation::core::Unit /*looped*/) noexcept {
-        return ::foundation::core::reduce_by_tree(slots, combine);
-    });
-    return TreeReduceParts<T, Whole, Brand>{std::move(value), std::move(whole)};
+    // Each value of the form is an argument and no capture.  The region that the
+    // form gives back borrows slots of T, and a capture can own a T, such as the
+    // size of a view or a number of the combine (FpModeBody).
+    auto const form = [](Ctx const& context, Parts const& given, ::foundation::core::View<T const> run,
+                         ::fixy::OwnedRegion<T, Whole, Brand>&& taken, Combine const& combiner) noexcept {
+        WorkBudget const budget = detail::budget_of_<T>(run.size(), taken.size());
+        auto [looped, whole] =
+            ::fixy::with_mut(std::move(taken), [&context, &given, budget, run, combiner](auto slots) noexcept {
+                return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
+                    context, given, budget, detail::plan_of_(run.size()), run, std::move(slots), spawn::cuts(),
+                    [combiner](auto range) noexcept {
+                        ::foundation::core::reduce_grains_by_tree(std::move(range), combiner);
+                    });
+            });
+        ::foundation::core::View<T const> const slots = ::fixy::mint_borrowed(whole);
+        auto value = std::move(looped).map([slots, combiner](::foundation::core::Unit /*looped*/) noexcept {
+            return ::foundation::core::reduce_by_tree(slots, combiner);
+        });
+        return TreeReduceParts<T, Whole, Brand>{std::move(value), std::move(whole)};
+    };
+    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(form, ctx, parts, elements,
+                                                                             std::move(partials), combine);
 }
 
 inline namespace CRUCIBLE_SIMD_TARGET {
@@ -324,39 +350,43 @@ scan_sums_in_parallel(Ctx const& ctx, Parts parts, ::foundation::core::ScanKind 
         // foundation/core/Region.h).
         ::foundation::core::detail::require_apart_runs_(out, input);
     }
-    ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(in.size());
-    WorkBudget const budget = detail::budget_of_<T>(in.size(), in.size());
-    // The tree sum of each grain into its slot.
-    auto [summed_result, summed] =
-        ::fixy::with_mut(std::move(carries), [&ctx, &parts, budget, plan, in](auto slots) noexcept {
-            return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
-                ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(),
-                [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
+    auto const form = [&ctx, &parts, kind, in](::foundation::core::ViewMut<T, OutBrand, OutExtent>&& target,
+                                               ::fixy::OwnedRegion<T, Whole, Brand>&& taken) noexcept {
+        ::foundation::core::GrainPlan<parallel_tree_grain> const plan = detail::plan_of_(in.size());
+        WorkBudget const budget = detail::budget_of_<T>(in.size(), in.size());
+        // The tree sum of each grain into its slot.
+        auto [summed_result, summed] =
+            ::fixy::with_mut(std::move(taken), [&ctx, &parts, budget, plan, in](auto slots) noexcept {
+                return spawn::for_each_grain_range<::foundation::core::GrainInputs::Run>(
+                    ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(),
+                    [](auto range) noexcept { ::foundation::core::sum_grains_by_tree(std::move(range)); });
+            });
+        if (summed_result.is_err()) [[unlikely]] {
+            return TreeScanParts<T, Whole, Brand>{std::move(summed_result).map_err(detail::scan_error_of_),
+                                                  std::move(summed)};
+        }
+        // The exclusive scan of the slots in place, which gives no error.
+        auto scanned = ::fixy::with_mut(std::move(summed), [](auto slots) noexcept {
+            ::foundation::core::scan_exclusive_sums_in_place(std::move(slots));
         });
-    if (summed_result.is_err()) [[unlikely]] {
-        return TreeScanParts<T, Whole, Brand>{std::move(summed_result).map_err(detail::scan_error_of_),
-                                              std::move(summed)};
-    }
-    // The exclusive scan of the slots in place, which gives no error.
-    auto scanned = ::fixy::with_mut(std::move(summed), [](auto slots) noexcept {
-        ::foundation::core::scan_exclusive_sums_in_place(std::move(slots));
-    });
-    // The scan of each grain with its carry: the loop reads the slots as the
-    // carries and cuts out at the grains of the ranges.
-    auto [scan_result, back] =
-        ::fixy::with_mut(std::move(scanned),
-                         [&ctx, &parts, budget, plan, in, kind, written = std::move(out)](auto slots) mutable noexcept {
-                             return spawn::for_each_grain_range<::foundation::core::GrainInputs::RunAndCarries>(
-                                 ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
-                                 [kind](auto range) noexcept {
-                                     if (kind == ::foundation::core::ScanKind::Inclusive) {
-                                         ::foundation::core::scan_inclusive_sum_grains(std::move(range));
-                                     } else {
-                                         ::foundation::core::scan_exclusive_sum_grains(std::move(range));
-                                     }
-                                 });
-                         });
-    return TreeScanParts<T, Whole, Brand>{std::move(scan_result).map_err(detail::scan_error_of_), std::move(back)};
+        // The scan of each grain with its carry: the loop reads the slots as the
+        // carries and cuts out at the grains of the ranges.
+        auto [scan_result, back] =
+            ::fixy::with_mut(std::move(scanned), [&ctx, &parts, budget, plan, in, kind,
+                                                  written = std::move(target)](auto slots) mutable noexcept {
+                return spawn::for_each_grain_range<::foundation::core::GrainInputs::RunAndCarries>(
+                    ctx, parts, budget, plan, in, std::move(slots), spawn::cuts(std::move(written)),
+                    [kind](auto range) noexcept {
+                        if (kind == ::foundation::core::ScanKind::Inclusive) {
+                            ::foundation::core::scan_inclusive_sum_grains(std::move(range));
+                        } else {
+                            ::foundation::core::scan_exclusive_sum_grains(std::move(range));
+                        }
+                    });
+            });
+        return TreeScanParts<T, Whole, Brand>{std::move(scan_result).map_err(detail::scan_error_of_), std::move(back)};
+    };
+    return ::foundation::os::run_in_fp_mode<::foundation::core::kFpModeIeee>(form, std::move(out), std::move(carries));
 }
 
 }  // namespace CRUCIBLE_SIMD_TARGET
@@ -482,9 +512,13 @@ sum_segments_by_tree_in_parallel(Ctx const& ctx, Parts parts, In const& input,
     std::size_t const count = sums.size();
     WorkBudget const budget = detail::budget_of_<T>(elements.size(), count);
     CRUCIBLE_TRY(segments, core::mint_checked_segments(elements, offsets, std::move(sums)));
-    auto const looped = spawn::for_each_cut(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}},
-                                            spawn::cuts(std::move(segments)), spawn::windows(),
-                                            [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
+    auto const looped = ::foundation::os::run_in_fp_mode<core::kFpModeIeee>(
+        [&ctx, &parts, budget, count](auto&& checked) noexcept {
+            return spawn::for_each_cut(ctx, parts, budget, core::GrainPlan<1>{core::ElementCount{count}},
+                                       spawn::cuts(std::move(checked)), spawn::windows(),
+                                       [](auto part) noexcept { core::sum_segments_by_tree(std::move(part)); });
+        },
+        std::move(segments));
     // The plan holds the count of the segments, so the one error of the loop
     // is PartialOverlap: elements or offsets that share a byte with the sums.
     // Each such route is a deliberate cut, such as sums cut from the run of
