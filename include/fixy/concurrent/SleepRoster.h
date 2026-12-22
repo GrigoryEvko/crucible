@@ -34,7 +34,8 @@
 //     1. kRoundsUntilSleepy rounds of search, with a spin pause after each.
 //     2. The worker becomes sleepy: it reads the events counter, and an even
 //        counter becomes odd, so a post sees that a worker watches it.
-//     3. One more round of search, with the wide reach.
+//     3. One more round of search, with the wide reach.  When it finds no
+//        work, the worker spins for the budget of the roster (the spin).
 //     4. The worker marks its slot sleeping, sets its bit in the sleeper map,
 //        and moves itself from searching to sleeping with one CAS of the
 //        state, which holds only while the counter holds the value of step
@@ -48,10 +49,45 @@
 //   A value of search ends the call, and the worker leaves the searching
 //   count.
 //
+// Spin
+//   A park and its wake cost the worker the wake time of the host, and they
+//   cost the poster a system call.  So a worker that parks between two calls
+//   that follow each other starts each call late.  After the search of step 3,
+//   the worker spins for the spin of a wait budget, which the constructor
+//   takes: about the time of one wake (the rule of foundation/os/WaitBudget.h).
+//   So a wait costs at most two times the best choice, for each time to the
+//   next post: a post inside the budget finds the worker awake, and a worker
+//   that parks spun for no longer than its wake takes.
+//
+//   A pool takes the budget of the process, with a cap.  Its wake time is the
+//   measure of the host profile, else the measure of the probe at the first
+//   start of a pool, else the default (kDefaultWakeNanos).  The share of the time
+//   that the hypervisor takes shortens the spin, and the spin ends at once at
+//   the sign that the worker lost its core.  The zero budget has no spin.
+//
+//   The spin does not look at the load of the host.  A process that computes on
+//   the same cores loses no time to the spin that a bench can see.  The cost for
+//   a virtual machine that shares the core of the host is not measured: only
+//   the share of the steal and the sign of a lost core bound it.
+//
+//   The spin reads the events counter and calls search with SearchReach::own.
+//   So it reads no line that another worker writes for its own work.  It ends
+//   when the search finds work or when the counter moved, and then the worker
+//   searches again from step 1.
+//
+//   For the order of the steps, the spin is only a slow step between the search
+//   of step 3 and the CAS of step 4.  The CAS holds only while the counter
+//   holds the value of step 2, so a post in the spin makes it fail, as a post
+//   in any delay of that place does.  The worker counts as a searcher in the
+//   spin.  A post that relies on it moves the counter, so the worker searches
+//   for the job at once.
+//
 // Reach
-//   A search takes its reach, SearchReach::near or SearchReach::wide.  A
-//   search of the wide reach must look at each place that can hold work for
-//   the worker.  A search of the near reach can leave out a place that costs
+//   A search takes its reach, SearchReach::own, SearchReach::near or
+//   SearchReach::wide.  A search of the own reach looks only at the places that
+//   others write for this worker alone, such as its mailbox and the end of its
+//   wait.  A search of the wide reach must look at each place that can hold work
+//   for the worker.  A search of the near reach can leave out a place that costs
 //   more, such as a cache line that another worker spins on.  The round of
 //   step 3 has the wide reach, so the proof of the order holds for each
 //   place of the wide search.  A post can wake a worker, or make its CAS of
@@ -167,6 +203,8 @@
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
+#include <foundation/os/WaitEngine.h>
 
 #include <concepts>
 #include <cstddef>
@@ -218,12 +256,13 @@ struct RosterCounts {
     std::uint32_t sleeping = 0;
 };
 
-// The reach of one search of a worker (the reach): the places where the
-// worker finds its next job most often, or each place that can hold work for
-// it.
+// The reach of one search of a worker (the reach): the places that others
+// write for this worker alone, the places where the worker finds its next job
+// most often, or each place that can hold work for it.
 enum class SearchReach : std::uint8_t {
     near = 0,
     wide = 1,
+    own = 2,
 };
 
 // A search of a worker: it takes its reach and gives an Option, whose value
@@ -246,11 +285,12 @@ public:
     // for each woken worker reach n workers in log2(n) steps.
     static constexpr std::uint32_t kMostWakesOfASearch = 2;
 
-    // Takes the place of each worker (the places).  Complexity: O(n * g) for
-    // the n workers and the g changes of a group or a node, for the check that
-    // the workers of a group or a node are next to each other.
-    explicit SleepRoster(::foundation::core::View<WorkerPlace const> places) noexcept
-        : ranges_{ranges_of_(places)}, workers_{static_cast<std::uint32_t>(places.size())} {}
+    // Takes the place of each worker (the places) and the budget of the spin
+    // before a park (the spin).  Complexity: O(n * g) for the n workers and the
+    // g changes of a group or a node, for the check that the workers of a group
+    // or a node are next to each other.
+    SleepRoster(::foundation::core::View<WorkerPlace const> places, ::foundation::os::WaitBudget budget) noexcept
+        : ranges_{ranges_of_(places)}, budget_{budget}, workers_{static_cast<std::uint32_t>(places.size())} {}
 
     SleepRoster(SleepRoster const&) = delete("each worker parks on the address of its slot");
     SleepRoster& operator=(SleepRoster const&) = delete("each worker parks on the address of its slot");
@@ -598,9 +638,27 @@ private:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search, SearchReach::wide);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+            found = spin_before_park_(search, sleepy);
+            if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
             if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox(alloc));
             first_reach = SearchReach::wide;
         }
+    }
+
+    // The spin of a worker before its park (the spin): it waits for the budget
+    // until a post moves the events counter past sleepy, or until a search of
+    // the own reach finds work, and it gives that work or no value.
+    template <WorkSearch Search>
+    [[nodiscard]] auto spin_before_park_(Search& search, std::uint64_t sleepy) const noexcept {
+        auto found = ::foundation::linear::call_lent(search, SearchReach::own);
+        auto has_cause = [this, &search, &found, sleepy]() noexcept {
+            if (found.is_some() || events_of_(state_.load_acquire()) != sleepy) return true;
+            found = ::foundation::linear::call_lent(search, SearchReach::own);
+            return found.is_some();
+        };
+        auto give_up = []() noexcept { return ::foundation::os::ParkOutcome::gave_up; };
+        static_cast<void>(::foundation::os::WaitEngine::spin_then_park(budget_, has_cause, give_up));
+        return found;
     }
 
     template <class Found>
@@ -740,6 +798,7 @@ private:
     alignas(64)::foundation::core::AtomicBitSet<MaxWorkers, RosterWorker> sleepers_{};
     alignas(64)::foundation::core::FixedArray<ParkSlot, MaxWorkers> slots_{};
     ::foundation::core::FixedArray<WorkerRanges, MaxWorkers> const ranges_{};
+    ::foundation::os::WaitBudget const budget_;
     std::uint32_t const workers_ = 0;
 };
 

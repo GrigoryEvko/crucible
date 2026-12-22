@@ -12,6 +12,7 @@
 
 int main() {
     ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
-    ::fixy::concurrent::SleepRoster<1>{places.view()}.claim_seat(::fixy::concurrent::RosterWorker{0});
+    ::fixy::concurrent::SleepRoster<1>{places.view(), ::foundation::os::WaitBudget::zero()}.claim_seat(
+        ::fixy::concurrent::RosterWorker{0});
     return 0;
 }

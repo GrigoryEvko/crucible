@@ -13,7 +13,8 @@
 //   nanoseconds, and the futex wakes of the row for its posts.  Each row is a
 //   report of the harness (bench::report_of_samples).  A storm of
 //   wakes shows as more wakes than posts: a post of one job into an empty
-//   queue wakes at most one worker.
+//   queue wakes at most one worker.  The roster has the zero budget, so no
+//   worker spins before its park.
 //
 // Places
 //   Worker k runs on the CPU of slot k + 1 of the spread of the run (the
@@ -149,7 +150,7 @@ template <class Pred>
 // One row: count workers, and kSamples posts at the moment.
 [[nodiscard]] RowResult run_row(WorkerCount count, PostMoment moment, bench::Spread const& spread) noexcept {
     ::fixy::FixedList<cc::WorkerPlace, kMostWorkers> const places = places_of(count);
-    Roster roster{places.view()};
+    Roster roster{places.view(), ::foundation::os::WaitBudget::zero()};
     Board board{};
     auto const worker = [&roster, &board, spread](::fixy::thread::BesideIndex index) noexcept {
         ::fixy::CpuIndex const cpu =

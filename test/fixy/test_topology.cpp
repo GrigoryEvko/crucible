@@ -1030,7 +1030,7 @@ void test_worker_plan_of_the_scaled_host() {
                                                                                 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5},
                                     ::fixy::FixedArray<std::uint16_t, 24>{0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
                                                                           2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
-    cc::SleepRoster<64> const roster{plan.places()};
+    cc::SleepRoster<64> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
     static_cast<void>(roster);
 }
 
@@ -1223,7 +1223,7 @@ void test_level_orders_of_planted_hosts() {
                 .expect("the tree has cores");
         CRUCIBLE_TEST_ASSERT(kTest, has_places(plan, ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 0, 0},
                                                ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
-        cc::SleepRoster<8> const roster{plan.places()};
+        cc::SleepRoster<8> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
         static_cast<void>(roster);
     }
     {
@@ -1253,7 +1253,7 @@ void test_level_orders_of_planted_hosts() {
                                                ::fixy::FixedArray<std::uint16_t, 4>{0, 0, 1, 1}));
         CRUCIBLE_TEST_ASSERT(
             kTest, plan.cpu_of(cc::RosterWorker{1}).is_some_and([](auto cpu) noexcept { return cpu == CpuIndex{2}; }));
-        cc::SleepRoster<8> const roster{plan.places()};
+        cc::SleepRoster<8> const roster{plan.places(), ::foundation::os::WaitBudget::zero()};
         static_cast<void>(roster);
     }
 }

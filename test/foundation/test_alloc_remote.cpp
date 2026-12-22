@@ -600,7 +600,7 @@ void tick_halves_an_idle_bin(TestRunnerCtx const& test) {
 [[nodiscard]] bool search_until_the_outbox_is_empty() noexcept {
     using Roster = ::fixy::concurrent::SleepRoster<1>;
     ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
-    Roster roster{places.view()};
+    Roster roster{places.view(), ::foundation::os::WaitBudget::zero()};
     core::Atomic<bool> has_ended{false};
     core::Atomic<bool> should_stop{false};
     ::foundation::effects::cap::Nondet const snapshot = ::foundation::effects::testing::test().nondet;

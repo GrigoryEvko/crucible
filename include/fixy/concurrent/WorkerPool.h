@@ -165,7 +165,9 @@
 //   from the start.  A worker mints the owner end of its own deque on its own
 //   thread.  A worker with no work takes the ticket of its mailbox first,
 //   then searches by the plan, then looks for a ticket of another worker (the
-//   tickets of others), and parks through the SleepRoster.  The caller is
+//   tickets of others).  When it finds nothing, it spins for about the time of
+//   one wake and then parks, both through the SleepRoster.  So the calls that
+//   follow each other within that time find the workers awake.  The caller is
 //   worker 0 of its own call.  The pool lives in the frame of
 //   run_worker_pool, which joins each worker before it returns.
 //
@@ -297,6 +299,7 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/FpControl.h>
 #include <foundation/os/SpinHint.h>
+#include <foundation/os/WaitBudget.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -783,21 +786,18 @@ public:
     // plan).  The tag of Alloc is the capability of the flush of the outbox
     // at each park and at the end of a caller run.  Only an owner of a pool
     // builds the key (the doors of the pool).  The first pool of the process
-    // probes the wake cost, when no host profile gave it, which takes some
-    // milliseconds (fixy/os/WakeProbe.h).
+    // probes the wake cost, when no host profile gave it (budget_of_process_).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
         : plan_{plan},
-          roster_{roster_of_(plan_)},
+          roster_{roster_of_(plan_, budget_of_process_(ctx))},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
           alloc_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx)},
           workers_{
-              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {
-        ::fixy::time::probe_wake_cost_once(ctx);
-    }
+              ::foundation::core::narrow<std::uint32_t>(plan_.count()).expect("a plan holds at most 1023 workers")} {}
 
     WorkerPool(WorkerPool const&) = delete("each worker borrows the pool at one address");
     WorkerPool& operator=(WorkerPool const&) = delete("each worker borrows the pool at one address");
@@ -1219,13 +1219,14 @@ private:
 
     // A ticket of the mailbox of the member first, then a job of a victim,
     // then, with the wide reach, a ticket of the mailbox of another worker, or
-    // no value (the tickets of others).  Each search of a member for work of
-    // the pool ends in this one.
+    // no value (the tickets of others).  The own reach looks only at the mailbox
+    // of the member.  Each search of a member for work of the pool ends in this
+    // one.
     [[nodiscard]] ::foundation::core::Option<HelpStep> find_any_help_(std::uint32_t member,
                                                                       SearchReach reach) const noexcept {
         using Answer = ::foundation::core::Option<HelpStep>;
         ::foundation::core::Option<Ticket> ticket = take_ticket_(member);
-        if (ticket.is_none()) {
+        if (ticket.is_none() && reach != SearchReach::own) {
             ::foundation::core::Option<StolenJob> job = search_jobs_(member);
             if (job.is_some()) return Answer::some(HelpStep{std::move(job).expect("a job of a victim")});
             if (reach == SearchReach::wide) ticket = take_other_ticket_(member);
@@ -1266,7 +1267,9 @@ private:
     // roster while a search finds neither.  The two calls read only the index
     // of the member, so the seat of the member is the one object of the member
     // that the call of the roster takes.  After a wide search it looks for a
-    // ticket that it leaves, before it runs its help, which can take long.
+    // ticket that it leaves, before it runs its help, which can take long.  A
+    // search of the own reach comes after a wide one that found nothing, and it
+    // sees no ticket of another mailbox, so the look follows it too.
     template <class HasEnded, class FindHelp>
     void help_until_(Worker& self, HasEnded const& has_ended, FindHelp const& find_help) const noexcept {
         SearchReach last_reach = SearchReach::near;
@@ -1281,7 +1284,7 @@ private:
         bool is_waiting = true;
         while (is_waiting) {
             WaitStep step = self.seat_.find_work(key_, alloc_, search).expect("a search of a member gives a value");
-            if (last_reach == SearchReach::wide) wake_for_a_left_ticket_(self.index_);
+            if (last_reach != SearchReach::near) wake_for_a_left_ticket_(self.index_);
             roster_.wake_for_left_jobs(
                 key_, RosterWorker{self.index_},
                 [this, index = self.index_](std::uint32_t most) noexcept { return count_held_deques_(index, most); });
@@ -1474,9 +1477,11 @@ private:
 
     // The help for the joiner of the index while a thief runs its b: a job of
     // the thief first, then the help that each member finds (the join).  The
-    // search reads no stop: a joiner waits for its b also when the pool stops.
+    // own reach looks at no deque.  The search reads no stop: a joiner waits
+    // for its b also when the pool stops.
     [[nodiscard]] ::foundation::core::Option<HelpStep> find_help_(std::uint32_t joiner, JobFrame const& frame,
                                                                   SearchReach reach) const noexcept {
+        if (reach == SearchReach::own) return find_any_help_(joiner, reach);
         ::foundation::core::Option<StolenJob> from_thief{};
         for (std::uint32_t const thief : frame.thief()) {
             static_cast<void>(steal_step_(thief, from_thief));
@@ -1522,9 +1527,10 @@ private:
     // The roster of the members (the wait of a joiner): the place of each
     // worker of the plan, then a group and a node of its own for each caller
     // slot, after those of the plan.  So a post near a worker wakes a worker
-    // first, and a parked caller only when no worker sleeps.  Complexity:
-    // linear in the members.
-    [[nodiscard]] static SleepRoster<kMembers> roster_of_(WorkerPlan<MaxWorkers> const& plan) noexcept {
+    // first, and a parked caller only when no worker sleeps.  The budget is the
+    // one of the spin before a park.  Complexity: linear in the members.
+    [[nodiscard]] static SleepRoster<kMembers> roster_of_(WorkerPlan<MaxWorkers> const& plan,
+                                                          ::foundation::os::WaitBudget budget) noexcept {
         ::foundation::core::FixedList<WorkerPlace, kMembers> places{};
         std::uint32_t groups = 0;
         std::uint32_t nodes = 0;
@@ -1539,7 +1545,20 @@ private:
                 .node = PlaceNode{::foundation::core::narrow<std::uint16_t>(nodes + slot).expect("a node of 1023")}};
             static_cast<void>(places.append(caller).expect("a pool holds MaxCallers caller slots"));
         }
-        return SleepRoster<kMembers>{places.view()};
+        return SleepRoster<kMembers>{places.view(), budget};
+    }
+
+    // The wait budget of the process for the spin of a worker before its park
+    // (the spin of fixy/concurrent/SleepRoster.h).  When no host profile gave
+    // the wake cost, the first call in the process probes it, which takes some
+    // milliseconds (fixy/os/WakeProbe.h).  The spin is at most that of a
+    // joiner, so a probe on a host that wakes its threads late gives no long
+    // spin.
+    template <class Ctx>
+    [[nodiscard]] static ::foundation::os::WaitBudget budget_of_process_(Ctx const& ctx) noexcept {
+        ::fixy::time::probe_wake_cost_once(ctx);
+        return ::fixy::time::wait_budget_capped_at(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kJoinSpin);
     }
 
     // The plan of the workers, which only the constructor writes (the plan).

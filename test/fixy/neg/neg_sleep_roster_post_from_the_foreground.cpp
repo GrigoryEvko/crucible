@@ -11,7 +11,7 @@
 
 int main() {
     ::fixy::FixedArray<::fixy::concurrent::WorkerPlace, 1> const places{};
-    ::fixy::concurrent::SleepRoster<1> roster{places.view()};
+    ::fixy::concurrent::SleepRoster<1> roster{places.view(), ::foundation::os::WaitBudget::zero()};
     roster.post(::foundation::effects::testing::foreground(), ::fixy::none, ::fixy::concurrent::PostedJobs{1},
                 ::fixy::concurrent::QueueBefore::empty);
     return 0;
