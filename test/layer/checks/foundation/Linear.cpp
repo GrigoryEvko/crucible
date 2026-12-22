@@ -488,6 +488,34 @@ static_assert(std::is_invocable_v<decltype(lent_probe), lc::ElementAt, int&&>);
 static_assert(!std::is_invocable_v<decltype(lent_probe), HoldsTokenBody&, int&>);
 static_assert(!std::is_invocable_v<decltype(lent_probe), HoldsTokenBody&, lc::Token&>);
 static_assert(std::is_invocable_v<decltype(lent_probe), TakesTokenBody&, lc::Token&>);
+
+// The lent door of a made argument builds a parameter with no copy and no move in
+// place, which call_lent cannot do.  It refuses a body that holds a token by value and a
+// body whose result is a reference.
+namespace linear_checks {
+struct Seated {
+    int place = 0;
+    constexpr explicit Seated(int value) noexcept : place{value} {}
+    Seated(Seated const&) = delete("a seated value of the check has no copy and no move");
+};
+struct MakesSeated {
+    constexpr Seated operator()() const noexcept { return Seated{4}; }
+};
+struct AddsSeated {
+    constexpr int operator()(int left, Seated right) const noexcept { return left + right.place; }
+};
+struct GivesReference {
+    int const& operator()(int const& left, Seated right) const noexcept;
+};
+}  // namespace linear_checks
+inline constexpr auto made_probe =
+    [](auto&& body) -> decltype(call_lent_with_made(static_cast<decltype(body)&&>(body), 3, lc::MakesSeated{})) {
+    return call_lent_with_made(static_cast<decltype(body)&&>(body), 3, lc::MakesSeated{});
+};
+static_assert(made_probe(lc::AddsSeated{}) == 7);
+static_assert(!std::is_invocable_v<decltype(lent_probe), lc::AddsSeated, int&&, lc::Seated&&>);
+static_assert(!std::is_invocable_v<decltype(made_probe), lc::GivesReference>);
+static_assert(!std::is_invocable_v<decltype(made_probe), HoldsTokenBody&>);
 static_assert(takes_reference_at(^^lc::LargerOf, 1) && !takes_reference_at(^^lc::LeafAt, 0));
 static_assert(holds_in_storage(^^lc::KeyedRecord, ^^int) && !holds_in_storage(^^lc::ReadsCount, ^^int));
 

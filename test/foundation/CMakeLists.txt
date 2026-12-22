@@ -1657,6 +1657,14 @@ foundation_neg_compile_test(neg_linear_call_lent_closure_holds_linear
 foundation_neg_compile_test(neg_linear_call_lent_linear_functor
   "use of deleted function .constexpr void foundation::linear::call_lent"
   "the body holds a linear value by value, and the door calls it with no consume")
+# The lent door for an argument with no move refuses such a body too, and it refuses
+# each body whose result is a reference, because the made argument ends with the call.
+foundation_neg_compile_test(neg_linear_call_lent_with_made_linear_functor
+  "use of deleted function .constexpr void foundation::linear::call_lent_with_made"
+  "the body holds a linear value by value, and the door calls it with no consume")
+foundation_neg_compile_test(neg_linear_call_lent_with_made_reference_result
+  "no matching function for call to .call_lent_with_made\\("
+  "required for the satisfaction of .LentCallOfMade<Body&&, Argument&&, Make>.")
 # The lent door refuses a call whose reference result can name the storage of
 # a temporary argument: a member of a temporary record, and a temporary scalar
 # that the body takes by a reference.  Its deleted twin gives the reason.
@@ -6880,6 +6888,34 @@ foundation_neg_compile_test(neg_core_lower_bound_float_key
 foundation_test(test_core_heap_array)
 crucible_property_test(test_core_heap_array)
 foundation_test(test_core_fixed_heap_array)
+
+# A Paired holds an owner of storage and an object that borrows from it.  Each
+# door that changes the owner ends the borrow first.  The build of the borrow
+# reads the storage and a source of plain values, so it can keep a borrow of
+# nothing else: a View of the plan is refused as a capture and as a value of the
+# source.  The build cannot keep the source, by a reference, by a copy or by a
+# Ref of its own parameter.  The children of the test end through expect_dies of
+# the Check family, whose cold parts are in fixy.
+foundation_test(test_core_paired)
+target_link_libraries(test_core_paired PRIVATE fixy)
+foundation_neg_compile_test(neg_paired_build_captures_plan_view
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::replace\\("
+  "required for the satisfaction of .HoldsNoBorrow<Build>.")
+foundation_neg_compile_test(neg_paired_source_gives_plan_view
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::replace\\("
+  "required for the satisfaction of .GivesPlainValue<Project, Element>.")
+foundation_neg_compile_test(neg_paired_source_by_reference
+  "no matching function for call to .foundation::core::Paired<foundation::core::HeapArray<int>, foundation::core::View<const int> >::replace\\("
+  "required for the satisfaction of .TakesSourceByValue<Build, Part, Source>.")
+foundation_neg_compile_test(neg_paired_keeps_source_copy
+  "use of deleted function .foundation::core::ValueSource<Element, Project>::ValueSource\\(const foundation::core::ValueSource<Element, Project>&\\) \\[with Element = int; Project = SameRow\\]."
+  "a source of values stays in the build that it serves")
+foundation_neg_compile_test(neg_paired_keeps_source_ref
+  "neg_paired_keeps_source_ref\\.cpp:[0-9]+:[0-9]+: error: this function gives back a borrow of the parameter source"
+  "and that object ends with the frame of the function")
+foundation_neg_compile_test(neg_paired_inline_owner
+  "template constraint failure for .template<class Owner, class Dependent>  requires \\(PairOwner<Owner>\\) && \\(PairDependent<Dependent>\\) class foundation::core::Paired."
+  "required for the satisfaction of .KeepsStorageInMove<Owner>. \\[with Owner = foundation::core::FixedArray<int, 4>\\]")
 
 # A holder Keyed owns a HeapArray, a MaskedArray or a FixedArray and the one
 # key of its frames.  Its doors take no key, and a body of a door reaches no

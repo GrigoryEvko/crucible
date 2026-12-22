@@ -1339,6 +1339,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::secret_payload,
      "the annotation of a class whose value is a secret, which the typed release doors read: it is empty and is "
      "never a value in a signature"},
+    {^^::foundation::core::keeps_storage_in_move,
+     "the annotation of an owner whose move leaves its storage at its address: it is empty and is never a value in a "
+     "signature"},
     {^^::foundation::core::keeps_its_blocks,
      "the annotation of an owner whose members keep each block: it is empty and is never a value in a signature"},
     {^^::foundation::core::dispatch_brand,
@@ -1634,6 +1637,12 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::Keyed,
      "the holder of a keyed owner and of the one key of its frames: it holds the owner and makes no claim about "
      "what the elements hold"},
+    {^^::foundation::core::Paired,
+     "an owner and a value that borrows its storage, in one object that stays in place: it makes no claim about what "
+     "the two hold"},
+    {^^::foundation::core::ValueSource,
+     "the values that the build of a Paired reads: it lives for one call of the build, and it is never a value in a "
+     "kernel signature"},
     {^^::foundation::core::FixedList,
      "an inline list of at most N elements: it holds storage and makes no claim about what the elements hold"},
     {^^::foundation::core::HeapColumns,

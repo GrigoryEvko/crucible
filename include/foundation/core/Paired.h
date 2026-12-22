@@ -1,0 +1,370 @@
+#pragma once
+
+// An owner of storage and an object that borrows from that storage, in one
+// object that changes the two together.
+//
+//   Paired<Owner, Dependent>
+//                       the owner and the dependent.  An empty pair holds the
+//                       default value of each
+//   pair.replace(std::move(owner), run, project, build)
+//                       ends the old dependent and then the old owner, builds
+//                       the new dependent from the storage of the new owner and
+//                       the values that project gives for the elements of run,
+//                       and keeps the two
+//   pair.end()          ends the dependent and then the owner
+//   pair.take()         ends the dependent, and gives the owner to the caller
+//   pair.peek()         the dependent, for a read
+//   pair.update_dependent(body)
+//                       body changes the dependent in place
+//   pair.storage()      the View of the storage of the owner, for a read
+//   pair.with_owner_out(body)
+//                       body takes the owner and gives it back with its answer
+//
+// Why a class cannot hold the two as members of its own
+//   A class with a HeapArray and a View of it can give the array new storage
+//   in one member function and read the View in another one.  No type of the
+//   two members tells that they belong together, so the read of the old
+//   storage compiles.  A pair has no door that changes the owner and keeps the
+//   dependent.
+//
+// Owner
+//   A pair takes an owner whose move leaves its storage at its address
+//   (keeps_storage_in_move of foundation/core/Owner.h), such as a HeapArray and
+//   an AlignedBytes.  A FixedArray holds its elements in itself, so it is no
+//   such owner.  replace can also take a part that the owner is made of, such
+//   as an AlignedBytes for an owner that holds one of two blocks.  The part
+//   states the mark too, so its storage stays at its address in the owner.  The
+//   mark is a statement of the class.  The test builds compare the place of the
+//   storage before and after each move (OracleKind::restated_write).
+//
+// Build
+//   build gets the View of the storage, and never the owner, so it cannot give
+//   the owner new storage.  It holds no borrow in its captures.  What it reads
+//   from outside comes through a ValueSource, whose doors give values that hold
+//   no borrow.  So each borrow that build puts in the dependent names the
+//   storage of the owner, or static storage.
+//
+//   The caller gives a run, such as the slots of a plan, and project, a closure
+//   that takes one element of the run and gives a value.  build never sees the
+//   run, so no borrow of the plan can reach the dependent.  The count of the
+//   values is the count of the run, so for_each of the source has no check of a
+//   position.  A build with nothing to read takes an empty run.  The source has no
+//   copy and no move, so the dependent cannot keep it, and build takes it by value.
+//   A build that takes it by reference could keep a Ref of it, so the gate refuses
+//   that build.
+//
+//   A borrow of an object of build itself, such as a local, a capture or the
+//   source, is a fact of the flow and not of the type.  The kind
+//   escaped-borrow of the quarantine plugin refuses it.
+//
+//   A build that can refuse gives a Result of the dependent.  After a refusal
+//   the pair is empty, the new owner stays with the caller, and replace gives
+//   the error.
+//
+// Order of the ends
+//   The dependent always ends before the owner whose storage it names: in
+//   replace, in end, in take, and at the end of the pair, where the members end
+//   from the last one.
+//
+// Address
+//   A pair does not copy and does not move, so a borrow of the pair itself
+//   stays at one address.  A Box of a pair moves.
+//
+// Cost
+//   peek() is a read of a member, and the pair holds no other byte than
+//   its two parts.  Each other door costs the ends and the build that it
+//   states.  No door allocates.
+
+#include <foundation/Linear.h>
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/Transfer.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/Oracle.h>
+#include <foundation/core/Owner.h>
+#include <foundation/core/Record.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/TypeWalk.h>
+#include <foundation/reflect/Annotation.h>
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+namespace foundation::core {
+
+// An owner whose move leaves its storage at its address (the owner).
+template <class Owner>
+concept KeepsStorageInMove =
+    std::is_class_v<Owner> && ::foundation::reflect::carries_annotation(^^Owner, ^^keeps_storage_in_move);
+
+// The owner of a pair (the owner).  The pair ends it with no consume, so it
+// holds no linear value.  view() of a const owner gives its storage for a read.
+template <class Owner>
+concept PairOwner = KeepsStorageInMove<Owner> && std::is_nothrow_default_constructible_v<Owner>
+                 && std::is_nothrow_move_constructible_v<Owner> && std::is_nothrow_move_assignable_v<Owner>
+                 && ::foundation::linear::HoldsNoLinearValue<Owner> && requires(Owner const& owner) {
+                        { owner.view() } noexcept;
+                    };
+
+// What replace takes for the new owner: the owner, or a part that an owner is
+// made of by one move.  view() gives its storage, writable where the part lends
+// it so.
+template <class Part, class Owner>
+concept PairOwnerPart = KeepsStorageInMove<Part> && std::is_nothrow_constructible_v<Owner, Part&&>
+                     && std::is_nothrow_move_constructible_v<Part> && requires(Part& part) {
+                            { part.view() } noexcept;
+                        };
+
+// The dependent of a pair: a value that the pair makes empty and assigns.
+template <class Dependent>
+concept PairDependent =
+    std::is_nothrow_default_constructible_v<Dependent> && std::is_nothrow_move_assignable_v<Dependent>
+    && std::is_nothrow_move_constructible_v<Dependent> && ::foundation::linear::HoldsNoLinearValue<Dependent>;
+
+template <class Owner, class Dependent>
+    requires PairOwner<Owner> && PairDependent<Dependent>
+class Paired;
+
+// A closure that gives a value for an element, and no borrow.
+template <class Project, class Element>
+concept GivesPlainValue = std::is_nothrow_invocable_v<Project const&, Element const&>
+                       && (!std::is_void_v<std::invoke_result_t<Project const&, Element const&>>)
+                       && HoldsNoBorrow<std::invoke_result_t<Project const&, Element const&>>;
+
+// The source of the values that a build reads (the build): one value for each
+// element of a run.  Only a pair makes one, for the call of one build.  The
+// constructor takes the closure by a reference, so the pointer is never null.
+template <class Element, class Project>
+    requires GivesPlainValue<Project, Element>
+class [[nodiscard]][[= ::foundation::transfer::refers{}]] ValueSource final {
+    View<Element const> run_;
+    Project const* project_;
+
+    template <class Owner, class Dependent>
+        requires PairOwner<Owner> && PairDependent<Dependent>
+    friend class Paired;
+
+    CRUCIBLE_INLINE ValueSource(View<Element const> run, Project const& project CRUCIBLE_LIFETIMEBOUND) noexcept
+        : run_{run}, project_{__builtin_addressof(project)} {}
+    ValueSource(View<Element const>, Project const&&) = delete("the source names the projection of the caller");
+
+public:
+    using value_type = std::invoke_result_t<Project const&, Element const&>;
+
+    ValueSource(ValueSource const&) = delete("a source of values stays in the build that it serves");
+    ValueSource& operator=(ValueSource const&) = delete("a source of values stays in the build that it serves");
+    ~ValueSource() = default;
+
+    // The count of the values.
+    [[nodiscard]] CRUCIBLE_INLINE std::size_t size() const noexcept { return run_.size(); }
+
+    // The value at a position.  A position at or past the count ends the
+    // process.
+    [[nodiscard]] CRUCIBLE_INLINE value_type at(std::size_t position) const noexcept {
+        return (*project_)(*run_.get(position).expect("the position is below the count of the source of a build"));
+    }
+
+    // Calls body with each position and the value there, in order.  The loop walks
+    // the run, so it has no check of a position.  Complexity: size() calls of the
+    // projection and of body.
+    template <class Body>
+        requires ::foundation::linear::LentNothrowCall<Body&, std::size_t, value_type>
+    CRUCIBLE_INLINE void for_each(Body body) const noexcept {
+        std::size_t position = 0;
+        for (Element const& element : run_) {
+            ::foundation::linear::call_lent(body, std::size_t{position}, (*project_)(element));
+            ++position;
+        }
+    }
+};
+
+namespace detail {
+
+// The View that a build gets: the storage of the part, as the part lends it.
+template <class Part>
+using pair_storage_t = decltype(std::declval<Part&>().view());
+
+// The result of a build for a source, which the call builds in the parameter of
+// build.  The source has no move, so std::invoke_result cannot name the call.
+template <class Build, class Part, class Source>
+using pair_build_result_t = decltype(std::declval<Build const&>()(std::declval<pair_storage_t<Part>>(),
+                                                                  std::declval<Source (*)() noexcept>()()));
+
+// True when the build takes its source by value.  A parameter that is a
+// reference to const also binds to an lvalue, and a parameter by value cannot,
+// because the source has no copy.
+template <class Build, class Part, class Source>
+concept TakesSourceByValue =
+    !requires(Build const& build, pair_storage_t<Part> storage, Source const& source) { build(storage, source); };
+
+// The result of replace for the result of its build: void, or a Result of no
+// value with the error of the build.
+template <class Given>
+struct PairReplaceResult {
+    using type = void;
+};
+template <class Dependent, class Error>
+struct PairReplaceResult<Result<Dependent, Error>> {
+    using type = Result<Unit, Error>;
+};
+template <class Given>
+using pair_replace_result_t = typename PairReplaceResult<Given>::type;
+
+template <class Given, class Dependent>
+inline constexpr bool gives_dependent_v_ = std::same_as<Given, Dependent>;
+template <class Dependent, class Error>
+inline constexpr bool gives_dependent_v_<Result<Dependent, Error>, Dependent> = true;
+
+// A build that a call with its source cannot throw out of.
+template <class Build, class Part, class Source>
+concept CallsBuild = requires(Build const& build, pair_storage_t<Part> storage, Source (*make)() noexcept) {
+    { build(storage, make()) } noexcept;
+};
+
+// A build whose result is the dependent, or a Result of it.
+template <class Build, class Part, class Dependent, class Source>
+concept GivesDependent = gives_dependent_v_<pair_build_result_t<Build, Part, Source>, Dependent>;
+
+}  // namespace detail
+
+// The build of a pair (the build), for the ValueSource that the pair gives it.
+template <class Build, class Part, class Dependent, class Source>
+concept PairBuild =
+    HoldsNoBorrow<Build> && ::foundation::linear::HoldsNoLinearValue<Build> && detail::CallsBuild<Build, Part, Source>
+    && detail::TakesSourceByValue<Build, Part, Source> && detail::GivesDependent<Build, Part, Dependent, Source>;
+
+template <class Owner, class Dependent>
+    requires PairOwner<Owner> && PairDependent<Dependent>
+class [[nodiscard]] Paired final : ::foundation::Pinned<Paired<Owner, Dependent>> {
+    // The two parts.  The owner stands first, so it ends last.
+    class Parts_ final {
+        Owner owner_{};
+        Dependent dependent_{};
+        friend class Paired;
+
+    public:
+        constexpr Parts_() noexcept = default;
+        // The owner that part makes, and the dependent that a build made from
+        // the storage of part.  The move leaves the storage at its address, so
+        // the dependent names the storage of the owner after it.
+        template <class Part>
+        CRUCIBLE_INLINE Parts_(Part&& part, Dependent&& built) noexcept
+            : owner_{static_cast<Part&&>(part)}, dependent_{std::move(built)} {}
+    };
+    Parts_ parts_{};
+
+public:
+    using owner_type = Owner;
+    using dependent_type = Dependent;
+
+    constexpr Paired() noexcept = default;
+    ~Paired() = default;
+
+    // The dependent, for a read.  Complexity: O(1), with no check.
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Dependent const& peek() const& noexcept { return parts_.dependent_; }
+    void peek() const&& = delete("a temporary pair ends its storage at the end of the full expression");
+
+    // The storage of the owner, for a read.
+    [[nodiscard]] CRUCIBLE_INLINE auto storage() const& noexcept { return parts_.owner_.view(); }
+    void storage() const&& = delete("a temporary pair ends its storage at the end of the full expression");
+
+    // Ends the dependent and then the owner.  The pair is empty after it.
+    // Complexity: the cost of the two ends.
+    CRUCIBLE_INLINE void end() noexcept {
+        parts_.dependent_ = Dependent{};
+        parts_.owner_ = Owner{};
+    }
+
+    // Ends the dependent, and gives the owner to the caller.  The pair is empty
+    // after it, so no borrow of the storage stays in it.
+    [[nodiscard]] CRUCIBLE_INLINE Owner take() noexcept {
+        parts_.dependent_ = Dependent{};
+        Owner taken = std::move(parts_.owner_);
+        parts_.owner_ = Owner{};
+        return taken;
+    }
+
+    // Ends the old pair, builds the dependent from the storage of part and from the
+    // values that project gives for the elements of run (the build), and keeps it
+    // with the owner that part makes.  The result is void, or a Result<Unit, E>
+    // for a build that gives a Result<Dependent, E>.  A refused build leaves the
+    // pair empty, and part stays with the caller.  Complexity: the cost of the
+    // ends and of build.
+    template <class Part, class Element, std::size_t Extent, class Project, class Build>
+        requires PairOwnerPart<Part, Owner> && GivesPlainValue<Project, Element>
+              && PairBuild<Build, Part, Dependent, ValueSource<Element, Project>>
+    CRUCIBLE_INLINE auto replace(Part&& part, View<Element const, Extent> run, Project const& project,
+                                 Build const& build) noexcept
+        -> detail::pair_replace_result_t<detail::pair_build_result_t<Build, Part, ValueSource<Element, Project>>> {
+        using Source = ValueSource<Element, Project>;
+        ::foundation::linear::lend_kept(project);
+        auto const make_source = [&run, &project]() noexcept -> Source { return Source{run, project}; };
+        end();
+        [[maybe_unused]] StoragePlace_ const held = place_of_(part.view());
+        if constexpr (std::same_as<detail::pair_build_result_t<Build, Part, Source>, Dependent>) {
+            Dependent built = ::foundation::linear::call_lent_with_made(build, part.view(), make_source);
+            parts_ = Parts_{std::move(part), std::move(built)};
+            CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
+        } else {
+            CRUCIBLE_TRY(built, ::foundation::linear::call_lent_with_made(build, part.view(), make_source));
+            parts_ = Parts_{std::move(part), std::move(built)};
+            CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
+            return Unit{};
+        }
+    }
+
+    // body changes the dependent in place, for the time of the call, and the
+    // door gives the result of body.  body can put a borrow of its caller in
+    // the dependent, such as a window of external bytes, and the caller then
+    // keeps that object alive.  body reaches no pair of this type, so it ends
+    // no owner.  Complexity: the cost of body.
+    template <class Body>
+        requires ::foundation::linear::LentNothrowCall<Body, Dependent&>
+              && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, Dependent&>> && FrameGates<Body>
+              && ReachesNoWriterOf<std::remove_cvref_t<Body>, Paired>
+    CRUCIBLE_INLINE auto update_dependent(Body&& body) & noexcept {
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), parts_.dependent_);
+    }
+
+    // body takes the owner, and gives a Record of its answer and the owner.  The
+    // door keeps that owner again and gives the answer.  The dependent stays, and
+    // its borrows stay valid, because a move leaves the storage at its address
+    // (the owner).  So body gives back the owner that it took, as a door does
+    // that takes a block by move and gives it back.  An owner with different
+    // storage would leave the dependent with a borrow of the old one, so the
+    // test builds compare the storage of the two (OracleKind::restated_write).
+    // A second call in body finds an empty owner.  Complexity: two moves of the
+    // owner, and the cost of body.
+    template <class Body>
+        requires ::foundation::linear::LentNothrowCall<Body&&, Owner&&> && FrameGates<Body>
+    [[nodiscard]] CRUCIBLE_INLINE auto with_owner_out(Body&& body) & noexcept {
+        [[maybe_unused]] StoragePlace_ const held = place_of_(storage());
+        auto [answer, given] = ::foundation::linear::call_lent(static_cast<Body&&>(body), std::move(parts_.owner_));
+        static_assert(std::same_as<decltype(given), Owner>,
+                      "the body of with_owner_out gives a Record of its answer and the owner that it took");
+        parts_.owner_ = std::move(given);
+        CRUCIBLE_ORACLE(OracleKind::restated_write, held == place_of_(storage()));
+        return std::move(answer);
+    }
+
+private:
+    // The place of a run as two numbers, which hold no borrow: the address of
+    // the first element, or 0 for no element, and the count.
+    struct StoragePlace_ {
+        std::uintptr_t first = 0;
+        std::size_t count = 0;
+        bool operator==(StoragePlace_ const&) const noexcept = default;
+    };
+    template <class Run>
+    [[nodiscard]] static StoragePlace_ place_of_(Run run) noexcept {
+        if (run.size() == 0) return StoragePlace_{};
+        auto const* const first = __builtin_addressof(*run.first().expect("the run holds an element"));
+        return StoragePlace_{.first = __builtin_bit_cast(std::uintptr_t, first), .count = run.size()};
+    }
+};
+
+}  // namespace foundation::core

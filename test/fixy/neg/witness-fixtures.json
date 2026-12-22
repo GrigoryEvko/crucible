@@ -1492,6 +1492,11 @@
       "constructor": "(?<!~)\\bValueProof\\("
     },
     {
+      "name": "neg_witness_core_valuesource_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bValueSource\\("
+    },
+    {
       "name": "neg_witness_core_view_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bView\\("
@@ -4368,6 +4373,10 @@
     {
       "type": "foundation::core::detail::LimitStage<foundation::core::detail::FilterStage<foundation::core::detail::ViewStage<int, 4>, bool (*)(int const&)>>::Cursor",
       "header": "foundation/core/Region.h"
+    },
+    {
+      "type": "foundation::core::ValueSource<int, int (*)(int const&) noexcept>",
+      "header": "foundation/core/Paired.h"
     },
     {
       "type": "foundation::core::BrandedIndex<forge::brand>",

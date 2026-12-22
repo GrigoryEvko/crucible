@@ -2627,7 +2627,8 @@ concept CanMintHeapArrayWritten =
 template <class T, std::size_t Align = alignof(T)>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
-                   [[= ::foundation::transfer::by_arguments{}]][[= equal_parts{}]] HeapArray final
+                   [[= ::foundation::transfer::by_arguments{}]][[= equal_parts{}]][[= keeps_storage_in_move{}]]
+    HeapArray final
     : public RunReadVerbs<HeapArray<T, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>,
       public OwnerCore<detail::owner::HeapArrayState<T, Align>, HeapArray<T, Align>> {
     using State = detail::owner::HeapArrayState<T, Align>;

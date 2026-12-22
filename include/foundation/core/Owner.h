@@ -198,6 +198,13 @@ concept OwnerState = MarksOwnerState<State> && GivesOwnerOperations<State>;
 // blocks of each other class hold the types that its pointers name.
 struct owns_its_storage final {};
 
+// The mark of an owner whose move leaves its storage at its address, such as a
+// HeapArray, whose elements are in an allocation.  A borrow of the storage then
+// stays valid after a move of the owner.  An owner that holds its elements in
+// itself, such as a FixedArray, gives them a new address in a move, and it does
+// not state the mark.  A Paired of foundation/core/Paired.h asks for it.
+struct keeps_storage_in_move final {};
+
 // The mark of an owner whose members keep each block, such as a SegmentList.
 // Each member that is not const keeps each object that a borrow of a caller can
 // name, until the end of the owner, a move assignment of it or a member that

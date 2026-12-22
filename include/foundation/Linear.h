@@ -41,9 +41,10 @@
 // time, such as call_once, the one door of a closure that moves a linear
 // capture out.  The annotation lent_door marks a function that calls a body
 // that its caller lends, such as call_lent, the one door through which a door
-// of the base calls a body of its caller, and lend_kept, the check of a door
-// that keeps a body and calls it later.  The door exchange is the one move out of a linear value that
-// a function borrows by a reference that is not const.  The door
+// of the base calls a body of its caller, call_lent_with_made, its form for an
+// argument with no move, and lend_kept, the check of a door that keeps a body
+// and calls it later.  The door exchange is the one move out of a linear value
+// that a function borrows by a reference that is not const.  The door
 // end_unrun_body is the one end of a body that no door called and that holds
 // a linear value by value, with the reason of the caller.  The
 // annotation authority marks a class whose value conveys an authority,
@@ -904,6 +905,34 @@ constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBL
 template <class Body, class... Arguments>
     requires LentCall<Body&&, Arguments&&...> && ReturnsIntoRvalueArgument<Body, Arguments...>
 constexpr void call_lent(Body&& body, Arguments&&... arguments) = delete(CRUCIBLE_LENT_RVALUE_REFERENCE_REFUSAL);
+
+// A body that a door can call with ARGUMENT and with the value that MAKE gives, and
+// whose result is no reference, so it names no storage of the two.
+template <class Body, class Argument, class Make>
+concept LentCallOfMade =
+    HoldsNoLinearValue<Body> && HoldsNoLinearValue<Make>
+    && requires(Body&& body, Argument&& argument, Make const& make) {
+           requires !__is_reference(decltype(static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make())));
+       };
+
+// The lent door for a body that takes a value with no copy and no move, such as the
+// source of the build of a Paired.  call_lent gives its arguments on by reference, so
+// it cannot build such a parameter.  Here the result of make builds the parameter of
+// the body in place.  make is a closure of the door, and not of its caller.
+template <class Body, class Argument, class Make>
+    requires LentCallOfMade<Body&&, Argument&&, Make>
+[[= lent_door{}]]
+    CRUCIBLE_INLINE constexpr auto call_lent_with_made(Body&& body, Argument&& argument, Make const& make) noexcept(
+        noexcept(static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make()))) {
+    return static_cast<Body&&>(body)(static_cast<Argument&&>(argument), make());
+}
+
+// A body that holds a linear value by value binds to this overload, so the
+// refusal gives its reason.
+template <class Body, class Argument, class Make>
+    requires(!HoldsNoLinearValue<Body>)
+constexpr void call_lent_with_made(Body&& body, Argument&& argument,
+                                   Make const& make) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // The lent check of a door that keeps a body of its caller and calls it
 // later, such as the stage of a walk, a frame slot or a handle that a deeper

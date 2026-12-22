@@ -330,7 +330,7 @@ try_allocate_block_state_(::foundation::alloc::BlockBytes<Align> bytes,
 // sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
 template <std::size_t Align>
     requires detail::BlockAlignment<Align>
-class [[nodiscard]][[= ::foundation::transfer::sendable{}]] AlignedBytes final
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_storage_in_move{}]] AlignedBytes final
     : public core::OwnerCore<core::detail::owner::AlignedBytesState<Align>, AlignedBytes<Align>> {
     using State = core::detail::owner::AlignedBytesState<Align>;
     using Core = core::OwnerCore<State, AlignedBytes<Align>>;
