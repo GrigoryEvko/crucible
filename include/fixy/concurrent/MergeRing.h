@@ -524,8 +524,8 @@ public:
             "Take such a value with a pop.");
         if constexpr (is_lent) {
             for (std::size_t visit = 0; visit < lane_count; ++visit) {
-                std::size_t const count = lane_of_(cursor_).ring.try_visit_deferred_proven(
-                    prove_lane_consumer_(), quota - taken_, static_cast<Body&&>(body));
+                std::size_t const count =
+                    lane_of_(cursor_).ring.try_visit_deferred_proven(prove_lane_consumer_(), quota - taken_, body);
                 if (count != 0) [[likely]] {
                     taken_ += count;
                     if (taken_ >= quota) {

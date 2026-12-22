@@ -319,16 +319,17 @@ struct no_producer_proof {};
 // such a visit.  So the visit after it finds each item that the stream still
 // holds, and Closed comes only after the last item.
 template <class Visit>
+    requires ::foundation::linear::HoldsNoLinearValue<Visit>
 [[nodiscard, gnu::always_inline]] inline ::foundation::core::Result<std::size_t, NoItem>
 receive_batch_from_(ProducerRoster const& roster, Visit const& visit) noexcept {
-    std::size_t const count = visit();
+    std::size_t const count = ::foundation::linear::call_lent(visit);
     if (count != 0) [[likely]] {
         return count;
     }
     if (!roster.is_closed()) [[likely]] {
         return ::foundation::core::err(NoItem::Empty);
     }
-    std::size_t const last = visit();
+    std::size_t const last = ::foundation::linear::call_lent(visit);
     if (last == 0) return ::foundation::core::err(NoItem::Closed);
     return last;
 }
@@ -431,8 +432,7 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
     receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, Body&& body) noexcept {
         return receive_batch_from_(roster, [&ring, &proof, &body] [[gnu::always_inline]] () noexcept -> std::size_t {
-            std::size_t const count =
-                ring.try_visit_deferred_proven(proof, ring_type::visit_bound, static_cast<Body&&>(body));
+            std::size_t const count = ring.try_visit_deferred_proven(proof, ring_type::visit_bound, body);
             ring.publish_tail_proven(proof);
             return count;
         });
@@ -564,7 +564,7 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
                   ::foundation::effects::cap::Nondet nondet) noexcept {
         return receive_batch_from_(roster,
                                    [&ring, &proof, &body, nondet] [[gnu::always_inline]] () noexcept -> std::size_t {
-                                       return ring.try_visit(proof, nondet, static_cast<Body&&>(body));
+                                       return ring.try_visit(proof, nondet, body);
                                    });
     }
 
