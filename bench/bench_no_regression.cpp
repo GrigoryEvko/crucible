@@ -53,10 +53,11 @@ using HostCtx =
     eff::Ctx<eff::Bg,
              eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
 
-// The work divides into this many pieces, the top of the factor ladder
-// of fixy/concurrent/ParallelismRule.h.  Each piece is one shard of
-// mint_parallel_for.  Each factor of the ladder divides the count, so
-// every thread of the mint runs the same number of pieces.
+// The work divides into this many pieces, the most threads of a set beyond L3
+// by fixy/concurrent/ParallelismRule.h.  Each piece is one shard of
+// mint_parallel_for.  A factor that is a power of two divides the count, so
+// every thread of the mint runs the same number of pieces.  Another factor, such
+// as the 6 or the 12 cores of an L3 group, gives some threads one piece more.
 constexpr std::size_t kPieces = 16;
 
 // The host of the rule arm: at most a seat for each piece, and one caller

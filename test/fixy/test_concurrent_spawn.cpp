@@ -239,9 +239,9 @@ constexpr std::size_t GiB = 1024 * MiB;
 // The fake hosts of the exchange: caches so small that no budget fits, and
 // caches so large that each budget fits a private cache.
 constexpr fixy::concurrent::HostFacts kTinyCaches{
-    .l1d_bytes = 1 * KiB, .l2_bytes = 2 * KiB, .l3_bytes = 4 * KiB, .process_cpus = 4, .largest_l3_group_cpus = 4};
+    .l1d_bytes = 1 * KiB, .l2_bytes = 2 * KiB, .l3_bytes = 4 * KiB, .process_cpus = 4, .largest_l3_group_cores = 4};
 constexpr fixy::concurrent::HostFacts kHugeCaches{
-    .l1d_bytes = 1 * GiB, .l2_bytes = 2 * GiB, .l3_bytes = 4 * GiB, .process_cpus = 4, .largest_l3_group_cpus = 4};
+    .l1d_bytes = 1 * GiB, .l2_bytes = 2 * GiB, .l3_bytes = 4 * GiB, .process_cpus = 4, .largest_l3_group_cores = 4};
 
 // Two bodies that exchange messages end under each budget, on this host and
 // on each fake host, because bodies that wait on each other get a thread
@@ -617,22 +617,22 @@ void run_waiting_shards_with_refused_workers() noexcept {
     return failures;
 }
 
-// The host of the start cost of the rule: an L3 of 16 MiB for 8 CPUs, 9 CPUs,
+// The host of the start cost of the rule: an L3 of 16 MiB for 8 cores, 9 CPUs,
 // and the start of a thread at 3 MiB.
 constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
                                                      .l2_bytes = 1 * MiB,
                                                      .l3_bytes = 16 * MiB,
                                                      .process_cpus = 9,
-                                                     .largest_l3_group_cpus = 8,
+                                                     .largest_l3_group_cores = 8,
                                                      .numa_nodes = 2,
                                                      .thread_start_bytes =
                                                          fixy::concurrent::parallelism_rule_detail::kThreadStartBytes};
 
 // Independent shards run on the seats of a host, which started one time, so
 // the rule prices each unit of their factor at the join of a worker of the
-// pool.  A walk of 12 MiB in L3 then runs on 4 threads, where the start of a
-// thread would keep it on one.  Shards that wait on each other still get a
-// thread each.
+// pool.  A walk of 12 MiB in L3 then runs on each of the 8 cores of the group,
+// where the start of a thread would keep it on one.  Shards that wait on each
+// other still get a thread each.
 [[nodiscard]] int parallel_for_prices_independent_units_at_a_pool_join() noexcept {
     constexpr fixy::concurrent::WorkBudget walk{.read_bytes = 8 * MiB, .write_bytes = 4 * MiB};
     int failures = 0;
@@ -641,10 +641,10 @@ constexpr fixy::concurrent::HostFacts kStartCostHost{.l1d_bytes = 32 * KiB,
         ++failures;
     }
     if (std::size_t const threads =
-            spawn::choose_parallel_for_threads(spawn::BodyCoupling::Independent, kStartCostHost, walk, 8);
-        threads != 4) {
+            spawn::choose_parallel_for_threads(spawn::BodyCoupling::Independent, kStartCostHost, walk, 16);
+        threads != 8) {
         ::fixy::report(::fixy::Sink::Err,
-                       "independent shards of a walk of 12 MiB in L3 run on {} threads, want 4 at the cost of a "
+                       "independent shards of a walk of 12 MiB in L3 run on {} threads, want 8 at the cost of a "
                        "pool join\n",
                        threads);
         ++failures;

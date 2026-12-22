@@ -64,12 +64,16 @@ void test_fallback_before_the_load() {
     HostFacts const again = ParallelismRule::host_facts(kFactsRead);
     CRUCIBLE_TEST_REQUIRE(again.process_cpus == loaded.process_cpus && again.l3_bytes == loaded.l3_bytes
                           && again.l2_bytes == loaded.l2_bytes && again.l1d_bytes == loaded.l1d_bytes);
-    // The kept facts are the facts of the kept topology, which the load
-    // computes one time.
+    // The kept facts are the facts of the kept topology and of the trust of the
+    // kept profile, which the load computes one time.
     Topology const& topology = loaded_topology();
-    CRUCIBLE_TEST_REQUIRE(
-        again.largest_l3_group_cpus == topology.largest_l3_group_cpus() && again.numa_nodes == topology.numa_nodes()
-        && again.process_cpus == topology.process_cpu_count() && again.l3_bytes == topology.l3_instance_bytes());
+    CRUCIBLE_TEST_REQUIRE(again.numa_nodes == topology.numa_nodes()
+                          && again.process_cpus == topology.process_cpu_count()
+                          && again.l3_bytes == topology.l3_instance_bytes());
+    CRUCIBLE_TEST_REQUIRE(again.largest_l3_group_cores
+                          == ::fixy::topology::largest_l3_group_cores(topology, ParallelismRule::host_trust()));
+    CRUCIBLE_TEST_REQUIRE(again.largest_l3_group_cores >= 1
+                          && again.largest_l3_group_cores <= topology.largest_l3_group_cpus());
 }
 
 [[nodiscard]] constexpr bool on_factor_ladder_(std::size_t factor) noexcept {
@@ -143,7 +147,7 @@ void test_parallel_when_dram_bound() {
         .l2_bytes = std::size_t{1} << 20,
         .l3_bytes = std::size_t{32} << 20,
         .process_cpus = 16,
-        .largest_l3_group_cpus = 8,
+        .largest_l3_group_cores = 8,
         .numa_nodes = 2,
         .thread_start_bytes = fixy::concurrent::parallelism_rule_detail::kThreadStartBytes,
     };
@@ -162,12 +166,13 @@ void test_parallel_when_dram_bound() {
 }
 
 // The start cost of fixy/concurrent/ParallelismRule.h, on a host like the
-// bench VM: an L3 of 16 MiB for 8 CPUs, 9 CPUs for the process, and the start
+// bench VM: an L3 of 16 MiB for 8 cores, 9 CPUs for the process, and the start
 // cost of this tree, 3 MiB.  The walk of 12 MiB of the parallel walk bench
 // stays on the calling thread, because two threads cost 6 MiB of work and
 // 6 MiB of starts each.  A set of 16 MiB gets two threads, and a set of
 // 192 MiB gets the cap 8 of the ladder.  The same host with no start cost
-// gives the cap of each tier: 4 in L3 and 8 past it.  A start cost so large
+// gives the cap of each tier: the 8 cores of the group in L3 and 8 past it, the
+// ladder of the 9 CPUs.  A start cost so large
 // that no factor pays keeps each set sequential.
 void test_start_cost_picks_the_cheapest_factor() {
     fixy::concurrent::HostFacts host{
@@ -175,7 +180,7 @@ void test_start_cost_picks_the_cheapest_factor() {
         .l2_bytes = std::size_t{1} << 20,
         .l3_bytes = std::size_t{16} << 20,
         .process_cpus = 9,
-        .largest_l3_group_cpus = 8,
+        .largest_l3_group_cores = 8,
         .numa_nodes = 2,
         .thread_start_bytes = fixy::concurrent::parallelism_rule_detail::kThreadStartBytes,
     };
@@ -191,8 +196,8 @@ void test_start_cost_picks_the_cheapest_factor() {
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, dram_set).factor == 8);
 
     host.thread_start_bytes = 0;
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, walk).factor == 4);
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, l3_set).factor == 4);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, walk).factor == 8);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, l3_set).factor == 8);
     CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, dram_set).factor == 8);
 
     host.thread_start_bytes = std::size_t{1} << 30;
@@ -202,6 +207,9 @@ void test_start_cost_picks_the_cheapest_factor() {
 }
 
 void test_factor_ladder() {
+    static_cast<void>(loaded_topology());
+    fixy::concurrent::HostFacts const facts = ParallelismRule::host_facts(kFactsRead);
+    std::size_t const group_cap = fixy::min(facts.process_cpus, facts.largest_l3_group_cores);
     std::size_t bad_count = 0;
     for (std::size_t ws_kb = 1; ws_kb <= 1024 * 1024; ws_kb *= 4) {
         const std::size_t ws = ws_kb * 1024;
@@ -211,7 +219,9 @@ void test_factor_ladder() {
             .item_count = 10000,
         };
         const auto dec = ParallelismRule::recommend(kFactsRead, budget);
-        if (!on_factor_ladder_(dec.factor)) {
+        // A set in L3 can also take each core of the group.
+        const bool is_group_cap = dec.tier == Tier::L3Resident && dec.factor == group_cap;
+        if (!is_group_cap && !on_factor_ladder_(dec.factor)) {
             std::fprintf(stderr, "  OFF-LADDER factor=%zu for ws=%zu\n", dec.factor, ws);
             ++bad_count;
         }
@@ -239,8 +249,9 @@ void test_kind_matches_factor() {
 }
 
 void test_numa_policy_l3_resident() {
-    // The CPUs of one L3 instance share it, so a set that fits one
-    // instance stays on one NUMA node.
+    // The cores of one L3 instance share it, so a set that fits one
+    // instance stays on one NUMA node, and no more threads than the cores of
+    // the group run it.
     const auto& topo = loaded_topology();
     const std::size_t l2 = topo.l2_per_core_bytes();
     const std::size_t l3 = topo.l3_instance_bytes();
@@ -256,7 +267,7 @@ void test_numa_policy_l3_resident() {
     const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     if (dec.kind == ParallelismDecision::Kind::Parallel && dec.tier == Tier::L3Resident) {
         CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaLocal);
-        CRUCIBLE_TEST_REQUIRE(dec.factor <= 4);
+        CRUCIBLE_TEST_REQUIRE(dec.factor <= ParallelismRule::host_facts(kFactsRead).largest_l3_group_cores);
     }
 }
 
@@ -357,19 +368,19 @@ void test_no_regression_invariant() {
 // A factor of one is the calling thread alone, so a Parallel decision has a
 // factor of two or more.  The sweep gives the rule hosts that this host is
 // not: a process of zero, one or some CPUs, a largest L3 group of zero, one
-// or some CPUs, and sets in each tier.
+// or some cores, and sets in each tier.
 void test_parallel_only_with_two_workers() {
     std::size_t contradictions = 0;
     const ::foundation::core::FixedArray<std::size_t, 6> process_counts{0, 1, 2, 3, 16, 224};
     const ::foundation::core::FixedArray<std::size_t, 4> group_counts{0, 1, 2, 16};
     for (const std::size_t process_cpus : process_counts) {
-        for (const std::size_t group_cpus : group_counts) {
+        for (const std::size_t group_cores : group_counts) {
             const fixy::concurrent::HostFacts host{
                 .l1d_bytes = std::size_t{32} << 10,
                 .l2_bytes = std::size_t{1} << 20,
                 .l3_bytes = std::size_t{32} << 20,
                 .process_cpus = process_cpus,
-                .largest_l3_group_cpus = group_cpus,
+                .largest_l3_group_cores = group_cores,
                 .numa_nodes = 2,
             };
             for (std::size_t ws = 1024; ws <= (std::size_t{1} << 32); ws *= 4) {
@@ -379,8 +390,8 @@ void test_parallel_only_with_two_workers() {
                 if (dec.is_parallel() ? dec.factor < 2 : !is_sequential_form) {
                     fixy::report(fixy::Sink::Err,
                                  "  the rule gives factor {} and kind {} for {} bytes, {} process CPUs and an L3 "
-                                 "group of {} CPUs\n",
-                                 dec.factor, static_cast<int>(dec.kind), ws, process_cpus, group_cpus);
+                                 "group of {} cores\n",
+                                 dec.factor, static_cast<int>(dec.kind), ws, process_cpus, group_cores);
                     ++contradictions;
                 }
             }
@@ -390,14 +401,14 @@ void test_parallel_only_with_two_workers() {
 }
 
 // The two hosts of one usable CPU for a set past L2: a process of one CPU,
-// and a largest L3 group of one CPU for a set that fits L3.
+// and a largest L3 group of one core for a set that fits L3.
 void test_one_cpu_hosts_stay_sequential() {
     const fixy::concurrent::HostFacts one_cpu{
         .l1d_bytes = std::size_t{32} << 10,
         .l2_bytes = std::size_t{1} << 20,
         .l3_bytes = std::size_t{32} << 20,
         .process_cpus = 1,
-        .largest_l3_group_cpus = 8,
+        .largest_l3_group_cores = 8,
         .numa_nodes = 2,
     };
     const fixy::concurrent::HostFacts group_of_one{
@@ -405,7 +416,7 @@ void test_one_cpu_hosts_stay_sequential() {
         .l2_bytes = std::size_t{1} << 20,
         .l3_bytes = std::size_t{32} << 20,
         .process_cpus = 16,
-        .largest_l3_group_cpus = 1,
+        .largest_l3_group_cores = 1,
         .numa_nodes = 2,
     };
     const WorkBudget l3_set{.read_bytes = std::size_t{8} << 20};

@@ -17,6 +17,9 @@
 //                                    placement may treat as one core
 //   one_cpu_of_each_trusted_core(topology, host, allowed, busy)
 //                                    one CPU of each core that the trust holds
+//   largest_l3_group_cores(topology, host)
+//                                    the count of such cores in the largest L3
+//                                    group
 //   reserved_cpus_of(topology, affinity)
 //                                    the CPUs that the deployment keeps for
 //                                    the process, where a pin to one CPU holds
@@ -285,5 +288,13 @@ private:
     return AffinityLattice::join(one_cpu_of_each_free_core(topology, trusted, busy),
                                  AffinityLattice::difference(untrusted, busy));
 }
+
+// The count of the cores of the largest L3 group, by the cores that
+// one_cpu_of_each_trusted_core gives, so it is the count of the threads of one
+// group that a placement gives a core each.  A host whose sysfs names no L3
+// group reads as one group of its online CPUs.  Complexity: linear in the CPUs
+// of the L3 groups, times the siblings of a CPU.  The load of the host facts
+// calls it one time, so its body is in src/fixy/os/MachineModel.cpp.
+[[nodiscard]] std::size_t largest_l3_group_cores(Topology const& topology, HostTrust const& trust) noexcept;
 
 }  // namespace fixy::topology

@@ -23,7 +23,6 @@ static_assert(ladder::round_to_factor_ladder(7) == 4);
 static_assert(ladder::round_to_factor_ladder(15) == 8);
 static_assert(ladder::round_to_factor_ladder(16) == ladder::kMaxFactor);
 static_assert(ladder::round_to_factor_ladder(kMaxSize) == ladder::kMaxFactor);
-static_assert(ladder::round_to_factor_ladder(ladder::kL3ResidentMaxFactor) == ladder::kL3ResidentMaxFactor);
 
 // Design note 1: neither the sum nor the product wraps.
 static_assert(WorkBudget{.read_bytes = kMaxSize, .write_bytes = 1}.working_set_bytes() == kMaxSize);
@@ -37,18 +36,18 @@ static_assert(!ParallelismDecision{}.is_parallel());
 static_assert(ParallelismDecision{}.factor == 1);
 
 // A factor of one is the sequential decision.  A process of one CPU, or a
-// largest L3 group of one CPU, gives it for a set past L2.
+// largest L3 group of one core, gives it for a set past L2.
 inline constexpr HostFacts kOneCpu{.l1d_bytes = 32 << 10,
                                    .l2_bytes = 1 << 20,
                                    .l3_bytes = 32 << 20,
                                    .process_cpus = 1,
-                                   .largest_l3_group_cpus = 8,
+                                   .largest_l3_group_cores = 8,
                                    .numa_nodes = 2};
 inline constexpr HostFacts kGroupOfOne{.l1d_bytes = 32 << 10,
                                        .l2_bytes = 1 << 20,
                                        .l3_bytes = 32 << 20,
                                        .process_cpus = 16,
-                                       .largest_l3_group_cpus = 1,
+                                       .largest_l3_group_cores = 1,
                                        .numa_nodes = 2};
 inline constexpr WorkBudget kL3Set{.read_bytes = 8 << 20, .write_bytes = 0};
 inline constexpr WorkBudget kDramSet{.read_bytes = std::size_t{256} << 20, .write_bytes = 0};
@@ -63,12 +62,12 @@ static_assert(ParallelismRule::recommend_for(kGroupOfOne, kDramSet).numa == Numa
 
 // Design note 4: a set whose work does not pay for the starts of two threads
 // stays sequential, and the start cost picks the factor with the least cost.
-// The host is the bench VM: an L3 of 16 MiB for 8 CPUs, and 9 CPUs.
+// The host is the bench VM: an L3 of 16 MiB for 8 cores, and 9 CPUs.
 inline constexpr HostFacts kStartCostHost{.l1d_bytes = 32 << 10,
                                           .l2_bytes = 1 << 20,
                                           .l3_bytes = 16 << 20,
                                           .process_cpus = 9,
-                                          .largest_l3_group_cpus = 8,
+                                          .largest_l3_group_cores = 8,
                                           .numa_nodes = 2,
                                           .thread_start_bytes = ladder::kThreadStartBytes};
 inline constexpr WorkBudget kWalk{.read_bytes = 8 << 20, .write_bytes = 4 << 20};
@@ -80,7 +79,28 @@ static_assert(ParallelismRule::recommend_for(kStartCostHost, WorkBudget{.read_by
 // A unit on a worker of a pool costs a join and no start, so the walk that a
 // start keeps sequential runs at the cap of its tier.
 static_assert(apply_pool_join_cost(kStartCostHost).thread_start_bytes == ladder::kPoolJoinBytes);
-static_assert(ParallelismRule::recommend_for(apply_pool_join_cost(kStartCostHost), kWalk).factor == 4);
+static_assert(ParallelismRule::recommend_for(apply_pool_join_cost(kStartCostHost), kWalk).factor == 8);
+
+// The cap of a set that fits one L3 instance is the count of the cores of the
+// group, also a count that is no power of two, and never more than the CPUs of
+// the process.  Beyond L3 the cap stays a power of two.
+[[nodiscard]] consteval HostFacts host_with_group_of(std::size_t cores, std::size_t process_cpus) noexcept {
+    HostFacts host = apply_pool_join_cost(kStartCostHost);
+    host.largest_l3_group_cores = cores;
+    host.process_cpus = process_cpus;
+    return host;
+}
+static_assert(ParallelismRule::recommend_for(host_with_group_of(6, 48), kWalk).factor == 6);
+static_assert(ParallelismRule::recommend_for(host_with_group_of(12, 48), kWalk).factor == 12);
+static_assert(ParallelismRule::recommend_for(host_with_group_of(12, 7), kWalk).factor == 7);
+static_assert(ParallelismRule::recommend_for(host_with_group_of(6, 7), kDramSet).factor == 4);
+// The joins bound the factor of a small set below the cap: 1.25 MiB costs the
+// same with 4 and with 8 workers, so the rule takes 4, and a larger set takes 8.
+inline constexpr std::size_t kEqualCost = std::size_t{5} << 18;
+static_assert(ParallelismRule::recommend_for(host_with_group_of(8, 48), WorkBudget{.read_bytes = kEqualCost}).factor
+              == 4);
+static_assert(
+    ParallelismRule::recommend_for(host_with_group_of(8, 48), WorkBudget{.read_bytes = kEqualCost + 64}).factor == 8);
 
 static_assert(is_core_private_tier(Tier::L1Resident));
 static_assert(is_core_private_tier(Tier::L2Resident));
@@ -94,7 +114,7 @@ static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::own_
                                                  WorkBudget{.read_bytes = 64 << 10}, 4)
               == 1);
 static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::own_threads, kWalk, 4) == 4);
-static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop, kWalk, 8) == 4);
+static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop, kWalk, 16) == 8);
 static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop, kWalk, 2) == 2);
 static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop,
                                                  WorkBudget{.read_bytes = 64 << 10}, 8)

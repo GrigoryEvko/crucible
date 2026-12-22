@@ -12,7 +12,7 @@
 // invalidation traffic and no bandwidth, and the rule keeps it
 // sequential.  Past L2 the factor is still capped by what the memory
 // hierarchy can stream.  A set that fits one L3 instance gets at most the
-// CPUs that share one instance, and the intent to stay on one NUMA node.
+// cores that share one instance, and the intent to stay on one NUMA node.
 // The L3 size is the size of one instance, not of a socket.  Beyond L3
 // the work is bandwidth-bound, the factor tracks how many L2-sized pieces the
 // set divides into, and spreading over NUMA nodes puts independent
@@ -26,9 +26,11 @@
 // persistent state at every site, regresses until it converges, and
 // gives up determinism.
 //
-// The factor snaps to a fixed ladder of powers of two, so the
-// dispatcher's switch becomes a small jump table.  It rounds down, so
-// the rule under-spawns rather than over-spawns.
+// The factor is a power of two or the cap of the L3 tier.  The cap is the
+// count of the cores of a group, such as 6 or 12, and a ladder of powers of
+// two alone would leave cores of such a group with no work.  Beyond L3 the
+// cap rounds down to a power of two, so the rule under-spawns rather than
+// over-spawns.  No caller rounds or masks a factor.
 //
 // Every cap comes from the count of CPUs the process may actually run
 // on, not from the host's core count.  In a container those differ, and
@@ -59,11 +61,11 @@
 //     cost of one unit, in the bytes that one core walks in the same time,
 //     is HostFacts::thread_start_bytes.  A factor f then costs ws / f for
 //     the work of each thread and f * thread_start_bytes for the units, and
-//     one thread costs ws.  The rule takes the factor of the ladder, up to
-//     the cap of the tier, with the least cost, and the smaller factor of
-//     two with one cost.  A set whose work no factor of two or more makes
-//     cheaper stays sequential.  With a start cost of zero the cost falls
-//     with each factor, and the rule takes the cap of the tier.
+//     one thread costs ws.  Of the powers of two below the cap of the tier and
+//     the cap itself, the rule takes the factor with the least cost, and the
+//     smaller factor of two with one cost.  A set whose work no factor of two
+//     or more makes cheaper stays sequential.  With a start cost of zero the
+//     cost falls with each factor, and the rule takes the cap of the tier.
 //     host_facts(nondet) gives the measure kThreadStartBytes of this tree, and a
 //     test gives a host of its own.  A loop of independent parts runs on the
 //     seats of a PoolHost, which started one time, so a unit of its factor
@@ -144,13 +146,11 @@ struct ParallelismDecision {
 
 namespace parallelism_rule_detail {
 
-// The ceiling on any factor, even on a very large machine.  Past this
-// the lock-step join cost tends to eat the speedup.
+// The most threads of a set beyond L3, and of the parts that wait on each
+// other, which start one thread each (WaitingParts of
+// fixy/concurrent/Spawn.h).  The factor of a set that fits one L3 instance has
+// the count of the cores of the group as its cap, and the cost of the joins.
 inline constexpr std::size_t kMaxFactor = 16;
-
-// Workers past this number thrash the shared L3 rather than add
-// bandwidth to a set that already fits in it.
-inline constexpr std::size_t kL3ResidentMaxFactor = 4;
 
 // The cost of the start and the join of one thread of mint_parallel_for, in
 // the bytes that one core walks in the same time (the start cost).  The
@@ -197,7 +197,12 @@ struct HostFacts {
     // The CPUs of the process, which a launcher mask or a cpuset can make
     // fewer than the CPUs of the host.  A CPU quota does not.
     std::size_t process_cpus = 1;
-    std::size_t largest_l3_group_cpus = 1;
+    // The cores of the largest L3 group, which count two trusted SMT siblings
+    // as one (largest_l3_group_cores of fixy/os/MachineModel.h).  The topology
+    // keeps the count of the CPUs of the process and not their mask.  So a
+    // process on both CPUs of some cores can read more cores here than it has.
+    // The members of its pool, one for each trusted core, bound each loop.
+    std::size_t largest_l3_group_cores = 1;
     std::size_t numa_nodes = 1;
     // The cost of the start and the join of one thread, in the bytes that one
     // core walks in the same time (the start cost).  Zero gives the factor of
@@ -225,7 +230,7 @@ inline constexpr HostFacts kFallbackHostFacts{
     .l2_bytes = ::fixy::topology::Topology::kFallbackL2,
     .l3_bytes = ::fixy::topology::Topology::kFallbackL3,
     .process_cpus = 1,
-    .largest_l3_group_cpus = 1,
+    .largest_l3_group_cores = 1,
     .numa_nodes = 1,
     .thread_start_bytes = kThreadStartBytes,
 };
@@ -240,11 +245,12 @@ inline constexpr HostFacts kFallbackHostFacts{
 // registers its end with the C library.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topology::Topology> host_topology{};
 
-// The facts of the topology of the cell, which the load computes one time
-// after the topology, so a read of the facts is one load and a copy, with no
-// walk of the L3 groups.  The cell is one object for the process, as the cell
-// of the topology is.  A read between the two loads gives the fallback facts,
-// as a read before the load does.
+// The facts of the topology and of the profile of the two cells, which the load
+// computes one time after both, so a read of the facts is one load and a copy,
+// with no walk of the L3 groups.  The profile gives the trust in the SMT level,
+// and the count of the cores of a group reads it.  The cell is one object for
+// the process, as the cell of the topology is.  A read before the end of the
+// load gives the fallback facts.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<HostFacts> host_facts_cell{};
 
 // The profile of the host, which the load reads one time after the topology
@@ -266,14 +272,16 @@ CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::handle::ProcessLazy<::fixy::topol
 // CPUs declares its pairs unconfirmed, and bare metal declares them trusted.
 inline constexpr ::fixy::topology::SmtDeclaration host_smt_declaration = ::fixy::topology::SmtDeclaration::trusted;
 
-// The facts of a topology.  Complexity: linear in the L3 groups.
-[[nodiscard]] inline HostFacts host_facts_of(::fixy::topology::Topology const& topo) noexcept {
+// The facts of a topology, with the trust of its host.  Complexity: linear in
+// the CPUs of the L3 groups, times the siblings of a CPU.
+[[nodiscard]] inline HostFacts host_facts_of(::fixy::topology::Topology const& topo,
+                                             ::fixy::topology::HostTrust const& trust) noexcept {
     return HostFacts{
         .l1d_bytes = topo.l1d_per_core_bytes(),
         .l2_bytes = topo.l2_per_core_bytes(),
         .l3_bytes = topo.l3_instance_bytes(),
         .process_cpus = topo.process_cpu_count(),
-        .largest_l3_group_cpus = topo.largest_l3_group_cpus(),
+        .largest_l3_group_cores = ::fixy::topology::largest_l3_group_cores(topo, trust),
         .numa_nodes = topo.numa_nodes(),
         .thread_start_bytes = kThreadStartBytes,
     };
@@ -364,8 +372,6 @@ public:
             ctx, [&ctx]() noexcept { return ::fixy::topology::Topology::load(ctx); }));
         auto topology = ::foundation::core::erase_brand(
             std::as_const(parallelism_rule_detail::host_topology).get().expect("the load above ends the build"));
-        static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
-            ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology); }));
         // The read of the file comes before the gate of the cell, so a second
         // load that races the first spins only for the move of the profile
         // and not for a read of a file.  Two racing loads read the file two
@@ -381,6 +387,10 @@ public:
             parallelism_rule_detail::fix_wake_cost_of(*parallelism_rule_detail::host_profile_cell.get_or_init(
                 ctx, [&profile]() noexcept { return std::move(profile); }));
         }
+        // The facts come after the profile, because the count of the cores of a
+        // group reads the trust that the profile measured.
+        static_cast<void>(parallelism_rule_detail::host_facts_cell.get_or_init(
+            ctx, [&topology]() noexcept { return parallelism_rule_detail::host_facts_of(*topology, host_trust()); }));
         return topology;
     }
 
@@ -492,7 +502,7 @@ public:
                                                                      WorkBudget budget) noexcept {
         const std::size_t ws = budget.working_set_bytes();
         const std::size_t cores_avail = host.process_cpus == 0 ? 1 : host.process_cpus;
-        const std::size_t group_cpus = host.largest_l3_group_cpus == 0 ? 1 : host.largest_l3_group_cpus;
+        const std::size_t group_cores = host.largest_l3_group_cores == 0 ? 1 : host.largest_l3_group_cores;
 
         ParallelismDecision dec;
         dec.tier = classify_for(host, ws);
@@ -501,15 +511,14 @@ public:
         // second worker buys invalidation traffic and nothing else.
         if (is_core_private_tier(dec.tier)) return dec;
 
-        std::size_t want = 1;
+        std::size_t ceiling = 1;
         NumaPolicy numa = NumaPolicy::NumaIgnore;
         if (dec.tier == Tier::L3Resident) {
-            // The set fits one L3 instance.  The factor is at most the
-            // count of the CPUs of the largest L3 group, and the intent
-            // keeps the workers on one NUMA node.
-            constexpr std::size_t max_factor = parallelism_rule_detail::kL3ResidentMaxFactor;
-            const std::size_t usable_in_group = cores_avail < group_cpus ? cores_avail : group_cpus;
-            want = max_factor < usable_in_group ? max_factor : usable_in_group;
+            // The set fits one L3 instance.  Each core of the group reads the
+            // instance at its own rate, so the cap is the count of the cores of
+            // the largest L3 group, and the intent keeps the workers on one
+            // NUMA node.
+            ceiling = cores_avail < group_cores ? cores_avail : group_cores;
             numa = NumaPolicy::NumaLocal;
         } else {
             // Bandwidth-bound.  The factor follows how many L2-sized pieces
@@ -518,28 +527,33 @@ public:
             const std::size_t l2 = host.l2_bytes == 0 ? 1 : host.l2_bytes;
             const std::size_t l2_pieces = ws / l2;
             const std::size_t pieces = l2_pieces == 0 ? 1 : l2_pieces;
-            want = pieces < cores_avail ? pieces : cores_avail;
+            ceiling = parallelism_rule_detail::round_to_factor_ladder(pieces < cores_avail ? pieces : cores_avail);
             numa = host.numa_nodes > 1 ? NumaPolicy::NumaSpread : NumaPolicy::NumaIgnore;
         }
 
-        // The factor of the ladder up to the cap of the tier with the least
-        // cost: ws / factor for the work of each thread and factor times the
-        // start cost for the starts, and ws for the calling thread alone.  Of
-        // two factors with one cost, the smaller one (the start cost).
-        const std::size_t ceiling = parallelism_rule_detail::round_to_factor_ladder(want);
+        // The factor with the least cost, of the powers of two below the cap of
+        // the tier and the cap itself: ws / factor for the work of each thread
+        // and factor times the start cost for the starts, and ws for the calling
+        // thread alone.  Of two factors with one cost, the smaller one (the
+        // start cost).
         std::size_t factor = 1;
         std::size_t least_cost = ws;
-        for (std::size_t candidate = 2; candidate <= ceiling; candidate *= 2) {
+        const auto keep_cheaper = [&factor, &least_cost, &host, ws](std::size_t candidate) constexpr noexcept {
             const std::size_t cost = ::foundation::core::saturating_add(
                 ws / candidate, ::foundation::core::saturating_mul(candidate, host.thread_start_bytes));
             if (cost < least_cost) {
                 factor = candidate;
                 least_cost = cost;
             }
+        };
+        for (std::size_t candidate = 2; candidate < ceiling;
+             candidate = ::foundation::core::saturating_mul(candidate, std::size_t{2})) {
+            keep_cheaper(candidate);
         }
+        if (ceiling >= 2) keep_cheaper(ceiling);
         // A factor of one is the calling thread alone, which is the
         // sequential decision.  A process of one CPU, a largest L3 group of
-        // one CPU, and a set whose work does not pay for the starts of two
+        // one core, and a set whose work does not pay for the starts of two
         // threads give that factor.
         if (factor < 2) return dec;
         dec.kind = ParallelismDecision::Kind::Parallel;

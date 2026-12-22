@@ -76,6 +76,11 @@ void test_trusted_cores_follow_the_sibling_level() {
     // out of a level that is not trusted.
     CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, declared, all, mask("5")) == mask("0,2-3"));
     CRUCIBLE_TEST_ASSERT(kTest, one_cpu_of_each_trusted_core(topo, unconfirmed, all, mask("5")) == mask("0-4,6-7"));
+    // The one L3 group of the host has 8 CPUs, and the count of its cores
+    // follows the same level.
+    CRUCIBLE_TEST_ASSERT(kTest, largest_l3_group_cores(topo, declared) == 4);
+    CRUCIBLE_TEST_ASSERT(kTest, largest_l3_group_cores(topo, unconfirmed) == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, largest_l3_group_cores(topo, contradicted) == 8);
     ::fixy::check::pass(kTest, "  a trusted SMT level gives one CPU of each core, and else each CPU\n");
 }
 
