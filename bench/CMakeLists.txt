@@ -452,6 +452,7 @@ crucible_bench(bench_saturate)
 crucible_bench(bench_schema_table)
 crucible_bench(bench_serialize)
 crucible_bench(bench_simd)
+crucible_bench(bench_siphash)
 crucible_bench(bench_smoke)
 # One write_full of one byte on a regular file.
 crucible_bench(bench_file_doors)
