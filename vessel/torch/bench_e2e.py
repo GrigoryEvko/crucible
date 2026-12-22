@@ -57,6 +57,9 @@ The dispatch library's schema table is a process-global static, so an arm that
 ran after another in one process would read a table the earlier arm filled.
 Every (workload, arm) pair runs in a process of its own.
 
+Two processes of one build differ by up to 4 % in the p50 of the compiled arm
+of mlp_infer, so a comparison of two builds takes 15 processes or more for each.
+
 The cores of the threads
 
 A Vigil runs five background threads: the thread of its pipeline and the four
