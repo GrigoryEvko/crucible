@@ -17,8 +17,9 @@ The time limit
     Each Command has a time limit, timeout_s, which counts from the start.
     The command runs in a process group of its own.  At the limit, the
     module sends the stop signal to the group and waits grace_s for the end
-    of the command.  Then it sends SIGKILL to the group.  So no process of
-    the group runs on after the limit.  The stop signal is SIGTERM, or SIGINT
+    of the command and of the rest of the group.  Then it sends SIGKILL to
+    the group.  So no process of the group runs on after the limit (the rest
+    of the group).  The stop signal is SIGTERM, or SIGINT
     for a Command with stop=Stop.INTERRUPT: afl-fuzz writes its state and
     ends on SIGINT.  Running.stop() sends the same signals in the same
     sequence.  QUICK_S, TOOL_S and BUILD_S are the
@@ -36,6 +37,19 @@ An interrupt
     ends, the wait raises the KeyboardInterrupt again.  The time limit still
     applies.  A second KeyboardInterrupt, or another exception in the wait,
     sends SIGKILL to the group, and then the exception goes on.
+
+The rest of the group
+    A command can end on a signal before the other processes of its group.
+    An example is cmake, which ends at once, while its ninja still stops its
+    jobs.  After an interrupt, the limit or Running.stop(), the wait ends
+    only when no process of the group is alive.  The module then looks at the
+    group in /proc each GROUP_POLL_S seconds, before the reap of the command.
+    After the limit and after Running.stop(), SIGKILL comes grace_s after the
+    stop signal, as for the command itself.  After an interrupt, it comes
+    GROUP_REST_S after the end of the command.  A group that is alive DRAIN_S
+    after SIGKILL holds the wait no longer.  A command of its own session has
+    the sweep in place of this wait.  After a normal end, the module does not
+    look at the group, so a command can leave a process on purpose.
 
 The environment
     A child gets the environment of this process with no change, or the full
@@ -246,6 +260,10 @@ PR_SET_CHILD_SUBREAPER = 36
 # in seconds (the sweep).
 SWEEP_S = 5.0
 SWEEP_POLL_S = 0.02
+# The longest wait for the rest of a group after the end of an interrupted command, and the pause between two looks at
+# a group, in seconds (the rest of the group).  A ninja with many jobs under load needs some seconds to stop them.
+GROUP_REST_S = 30.0
+GROUP_POLL_S = 0.05
 # The table of live commands: the pid of each child that this module started and did not reap yet, and its lock
 # (the reap).  A start registers its child under the lock, and reaped_orphans() reads the children under the lock.
 _live: set[int] = set()
@@ -506,7 +524,7 @@ class Running:
     __slots__ = ("command", "pid", "leftovers", "survivors", "_popen", "_started", "_deadline", "_pidfd",
                  "_selector", "_has_exited", "_reads", "_chunks", "_stdout_fd", "_stderr_fd", "_input",
                  "_input_offset", "_lines", "_next_line", "_tail", "_phase", "_phase_at", "_completed", "_timed_out",
-                 "_was_interrupted", "_is_swept")
+                 "_was_interrupted", "_is_swept", "_exited_at")
 
     def __init__(self, command: Command, popen: "subprocess.Popen[bytes]") -> None:
         """Watch a command that subprocess started: its pidfd, its pipes and its limit.
@@ -525,6 +543,7 @@ class Running:
         self._started = time.monotonic()
         self._deadline = self._started + command.timeout_s
         self._has_exited = False
+        self._exited_at = 0.0
         self._phase = RUNNING
         self._phase_at = 0.0
         self._completed: Completed | None = None
@@ -669,6 +688,10 @@ class Running:
         elif self._phase == KILLED and self._reads and now >= self._phase_at + DRAIN_S:
             self._close_reads()
         if self._has_exited and not self._reads:
+            if self._waits_for_group(now):
+                self._close_input()
+                self._selector.select(GROUP_POLL_S if until is None else max(0.0, min(GROUP_POLL_S, until - now)))
+                return
             self._finish()
             return
         if self._phase == RUNNING:
@@ -682,12 +705,30 @@ class Running:
         for key, _events in self._selector.select(None if wait_s is None else max(0.0, wait_s)):
             if key.fd == self._pidfd:
                 self._has_exited = True
+                self._exited_at = time.monotonic()
                 self._selector.unregister(key.fd)
                 self._sweep()
             elif key.fd in self._reads:
                 self._read(key.fd)
             else:
                 self._write()
+
+    def _waits_for_group(self, now: float) -> bool:
+        """Tell if a stopped command that ended has to wait for a live process of its group (the rest of the group).
+
+        The function sends SIGKILL to the group of an interrupted command GROUP_REST_S after the end of the command.
+        The command is a zombie until the reap, so its pid still names the group.  Complexity: one read of the stat of
+        each process of the host, and nothing for a command that no signal of this module stopped.
+        """
+        if self.command.is_session or (self._phase == RUNNING and not self._was_interrupted):
+            return False
+        if self._phase == KILLED and now >= self._phase_at + DRAIN_S:
+            return False
+        if not is_group_alive(self.pid):
+            return False
+        if self._phase == RUNNING and now >= self._exited_at + GROUP_REST_S:
+            self._signal_group(KILLED)
+        return True
 
     def _read(self, descriptor: int) -> None:
         """Read one chunk of an output pipe, and close the pipe at its end."""
@@ -1077,6 +1118,28 @@ def session_members(session: int) -> list[tuple[int, str, int]]:
         if int(fields[3]) == session:
             found.append((pid, fields[0].decode("ascii"), int(fields[1])))
     return found
+
+
+def is_group_alive(group: int) -> bool:
+    """Tell if a process of a process group other than its leader is alive (the rest of the group).
+
+    An orphan of a command is no descendant of this process when this process is no subreaper.  So the function reads
+    each process of the host.  A process that ends during the read is not alive.  Complexity: one read of the stat of
+    each process of the host.
+    """
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == group:
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        # The fields after the name in parentheses: the state, the parent and the group.
+        fields = data[data.rindex(b")") + 2:].split()
+        if int(fields[2]) == group and fields[0] not in (b"Z", b"X"):
+            return True
+    return False
 
 
 def process_name(pid: int) -> str:

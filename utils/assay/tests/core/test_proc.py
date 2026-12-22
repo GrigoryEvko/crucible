@@ -396,6 +396,68 @@ def interrupt_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     )
 
 
+# A command that ends at once on SIGINT and on SIGTERM, with a child in its process group that goes on, as cmake does
+# with its ninja.  The child writes its pid to a file.  With the word slow, it then waits for one of the two signals,
+# and it writes its marker half a second after it.  With the word deaf, it ignores both signals and sleeps.
+GROUP_CHILD = """import os, signal, sys, time
+numbers = {signal.SIGINT, signal.SIGTERM}
+signal.pthread_sigmask(signal.SIG_BLOCK, numbers)
+open(sys.argv[2] + ".part", "w").write(str(os.getpid()))
+os.rename(sys.argv[2] + ".part", sys.argv[2])
+if sys.argv[1] == "slow" and signal.sigtimedwait(numbers, 60) is not None:
+    time.sleep(0.5)
+    open(sys.argv[3], "w").close()
+elif sys.argv[1] == "deaf":
+    time.sleep(60)
+"""
+GROUP_LEADER = (
+    "import signal, subprocess, sys, time\n"
+    "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+    "subprocess.Popen([sys.executable, '-S', '-c', *sys.argv[1:]])\n"
+    "time.sleep(60)"
+)
+
+
+def group_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
+    """Hold the rest of a group: after a stop, the wait ends only when no process of the group is alive."""
+    pid_file, marker = scratch / "group.pid", scratch / "group.marker"
+
+    def started(word: str, grace_s: float = proc.KILL_GRACE_S) -> tuple[proc.Running, int]:
+        """Start the command with a child of one word, and return it and the pid of the child, or -1."""
+        for path in (pid_file, marker):
+            path.unlink(missing_ok=True)
+        words = [*python(GROUP_LEADER), GROUP_CHILD, word, str(pid_file), str(marker)]
+        discard = proc.Output.DISCARD
+        running = proc.start(proc.Command(words, timeout_s=SAFE_S, stdout=discard, stderr=discard, grace_s=grace_s))
+        return running, deep_grandchild(pid_file)
+
+    running, child = started("slow")
+    reached = interrupted(running, running.wait)
+    is_ended = child > 0 and testing.process_state(child) in testing.GONE_STATES
+    ended_grandchild(child)
+    expect(
+        "an interrupt waits for a child of the group that ends later than the command, and lets it end in its own way",
+        reached and is_ended and marker.is_file() and running.stop().exit == -signal.SIGINT,
+    )
+    with mock.patch.object(proc, "GROUP_REST_S", 0.3):
+        running, child = started("deaf")
+        reached = interrupted(running, running.wait)
+    is_ended = child > 0 and testing.process_state(child) in testing.GONE_STATES
+    ended_grandchild(child)
+    expect(
+        "after an interrupt, a child of the group that ignores SIGINT gets SIGKILL when GROUP_REST_S ends",
+        reached and is_ended and not marker.is_file(),
+    )
+    running, child = started("deaf", grace_s=0.3)
+    stopped = running.stop()
+    is_ended = child > 0 and testing.process_state(child) in testing.GONE_STATES
+    ended_grandchild(child)
+    expect(
+        "stop() sends SIGKILL to a child of the group that ignores SIGTERM, also when the command itself ended first",
+        stopped.exit == -signal.SIGTERM and is_ended,
+    )
+
+
 def stream_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     """Check the input, the large outputs, the files, the merge and a stream of lines."""
     data = bytes(range(256)) * 8192
@@ -861,6 +923,7 @@ def main(argv: list[str]) -> int:
         limit_cases(expect, Path(scratch))
         stream_cases(expect, Path(scratch))
         interrupt_cases(expect, Path(scratch))
+        group_cases(expect, Path(scratch))
         forked_cases(expect, Path(scratch))
         sweep_cases(expect, Path(scratch))
     environment_cases(expect)
