@@ -53,7 +53,7 @@ using AnswerIndex = ::fixy::Index<kKnownAnswers.size()>;
 
 // The instructions of the answer: the ones of the object with the opcode and
 // the offset of the answer.
-[[nodiscard]] btf::InstructionPair expected_pair(btf::InstructionPair original, KnownAnswer const& answer) noexcept {
+[[nodiscard]] bpf::InstructionPair expected_pair(bpf::InstructionPair original, KnownAnswer const& answer) noexcept {
     original.first.opcode = answer.relocated_opcode;
     if (answer.opcode == ::crucible::test::kImmediate64) {
         original.first.immediate = answer.relocated_offset;
@@ -80,9 +80,9 @@ void test_each_relocation_has_its_known_answer() {
             KnownAnswer const answer = kKnownAnswers.at(index);
             btf::FieldOffset const offset = btf::resolve_field_offset(object.local, placed.relocation, known)
                                                 .expect("the fixed records hold each field");
-            btf::InstructionPair const found =
+            bpf::InstructionPair const found =
                 btf::patch_field_offset(placed.instructions, offset).expect("each instruction takes its offset");
-            btf::InstructionPair const expected = expected_pair(placed.instructions, answer);
+            bpf::InstructionPair const expected = expected_pair(placed.instructions, answer);
             bool const is_known =
                 is_same_instruction(found.first, expected.first) && is_same_instruction(found.second, expected.second);
             if (!is_known) {

@@ -40,7 +40,7 @@ struct CoreObject {
 struct PlacedRelocation {
     elf::SectionIndex section{0};
     ::fixy::btf::CoreRelocation relocation{};
-    ::fixy::btf::InstructionPair instructions{};
+    ::fixy::bpf::InstructionPair instructions{};
 };
 
 // True when each bit of left and right is the same.

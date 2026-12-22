@@ -188,7 +188,7 @@ namespace {
 
 // The bytes of a run of instructions that one relocation of the program
 // patches, compared with the ones of libbpf.
-[[nodiscard]] bool is_same_patch(btf::InstructionPair const& ours, Instructions theirs, std::uint64_t place) noexcept {
+[[nodiscard]] bool is_same_patch(bpf::InstructionPair const& ours, Instructions theirs, std::uint64_t place) noexcept {
     if (!is_same_instruction(ours.first, instruction_of(theirs, place))) return false;
     return ours.first.opcode != ::crucible::test::kImmediate64
         || is_same_instruction(ours.second, instruction_of(theirs, place + 1));
@@ -220,13 +220,13 @@ struct Site {
 void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedRelocation const& placed,
                         Instructions theirs, btf::TypeRecords const& kernel, Target const& target,
                         Compared& counted) noexcept {
-    btf::InstructionPair const original = placed.instructions;
+    bpf::InstructionPair const original = placed.instructions;
     btf::FieldOffset const field = btf::resolve_field_offset(local, placed.relocation, target.records)
                                        .expect("each relocation of an object resolves");
     if (target.path.is_some()) {
         btf::FieldOffset const running = btf::resolve_field_offset(local, placed.relocation, kernel)
                                              .expect("test_bpf_core_offsets resolves each relocation");
-        btf::InstructionPair const for_the_kernel =
+        bpf::InstructionPair const for_the_kernel =
             btf::patch_field_offset(original, running).expect("test_bpf_core_offsets patches each relocation");
         CRUCIBLE_TEST_ASSERT(kTest, !is_same_patch(for_the_kernel, theirs, site.place));
     }
@@ -238,7 +238,7 @@ void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedR
     }
     btf::patch_field_offset(original, field)
         .match(
-            [&](btf::InstructionPair ours) noexcept {
+            [&](bpf::InstructionPair ours) noexcept {
                 if (!is_same_patch(ours, theirs, site.place)) {
                     bpf::Instruction const other = instruction_of(theirs, site.place);
                     ::fixy::report(::fixy::Sink::Err,
@@ -260,7 +260,7 @@ void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedR
                 CRUCIBLE_TEST_ASSERT(kTest, original.first.opcode == ::crucible::test::kImmediate64);
                 btf::FieldOffset offset_alone = field;
                 offset_alone.fit = btf::FieldFit::same;
-                btf::InstructionPair const without_the_size =
+                bpf::InstructionPair const without_the_size =
                     btf::patch_field_offset(original, offset_alone).expect("the immediate takes the offset");
                 CRUCIBLE_TEST_ASSERT(kTest, is_same_patch(without_the_size, theirs, site.place));
                 ++counted.refused_by_the_resolver;
@@ -549,7 +549,7 @@ void test_agrees_on_the_sizes_of_elements(btf::TypeRecords const& kernel) {
             btf::FieldOffset const field = btf::resolve_field_offset(object.local, placed.relocation, target.records)
                                                .expect("each relocation of an object resolves");
             btf::patch_field_offset(placed.instructions, field)
-                .match([](btf::InstructionPair) noexcept {},
+                .match([](bpf::InstructionPair) noexcept {},
                        [&refusals](btf::CoreRefusal refusal) noexcept {
                            CRUCIBLE_TEST_ASSERT(kTest, refusal == btf::CoreRefusal::access_size_differs);
                            ++refusals;

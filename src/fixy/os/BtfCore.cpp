@@ -496,8 +496,8 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
                        .fit = fit_of_field(local, field.field_type, target, found.field_type)};
 }
 
-core::Result<InstructionPair, CoreRefusal> patch_field_offset(InstructionPair pair,
-                                                              FieldOffset const& offset) noexcept {
+core::Result<::fixy::bpf::InstructionPair, CoreRefusal> patch_field_offset(::fixy::bpf::InstructionPair pair,
+                                                                           FieldOffset const& offset) noexcept {
     std::uint8_t const opcode = pair.first.opcode;
     switch (opcode & 0x07U) {
         case kClassArithmetic:

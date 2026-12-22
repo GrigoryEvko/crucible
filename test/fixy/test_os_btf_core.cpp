@@ -255,15 +255,15 @@ void test_refuses_each_broken_relocation() {
 }
 
 // The patch of pair with offset, or the end of the test.
-[[nodiscard]] btf::InstructionPair patched(btf::InstructionPair pair, btf::FieldOffset const& offset) noexcept {
+[[nodiscard]] bpf::InstructionPair patched(bpf::InstructionPair pair, btf::FieldOffset const& offset) noexcept {
     return btf::patch_field_offset(pair, offset).expect("the instruction holds the local offset");
 }
 
 // True when the patch of pair with offset gives refusal.
-[[nodiscard]] bool is_patch_refused_with(btf::InstructionPair pair, btf::FieldOffset const& offset,
+[[nodiscard]] bool is_patch_refused_with(bpf::InstructionPair pair, btf::FieldOffset const& offset,
                                          btf::CoreRefusal refusal) noexcept {
     return btf::patch_field_offset(pair, offset)
-        .match([](btf::InstructionPair) noexcept { return false; },
+        .match([](bpf::InstructionPair) noexcept { return false; },
                [refusal](btf::CoreRefusal found) noexcept { return found == refusal; });
 }
 
@@ -274,32 +274,32 @@ void test_patches_instructions() {
     btf::FieldOffset const offset{
         .local = 4, .target = 8, .local_size = 4, .target_size = 4, .fit = btf::FieldFit::same};
     bpf::Instruction const load{.opcode = 0x61, .registers = 0x21, .offset = 4, .immediate = 0};
-    btf::InstructionPair const loaded = patched(btf::InstructionPair{.first = load}, offset);
+    bpf::InstructionPair const loaded = patched(bpf::InstructionPair{.first = load}, offset);
     CRUCIBLE_TEST_ASSERT(kTest,
                          loaded.first.offset == 8 && loaded.first.opcode == 0x61 && loaded.first.registers == 0x21);
     bpf::Instruction const add{.opcode = 0x07, .registers = 0x01, .offset = 0, .immediate = 4};
-    CRUCIBLE_TEST_ASSERT(kTest, patched(btf::InstructionPair{.first = add}, offset).first.immediate == 8);
+    CRUCIBLE_TEST_ASSERT(kTest, patched(bpf::InstructionPair{.first = add}, offset).first.immediate == 8);
     bpf::Instruction const wide{.opcode = 0x18, .registers = 0x01, .offset = 0, .immediate = 4};
     bpf::Instruction const high{};
-    btf::InstructionPair const widened = patched(btf::InstructionPair{.first = wide, .second = high}, offset);
+    bpf::InstructionPair const widened = patched(bpf::InstructionPair{.first = wide, .second = high}, offset);
     CRUCIBLE_TEST_ASSERT(kTest, widened.first.immediate == 8 && widened.second.immediate == 0);
 
     btf::FieldOffset other_local = offset;
     other_local.local = 5;
-    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = load}, other_local,
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(bpf::InstructionPair{.first = load}, other_local,
                                                       btf::CoreRefusal::local_offset_differs));
     btf::FieldOffset far_target = offset;
     far_target.target = 0x8000;
-    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = load}, far_target,
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(bpf::InstructionPair{.first = load}, far_target,
                                                       btf::CoreRefusal::offset_past_the_word));
     bpf::Instruction const map_load{.opcode = 0x18, .registers = 0x11, .offset = 0, .immediate = 4};
-    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = map_load}, offset,
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(bpf::InstructionPair{.first = map_load}, offset,
                                                       btf::CoreRefusal::instruction_of_no_offset));
     bpf::Instruction const add_register{.opcode = 0x0f, .registers = 0x21, .offset = 0, .immediate = 4};
-    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = add_register}, offset,
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(bpf::InstructionPair{.first = add_register}, offset,
                                                       btf::CoreRefusal::instruction_of_no_offset));
     bpf::Instruction const jump{.opcode = 0x05, .registers = 0, .offset = 4, .immediate = 0};
-    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(btf::InstructionPair{.first = jump}, offset,
+    CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(bpf::InstructionPair{.first = jump}, offset,
                                                       btf::CoreRefusal::instruction_of_no_offset));
     ::fixy::check::pass(kTest, "  test_patches_instructions: PASSED\n");
 }
@@ -330,7 +330,7 @@ void test_patches_the_size_of_an_access() {
     ::fixy::FixedArray<std::uint8_t, 3> const classes{std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{3}};
     auto const access = [](std::uint8_t mode, std::uint32_t size, std::uint8_t kind) noexcept {
         auto const opcode = ::fixy::wrapping_narrow<std::uint8_t>(std::uint32_t{mode} | size_bits_of(size) | kind);
-        return btf::InstructionPair{.first = {.opcode = opcode, .registers = 0x21, .offset = 4, .immediate = 9}};
+        return bpf::InstructionPair{.first = {.opcode = opcode, .registers = 0x21, .offset = 4, .immediate = 9}};
     };
     for (std::uint32_t const local : sizes.view()) {
         for (std::uint32_t const target : sizes.view()) {
@@ -357,9 +357,9 @@ void test_patches_the_size_of_an_access() {
 
     // No instruction has 16 bytes, an immediate has no size to adapt, and a
     // field that differs is refused for each instruction.
-    btf::InstructionPair const load = access(kModeMemory, 4, 1);
-    btf::InstructionPair const add{.first = {.opcode = 0x07, .registers = 0x01, .offset = 0, .immediate = 4}};
-    btf::InstructionPair const wide{.first = {.opcode = 0x18, .registers = 0x01, .offset = 0, .immediate = 4}};
+    bpf::InstructionPair const load = access(kModeMemory, 4, 1);
+    bpf::InstructionPair const add{.first = {.opcode = 0x07, .registers = 0x01, .offset = 0, .immediate = 4}};
+    bpf::InstructionPair const wide{.first = {.opcode = 0x18, .registers = 0x01, .offset = 0, .immediate = 4}};
     btf::FieldOffset offset{
         .local = 4, .target = 8, .local_size = 4, .target_size = 16, .fit = btf::FieldFit::zero_extends};
     CRUCIBLE_TEST_ASSERT(kTest, is_patch_refused_with(load, offset, btf::CoreRefusal::field_size_differs));

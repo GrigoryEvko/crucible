@@ -2525,6 +2525,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::bpf::UntypedMapShape, kPayload},
     {^^::fixy::bpf::UntypedMap, kDescriptor},
     {^^::fixy::bpf::Instruction, kPayload},
+    {^^::fixy::bpf::InstructionPair, kPayload},
     {^^::fixy::bpf::ProgramRecords, kPayload},
     {^^::fixy::bpf::ProgramShape, kPayload},
     {^^::fixy::bpf::RunResult, kPayload},

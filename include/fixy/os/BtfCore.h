@@ -140,14 +140,6 @@ struct FieldOffset {
 // The name of a field and of the record that holds it.
 using FieldName = ::foundation::core::FixedText<160>;
 
-// The instruction of a relocation, and the next instruction, which is the
-// second half of a load of a 64-bit immediate.  For each other instruction
-// the patch keeps the second instruction as it is.
-struct InstructionPair {
-    ::fixy::bpf::Instruction first{};
-    ::fixy::bpf::Instruction second{};
-};
-
 // The field offsets of relocation, from local to target.  Complexity: linear
 // in the types of target for the candidates, and in the members that each
 // match reads.
@@ -157,9 +149,10 @@ resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation,
 // pair with offset.target in place of offset.local.  The instruction must hold
 // the local offset.  For a field of the fit zero_extends, a load or a store
 // must have the local size, and it takes the target size.  Each other
-// instruction needs the fit same, and the patch changes no other bit.
-[[nodiscard]] ::foundation::core::Result<InstructionPair, CoreRefusal>
-patch_field_offset(InstructionPair pair, FieldOffset const& offset) noexcept;
+// instruction needs the fit same, and the patch changes no other bit.  The
+// second instruction changes only for a load of a 64-bit immediate.
+[[nodiscard]] ::foundation::core::Result<::fixy::bpf::InstructionPair, CoreRefusal>
+patch_field_offset(::fixy::bpf::InstructionPair pair, FieldOffset const& offset) noexcept;
 
 // The name of the field that relocation reads in the local records: the name
 // of the root type, then ".member" for each named member and "[index]" for

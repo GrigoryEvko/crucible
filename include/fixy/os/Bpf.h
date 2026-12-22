@@ -459,6 +459,13 @@ struct Instruction final {
     std::uint32_t immediate = 0;
 };
 
+// An instruction and the next one, which is the second half of a load of a
+// 64-bit immediate.
+struct InstructionPair final {
+    Instruction first{};
+    Instruction second{};
+};
+
 // The records of the functions and of the lines of a program, as the type
 // records of its object give them (bpf_func_info and bpf_line_info).  Each
 // ProgramRecords names the type records of its object (the borrow of

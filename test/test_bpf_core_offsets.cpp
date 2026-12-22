@@ -73,7 +73,7 @@ void expect_resolved_object(::fixy::TextView name, perf::ForeignBytes bytes, btf
                                                        refuse_field(name, field, btf::FieldOffset{}, refusal);
                                                    });
         btf::patch_field_offset(placed.instructions, offset)
-            .match([](btf::InstructionPair) noexcept {},
+            .match([](::fixy::bpf::InstructionPair) noexcept {},
                    [&](btf::CoreRefusal refusal) noexcept { refuse_field(name, field, offset, refusal); });
         ++relocations;
         if (offset.target != offset.local) ++moved;
