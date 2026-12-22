@@ -63,7 +63,12 @@
 //   measure of the host profile, else the measure of the probe at the first
 //   start of a pool, else the default (kDefaultWakeNanos).  The share of the time
 //   that the hypervisor takes shortens the spin, and the spin ends at once at
-//   the sign that the worker lost its core.  The zero budget has no spin.
+//   the sign that the worker lost its core.
+//
+//   With the zero budget the worker goes from the search of step 3 to the CAS of
+//   step 4.  It makes no search of the own reach and no more read of the
+//   counter.  A pool gives its roster this budget past a count of workers
+//   (kMostSpinningWorkers of fixy/concurrent/WorkerPool.h).
 //
 //   The spin does not look at the load of the host.  A process that computes on
 //   the same cores loses no time to the spin that a bench can see.  The cost for
@@ -496,6 +501,10 @@ public:
         return wakes_.read(nondet);
     }
 
+    // The budget of the spin before a park, which the constructor took (the
+    // spin).
+    [[nodiscard]] ::foundation::os::WaitBudget budget() const noexcept { return budget_; }
+
     // The workers that the sleeper map holds: each worker that marked its
     // slot sleeping and whose bit no wake claimed.  A worker that the state
     // counts as sleeping and that the map holds parks until a wake claims its
@@ -638,8 +647,10 @@ private:
             std::uint64_t const sleepy = become_sleepy_();
             auto found = ::foundation::linear::call_lent(search, SearchReach::wide);
             if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
-            found = spin_before_park_(search, sleepy);
-            if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+            if (budget_.spin_ticks().raw() != 0) {
+                found = spin_before_park_(search, sleepy);
+                if (found.is_some()) return leave_searching_(static_cast<decltype(found)&&>(found));
+            }
             if (try_mark_sleeping_(worker, sleepy)) park_(key, worker, ::foundation::alloc::flush_thread_outbox(alloc));
             first_reach = SearchReach::wide;
         }

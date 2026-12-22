@@ -6,8 +6,9 @@
 // first test gives two callers one searcher for their two jobs, so the job that
 // the searcher leaves needs a wake of a second seat.  The second test counts the
 // wakes of runs that need one helper.  A third test looks for the measured wake
-// cost of the process.  Each wait has a failure bound with the name of the wait
-// (test/bounded_wait.h).
+// cost of the process, and a fourth one for the count of the seats past which no
+// seat spins before its park.  Each wait has a failure bound with the name of the
+// wait (test/bounded_wait.h).
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -51,12 +52,13 @@ constexpr std::size_t kSlots = 2;
 using Host = cc::PoolHost<kSeats, kSlots>;
 using Worker = cc::PoolWorker<kSeats, kSlots>;
 
-// The Box of a host of 64 seats of a flat plan.
-[[nodiscard]] ::fixy::Box<Host> mint_host() noexcept {
+// The Box of a host of seats seats of a flat plan, and of a host of 64 seats.
+[[nodiscard]] ::fixy::Box<Host> mint_host_of(cc::WorkerCount seats) noexcept {
     return cc::mint_pool_host<kSeats, kSlots>(PoolCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{},
-                                              cc::WorkerPlan<kSeats>::flat(cc::WorkerCount{kSeats}))
+                                              cc::WorkerPlan<kSeats>::flat(seats))
         .expect("the test starts each seat of the host");
 }
+[[nodiscard]] ::fixy::Box<Host> mint_host() noexcept { return mint_host_of(cc::WorkerCount{kSeats}); }
 
 // Lets each seat of the host sleep.  The pauses last far longer than the search
 // of a seat, which looks at 64 deques in each of its rounds.
@@ -180,11 +182,26 @@ void test_a_host_measures_the_wake_of_the_process() {
     ::fixy::check::pass(kTestRunner, "  the first host of the process measures its wake cost\n");
 }
 
+// Each seat of a host of at most kMostSpinningWorkers seats spins before its
+// park, and each seat of a larger host parks with the zero budget.
+void test_a_large_host_parks_with_no_spin() {
+    constexpr std::uint32_t kMostSpinning = 16;
+    static_assert(Host::Pool::kMostSpinningWorkers == kMostSpinning);
+    ::fixy::Box<Host> const spinning = mint_host_of(cc::WorkerCount{kMostSpinning});
+    ::fixy::Box<Host> const parking = mint_host_of(cc::WorkerCount{kMostSpinning + 1});
+    CRUCIBLE_FATAL_INVARIANT(spinning->workers() == kMostSpinning && parking->workers() == kMostSpinning + 1);
+    CRUCIBLE_FATAL_INVARIANT(spinning->park_budget().spin_ticks().raw() != 0);
+    CRUCIBLE_FATAL_INVARIANT(parking->park_budget() == ::foundation::os::WaitBudget::zero());
+    ::fixy::check::pass(kTestRunner, "  a host of {} seats spins before a park, and a host of {} seats does not\n",
+                        kMostSpinning, kMostSpinning + 1);
+}
+
 }  // namespace
 
 int main() {
     ::fixy::check::pass(kTestRunner, "test_pool_wakes:\n");
     test_a_host_measures_the_wake_of_the_process();
+    test_a_large_host_parks_with_no_spin();
     test_the_last_searcher_wakes_a_seat_for_a_left_half();
     test_a_small_run_wakes_one_helper();
     ::fixy::check::pass(kTestRunner, "test_pool_wakes: ALL PASSED\n");

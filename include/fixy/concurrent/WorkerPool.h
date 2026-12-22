@@ -774,6 +774,16 @@ public:
     // The spin of a joiner between two jobs before it parks in the roster
     // (the wait of a joiner).
     static constexpr ::fixy::time::SpinBudget kJoinSpin{20000};
+    // The most workers of a pool whose workers spin before a park (the spin of
+    // fixy/concurrent/SleepRoster.h).  Each worker of a larger pool parks right
+    // after its search.  The basis is the near walk of
+    // bench/bench_pool_scaling.cpp on the shared cores of the bench VM luks-a,
+    // on 2026-12-22, three rounds with the spin and without it.  With a caller
+    // and 15 workers, a walk that follows the last one within 10 us takes 16 to
+    // 43 % less time with the spin.  With a caller and 31, 55 or 103 workers, a
+    // walk that follows after 5 to 20 us takes up to 88 % more.  No count from
+    // 16 to 30 workers is measured.
+    static constexpr std::size_t kMostSpinningWorkers = 16;
 
     using Worker = PoolWorker<MaxWorkers, MaxCallers>;
     using Deque = ChaseLevDeque<TaskIndex, kDepth>;
@@ -786,12 +796,12 @@ public:
     // plan).  The tag of Alloc is the capability of the flush of the outbox
     // at each park and at the end of a caller run.  Only an owner of a pool
     // builds the key (the doors of the pool).  The first pool of the process
-    // probes the wake cost, when no host profile gave it (budget_of_process_).
+    // probes the wake cost, when no host profile gave it (park_budget_of_).
     template <class Ctx>
         requires CtxRunsWorkerPool<Ctx>
     WorkerPool(PoolKey<MaxWorkers, MaxCallers> /*key*/, Ctx const& ctx, WorkerPlan<MaxWorkers> const& plan) noexcept
         : plan_{plan},
-          roster_{roster_of_(plan_, budget_of_process_(ctx))},
+          roster_{roster_of_(plan_, park_budget_of_(ctx, plan_))},
           stealers_{stealers_of_(plan_.count() + MaxCallers)},
           key_{::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::futex>(ctx)},
           nondet_{::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx)},
@@ -815,6 +825,10 @@ public:
     [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
         return roster_.count_wakes(nondet);
     }
+
+    // The budget of the spin of a worker before its park, for a test and a
+    // bench: the zero budget for more than kMostSpinningWorkers workers.
+    [[nodiscard]] ::foundation::os::WaitBudget park_budget() const noexcept { return roster_.budget(); }
 
     // The life of the thread of a worker other than the caller (the workers).
     // The thread holds the deque and the seat of the worker for its life.
@@ -1548,15 +1562,19 @@ private:
         return SleepRoster<kMembers>{places.view(), budget};
     }
 
-    // The wait budget of the process for the spin of a worker before its park
-    // (the spin of fixy/concurrent/SleepRoster.h).  When no host profile gave
-    // the wake cost, the first call in the process probes it, which takes some
-    // milliseconds (fixy/os/WakeProbe.h).  The spin is at most that of a
-    // joiner, so a probe on a host that wakes its threads late gives no long
-    // spin.
+    // The budget of the spin of a worker of the plan before its park (the spin
+    // of fixy/concurrent/SleepRoster.h): the wait budget of the process, and no
+    // spin for more than kMostSpinningWorkers workers.  When no host profile
+    // gave the wake cost, the first call in the process probes it, which takes
+    // some milliseconds (fixy/os/WakeProbe.h).  Each other budgeted wait of the
+    // process reads that cost, so the probe runs for each count of workers.  The
+    // spin is at most that of a joiner, so a probe on a host that wakes its
+    // threads late gives no long spin.
     template <class Ctx>
-    [[nodiscard]] static ::foundation::os::WaitBudget budget_of_process_(Ctx const& ctx) noexcept {
+    [[nodiscard]] static ::foundation::os::WaitBudget park_budget_of_(Ctx const& ctx,
+                                                                      WorkerPlan<MaxWorkers> const& plan) noexcept {
         ::fixy::time::probe_wake_cost_once(ctx);
+        if (plan.count() > kMostSpinningWorkers) return ::foundation::os::WaitBudget::zero();
         return ::fixy::time::wait_budget_capped_at(
             ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx), kJoinSpin);
     }

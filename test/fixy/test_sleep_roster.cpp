@@ -293,6 +293,32 @@ void test_a_spinning_worker_takes_each_job_with_no_wake() {
     ::fixy::check::pass(kTestRunner, "  a worker in the spin before its park takes {} jobs with no wake\n", kJobs);
 }
 
+// A worker with the zero budget parks after its wide search with no search of
+// the own reach, before each of its parks.  Each job comes while the worker
+// sleeps, so each job costs one futex wake.
+void test_a_worker_with_the_zero_budget_parks_with_no_spin() {
+    constexpr std::uint64_t kJobs = 50;
+    auto const places = one_group<1>();
+    Roster roster{places.view(), kNoSpin};
+    Board board{};
+    auto const poster = [&roster, &board](RosterCtx const& ctx) noexcept {
+        bool has_lost = false;
+        for (std::uint64_t job = 0; job < kJobs && !has_lost; ++job) {
+            wait_for("the park of the worker", [&roster]() noexcept { return roster.counts(kSnapshot).sleeping == 1; });
+            static_cast<void>(board.available.fetch_add_acq_rel(1));
+            roster.post(ctx, ::fixy::none, cc::PostedJobs{1}, cc::QueueBefore::empty);
+            has_lost = wait_for_job(roster, board, job + 1) == JobEnd::lost;
+        }
+        return !has_lost;
+    };
+    bool const has_taken_each = run_workers<1>(roster, board, poster);
+    CRUCIBLE_FATAL_INVARIANT(has_taken_each);
+    CRUCIBLE_FATAL_INVARIANT(board.own_searches.load_acquire() == 0);
+    CRUCIBLE_FATAL_INVARIANT(roster.count_wakes(kSnapshot) >= kJobs);
+    ::fixy::check::pass(kTestRunner, "  a worker with the zero budget parks before each of {} jobs with no spin\n",
+                        kJobs);
+}
+
 // The reach of each round of one call before its first park: near for each
 // round, and wide for the last search before the park.
 void test_the_last_search_before_a_park_is_wide() {
@@ -663,6 +689,7 @@ int main() {
     test_the_last_search_before_a_park_is_wide();
     test_no_wake_of_a_far_job_is_lost();
     test_a_spinning_worker_takes_each_job_with_no_wake();
+    test_a_worker_with_the_zero_budget_parks_with_no_spin();
     test_the_race_sees_a_lost_wake();
     test_a_post_wakes_one_sleeper_of_the_group_of_the_poster();
     test_a_post_while_a_worker_searches_makes_no_wake();

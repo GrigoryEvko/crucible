@@ -325,6 +325,8 @@ public:
     [[nodiscard]] std::uint64_t count_wakes(::foundation::effects::cap::Nondet nondet) const noexcept {
         return pool_.count_wakes(nondet);
     }
+    // The budget of the spin of a seat before its park, for a test and a bench.
+    [[nodiscard]] ::foundation::os::WaitBudget park_budget() const noexcept { return pool_.park_budget(); }
 
     // The first refused start of a seat, with the count of the seats that
     // started, or no value when each seat started.  Complexity: O(workers).
