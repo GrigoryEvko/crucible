@@ -101,9 +101,13 @@ using BlockIndex = core::Index<kBlocks>;
 // The class of the block at the position: the classes 1 to kClasses in turn.
 [[nodiscard]] alloc::SizeClass class_at(std::size_t position) noexcept { return class_of(1 + position % kClasses); }
 
-// The blocks that a test takes from the owner heap.
+// The blocks that a test takes from the owner heap.  A test keeps them in a
+// Box, whose storage can come from that heap, and the census would count it.
+// So the notes are larger than each slot, and their storage is a span of its
+// own.
 struct Blocks {
     core::FixedArray<alloc::AddressWord, kBlocks> words{};
+    core::FixedArray<std::uint8_t, alloc::kLargestSlotBytes> more_than_a_slot{};
 };
 
 [[nodiscard]] BlockIndex block_at(std::size_t raw) noexcept {

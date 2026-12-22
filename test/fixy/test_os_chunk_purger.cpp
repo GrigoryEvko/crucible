@@ -1,10 +1,14 @@
 // The purger of the host source of the allocator (fixy/os/ChunkPurger.h).
 //
-//   - In a process with no block of the allocator, a purge and a trim find
-//     nothing, and they make no root.  So the process reserves no window, and
+//   - In a process with no block of the allocator, a step of the purge finds
+//     nothing, and it makes no root.  So the process reserves no window, and
 //     it lives under an address-space limit that holds no window.  The first
 //     block of the allocator under that limit still ends the process, with a
 //     text that names the window.
+//   - A purger lives in a Box.  In a build whose heap door takes its blocks
+//     from the allocator of the base, that Box makes the root.  A purge and a
+//     trim leave the root as the mint of the purger left it, in each build,
+//     and they need no address space.
 //   - One purger lives at a time: a second mint gives no value, and the end
 //     of the first frees the claim for the next mint.
 //   - The first purge starts the period and purges nothing.  With a decay of
@@ -75,14 +79,32 @@ template <class Reader>
         && census.deferred_chunks.raw() == 0;
 }
 
-// Each step and each trim of a process with no block of the allocator finds
-// two empty generations, and the root of the allocator stays unmade.  The step
-// flips, so the trim ends and the next step waits out the decay.
+// True for a step of the purge in a process with no ready root that finds two
+// empty generations and flips, and makes no root.
+[[nodiscard]] bool step_makes_no_root() noexcept {
+    ::foundation::alloc::PurgeStep const step =
+        ::foundation::heap::RootTesting::purge_with_no_root(::foundation::effects::testing::test());
+    return is_empty_flip(step) && !::foundation::alloc::alloc_root_.is_ready();
+}
+
+void steps_make_no_root(TestRunnerCtx const& test) {
+    CRUCIBLE_TEST_ASSERT(test, !::foundation::alloc::alloc_root_.is_ready());
+    for (int turn = 0; turn < 3; ++turn)
+        CRUCIBLE_TEST_ASSERT(test, step_makes_no_root());
+    pass(test, "  steps_make_no_root: PASSED\n");
+}
+
+// Each step and each trim of a process with no dirty chunk finds two empty
+// generations, and the root of the allocator stays as the mint of the purger
+// left it.  The step flips, so the trim ends and the next step waits out the
+// decay.
 void purge_makes_no_root(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !::foundation::alloc::alloc_root_.is_ready());
     auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
+    bool has_root = false;
     {
         ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+        has_root = ::foundation::alloc::alloc_root_.is_ready();
         CRUCIBLE_TEST_ASSERT(test, purger->purge(test, read_now(test, reader)).is_none());
         for (int turn = 0; turn < 3; ++turn) {
             ::foundation::alloc::PurgeStep const step =
@@ -95,7 +117,7 @@ void purge_makes_no_root(TestRunnerCtx const& test) {
     ::foundation::alloc::PurgeCensus const trimmed = purger->trim(test);
     CRUCIBLE_TEST_ASSERT(test, trimmed.runs.raw() == 0 && trimmed.refused_runs.raw() == 0);
     CRUCIBLE_TEST_ASSERT(test, purger->time_to_next_step(read_now(test, reader)).raw() > 0);
-    CRUCIBLE_TEST_ASSERT(test, !::foundation::alloc::alloc_root_.is_ready());
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::alloc::alloc_root_.is_ready() == has_root);
     pass(test, "  purge_makes_no_root: PASSED\n");
 }
 
@@ -104,13 +126,21 @@ void purge_makes_no_root(TestRunnerCtx const& test) {
 // child with the text of the full window.
 constexpr ::fixy::ByteCount kRoomOfTheLimit{std::size_t{64} << 20};
 
-// A purge and a trim live in a process that cannot reserve a window.
+// More room than the root of the allocator reserves.
+constexpr ::fixy::ByteCount kWideRoom{std::size_t{1} << 45};
+
+// A step with no root lives in a process that cannot reserve a window.  So do
+// a purge and a trim of a purger.  The Box of the purger can need the window,
+// so the child mints it while the limit is wide.
 void purge_lives_under_an_address_limit(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, !::foundation::alloc::alloc_root_.is_ready());
     fp::Child child = fp::spawn_child(test, [&test](fp::ForkedChild const& forked) noexcept {
                           CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfTheLimit).is_ok());
+                          CRUCIBLE_TEST_ASSERT(test, step_makes_no_root());
+                          CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kWideRoom).is_ok());
                           auto const reader = ::fixy::time::mint_clock_reader<::fixy::ClockSource_v::Monotonic>(test);
                           ::fixy::Box<pages::HostChunkPurger> purger = mint_or_end(test, kNoDecay);
+                          CRUCIBLE_TEST_ASSERT(test, fp::limit_address_space(test, forked, kRoomOfTheLimit).is_ok());
                           static_cast<void>(purger->purge(test, read_now(test, reader)));
                           static_cast<void>(purger->purge(test, read_now(test, reader)));
                           static_cast<void>(purger->trim(test));
@@ -132,7 +162,7 @@ void block_needs_a_window(TestRunnerCtx const& test) {
         }).expect("the test starts a child");
     fp::ChildReport const report = fp::wait(std::move(child)).expect("the test waits for its child");
     bool const names_the_window =
-        ::fixy::find(report.output(), ::fixy::TextView{"the window door got no window of the allocator"}).is_some()
+        ::fixy::find(report.output(), ::fixy::TextView{"refused each size of the window of the allocator"}).is_some()
         && ::fixy::find(report.output(), ::fixy::TextView{"Raise the address-space limit"}).is_some();
     if (!names_the_window) ::fixy::report(::fixy::Sink::Err, "{}\n", report.output());
     CRUCIBLE_TEST_ASSERT(test, report.is_signaled_by(os::kAbortSignal) && names_the_window);
@@ -240,11 +270,13 @@ void long_generation_carries_its_steps(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
-    // The first three cases need a process with no root.  One dirty chunk then
-    // makes the root, so each later case purges a real host source.
-    purge_makes_no_root(test);
+    // The first four cases need a process with no root, and the last of them
+    // mints the first purger of this process, which can make it.  One dirty
+    // chunk then makes the root, so each later case purges a real host source.
+    steps_make_no_root(test);
     purge_lives_under_an_address_limit(test);
     block_needs_a_window(test);
+    purge_makes_no_root(test);
     ::foundation::heap::RootTesting::release_host_chunks(::foundation::effects::testing::test(), 1);
     one_purger_lives_at_a_time(test);
     first_purge_starts_the_period(test);

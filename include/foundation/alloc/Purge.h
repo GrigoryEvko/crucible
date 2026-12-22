@@ -90,12 +90,22 @@ using ChunkPurgeWriter = ::foundation::SoleWriterProof<Owner, ChunkSourcePurge>;
 // the process.
 class HostChunkPurgeDoor;
 
+namespace detail {
+
+// The testing door of the root (foundation/heap/RootTesting.h).  It takes a
+// step only in a process with no ready root, where a step purges nothing, so
+// it is no second purger of the host.
+class RootTestingDoor;
+
+}  // namespace detail
+
 // The purge of the host source of the root (the purge of the host).  Its one
-// member is private, and its one friend is HostChunkPurgeDoor, so no other
-// code purges the host source: the root gives the source out to no caller.
-// No object of the class exists.
+// member is private.  Of its two friends, only HostChunkPurgeDoor reaches a
+// step that purges, so no other code purges the host source: the root gives
+// the source out to no caller.  No object of the class exists.
 class HostChunkPurge final : ::foundation::NoObject<HostChunkPurge> {
     friend class HostChunkPurgeDoor;
+    friend class detail::RootTestingDoor;
 
     // One step of the purge of the older dirty generation of the host source
     // of the root (purge_step of foundation/alloc/Window.h), with the proof

@@ -1,0 +1,120 @@
+// The wrappers of the allocation door and of the allocator of the C library
+// that heap_call_counts.h counts with.
+
+#include "heap_call_counts.h"
+
+#include <foundation/Platform.h>
+#include <foundation/Quarantine.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Quantity.h>
+
+#include <fixy/check/Check.h>
+
+#include <cstddef>
+
+namespace {
+
+// The calls that gave storage, and the calls that got storage back.
+struct CallCounts final {
+    std::size_t takes = 0;
+    std::size_t gives = 0;
+};
+
+constinit CallCounts door_calls{};
+constinit CallCounts c_library_calls{};
+
+}  // namespace
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-wrap-heap-door]: the linker wrap of the allocation door and of the C allocator counts their calls")
+namespace {
+
+// The storage of a take, which counts when it is not null.
+void* count_take(CallCounts& counts, void* storage) noexcept {
+    counts.takes += std::size_t{storage != nullptr};
+    return storage;
+}
+
+// The storage of a release, which counts when it is not null.
+void* count_give(CallCounts& counts, void* storage) noexcept {
+    counts.gives += std::size_t{storage != nullptr};
+    return storage;
+}
+
+}  // namespace
+
+extern "C" {
+void* __real__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
+                                                                         std::size_t alignment) noexcept;
+void __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
+                                                                           foundation::alloc::Layout layout) noexcept;
+void __real__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+    void* storage, foundation::core::ByteCount bytes) noexcept;
+void* __real_malloc(std::size_t bytes) noexcept;
+void* __real_aligned_alloc(std::size_t alignment, std::size_t bytes) noexcept;
+void* __real_calloc(std::size_t count, std::size_t bytes) noexcept;
+void __real_free(void* storage) noexcept;
+
+void* __wrap__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
+                                                                         std::size_t alignment) noexcept;
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
+                                                                           foundation::alloc::Layout layout) noexcept;
+void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+    void* storage, foundation::core::ByteCount bytes) noexcept;
+void* __wrap_malloc(std::size_t bytes) noexcept;
+void* __wrap_aligned_alloc(std::size_t alignment, std::size_t bytes) noexcept;
+void* __wrap_calloc(std::size_t count, std::size_t bytes) noexcept;
+void __wrap_free(void* storage) noexcept;
+
+void* __wrap__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(door_calls, __real__ZN10foundation4core6detail16heap_take_words_Emm(bytes, alignment));
+}
+void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes,
+                                                                     std::size_t alignment) noexcept {
+    return count_take(door_calls, __real__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(bytes, alignment));
+}
+void* __wrap__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(door_calls, __real__ZN10foundation4core6detail20heap_try_take_words_Emm(bytes, alignment));
+}
+void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
+                                                                         std::size_t alignment) noexcept {
+    return count_take(door_calls, __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(bytes, alignment));
+}
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
+                                                                           foundation::alloc::Layout layout) noexcept {
+    __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(count_give(door_calls, storage), layout);
+}
+void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+    void* storage, foundation::core::ByteCount bytes) noexcept {
+    __real__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+        count_give(door_calls, storage), bytes);
+}
+void* __wrap_malloc(std::size_t bytes) noexcept { return count_take(c_library_calls, __real_malloc(bytes)); }
+void* __wrap_aligned_alloc(std::size_t alignment, std::size_t bytes) noexcept {
+    return count_take(c_library_calls, __real_aligned_alloc(alignment, bytes));
+}
+void* __wrap_calloc(std::size_t count, std::size_t bytes) noexcept {
+    return count_take(c_library_calls, __real_calloc(count, bytes));
+}
+void __wrap_free(void* storage) noexcept { __real_free(count_give(c_library_calls, storage)); }
+}
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+namespace crucible::test {
+
+std::size_t heap_takes() noexcept { return door_calls.takes; }
+
+std::size_t heap_gives() noexcept { return door_calls.gives; }
+
+void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept {
+    bool const is_c_library = c_library_calls.takes == door_calls.takes && c_library_calls.gives == door_calls.gives;
+    bool const is_base = c_library_calls.takes == 0 && c_library_calls.gives == 0;
+    CRUCIBLE_TEST_ASSERT(test, door_calls.takes != 0 && (is_c_library || is_base));
+}
+
+}  // namespace crucible::test

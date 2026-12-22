@@ -96,11 +96,15 @@ using ChunkOrdinal = core::Index<kMostChunks>;
     return words.at(core::Index<4>::check(index % 4).expect("a word of a block lies below 4"));
 }
 
-// The blocks that a test holds, with the numbers of their classes.
+// The blocks that a test holds, with the numbers of their classes.  A test
+// keeps them in a Box, whose storage can come from the heap under test, and
+// the census would count it.  So the notes are larger than each slot, and
+// their storage is a span of its own.
 struct Held {
     core::FixedArray<alloc::AddressWord, kMostHeld> blocks{};
     core::FixedArray<std::uint8_t, kMostHeld> classes{};
     std::size_t count = 0;
+    core::FixedArray<std::uint8_t, alloc::kLargestSlotBytes> more_than_a_slot{};
 };
 
 [[nodiscard]] HeldIndex held_at(std::size_t raw) noexcept {

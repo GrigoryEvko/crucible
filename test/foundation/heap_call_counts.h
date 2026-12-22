@@ -1,0 +1,37 @@
+#pragma once
+
+// The calls of the allocation door of foundation/core/Heap.h that a test
+// makes, for a test that counts the allocations of an owner.
+//
+//   heap_takes()                  the takes of the door that gave storage
+//   heap_gives()                  the blocks that the door got back
+//   require_one_allocator(test)   ends the test when the allocator of the C
+//                                 library got a different count of calls than
+//                                 the door made, or none
+//
+// The target of the test links with the linker option --wrap for each take
+// and each release of the door, and for malloc, aligned_alloc, calloc and free
+// (crucible_counted_heap_test of test/foundation/CMakeLists.txt).  Each call
+// of the door then goes through a wrapper of heap_call_counts.cpp, which
+// counts it.  The door has the same words in each build, so the counts hold on
+// the allocator of the C library and on the allocator of the base.  The
+// allocator of the C library gets one call for each call of the door, and the
+// allocator of the base gets none of them.
+//
+// The shared libraries of the process, such as libstdc++, call the allocator
+// with no wrapper, so the counts hold only the calls of the code that the link
+// of the test holds.  A test counts on one thread, and a death test counts in
+// its child only.
+
+#include <fixy/Ctx.h>
+
+#include <cstddef>
+
+namespace crucible::test {
+
+[[nodiscard]] std::size_t heap_takes() noexcept;
+[[nodiscard]] std::size_t heap_gives() noexcept;
+
+void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept;
+
+}  // namespace crucible::test

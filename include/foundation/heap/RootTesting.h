@@ -14,6 +14,9 @@
 //                                   puts count dirty chunks into the host
 //                                   source, each a run of its own, for a test
 //                                   of the purge of the host
+//   RootTesting::purge_with_no_root(test)
+//                                   one step of the purge of the host in a
+//                                   process with no ready root
 //   RootTesting::fill_heap_table(test)
 //                                   makes the heap table read full, and gives
 //                                   the count of its claimed slots
@@ -52,6 +55,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Metadata.h>
+#include <foundation/alloc/Purge.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Index.h>
@@ -100,6 +104,13 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
             static_cast<void>(start_host_chunk_(source, owner));
             source.release_chunk(released, node_zero).expect("a new chunk of the host holds no slab");
         }
+    }
+
+    // One step of the purge of the host while no root is ready, so the step
+    // finds no source and purges nothing.
+    [[nodiscard]] static PurgeStep purge_with_no_root_() noexcept {
+        CRUCIBLE_PRE(!alloc_root_.is_ready());
+        return HostChunkPurge::step_();
     }
 
     // Writes count into the count of the claimed slots of the heap table, and
@@ -151,6 +162,17 @@ public:
     static void release_host_chunks(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RootTestingDoor::release_host_chunks_(count);
+    }
+
+    // One step of the purge of the host in a process with no ready root.  The
+    // purger of fixy/os/ChunkPurger.h lives in a Box, and the first block of
+    // the allocator of the base makes the root, so a test takes the step of
+    // such a process here.  A ready root ends the process, so the door never
+    // is a second purger.  Complexity: one load.
+    [[nodiscard]] static ::foundation::alloc::PurgeStep
+    purge_with_no_root(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RootTestingDoor::purge_with_no_root_();
     }
 
     // Makes the heap table of a ready root read full, and gives the count of

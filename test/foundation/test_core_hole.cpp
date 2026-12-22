@@ -1,12 +1,8 @@
 // Tests of the Hole of foundation/core/Ref.h: Hole and its two mints, and
 // the mint of a Box in a Hole.
 //
-// The target links with the linker option --wrap for malloc, aligned_alloc,
-// calloc and free (test/foundation/CMakeLists.txt).  Each call of the
-// allocation door of foundation/core/Heap.h then goes through a wrapper of
-// this file, which counts it.  The shared libraries of the process, such as
-// libstdc++, call the allocator with no wrapper, so the counts hold only the
-// calls of the code that this link holds.
+// The test counts the calls of the allocation door of foundation/core/Heap.h
+// (heap_call_counts.h).
 
 #include <foundation/core/Ref.h>
 
@@ -18,51 +14,16 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 
+#include "heap_call_counts.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 
 namespace {
 
-// The calls of the allocator of the C library that this link holds.  The
-// test runs on one thread.
-std::size_t allocator_takes = 0;
-std::size_t allocator_gives = 0;
-
-}  // namespace
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[linker-wrap-allocator]: the linker wrap of the allocator of the C library counts the calls of the door")
-extern "C" {
-void* __real_malloc(std::size_t bytes);
-void* __real_aligned_alloc(std::size_t alignment, std::size_t bytes);
-void* __real_calloc(std::size_t count, std::size_t bytes);
-void __real_free(void* storage);
-void* __wrap_malloc(std::size_t bytes);
-void* __wrap_aligned_alloc(std::size_t alignment, std::size_t bytes);
-void* __wrap_calloc(std::size_t count, std::size_t bytes);
-void __wrap_free(void* storage);
-
-void* __wrap_malloc(std::size_t bytes) {
-    ++allocator_takes;
-    return __real_malloc(bytes);
-}
-void* __wrap_aligned_alloc(std::size_t alignment, std::size_t bytes) {
-    ++allocator_takes;
-    return __real_aligned_alloc(alignment, bytes);
-}
-void* __wrap_calloc(std::size_t count, std::size_t bytes) {
-    ++allocator_takes;
-    return __real_calloc(count, bytes);
-}
-void __wrap_free(void* storage) {
-    ++allocator_gives;
-    __real_free(storage);
-}
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-namespace {
-
+using ::crucible::test::heap_gives;
+using ::crucible::test::heap_takes;
 using ::foundation::core::Box;
 using ::foundation::core::Hole;
 using ::foundation::core::mint_box;
@@ -103,12 +64,12 @@ using CountedHole = Hole<sizeof(Counted), alignof(Counted)>;
 // A Hole from the allocation door takes one allocation, and its consume
 // gives the storage back.
 void test_mint_and_consume() {
-    std::size_t const takes = allocator_takes;
-    std::size_t const gives = allocator_gives;
+    std::size_t const takes = heap_takes();
+    std::size_t const gives = heap_gives();
     CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
-    CRUCIBLE_FATAL_INVARIANT(allocator_takes == takes + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_takes() == takes + 1);
     std::move(hole).consume();
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
 }
 
 // The property of the credit: N steps from a Box to a Hole and back call
@@ -116,8 +77,8 @@ void test_mint_and_consume() {
 // time.
 void test_steps_take_one_allocation() {
     constexpr std::uint64_t steps = 64;
-    std::size_t const takes = allocator_takes;
-    std::size_t const gives = allocator_gives;
+    std::size_t const takes = heap_takes();
+    std::size_t const gives = heap_gives();
     CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
     for (std::uint64_t step = 0; step < steps; ++step) {
         Box<Counted> box = mint_box<Counted>(std::move(hole), step);
@@ -126,10 +87,10 @@ void test_steps_take_one_allocation() {
         hole = mint_hole(std::move(box));
         CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
     }
-    CRUCIBLE_FATAL_INVARIANT(allocator_takes == takes + 1);
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives);
+    CRUCIBLE_FATAL_INVARIANT(heap_takes() == takes + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives);
     std::move(hole).consume();
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
 }
 
 // A Box in a Hole holds the storage of the Hole, and a Hole from that Box
@@ -147,32 +108,32 @@ void test_box_keeps_the_storage_of_the_hole() {
 // The end of a Box built in a Hole gives the storage back with the size and
 // the alignment of the Hole, as a Box from the allocation door does.
 void test_end_of_box_in_hole_gives_the_storage_back() {
-    std::size_t const gives = allocator_gives;
+    std::size_t const gives = heap_gives();
     {
         CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
         Box<Counted> box = mint_box<Counted>(std::move(hole), std::uint64_t{5});
         CRUCIBLE_FATAL_INVARIANT(live_objects == 1);
     }
     CRUCIBLE_FATAL_INVARIANT(live_objects == 0);
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
 }
 
 // A move leaves the source empty, and a move assignment into a spent Hole
 // takes the storage of the source with no call of the door.  The drop door
 // ends a Hole through its destructor, which gives the storage back.
 void test_move_and_drop() {
-    std::size_t const takes = allocator_takes;
-    std::size_t const gives = allocator_gives;
+    std::size_t const takes = heap_takes();
+    std::size_t const gives = heap_gives();
     CountedHole source = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
     CountedHole target = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
     std::move(target).consume();
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
     target = std::move(source);
-    CRUCIBLE_FATAL_INVARIANT(allocator_takes == takes + 2);
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+    CRUCIBLE_FATAL_INVARIANT(heap_takes() == takes + 2);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
     CountedHole moved{std::move(target)};
     ::foundation::linear::drop(std::move(moved));
-    CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 2);
+    CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 2);
 }
 
 // Each alignment from 8 to 4096 gives a Hole at that alignment, and a Box
@@ -226,12 +187,12 @@ void build_in_spent_hole(CountedHole& hole) {
 void test_spend_of_a_spent_hole(::fixy::TestRunnerCtx const& test) {
     {
         CountedHole hole = mint_hole<sizeof(Counted), alignof(Counted)>(::foundation::effects::testing::test().alloc);
-        std::size_t const gives = allocator_gives;
+        std::size_t const gives = heap_gives();
         consume_two_times(hole);
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[second-spend-moved]: a second spend of a moved-from Hole gives nothing")
         std::move(hole).consume();
         CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        CRUCIBLE_FATAL_INVARIANT(allocator_gives == gives + 1);
+        CRUCIBLE_FATAL_INVARIANT(heap_gives() == gives + 1);
     }
     ::fixy::check::expect_dies(
         test,
@@ -272,5 +233,6 @@ int main() {
     test_each_alignment();
     test_spend_of_a_spent_hole(test);
     test_hole_of_moved_from_box_aborts(test);
+    ::crucible::test::require_one_allocator(test);
     return 0;
 }

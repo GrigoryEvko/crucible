@@ -31,6 +31,26 @@ function(foundation_test name)
   endif()
 endfunction()
 
+# Counts the calls that a foundation test makes to the allocation door of
+# foundation/core/Heap.h (heap_call_counts.h).  Each reference of the link to a
+# take or a release of the door, and to the allocator of the C library, goes to
+# a wrapper of heap_call_counts.cpp.  The names are the symbols of the door, so
+# a door with another signature fails the link.
+function(crucible_counted_heap_test name)
+  target_sources(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/heap_call_counts.cpp)
+  target_link_libraries(${name} PRIVATE fixy)
+  foreach(_door
+      _ZN10foundation4core6detail16heap_take_words_Emm
+      _ZN10foundation4core6detail23heap_take_zeroed_words_Emm
+      _ZN10foundation4core6detail20heap_try_take_words_Emm
+      _ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm
+      _ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE
+      _ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE
+      malloc aligned_alloc calloc free)
+    target_link_options(${name} PRIVATE "-Wl,--wrap=${_door}")
+  endforeach()
+endfunction()
+
 foundation_test(test_platform)
 foundation_test(test_signature)
 # The two sentinels count their failed checks in a Tally of the Check family,
@@ -4619,10 +4639,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND NOT CRUCIBLE_BENC
   set_source_files_properties(box_self_node_send.cpp
     PROPERTIES COMPILE_OPTIONS "--param=ggc-min-expand=0;--param=ggc-min-heapsize=0")
 endif()
-# The test counts the calls of the allocation door: each reference of the
-# link to the allocator of the C library goes to a wrapper of the test.
+# The test counts the calls of the allocation door.
 foundation_test(test_core_hole)
-target_link_options(test_core_hole PRIVATE -Wl,--wrap=malloc,--wrap=aligned_alloc,--wrap=calloc,--wrap=free)
+crucible_counted_heap_test(test_core_hole)
 
 # The arena of the Ref family.  The first poison test reads a View of an
 # ended epoch.  The second reads the bytes after the first allocation of a
@@ -7616,11 +7635,11 @@ foundation_neg_compile_test(neg_core_slot_map_build_into_temporary_map
 # A SmallList appends its first Inline elements with no allocation, spills to
 # the heap past them, doubles its storage up to its maximum, lends its
 # elements only through its frame doors, and agrees with a model of a
-# FixedArray and a count.  The target wraps the allocator of the C library,
-# as test_core_hole does, so the test counts each allocation of the door.
+# FixedArray and a count.  The test counts each allocation of the door, as
+# test_core_hole does.
 foundation_test(test_core_small_list)
 crucible_property_test(test_core_small_list)
-target_link_options(test_core_small_list PRIVATE -Wl,--wrap=malloc,--wrap=aligned_alloc,--wrap=calloc,--wrap=free)
+crucible_counted_heap_test(test_core_small_list)
 
 # A SmallList takes the allocation capability at an append, does not copy,
 # and gives no borrow out of a frame door: an append or a move can move its
