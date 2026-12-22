@@ -19,6 +19,11 @@ each slot must give its idle slots above its fair share to a hungry lease.
 A lease that is not of the gate must give its idle slots to a waiting lease
 of the gate, and a waiting exclusive step must stop each new lease.  A lease
 must start and grow only into the room below the runnable limit of its pool.
+
+A signal to `loop heavy` must interrupt its command, and no process of the
+command goes on after it.  Two builds of one build directory must not run at
+the same time, also when SIGKILL ended the `loop heavy` of the first one and
+its command goes on.
 """
 
 import contextlib
@@ -70,6 +75,14 @@ CAP_TICKS = 16
 # The most time that a step of the case of the fair share waits for a state of the pool.  It is only the guard against
 # a hang, and the verdict does not read a time.
 STATE_LIMIT_S = 60.0
+# A command of `loop heavy` that writes its pid to a file and waits for SIGINT.  It then makes its marker and ends.  The
+# signal is blocked before the file exists, so no SIGINT comes too early.
+CHILD = """import os, pathlib, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+pathlib.Path(sys.argv[1]).write_text(f"{os.getpid()}\\n")
+if signal.sigtimedwait({signal.SIGINT}, 100) is not None:
+    pathlib.Path(sys.argv[2]).touch()
+"""
 # A process that holds a lease of 4 jobs of a planted pool, writes the count of its slots to a file, and waits.
 HOLDER = """import pathlib, sys, time
 sys.path.insert(0, sys.argv[1])
@@ -452,6 +465,128 @@ def exit_cases(expect: testing.Expect) -> None:
 
         status, _ = testing.captured(run)
         expect(f"the command line with {name} is a usage error", status == 2)
+
+
+@contextlib.contextmanager
+def heavy_with_child(work: Path, *extra: str) -> Iterator[tuple[proc.Running, int, Path]]:
+    """Run `loop heavy` with CHILD as its command, and give the Running, the pid of the child and its marker.
+
+    The words of `extra` go to the child, which does not read them.  The end of the block ends each process that
+    still runs.  A child that does not start in time gives the pid 0.
+    """
+    ready, marker = work / "child.pid", work / "child.interrupted"
+    for path in (ready, marker):
+        path.unlink(missing_ok=True)
+    words = [sys.executable, "-S", "-B", str(paths.REPO_ROOT / "utils/bin/loop"), "heavy", "-C", str(work), "-j", "1"]
+    command = [sys.executable, "-S", "-B", "-c", CHILD, str(ready), str(marker), *extra]
+    environment = proc.environment({heavy.POOL_VARIABLE: str(work / "slots")})
+    environment.pop(heavy.BUILD_LOCKS_VARIABLE, None)
+    # A captured output would keep the wait open until the child ends, because the child holds the pipe too.
+    running = proc.start(
+        proc.Command(
+            [*words, "--", *command],
+            timeout_s=proc.QUICK_S,
+            env=environment,
+            stdout=proc.Output.DISCARD,
+            stderr=proc.Output.DISCARD,
+        )
+    )
+    is_ready = testing.wait_until(lambda: ready.is_file() and ready.read_text(encoding="ascii").endswith("\n"), 60.0)
+    child = int(ready.read_text(encoding="ascii")) if is_ready else 0
+    try:
+        yield running, child, marker
+    finally:
+        for pid in (running.pid, child):
+            if pid:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(proc.ToolFailed):
+            running.wait()
+
+
+def stop_cases(expect: testing.Expect) -> None:
+    """Hold the stop of `loop heavy`: a signal to it interrupts its command, and no process of the command goes on."""
+    with tempfile.TemporaryDirectory(prefix="heavy-stop-") as work_text:
+        work = Path(work_text)
+        for number in heavy.STOP_SIGNALS:
+            with heavy_with_child(work) as (running, child, marker):
+                os.kill(running.pid, number)
+                has_ended = child != 0 and testing.is_gone(child, 30.0)
+                status = running.wait().exit
+                expect(
+                    f"{number.name} of loop heavy interrupts its command, which ends first: exit {status}",
+                    has_ended and marker.is_file() and status == heavy.SIGNAL_EXIT_BASE + number,
+                )
+
+
+def build_directory_cases(expect: testing.Expect) -> None:
+    """Hold the build directories that a command names (the lock of a build directory)."""
+    with tempfile.TemporaryDirectory(prefix="heavy-build-") as work_text:
+        work = Path(work_text).resolve()
+        for name in ("build", "build-tsan"):
+            (work / name).mkdir()
+            (work / name / heavy.CACHE_FILE).touch()
+        both = [work / "build", work / "build-tsan"]
+        shell_text = "cmake --build 'build-tsan'; cmake --build build"
+        cases: tuple[tuple[str, list[str], list[Path]], ...] = (
+            ("cmake --build with a relative path", ["cmake", "--build", "build"], both[:1]),
+            ("cmake --build with an absolute path", ["/x/cmake", "--build", str(both[1]), "--target", "all"], both[1:]),
+            ("ninja -C", ["ninja", "-C", "build"], both[:1]),
+            ("a text for a shell with two builds", ["bash", "-c", shell_text], both),
+            ("a directory with no cache file", ["cmake", "--build", "."], []),
+            ("a run of ctest", ["ctest", "--test-dir", "build", "-C", "Debug"], []),
+        )
+        for name, command, wanted in cases:
+            expect(f"{name} names the right build directories", heavy.build_directories(work, command) == wanted)
+
+
+def build_lock_cases(expect: testing.Expect) -> None:
+    """Hold the lock of a build directory: one build at a time, also after the end of `loop heavy` on SIGKILL."""
+    with tempfile.TemporaryDirectory(prefix="heavy-lock-") as work_text:
+        work = Path(work_text).resolve()
+        build = work / "build"
+        build.mkdir()
+        (build / heavy.CACHE_FILE).touch()
+        lock_file = build / heavy.BUILD_LOCK_NAME
+
+        def is_second_refused() -> bool:
+            """Ask for the lock with a stop event that is set, and tell if the block got None."""
+            stop = threading.Event()
+            stop.set()
+            with heavy.build_lock([build], stop, environment={}) as second:
+                return second is None
+
+        with heavy.build_lock([build], environment={}) as first:
+            is_refused, text = testing.captured(is_second_refused)
+            names = first.variables if first is not None else {}
+            expect(
+                "a second build of one directory waits, and its line names the directory and the process",
+                is_refused and str(build) in text and str(os.getpid()) in text,
+            )
+            expect(
+                "a build inside the command of a holder takes no second lock",
+                names == {heavy.BUILD_LOCKS_VARIABLE: str(build)} and nested_descriptors(build, names) == (),
+            )
+        expect("the end of a build frees its lock", not heavy.is_held(lock_file) and not is_second_refused())
+
+        with heavy_with_child(work, "--build", str(build)) as (running, child, _marker):
+            is_held = heavy.is_held(lock_file)
+            os.kill(running.pid, signal.SIGKILL)
+            with contextlib.suppress(proc.ToolFailed):
+                running.wait()
+            is_kept = child != 0 and heavy.is_held(lock_file)
+            if child:
+                os.kill(child, signal.SIGKILL)
+            expect(
+                "after SIGKILL of loop heavy, the lock lives as long as the command that goes on",
+                is_held and is_kept and testing.wait_until(lambda: not heavy.is_held(lock_file), 30.0),
+            )
+
+
+def nested_descriptors(build: Path, environment: dict[str, str]) -> tuple[int, ...] | None:
+    """Return the descriptors of the lock of a build whose parent gives an environment, or None with no lock."""
+    with heavy.build_lock([build], environment=environment) as nested:
+        return None if nested is None else nested.descriptors
 
 
 def locked_slots(pool: heavy.Pool) -> int:
@@ -1189,6 +1324,9 @@ def main(argv: list[str]) -> int:
             gate_cases,
             churn_cases,
             exit_cases,
+            stop_cases,
+            build_directory_cases,
+            build_lock_cases,
             lease_cases,
             kill_cases,
             fair_cases,

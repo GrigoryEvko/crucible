@@ -190,6 +190,29 @@ Command of a step
     for itself, and `loop land` refuses to run with that variable
     (assay.loop.land, the lock of a heavy step).
 
+Stop of a command
+    The command runs in a process group of its own (assay.core.proc).  A
+    signal to `loop heavy`, such as the SIGTERM of timeout(1), does not
+    reach it.  So `loop heavy` handles each signal of STOP_SIGNALS: it sends
+    SIGINT to the group of the command, as a terminal does.  Ninja then ends
+    its compiles and removes their partial outputs.  A group that does not
+    end after STOP_GRACE_S gets SIGKILL.  `loop heavy` exits with 128 plus
+    the number of the signal.  `loop test` handles the same signals as an
+    interrupt of the terminal.
+
+Lock of a build directory
+    Ninja takes no lock, so two builds of one build directory at the same
+    time write the same outputs, and a linker can read a file that the other
+    build cuts.  A command of `loop heavy` with `cmake --build DIR` or `ninja
+    -C DIR`, and the build of `loop test DIR`, hold an exclusive lock of
+    flock(2) on BUILD_LOCK_NAME in DIR (build_lock()).  A second build writes
+    one line and waits, and it holds no slot while it waits.
+    The command gets the descriptor of the lock.  So the lock lives as long
+    as any process of the build that keeps the descriptor, also after a
+    SIGKILL of `loop heavy`.  The variable BUILD_LOCKS_VARIABLE names the
+    directories whose lock a parent holds, so a build inside such a command
+    takes no second lock and does not wait for itself.
+
 Memory
     While heavy_step() holds the lock, it reads one time the memory that the
     host keeps available.  The available memory is the free memory of the
@@ -260,21 +283,25 @@ Usage
     `loop heavy` runs one command with a lease of at most N slots, SLICE as
     the default, in the directory DIR (the command of a step).  It exits
     with the exit of the command.  A command that ends on a signal gives 128
-    plus the number of the signal.  `guard selftest tests.loop.test_heavy`
+    plus the number of the signal, and so does a signal that stops `loop
+    heavy` (the stop of a command).  `guard selftest tests.loop.test_heavy`
     does a test of the module.
 """
 
 import contextlib
 import fcntl
+import itertools
 import math
 import os
 import random
 import secrets
+import signal
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import IO
 
 from assay.core import cache, cli, git, jobserver, proc, scratch
@@ -343,6 +370,15 @@ VMSTAT_FILE = Path("/proc/vmstat")
 OOM_FIELD = "oom_kill"
 # The exit of a command that ends on a signal: this base plus the number of the signal, as a shell gives it.
 SIGNAL_EXIT_BASE = 128
+# The signals that stop the command of a step, and the wait between SIGINT and SIGKILL to its group, in seconds (the
+# stop of a command).
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOP_GRACE_S = 20.0
+# The lock file of the builds of a build directory, in that directory, the words in front of a build directory in a
+# command, and the variable that names each directory whose lock a parent holds (the lock of a build directory).
+BUILD_LOCK_NAME = "crucible-build.lock"
+BUILD_DIRECTORY_WORDS = frozenset({"--build", "-C"})
+BUILD_LOCKS_VARIABLE = "CRUCIBLE_BUILD_LOCKS"
 # The variable that the command of a step gets, and its value (the command of a step).
 STEP_VARIABLE = "CRUCIBLE_HEAVY_STEP"
 STEP_VALUE = "1"
@@ -1329,14 +1365,142 @@ def step_leased(
     read: Reader = available_gb,
     gb_per_job: float = GB_PER_JOB,
     runnable: Reader = runnable_tasks,
+    stop: threading.Event | None = None,
 ) -> contextlib.AbstractContextManager[Share | None]:
     """Hold the lease of a command with the cap `jobs` for the block, and give its share (the pool).
 
     The lease never grows past `jobs`, and its jobserver never holds more tokens than `jobs` less one: the owner gives
     each job at most its -j slots.  `loop heavy`, `loop test` and the nightly and release entries take their leases
-    here.  The gate takes leased() with is_gate, which bursts (leased()).
+    here.  The gate takes leased() with is_gate, which bursts (leased()).  The block gets None when the stop event is
+    set before the lease holds a slot.
     """
-    return leased(root, jobs, pool, read, gb_per_job=gb_per_job, is_capped=True, runnable=runnable)
+    return leased(root, jobs, pool, read, stop, gb_per_job=gb_per_job, is_capped=True, runnable=runnable)
+
+
+def build_directories(directory: Path, command: Sequence[str]) -> list[Path]:
+    """Return the build directories that a command builds, in the order of their paths (the lock of a build directory).
+
+    A word after a word of BUILD_DIRECTORY_WORDS names such a directory when that path, absolute or relative to
+    `directory`, holds CACHE_FILE.  The words of a text for a shell count too, such as the text of `bash -c`.
+    Complexity: linear in the words.
+    """
+    found: set[Path] = set()
+    parts = [part.strip("\"';") for word in command for part in word.split()]
+    for words in (command, parts):
+        for option, value in itertools.pairwise(words):
+            build_dir = (directory / value).resolve() if option in BUILD_DIRECTORY_WORDS else None
+            if build_dir is not None and (build_dir / CACHE_FILE).is_file():
+                found.add(build_dir)
+    return sorted(found)
+
+
+@dataclass(frozen=True, slots=True)
+class BuildLock:
+    """The held locks of some build directories (the lock of a build directory).
+
+    Attributes:
+        descriptors: The descriptor of each lock, for the command of the build
+        variables: The variables that the command of the build gets
+    """
+
+    descriptors: tuple[int, ...]
+    variables: dict[str, str]
+
+
+@contextlib.contextmanager
+def build_lock(
+    build_dirs: Sequence[Path],
+    stop: threading.Event | None = None,
+    pause: Pause = time.sleep,
+    environment: Mapping[str, str] = os.environ,
+) -> Iterator[BuildLock | None]:
+    """Hold the lock of each build directory for the block, and give the locks (the lock of a build directory).
+
+    The function takes the locks in the order of the paths, so two commands with two directories never wait for each
+    other.  It takes no lock of a directory of BUILD_LOCKS_VARIABLE.  The end of the block closes the descriptors and
+    does not free the locks, because LOCK_UN would free them also for a process of the build that still runs.  The
+    block gets None when the stop event is set before each lock is held.
+
+    Raises:
+        OSError: If a build directory does not exist, or its lock file cannot be written
+    """
+    above = [Path(name) for name in environment.get(BUILD_LOCKS_VARIABLE, "").split(os.pathsep) if name]
+    wanted = sorted({build_dir.resolve() for build_dir in build_dirs} - set(above))
+    descriptors: list[int] = []
+    with contextlib.ExitStack() as stack:
+        for build_dir in wanted:
+            handle = stack.enter_context(open(build_dir / BUILD_LOCK_NAME, "a+", encoding="ascii"))
+            if is_locked(handle, fcntl.LOCK_EX):
+                handle.seek(0)
+                check_report.write_line(
+                    f"build lock: a build of the process {handle.read().strip() or 'with no number'} writes {build_dir}, "
+                    f"so this one waits for its end"
+                )
+            if not held_flock(handle, fcntl.LOCK_EX, stop, pause):
+                yield None
+                return
+            handle.truncate(0)
+            handle.write(f"{os.getpid()}\n")
+            handle.flush()
+            descriptors.append(handle.fileno())
+        names = os.pathsep.join(str(build_dir) for build_dir in (*above, *wanted))
+        yield BuildLock(tuple(descriptors), {BUILD_LOCKS_VARIABLE: names} if names else {})
+
+
+@contextlib.contextmanager
+def stop_signals_handled(handler: Callable[[int, FrameType | None], object]) -> Iterator[None]:
+    """Give each signal of STOP_SIGNALS a handler for the block, on the main thread (the stop of a command).
+
+    A signal that this process ignores stays ignored, such as SIGHUP under nohup(1).
+    """
+    before = {number: signal.getsignal(number) for number in STOP_SIGNALS}
+    handled = [number for number, present in before.items() if present is not signal.SIG_IGN]
+    for number in handled:
+        signal.signal(number, handler)
+    try:
+        yield
+    finally:
+        for number in handled:
+            signal.signal(number, before[number])
+
+
+def run_step(directory: Path, jobs: int, command: Sequence[str], stop: threading.Event) -> proc.Completed | None:
+    """Run the command of a step with its lease and the locks of its build directories, and return its result.
+
+    A set stop event stops the command (the stop of a command).  The result is None when the event is set before the
+    command starts.
+
+    Raises:
+        proc.ToolFailed: If the command cannot start, or it runs past its limit
+        jobserver.JobserverError: If the jobserver of the lease cannot be made
+        OSError: If the pool or a lock file cannot be written
+    """
+    with build_lock(build_directories(directory, command), stop) as lock:
+        if lock is None:
+            return None
+        gb_per_job = command_gb_per_job(directory, command)
+        with step_leased(directory, jobs, gb_per_job=gb_per_job, stop=stop) as share:
+            if share is None:
+                return None
+            environment = proc.environment({STEP_VARIABLE: STEP_VALUE, **lock.variables, **share.environment})
+            environment.pop(BUILD_PARALLEL_VARIABLE, None)
+            running = proc.start(
+                proc.Command(
+                    list(command),
+                    timeout_s=proc.BUILD_S,
+                    cwd=directory,
+                    env=environment,
+                    stdout=proc.Output.INHERIT,
+                    stderr=proc.Output.INHERIT,
+                    grace_s=STOP_GRACE_S,
+                    stop=proc.Stop.INTERRUPT,
+                    descriptors=lock.descriptors,
+                )
+            )
+            while (completed := running.poll(WAIT_S)) is None:
+                if stop.is_set():
+                    return running.stop()
+            return completed
 
 
 def exit_of(completed: proc.Completed) -> int:
@@ -1351,7 +1515,7 @@ def main(argv: list[str]) -> int:
         argv: The words after `loop heavy`
 
     Returns:
-        The exit of the command, or 2 on a usage error
+        The exit of the command, 128 plus the number of a signal that stopped the step, or 2 on a usage error
     """
     if "--" not in argv:
         check_report.write_line("loop heavy: put -- before the command", is_error=True)
@@ -1368,24 +1532,22 @@ def main(argv: list[str]) -> int:
     if options.jobs < 1:
         check_report.write_line(f"loop heavy: -j takes a number above 0, not {options.jobs}", is_error=True)
         return ExitCode.USAGE
-    directory = options.directory.resolve()
+    stop = threading.Event()
+    received: list[int] = []
+
+    def request_stop(number: int, _frame: FrameType | None) -> None:
+        """Keep the number of a signal, and set the stop event."""
+        received.append(number)
+        stop.set()
+
     try:
-        with step_leased(directory, options.jobs, gb_per_job=command_gb_per_job(directory, command)) as share:
-            if share is None:
-                return ExitCode.TOOL_FAILED
-            environment = proc.environment({STEP_VARIABLE: STEP_VALUE, **share.environment})
-            environment.pop(BUILD_PARALLEL_VARIABLE, None)
-            completed = proc.run(
-                proc.Command(
-                    command,
-                    timeout_s=proc.BUILD_S,
-                    cwd=options.directory,
-                    env=environment,
-                    stdout=proc.Output.INHERIT,
-                    stderr=proc.Output.INHERIT,
-                )
-            )
+        with stop_signals_handled(request_stop):
+            completed = run_step(options.directory.resolve(), options.jobs, command, stop)
     except (proc.ToolFailed, jobserver.JobserverError, OSError) as problem:
         check_report.write_line(f"loop heavy: {problem}", is_error=True)
         return ExitCode.TOOL_FAILED
-    return exit_of(completed)
+    if received:
+        name = signal.Signals(received[0]).name
+        check_report.write_line(f"loop heavy: {name} stopped the command and its process group", is_error=True)
+        return SIGNAL_EXIT_BASE + received[0]
+    return ExitCode.TOOL_FAILED if completed is None else exit_of(completed)

@@ -55,6 +55,10 @@ The streams
              /dev/null.  A path writes a new file at that path.  For stderr,
              Output.MERGE writes to the destination of stdout.  For stdout
              with start(), Output.STREAM gives the lines to the caller.
+    A command gets no other open descriptor of this process.  The
+    descriptors of a Command are the exception: the command and its
+    children keep them open, so a lock of flock(2) on one of them lives as
+    long as the last of these processes.
     Completed.out and Completed.err decode a captured output as UTF-8, with
     U+FFFD in place of a byte that is not UTF-8, and they change \\r\\n and
     \\r to \\n, as the text mode of subprocess does.
@@ -278,13 +282,25 @@ KEPT_WORDS = frozenset({Output.CAPTURE, Output.STREAM})
 class Command:
     """One command: its words, its time limit, its directory, its environment, its input and its outputs."""
 
-    __slots__ = ("argv", "timeout_s", "cwd", "env", "stdin", "stdout", "stderr", "grace_s", "stop", "is_session")
+    __slots__ = (
+        "argv",
+        "timeout_s",
+        "cwd",
+        "env",
+        "stdin",
+        "stdout",
+        "stderr",
+        "grace_s",
+        "stop",
+        "is_session",
+        "descriptors",
+    )
 
     def __init__(self, argv: list[str] | tuple[str, ...], *, timeout_s: float,
                  cwd: str | os.PathLike[str] | None = None, env: dict[str, str] | None = None,
                  stdin: bytes = b"", stdout: str | os.PathLike[str] = Output.CAPTURE,
                  stderr: str | os.PathLike[str] = Output.CAPTURE, grace_s: float = KILL_GRACE_S,
-                 stop: str = Stop.TERMINATE, is_session: bool = False) -> None:
+                 stop: str = Stop.TERMINATE, is_session: bool = False, descriptors: tuple[int, ...] = ()) -> None:
         """Hold the parts of one command.
 
         Args:
@@ -299,6 +315,7 @@ class Command:
             stop: A word of Stop: the first signal at the limit and of Running.stop()
             is_session: Start the command in a session of its own, so a stop kills each process of the session
                 (the sweep)
+            descriptors: The open descriptors of this process that the command keeps, such as a lock (the streams)
 
         Raises:
             ValueError: If argv is empty, a limit is not permitted, a destination is not permitted, or the stop word
@@ -327,6 +344,7 @@ class Command:
         self.grace_s = float(grace_s)
         self.stop = stop
         self.is_session = is_session
+        self.descriptors = descriptors
 
     def shown(self) -> str:
         """Return the words of the command as one line for a message, with each word that holds a space quoted."""
@@ -471,7 +489,7 @@ def start(command: Command) -> "Running":
             popen = subprocess.Popen(command.argv, cwd=command.cwd, env=child_environment(command.env),
                                      stdin=subprocess.PIPE if command.stdin else subprocess.DEVNULL, stdout=stdout,
                                      stderr=stderr, process_group=None if command.is_session else 0,
-                                     start_new_session=command.is_session)
+                                     start_new_session=command.is_session, pass_fds=command.descriptors)
             _live.add(popen.pid)
     except OSError as error:
         where = f" in {command.cwd}" if command.cwd else ""

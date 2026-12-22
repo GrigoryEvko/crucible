@@ -464,6 +464,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import sys
 import tempfile
@@ -1541,18 +1542,20 @@ def read_plan(path: Path) -> tuple[PlannedTest, ...]:
     return tuple(planned)
 
 
-def _run_inherited(command: list[str], environment: dict[str, str] | None = None) -> int:
+def _run_inherited(command: list[str], environment: dict[str, str] | None = None,
+                   descriptors: tuple[int, ...] = ()) -> int:
     """Run a build or a test run with the standard streams of this process, and return its exit code.
 
-    `environment` is the full environment of the command, or None for the environment of this process.  A command
-    that runs longer than the limit BUILD_S of assay.core.proc gives the exit code of its end on the signal of the limit.
+    `environment` is the full environment of the command, or None for the environment of this process.  The command
+    keeps `descriptors` open, such as the lock of a build directory.  A command that runs longer than the limit
+    BUILD_S of assay.core.proc gives the exit code of its end on the signal of the limit.
 
     Raises:
         RunnerError: If the program cannot start
     """
     try:
         return proc.run(proc.Command(command, timeout_s=proc.BUILD_S, env=environment, stdout=proc.Output.INHERIT,
-                                     stderr=proc.Output.INHERIT)).exit
+                                     stderr=proc.Output.INHERIT, descriptors=descriptors)).exit
     except proc.TimedOut as problem:
         check_report.write_line(f"loop test: {problem}", is_error=True)
         return problem.completed.exit if problem.completed is not None else 2
@@ -1804,9 +1807,22 @@ def _build_command(cmake_program: str, build_dir: Path, jobs: int,
 
 
 def build(build_dir: Path, jobs: int) -> int:
-    """Build the tree with the cmake of the build directory, and return the exit code of the build (the jobserver)."""
+    """Build the tree with the cmake of the build directory, and return the exit code of the build (the jobserver).
+
+    The build holds the lock of the build directory (the lock of a build directory of assay.loop.heavy), so a
+    different build of it waits.
+
+    Raises:
+        RunnerError: If the program cannot start, or the lock file cannot be written
+    """
     words, environment = _build_command(build_program(build_dir, "cmake"), build_dir, jobs, proc.environment())
-    return _run_inherited(words, environment)
+    try:
+        with heavy.build_lock([build_dir]) as lock:
+            if lock is None:
+                return 2
+            return _run_inherited(words, {**environment, **lock.variables}, lock.descriptors)
+    except OSError as error:
+        raise RunnerError(f"the lock of the build directory {build_dir} fails: {error}") from None
 
 
 def has_arm(source_root: Path) -> bool:
@@ -3031,6 +3047,9 @@ def main(argv: list[str]) -> int:
         return 2
     build_dir = options.build_dir.resolve()
     with contextlib.ExitStack() as stack:
+        # A signal such as the SIGTERM of timeout(1) then stops the build and the tests as an interrupt of the
+        # terminal does (the stop of a command of assay.loop.heavy).
+        stack.enter_context(heavy.stop_signals_handled(signal.default_int_handler))
         if not options.plan and jobserver.client_path(os.environ) is None:
             try:
                 share = stack.enter_context(heavy.step_leased(build_dir, min(options.jobs, heavy.SLICE)))
