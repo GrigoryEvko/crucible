@@ -159,7 +159,11 @@
 //   alignment too: the slots of a doubling lie at steps of a power of two.
 //   A smaller alignment divides that step.  A larger alignment leaves only
 //   counts of bytes that are slots themselves.  So class_for rounds the bytes
-//   up and takes their class, with no compare of the alignment.  A release
+//   up and takes their class, with no compare of the alignment.  The address
+//   of each slot is a whole count of the largest power of two that divides the
+//   slot: a slab starts at its unit or its chunk and holds slots alone, and a
+//   run of units starts at a whole count of its step (the large runs of
+//   foundation/alloc/Metadata.h).  A release
 //   takes the rounded bytes and no alignment (heap_release_storage_ of
 //   foundation/core/Heap.h).
 //

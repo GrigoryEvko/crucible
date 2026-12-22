@@ -4233,6 +4233,11 @@ target_link_libraries(test_alloc_heap_state PRIVATE fixy)
 # of two threads, and the bad releases of a run die in a child process.
 foundation_test(test_alloc_large_runs)
 target_link_libraries(test_alloc_large_runs PRIVATE fixy)
+# The addresses of the blocks of a heap: random takes and releases of all 64
+# classes mix the chunks, and after each take the block lies at the alignment
+# of its class and overlaps no live block.
+foundation_test(test_alloc_slot_addresses)
+target_link_libraries(test_alloc_slot_addresses PRIVATE fixy)
 # The record table of foundation/alloc/RecordTable.h: a build gives the Built
 # that reads its record, the commit stops at the step of the record, a link
 # gives back its Built, and eight threads build one table.  The fixtures: a

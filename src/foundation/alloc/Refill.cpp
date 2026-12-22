@@ -234,20 +234,30 @@ private:
         return heap.take_slots_(size_class, slab, first, wanted);
     }
 
-    // One run of a class of the large runs: the lowest run of its units in
-    // the lowest chunk of large runs that holds one, or in a fresh chunk (the
-    // large runs).
+    // The free units of the chunk of large runs whose unit 0 the link names.
+    [[nodiscard]] static UnitMap free_units_at(HeapState const& heap, SlabLink first_unit) noexcept {
+        SlabBuilt const built =
+            first_unit.built().expect("a slab heap of the large runs names the unit 0 of a built chunk");
+        return heap.chunk_records_.at(ChunkVoucher::chunk_of(built))->free_units();
+    }
+
+    // One run of a class of the large runs: the lowest aligned run of its
+    // units in the lowest chunk of the slab heaps that holds one, or in a
+    // fresh chunk (the large runs).
     [[nodiscard]] static core::Result<AddressWord, TakeRefusal> take_run(HeapState& heap, ClaimedHeap const& claimed,
                                                                          SizeClass size_class) noexcept {
         std::uint32_t const units = large_run_units(size_class);
-        // The lowest chunk whose longest free run holds the run.  A link
-        // keeps the order of the addresses, so the lowest link is the lowest
-        // chunk.
+        // The lowest of the first chunks of the slab heaps of the run and of
+        // each longer one.  A link keeps the order of the addresses, so the
+        // lowest link is the lowest chunk.  A free run that is shorter than
+        // the run and its step can start at a unit that is no whole count of
+        // the step, so the map of the chunk decides.
         SlabLink lowest{};
         for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
             SlabLink const candidate = heap.large_chunks_.heaps[longest - 1].min();
             if (candidate.is_none()) continue;
-            if (lowest.is_none() || candidate < lowest) lowest = candidate;
+            if (!lowest.is_none() && !(candidate < lowest)) continue;
+            if (first_aligned_run(free_units_at(heap, candidate), units).is_some()) lowest = candidate;
         }
         CRUCIBLE_TRY(first_unit, lowest.is_none()
                                      ? start_large_chunk(heap, claimed)
@@ -258,12 +268,10 @@ private:
         ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(first_unit);
         auto const chunk = heap.chunk_records_.at(chunk_built);
         UnitMap const before = chunk->free_units();
-        // The slab heap of the chunk holds its longest free run, so the run
-        // is in the map.  The map is metadata in memory, so the check runs
+        // The search above found the run in the map, and a fresh chunk has
+        // each unit free.  The map is metadata in memory, so the check runs
         // here.
-        UnitIndex const start = free_units_of(before)
-                                    .first_run(core::ElementCount{units})
-                                    .expect("the slab heap of a chunk names a run that fits");
+        UnitIndex const start = first_aligned_run(before, units).expect("the chunk of the search holds the run");
         UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
         chunk->set_free_units(after);
         heap.file_large_chunk_(first_unit, before, after);

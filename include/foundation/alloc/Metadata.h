@@ -32,8 +32,11 @@
 //                              (the voucher)
 //   run_bits, free_units_of    the bits of a run of units, and the free
 //                              units of a unit map as a set, whose
-//                              first_run and longest_run read its runs (the
-//                              large runs)
+//                              longest_run reads its runs (the large runs)
+//   run_step, first_aligned_run
+//                              the step of the starts of a run of units, and
+//                              the lowest free run at a whole count of its
+//                              step (the large runs)
 //   SlabMeta                   the class, the free count, the summary word,
 //                              the three links and the mark of its slab
 //                              heap, and the bitmap of one unit: 576 bytes
@@ -99,6 +102,10 @@
 // Large runs
 //   A chunk of the role large_runs holds the blocks of the classes 53 to 64,
 //   each a run of whole units: 5 units for 320 KiB to 32 units for 2 MiB.
+//   A run starts at a whole count of its step, the largest power of two that
+//   divides its units, also behind a run of another class.  So a block of a
+//   large class lies at each alignment that divides its bytes, as a slot of a
+//   small or a medium slab does.
 //   The unit map of its ChunkMeta has a set bit for each free unit.  The
 //   SlabMeta of the first unit of a live run holds the class of the run, and
 //   the record of each other unit holds the class zero.  So a release reads
@@ -178,13 +185,35 @@ inline constexpr UnitMap kAllUnitsFree{~std::uint32_t{0}};
     return run << start.raw();
 }
 
+// The step of the starts of a run of units units: the largest power of two
+// that divides the count, 1 to 32.  A run at a whole count of its step starts
+// at each alignment that divides the bytes of the run, because the chunk starts
+// at 2 MiB (the large runs).  Complexity: O(1).
+[[nodiscard]] constexpr std::uint32_t run_step(std::uint32_t units) noexcept {
+    CRUCIBLE_FATAL_INVARIANT(units != 0 && units <= kUnitsPerChunk);
+    return units & (std::uint32_t{0} - units);
+}
+
+// The lowest run of units free units of the map that starts at a whole count
+// of its step, or none.  Complexity: O(32 / run_step(units)).
+[[nodiscard]] constexpr ::foundation::core::Option<UnitIndex> first_aligned_run(UnitMap map,
+                                                                                std::uint32_t units) noexcept {
+    std::uint32_t const free = static_cast<std::uint32_t>(map);
+    std::uint32_t const step = run_step(units);
+    for (std::uint32_t first = 0; first + units <= kUnitsPerChunk; first += step) {
+        UnitIndex const start = UnitIndex::check(first).expect("the loop keeps the run in the chunk");
+        std::uint32_t const bits = run_bits(start, units);
+        if ((free & bits) == bits) return ::foundation::core::some(start);
+    }
+    return ::foundation::core::none;
+}
+
 // The free units of a chunk of large runs, as a set of the units of a chunk.
 using FreeUnits = ::foundation::core::BitSet<kUnitsPerChunk, UnitIndex>;
 
-// The free units of the map.  first_run of the set gives the lowest run of
-// free units that fits, and longest_run gives the length that files the
-// chunk in its slab heap.  Each word of 32 bits holds only units of a chunk,
-// so the set takes each map.  Complexity: O(1).
+// The free units of the map.  longest_run of the set gives the length that
+// files the chunk in its slab heap.  Each word of 32 bits holds only units of
+// a chunk, so the set takes each map.  Complexity: O(1).
 [[nodiscard]] constexpr FreeUnits free_units_of(UnitMap map) noexcept {
     return ::foundation::core::mint_bit_set_from_bits<kUnitsPerChunk, UnitIndex>(static_cast<std::uint32_t>(map))
         .expect("a unit map holds the bits of the units of one chunk");

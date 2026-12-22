@@ -8,6 +8,9 @@
 //     whole chunk.  The census after each step agrees with the blocks.
 //   - A run that a flush gives back is the next run that a refill of its
 //     class takes, so the blocks pack toward the low units.
+//   - A run behind a run of another class starts at a whole count of its
+//     step, so the block lies at the alignment of its class.  A hole that
+//     holds the units and no such start gives no block of the class.
 //   - A Philox order of allocations and releases over the classes 53 to 64
 //     on the fresh heaps of two threads gives the same class, the same
 //     ordinal of the chunk in the heap, and the same offset in the chunk for
@@ -220,6 +223,63 @@ void freed_run_is_taken_first(TestRunnerCtx const& test) {
     pass(test, "  freed_run_is_taken_first: PASSED\n");
 }
 
+// True when the first byte of the block lies at the largest power of two that
+// divides the slot of its class.
+[[nodiscard]] bool is_block_aligned(alloc::SizeClass size_class, alloc::AddressWord block) noexcept {
+    std::uint64_t const slot = alloc::slot_bytes(size_class).raw();
+    std::uint64_t const alignment = slot & (std::uint64_t{0} - slot);
+    return (static_cast<std::uint64_t>(block) & (alignment - 1)) == 0;
+}
+
+// A run of the class 62, 24 units, starts behind a run of 5 units at the unit
+// 8, the first whole count of its step.  Then six runs of 5 units fill 30
+// units of the next chunk, and the flush of the runs at the units 5 and 10
+// leaves ten free units from the unit 5.  These hold 8 units, and no run of 8
+// units at the unit 8, so a run of the class 56 takes another chunk.  Seven
+// units have the step 1, so a run of the class 55 takes the unit 5.
+void each_run_starts_at_its_step(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [sound_run, scratch] = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const five_units = class_of(53);
+            alloc::AddressWord const first = allocate_raw(heap, five_units);
+            alloc::AddressWord const wide = allocate_raw(heap, class_of(62));
+            bool sound = unit_of(first) == 0 && chunk_of(wide) == chunk_of(first) && unit_of(wide) == 8;
+            sound = sound && is_block_aligned(class_of(62), wide) && is_census_sound(heap, core::ElementCount{2});
+            // The two runs leave three free units, so the next runs of 5 units
+            // start in a chunk of their own.
+            alloc::AddressWord const rest = allocate_raw(heap, five_units);
+            sound = sound && chunk_of(rest) != chunk_of(first) && unit_of(rest) == 0;
+            blocks.blocks.set(held_at(0), rest);
+            for (std::size_t step = 1; step < 6; ++step) {
+                blocks.blocks.set(held_at(step), allocate_raw(heap, five_units));
+                sound = sound && unit_of(blocks.blocks.at(held_at(step))) == 5 * step;
+            }
+            release_raw(heap, five_units, blocks.blocks.at(held_at(1)));
+            release_raw(heap, five_units, blocks.blocks.at(held_at(2)));
+            heap.flush_bins();
+            alloc::AddressWord const eight = allocate_raw(heap, class_of(56));
+            alloc::AddressWord const seven = allocate_raw(heap, class_of(55));
+            sound = sound && chunk_of(eight) != chunk_of(rest) && is_block_aligned(class_of(56), eight);
+            sound = sound && chunk_of(seven) == chunk_of(rest) && unit_of(seven) == 5;
+            sound = sound && is_census_sound(heap, core::ElementCount{8});
+            release_raw(heap, class_of(55), seven);
+            release_raw(heap, class_of(56), eight);
+            for (std::size_t step = 3; step < 6; ++step) {
+                release_raw(heap, five_units, blocks.blocks.at(held_at(step)));
+            }
+            release_raw(heap, five_units, rest);
+            release_raw(heap, class_of(62), wide);
+            release_raw(heap, five_units, first);
+            return sound && is_empty_after_flush(heap);
+        });
+        return sound_run;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  each_run_starts_at_its_step: PASSED\n");
+}
+
 // The FNV-1a hash of the words of a trace.
 struct TraceHash {
     std::uint64_t value = 0xcbf29ce484222325ULL;
@@ -260,6 +320,7 @@ struct Ordinals {
             std::uint32_t const value = kFirstLargeClass + ((word >> 8) % large_classes);
             alloc::SizeClass const size_class = class_of(value);
             alloc::AddressWord const block = allocate_raw(heap, size_class);
+            trace.is_sound = trace.is_sound && is_block_aligned(size_class, block);
             held.blocks.set(held_at(held.count), block);
             held.classes.set(held_at(held.count), size_class.number);
             ++held.count;
@@ -407,6 +468,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     each_class_fills_its_chunk(test);
     freed_run_is_taken_first(test);
+    each_run_starts_at_its_step(test);
     sequence_is_the_same_on_two_heaps(test);
     bad_releases_die_at_the_flush(test);
     pass(test, "test_alloc_large_runs: PASSED\n");

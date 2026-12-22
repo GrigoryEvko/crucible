@@ -79,6 +79,23 @@ static_assert(free_units_of(UnitMap{}).longest_run().raw() == 0
               && free_units_of(kAllUnitsFree).longest_run().raw() == kUnitsPerChunk);
 static_assert(unit_map_check::kMixed.longest_run().raw() == 8
               && free_units_of(UnitMap{0x80000001U}).longest_run().raw() == 1);
+// The step of a run is the largest power of two that divides its units.  The
+// free units 5 to 14 hold 8 units and no run of 8 at a whole count of 8, a run
+// of 7 at the unit 5, and a run of 6 at the unit 6.
+static_assert(run_step(5) == 1 && run_step(12) == 4 && run_step(24) == 8 && run_step(kUnitsPerChunk) == 32);
+namespace unit_map_check {
+inline constexpr UnitMap kHole{0x00007FE0U};
+[[nodiscard]] consteval std::size_t aligned_run_of(UnitMap map, std::uint32_t units) {
+    return first_aligned_run(map, units).expect("an aligned run that fits").raw();
+}
+}  // namespace unit_map_check
+static_assert(first_aligned_run(unit_map_check::kHole, 8).is_none());
+static_assert(first_aligned_run(unit_map_check::kHole, 10).is_none());
+static_assert(unit_map_check::aligned_run_of(unit_map_check::kHole, 7) == 5);
+static_assert(unit_map_check::aligned_run_of(unit_map_check::kHole, 6) == 6);
+static_assert(unit_map_check::aligned_run_of(kAllUnitsFree, kUnitsPerChunk) == 0);
+static_assert(unit_map_check::aligned_run_of(UnitMap{0xFFFFFFE0U}, 24) == 8);
+static_assert(first_aligned_run(UnitMap{}, 5).is_none());
 static_assert(SlabMeta{}.free_count().raw() == 0 && SlabMeta{}.summary() == SummaryBits{});
 static_assert(SlabMeta{}.heap_child().is_none() && SlabMeta{}.heap_next().is_none() && SlabMeta{}.heap_prev().is_none()
               && SlabMeta{}.heap_mark() == SlabHeapId::none);

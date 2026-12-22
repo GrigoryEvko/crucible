@@ -128,16 +128,19 @@
 //   foundation/alloc/Metadata.h).  The bin of such a class holds two blocks,
 //   so a refill takes one run and a flush gives back one.  The heap keeps
 //   each chunk of large runs with a free unit in one of 32 slab heaps, by the
-//   length of its longest free run.  A refill of a run of k units reads the
-//   lowest chunk of each slab heap of k units or more, takes the lowest of
-//   those chunks, and takes the lowest run of k free units in its map.  With
-//   none, it takes a fresh chunk.  So the blocks pack toward the low chunks,
-//   as the slabs do.  A flush ends the process at each check of a slab
-//   flush: an address outside the window, a chunk of another heap, an
-//   address that is not the first byte of a unit, a unit that starts no run
-//   of the class, and a run that is free already (a second release).  A
-//   chunk with each unit free stays with the heap, in the slab heap of the
-//   runs of 32 units.  Complexity: a refill and a flush read 32 roots, and
+//   length of its longest free run.  A run starts at a whole count of its
+//   step (run_step of foundation/alloc/Metadata.h), so each block lies at the
+//   alignment of its class.  A refill of a run of k units reads the lowest
+//   chunk of each slab heap of k units or more, takes the lowest of those
+//   chunks that holds k free units at such a start, and takes the lowest such
+//   run in its map.  With none, it takes a fresh chunk.  So the blocks pack
+//   toward the low chunks, as the slabs do.
+//   A flush ends the process at each check of a slab flush: an address
+//   outside the window, a chunk of another heap, an address that is not the
+//   first byte of a unit, a unit that starts no run of the class, and a run
+//   that is free already (a second release).  A chunk with each unit free
+//   stays with the heap, in the slab heap of the runs of 32 units.
+//   Complexity: a refill and a flush read 32 roots, and
 //   move one chunk between two slab heaps, O(log n) amortized for n chunks.
 //
 // Census
