@@ -484,7 +484,7 @@ public:
         // Detaching empties the pool, which makes the view stale, but it goes
         // out of scope before anything touches the pool again.
         auto pv = pool_.initialized_view_();
-        const ::fixy::Option<PoolAllocator::PoolBytes> old_pool = pool_.detach(pv);
+        const PoolBlock old_pool = pool_.detach(pv);
         // The listed reads name slots of the old plan.
         drop_external_reads_();
         // A refusal here finds the engine clear, the pool empty, the plan and
@@ -504,7 +504,7 @@ public:
         // never a region whose lease ended.
         migrate_prefix_slots_(
             *table_->region_of(guard_).expect("a compiled context holds the lease of the region that it replays"), *alt,
-            PoolAllocator::bytes_of(old_pool), div_pos);
+            old_pool.view(), div_pos);
 
         // The guard takes the lease of the new region first, and then ends the
         // lease of the old one (the life of a region of crucible/HeldRegions.h).
@@ -1061,7 +1061,7 @@ private:
                 if (nbytes == 0) continue;
                 const ::fixy::View<const uint8_t> source =
                     old_pool.window(old_slot.offset_bytes, nbytes).expect("the old init kept each slot in its pool");
-                pool_.copy_into_slot_(new_slot, source);
+                pool_.copy_into_slot_(new_sid, source);
             }
         }
     }
@@ -1098,9 +1098,9 @@ private:
     // The guard holds its lease there, and only the doors of activation, of a
     // switch and of a deactivation read the table.
     ::fixy::Ref<HeldRegions> table_;  // offset 96
-    // The three columns of the pool take bytes 24 to 71 of it, so they take
-    // bytes 128 to 175 of this object: one cache line.
-    PoolAllocator pool_;  // 104 bytes, offset 104
+    // The three columns of the pool take bytes 40 to 87 of it, so they take
+    // bytes 144 to 191 of this object: one cache line.
+    PoolAllocator pool_;  // 96 bytes, offset 104
     // Guard of an activation
     //   region_ is the region that the context replays, and guard_ is the
     //   holder of its lease in the table, or none of the two while the context
@@ -1114,14 +1114,14 @@ private:
     //   the engine to the region of the lease.  Only an activation, a switch
     //   and the list of the external reads read the region, so it stands after
     //   the pool, past the line of the columns.
-    ConstRegionLink region_{};  // offset 208
-    HeldRegions::Holder guard_{};  // 16 bytes, offset 216
+    ConstRegionLink region_{};  // offset 200
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 208
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
     // The count of the activations and switches whose pool the host refused
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
-    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 240
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1346,35 +1346,34 @@ public:
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] auto with_output_views(Body&& body) & {
         CrucibleContext& context = *context_;
-        return context.output_windows_(*plan_).and_then(
-            [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
-                PoolAllocator& pool = context.pool_;
-                [[maybe_unused]] auto const lend = pool.lends_.lend();
-                // The block of either alignment moves into the frame door, and
-                // the arm puts it back in the pool after body.  A pool with no
-                // block lends its windows as a block of no byte, through the
-                // door of an Option of a block, and keeps no block.
-                auto const to_output_refusal = [](::foundation::WindowRefusal refusal) noexcept {
-                    return CrucibleContext::output_refusal_of_(refusal);
-                };
-                auto lend_windows = [&pool, &windows, &body](auto block) noexcept {
+        auto lend_windows = [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
+            PoolAllocator& pool = context.pool_;
+            [[maybe_unused]] auto const lend = pool.lends_.lend();
+            // The pair of the pool gives its block for the time of the call and
+            // keeps the columns.  The block of either alignment moves into the
+            // frame door, and the arm gives it back after body.  A pool with no
+            // block lends its windows as a block of no byte, through the door of
+            // an Option of a block.
+            auto written = pool.slots_.with_owner_out([&windows, &body](PoolBlock held) noexcept {
+                auto const lend_block = [&windows, &body](auto block) noexcept {
                     auto [answer, given] =
                         ::foundation::with_mut_windows<T>(std::move(block), windows, static_cast<Body&&>(body));
-                    pool.pool_ = ::fixy::some(PoolAllocator::PoolBytes{std::move(given)});
-                    return std::move(answer);
+                    return ::fixy::Record{std::move(answer), PoolBlock{std::move(given)}};
                 };
-                // The door gives back the empty Option, which ends here and
-                // gives nothing back.
-                auto lend_no_block = [&windows, &body]() noexcept {
+                auto const lend_no_block = [&windows, &body]() noexcept {
                     using NoBlock = ::fixy::Option<::foundation::AlignedBytes<PoolAllocator::ALIGNMENT>>;
                     auto [answer, given] =
                         ::foundation::with_mut_windows<T>(NoBlock{::fixy::none}, windows, static_cast<Body&&>(body));
-                    return std::move(answer);
+                    return ::fixy::Record{std::move(answer), PoolBlock{}};
                 };
-                CRUCIBLE_LET_ELSE(held, pool.pool_.take(), lend_no_block().map_err(to_output_refusal));
-                auto written = std::move(held).match(lend_windows, lend_windows);
-                return std::move(written).map_err(to_output_refusal);
+                CRUCIBLE_LET_ELSE(bytes, held.take_bytes(), lend_no_block());
+                return std::move(bytes).match(lend_block, lend_block);
             });
+            return std::move(written).map_err([](::foundation::WindowRefusal refusal) noexcept {
+                return CrucibleContext::output_refusal_of_(refusal);
+            });
+        };
+        return context.output_windows_(*plan_).and_then(lend_windows);
     }
 
     // body gets the View of the column of addresses of the pool, for the time of

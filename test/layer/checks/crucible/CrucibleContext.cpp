@@ -13,9 +13,9 @@ static_assert(sizeof(DispatchResult) == 8, "DispatchResult: 1+1+2+4 = 8 bytes");
 static_assert(sizeof(ExternalBlock) == 16);
 static_assert(sizeof(::fixy::Option<ExternalBlock>) == sizeof(ExternalBlock));
 
-static_assert(sizeof(CrucibleContext) == 248,
-              "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 8 table + 104 pool + 8 "
-              "region + 16 guard + 8 divergences + 8 storage refusals = 248");
+static_assert(sizeof(CrucibleContext) == 240,
+              "CrucibleContext: 56 engine + 16 mode and iterations + 24 external reads + 8 table + 96 pool + 8 "
+              "region + 16 guard + 8 divergences + 8 storage refusals = 240");
 
 // The two doors of an activation give the reason of a refusal, and no bool.
 static_assert(

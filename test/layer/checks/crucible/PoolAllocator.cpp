@@ -5,9 +5,17 @@
 
 namespace crucible {
 
-static_assert(sizeof(PoolAllocator) == 104,
-              "PoolAllocator layout: the View of the bytes (16) + 2*u32 + one HeapColumns of three columns (16 each) + "
-              "the Option of the block (32)");
+static_assert(sizeof(PoolAllocator) == 96,
+              "PoolAllocator layout: 2*u32 + the block (32) + one HeapColumns of three columns (16 each) + the address "
+              "of the first byte (8)");
+static_assert(sizeof(PoolBlock) == 32 && sizeof(PoolSlots) == 56);
+
+// A move of a block leaves each byte at its address, so the pair of a pool takes
+// it, and the bytes that a pool makes a block of (foundation/core/Paired.h).
+static_assert(::foundation::core::PairOwner<PoolBlock> && ::foundation::core::PairDependent<PoolSlots>);
+static_assert(::foundation::core::PairOwnerPart<::foundation::AlignedBytes<kPoolAlignment>, PoolBlock>
+              && ::foundation::core::PairOwnerPart<::foundation::AlignedBytes<warden::kHugePageBytes>, PoolBlock>
+              && ::foundation::core::PairOwnerPart<NoPoolBytes, PoolBlock>);
 static_assert(alignof(PoolAllocator) == 8);
 
 // A view must not outlive the scope it was minted in, so storing one in a

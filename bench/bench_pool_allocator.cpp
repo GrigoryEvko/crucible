@@ -145,9 +145,10 @@ int main() {
     bench::print("  sizeof(MemoryPlan)                  = {}\n", sizeof(MemoryPlan));
     bench::print("  sizeof(SlotId)                      = {}\n\n", sizeof(SlotId));
 
-    // The 18 rows below, three of them in each of the four loops.
-    ::fixy::FixedList<bench::Report, 18> reports{};
-    // The slot counts of the rows of each loop.
+    // The 19 rows below: three in each loop of kSlotCounts, and four in the loop
+    // of kInitSlotCounts.
+    ::fixy::FixedList<bench::Report, 19> reports{};
+    // The slot counts of the rows of each loop of a read.
     constexpr ::fixy::FixedArray<uint32_t, 3> kSlotCounts{10u, 100u, 1000u};
 
     // ── slot_ptr sequential access ────────────────────────────────────
@@ -261,7 +262,8 @@ int main() {
     }());
 
     // ── init cold path ────────────────────────────────────────────────
-    for (uint32_t N : kSlotCounts) {
+    constexpr ::fixy::FixedArray<uint32_t, 4> kInitSlotCounts{10u, 100u, 1000u, 4096u};
+    for (uint32_t N : kInitSlotCounts) {
         bench::add_report(reports, [&, N] {
             ::fixy::BumpArena<crucible::DagArena> slot_arena = ::fixy::mint_bump_arena<crucible::DagArena>(kSlotBlock);
             MemoryPlan const& plan = make_uniform_plan(test.alloc, slot_arena, N, 256);
@@ -309,7 +311,7 @@ int main() {
             {
                 auto pv = pool.mint_initialized_view(kVigilForeground);
                 auto old = pool.detach(pv);
-                bench::do_not_optimize(PoolAllocator::bytes_of(old).size());
+                bench::do_not_optimize(old.view().size());
                 pool.init(::foundation::effects::testing::test().alloc, plan_b).expect("the host gives the pool");
             }
             // The detached bytes go back to the heap at the end of the scope.

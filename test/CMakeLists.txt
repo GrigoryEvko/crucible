@@ -5404,9 +5404,11 @@ crucible_neg_compile_test(neg_crucible_context_of_static_storage
 # A body of with_output_views opens no second frame of the outputs: the frame
 # door of the windows refuses a capture of the scope.  The refusal reaches the
 # arms of the match of the block of either alignment, which then build and
-# match no block.
+# match no block, and the frame of the pair of the pool, which gets no block back.
 crucible_neg_compile_test(neg_crucible_context_nested_output_views
   "no matching function for call to .with_mut_windows<float>\\("
+  "no matching function for call to .crucible::PoolBlock::PoolBlock\\("
+  "no matching function for call to .foundation::core::Paired<crucible::PoolBlock, crucible::PoolSlots>::with_owner_out\\("
   "no matching function for call to .foundation::core::Result<foundation::core::FixedList<foundation::ByteWindow, 8>, crucible::OutputRefusal>::and_then\\("
   "no matching function for call to .foundation::core::OneOf<foundation::AlignedBytes<2097152>, foundation::AlignedBytes<256> >::"
   "StoresNoBorrowOutside")

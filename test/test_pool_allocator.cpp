@@ -739,8 +739,8 @@ static void test_lent_pool_refuses_a_change() {
         [] noexcept {
             static_cast<void>(change_the_lent_pool([] noexcept {
                 auto const pv = g_lent_pool.mint_initialized_view(kVigilForeground);
-                ::fixy::Option<crucible::PoolAllocator::PoolBytes> const bytes = g_lent_pool.detach(pv);
-                static_cast<void>(crucible::PoolAllocator::bytes_of(bytes).size());
+                crucible::PoolBlock const block = g_lent_pool.detach(pv);
+                static_cast<void>(block.view().size());
             }));
         },
         refusal);

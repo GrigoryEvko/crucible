@@ -25,7 +25,8 @@
 //                      target is in the same arena or in the owner that holds
 //                      the link.
 //   store_key          A handle of one slot of a store that owns the slot.
-//   first_member_view  A view of a member that the class declares first.
+//   paired_dependent   The dependent of a Paired of foundation/core/Paired.h,
+//                      whose borrows name the storage of the owner of the pair.
 //   static_texts       A text, a view or an address that names static storage.
 //   stage_handle       A handle across stages, threads or objects.  The reason
 //                      names the owner of its target.
@@ -75,7 +76,7 @@ namespace {
 enum class BorrowForm : std::uint8_t {
     link_in_region,
     store_key,
-    first_member_view,
+    paired_dependent,
     static_texts,
     stage_handle,
     frame_value,
@@ -89,12 +90,12 @@ constexpr std::size_t kFormCount = 10;
 
 // The set has 64 positions, so its word is a word of 64 bits, and a row of the
 // roster holds no padding byte between its forms and its reason: the roster of
-// 86 rows passes PaddedListFits of foundation/core/Scalar.h.
+// kRosterRows rows passes PaddedListFits of foundation/core/Scalar.h.
 using FormSet = ::fixy::BitSet<64, BorrowForm>;
 
 constexpr ::fixy::FixedArray<BorrowForm, kFormCount> kForms{
-    BorrowForm::link_in_region, BorrowForm::store_key,   BorrowForm::first_member_view, BorrowForm::static_texts,
-    BorrowForm::stage_handle,   BorrowForm::frame_value, BorrowForm::call_value,        BorrowForm::through_rows,
+    BorrowForm::link_in_region, BorrowForm::store_key,   BorrowForm::paired_dependent, BorrowForm::static_texts,
+    BorrowForm::stage_handle,   BorrowForm::frame_value, BorrowForm::call_value,       BorrowForm::through_rows,
     BorrowForm::open,           BorrowForm::unreadable,
 };
 
@@ -113,7 +114,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 87;
+constexpr std::size_t kRosterRows = 88;
 
 using enum BorrowForm;
 
@@ -153,11 +154,14 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::RecipePool::Slot", forms_of(link_in_region),
               "The recipe is a Ref of RecipeArena, in the arena of the pool."},
 
-    // A view of the first member.
-    RosterRow{"crucible::PoolAllocator", forms_of(first_member_view, stage_handle),
-              "The address and the bytes of a pooled slot name pool_, its first member.  A registered external slot "
-              "names the bytes of an owner outside, and the scope of external slots of the context drops the slot "
-              "before that owner ends."},
+    // The dependent of a pair, and its holder.
+    RosterRow{"crucible::PoolSlots", forms_of(paired_dependent, stage_handle),
+              "The address and the bytes of a pooled slot name the block of the pair that holds the columns, and so "
+              "does base.  The pair ends the columns before the block.  A registered external slot names the bytes of "
+              "an owner outside, and the scope of external slots of the context drops the slot before that owner "
+              "ends."},
+    RosterRow{"crucible::PoolAllocator", forms_of(through_rows),
+              "slots_ is the pair of its block and of its PoolSlots, which has a row of its own."},
 
     // Static texts.
     RosterRow{"crucible::StaticCKernelTable", forms_of(static_texts),
