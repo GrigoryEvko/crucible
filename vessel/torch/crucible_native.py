@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
-from replay_pins import ForwardTrace, ReplayPins
+from replay_pins import ForwardTrace, NameRecorder, ReplayPins
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -2924,6 +2924,9 @@ class CrucibleNative:
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
         divergences_in_row: list[int] = [0]
+        # The names that the forward computed for getattr in its traced runs,
+        # which the next walk of the pins follows (NameRecorder).
+        learned: set[str] = set()
         # True once the first plan of the session wrote its warning.
         is_announced: list[bool] = [False]
         follows = self.follow_counts
@@ -2944,6 +2947,12 @@ class CrucibleNative:
             the module is refused for good.  So is a forward that reads a
             value that the pins cannot hold (ReplayPins.refusal_of).
 
+            A forward that computes a name for getattr runs with a recorder
+            of these names.  A name that the pins do not know gives no plan
+            for this call, and the next walk follows it.  So does a recorder
+            that finds its place taken, by the trace of another thread or by
+            another tool, and replay_refusals then counts it.
+
             Raises:
                 ReplayContractError: If the forward wrote a pinned dict, if it
                     did what a replay cannot keep, or if the region holds an
@@ -2954,17 +2963,29 @@ class CrucibleNative:
                 return run_eagerly(*args)
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
-            pins = ReplayPins(model, session_hooks) if before.is_compiled else None
+            pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
             trace = ForwardTrace()
+            asked: frozenset[str] = frozenset()
             if pins is None:
                 result = run_eagerly(*args)
             else:
-                module.arm(pins.dicts)
+                recorder = NameRecorder(pins.reached) if pins.computes_names else None
+                if recorder is not None and not recorder.install():
+                    refusals["recorder"] = refusals.get("recorder", 0) + 1
+                    return run_eagerly(*args)
                 try:
-                    with trace:
-                        result = run_eagerly(*args)
+                    module.arm(pins.dicts)
+                    try:
+                        with trace:
+                            result = run_eagerly(*args)
+                    finally:
+                        written = module.disarm()
                 finally:
-                    written = module.disarm()
+                    if recorder is not None:
+                        recorder.remove()
+                if recorder is not None:
+                    asked = frozenset(recorder.names)
+                    learned.update(asked)
                 if written is not None:
                     refused[0] = True
                     owner, key = written
@@ -2977,7 +2998,9 @@ class CrucibleNative:
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 refusals["hooks"] = refusals.get("hooks", 0) + 1
                 return result
-            broken = pins.refusal_of(trace)
+            if not asked <= pins.known:
+                return result
+            broken = pins.refusal_of(trace, asked)
             if broken is not None:
                 refused[0] = True
                 raise ReplayContractError(

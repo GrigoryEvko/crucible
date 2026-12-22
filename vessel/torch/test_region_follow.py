@@ -37,8 +37,21 @@ covers the rest (ReplayFollow):
     no watcher    a forward that reads a list of its config object, a config
                   object with __slots__, a global list or a module outside of
                   the tree refuses with an error that names the value
-    missed code   a forward that calls a function by a computed name refuses,
-                  because the walk did not reach the code that ran
+    missed code   a forward that calls a function of a module that it imports
+                  by a computed name refuses, because the walk did not reach
+                  the code that ran
+    computed name a forward that computes a name for getattr replays when the
+                  name gives a layer, a buffer, a number or a function, and a
+                  change under the name makes the next call STALE.  The same
+                  name on a list refuses with the name.  A computed key of
+                  vars(), of __dict__ or of globals() refuses when a list is
+                  in a namespace of the walk
+    recorder      the recorder of these names stands in builtins only during
+                  the traced forward of a model that computes a name.  The
+                  originals are back after a forward, an exception and a
+                  refusal, and after two threads that want the place.  A
+                  function of another tool stays.  The recorder gives each
+                  result and each error of the original, and holds no object
     replays       a config object whose list the forward does not read, a list
                   of the script with the name of an attribute, a function with
                   a memo, a named tuple, an enumeration, a function of
@@ -164,7 +177,14 @@ def wrap_and_verify(ctx, model, inputs, follow=ReplayFollow()):
         ctx.flush()
         if ctx.is_compiled():
             break
-    for _ in range(1 + follow.first):
+    # A forward that computes a name for getattr takes one more call before
+    # its plan, for the walk of the names that the recorder learned.
+    for _ in range(4):
+        with torch.no_grad():
+            model(inputs)
+        if ctx.prepare_outcomes[ReplayOutcome.DONE] > 0:
+            break
+    for _ in range(follow.first):
         with torch.no_grad():
             model(inputs)
     return ctx.is_compiled()
@@ -785,6 +805,201 @@ class Net(Linear):
 model = Net()
 """
 
+# A model whose forward computes the names of its layers, of a buffer and of a
+# number, as the models of timm and transformers do.  Beside them it holds a
+# list that no forward reads.  {body} is the forward.
+COMPUTED_NAMES = """
+class Scaler(nn.Module):
+    def __init__(self, scale):
+        super().__init__()
+        self.scale = scale
+
+    def forward(self, x):
+        return x * self.scale
+
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.feature_info = [dict(channels=16)]
+        self.layer_names = ("norm0", "norm1")
+        self.norm0, self.norm1 = Scaler(2.0), Scaler(1.0)
+        self.kind = "low"
+        self.register_buffer("low_scale", torch.tensor(2.0))
+        self.low_scaling = 2.0
+        self.inner = nn.Sequential(Scaler(2.0))
+
+    def forward(self, x):
+        x = self.lin(x)
+{body}
+
+model = Net()
+"""
+
+
+def computed_case(body: str, change: str) -> tuple[str, tuple[str, ...]]:
+    """The case of a forward that reads an attribute by a computed name, and of a change of the number under it."""
+    lines = "".join(f"        {line}\n" for line in body.splitlines())
+    return number_case(COMPUTED_NAMES.format(body=lines), change)
+
+
+# The rules of the recorder in builtins.  places holds, for each install of a
+# recorder, whether it took the place and whether builtins then held another
+# function than the originals.  So each check that the originals are back has a
+# control that they were away.
+RECORDER = PRELUDE + """
+import builtins
+import gc
+import threading
+import weakref
+from replay_pins import NameRecorder
+
+originals = (builtins.getattr, builtins.hasattr)
+places = []
+take_place = NameRecorder.install
+
+def holds_originals():
+    return builtins.getattr is originals[0] and builtins.hasattr is originals[1]
+
+def install(recorder):
+    is_installed = take_place(recorder)
+    places.append(is_installed and not holds_originals())
+    return is_installed
+
+NameRecorder.install = install
+
+class Named(Linear):
+    def __init__(self, name):
+        super().__init__()
+        self.name, self.scale, self.sizes, self.state = name, 2.0, [2.0], {"fails": False}
+
+    def forward(self, x):
+        if self.state["fails"]:
+            raise ValueError("the forward fails")
+        return self.lin(x) * getattr(self, self.name)
+
+class Listed(Named):
+    def forward(self, x):
+        return self.lin(x) * getattr(self, self.name)[0]
+
+class Plain(Linear):
+    scale = 2.0
+
+    def forward(self, x):
+        return self.lin(x) * getattr(self, "scale", 1.0)
+
+def plans(ctx):
+    return ctx.prepare_outcomes[ReplayOutcome.DONE]
+
+inputs = torch.randn(8, 16)
+"""
+
+RECORDER_SESSIONS = RECORDER + """
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, Plain().eval(), inputs)
+    print(f"a constant name takes no place: {plans(ctx) == 1 and places == []}", flush=True)
+
+with CrucibleNative() as ctx:
+    model = Named("scale").eval()
+    wrap_and_verify(ctx, model, inputs)
+    print(f"a computed name replays: {plans(ctx) == 1 and any(places)}", flush=True)
+    print(f"the originals are back after a forward: {holds_originals()}", flush=True)
+    places.clear()
+    model.state["fails"] = True
+    try:
+        with torch.no_grad():
+            model(inputs)
+        text = ""
+    except ValueError as error:
+        text = str(error)
+    print(f"the originals are back after an exception: {holds_originals() and places == [True] and bool(text)}",
+          flush=True)
+
+places.clear()
+with CrucibleNative() as ctx:
+    error = refusal_of(ctx, Listed("sizes").eval(), inputs)
+    print(f"the refusal names the list: {'Listed.sizes, a value of the type list' in str(error)}", flush=True)
+    print(f"the originals are back after a refusal: {holds_originals() and any(places)}", flush=True)
+
+# Another thread holds the place, as the trace of a second session does.
+is_held, is_done = threading.Event(), threading.Event()
+
+def hold_the_place():
+    recorder = NameRecorder(frozenset())
+    recorder.install()
+    is_held.set()
+    is_done.wait()
+    recorder.remove()
+
+holder = threading.Thread(target=hold_the_place)
+holder.start()
+is_held.wait()
+with CrucibleNative() as ctx:
+    model = Named("scale").eval()
+    wrap_and_verify(ctx, model, inputs)
+    counted = ctx.replay_refusals.get("recorder", 0)
+    print(f"a taken place gives no plan: {ctx.is_compiled() and plans(ctx) == 0 and counted > 0}", flush=True)
+    is_done.set()
+    holder.join()
+    print(f"the originals are back after both threads: {holds_originals()}", flush=True)
+    for _ in range(2):
+        with torch.no_grad():
+            model(inputs)
+    print(f"the free place gives a plan: {plans(ctx) == 1}", flush=True)
+
+def tool(*args):
+    return originals[0](*args)
+
+builtins.getattr = tool
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, Named("scale").eval(), inputs)
+    is_kept = builtins.getattr is tool and builtins.hasattr is originals[1]
+    print(f"the function of another tool stays, with no plan: {is_kept and plans(ctx) == 0}", flush=True)
+builtins.getattr = originals[0]
+print("the child ended", flush=True)
+"""
+
+RECORDER_FUNCTIONS = RECORDER + """
+class Thing:
+    size = 3
+
+def outcome_of(call):
+    try:
+        return call()
+    except Exception as error:
+        return type(error), str(error)
+
+reached, other = Thing(), Thing()
+calls = [lambda: getattr(reached, "size"), lambda: getattr(reached, "gone"), lambda: getattr(reached, "gone", 7),
+         lambda: getattr(reached), lambda: getattr(reached, 3), lambda: getattr(reached, name="size"),
+         lambda: hasattr(reached, "absent"), lambda: hasattr(reached, 3), lambda: getattr(other, "unasked", None)]
+expected = [outcome_of(call) for call in calls]
+recorder = NameRecorder(frozenset({id(reached)}))
+recorder.install()
+found = [outcome_of(call) for call in calls]
+asked_elsewhere = threading.Thread(target=lambda: getattr(reached, "from_a_thread", None))
+asked_elsewhere.start()
+asked_elsewhere.join()
+print(f"each result and each error is the one of the original: {found == expected and places == [True]}", flush=True)
+print(f"only names of reached objects and of the thread stay: {recorder.names == {'size', 'gone', 'absent'}}",
+      flush=True)
+inner = builtins.getattr
+
+def tool(*args):
+    return inner(*args)
+
+builtins.getattr = tool
+recorder.remove()
+print(f"a function over the recorder stays and calls the original: "
+      f"{builtins.getattr is tool and builtins.hasattr is originals[1] and getattr(reached, 'size') == 3}", flush=True)
+builtins.getattr = originals[0]
+trace = weakref.ref(reached)
+del reached, calls
+gc.collect()
+print(f"the recorder holds no object: {trace() is None and recorder.names != set()}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
 # The two classes of a config object, with the number in each class.
 TWO_CLASSES = "class Low:\n    scale = 2.0\n\nclass High:\n    scale = 3.0"
 
@@ -893,10 +1108,46 @@ CASES = {
         "return self.config['drop'](self.lin(x))", "a module outside of the tree",
         "model = Net({'drop': nn.Dropout(0.5).eval()})"),
     "code that the walk misses": state_refusal(
-        "return getattr(self.config, 'ACTIVATE'.lower())(self.lin(x))",
+        "return importlib.import_module(self.config).activate(self.lin(x))",
         "which the walk of its Python state did not reach",
-        "class Config:\n    pass\n\ndef make():\n    return lambda y: y.relu()\n\nconfig = Config()\n"
-        "config.activate = make()\nmodel = Net(config)"),
+        "import importlib\nimport types\nactivations = types.ModuleType('activations')\n"
+        "exec('def activate(y):\\n    return y.relu()', vars(activations))\nsys.modules['activations'] = activations\n"
+        "model = Net('activations')"),
+    "code under a computed name": state_replay(
+        "return getattr(self.config, 'ACTIVATE'.lower())(self.lin(x))",
+        "def make():\n    return lambda y: y.relu()\n\nmodel = Net(types.SimpleNamespace(activate=make()))"),
+    "computed name of a list": state_refusal(
+        "return self.lin(x) * getattr(KNOBS, NAME)[0]", "the global KNOBS.SIZES, a value of the type list",
+        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=[2.0])\nmodel = Net()"),
+    "computed key of vars": state_refusal(
+        "return self.lin(x) * vars(KNOBS)[NAME][0]", "the global KNOBS.SIZES, a value of the type list",
+        "import types\nNAME = 'SIZES'\nKNOBS = types.SimpleNamespace(SIZES=[2.0])\nmodel = Net()"),
+    "computed key of a namespace": state_refusal(
+        "return self.lin(x) * self.config.__dict__[NAME][0]", "Net.config.SIZES, a value of the type list",
+        "import types\nNAME = 'SIZES'\nmodel = Net(types.SimpleNamespace(SIZES=[2.0]))"),
+    "computed key of globals": state_refusal(
+        "return self.lin(x) * globals()[NAME][0]", "the global SIZES, a value of the type list",
+        "NAME = 'SIZES'\nSIZES = [2.0]\nmodel = Net()"),
+    "constant key of vars": state_replay(
+        "return self.lin(x) * vars(self.config)['scale']",
+        "model = Net(types.SimpleNamespace(scale=2.0, sizes=[1, 2]))"),
+    "layer list": computed_case("for name in self.layer_names:\n    x = getattr(self, name)(x)\nreturn x",
+                                "model.norm0.scale = 3.0"),
+    "computed submodule": computed_case("return getattr(self, f'norm{x.dim() - 2}')(x)", "model.norm0.scale = 3.0"),
+    "computed buffer": computed_case("return x * getattr(self, f'{self.kind}_scale')",
+                                     "model.low_scale = torch.tensor(3.0)"),
+    "computed number": computed_case("return x * getattr(self, f'{self.kind}_scaling')", "model.low_scaling = 3.0"),
+    "submodule by a path": computed_case("return self.get_submodule('inner.0')(x)", "model.inner[0].scale = 3.0"),
+    "recorder in sessions": (RECORDER_SESSIONS, (
+        "a constant name takes no place: True", "a computed name replays: True",
+        "the originals are back after a forward: True", "the originals are back after an exception: True",
+        "the refusal names the list: True", "the originals are back after a refusal: True",
+        "a taken place gives no plan: True", "the originals are back after both threads: True",
+        "the free place gives a plan: True", "the function of another tool stays, with no plan: True")),
+    "recorder functions": (RECORDER_FUNCTIONS, (
+        "each result and each error is the one of the original: True",
+        "only names of reached objects and of the thread stay: True",
+        "a function over the recorder stays and calls the original: True", "the recorder holds no object: True")),
     "unread list": state_replay("return self.lin(x) * self.config.scale",
                                 "model = Net(types.SimpleNamespace(scale=2.0, sizes=[1, 2]))"),
     "list of the script": state_replay("return self.lin(x) * self.config.sizes[0]",
