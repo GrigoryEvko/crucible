@@ -117,6 +117,16 @@ _HELD_FLAGS = frozenset({"is_grad_enabled", "is_inference_mode_enabled", "is_aut
                          "_get_cudnn_enabled"})
 _FLAG_MODULES = frozenset({"torch", "torch._C"})
 
+# The guards of torch that change the dispatch keys of the thread for their
+# body.  A body with the Crucible key excluded can write a tensor in place or
+# read a value, and the record holds no op of it.
+_KEY_GUARDS: frozenset[type] = frozenset(
+    getattr(torch._C, name)
+    for name in ("ExcludeDispatchKeyGuard", "_ExcludeDispatchKeyGuard", "_IncludeDispatchKeyGuard",
+                 "_ForceDispatchKeyGuard", "_PreserveDispatchKeyGuard", "_SetExcludeDispatchKeyGuard",
+                 "_AutoDispatchBelowAutograd", "_AutoDispatchBelowADInplaceOrView")
+    if hasattr(torch._C, name))
+
 # The entries of the __dict__ of each module of torch, which the pins of the
 # module hold by themselves.
 _MODULE_FIELDS = frozenset(vars(torch.nn.Module()))
@@ -485,11 +495,15 @@ class ForwardTrace:
             another value at each call, or None
         flag_read: The first call to a function of torch that reads a flag
             which no part of a plan holds (_HELD_FLAGS), or None
+        hidden_ops: The first guard of a dispatch key (_KEY_GUARDS) or
+            CrucibleNative.unrecorded, whose body can run ops that do not
+            reach the Vigil, or None
         torch_globals: The globals of each function of torch that ran, by its
             code object
     """
 
-    __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "torch_globals", "_tool", "_thread")
+    __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "hidden_ops", "torch_globals", "_tool",
+                 "_thread")
 
     def __init__(self) -> None:
         """Make a trace of no forward."""
@@ -498,6 +512,7 @@ class ForwardTrace:
         self.host_read: str | None = None
         self.impure_call: str | None = None
         self.flag_read: str | None = None
+        self.hidden_ops: str | None = None
         self.torch_globals: dict[types.CodeType, dict[str, Any]] = {}
         self._tool: int | None = None
         self._thread = 0
@@ -538,14 +553,20 @@ class ForwardTrace:
         if threading.get_ident() != self._thread or code in self.codes:
             return
         self.codes.add(code)
+        if code.co_qualname == "CrucibleNative.unrecorded" and is_library_code(code):
+            self.hidden_ops = self.hidden_ops or code.co_qualname
         # The caller of this function is the frame that starts.
         namespace = sys._getframe(1).f_globals
         if is_library_code(code) and str(namespace.get("__name__")).partition(".")[0] == "torch":
             self.torch_globals[code] = namespace
 
     def _on_call(self, code: types.CodeType, _offset: int, function: Any, first: Any) -> None:
-        """Keep the first host read, the first impure call and the first read of a flag."""
-        if threading.get_ident() != self._thread or not isinstance(function, _CALLABLES):
+        """Keep the first host read, the first impure call, the first read of a flag and the first guard of a key."""
+        if threading.get_ident() != self._thread:
+            return
+        if self.hidden_ops is None and isinstance(function, type) and function in _KEY_GUARDS:
+            self.hidden_ops = f"torch._C.{function.__name__}"
+        if not isinstance(function, _CALLABLES):
             return
         name = function.__name__
         owner = getattr(function, "__self__", None)
@@ -1114,6 +1135,8 @@ class ReplayPins:
             return f"calls {trace.impure_call}, which gives another value at each call"
         if trace.flag_read is not None:
             return f"calls {trace.flag_read}, which reads a flag of torch that no watch of a replay sees"
+        if trace.hidden_ops is not None:
+            return f"enters {trace.hidden_ops}, whose body can run ops that the record does not hold"
         name = self.written()
         if name is not None:
             return f"writes {name}, which a replay does not run"

@@ -39,6 +39,9 @@ covers the rest (ReplayFollow):
                   name of the function.  A flag that torch keeps in a global
                   of Python, such as torch.backends.mha.set_fastpath_enabled,
                   makes the next call STALE when it changes
+    hidden ops    a forward that runs ops with the Crucible key excluded, or in
+                  CrucibleNative.unrecorded, refuses, because the record holds
+                  no such op
     no watcher    a forward that reads a list of its config object, a config
                   object with __slots__, a global list or a module outside of
                   the tree refuses with an error that names the value
@@ -1111,6 +1114,12 @@ CASES = {
     "flag behind a function": state_refusal(
         "return self.lin(x) * (3.0 if torch.are_deterministic_algorithms_enabled() else 2.0)",
         "torch._C._get_deterministic_algorithms"),
+    "excluded key": state_refusal(
+        "x = self.lin(x)\nkeys = torch._C.DispatchKeySet(torch._C.DispatchKey.Crucible)\n"
+        "with torch._C._ExcludeDispatchKeyGuard(keys):\n    x.mul_(2.0)\nreturn x + 1.0",
+        "torch._C._ExcludeDispatchKeyGuard"),
+    "unrecorded body": state_refusal(
+        "x = self.lin(x)\nwith ctx.unrecorded():\n    x.mul_(2.0)\nreturn x + 1.0", "CrucibleNative.unrecorded"),
     "seed of the generator": state_refusal("return self.lin(x) * torch.initial_seed()", "torch.Generator.initial_seed"),
     "list of a config": state_refusal(
         "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type list",
