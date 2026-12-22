@@ -16,7 +16,8 @@
 // instead and reports the overflow at whichever step it occurs.
 //
 // The two routines must agree bit for bit on every input and every
-// instruction set. Three things hold that: the screen removes the only
+// instruction set. Four things hold that: each routine tests every live size
+// for zero before it computes an extent, the screen removes the only
 // unchecked arithmetic from the vector path, every vector operation is
 // per-lane so no lane order can be observed, and the fold that follows is the
 // same scalar code with the same overflow checks.
@@ -74,23 +75,18 @@ template <class T>
         [] noexcept { return false; });
 }
 
-// This is the reference. A change to the algorithm has to land here and in
-// the vector routine in one step, or the two stop agreeing.
+// This is the reference, and the routine that the runtime calls:
+// crucible::compute_storage_nbytes of MerkleDag.h forwards here. A change to
+// the algorithm goes into this routine and into the vector routine together.
 //
-// It is also the ONLY copy. MerkleDag.h used to carry a third transcription
-// of the same twelve steps under the public name compute_storage_nbytes, and
-// that third copy was the one the runtime ran: every caller of
-// compute_storage_nbytes_det in BackgroundThread.h reached it. So the
-// differential fuzzer that holds this routine and the vector one to bit
-// equality was comparing two functions with no production caller between
-// them, and could not have reported a divergence in the copy that mattered.
-// crucible::compute_storage_nbytes now forwards here, which is what puts
-// production on the far side of that comparison.
+// A tensor with a live size of zero holds no element, so its span is zero
+// bytes. The routine tests every live size for zero before the first extent.
+// Thus the extent of a different dimension cannot saturate the span first,
+// and the order of the dimensions does not change the answer. The vector
+// routine tests the sizes in the same place. test/test_storage_nbytes_simd.cpp
+// and the property prop_storage_nbytes_simd_equivalence compare the two.
 //
-// constexpr because the public entry point is, and a constexpr function that
-// forwards to a non-constexpr one is only constexpr until someone evaluates
-// it. Nothing here is outside the constant-evaluation subset: the checked
-// arithmetic of the base is constexpr.
+// The routine is constexpr because the public entry point is.
 //
 // A descriptor comes from outside the process, so the two routines read it
 // only as the check of a validator (validate of fixy/Tagged.h), below.
@@ -101,12 +97,14 @@ measure_storage_scalar_(const TensorMeta& raw) noexcept {
     if (raw.ndim == 0) {
         return Sat::exact(element_size(raw.dtype).raw());
     }
+    for (uint8_t d = 0; d < raw.ndim; ++d) {
+        if (raw_tensor_dim(raw.sizes[d]) == 0) return Sat::exact(uint64_t{0});
+    }
     int64_t max_offset = 0;
     int64_t min_offset = 0;
     for (uint8_t d = 0; d < raw.ndim; ++d) {
         const int64_t size = raw_tensor_dim(raw.sizes[d]);
         const int64_t stride = raw_tensor_dim(raw.strides[d]);
-        if (size == 0) return Sat::exact(uint64_t{0});
         // A hostile descriptor can hold a negative size. The subtraction is
         // modular, so it is defined for every size: INT64_MIN gives INT64_MAX.
         // The product can still overflow.

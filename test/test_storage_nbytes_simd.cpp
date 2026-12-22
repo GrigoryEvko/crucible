@@ -3,6 +3,7 @@
 // parts of the input space.  The two random cases draw their inputs from
 // Philox4x32-10, so each run and each host draws the same inputs.
 
+#include <crucible/MerkleDag.h>
 #include <crucible/StorageNbytes.h>
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
@@ -202,6 +203,53 @@ static void test_zero_size_tensor() {
     check_equiv(m3, "zero-trailing-3d");
 
     ::fixy::check::pass(kTest, "  test_zero_size_tensor: PASSED\n");
+}
+
+// The shape of eight dimensions whose dimension at zero has the size zero, and
+// whose each other dimension has an extent of about 2^64 elements, which
+// overflows int64.
+[[nodiscard]] static constexpr TensorMeta make_zero_beside_overflows(TensorDimArray::LaneIndex zero) noexcept {
+    constexpr int64_t kBig = int64_t{1} << 32;
+    ::fixy::FixedArray<TensorDim, kMaxTensorNDim> sizes = ::crucible::zero_tensor_dims();
+    ::fixy::FixedArray<TensorDim, kMaxTensorNDim> strides = ::crucible::zero_tensor_dims();
+    for (const TensorDimArray::LaneIndex lane : sizes.indices()) {
+        sizes.set(lane, ::crucible::tensor_dim(lane == zero ? 0 : kBig));
+        strides.set(lane, ::crucible::tensor_dim(kBig));
+    }
+    TensorMeta meta{};
+    meta.set_shape(::crucible::mint_tensor_shape(TensorSizes{sizes.view()}, TensorStrides{strides.view()})
+                       .expect("a shape of the largest rank"));
+    meta.dtype = ScalarType::Float;
+    return meta;
+}
+
+// A tensor with a size of zero holds no element, so the extent of no other
+// dimension counts, also an extent that overflows in a dimension before the
+// zero.  The scalar form, the vector form and the public function give zero
+// bytes with no clamp for each position of the zero.
+static void test_zero_size_beside_overflow() {
+    const auto expect_zero_bytes = [](const TensorMeta& meta, ::fixy::TextView what) {
+        const auto external = external_tensor_meta(meta);
+        CRUCIBLE_TEST_ASSERT(kTest, compute_storage_nbytes_simd(external) == ExactSpan::exact(0));
+        CRUCIBLE_TEST_ASSERT(kTest, compute_storage_nbytes_scalar(external) == ExactSpan::exact(0));
+        CRUCIBLE_TEST_ASSERT(kTest, ::crucible::compute_storage_nbytes(external) == ExactSpan::exact(0));
+        check_equiv(meta, what);
+    };
+
+    constexpr int64_t kBig = int64_t{1} << 32;
+    expect_zero_bytes(make_meta({0, kBig}, {1, kBig}), "zero-before-overflow");
+    expect_zero_bytes(make_meta({kBig, 0}, {kBig, 1}), "zero-after-overflow");
+    for (const TensorDimArray::LaneIndex zero : ::fixy::IndexRange<kMaxTensorNDim>{}) {
+        expect_zero_bytes(make_zero_beside_overflows(zero), "zero-beside-seven-overflows");
+    }
+
+    // The public function gives the same answer in a constant evaluation.
+    static_assert([] {
+        constexpr TensorMeta meta = make_zero_beside_overflows(::fixy::index<7>());
+        return ::crucible::compute_storage_nbytes(external_tensor_meta(meta)) == ExactSpan::exact(0);
+    }());
+
+    ::fixy::check::pass(kTest, "  test_zero_size_beside_overflow: PASSED\n");
 }
 
 static void test_common_shapes() {
@@ -442,6 +490,7 @@ int main() {
 
     test_scalar_tensor();
     test_zero_size_tensor();
+    test_zero_size_beside_overflow();
     test_common_shapes();
     test_natural_tensor_meta_alignment();
     test_negative_strides();
