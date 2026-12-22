@@ -50,9 +50,9 @@
 //
 //   No fast path reads the window through the root.  A heap holds a copy of
 //   the chunk map, the base and the views of the records in its HeapState,
-//   and the root is read only at the init, at a claim, and in the three doors
-//   of the window: the take of a chunk, the start of a slab record, and the
-//   claim index for the census.
+//   and the root is read only at the init, at a claim, and in the four doors
+//   of the window: the take of a chunk, its give-back, the start of a slab
+//   record, and the claim index for the census.
 //
 // Window and its room
 //   The window door gives the largest size of its ladder that the address
@@ -132,8 +132,11 @@
 //   detach frees is lost for the life of the process.  A claim that gets the
 //   hook and no heap keeps the hook for its next claim, and the hook of a
 //   thread with no heap does nothing.
-//   The detach puts the heap on the orphan stack of the node of its first
-//   claim, and the next claim of that node takes it whole.  live_heaps()
+//   The detach gives each chunk with no live block to the chunk source (the
+//   empty chunks of foundation/alloc/HeapState.h), and puts the heap on the
+//   orphan stack of the node of its first claim.  The next claim of that node
+//   takes the heap, drains its inbox, and gives the chunks that this emptied
+//   to the source too.  live_heaps()
 //   counts the held heaps.  The heap table thus bounds the live threads, not
 //   the threads in the life of the process.
 //

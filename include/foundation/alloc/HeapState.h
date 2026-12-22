@@ -119,8 +119,22 @@
 //   finds each one at the release itself (design 12).
 //
 //   A slab with no live block goes to the empty slabs of its kind at once,
-//   so each slab heap holds only the slabs of its state.  A chunk with no
-//   live block stays with the heap: the node lists give chunks back.
+//   so each slab heap holds only the slabs of its state.
+//
+// Empty chunks
+//   A chunk with no live block stays with the heap of a live thread, whose
+//   next refill takes it.  The end of the thread gives each such chunk to the
+//   chunk source, as a dirty chunk of the node of the heap (the dirty chunks
+//   of foundation/alloc/Window.h).  A claim that adopts an orphan drains its
+//   inbox and does the same, because another thread can free the last blocks
+//   of a chunk after the end of its owner.  So the next heap of the node that
+//   needs a chunk takes resident pages, whatever orphan it adopted, and the
+//   purge can give the pages back to the kernel.  With no give-back, each
+//   orphan would keep the chunks of the largest thread that ever held it.
+//   The chunks go in the order of their addresses, and the source gives the
+//   lowest one first.  So the same calls get blocks at the same places in the
+//   order of the chunks, from a fresh window and from the chunks of an ended
+//   thread.
 //
 // Large runs
 //   The classes 53 to 64 have no bitmap: each block is a run of whole units
@@ -214,19 +228,19 @@
 //   At the end of the thread, the detach ends the process while a scope is
 //   open, because the scope can still hand out blocks of the heap.  Else it
 //   posts the open envelopes, gives each block of each bin back, drains the
-//   inbox, frees holder_ with release order, writes the sentinel into the
-//   cell, and puts the heap on the orphan stack of its node.  The orphan
-//   keeps its chunks, its slabs, its spare envelopes and its inbox.  A remote
-//   free into it waits in the inbox for the next holder, which drains it at
-//   its first refill or flush.  So the heap table holds at most one heap for
-//   each live thread, and 65,534 live threads, not 65,534 threads in the
-//   life of the process.
+//   inbox, gives its empty chunks to the chunk source (the empty chunks),
+//   frees holder_ with release order, writes the sentinel into the cell, and
+//   puts the heap on the orphan stack of its node.  The orphan keeps each
+//   chunk with a live block, its slabs, its spare envelopes and its inbox.  A
+//   remote free into it waits in the inbox for the next claim, which drains
+//   it.  So the heap table holds at most one heap for each live thread, and
+//   65,534 live threads, not 65,534 threads in the life of the process.
 //
 // This header is in the layer F0_primitives of utils/rule-table.txt, and it
 // includes nothing above foundation/alloc/SlabHeap.h, so the allocation door
 // of foundation/core/Heap.h can read the cell and the fast paths.  The door
 // layer foundation/alloc/Root.h holds the root, and
-// src/foundation/alloc/Root.cpp holds the claim and the three doors of the
+// src/foundation/alloc/Root.cpp holds the claim and the four doors of the
 // window.  src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp
 // hold the cold bodies.
 
@@ -766,7 +780,8 @@ public:
 private:
     // The cold post of the ambient free (Remote.cpp): claims a heap for the
     // sentinel, else posts the open envelope of the slot of (owner, class),
-    // opens an envelope of the key and writes the block into it.
+    // opens an envelope of the key and writes the block into it.  An envelope
+    // of a class of the large runs posts at once.
     [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
 
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
@@ -918,6 +933,17 @@ private:
         return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
                                                           : detail::BlockChecks::each_slab;
     }
+
+    // Takes the chunk with the lowest address of the chunks with no live block
+    // out of the heap, for the chunk source, or gives none (Refill.cpp, the
+    // empty chunks).  kept is an empty slab heap of the id kEmptySmallHeap at
+    // the first call, and the caller calls until the call gives none.  Between
+    // two calls it holds the empty small slabs of the chunks with a live block
+    // that the calls passed, and the last call puts them back.  Only the owner
+    // thread calls it.  Complexity: for all calls, O(n log n) for n empty
+    // slabs, and O(kUnitsPerChunk) for each chunk of them.
+    [[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Option<OwnedChunk>
+    take_empty_chunk_(SlabHeap& kept) noexcept;
 
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A

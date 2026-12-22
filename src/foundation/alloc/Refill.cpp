@@ -1,9 +1,17 @@
 // The cold bodies of the refill of a heap of the allocator of the base (the
 // fast paths of foundation/alloc/HeapState.h): the refill of an empty bin,
-// the start of a slab, the take of a large run, and the census of the testing
-// door.  The take of a chunk is a door of the window in
-// src/foundation/alloc/Root.cpp.  This file holds no variable: each word is a
-// field of a HeapState or of a record of the metadata region.
+// the start of a slab, the take of a large run, the give-back of the empty
+// chunks, and the census of the testing door.  The take and the give-back of
+// a chunk are doors of the window in src/foundation/alloc/Root.cpp.  This
+// file holds no variable: each word is a field of a HeapState or of a record
+// of the metadata region.
+//
+// The empty chunks go back only at the end of a thread and at the claim of an
+// orphan (the empty chunks of foundation/alloc/HeapState.h).  So two kinds of
+// memory stay resident:
+//   - The empty chunks of a live thread.  The tick of a heap gives none back.
+//   - The blocks that other threads freed into an orphan, until a claim
+//     adopts it.  The purge drains no orphan.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -390,6 +398,64 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
         return;
     }
     large_chunks_.heaps[longest_after - 1].insert(slab_records_, std::move(detached));
+}
+
+core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
+    HeapId const self_id = heap_of(self_).expect("a claimed heap has the entry of a heap");
+    auto const chunk_at = [this, self_id](SlabBuilt slab) noexcept {
+        return core::Option<OwnedChunk>::some(
+            chunk_map_.owned_chunk_of(AddressWord{slab_first_byte(window_base_, slab)}, window_base_, self_id)
+                .expect("the heap owns the chunk of each of its slabs"));
+    };
+    auto const is_before = [](SlabLink left, SlabLink right) noexcept {
+        return !left.is_none() && (right.is_none() || left < right);
+    };
+    // An empty medium slab is a whole chunk, and the last slab heap of the
+    // large runs holds the chunks with each unit free.
+    SlabHeap& empty_large = large_chunks_.heaps[kUnitsPerChunk - 1];
+    while (is_before(empty_small_.min(), empty_medium_.min()) && is_before(empty_small_.min(), empty_large.min())) {
+        // A chunk of small slabs is empty when each of its built units is an
+        // empty slab.  The empty slabs of each other chunk go to kept, so the
+        // calls read each chunk one time.
+        SlabBuilt const lowest = empty_small_.min().built().expect("a slab heap that is not empty names a built slab");
+        ChunkBuilt const chunk = ChunkVoucher::chunk_of(lowest);
+        auto const is_empty = [this](SlabBuilt slab) noexcept {
+            return slab_records_.at(slab)->heap_mark() == empty_small_.id();
+        };
+        bool is_chunk_empty = true;
+        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+            for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, unit)) {
+                is_chunk_empty = is_chunk_empty && is_empty(slab);
+            }
+        }
+        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+            for (SlabBuilt const slab : ChunkVoucher::slab_of(chunk_records_, chunk, unit)) {
+                if (!is_empty(slab)) continue;
+                DetachedSlab detached = empty_small_.remove(slab_records_, slab);
+                if (is_chunk_empty) {
+                    std::move(detached).end("the chunk of the slab goes to the source");
+                } else {
+                    kept.insert(slab_records_, std::move(detached));
+                }
+            }
+        }
+        if (!is_chunk_empty) continue;
+        // The units of the chunk that no slab took go with it, so the next
+        // small slab starts a chunk.
+        if (chunk.index().raw() == small_chunk_.raw()) small_units_ = kUnitsPerChunk;
+        return chunk_at(lowest);
+    }
+    SlabHeap& whole = is_before(empty_medium_.min(), empty_large.min()) ? empty_medium_ : empty_large;
+    if (!whole.is_empty()) {
+        DetachedSlab detached = whole.pop_min(slab_records_).expect("the test above found a slab");
+        SlabBuilt const slab = detached.slab();
+        std::move(detached).end("the chunk of the slab goes to the source");
+        return chunk_at(slab);
+    }
+    while (!kept.is_empty()) {
+        empty_small_.insert(slab_records_, kept.pop_min(slab_records_).expect("the test above found a slab"));
+    }
+    return core::none;
 }
 
 core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,

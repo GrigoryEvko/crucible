@@ -79,15 +79,25 @@ struct HeapStateDoor {
         }
     }
 
-    // Empties the heap of the calling thread and frees its holder (the life
-    // of a heap).  It ends the process while a HeapScope of the heap is
-    // open.  Complexity: linear in the blocks of the bins and the envelopes
-    // of the inbox.
-    static void free_holder(HeapState& heap) noexcept {
+    // Empties the heap of the calling thread, gives its empty chunks to the
+    // source, and frees its holder (the life of a heap).  It ends the process
+    // while a HeapScope of the heap is open.  Complexity: linear in the blocks
+    // of the bins and the envelopes of the inbox, and the give-back.
+    static void free_holder(HeapState& heap, ChunkSource& source) noexcept {
         heap.scope_lends_.refuse_while_lent<&die_detach_in_open_scope>();
         heap.flush_outbox();
         heap.flush_bins();
+        give_empty_chunks(heap, source);
         heap.holder_.release_by_caller();
+    }
+
+    // Takes the blocks that waited in the inbox of an adopted orphan, and
+    // gives its empty chunks to the source.  The bins of an orphan are empty,
+    // so each block goes to its slab.  Complexity: linear in the envelopes of
+    // the inbox, and the give-back.
+    static void settle_orphan(HeapState& heap, ChunkSource& source) noexcept {
+        static_cast<void>(heap.drain_linked_inbox_(core::none));
+        give_empty_chunks(heap, source);
     }
 
     [[nodiscard]] static HeapNode node_of(HeapState const& heap) noexcept { return heap.node_; }
@@ -102,6 +112,16 @@ struct HeapStateDoor {
     static void reset_inbox_after_fork(HeapState& heap) noexcept { heap.reset_inbox_after_fork_(); }
 
 private:
+    // Gives each chunk of the heap with no live block to the dirty chunks of
+    // the node of the heap, the lowest one first (the empty chunks of
+    // foundation/alloc/HeapState.h).  Complexity: O(n log n) for n empty
+    // slabs, and one push.
+    static void give_empty_chunks(HeapState& heap, ChunkSource& source) noexcept {
+        SlabHeap kept{kEmptySmallHeap};
+        source.release_chunks(os::NumaNodeId{heap.node_},
+                              [&heap, &kept] noexcept { return heap.take_empty_chunk_(kept); });
+    }
+
     [[noreturn]] CRUCIBLE_COLD static void die_detach_in_open_scope() noexcept {
         core::fatal("foundation: a thread ended its heap while a HeapScope of the heap was open.  End each scope "
                     "of foundation/heap/HeapScope.h before the end of its thread.");
@@ -424,6 +444,9 @@ struct RootDoor {
         // The cell of the thread names the slot of its heap, which the heap
         // table keeps for the life of the process.
         tls_heap_ = &heap;
+        // A fresh heap has no chunk and an empty inbox, so both steps then
+        // read a few words and end.
+        HeapStateDoor::settle_orphan(heap, *root.host_source_.get());
         return core::Unit{};
     }
 
@@ -434,7 +457,7 @@ struct RootDoor {
     static void detach(AllocRoot& root) noexcept {
         HeapState& heap = current_heap();
         if (is_sentinel(heap)) return;
-        HeapStateDoor::free_holder(heap);
+        HeapStateDoor::free_holder(heap, *root.host_source_.get());
         tls_heap_ = &sentinel_heap_;
         static_cast<void>(root.live_heaps_.fetch_sub_acq_rel(1));
         root.orphans_.push(root.heap_slots_.get()->view(), os::NumaNodeId{HeapStateDoor::node_of(heap)},

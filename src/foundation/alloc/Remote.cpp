@@ -13,6 +13,10 @@
 //   the new key: a spare envelope of this heap, else a spare that the drain
 //   of its own inbox gives back, else a fresh one of the envelope table, and
 //   writes the block into it.
+//   An envelope of a class of the large runs posts at once, with its one
+//   block of 64 KiB or more.  A full envelope of such blocks would hold up to
+//   122 MiB back from its owner, and the cost of a post is small beside the
+//   use of such a block.
 //
 // Drain
 //   The owner takes each linked envelope of its inbox.  At a refill, the
@@ -191,6 +195,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     slot.key = envelope_key_of(owner, size_class);
     slot.envelope = EnvelopeLink{fresh};
     ++open_envelopes_;
+    if (is_large_class(size_class)) detail::RemoteDoor::post_slot(*this, slot);
 }
 
 void HeapState::flush_outbox() noexcept {

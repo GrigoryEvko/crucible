@@ -8,6 +8,11 @@
 //                                    Atomic<RecordLink<T, Tag>>
 //   stacks.push(view, node, built)   puts a built record on the stack of the
 //                                    node
+//   stacks.link_next(view, record, next)
+//   stacks.push_chain(view, node, first, last)
+//                                    builds a chain of records, and puts it
+//                                    on the stack with one swap, so the pops
+//                                    give its records in its order
 //   stacks.pop(view, node)           the top record of the stack of the node,
 //                                    or none
 //   stacks.pop_other(view, node)     the top record of the first stack of
@@ -24,8 +29,9 @@
 //   A record whose owner ended goes on the stack of the node of its owner,
 //   with its state and the memory that it holds.  The next claim on that
 //   node takes it whole, in one step.  The heap of a thread is such a record:
-//   a heap whose thread ended keeps its chunks, and remote frees still reach
-//   its inbox, so the next thread of the node adopts all of it.
+//   a heap whose thread ended keeps each chunk with a live block, and remote
+//   frees still reach its inbox, so the next thread of the node adopts all of
+//   it.
 //
 // Order of a claim
 //   1. An orphan of the node of the claim.
@@ -100,12 +106,27 @@ public:
     // Puts the built record on the stack of the node.  Complexity: O(1), one
     // compare-and-swap with no contention.
     void push(RecordView<T, Tag> view, ::foundation::os::NumaNodeId node, Built<T, Tag> built) noexcept {
+        push_chain(view, node, built, built);
+    }
+
+    // Links next after the record in a chain that the calling thread builds
+    // (the chain).  Both records are on no stack.  Complexity: O(1).
+    static void link_next(RecordView<T, Tag> view, Built<T, Tag> record, Built<T, Tag> next) noexcept {
+        ((*view.at(record)).*Link).store_release(link_type{next});
+    }
+
+    // Puts a chain of link_next on the stack of the node: first is the new
+    // top, and the old top follows last.  So the pops give the records of the
+    // chain in its order.  Complexity: O(1), one compare-and-swap with no
+    // contention.
+    void push_chain(RecordView<T, Tag> view, ::foundation::os::NumaNodeId node, Built<T, Tag> first,
+                    Built<T, Tag> last) noexcept {
         ::foundation::core::Atomic<head_type>& head = heads_[node.index().raw()];
-        auto record = view.at(built);
+        auto record = view.at(last);
         head_type seen = head.load_acquire();
         for (;;) {
             ((*record).*Link).store_release(seen.link());
-            bool const is_pushed = head.cas_acq_rel(seen, seen.moved_to(link_type{built}))
+            bool const is_pushed = head.cas_acq_rel(seen, seen.moved_to(link_type{first}))
                                        .match([](::foundation::core::Unit) noexcept { return true; },
                                               [&seen](::foundation::core::CasRefusal<head_type> refusal) noexcept {
                                                   seen = refusal.observed;

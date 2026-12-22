@@ -411,12 +411,18 @@ bool ChunkSource::holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) c
 }
 
 core::Result<core::Unit, ChunkRelease> ChunkSource::release_chunk(OwnedChunk chunk, os::NumaNodeId node) noexcept {
+    std::uint32_t const epoch = dirty_epoch_.load_acquire();
+    CRUCIBLE_TRY(built, end_owned_life_(std::move(chunk), epoch));
+    dirty_generation_(epoch).push(chunk_records_.view(), node, built);
+    return core::Unit{};
+}
+
+core::Result<ChunkBuilt, ChunkRelease> ChunkSource::end_owned_life_(OwnedChunk chunk, std::uint32_t epoch) noexcept {
     ChunkView const view = chunk_records_.view();
     ChunkBuilt const built = ChunkVoucher::chunk_of(chunk);
     auto const meta = view.at(built);
     if (!holds_no_live_slot_(*meta, built)) return core::err(ChunkRelease::live_slots);
     NoLiveSlots const census = census_proof_(chunk.chunk());
-    std::uint32_t const epoch = dirty_epoch_.load_acquire();
     meta->set_owner(ChunkOwner::none);
     meta->set_decay_stamp(DecayStamp{std::uint64_t{epoch}});
     window_.write_owner_(chunk.chunk(), ChunkOwner::none);
@@ -426,8 +432,7 @@ core::Result<core::Unit, ChunkRelease> ChunkSource::release_chunk(OwnedChunk chu
     // No block of the chunk is live, so a read of one is a read after its
     // end, and the sanitizer reports it until a take.
     os::poison_bytes(first_byte_of_chunk(window_.record(), chunk.chunk()), kChunkBytes);
-    dirty_generation_(epoch).push(view, node, built);
-    return core::Unit{};
+    return built;
 }
 
 auto ChunkSource::dirty_generation_(std::uint32_t epoch) noexcept

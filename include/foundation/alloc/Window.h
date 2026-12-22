@@ -46,6 +46,9 @@
 //                                    gives an owned chunk with no live slot
 //                                    to the current dirty generation of the
 //                                    node, or live_slots (the dirty chunks)
+//   source.release_chunks(node, next)
+//                                    the same for each chunk of next(), with
+//                                    one push that keeps their order
 //   source.take_dirty_chunk(node, owner)
 //   source.take_dirty_chunk_of_other_node(node, owner)
 //                                    a dirty or purged chunk of the node, or
@@ -239,6 +242,7 @@
 // utils/rule-table.txt, and src/foundation/alloc/Window.cpp holds the
 // bodies.
 
+#include <foundation/Linear.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Metadata.h>
@@ -258,6 +262,7 @@
 #include <foundation/os/NumaNode.h>
 #include <foundation/os/PageSource.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 
@@ -399,7 +404,7 @@ private:
 //   start_slab               builds the record of one unit
 //   set_owner                writes the owner of one built record and one
 //                            entry of the chunk map
-//   release_chunk, take_dirty_chunk
+//   release_chunk, release_chunks, take_dirty_chunk
 //                            write the owner of one built record and one
 //                            entry of the chunk map, and link one record
 //                            on a dirty stack of the source, or off it
@@ -513,6 +518,40 @@ public:
     // compare-and-swap of the head of the stack with no contention.
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ChunkRelease>
     release_chunk(OwnedChunk chunk, ::foundation::os::NumaNodeId node) noexcept;
+
+    // The same for each chunk that next() gives until it gives none, with one
+    // push of all of them.  The takes of the node then give these chunks in
+    // the order of next().  A heap gives its chunks in the order of their
+    // addresses, so the next heap takes the lowest one first, as it does from
+    // a fresh window, and the same calls get the same places in it.  A chunk
+    // with a live slot ends the process.  Complexity: O(kUnitsPerChunk) reads
+    // for each chunk, and one compare-and-swap of the head of the stack with
+    // no contention.
+    template <class Next>
+        requires requires(Next& next) {
+            { next() } noexcept -> std::same_as<::foundation::core::Option<OwnedChunk>>;
+        }
+    void release_chunks(::foundation::os::NumaNodeId node, Next next) noexcept {
+        std::uint32_t const epoch = dirty_epoch_.load_acquire();
+        ::foundation::core::Option<ChunkBuilt> first = ::foundation::core::none;
+        ::foundation::core::Option<ChunkBuilt> last = ::foundation::core::none;
+        for (;;) {
+            ::foundation::core::Option<OwnedChunk> chunk = ::foundation::linear::call_lent(next);
+            if (chunk.is_none()) break;
+            ChunkBuilt const built =
+                end_owned_life_(static_cast<::foundation::core::Option<OwnedChunk>&&>(chunk).expect("a chunk"), epoch)
+                    .expect("a chunk that a heap gives back holds no live block");
+            for (ChunkBuilt const before : last)
+                NodeStacks<ChunkMeta, ChunkRecordTag, dirty_link_()>::link_next(chunk_records_.view(), before, built);
+            if (first.is_none()) first = ::foundation::core::Option<ChunkBuilt>::some(built);
+            last = ::foundation::core::Option<ChunkBuilt>::some(built);
+        }
+        if (first.is_none()) return;
+        dirty_generation_(epoch).push_chain(
+            chunk_records_.view(), node,
+            static_cast<::foundation::core::Option<ChunkBuilt>&&>(first).expect("the test above found a chunk"),
+            static_cast<::foundation::core::Option<ChunkBuilt>&&>(last).expect("the first chunk of a chain set both"));
+    }
 
     // A dirty or purged chunk of the node, as a chunk of a new life that the
     // owner owns, or none when the node holds none (the dirty chunks).  The
@@ -669,6 +708,13 @@ private:
     // True when no slot of the chunk holds a live block (the census of
     // release_chunk).  Complexity: O(kUnitsPerChunk) reads.
     [[nodiscard]] bool holds_no_live_slot_(ChunkMeta const& meta, ChunkBuilt chunk) const noexcept;
+
+    // The steps of a release before the push: the census, the owner none in
+    // the record and in the map, the decay stamp of the epoch, and the edge
+    // from owned to dirty.  Gives the record, which is on no stack, or
+    // live_slots for a chunk that stays owned (the dirty chunks).
+    [[nodiscard]] ::foundation::core::Result<ChunkBuilt, ChunkRelease> end_owned_life_(OwnedChunk chunk,
+                                                                                       std::uint32_t epoch) noexcept;
 
     // The new life of a chunk that a stack of the kind gave, for the owner.
     [[nodiscard]] OwnedChunk restart_chunk_(ChunkBuilt chunk, StackKind kind, ChunkOwner owner) noexcept;

@@ -7,6 +7,11 @@
 //     orphan heap.  The ThreadSanitizer build runs 1,024 of them.  The heap
 //     table takes at most 73 fresh slots for each node, and after the last
 //     join the count of the held heaps is the count before the run.
+//   - A live thread takes the chunks that an ended thread gave back.
+//   - Four threads live at one time, and in each round another one takes 16
+//     MiB.  The chunks of a round serve the next one, when the owner frees the
+//     blocks and when another thread frees them after its end.  The case says
+//     nothing about a live thread, which keeps its empty chunks.
 //   - A remote free into an orphan waits in its inbox.  The next thread on
 //     the CPU of the orphan adopts the heap and holds the block again.
 //   - A thread that the base does not start claims its heap with the exit
@@ -267,6 +272,144 @@ void remote_free_into_an_orphan_reaches_its_adopter(TestRunnerCtx const& test) {
     pass(test, "  remote_free_into_an_orphan_reaches_its_adopter: PASSED\n");
 }
 
+// The threads that live at one time in a round of the chunk test.  Each one
+// holds a heap, and one of them does the work of the round.
+constexpr std::uint32_t kRoles = 4;
+
+// The work of a round: 16 MiB in blocks of each kind of slab.
+template <std::size_t Bytes>
+constexpr alloc::SizeClass kClassOf =
+    alloc::class_for(alloc::Layout::of_bytes<Bytes, 16>()).expect("the size has a class");
+struct WorkShare {
+    alloc::SizeClass size_class;
+    std::size_t block_bytes = 0;
+    std::size_t blocks = 0;
+};
+constexpr core::FixedArray<WorkShare, 4> kWork{
+    WorkShare{kClassOf<1024>, 1024, 2048},
+    WorkShare{kClassOf<std::size_t{16} << 10>, std::size_t{16} << 10, 128},
+    WorkShare{kClassOf<std::size_t{512} << 10>, std::size_t{512} << 10, 8},
+    WorkShare{kClassOf<std::size_t{2} << 20>, std::size_t{2} << 20, 4},
+};
+constexpr std::size_t kWorkBlocks = 2048 + 128 + 8 + 4;
+constexpr std::size_t kWorkChunks = (std::size_t{16} << 20) >> alloc::kChunkShift;
+
+struct WorkBlocks {
+    core::FixedArray<alloc::AddressWord, kWorkBlocks> words{};
+};
+
+// Calls body(size_class, index) for each block of the work, in one order.
+template <class Body>
+void for_each_block(Body const& body) noexcept {
+    std::size_t next = 0;
+    for (WorkShare const& share : kWork.view()) {
+        for (std::size_t block = 0; block < share.blocks; ++block) {
+            body(share.size_class, core::Index<kWorkBlocks>::check(next).expect("the counts give kWorkBlocks blocks"));
+            ++next;
+        }
+    }
+}
+
+void free_work(alloc::HeapState& heap, WorkBlocks const& work) noexcept {
+    for_each_block([&heap, &work](alloc::SizeClass size_class, core::Index<kWorkBlocks> index) noexcept {
+        release_any_raw(heap, size_class, work.words.at(index));
+    });
+}
+
+// Who frees the blocks of a round.
+enum class FreedBy : std::uint8_t {
+    // The thread that took them, before its end.
+    its_owner,
+    // The thread of the test, after the end of the owner.
+    another_thread,
+};
+
+// Runs the threads from Depth on, each inside the one before, so each of them
+// holds its heap at the start of the next.  The thread of the depth heavy does
+// the work after the threads inside it ended.  Gives the blocks of the work.
+template <std::uint32_t Depth>
+[[nodiscard]] WorkBlocks run_roles(::fixy::thread::ThreadOptions const& pinned, std::uint32_t heavy, FreedBy freed_by) {
+    return on_door_thread(pinned, [pinned, heavy, freed_by] noexcept {
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
+        WorkBlocks work{};
+        if constexpr (Depth + 1 < kRoles) work = run_roles<Depth + 1>(pinned, heavy, freed_by);
+        if (heavy != Depth) return work;
+        for_each_block([&heap, &work](alloc::SizeClass size_class, core::Index<kWorkBlocks> index) noexcept {
+            work.words.set(index, allocate_raw(heap, size_class));
+        });
+        if (freed_by == FreedBy::its_owner) free_work(heap, work);
+        return work;
+    });
+}
+
+// The work moves to another role in each round, so each round gives it to
+// another heap.  The chunks of an ended thread serve the next round, so the
+// blocks of all rounds lie in the chunks of about one round.  A heap that keeps
+// its empty chunks to the end of the process needs them for each role.  A claim
+// that leaves the blocks of its inbox there needs them for two rounds.
+void ended_threads_give_their_chunks_back(TestRunnerCtx const& test, FreedBy freed_by) {
+    ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
+    // This thread claims its heap before the first round.  A claim after a
+    // round would adopt the heap of an ended thread of the round, and a live
+    // thread keeps its empty chunks.
+    alloc::HeapState& own = alloc::thread_heap(grant_alloc());
+    std::uint64_t lowest = ~std::uint64_t{0};
+    std::uint64_t highest = 0;
+    for (std::uint32_t round = 0; round < 3 * kRoles; ++round) {
+        WorkBlocks const work = run_roles<0>(pinned, round % kRoles, freed_by);
+        for (alloc::AddressWord const block : work.words.view()) {
+            std::uint64_t const chunk = static_cast<std::uint64_t>(block) >> alloc::kChunkShift;
+            lowest = core::min(lowest, chunk);
+            highest = core::max(highest, chunk);
+        }
+        if (freed_by == FreedBy::its_owner) continue;
+        free_work(own, work);
+        // The blocks of the large runs come last, and each one goes to its
+        // owner at once.  The open envelopes hold the two smaller classes.
+        CRUCIBLE_TEST_ASSERT(test, own.census().open_envelopes().raw() <= 2);
+        own.flush_outbox();
+    }
+    std::uint64_t const chunks = highest - lowest + 1;
+    pass(test, "  ended_threads_give_their_chunks_back: {} chunks for {} of work\n", chunks, kWorkChunks);
+    // A heap that keeps the chunks of its last round needs at least the chunks
+    // of two rounds.
+    CRUCIBLE_TEST_ASSERT(test, chunks < 2 * kWorkChunks);
+}
+
+// The chunk of each block of the work that the heap takes, and then frees.
+struct ChunkRange {
+    std::uint64_t lowest = ~std::uint64_t{0};
+    std::uint64_t highest = 0;
+};
+[[nodiscard]] ChunkRange take_and_free_work(alloc::HeapState& heap) noexcept {
+    WorkBlocks work{};
+    ChunkRange range{};
+    for_each_block([&heap, &work, &range](alloc::SizeClass size_class, core::Index<kWorkBlocks> index) noexcept {
+        alloc::AddressWord const block = allocate_raw(heap, size_class);
+        std::uint64_t const chunk = static_cast<std::uint64_t>(block) >> alloc::kChunkShift;
+        range.lowest = core::min(range.lowest, chunk);
+        range.highest = core::max(range.highest, chunk);
+        work.words.set(index, block);
+    });
+    free_work(heap, work);
+    return range;
+}
+
+// A thread that lives beside the ended one takes its chunks, with no claim of
+// a heap between the two.
+void live_thread_takes_the_chunks_of_an_ended_one(TestRunnerCtx const& test) {
+    ::fixy::thread::ThreadOptions const pinned{.affinity = AffinityMask::single(first_cpu_of_caller())};
+    bool const is_same = on_door_thread(pinned, [pinned] noexcept {
+        alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
+        ChunkRange const ended =
+            on_door_thread(pinned, [] noexcept { return take_and_free_work(alloc::thread_heap(grant_alloc())); });
+        ChunkRange const live = take_and_free_work(heap);
+        return live.lowest >= ended.lowest && live.highest <= ended.highest;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_same);
+    pass(test, "  live_thread_takes_the_chunks_of_an_ended_one: PASSED\n");
+}
+
 void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
     std::uint32_t const live_before = alloc::alloc_root_.live_heaps();
     run_on_foreign_thread(&claim_on_foreign_thread);
@@ -304,6 +447,10 @@ void detach_in_an_open_scope_dies(TestRunnerCtx const& test) {
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    // First, while the window has no dirty chunk of another case.
+    live_thread_takes_the_chunks_of_an_ended_one(test);
+    ended_threads_give_their_chunks_back(test, FreedBy::its_owner);
+    ended_threads_give_their_chunks_back(test, FreedBy::another_thread);
     threads_reuse_the_heaps_of_ended_threads(test);
     remote_free_into_an_orphan_reaches_its_adopter(test);
     foreign_thread_ends_its_heap_at_its_end(test);
