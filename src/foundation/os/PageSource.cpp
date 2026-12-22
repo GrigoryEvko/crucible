@@ -125,10 +125,20 @@ constexpr std::uint64_t kLargestPageBytes = std::uint64_t{64} << 10;
     return core::align_up(bytes, page_bytes);
 }
 
-// Maps bytes of address space with the protection and no reserve of swap.
-[[nodiscard]] core::Result<std::uint8_t*, Errno> map_with(std::size_t bytes, int protection) noexcept {
-    CRUCIBLE_TRY(address, result_of(raw_syscall(key_of<Syscall::mmap>(), Word{}, bytes, protection,
-                                                kMapPrivateAnonymous | kMapNoReserve, kNoFile, 0)));
+// Whether the kernel counts the bytes of a map when they become writable.
+enum class CommitCount : std::uint8_t {
+    // MAP_NORESERVE: the kernel counts no byte.
+    none,
+    // The kernel counts them against the memory and the swap of the host.
+    by_kernel,
+};
+
+// Maps bytes of address space with the protection and the count.
+[[nodiscard]] core::Result<std::uint8_t*, Errno> map_with(std::size_t bytes, int protection,
+                                                          CommitCount count) noexcept {
+    int const flags = count == CommitCount::none ? kMapPrivateAnonymous | kMapNoReserve : kMapPrivateAnonymous;
+    CRUCIBLE_TRY(address,
+                 result_of(raw_syscall(key_of<Syscall::mmap>(), Word{}, bytes, protection, flags, kNoFile, 0)));
     return bytes_at(address);
 }
 
@@ -149,11 +159,12 @@ void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
 // and of the tail outside the aligned bytes.  A map of the kernel starts at a
 // page, so an alignment of one page takes no more bytes.
 [[nodiscard]] core::Result<std::uint8_t*, Errno> map_aligned(std::size_t bytes, std::size_t alignment,
-                                                             std::size_t page_bytes, int protection) noexcept {
+                                                             std::size_t page_bytes, int protection,
+                                                             CommitCount count) noexcept {
     std::size_t const slack = alignment > page_bytes ? alignment - page_bytes : 0;
     std::size_t total = 0;
     if (__builtin_add_overflow(bytes, slack, &total)) return core::err(Errno::enomem);
-    CRUCIBLE_TRY(mapped, map_with(total, protection));
+    CRUCIBLE_TRY(mapped, map_with(total, protection, count));
     CRUCIBLE_TRY(aligned, core::align_up(word_of(mapped), std::uintptr_t{alignment})
                               .ok_or(Errno::enomem)
                               .map_err([mapped, total](Errno error) noexcept {
@@ -171,25 +182,30 @@ void unmap_mapped(std::uint8_t* first, std::size_t bytes) noexcept {
 
 namespace {
 
-// A reservation of bytes at the alignment, mapped with the access.
+// A reservation of bytes at the alignment, mapped with the access and the
+// count.
 [[nodiscard]] core::Result<Reservation, Errno> reserve_with(ByteCount bytes, ReserveAlignment alignment,
-                                                            ReserveAccess access) noexcept {
+                                                            ReserveAccess access, CommitCount count) noexcept {
     if (bytes.raw() == 0) return core::err(Errno::einval);
     std::size_t const page_bytes = read_page_bytes();
     CRUCIBLE_TRY(size, whole_pages(bytes.raw(), page_bytes).ok_or(Errno::enomem));
     int const protection = access == ReserveAccess::read_write ? kProtectReadWrite : kProtectNone;
-    CRUCIBLE_TRY(first, map_aligned(size, alignment_bytes(alignment, page_bytes), page_bytes, protection));
+    CRUCIBLE_TRY(first, map_aligned(size, alignment_bytes(alignment, page_bytes), page_bytes, protection, count));
     return detail::PageSourceDoor::build(first, size, page_bytes, alignment, access);
 }
 
 }  // namespace
 
 core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    return reserve_with(bytes, alignment, ReserveAccess::none);
+    return reserve_with(bytes, alignment, ReserveAccess::none, CommitCount::none);
+}
+
+core::Result<Reservation, Errno> reserve_counted(ByteCount bytes, ReserveAlignment alignment) noexcept {
+    return reserve_with(bytes, alignment, ReserveAccess::none, CommitCount::by_kernel);
 }
 
 core::Result<Reservation, Errno> reserve_read_write(ByteCount bytes, ReserveAlignment alignment) noexcept {
-    return reserve_with(bytes, alignment, ReserveAccess::read_write);
+    return reserve_with(bytes, alignment, ReserveAccess::read_write, CommitCount::none);
 }
 
 core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment, ReserveCap cap) noexcept {
@@ -525,9 +541,10 @@ core::Result<core::Unit, Errno> Reservation::grow(ByteCount bytes) noexcept {
     }
     // A move of the kernel keeps only the alignment of a page.  So the door
     // maps an aligned place of the new size, and the move replaces that place
-    // with the map of the reservation.  A refused move leaves the reservation
-    // as it was, and the door unmaps the place.
-    CRUCIBLE_TRY(place, map_aligned(size, alignment_bytes(alignment_, page_bytes_), page_bytes_, kProtectNone));
+    // with the map of the reservation, which keeps its own count.  A refused
+    // move leaves the reservation as it was, and the door unmaps the place.
+    CRUCIBLE_TRY(place, map_aligned(size, alignment_bytes(alignment_, page_bytes_), page_bytes_, kProtectNone,
+                                    CommitCount::none));
     core::Result<std::uint64_t, Errno> moved =
         result_of(raw_syscall(key_of<Syscall::mremap>(), first_, bytes_, size, kRemapMayMove | kRemapFixed, place));
     if (moved.is_err()) {

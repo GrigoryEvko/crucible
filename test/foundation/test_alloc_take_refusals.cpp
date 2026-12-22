@@ -223,6 +223,9 @@ core::Result<os::Reservation, os::Errno>
 __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
     core::ByteCount bytes, os::ReserveAlignment alignment, os::ReserveCap cap) noexcept;
 core::Result<os::Reservation, os::Errno>
+__real__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
+    core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
+core::Result<os::Reservation, os::Errno>
 __real__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
 core::Result<os::CommittedRange, os::Errno>
@@ -238,6 +241,9 @@ __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16Rese
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
     core::ByteCount bytes, os::ReserveAlignment alignment, os::ReserveCap cap) noexcept;
+core::Result<os::Reservation, os::Errno>
+__wrap__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
+    core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
 core::Result<os::Reservation, os::Errno>
 __wrap__ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
     core::ByteCount bytes, os::ReserveAlignment alignment) noexcept;
@@ -262,6 +268,14 @@ __wrap__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16Rese
     return answer(ladder_request(), os::Errno::enomem, [bytes, alignment, cap] noexcept {
         return __real__ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE(
             bytes, alignment, cap);
+    });
+}
+core::Result<os::Reservation, os::Errno>
+__wrap__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
+    core::ByteCount bytes, os::ReserveAlignment alignment) noexcept {
+    return answer(range_request(bytes, alignment), os::Errno::enomem, [bytes, alignment] noexcept {
+        return __real__ZN10foundation2os15reserve_countedENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE(
+            bytes, alignment);
     });
 }
 core::Result<os::Reservation, os::Errno>

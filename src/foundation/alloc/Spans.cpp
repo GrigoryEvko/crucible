@@ -290,7 +290,12 @@ NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigi
 core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, core::ByteCount mapped_bytes,
                                                           core::Option<SpanStack> stack) noexcept {
     CRUCIBLE_TRY(record, fresh_record_());
-    core::Result<os::Reservation, os::Errno> reserved = os::reserve(mapped_bytes, os::ReserveAlignment::huge_page);
+    // The caller asked for each byte of the span, so the kernel counts them, and
+    // the commit below fails for more bytes than the host has.  The window of
+    // the allocator reserves far more than a process takes and commits it in
+    // small steps, so its reserve counts nothing (src/foundation/alloc/Window.cpp).
+    core::Result<os::Reservation, os::Errno> reserved =
+        os::reserve_counted(mapped_bytes, os::ReserveAlignment::huge_page);
     if (reserved.is_err()) {
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);

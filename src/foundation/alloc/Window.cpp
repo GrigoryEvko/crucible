@@ -112,6 +112,12 @@ using Rung = core::Index<kRungCount>;
 // The window and the region of one rung, or the refusal of the kernel.
 [[nodiscard]] core::Result<Window, os::Errno> reserve_rung(core::ByteCount window_bytes, os::ReserveCap cap) noexcept {
     MetadataLayout const layout = MetadataLayout::of(core::ElementCount{window_bytes.raw() >> kChunkShift});
+    // The kernel counts no byte of the two reserves.  The window commits in
+    // small steps, and each step passes the count, so the count would refuse no
+    // take.  At a fork the kernel compares the whole committed area with the
+    // host, and an area with a count could then refuse the fork.  A span is one
+    // request of its caller, so its reserve counts (os::reserve_counted in
+    // src/foundation/alloc/Spans.cpp).
     CRUCIBLE_TRY(window, os::reserve(window_bytes, os::ReserveAlignment::huge_page, cap));
     CRUCIBLE_TRY(region, os::reserve(layout.region_bytes(), os::ReserveAlignment::huge_page, cap));
     // The chunk map commits whole, so each read of an entry reads a page.

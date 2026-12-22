@@ -18,8 +18,11 @@
 //   - With no address space for the table of the spans, a door that can fail
 //     gives the error span_table_refused, and the plain door ends the process
 //     with a text that names the table.
+//   - A block of more bytes than the memory and the swap of the host gives the
+//     error out_of_memory, and the plain door ends the process.
 
 #include <foundation/AlignedBytes.h>
+#include <foundation/Linear.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Array.h>
@@ -31,6 +34,7 @@
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
+#include <fixy/os/Mmap.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/ThreadTasks.h>
@@ -379,6 +383,76 @@ void refused_table_reaches_each_door(TestRunnerCtx const& test) {
     pass(test, "  refused_table_reaches_each_door: PASSED\n");
 }
 
+// The owner of the map of a question to the kernel.
+struct QuestionMap final {
+    using permission_row = ::foundation::effects::Row<>;
+};
+
+using MapCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Test,
+    ::foundation::effects::Row<::foundation::effects::Effect::Test, ::foundation::effects::Effect::Alloc,
+                               ::foundation::effects::Effect::IO, ::foundation::effects::Effect::Block>>;
+
+// The first count of bytes, from 4 GiB on in powers of two, that the kernel
+// does not map as memory of one private map, or none up to half of the largest
+// block.  The map has the form of a large block of the C library, so the kernel
+// counts its bytes against the memory and the swap of the host.  The answer of
+// the kernel is the reference of the case, and no file of the host is: a
+// container can show its own memory in such a file, and the kernel still
+// counts against the host.  No map touches a page.
+[[nodiscard]] core::Option<core::ByteCount> first_bytes_past_the_host() {
+    namespace mm = ::fixy::mmap;
+    MapCtx const ctx{::foundation::effects::testing::test()};
+    auto owner = ::foundation::permissions::mint_permission_root<QuestionMap>();
+    core::Option<core::ByteCount> refused = core::none;
+    for (std::size_t bytes = 4 * kGiB; refused.is_none() && bytes < alloc::kMaxBlockBytes; bytes *= 2) {
+        bool const is_mapped =
+            mm::mint_mmap_anon<::fixy::atom::mmap::with_prot<mm::prot::WriteCopy>,
+                               ::fixy::atom::mmap::with_share<mm::share::Anonymous>>(ctx, owner, core::ByteCount{bytes})
+                .match(
+                    [](auto region) noexcept {
+                        [[maybe_unused]] auto const ended = std::move(region).consume();
+                        return true;
+                    },
+                    [](::foundation::os::Errno /*refusal*/) noexcept { return false; });
+        if (!is_mapped) refused = core::some(core::ByteCount{bytes});
+    }
+    ::foundation::linear::drop(std::move(owner));
+    return refused;
+}
+
+// A block of the bytes, which the kernel does not map, gives out_of_memory at
+// the doors that can fail, and the plain door ends the process with the reason.
+// The refusal comes at the take, because no page of a granted block could tell
+// it later.
+void refuse_block_of(TestRunnerCtx const& test, core::ByteCount count) {
+    using LineBytes = alloc::BlockBytes<64>;
+    LineBytes const bytes = LineBytes::check(count.raw()).expect("a size of the loop fits a block");
+    auto const is_no_memory = [](alloc::AllocError error) noexcept {
+        return error == alloc::AllocError::out_of_memory;
+    };
+    std::uint64_t const before = live_spans();
+    CRUCIBLE_TEST_ASSERT(test, ::foundation::try_mint_aligned_bytes(alloc_of_test(), bytes).is_err_and(is_no_memory));
+    CRUCIBLE_TEST_ASSERT(test,
+                         ::foundation::try_mint_aligned_bytes_zeroed(alloc_of_test(), bytes).is_err_and(is_no_memory));
+    CRUCIBLE_TEST_ASSERT(test, live_spans() == before && zeroed_bytes(3 * kUnitBytes).size() == 3 * kUnitBytes);
+    expect_dies(
+        test, [bytes] noexcept { static_cast<void>(::foundation::mint_aligned_bytes(alloc_of_test(), bytes)); },
+        core::TextView{"the host gave no memory for a block of more than 2 MiB"});
+    pass(test, "  block_past_the_host_is_refused: PASSED ({} GiB)\n", bytes.raw() / kGiB);
+}
+
+void block_past_the_host_is_refused(TestRunnerCtx const& test) {
+    first_bytes_past_the_host().match(
+        [&test](core::ByteCount count) { refuse_block_of(test, count); },
+        [] {
+            core::report(core::Sink::Err,
+                         "block_past_the_host_is_refused: SKIPPED (the kernel maps each size up to {} GiB, as with "
+                         "vm.overcommit_memory=1 or on a host with more memory)\n",
+                         alloc::kMaxBlockBytes / 2 / kGiB);
+        });
+}
+
 }  // namespace
 
 // True when the test runs under qemu-user (test/foundation/CMakeLists.txt sets
@@ -394,6 +468,7 @@ int main() {
     } else {
         refused_table_reaches_each_door(test);
     }
+    block_past_the_host_is_refused(test);
     owners_around_the_largest_slot(test);
     other_owners_past_the_largest_slot(test);
     written_blocks_come_back_zeroed(test);

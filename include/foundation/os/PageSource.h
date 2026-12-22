@@ -14,6 +14,13 @@
 //   reserve(bytes, alignment, cap) refuses with enomem each request above
 //   the cap and issues no call, so a caller can run the path of a refused
 //   reserve in each build.
+//   reserve_counted(bytes, alignment) maps the bytes with no access too, but
+//   with no MAP_NORESERVE.  The kernel then counts the bytes at the commit, and
+//   under vm.overcommit_memory=0 it refuses a commit of more bytes than the
+//   memory and the swap of the host together.  A commit of a range of
+//   reserve() passes that check with each size.  The kernel compares one
+//   commit with the host, so many commits that fit one by one can still pass
+//   the memory of the host.  It also counts each such area at a fork.
 //   reserve_read_write(bytes, alignment) maps the bytes for reads and writes
 //   at once, for an owner that commits its whole range at once.  Its commit
 //   changes no access, so it neither splits the area of the map nor merges
@@ -728,6 +735,10 @@ private:
 
 // Reserves bytes of address space at the alignment (the reservation).
 [[nodiscard]] core::Result<Reservation, Errno> reserve(ByteCount bytes, ReserveAlignment alignment) noexcept;
+
+// The same reserve, whose commit the kernel counts against the memory and the
+// swap of the host (the reservation).
+[[nodiscard]] core::Result<Reservation, Errno> reserve_counted(ByteCount bytes, ReserveAlignment alignment) noexcept;
 
 // The same reserve, mapped for reads and writes at once.  A commit of its
 // range changes no access.

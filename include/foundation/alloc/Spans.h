@@ -61,7 +61,13 @@
 //   which the give unmaps.  A fresh span is a reservation at the alignment of
 //   a huge page, bound to its node, committed, and advised MADV_NOHUGEPAGE: no
 //   fault of a client in the span compacts, and khugepaged does not collapse
-//   it.  A broker thread, which may wait, books huge spans (book_span of
+//   it.  The kernel counts the bytes at the commit (reserve_counted of
+//   foundation/os/PageSource.h).  So a request of more bytes than the memory and
+//   the swap of the host gives out_of_memory at the take, except under
+//   vm.overcommit_memory=1, where the kernel refuses nothing.  The count holds
+//   for one request.  Many spans that fit one by one can still pass the memory
+//   of the host, as with the C library, and the kernel then ends a process.
+//   A broker thread, which may wait, books huge spans (book_span of
 //   foundation/os/PageSource.h) and feeds them onto the huge stacks.
 //
 // Node stacks
