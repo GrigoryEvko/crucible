@@ -283,22 +283,22 @@ void pause_until_members_sleep() noexcept {
 }
 
 // A woken worker that finds its own ticket wakes one more worker for the ticket
-// that it leaves.  A first call holds worker 0 of three, and the other two
+// that it leaves.  A first call holds each of three workers, because each grain
+// keeps its member.  It then releases the other two and not worker 0, and they
 // sleep.  The caller then makes two calls, one inside the other.  The first one
-// posts to the busy worker 0 and wakes worker 1 for the ticket.  The second one
-// starts at once, long before worker 1 runs, and finds the mailbox of worker 0
-// full, so it posts to worker 1.  Worker 1 finds that ticket first, and the
-// ticket keeps it busy until the other ticket runs too.  So worker 2 must wake
-// for the ticket of worker 0.  The map of caller slot 0 names worker 0 for the
-// first call.  When another worker took that ticket, the round does not count.
+// posts to the busy worker 0, which the map of caller slot 0 names, and wakes
+// worker 1 for the ticket.  The second one starts at once, long before worker 1
+// runs, and finds the mailbox of worker 0 full, so it posts to worker 1.
+// Worker 1 finds that ticket first, and the ticket keeps it busy until the
+// other ticket runs too.  So worker 2 must wake for the ticket of worker 0.
 void test_a_woken_worker_wakes_one_more_for_a_left_ticket() {
     constexpr std::uint32_t kRounds = 16;
-    constexpr std::uint32_t kNoWorker = ~std::uint32_t{0};
-    ::fixy::Box<Host> const host = mint_host(cc::WorkerCount{3});
-    std::uint32_t counted = 0;
+    constexpr std::uint32_t kWorkers = 3;
+    ::fixy::Box<Host> const host = mint_host(cc::WorkerCount{kWorkers});
     for (std::uint32_t round = 0; round < kRounds; ++round) {
-        Atomic<std::uint32_t> held{kNoWorker};
-        Atomic<bool> is_released{false};
+        Atomic<std::uint32_t> holds{0};
+        Atomic<bool> are_others_released{false};
+        Atomic<bool> is_each_released{false};
         Atomic<std::uint32_t> running{0};
         auto const run_beside_the_other = [&running]() noexcept {
             static_cast<void>(running.fetch_add_acq_rel(1));
@@ -320,27 +320,28 @@ void test_a_woken_worker_wakes_one_more_for_a_left_ticket() {
             }
             run_grains<2>(worker, second);
         };
-        auto const hold = [&held, &is_released, &first](Worker& worker, GrainId at) noexcept {
+        auto const hold = [&holds, &are_others_released, &is_each_released, &first](Worker& worker,
+                                                                                    GrainId at) noexcept {
             if (at.raw() != 0) {
-                held.store_release(worker.index(kSnapshot));
-                wait_for_flag("the end of two calls beside a held worker", is_released);
+                bool const is_kept = worker.index(kSnapshot) == 0;
+                static_cast<void>(holds.fetch_add_acq_rel(1));
+                wait_for_flag("the release of a held worker", is_kept ? is_each_released : are_others_released);
                 return;
             }
-            wait_for("the hold of one worker", [&held]() noexcept { return held.load_acquire() != kNoWorker; });
+            wait_for("the hold of each worker", [&holds]() noexcept { return holds.load_acquire() == kWorkers; });
+            are_others_released.store_release(true);
             pause_until_members_sleep();
             run_grains<2>(worker, first);
-            is_released.store_release(true);
+            is_each_released.store_release(true);
         };
         bool const has_ended = host->run(RunCtx{eff::testing::bg()}, [&hold](Worker& caller) noexcept {
-            run_grains<2>(caller, hold);
+            run_grains<kWorkers + 1>(caller, hold);
             return true;
         });
         CRUCIBLE_FATAL_INVARIANT(has_ended);
-        if (held.load_acquire() == 0) ++counted;
     }
-    CRUCIBLE_FATAL_INVARIANT(counted > 0);
-    ::fixy::check::pass(kTestRunner, "  a woken worker wakes one more for a ticket that it leaves, {} of {} rounds\n",
-                        counted, kRounds);
+    ::fixy::check::pass(kTestRunner, "  a woken worker wakes one more for a ticket that it leaves, {} times\n",
+                        kRounds);
 }
 
 // What the first caller of the test below waits for while its worker is held.
