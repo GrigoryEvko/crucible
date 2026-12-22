@@ -50,14 +50,21 @@
 //   one member alone.  When the sum stays the same from one count to the next,
 //   the memory bounds the row, and not the pool.
 //
+//   gap G us   the near walk in calls that follow each other after a gap of G us,
+//              in which the caller spins.  A seat that parks in the gap starts
+//              the next call late, and a seat that spins burns CPU time.  So the
+//              row also prints the CPU time of a seat for each call
+//
 //   The rows of the grains and the joins run first for each count, then the near
-//   walk for each count, and then the far walk.
+//   walk for each count, then the far walk, and then the gaps.
 //
 // Commands
 //       python3 utils/bin/loop bench --cores 9 bench_pool_scaling
 //       python3 utils/bin/loop bench --scale 104 bench_pool_scaling -- 8 9 16 24 32 56 64 104
-//   With no argument, the counts are 2, 4 and 8.  A count above the slots of
-//   the run ends the bench.
+//       python3 utils/bin/loop bench --scale 104 --rows compute,gaps bench_pool_scaling -- 8 16 56 104
+//   The words compute, walks and gaps select the rows of that part, and with no
+//   such word each part runs.  With no count, the counts are 2, 4 and 8.  A count
+//   above the slots of the run ends the bench.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -67,6 +74,7 @@
 #include <fixy/concurrent/WorkerPool.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/Process.h>
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/os/Topology.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
@@ -104,10 +112,13 @@ constexpr std::size_t kSamples = 200;
 constexpr std::size_t kEmptySamples = 2000;
 // The spin of the caller before each sample of the row joins idle.
 constexpr std::uint64_t kIdleNanos = 50000;
+// The gaps between two calls in microseconds, and the calls of one row of gaps.
+constexpr ::fixy::FixedArray<std::uint64_t, 5> kGapMicros{0, 5, 10, 20, 100};
+constexpr std::size_t kGapSamples = 1000;
 // The most counts of one run, and the reports: the three units, and grains,
-// joins, empty, few and the two walks of each count.
+// joins, empty, few, the two walks and the gaps of each count.
 constexpr std::size_t kMostCounts = 12;
-constexpr std::size_t kReports = 3 + 6 * kMostCounts;
+constexpr std::size_t kReports = 3 + (6 + kGapMicros.size()) * kMostCounts;
 // The floats of a grain of a walk, 64 KiB.
 constexpr std::size_t kWalkGrain = 16384;
 
@@ -119,7 +130,6 @@ struct WalkKind {
 };
 constexpr WalkKind kNearWalk{.name = "walk near", .grains_each = 24, .samples = 500};
 constexpr WalkKind kFarWalk{.name = "walk far", .grains_each = 256, .samples = 40};
-constexpr ::fixy::FixedArray<WalkKind, 2> kWalks{kNearWalk, kFarWalk};
 
 struct MemberCountTag final {};
 // A count of the members of a row: the caller and its seats.
@@ -176,32 +186,53 @@ template <class Body>
     return mask;
 }
 
-// The counts of the arguments, or 2, 4 and 8 as far as the slots allow.
-[[nodiscard]] MemberCounts counts_of(::fixy::os::Args const& arguments, bench::Spread const& spread) noexcept {
+// The parts of the rows and the counts of members of a run.
+struct Selection {
+    bool has_compute = false;
+    bool has_walks = false;
+    bool has_gaps = false;
     MemberCounts counts{};
+};
+
+// The selection of the arguments.  With no word of a part, each part runs, and
+// with no count, the counts are 2, 4 and 8 as far as the slots allow.
+[[nodiscard]] Selection selection_of(::fixy::os::Args const& arguments, bench::Spread const& spread) noexcept {
+    Selection selected{};
     bool is_program = true;
     for (::fixy::CText const argument : arguments) {
+        ::fixy::TextView const word = argument.view();
         if (is_program) {
             is_program = false;
-            continue;
+        } else if (word == ::fixy::TextView{"compute"}) {
+            selected.has_compute = true;
+        } else if (word == ::fixy::TextView{"walks"}) {
+            selected.has_walks = true;
+        } else if (word == ::fixy::TextView{"gaps"}) {
+            selected.has_gaps = true;
+        } else {
+            std::uint32_t const members = ::fixy::parse<std::uint32_t>(word).match(
+                [](std::uint32_t parsed) noexcept { return parsed; },
+                [word](::fixy::ParseError) noexcept -> std::uint32_t {
+                    ::fixy::fatal("the argument '{}' is no count of members and no part of the rows", word);
+                });
+            if (members < 2 || members > spread.count() || members > kMostSeats + 1) {
+                ::fixy::fatal("a row of {} members needs 2 members or more, and at most the {} slots of the run and {}",
+                              members, spread.count(), kMostSeats + 1);
+            }
+            static_cast<void>(
+                selected.counts.append(MemberCount{members}).expect("a run takes at most kMostCounts counts"));
         }
-        std::uint32_t const members =
-            ::fixy::parse<std::uint32_t>(argument.view())
-                .match([](std::uint32_t parsed) noexcept { return parsed; },
-                       [&argument](::fixy::ParseError) noexcept -> std::uint32_t {
-                           ::fixy::fatal("the argument '{}' is no count of members", argument.view());
-                       });
-        if (members < 2 || members > spread.count() || members > kMostSeats + 1) {
-            ::fixy::fatal("a row of {} members needs 2 members or more, and at most the {} slots of the run and {}",
-                          members, spread.count(), kMostSeats + 1);
-        }
-        static_cast<void>(counts.append(MemberCount{members}).expect("a run takes at most kMostCounts counts"));
     }
-    if (counts.size() != 0) return counts;
+    if (!selected.has_compute && !selected.has_walks && !selected.has_gaps) {
+        selected.has_compute = true;
+        selected.has_walks = true;
+        selected.has_gaps = true;
+    }
+    if (selected.counts.size() != 0) return selected;
     for (std::uint32_t members = 2; members <= 8 && members <= spread.count(); members *= 2) {
-        static_cast<void>(counts.append(MemberCount{members}).expect("three counts fit"));
+        static_cast<void>(selected.counts.append(MemberCount{members}).expect("three counts fit"));
     }
-    return counts;
+    return selected;
 }
 
 // The tree of joins over the grains [first, first + count).
@@ -413,10 +444,95 @@ void add_walk_row(MemberCount members, bench::Spread const& spread, WalkKind con
     bench::add_report(reports, std::move(of_walk));
 }
 
+// The CPU time of the seats at one reading, and the count of the seats that the
+// reading holds.
+struct SeatTime {
+    std::uint64_t cpu_ns = 0;
+    std::uint32_t seats = 0;
+};
+
+// Reads the CPU clock of each thread of the process but the caller, at most
+// kPauseThreads threads.  The clock also counts a thread that runs now.
+// Complexity: some reads of procfs for each thread.
+[[nodiscard]] SeatTime read_seat_time(::fixy::process::ThreadId caller) noexcept {
+    ::fixy::FixedList<bench::ThreadDelay, bench::kPauseThreads> threads{};
+    bench::detail::read_thread_delays(threads);
+    SeatTime time{};
+    for (bench::ThreadDelay const& thread : threads) {
+        if (thread.tid == caller) continue;
+        time.cpu_ns += thread.cpu_ns;
+        time.seats += 1;
+    }
+    return time;
+}
+
+// The rows of the gaps for one count of members: the near walk in calls with a
+// gap between two of them.  ALONE_NS is the time of one member alone on its part.
+void add_gap_rows(MemberCount members, bench::Spread const& spread, double alone_ns, ::fixy::View<float const> plane,
+                  ::fixy::FixedList<bench::Report, kReports>& reports) noexcept {
+    PoolCtx const ctx{eff::testing::bg()};
+    MemberPlaces const places = places_of_members(spread, members);
+    ::fixy::process::ThreadId const caller_thread = ::fixy::process::current_thread(ctx);
+    ::fixy::Box<Host> const host = start_host(ctx, spread, members);
+    std::size_t const grains = kNearWalk.grains_each * members.raw();
+    cc::RangeCount const each{members.raw()};
+    auto const walk = [plane](Worker& /*worker*/, cc::GrainSpan span) noexcept {
+        bench::do_not_optimize(sum_grains(plane, span.first().raw(), span.end().raw()));
+    };
+    for (std::uint64_t const gap_us : kGapMicros) {
+        SeatTime before{};
+        ::fixy::HeapArray<double> times = ::fixy::mint_heap_array(
+            eff::testing::test().alloc, ::fixy::HeapCount<double>::constant<kGapSamples>(), 0.0);
+        for (std::size_t call = 0; call < kWarmup + kGapSamples; ++call) {
+            if (call == kWarmup) before = read_seat_time(caller_thread);
+            std::uint64_t const gap_end = bench::detail::read_monotonic_ns() + gap_us * 1000;
+            while (bench::detail::read_monotonic_ns() < gap_end)
+                CRUCIBLE_SPIN_PAUSE;
+            std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+            bool const has_ended = host->run(ctx, [&walk, each, grains](Worker& caller) noexcept {
+                cc::TaskScope scope{};
+                return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, each, walk).is_ok();
+            });
+            std::uint64_t const ended_ns = bench::detail::read_monotonic_ns();
+            bench::do_not_optimize(has_ended);
+            if (call >= kWarmup) times.set(call - kWarmup, static_cast<double>(ended_ns - started_ns));
+        }
+        SeatTime const after = read_seat_time(caller_thread);
+        ::fixy::FixedText<16> kind{};
+        static_cast<void>(::fixy::format(kind, "gap {} us", gap_us).expect("the name of a gap fits in 16 characters"));
+        bench::Report of_gap = bench::report_of_samples(
+            bench::format_name("host {} members gap {} us", members.raw(), gap_us), ::fixy::ElementCount{1}, times);
+        print_efficiency(members, kind.view(), alone_ns, of_gap.pct.p50, places);
+        double const seat_calls = static_cast<double>(after.seats) * static_cast<double>(kGapSamples);
+        bench::print("host {} members gap {} us: a seat runs {} us of CPU time for each call, over {} seats\n",
+                     members.raw(), gap_us,
+                     ::fixy::Fixed<1>{seat_calls > 0
+                                          ? static_cast<double>(after.cpu_ns - before.cpu_ns) / seat_calls / 1000.0
+                                          : 0.0},
+                     after.seats);
+        bench::add_report(reports, std::move(of_gap));
+    }
+}
+
+// The time of one member alone on its part of a walk, whose report goes into
+// the reports.
+[[nodiscard]] double measure_alone(bench::Spread const& spread, WalkKind const& kind, ::fixy::View<float const> plane,
+                                   ::fixy::FixedList<bench::Report, kReports>& reports) noexcept {
+    float sum = 0.0F;
+    bench::Report alone =
+        measure_row(row_name(MemberCount{1}, kind.name), spread, kind.samples,
+                    [plane, &sum, &kind]() noexcept { sum = sum_grains(plane, 0, kind.grains_each); });
+    bench::do_not_optimize(sum);
+    double const alone_ns = alone.pct.p50;
+    bench::add_report(reports, std::move(alone));
+    return alone_ns;
+}
+
 int run_bench(::fixy::os::Args const& arguments) {
     bench::JsonTail const json = bench::env_json();
     bench::Spread const spread = bench::Spread::of_calling_thread();
-    MemberCounts const counts = counts_of(arguments, spread);
+    Selection const selected = selection_of(arguments, spread);
+    MemberCounts const& counts = selected.counts;
     bench::print("  {} slots from cpu{}, {}\n", spread.count(),
                  bench::printed_cpu(spread.of_slot(bench::kMeasuringSlot)),
                  spread.source() == bench::SpreadSource::Claim
@@ -427,32 +543,37 @@ int run_bench(::fixy::os::Args const& arguments) {
             .expect("the pin of the main thread to slot 0");
     }
     ::fixy::FixedList<bench::Report, kReports> reports{};
-    std::uint32_t mixed = 0;
-    bench::Report grain = measure_row(row_name(MemberCount{1}, "grain"), spread, kSamples,
-                                      [&mixed]() noexcept { mixed ^= compute_grain(1); });
-    bench::do_not_optimize(mixed);
-    double const compute_ns = grain.pct.p50 * static_cast<double>(kGrainsEach);
-    bench::add_report(reports, std::move(grain));
-    for (MemberCount const members : counts)
-        add_compute_rows(members, spread, compute_ns, reports);
-
-    std::uint32_t most = 1;
-    for (MemberCount const members : counts)
-        most = ::fixy::max(most, members.raw());
-    ::fixy::HeapArray<float> const plane = ::fixy::mint_heap_array(
-        eff::testing::test().alloc,
-        ::fixy::HeapCount<float>::expect_fits(kFarWalk.grains_each * kWalkGrain * most, "the plane fits a layout"),
-        0x1p-20F);
-    for (WalkKind const& kind : kWalks) {
-        float sum = 0.0F;
-        bench::Report alone =
-            measure_row(row_name(MemberCount{1}, kind.name), spread, kind.samples,
-                        [&plane, &sum, &kind]() noexcept { sum = sum_grains(plane.view(), 0, kind.grains_each); });
-        bench::do_not_optimize(sum);
-        double const alone_ns = alone.pct.p50;
-        bench::add_report(reports, std::move(alone));
+    if (selected.has_compute) {
+        std::uint32_t mixed = 0;
+        bench::Report grain = measure_row(row_name(MemberCount{1}, "grain"), spread, kSamples,
+                                          [&mixed]() noexcept { mixed ^= compute_grain(1); });
+        bench::do_not_optimize(mixed);
+        double const compute_ns = grain.pct.p50 * static_cast<double>(kGrainsEach);
+        bench::add_report(reports, std::move(grain));
         for (MemberCount const members : counts)
-            add_walk_row(members, spread, kind, alone_ns, plane.view(), reports);
+            add_compute_rows(members, spread, compute_ns, reports);
+    }
+    if (selected.has_walks || selected.has_gaps) {
+        std::uint32_t most = 1;
+        for (MemberCount const members : counts)
+            most = ::fixy::max(most, members.raw());
+        std::size_t const grains_each = selected.has_walks ? kFarWalk.grains_each : kNearWalk.grains_each;
+        ::fixy::HeapArray<float> const plane = ::fixy::mint_heap_array(
+            eff::testing::test().alloc,
+            ::fixy::HeapCount<float>::expect_fits(grains_each * kWalkGrain * most, "the plane fits a layout"),
+            0x1p-20F);
+        double const near_ns = measure_alone(spread, kNearWalk, plane.view(), reports);
+        if (selected.has_walks) {
+            for (MemberCount const members : counts)
+                add_walk_row(members, spread, kNearWalk, near_ns, plane.view(), reports);
+            double const far_ns = measure_alone(spread, kFarWalk, plane.view(), reports);
+            for (MemberCount const members : counts)
+                add_walk_row(members, spread, kFarWalk, far_ns, plane.view(), reports);
+        }
+        if (selected.has_gaps) {
+            for (MemberCount const members : counts)
+                add_gap_rows(members, spread, near_ns, plane.view(), reports);
+        }
     }
     bench::emit_reports(reports.view(), json);
     return 0;
