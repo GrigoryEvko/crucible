@@ -13,7 +13,8 @@
 // The order of the fused chains has no text here.  Its one text is
 // combine_fused_chains of foundation/core/Product.h, which takes an algebra as
 // its operations.  The net of the order proves that text
-// (test_net_reductions_match_product), and it shares no code with it.
+// (test_net_reductions_match_product), and the digest of a program that shares
+// no code with the tree is its witness (test_core_fused_product_witness).
 //
 // An algebra A has these members:
 //   A::Node                    a node, which copies

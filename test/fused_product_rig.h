@@ -6,8 +6,10 @@
 // doors.
 //
 // The model runs combine_fused_chains, the one text of the order.  The net of
-// the order proves that text (test_net_reductions_match_product).  The model
-// gives it the exact fma of test/exact_sum.h, which reads no fma of the library.
+// the order proves that text (test_net_reductions_match_product), and the digest
+// of a program that shares no code with the tree is its witness
+// (test_core_fused_product_witness).  The model gives the text the exact fma of
+// test/exact_sum.h, which reads no fma of the library.
 //
 // A unit of a level of x86-64 includes this header too.  Each name whose body
 // reads the target is in an unnamed namespace, so each unit keeps its own body.

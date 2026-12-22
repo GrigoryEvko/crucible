@@ -6480,6 +6480,9 @@ foreach(_fused_level v1 v2 v3 v4)
 endforeach()
 foundation_test(test_core_fused_product ${_fused_units})
 target_compile_definitions(test_core_fused_product PRIVATE ${_fused_definitions})
+# The text of that order against the digest of a program that shares no code
+# with the tree.
+foundation_test(test_core_fused_product_witness)
 
 # The element ops of foundation/core/Elementwise.h against an oracle of a
 # higher precision, on a dense layout and on a spread layout.  Each op costs
