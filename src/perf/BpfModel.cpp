@@ -290,7 +290,8 @@ enum class MapAttribute : std::uint8_t {
 }
 
 // Reads the attribute member of a definition into map.
-[[nodiscard]] Status read_attribute(btf::TypeRecords const& types, btf::Member const& member, ObjectMap& map) noexcept {
+[[nodiscard]] Status read_attribute(btf::TypeRecords const& types, btf::Member const& member,
+                                    MapDefinition& map) noexcept {
     ModelError const broken = refuse_name(ModelRefusal::map_attribute_broken, member.name);
     CRUCIBLE_LET_ELSE(attribute, attribute_of(types, member.name),
                       ::fixy::err(refuse_name(ModelRefusal::map_attribute_unknown, member.name)));
@@ -332,9 +333,10 @@ enum class MapAttribute : std::uint8_t {
     }
 }
 
-// The map of the variable id of the section .maps: a struct whose members are
-// the attributes of the map.
-[[nodiscard]] ::fixy::Result<ObjectMap, ModelError> read_map(btf::TypeRecords const& types, btf::TypeId id) noexcept {
+// The definition of the variable id of the section .maps: a struct whose members
+// are the attributes of the map.
+[[nodiscard]] ::fixy::Result<MapDefinition, ModelError> read_map(btf::TypeRecords const& types,
+                                                                 btf::TypeId id) noexcept {
     CRUCIBLE_LET_ELSE(variable, types.type(id), ::fixy::err(refuse_object(ModelRefusal::bad_types)));
     CRUCIBLE_LET_ELSE(name, name_of(types.name_bytes(variable.name).value_or(Bytes{})),
                       ::fixy::err(refuse_name(ModelRefusal::name_too_long, variable.name)));
@@ -342,7 +344,7 @@ enum class MapAttribute : std::uint8_t {
     CRUCIBLE_LET_ELSE(definition_id, types.skip_qualifiers(btf::TypeId{variable.size_or_type}), ::fixy::err(undefined));
     CRUCIBLE_LET_ELSE(definition, types.type(definition_id), ::fixy::err(undefined));
     if (definition.kind != btf::Kind::structure) return ::fixy::err(undefined);
-    ObjectMap map{.name = name};
+    MapDefinition map{.name = name};
     for (std::uint32_t place = 0; place < definition.record_count; ++place) {
         CRUCIBLE_LET_ELSE(member, types.member(definition, place), ::fixy::err(undefined));
         CRUCIBLE_TRY(_, read_attribute(types, member, map));
@@ -359,7 +361,7 @@ enum class MapAttribute : std::uint8_t {
     for (std::uint32_t place = 0; place < section.record_count; ++place) {
         CRUCIBLE_LET_ELSE(entry, model.types.section_entry(section, place), ::fixy::err(undefined));
         CRUCIBLE_TRY(map, read_map(model.types, btf::TypeId{entry.type}));
-        model.maps.append(alloc, map);
+        model.maps.append(alloc, ObjectMap{map, Bytes{}});
     }
     return ::fixy::Unit{};
 }
@@ -369,13 +371,14 @@ enum class MapAttribute : std::uint8_t {
 void read_constants(Alloc alloc, Source const& source, ObjectModel& model) noexcept {
     Bytes const constants = section_bytes(source.image, kConstantsName).value_or(Bytes{});
     if (constants.is_empty()) return;
-    ObjectMap map{.type = bpf::UntypedMapType::array,
-                  .entries = bpf::EntryCount{1},
-                  .flags = bpf::MapFlags::read_only_program,
-                  .key_bytes = ::fixy::ByteCount{sizeof(std::uint32_t)},
-                  .value_bytes = ::fixy::ByteCount{constants.size()},
-                  .value = model.types.find(btf::Kind::data_section, kConstantsName).value_or(btf::TypeId{0}),
-                  .constants = constants};
+    ObjectMap map{
+        MapDefinition{.type = bpf::UntypedMapType::array,
+                      .entries = bpf::EntryCount{1},
+                      .flags = bpf::MapFlags::read_only_program,
+                      .key_bytes = ::fixy::ByteCount{sizeof(std::uint32_t)},
+                      .value_bytes = ::fixy::ByteCount{constants.size()},
+                      .value = model.types.find(btf::Kind::data_section, kConstantsName).value_or(btf::TypeId{0})},
+        constants};
     if (map.name.append(kConstantsName).is_err()) ::fixy::fatal("the name .rodata fits in a name of a model");
     model.maps.append(alloc, map);
 }
@@ -598,9 +601,11 @@ constexpr ::fixy::FixedArray<SectionForm, 8> kSectionForms{
 }
 
 // Reads the programs and the uses of the section section of index into model.
-// Complexity: linear in the sections, in the symbols and in the relocations.
+// The header comes by value, because the model keeps bytes of the object and no
+// part of a header.  Complexity: linear in the sections, in the symbols and in
+// the relocations.
 [[nodiscard]] Status read_section(Alloc alloc, Source const& source, elf::SectionIndex index,
-                                  elf::SectionHeader const& section, ObjectModel& model) noexcept {
+                                  elf::SectionHeader section, ObjectModel& model) noexcept {
     std::uint32_t const first_program = ::fixy::wrapping_narrow<std::uint32_t>(model.programs.size());
     CRUCIBLE_TRY(_, read_programs(alloc, source, index, section, model));
     for (std::uint32_t place = 0; place < source.image.section_count(); ++place) {

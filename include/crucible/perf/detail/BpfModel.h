@@ -114,9 +114,11 @@ struct ModelError final {
     std::uint32_t index = 0;
 };
 
-// A map of an object.  The sizes and the ids of a key and of a value come from
-// the definition.  An id of zero is void: the definition gives only the size.
-struct ObjectMap final {
+// The definition of a map.  The sizes and the ids of a key and of a value come
+// from the type records.  An id of zero is void: the records give only the
+// size.  A definition holds its name and its numbers, so it borrows nothing of
+// the records that it comes from.
+struct MapDefinition {
     ModelName name{};
     ::fixy::bpf::UntypedMapType type = ::fixy::bpf::UntypedMapType::array;
     ::fixy::bpf::EntryCount entries{0};
@@ -125,8 +127,12 @@ struct ObjectMap final {
     ::fixy::ByteCount value_bytes{0};
     ::fixy::btf::TypeId key{0};
     ::fixy::btf::TypeId value{0};
-    // The bytes of the one entry of a map of constants, which the loader
-    // writes before it freezes the map.  Empty for each other map.
+};
+
+// A map of an object: its definition, and the bytes of the one entry of a map
+// of constants, which the loader writes before it freezes the map.  The bytes
+// are empty for each other map.
+struct ObjectMap final : MapDefinition {
     ::fixy::View<std::uint8_t const> constants{};
 };
 
