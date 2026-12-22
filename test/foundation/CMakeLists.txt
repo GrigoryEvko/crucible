@@ -4380,6 +4380,21 @@ foundation_neg_compile_test(neg_thread_heap_duty_copied
 foundation_neg_compile_test(neg_thread_heap_duty_discarded
   "ignoring return value of .foundation::alloc::ThreadHeapDuty foundation::alloc::begin_thread_heap\\(\\)."
   "neg_thread_heap_duty_discarded\\.cpp:[0-9]+:[0-9]+: error:")
+# A thread that gives its heap up keeps the proof of it, wakes one time with it,
+# and reads the word of the watcher only with it.  One step has an idle heap
+# (foundation/alloc/HeapSeat.h).
+foundation_neg_compile_test(neg_alloc_heap_seat_park_dropped
+  "ignoring return value of .foundation::alloc::ParkedHeap foundation::alloc::HeapSeat::park\\(foundation::alloc::SeatEpoch\\) &."
+  "neg_alloc_heap_seat_park_dropped\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_heap_seat_wake_of_a_named_proof
+  "passing .foundation::alloc::ParkedHeap. as .this. argument discards qualifiers"
+  "neg_alloc_heap_seat_wake_of_a_named_proof\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_heap_seat_watch_before_the_park
+  "cannot convert .foundation::alloc::HeapSeat. to .const foundation::alloc::ParkedHeap&."
+  "neg_alloc_heap_seat_watch_before_the_park\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_alloc_heap_seat_purge_copied
+  "use of deleted function .foundation::alloc::PurgingHeap::PurgingHeap\\(const foundation::alloc::PurgingHeap&\\).: one step has the heap"
+  "neg_alloc_heap_seat_purge_copied\\.cpp:[0-9]+:[0-9]+: error:")
 # Only a claimed heap reaches a chunk path: the proof of a claim has no
 # constructor outside the test of a heap, and no bit cast builds one.
 foundation_neg_compile_test(neg_claimed_heap_made_for_the_sentinel
