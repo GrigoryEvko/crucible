@@ -20,6 +20,22 @@
 // Both CAS sites on top are seq_cst on success, so the total order
 // admits exactly one winner.
 //
+// Orders of a cell
+//   After a steal of item t, the owner stores item t + Capacity in the same
+//   cell.  The thief of item t must not read that later item.  Two pairs of
+//   orders each forbid it, and one pair is enough:
+//     - the acquire load of top in a push, with the release half of the CAS
+//       of a steal
+//     - the release store of the cell in a push, with the acquire load of the
+//       cell in a steal
+//   With one half of each pair, or with less, the rules of C++ let the thief
+//   read the later item and then win its CAS.  Such a run needs load buffering:
+//   the load of the cell takes its value after the CAS of the same thread.
+//   x86-64 has none, and the memory model of aarch64 permits it.  The model
+//   checker of test/model/ has none either, so no test there can show such a
+//   run.  So a person who relaxes one of the four orders keeps the other pair
+//   whole.
+//
 // Steals
 //   A steal gives a Steal: its item, or one of two misses.  StealEmpty says
 //   that the deque held no item.  StealRetry says that the owner or another
