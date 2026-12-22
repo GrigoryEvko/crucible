@@ -216,7 +216,7 @@ struct SpinChoice {
 CRUCIBLE_INLINE void spin_turn(SpinArm arm) noexcept {
 #if defined(__x86_64__)
     static_cast<void>(arm);
-    __builtin_ia32_pause();
+    CRUCIBLE_SPIN_PAUSE;
 #elif defined(__aarch64__)
     if (arm == SpinArm::isb) {
         asm volatile("isb" ::: "memory");

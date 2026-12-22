@@ -245,8 +245,15 @@ struct process_wide final {};
 // The platform floor admits x86_64 and aarch64 only, and each has a hint.
 // The x86_64 hint is the builtin that _mm_pause wraps, so no translation unit
 // pays for the parse of an intrinsics header.
+//
+// Only a test of the model checker defines CRUCIBLE_MODEL_CHECK
+// (test/model/CMakeLists.txt).  There the hint calls the runtime of the checker, which
+// gives the turn of the spin to a different thread (test/model/Runtime.h).
 
-#if defined(__x86_64__)
+#if defined(CRUCIBLE_MODEL_CHECK)
+extern "C" void crucible_model_pause() noexcept;
+#define CRUCIBLE_SPIN_PAUSE crucible_model_pause()
+#elif defined(__x86_64__)
 #define CRUCIBLE_SPIN_PAUSE __builtin_ia32_pause()
 #elif defined(__aarch64__)
 #define CRUCIBLE_SPIN_PAUSE __asm__ volatile("yield")
