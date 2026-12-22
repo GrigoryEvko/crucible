@@ -14,10 +14,15 @@ change that no commit holds must get its built file in the work tree, as
 the gate writes it before its tests.  The count of the units to build must
 count the dirty compile edges of the default targets, also when the check
 of the globs makes build.ninja dirty.  --prune must remove only the old
-build directories that preflight made.
+build directories that preflight made.  A signal to the copy of a work tree
+must stop the run of the copy of main and each process of its steps.
 """
 
+import contextlib
+import os
 import shutil
+import signal
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -25,7 +30,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from assay.core import git, proc, testing
+from assay.core import git, paths, proc, testing
 from assay.loop import gate, heavy, preflight
 from assay.readers import cmake as cmake_reader
 from assay.readers import ninja as ninja_reader
@@ -50,6 +55,31 @@ build globs_force: phony
 build globs: VERIFY_GLOBS globs_force
 build build.ninja: VERIFY_GLOBS globs
 """
+# The planted master of a main work tree for the case of the stop.  With no --tree, it is the copy of a work tree.  It
+# then runs the master again with --tree (the code of main).  With --tree, it writes its pid to run.pid and runs the
+# plan with the Gate of a case.
+STOP_MASTER = """import functools, os, pathlib, sys
+sys.path.insert(0, "@UTILS@")
+from assay.loop import preflight
+from assay.tests.loop import test_preflight as cases
+work = pathlib.Path("@WORK@")
+if "--tree" in sys.argv:
+    (work / "run.pid").write_text(f"{os.getpid()}\\n")
+preflight.driver_tree = lambda root: work / "main"
+preflight.preflight = functools.partial(preflight.preflight, work=work / "preflight", adjust=cases.adjusted(work))
+sys.exit(preflight.main(sys.argv[2:]))
+"""
+# The most time that the case of the stop waits for the start and for the end of a process, in seconds.  It is only the
+# guard against a hang, and the verdict does not read a time.
+STOP_LIMIT_S = 60.0
+
+
+def pid_in(path: Path) -> int:
+    """Wait for the pid that a process writes to a file with a line end, and return it, or 0 when none comes."""
+    is_written = testing.wait_until(
+        lambda: path.is_file() and path.read_text(encoding="ascii").endswith("\n"), STOP_LIMIT_S
+    )
+    return int(path.read_text(encoding="ascii")) if is_written else 0
 
 
 def planted_tree(work: Path, files: dict[str, str] | None = None) -> tuple[Path, str]:
@@ -228,11 +258,63 @@ def prune_cases(expect: testing.Expect) -> None:
         )
 
 
+def stop_cases(expect: testing.Expect) -> None:
+    """Hold the stop: a signal to the copy of a work tree ends the run of the copy of main and the child of a step."""
+    for number in heavy.STOP_SIGNALS:
+        with tempfile.TemporaryDirectory(prefix="preflight-stop-") as work_text:
+            work = Path(work_text)
+            root, head = planted_tree(work)
+            planted.commit_change(root, "src/a.cpp", "int a;\n", "Change a source")
+            for name, mode in {"build": "deep", **planted.OTHER_BUILDS}.items():
+                planted.plant_build(work, root, name, mode)
+            master = work / "main" / preflight.MASTER_PATH
+            master.parent.mkdir(parents=True)
+            marks = {"@UTILS@": str(paths.REPO_ROOT / "utils"), "@WORK@": str(work)}
+            text = STOP_MASTER
+            for mark, value in marks.items():
+                text = text.replace(mark, value)
+            master.write_text(text, encoding="utf-8")
+            output = work / "output.txt"
+            running = proc.start(
+                proc.Command(
+                    [sys.executable, str(master), "preflight", "--base", head],
+                    timeout_s=proc.TOOL_S,
+                    cwd=root,
+                    env=proc.environment({"PYTHONDONTWRITEBYTECODE": "1"}),
+                    stdout=output,
+                    stderr=proc.Output.MERGE,
+                )
+            )
+            run, child = pid_in(work / "run.pid"), pid_in(root / "build" / "deep.pid")
+            try:
+                os.kill(running.pid, number)
+                has_ended = run != 0 and child != 0 and testing.is_gone(child, STOP_LIMIT_S) and testing.is_gone(run)
+                status = running.wait().exit
+            finally:
+                # A run that the signal did not reach stops on SIGINT, with each process of its steps.
+                if run and not testing.is_gone(run, 0.0):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(run, signal.SIGINT)
+                    testing.is_gone(run, STOP_LIMIT_S)
+            printed = output.read_text(encoding="utf-8", errors="replace")
+            holds = (
+                has_ended
+                and status == heavy.SIGNAL_EXIT_BASE + signal.SIGINT
+                and "loop preflight: a signal stopped the run, so it gives no verdict" in printed
+                and "Traceback" not in printed
+            )
+            label = (
+                f"{number.name} to the copy of a work tree stops the run of the copy of main and the child of a step "
+                f"in a process group of its own, and gives no verdict: exit {status}"
+            )
+            expect(label if holds else f"{label}.  The output:\n{printed}", holds)
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
     return testing.run(
         __name__.removeprefix("assay."),
         argv,
-        (change_cases, run_cases, built_cases, units_cases, prune_cases),
+        (change_cases, run_cases, built_cases, units_cases, prune_cases, stop_cases),
         is_lock_test=True,
     )

@@ -71,6 +71,18 @@ The verdict
     it is a tracked change that no commit holds, and the gate writes it, so
     the agent does not commit it.
 
+The stop
+    SIGTERM and SIGHUP stop a run as SIGINT does, in each of the two copies
+    (the code of main).  The copy of the work tree sends SIGINT to the group
+    of the copy of main and waits for its end.  The copy of main sets the
+    stop event of its step, and the step stops each build and each test run,
+    with its children (the stop of assay.loop.gate).  So a stopped run leaves
+    no process that writes a build directory of the tree or that holds slots.
+    A stopped run gives no verdict.  A configuration whose `loop test` ended
+    before the stop keeps the records of its tests.  The next run builds a
+    stopped configuration on from the objects that exist, and it runs each
+    test of that configuration that has no record from an earlier run.
+
 The cost
     Before the runs, the run writes a line for each configuration of
     objects of its plan, such as `default: 37 of 2176 units to build`.  The
@@ -92,8 +104,8 @@ The disk
     in the last DAYS days, and it never removes a directory that preflight
     did not make.
 
-Exit 0 when the gate would accept the change, 1 when it would refuse it, 2 on a usage error and 4 when a step of the
-run cannot start.
+Exit 0 when the gate would accept the change, 1 when it would refuse it, 2 on a usage error, 4 when a step of the run
+cannot start, and 130 when a signal stopped the run (the stop).
 
 `guard selftest tests.loop.test_preflight` does a test of the module.
 """
@@ -102,6 +114,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -538,6 +551,26 @@ def run_driver(main_tree: Path, tree: Path, argv: Sequence[str]) -> int:
     return heavy.exit_of(completed)
 
 
+def run_or_prune(options: Options, argv: Sequence[str]) -> int:
+    """Prune the build directories of the tree of a call, or run its plan in this copy or in the copy of main.
+
+    Raises:
+        PreflightError: If the tree has no base of its change
+        gate.GateError: If a step of the gate cannot start
+        git.GitError: If a git command fails
+        proc.ToolFailed: If the copy of main cannot start, or it runs past its limit
+    """
+    tree = options.tree if options.tree is not None else git.toplevel(Path.cwd())
+    if options.is_prune:
+        for name, freed in pruned(tree, work_of(tree), options.older_than_days, time.time()):
+            check_report.write_line(f"{VOICE}: removed the build directory {name}, {gib(freed)}")
+        return ExitCode.OK
+    main_tree = driver_tree(tree)
+    if main_tree is not None and not options.is_here and options.tree is None:
+        return run_driver(main_tree, tree, argv)
+    return preflight(tree, options)
+
+
 def main(argv: list[str]) -> int:
     """Run preflight in the work tree of the current directory, or prune its build directories.
 
@@ -549,15 +582,11 @@ def main(argv: list[str]) -> int:
     """
     options = parse(argv)
     try:
-        tree = options.tree if options.tree is not None else git.toplevel(Path.cwd())
-        if options.is_prune:
-            for name, freed in pruned(tree, work_of(tree), options.older_than_days, time.time()):
-                check_report.write_line(f"{VOICE}: removed the build directory {name}, {gib(freed)}")
-            return ExitCode.OK
-        main_tree = driver_tree(tree)
-        if main_tree is not None and not options.is_here and options.tree is None:
-            return run_driver(main_tree, tree, argv)
-        return preflight(tree, options)
+        with heavy.stop_signals_handled(signal.default_int_handler):
+            return run_or_prune(options, argv)
+    except KeyboardInterrupt:
+        check_report.write_line(f"{VOICE}: a signal stopped the run, so it gives no verdict", is_error=True)
+        return heavy.SIGNAL_EXIT_BASE + signal.SIGINT
     except PreflightError as problem:
         check_report.write_line(f"{VOICE}: {problem}", is_error=True)
         return ExitCode.USAGE
