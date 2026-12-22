@@ -350,9 +350,15 @@ class MtlsConnectionDoor {
 [[nodiscard]] ::fixy::Result<MtlsCertificate, MtlsError>
 admit_x509_certificate_pem(::fixy::View<std::byte const> pem) noexcept;
 
+// The admission of a private key.  The copies and the moves of the key load it
+// into vector registers, in this body and in the memcpy that it calls.  The
+// attribute zero_call_used_regs with "all" clears each call-used register
+// before the return, and noinline keeps that return.  With "used" the
+// registers that only memcpy writes would keep a part of the key
+// (test/ct/test_ct_residue_fixy.cpp).
 template <MtlsKeyAlgorithm Algorithm>
     requires ApprovedMtlsKeyAlgorithm<Algorithm>
-[[nodiscard]] ::fixy::Result<MtlsPrivateKey, MtlsError>
+[[gnu::noinline, gnu::zero_call_used_regs("all")]] [[nodiscard]] ::fixy::Result<MtlsPrivateKey, MtlsError>
 admit_private_key_pem(::fixy::View<std::byte const> pem) noexcept {
     if (pem.size() == 0) {
         return ::fixy::err(MtlsError::EmptyPrivateKey);

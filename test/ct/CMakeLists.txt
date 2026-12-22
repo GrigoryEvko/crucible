@@ -1,5 +1,5 @@
-# Constant-time proofs: the ctgrind taint tests and the dudect timing
-# harness.
+# Constant-time proofs: the ctgrind taint tests, the dudect timing harness and
+# the tests that run a form on a stack of its own.
 #
 # A taint test marks every secret operand as undefined to memcheck and
 # runs the constant-time code under valgrind.  A conditional jump or an
@@ -80,6 +80,58 @@ function(ct_code_flags_tests)
   set_tests_properties(ct_taint_flags ct_taint_flags_self_test PROPERTIES LABELS "ci_guard;ct")
 endfunction()
 
+# The isolated-call tests (isolated_call.h).  Each one runs a form on a stack
+# of its own, with no valgrind, so it also reads the code of x86-64-v4.
+#   test_ct_residue_fixy   the bytes of a key that a door leaves on the dead
+#                          stack and in the call-used registers
+# Each test compiles for each x86-64 level at -O2 and at -O3, because the
+# optimizer picks the registers and the inlined calls.  The memory symbols of
+# the base have the level of the test too: a copy of a key runs through their
+# registers.  The other sources that a test needs hold no form, so one object
+# library at x86-64 serves each level.  A host below the level of a test skips
+# it (cmake/TestLevel.cmake).
+set(CRUCIBLE_CT_CALL_FLAGS
+  -DNDEBUG -g -fno-sanitize=all
+  -freflection -fcontracts -fannotations-on-definition-only -fcontract-evaluation-semantic=observe)
+
+# Gives a target of the isolated-call tests the code of a Release unit at the
+# level MARCH, with the optimization OPT.
+function(ct_call_target name march opt)
+  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  target_compile_options(${name} PRIVATE -${opt} -march=${march} ${CRUCIBLE_CT_CALL_FLAGS})
+  crucible_release_code_target(${name})
+  target_link_libraries(${name} PRIVATE crucible_warnings)
+endfunction()
+
+add_library(ct_call_support OBJECT ${CMAKE_SOURCE_DIR}/src/fixy/check/Check.cpp ${CRUCIBLE_HANDLER_SOURCES})
+ct_call_target(ct_call_support x86-64 O3)
+
+set(CRUCIBLE_CT_CALL_TESTS "")
+foreach(_march IN ITEMS x86-64 x86-64-v2 x86-64-v3 x86-64-v4)
+  string(REPLACE "x86-64" "" _level "${_march}")
+  string(REPLACE "-" "" _level "${_level}")
+  if(_level STREQUAL "")
+    set(_level v1)
+  endif()
+  # The flags of the library foundation_memory (CMakeLists.txt of the root).
+  add_library(ct_call_memory_${_level} OBJECT ${CMAKE_SOURCE_DIR}/src/foundation/os/Memory.cpp)
+  ct_call_target(ct_call_memory_${_level} ${_march} O3)
+  target_compile_options(ct_call_memory_${_level} PRIVATE -ffreestanding -fno-tree-loop-distribute-patterns
+                                                          -falign-functions=64)
+  foreach(_opt IN ITEMS O2 O3)
+    foreach(_source IN ITEMS test_ct_residue_fixy)
+      set(_name ${_source}_${_level}_${_opt})
+      add_executable(${_name} ${_source}.cpp $<TARGET_OBJECTS:ct_call_memory_${_level}>
+                              $<TARGET_OBJECTS:ct_call_support>)
+      ct_call_target(${_name} ${_march} ${_opt})
+      target_link_options(${_name} PRIVATE -fno-sanitize=all)
+      add_test(NAME ${_name} COMMAND ${_name})
+      set_tests_properties(${_name} PROPERTIES LABELS "ct")
+      list(APPEND CRUCIBLE_CT_CALL_TESTS ${_name})
+    endforeach()
+  endforeach()
+endforeach()
+
 if(NOT CRUCIBLE_VALGRIND OR NOT CRUCIBLE_VALGRIND_INCLUDE)
   if(CRUCIBLE_REQUIRE_CT_TAINT)
     message(FATAL_ERROR
@@ -91,7 +143,7 @@ if(NOT CRUCIBLE_VALGRIND OR NOT CRUCIBLE_VALGRIND_INCLUDE)
     "registered as disabled")
   crucible_script_test(NAME ct_taint_unavailable COMMAND ${CMAKE_COMMAND} -E false)
   set_tests_properties(ct_taint_unavailable PROPERTIES DISABLED TRUE LABELS "ct_taint")
-  ct_code_flags_tests(ct_dudect)
+  ct_code_flags_tests(ct_dudect ${CRUCIBLE_CT_CALL_TESTS})
   return()
 endif()
 
@@ -138,4 +190,4 @@ endfunction()
 
 ct_taint_test(test_ct_taint_fixy O2)
 ct_taint_test(test_ct_taint_fixy O3)
-ct_code_flags_tests(ct_dudect test_ct_taint_fixy_O2 test_ct_taint_fixy_O3)
+ct_code_flags_tests(ct_dudect test_ct_taint_fixy_O2 test_ct_taint_fixy_O3 ${CRUCIBLE_CT_CALL_TESTS})

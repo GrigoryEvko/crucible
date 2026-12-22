@@ -102,9 +102,16 @@ constexpr void sip_absorb_(SipState& state, std::uint64_t block) noexcept {
 // The tag of the elements of a message, each element one byte, under the
 // key.  Each 8 elements are one little-endian word, and the last block
 // holds the tail and, in its top byte, the length modulo 256.
+//
+// Each round can run backward.  So the state after the last round and the
+// message give the key, and the compiler keeps the words of the state in
+// registers.  The attribute zero_call_used_regs clears each call-used register
+// that the body writes, before the return.  When GCC inlines the body, the
+// words stay in the registers of the caller, and the attribute of the caller
+// clears them, as the attribute of each door of fixy/SipHash.h does.
 template <class Message>
-[[nodiscard]] constexpr SipTag sip_hash_of_(SipKeyBytes const& key, Message const& message,
-                                            std::size_t length) noexcept {
+[[gnu::zero_call_used_regs("used")]] [[nodiscard]] constexpr SipTag
+sip_hash_of_(SipKeyBytes const& key, Message const& message, std::size_t length) noexcept {
     std::uint64_t key_low = 0;
     std::uint64_t key_high = 0;
     std::size_t at = 0;
@@ -147,13 +154,11 @@ template <class Message>
     zeroize_bytes(key_high);
     zeroize_bytes(state);
 
-    return build_fixed_array<std::byte, SipTag::size()>([out](auto run) noexcept {
-        int shift = 0;
-        for (std::byte& byte : run) {
-            byte = static_cast<std::byte>(static_cast<std::uint8_t>(out >> shift));
-            shift += 8;
-        }
-    });
+    // The tag is the little-endian word, which is the byte order of each
+    // target (foundation/Platform.h).  The cast keeps the tag in a register.  A
+    // build of the tag byte by byte leaves a copy of it in this frame, and the
+    // tag that a check computes is a secret of the caller.
+    return __builtin_bit_cast(SipTag, out);
 }
 
 }  // namespace detail

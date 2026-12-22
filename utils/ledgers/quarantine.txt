@@ -422,7 +422,13 @@ test/cntp_neg/ | region | 1 | PROBE[swap-resource-holds] | -
 test/cog_neg/ | opted-out | 1 | PROBE[forges-object-bytes] | -
 test/cog_neg/ | region | 1 | PROBE[forges-object-bytes] | -
 test/ct/ | opted-out | 8 | ABI[client-request-valgrind] | -
+test/ct/ | opted-out | 2 | MEASURE[forms-leave-a-key] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
+test/ct/ | opted-out | 4 | MEASURE[isolated-call] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
+test/ct/ | opted-out | 3 | PROBE[form-result-in-place] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
 test/ct/ | region | 1 | ABI[client-request-valgrind] | -
+test/ct/ | region | 1 | MEASURE[forms-leave-a-key] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
+test/ct/ | region | 1 | MEASURE[isolated-call] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
+test/ct/ | region | 1 | PROBE[form-result-in-place] | A test of test/ct runs a door on a stack of its own, reads the registers after the return and plants a key there as a control. Only assembly over raw addresses and an object that the test builds in place do that.
 test/dag_neg/ | opted-out | 1 | PROBE[main] | -
 test/dag_neg/ | opted-out | 1 | PROBE[raw-pointer-typed] | -
 test/dag_neg/ | opted-out | 1 | PROBE[reads-typed-result] | -

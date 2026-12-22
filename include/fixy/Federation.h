@@ -204,9 +204,12 @@ using HandshakeMessage = ::foundation::core::FixedArray<std::byte, handshake_mes
 }
 
 // The handshake of a peer of Org, tagged under the key that the peer
-// shares with the local organization.  The key comes back beside it.
+// shares with the local organization.  The key comes back beside it.  The
+// moves of the Secret load the key into registers, and the door clears them
+// before it returns, as the doors of fixy/SipHash.h do.
 template <typename Org>
     requires FederationOrgTag<Org>
+[[gnu::noinline, gnu::zero_call_used_regs("used")]]
 [[nodiscard]] constexpr ::fixy::Record<Secret<::foundation::core::SipKeyBytes>, FederationHandshake>
 sign_handshake(Secret<::foundation::core::SipKeyBytes>&& key, PeerKeyFingerprint peer_key_fingerprint,
                Nonce nonce) noexcept {
@@ -345,10 +348,12 @@ class foundation::permissions::FederationAdmission final
 public:
     // The admission of Org, under a key that the local organization
     // shares with its peers of Org.  The admission holds no token of the
-    // local cipher.  Each admittance takes one and gives it back.
+    // local cipher.  Each admittance takes one and gives it back.  The mint
+    // clears the registers that held the key before it returns, as the doors
+    // of fixy/SipHash.h do.
     template <typename Policy, typename Ctx>
         requires ::fixy::federation::CtxFitsFederationAdmission<Ctx, Org, Policy>
-    [[nodiscard]] static constexpr FederationAdmission
+    [[gnu::noinline, gnu::zero_call_used_regs("used")]] [[nodiscard]] static constexpr FederationAdmission
     mint_federation_admission(Ctx const&, ::fixy::Secret<::foundation::core::SipKeyBytes>&& key) noexcept {
         return FederationAdmission{std::move(key)};
     }
@@ -384,7 +389,10 @@ private:
     // The checks of the public fields and of the window come first, and
     // they record nothing.  The window records the nonce only after the
     // tag verifies.  The check depends on Org alone, so each brand of a
-    // peer token shares one copy of it.
+    // peer token shares one copy of it.  The moves of the admission key load
+    // it into registers, and the check clears them before it returns, as the
+    // doors of fixy/SipHash.h do.
+    [[gnu::noinline, gnu::zero_call_used_regs("used")]]
     [[nodiscard]] constexpr ::fixy::Result<::fixy::Unit, ::fixy::federation::AdmittanceError>
     verify_federation_handshake_(::fixy::federation::FederationHandshake const& handshake) noexcept {
         using ::fixy::federation::AdmittanceError;
