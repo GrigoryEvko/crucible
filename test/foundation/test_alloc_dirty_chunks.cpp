@@ -66,9 +66,7 @@ inline constexpr os::NumaNodeId kNodeOne{core::Index<os::kMaxNumaNodes>{core::St
 // The start of the next chunk of the source for the heap.
 [[nodiscard]] alloc::OwnedChunk start_next_chunk(alloc::ChunkSource& source, alloc::HeapId heap) noexcept {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("the window of the test holds a chunk");
-    source.commit_extent_of(claim.chunk()).expect("the kernel commits the extent of the test");
-    return source.start_chunk(std::move(claim), alloc::owner_entry_of(heap))
-        .expect("the kernel commits the record of the chunk");
+    return source.start_chunk(std::move(claim), alloc::owner_entry_of(heap));
 }
 
 [[nodiscard]] alloc::AddressWord inside_of(alloc::ChunkSource const& source, alloc::ChunkIndex chunk) noexcept {
@@ -81,8 +79,7 @@ void release_needs_each_slot_free(TestRunnerCtx const& test) {
     alloc::OwnedChunk const owned = start_next_chunk(source, heap);
     alloc::ChunkBuilt const chunk_built = alloc::ChunkVoucher::chunk_of(owned);
     alloc::SizeClass const size_class = alloc::SizeClass::constant<3>();
-    auto const slab = source.slab_view().at(
-        source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}).expect("the kernel commits the slab"));
+    auto const slab = source.slab_view().at(source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}));
     slab->set_size_class(size_class);
     std::uint32_t const slots = alloc::slab_slots(size_class);
     slab->set_free_count(alloc::SlabSlotCount{core::wrapping_narrow<std::uint16_t>(slots - 1)});
@@ -107,10 +104,8 @@ void release_needs_each_slot_free(TestRunnerCtx const& test) {
 void unit_with_no_class_counts_free(TestRunnerCtx const& test) {
     alloc::ChunkSource source{reserve_test_window()};
     alloc::OwnedChunk const owned = start_next_chunk(source, alloc::HeapId{3});
-    auto const unnamed = source.slab_view().at(
-        source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}).expect("the kernel commits the slab"));
-    auto const named = source.slab_view().at(
-        source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<1>{}}).expect("the kernel commits the slab"));
+    auto const unnamed = source.slab_view().at(source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<0>{}}));
+    auto const named = source.slab_view().at(source.start_slab(owned, alloc::UnitIndex{core::StaticIndex<1>{}}));
     CRUCIBLE_TEST_ASSERT(test, unnamed->size_class().is_none() && unnamed->free_count().raw() == 0);
     alloc::SizeClass const size_class = alloc::SizeClass::constant<5>();
     std::uint32_t const slots = alloc::slab_slots(size_class);
@@ -144,7 +139,7 @@ void take_starts_a_new_life(TestRunnerCtx const& test) {
     alloc::UnitIndex const unit{core::StaticIndex<2>{}};
     alloc::OwnedChunk const owned = start_next_chunk(source, old_heap);
     alloc::ChunkBuilt const chunk_built = alloc::ChunkVoucher::chunk_of(owned);
-    static_cast<void>(source.start_slab(owned, unit).expect("the kernel commits the slab"));
+    static_cast<void>(source.start_slab(owned, unit));
     alloc::CheckedBuilt<alloc::ChunkMeta, alloc::ChunkRecordTag> const old_life =
         source.chunk_view().checked(chunk_built);
     source.release_chunk(owned, kNodeZero).expect("a fresh slab holds each slot free");
@@ -160,7 +155,8 @@ void take_starts_a_new_life(TestRunnerCtx const& test) {
     alloc::AddressWord const inside = inside_of(source, owned.chunk());
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), new_heap).is_some());
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), old_heap).is_none());
-    CRUCIBLE_TEST_ASSERT(test, source.start_slab(taken, unit).is_ok());
+    alloc::SlabBuilt const again = source.start_slab(taken, unit);
+    CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::chunk_of(again) == chunk_built);
     CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(new_heap)).is_none());
     pass(test, "  take_starts_a_new_life: PASSED\n");
 }

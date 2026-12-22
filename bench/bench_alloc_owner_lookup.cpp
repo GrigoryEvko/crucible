@@ -306,7 +306,7 @@ struct BaseRows {
 // claim gives the chunks in the order of their index, past each guard.
 [[nodiscard]] alloc::OwnedChunk start_next_chunk(alloc::ChunkSource& source, alloc::ChunkOwner owner) noexcept {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("the window holds the chunks of the bench");
-    return source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk");
+    return source.start_chunk(std::move(claim), owner);
 }
 
 [[nodiscard]] BaseRows build_base_rows() noexcept {

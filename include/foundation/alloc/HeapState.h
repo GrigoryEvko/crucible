@@ -103,7 +103,10 @@
 //   bitmap words with tzcnt and blsr, then from the next one, then from a
 //   fresh slab.  A fresh slab comes from the empty slabs of its slab kind,
 //   then from the next unit of the chunk of small slabs of the heap, or from
-//   a chunk of the window.  The flush of a full bin gives back its older
+//   a chunk of the window.  A refusal of a chunk after the first block ends
+//   the refill early, and the bin holds the blocks that it got.  A refusal
+//   before the first block is the refusal of the allocation
+//   (foundation/alloc/TakeRefusal.h).  The flush of a full bin gives back its older
 //   half, so the hot top of the stack stays.  It takes the blocks one slab
 //   at a time and writes each word of a bitmap, the summary and the free
 //   count of a slab one time (the give-back of a run of Flush.cpp).  It ends
@@ -444,27 +447,25 @@ struct RemoteDoor;
 [[nodiscard, gnu::cold]] EnvelopeView envelope_view_() noexcept;
 [[gnu::cold]] void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept;
 
-// The doors of the window of a claimed heap for the cold bodies of the refill
-// and the census.  src/foundation/alloc/Root.cpp holds each body, which reads
-// the chunk source of the host window in the root through the proof read of
-// foundation/core/Immortal.h.  No fast path calls one.
-//   claim_window_chunk_(claimed)     a chunk of the window for the claimed
-//                                    heap: claimed, its extent committed, and
-//                                    started, so its record is built and its
-//                                    record and its entry name the owner of
-//                                    the heap.  A full window or a refusal of
-//                                    the kernel ends the process
-//   start_window_slab_(claimed, chunk, unit)
-//                                    the record of a unit of a chunk of the
-//                                    heap, built in zero bytes and marked
-//                                    built.  A refusal of the kernel ends the
-//                                    process
-//   claimed_window_chunks_(claimed)  the chunks below the claim index of the
-//                                    window
-[[nodiscard, gnu::cold]] OwnedChunk claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
-[[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
-                                                      UnitIndex unit) noexcept;
+// The chunks below the claim index of the window of a claimed heap, for the
+// census.  src/foundation/alloc/Root.cpp holds the body, which reads the chunk
+// source of the host window in the root through the proof read of
+// foundation/core/Immortal.h.  No fast path calls it.  The two doors of the
+// window for the refill are in foundation/alloc/Root.h.
 [[nodiscard, gnu::cold]] ::foundation::core::ElementCount claimed_window_chunks_(ClaimedHeap const& claimed) noexcept;
+
+// The cold bodies of the refill that a refusal can end (the fast paths):
+// src/foundation/alloc/Refill.cpp defines it.  A refusal has the type
+// TakeRefusal of the door layer, so this header declares none of them.
+struct RefillDoor;
+
+// What an allocation does when the allocator refuses the block (the fast
+// paths): end the process with the text of the refusal, or give the address
+// 0, which no block has.
+enum class RefusedBlock : std::uint8_t {
+    ends_process,
+    gives_null,
+};
 
 // The first word of the stack of each class in the bin stacks, and the count
 // of the words of each stack before it, at the index of the class.  Index 0
@@ -655,6 +656,7 @@ private:
     friend class detail::AmbientBlockDoor;
     friend class detail::RawHeapDoor;
     friend struct detail::GiveBackDoor;
+    friend struct detail::RefillDoor;
     friend struct detail::RemoteDoor;
 
     // The raw doors (the raw doors): the allocation of a raw word, its erased
@@ -668,12 +670,19 @@ private:
     // One block of a class with a slab, from the bin of the class (the fast
     // paths).  Complexity: O(1), seven instructions with a constant class.  An
     // empty bin takes the cold refill.  The type of the class proves its row,
-    // so the subscript needs no check.
+    // so the subscript needs no check.  Refused names what a refusal of the
+    // refill does.  It chooses the refill that the cold branch calls, and it
+    // changes no other instruction.
+    template <detail::RefusedBlock Refused = detail::RefusedBlock::ends_process>
     [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
         Bin& bin = bins_[size_class.row().raw()];
         detail::BinHead const head = bin.head;
         if (head.word() >= bin.empty_end) [[unlikely]] {
-            return refill_(size_class);
+            if constexpr (Refused == detail::RefusedBlock::ends_process) {
+                return refill_(size_class);
+            } else {
+                return try_refill_(size_class);
+            }
         }
         bin.head = head.advanced(sizeof(AddressWord));
         return *__builtin_bit_cast(AddressWord*, head.address());
@@ -861,8 +870,11 @@ private:
 
     // The cold body of an empty bin: claims a heap for the sentinel, or
     // takes half a bin from the slabs of the class (Refill.cpp).  The bin is
-    // empty, so the refill clears its mark.
+    // empty, so the refill clears its mark.  A refusal of the root, of the
+    // heap table or of a chunk ends the process in refill_, and gives the
+    // address 0 in try_refill_.
     [[nodiscard, gnu::cold, gnu::noinline]] AddressWord refill_(SizeClass size_class) noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_refill_(SizeClass size_class) noexcept;
 
     // The body of a full bin: claims a heap for the sentinel, or gives back
     // the older half of the bin and pushes the block (Flush.cpp).  The mark
@@ -889,15 +901,6 @@ private:
         return ClaimedHeap{self_};
     }
 
-    // A slab of the class with each slot free, in the partial heap of the
-    // class: an empty slab of its kind, or a fresh one (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept;
-
-    // The next unit of the chunk of small slabs as a fresh slab, and a fresh
-    // medium slab of a whole chunk (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_small_unit_(ClaimedHeap const& claimed) noexcept;
-    [[nodiscard]] SlabBuilt start_medium_chunk_(ClaimedHeap const& claimed) noexcept;
-
     // Gives the count blocks of the class from first back to their slabs or
     // to their chunks of large runs, with the checks that the erased mark of
     // the bin names, and uses the words of the run as scratch (the give-back
@@ -912,15 +915,6 @@ private:
         return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
                                                           : detail::BlockChecks::each_slab;
     }
-
-    // One run of a class of the large runs: the lowest run of its units in
-    // the lowest chunk of large runs that holds one, or in a fresh chunk
-    // (Refill.cpp, the large runs).
-    [[nodiscard]] AddressWord take_run_(ClaimedHeap const& claimed, SizeClass size_class) noexcept;
-
-    // A fresh chunk of large runs with each unit free, in the slab heap of
-    // the runs of 32 units, as the record of its unit 0 (Refill.cpp).
-    [[nodiscard]] SlabBuilt start_large_chunk_(ClaimedHeap const& claimed) noexcept;
 
     // Moves the chunk of the record of its unit 0 from the slab heap of the
     // longest free run of the map before to the one of the map after.  A
@@ -1032,8 +1026,11 @@ namespace detail {
 // The claim of the cold paths of the engine: the refill, the flush and the
 // post of a thread on the sentinel claim its heap and run the call again on
 // it.  Each door that reaches those paths holds the allocation capability at
-// its own call site.  src/foundation/alloc/Root.cpp holds the body (the life
-// of a heap of foundation/alloc/Root.h).
+// its own call site.  A refusal of the root or of the heap ends the process:
+// a release has no way to give an error.  An allocation that can fail claims
+// through try_claim_calling_heap_ of foundation/alloc/Root.h.
+// src/foundation/alloc/Root.cpp holds the body (the life of a heap of
+// foundation/alloc/Root.h).
 [[nodiscard, gnu::cold, gnu::noinline]] HeapState& claim_calling_heap_() noexcept;
 
 // The repair after a fork (the repair after a fork of

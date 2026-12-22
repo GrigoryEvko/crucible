@@ -11,6 +11,7 @@
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -69,6 +70,8 @@ struct WindowRecordDoor {
     [[nodiscard]] static core::FixedText<kWindowDiagnosticBytes>& text_of(WindowDiagnostic& diagnostic) noexcept {
         return diagnostic.text_;
     }
+
+    static void set_refusal(WindowDiagnostic& diagnostic, os::Errno refusal) noexcept { diagnostic.refusal_ = refusal; }
 };
 
 }  // namespace detail
@@ -144,6 +147,7 @@ using Rung = core::Index<kRungCount>;
 // window).  A text past the capacity keeps its first characters.
 CRUCIBLE_COLD void write_full_window(WindowDiagnostic& diagnostic, os::Errno refusal) noexcept {
     Rung const first{core::index<kFirstRung>()};
+    detail::WindowRecordDoor::set_refusal(diagnostic, refusal);
     static_cast<void>(core::format(detail::WindowRecordDoor::text_of(diagnostic),
                                    "foundation: the window door got no window of the allocator. The page source "
                                    "refused each size of the ladder from {} GiB to 1 GiB of address space, the last "
@@ -190,18 +194,32 @@ ChunkSource::ChunkSource(Window&& window) noexcept
       chunk_records_{window_.region_, chunk_records_place(window_.record_, window_.layout_)},
       slab_records_{window_.region_, slab_records_place(window_.record_, window_.layout_)} {}
 
-core::Option<ClaimedChunk> ChunkSource::claim_chunk() noexcept {
+core::Result<ClaimedChunk, TakeRefusal> ChunkSource::claim_chunk() noexcept {
     std::uint64_t const count = window_.record_.chunk_count();
     std::uint32_t seen = next_chunk_.load_acquire();
     for (;;) {
         std::uint32_t chunk = seen;
         if (is_guard_chunk(ChunkIndex{chunk})) ++chunk;
-        if (chunk >= count) return core::none;
+        if (chunk >= count) return core::err(TakeRefusal{TakePart::window_full, os::Errno::enomem});
+        CRUCIBLE_TRY(_, commit_chunk_(ChunkIndex{chunk}));
         core::Result<core::Unit, core::CasRefusal<std::uint32_t>> const moved =
             next_chunk_.cas_acq_rel(seen, chunk + 1);
-        if (moved.is_ok()) return core::Option<ClaimedChunk>::some(mint_claimed_(ChunkIndex{chunk}));
+        if (moved.is_ok()) return mint_claimed_(ChunkIndex{chunk});
         seen = moved.err().expect("a refused compare-and-swap holds the word that it read").observed;
     }
+}
+
+core::Result<core::Unit, TakeRefusal> ChunkSource::commit_chunk_(ChunkIndex chunk) noexcept {
+    auto const refused_memory = [](os::Errno error) noexcept { return TakeRefusal{TakePart::chunk_memory, error}; };
+    auto const refused_records = [](os::Errno error) noexcept { return TakeRefusal{TakePart::chunk_records, error}; };
+    CRUCIBLE_TRY(extent, commit_extent_of(chunk).map_err(refused_memory));
+    static_cast<void>(extent);
+    CRUCIBLE_TRY(record, chunk_records_.commit_through(RecordIndex{chunk.raw()}).map_err(refused_records));
+    static_cast<void>(record);
+    // The records of the units of the chunk lie side by side, so the commit
+    // up to the last one commits each of them.
+    RecordIndex const last_unit{chunk.raw() * kUnitsPerChunk + (kUnitsPerChunk - 1)};
+    return slab_records_.commit_through(last_unit).map_err(refused_records);
 }
 
 namespace {
@@ -331,14 +349,14 @@ core::Option<os::CommittedRange> ChunkSource::committed_extent_of_(ChunkIndex ch
                []() noexcept { return core::Option<os::CommittedRange>{core::none}; });
 }
 
-core::Result<OwnedChunk, os::Errno> ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept {
+OwnedChunk ChunkSource::start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept {
     // The claim is linear and this door ends it, so each chunk has one start,
     // and its record is built one time (the voucher of
     // foundation/alloc/Metadata.h).
     ChunkIndex const chunk = claimed.chunk();
     ::foundation::linear::drop(std::move(claimed));
     CRUCIBLE_FATAL_INVARIANT(owner != ChunkOwner::none && owner != ChunkOwner::span);
-    CRUCIBLE_TRY(chunk_built, chunk_records_.build(RecordIndex{chunk.raw()}));
+    ChunkBuilt const chunk_built = chunk_records_.build(RecordIndex{chunk.raw()});
     ChunkView const view = chunk_records_.view();
     view.at(chunk_built)->set_owner(owner);
     // The first life of the chunk starts, and the owner heap keeps the chunk
@@ -361,14 +379,14 @@ void ChunkSource::set_owner(OwnedChunk chunk, ChunkOwner owner) noexcept {
     window_.write_owner_(chunk.chunk(), owner);
 }
 
-core::Result<SlabBuilt, os::Errno> ChunkSource::start_slab(OwnedChunk chunk, UnitIndex unit) noexcept {
+SlabBuilt ChunkSource::start_slab(OwnedChunk chunk, UnitIndex unit) noexcept {
     auto const meta = chunk_records_.view().at(ChunkVoucher::chunk_of(chunk));
     // A second start of one unit ends the process here, so the record of a
     // unit is built one time in each life of its chunk (the voucher of
     // foundation/alloc/Metadata.h).
     CRUCIBLE_FATAL_INVARIANT(((static_cast<std::uint32_t>(meta->built_units()) >> unit.raw()) & 1U) == 0);
     std::uint32_t const index = chunk.chunk().raw() * kUnitsPerChunk + core::wrapping_narrow<std::uint32_t>(unit.raw());
-    CRUCIBLE_TRY(built, slab_records_.build(RecordIndex{index}));
+    SlabBuilt const built = slab_records_.build(RecordIndex{index});
     mark_built_(*meta, unit);
     return built;
 }

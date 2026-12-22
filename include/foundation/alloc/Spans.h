@@ -189,6 +189,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Bits.h>
@@ -820,10 +821,13 @@ namespace detail {
 // The address of a span of the source of the process, on the node of the
 // calling thread, for an owner that keeps no record of it, and the give of
 // such a span by its address (the unit table).  Only the door of the ambient
-// blocks calls the two (foundation/alloc/AmbientBlock.h).  The bytes are above
-// zero.  src/foundation/alloc/Spans.cpp holds the bodies.
-[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, AllocError>
+// blocks calls them (foundation/alloc/AmbientBlock.h).  The bytes are the
+// rounded bytes of a layout.  take_block_span_ gives the refusal of the root
+// or of the source, and try_take_block_span_ gives the address 0 in its place.
+// src/foundation/alloc/Spans.cpp holds the bodies.
+[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
 take_block_span_(::foundation::core::ByteCount bytes) noexcept;
+[[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_take_block_span_(::foundation::core::ByteCount bytes) noexcept;
 [[gnu::cold, gnu::noinline]] void give_block_span_(AddressWord first, ::foundation::core::ByteCount bytes) noexcept;
 
 }  // namespace detail

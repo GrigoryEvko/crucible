@@ -88,11 +88,9 @@ struct Records {
         for (ChunkSlot const slot : core::IndexRange<kChunks>{}) {
             alloc::ClaimedChunk claim = source.claim_chunk().expect("a window of 1 GiB holds 16 chunks");
             alloc::OwnedChunk const owned =
-                source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}))
-                    .expect("the kernel commits the records of the test");
+                source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}));
             for (alloc::UnitIndex const unit : core::IndexRange<alloc::kUnitsPerChunk>{}) {
-                alloc::SlabBuilt const built =
-                    source.start_slab(owned, unit).expect("the kernel commits the records of the test");
+                alloc::SlabBuilt const built = source.start_slab(owned, unit);
                 links.set(slot_of(slot.raw() * alloc::kUnitsPerChunk + unit.raw()), alloc::SlabLink{built});
             }
         }

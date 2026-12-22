@@ -205,7 +205,7 @@ void new_map_reads_no_owner(TestRunnerCtx const& test) {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
     alloc::ChunkIndex const first = claim.chunk();
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{9});
-    static_cast<void>(source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk"));
+    static_cast<void>(source.start_chunk(std::move(claim), owner));
     std::uint64_t const last_byte = static_cast<std::uint64_t>(record.address_of(first)) + alloc::kChunkBytes - 1;
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(first)) == owner);
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(alloc::AddressWord{last_byte}) == owner);
@@ -236,7 +236,7 @@ void tagged_address_reads_its_chunk(TestRunnerCtx const& test) {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
     alloc::ChunkIndex const chunk = claim.chunk();
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{5});
-    static_cast<void>(source.start_chunk(std::move(claim), owner).expect("the kernel commits the record of the chunk"));
+    static_cast<void>(source.start_chunk(std::move(claim), owner));
     std::uint64_t const address = static_cast<std::uint64_t>(record.address_of(chunk)) + 4096;
     alloc::AddressWord const tagged{address | (std::uint64_t{0x5A} << 56)};
     CRUCIBLE_TEST_ASSERT(test, alloc::strip_tag(alloc::AddressWord{address}) == alloc::AddressWord{address});
@@ -271,20 +271,22 @@ void records_inside_the_region(TestRunnerCtx const& test) {
     // claim is the chunk 0, and the last is the chunk before the guard of the
     // last extent.  Each claim goes to its start.
     alloc::OwnedChunk const first_owned =
-        source.start_chunk(source.claim_chunk().expect("a new window holds a chunk"), owner)
-            .expect("a commit of the step of the record");
+        source.start_chunk(source.claim_chunk().expect("a new window holds a chunk"), owner);
     alloc::OwnedChunk last_owned = first_owned;
-    for (;;) {
-        ::foundation::core::Option<alloc::ClaimedChunk> claimed = source.claim_chunk();
-        if (claimed.is_none()) break;
-        last_owned = source.start_chunk(std::move(claimed).expect("the test above found a claim"), owner)
-                         .expect("a commit of the step of the record");
-    }
+    // Starts the next chunk as last_owned.  False when the window has none.
+    auto const take_one = [&source, &last_owned, &owner]() noexcept -> bool {
+        return source.claim_chunk().match(
+            [&source, &last_owned, &owner](alloc::ClaimedChunk claim) noexcept {
+                last_owned = source.start_chunk(std::move(claim), owner);
+                return true;
+            },
+            [](alloc::TakeRefusal) noexcept { return false; });
+    };
+    while (take_one()) {}
     CRUCIBLE_TEST_ASSERT(test, first_owned.chunk() == first && last_owned.chunk().raw() + 1 == last.raw());
     auto const first_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(first_owned));
     auto const last_meta = source.chunk_view().at(alloc::ChunkVoucher::chunk_of(last_owned));
-    auto const last_slab =
-        source.slab_view().at(source.start_slab(last_owned, last_unit).expect("a commit of the step of the record"));
+    auto const last_slab = source.slab_view().at(source.start_slab(last_owned, last_unit));
     CRUCIBLE_TEST_ASSERT(test, first_meta->owner() == owner && first_meta->placement() == alloc::PlacementId{0});
     CRUCIBLE_TEST_ASSERT(test, last_meta->state().is_in<alloc::ChunkOwned>());
     CRUCIBLE_TEST_ASSERT(test, last_meta->source_word() == alloc::SourceWord{});
@@ -319,14 +321,14 @@ void mappings_follow_extents(TestRunnerCtx const& test) {
     std::size_t taken = 0;
     std::uint32_t extents = 0;
     while (taken < kChunks) {
-        // The claims skip each guard chunk.
+        // The claims skip each guard chunk, and the claim of the first chunk
+        // of an extent commits the extent.
         alloc::ClaimedChunk claim = source.claim_chunk().expect("the window holds the chunks of the test");
         alloc::ChunkIndex const chunk = claim.chunk();
-        if (!source.is_extent_committed(chunk)) ++extents;
-        CRUCIBLE_TEST_ASSERT(test, source.commit_extent_of(chunk).is_ok());
-        alloc::OwnedChunk const owned = source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}))
-                                            .expect("the kernel commits the record of the chunk");
-        CRUCIBLE_TEST_ASSERT(test, source.start_slab(owned, first_unit).is_ok());
+        if (chunk.raw() % alloc::kChunksPerExtent == 0) ++extents;
+        CRUCIBLE_TEST_ASSERT(test, source.is_extent_committed(chunk));
+        alloc::OwnedChunk const owned = source.start_chunk(std::move(claim), alloc::owner_entry_of(alloc::HeapId{1}));
+        static_cast<void>(source.start_slab(owned, first_unit));
         ++taken;
         if (taken == 1) after_first = count_window_mappings(test, record);
         if (taken == alloc::kChunksPerExtent - 1) {

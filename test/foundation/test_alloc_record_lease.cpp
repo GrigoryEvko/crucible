@@ -85,8 +85,9 @@ constexpr std::size_t kLives = 2000;
 }
 
 [[nodiscard]] SampleBuilt build_at(Table const& table, std::size_t index) noexcept {
-    return table.build(alloc::RecordIndex{core::wrapping_narrow<std::uint32_t>(index)})
-        .expect("the build of a record of the test");
+    alloc::RecordIndex const record{core::wrapping_narrow<std::uint32_t>(index)};
+    table.commit_through(record).expect("the host commits a record of the test");
+    return table.build(record);
 }
 
 // The key of the mint, the park and the resume of a lease.  It holds the one

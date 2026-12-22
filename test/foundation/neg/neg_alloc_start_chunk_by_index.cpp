@@ -22,5 +22,6 @@ int main() {
     alloc::WindowDiagnostic diagnostic{};
     alloc::ChunkSource source{
         alloc::reserve_window(os::ReserveCap{std::size_t{1} << 30}, core::to(diagnostic)).expect("a window of 1 GiB")};
-    return source.start_chunk(alloc::ChunkIndex{0}, alloc::owner_entry_of(alloc::HeapId{1})).is_ok() ? 1 : 0;
+    alloc::OwnedChunk const started = source.start_chunk(alloc::ChunkIndex{0}, alloc::owner_entry_of(alloc::HeapId{1}));
+    return started.chunk() == alloc::ChunkIndex{0} ? 1 : 0;
 }

@@ -23,8 +23,9 @@
 //   source.chunk_view(), source.slab_view()
 //                                    the views of the two record tables
 //   source.claim_chunk()             the next chunk that no thread claimed,
-//                                    as a linear ClaimedChunk, or none past
-//                                    the last chunk
+//                                    committed with its records, as a linear
+//                                    ClaimedChunk, or the TakeRefusal of a
+//                                    full window or of a refused commit
 //   source.claimed_chunks()          the chunks below the claim index
 //   source.commit_extent_of(chunk)   commits the extent of the chunk, one
 //                                    time (the commits)
@@ -89,7 +90,9 @@
 //   the ladder, the door gives WindowFull::no_address_space, and it writes
 //   the remedy into the WindowDiagnostic of the caller: the sizes that the
 //   page source refused, the name of the error of the last refusal, and the
-//   limits of the process to raise.  The Result holds only the small kind,
+//   limits of the process to raise.  The diagnostic also gives that error as
+//   refusal(), for a caller that writes its own text, such as the root.  The
+//   Result holds only the small kind,
 //   so the error never allocates, and the caller keeps expect and
 //   CRUCIBLE_TRY.  Each call empties the diagnostic first, so a call that
 //   succeeds leaves it empty, and no text stays in a state of the thread.
@@ -109,6 +112,12 @@
 //                     record, in whole steps of kMetadataStepBytes, adjacent
 //                     to the last commit of the section (the commit of
 //                     foundation/alloc/RecordTable.h)
+//   claim_chunk commits the extent of a chunk, its record and the records of
+//   its units, and only then moves the claim index past the chunk.  So a
+//   refused commit takes no chunk: the chunk stays the next one of the
+//   window, and the next claim commits it again.  No later step of the chunk
+//   can be refused, so start_chunk and start_slab give no error.
+//
 //   A record starts in zero bytes: start_chunk builds the record of a chunk
 //   and start_slab the record of a unit over those bytes, and the views read
 //   them through their Builts.  start_chunk takes the linear claim of its
@@ -122,7 +131,9 @@
 //   a commit changes is an atomic word of the ChunkSource, and no step takes a
 //   lock.  A claim moves the claim index past the next chunk that is not a
 //   guard with one compare-and-swap, so each chunk has one claim, and a claim
-//   past the last chunk gives none.  An extent commits with one mprotect.
+//   past the last chunk gives window_full.  Two threads can commit one chunk
+//   at the same time, and the one that loses the compare-and-swap goes on to
+//   the next chunk.  An extent commits with one mprotect.
 //   The word of the extent names its state (the claim of an extent below):
 //   the one thread whose compare-and-swap claims the word commits, keeps the
 //   CommittedRange of that commit in the slot of the extent, and then stores
@@ -235,6 +246,7 @@
 #include <foundation/alloc/Purge.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
@@ -301,10 +313,15 @@ public:
     ::foundation::core::TextView
     text() const&& = delete("the text of a temporary diagnostic points into an object that the full expression ends");
 
+    // The error of the last refusal of the page source: enomem before the
+    // first refusal.
+    [[nodiscard]] ::foundation::os::Errno refusal() const noexcept { return refusal_; }
+
 private:
     friend struct detail::WindowRecordDoor;
 
     ::foundation::core::FixedText<kWindowDiagnosticBytes> text_{};
+    ::foundation::os::Errno refusal_ = ::foundation::os::Errno::enomem;
 };
 
 class ChunkSource;
@@ -371,16 +388,15 @@ private:
 // The source states owns_its_storage{} of foundation/core/Owner.h.  It takes
 // no pointer and no borrow of a caller, and each member keeps each page of
 // the window and each record until the end of the source:
-//   claim_chunk              moves the claim index, one word
+//   claim_chunk              gives pages read and write access, and moves
+//                            the claim index, one word
 //   commit_extent_of         gives pages read and write access, and keeps
 //                            the range of one extent in its slot
-//   start_chunk              gives pages read and write access, builds the
-//                            record of one chunk, and writes one entry of
-//                            the chunk map.  It moves and ends nothing, so a
-//                            read of the map can see a different entry and
-//                            never ended memory
-//   start_slab               gives pages read and write access and builds
-//                            the record of one unit
+//   start_chunk              builds the record of one chunk, and writes one
+//                            entry of the chunk map.  It moves and ends
+//                            nothing, so a read of the map can see a
+//                            different entry and never ended memory
+//   start_slab               builds the record of one unit
 //   set_owner                writes the owner of one built record and one
 //                            entry of the chunk map
 //   release_chunk, take_dirty_chunk
@@ -420,10 +436,14 @@ public:
     [[nodiscard]] SlabView slab_view() const noexcept { return slab_records_.view(); }
 
     // The next chunk that no claim took, past each guard chunk, as a linear
-    // ClaimedChunk for its start, or none when each chunk of the window has a
-    // claim (the chunk source).  Complexity: O(1) compare-and-swap steps for
-    // each thread that claims at the same time.
-    [[nodiscard]] ::foundation::core::Option<ClaimedChunk> claim_chunk() noexcept;
+    // ClaimedChunk for its start (the chunk source).  The door commits the
+    // extent of the chunk, the record of the chunk and the records of its
+    // units, and then claims the chunk (the commits).  The refusal is
+    // window_full when each chunk of the window has a claim, and chunk_memory
+    // or chunk_records with the error of the kernel when it refused a commit.
+    // A refusal claims nothing.  Complexity: O(1) compare-and-swap steps for
+    // each thread that claims at the same time, and the commits.
+    [[nodiscard]] ::foundation::core::Result<ClaimedChunk, TakeRefusal> claim_chunk() noexcept;
 
     // The count of the chunks below the claim index: each chunk that a claim
     // took is below it, with the guard chunks between them.  One acquire
@@ -452,26 +472,20 @@ public:
     commit_extent_of(ChunkIndex chunk) noexcept;
 
     // Takes the claim of a chunk and builds the record of the chunk in zero
-    // bytes, after the commit of its step.  Then it writes the owner and the
+    // bytes, which the claim committed.  Then it writes the owner and the
     // state owned into the record, writes the owner into the entry of the
     // chunk in the map, and gives the OwnedChunk (the commits).  The owner
     // names a heap.  The claim is linear and the door ends it, so each chunk
-    // has one start, also on a refused commit.  The error is the refusal of a
-    // commit, such as enomem under strict overcommit.  Complexity: one record
-    // and one mprotect for each step that the commit adds.
-    [[nodiscard]] ::foundation::core::Result<OwnedChunk, ::foundation::os::Errno>
-    start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept;
+    // has one start.  Complexity: one record.
+    [[nodiscard]] OwnedChunk start_chunk(ClaimedChunk claimed, ChunkOwner owner) noexcept;
 
-    // Builds the record of a unit of an owned chunk in zero bytes, after the
-    // commit of its step, sets the bit of the unit in the built units of the
-    // record of the chunk, and gives its Built (the voucher of
+    // Builds the record of a unit of an owned chunk in zero bytes, which the
+    // claim of the chunk committed, sets the bit of the unit in the built
+    // units of the record of the chunk, and gives its Built (the voucher of
     // foundation/alloc/Metadata.h).  The owner heap of the chunk calls it
     // one time for a unit, at the start of its slab: a unit whose bit is set
-    // already ends the process.  The error is the refusal of the commit.
-    // Complexity: one record and one mprotect for each step that the commit
-    // adds.
-    [[nodiscard]] ::foundation::core::Result<SlabBuilt, ::foundation::os::Errno> start_slab(OwnedChunk chunk,
-                                                                                            UnitIndex unit) noexcept;
+    // already ends the process.  Complexity: one record.
+    [[nodiscard]] SlabBuilt start_slab(OwnedChunk chunk, UnitIndex unit) noexcept;
 
     // Gives an owned chunk to another heap: writes the owner into the record
     // of the chunk and into its entry in the map (the writers of an entry).
@@ -588,6 +602,11 @@ private:
     // Stores the word of a step of this process, as a step that runs, for the
     // test door of a purge that a fork stopped (ChunkSourceTestingDoor).
     void mark_purge_running_() noexcept { purging_.store_release(purge_mark_()); }
+
+    // Commits the extent of the chunk, the record of the chunk and the records
+    // of its units, or gives the part that the kernel refused (the commits).
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
+    commit_chunk_(ChunkIndex chunk) noexcept;
 
     // The claim of a committed extent (the claim of an extent): the commit of
     // the winner, the store of committed or free, and the wake of the losers.

@@ -14,12 +14,17 @@
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/SlabHeap.h>
+#include <foundation/alloc/Spans.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Format.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Text.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/Fork.h>
 #include <foundation/os/NumaNode.h>
@@ -125,82 +130,83 @@ namespace {
                                     [](os::Errno) noexcept { return HeapNode{core::StaticIndex<0>{}}; });
 }
 
+// The refusal of a take by the part, with an error of the kernel or of the C
+// library.
+template <TakePart Part>
+struct RefusedBy final {
+    [[nodiscard]] TakeRefusal operator()(os::Errno error) const noexcept { return TakeRefusal{Part, error}; }
+};
+
+// The bytes of the page of the canary: 4 KiB, which the reservation rounds up
+// to a whole page of the host.
+constexpr core::ByteCount kCanaryBytes{std::size_t{4} << 10};
+
+// The bytes of the heap table with its two guards.
+constexpr core::ByteCount kHeapTableBytes{kHeapTableGuardBytes + kHeapTableSlotsBytes + kHeapTableGuardBytes};
+
+// The parts of the root that the host can refuse, in local owners (the
+// refused start of foundation/alloc/Root.h).  The end of an owner unmaps its
+// part.
+struct RootParts final {
+    Window window;
+    os::Reservation heap_table;
+    SpanRegistry spans;
+    os::Reservation envelope_table;
+    os::Reservation canary_page;
+};
+
+// Each part of the root, or the first one that the host refused.  The parts
+// that the call got before a refusal end with it.
+[[nodiscard]] core::Result<RootParts, TakeRefusal> reserve_root_parts() noexcept {
+    WindowDiagnostic diagnostic{};
+    CRUCIBLE_TRY(window, reserve_window(core::to(diagnostic)).map_err([&diagnostic](WindowFull) noexcept {
+        return TakeRefusal{TakePart::window, diagnostic.refusal()};
+    }));
+    CRUCIBLE_TRY(
+        heap_table,
+        os::reserve(kHeapTableBytes, os::ReserveAlignment::huge_page).map_err(RefusedBy<TakePart::heap_table>{}));
+    CRUCIBLE_TRY(
+        spans,
+        reserve_span_registry(core::ElementCount{kProcessSpanRecords}).map_err(RefusedBy<TakePart::span_registry>{}));
+    CRUCIBLE_TRY(envelope_table,
+                 os::reserve_read_write(core::ByteCount{kEnvelopeTableBytes}, os::ReserveAlignment::page)
+                     .map_err(RefusedBy<TakePart::envelope_table>{}));
+    CRUCIBLE_TRY(
+        canary_page,
+        os::reserve_read_write(kCanaryBytes, os::ReserveAlignment::page).map_err(RefusedBy<TakePart::fork_canary>{}));
+    // With no wipe, a child of a fork could read the heaps of threads that it
+    // lacks (the repair after a fork of foundation/alloc/Root.h).
+    CRUCIBLE_TRY(advised,
+                 canary_page.advise_wipe_on_fork(canary_page.whole()).map_err(RefusedBy<TakePart::fork_canary>{}));
+    static_cast<void>(advised);
+    return RootParts{std::move(window), std::move(heap_table), std::move(spans), std::move(envelope_table),
+                     std::move(canary_page)};
+}
+
 }  // namespace
 
 struct RootDoor {
     // The init of the root, on the thread that moved the state word to
-    // starting.
-    static void start(AllocRoot& root) noexcept {
-        WindowDiagnostic diagnostic{};
-        // The init publishes the host window through the Ref of its fill.  It
-        // runs on the one thread that moved the state word to starting, so it
-        // is the one writer of the window table.
-        WindowTableWriter<RootDoor> const writer{};
-        reserve_window(core::to(diagnostic))
-            .match(
-                [&root, &writer](Window window) noexcept {
-                    publish_host_window(root.host_source_.fill(std::move(window))->record(), root.windows_, writer);
-                },
-                [&diagnostic](WindowFull) noexcept { core::fatal("{}", diagnostic.text()); });
-        core::ByteCount const table_bytes{kHeapTableGuardBytes + kHeapTableSlotsBytes + kHeapTableGuardBytes};
-        os::reserve(table_bytes, os::ReserveAlignment::huge_page)
-            .match(
-                [&root](os::Reservation table) noexcept {
-                    os::Reservation& held = *root.heap_table_.fill(std::move(table));
-                    static_cast<void>(root.heap_slots_.fill(held, RecordPlace{core::ByteCount{kHeapTableGuardBytes},
-                                                                              core::ElementCount{kHeapCount},
-                                                                              core::ByteCount{kHeapTableStepBytes}}));
-                },
-                [table_bytes](os::Errno error) noexcept {
-                    core::fatal(
-                        "foundation: the root of the allocator got no address space for its heap table of {} "
-                        "bytes, with {}.  Raise the address-space limit of the process (ulimit -v), and start it "
-                        "again.",
-                        table_bytes.raw(), core::enum_name_text(error));
-                });
-        reserve_span_registry(core::ElementCount{kProcessSpanRecords})
-            .match([&root](SpanRegistry registry) noexcept { root.spans_.fill(std::move(registry)); },
-                   [](os::Errno error) noexcept {
-                       core::fatal("foundation: the root of the allocator got no address space for the registry of "
-                                   "its spans of {} records, with {}.  Raise the address-space limit of the process "
-                                   "(ulimit -v), and start it again.",
-                                   kProcessSpanRecords, core::enum_name_text(error));
-                   });
-        os::reserve_read_write(core::ByteCount{kEnvelopeTableBytes}, os::ReserveAlignment::page)
-            .match(
-                [&root](os::Reservation table) noexcept {
-                    os::Reservation& held = *root.envelope_table_.fill(std::move(table));
-                    static_cast<void>(root.envelope_records_.fill(
-                        held, RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{kEnvelopeCount},
-                                          core::ByteCount{kEnvelopeTableBytes}}));
-                },
-                [](os::Errno error) noexcept {
-                    core::fatal("foundation: the root of the allocator got no address space for its envelope "
-                                "table of {} bytes, with {}.  Raise the address-space limit of the process "
-                                "(ulimit -v), and start it again.",
-                                kEnvelopeTableBytes, core::enum_name_text(error));
-                });
-        HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
-        start_canary(root);
+    // starting.  A refusal stores the word as empty again, after each part
+    // ended, and changes no other field (the refused start of
+    // foundation/alloc/Root.h).
+    [[nodiscard]] static core::Result<core::Unit, TakeRefusal> start(AllocRoot& root) noexcept {
+        core::Result<RootParts, TakeRefusal> reserved = reserve_root_parts();
+        if (reserved.is_err()) {
+            root.state_.store_release(RootWord{});
+            return core::err(std::move(reserved).err().expect("the test above found a refusal"));
+        }
+        fill(root, std::move(reserved).expect("the test above found each part"));
         // The span cache registers its own hooks at its first fill, before
         // or after this one, and the order does not matter.  Its prepare hook
         // takes its lock and its child hook gives the lock back, while the
         // child hook of the root takes no lock of the span cache: the repair
         // reaches the heaps, the orphan stacks and an inbox, and no span.
         os::register_fork_hooks(os::ForkHooks{.prepare = nullptr, .parent = nullptr, .child = &repair_after_fork_})
-            .match([](core::Unit) noexcept {},
-                   [](os::Errno error) noexcept {
-                       core::fatal("foundation: the C library refused the fork handlers of the root of the "
-                                   "allocator, with {}, so a child of a fork would read the heaps of threads that "
-                                   "it lacks",
-                                   core::enum_name_text(error));
-                   });
+            .expect("the start armed the fork epoch before it claimed the root, so the registration asks for nothing");
         root.state_.store_release(RootWord::ready());
+        return core::Unit{};
     }
-
-    // The bytes of the page of the canary: 4 KiB, which the reservation
-    // rounds up to a whole page of the host.
-    static constexpr core::ByteCount kCanaryBytes{std::size_t{4} << 10};
 
     // The slot of the heap of an owner entry.
     [[nodiscard]] static std::uint32_t slot_of_owner(ChunkOwner owner) noexcept {
@@ -209,24 +215,35 @@ struct RootDoor {
             .expect("a slot of the heap table fits in 32 bits");
     }
 
-    // Maps the page of the canary with MADV_WIPEONFORK, and writes the live
-    // word to it.  A refused map or advice ends the process, because a child
-    // could then read the heaps of threads that it lacks.
-    static void start_canary(AllocRoot& root) noexcept {
-        os::reserve_read_write(kCanaryBytes, os::ReserveAlignment::page)
-            .match([&root](os::Reservation page) noexcept { root.canary_page_.fill(std::move(page)); },
-                   [](os::Errno error) noexcept {
-                       core::fatal("foundation: the root of the allocator got no page for its fork canary, with {}",
-                                   core::enum_name_text(error));
-                   });
-        os::Reservation& page = *root.canary_page_.get();
-        page.advise_wipe_on_fork(page.whole())
-            .match([](core::Unit) noexcept {},
-                   [](os::Errno error) noexcept {
-                       core::fatal("foundation: the kernel refused MADV_WIPEONFORK for the fork canary of the "
-                                   "allocator, with {}.  The allocator needs Linux 4.14 or a later version",
-                                   core::enum_name_text(error));
-                   });
+    // Moves the parts into the root and writes the facts of the window.  Each
+    // step only writes memory that the process holds, so the host refuses
+    // none.
+    static void fill(AllocRoot& root, RootParts parts) noexcept {
+        // The init publishes the host window through the Ref of its fill.  It
+        // runs on the one thread that moved the state word to starting, so it
+        // is the one writer of the window table.
+        WindowTableWriter<RootDoor> const writer{};
+        publish_host_window(root.host_source_.fill(std::move(parts.window))->record(), root.windows_, writer);
+        os::Reservation& heap_table = *root.heap_table_.fill(std::move(parts.heap_table));
+        static_cast<void>(root.heap_slots_.fill(heap_table, RecordPlace{core::ByteCount{kHeapTableGuardBytes},
+                                                                        core::ElementCount{kHeapCount},
+                                                                        core::ByteCount{kHeapTableStepBytes}}));
+        root.spans_.fill(std::move(parts.spans));
+        os::Reservation& envelope_table = *root.envelope_table_.fill(std::move(parts.envelope_table));
+        // One step of the table holds each envelope, and the table is mapped
+        // for reads and writes, so this one commit issues no call and a claim
+        // of an envelope is never refused.
+        root.envelope_records_
+            .fill(envelope_table, RecordPlace{core::ByteCount{std::size_t{0}}, core::ElementCount{kEnvelopeCount},
+                                              core::ByteCount{kEnvelopeTableBytes}})
+            ->commit_through(RecordIndex{0U})
+            .expect("the commit of a table that is mapped for writes issues no call");
+        HeapStateDoor::set_chunk_map(sentinel_heap_, root.windows_.host().chunk_map());
+        start_canary(root, *root.canary_page_.fill(std::move(parts.canary_page)));
+    }
+
+    // Writes the live word of the canary to its page.
+    static void start_canary(AllocRoot& root, os::Reservation const& page) noexcept {
         std::uint64_t const address = page.address_of(page.whole());
         ::new(__builtin_bit_cast(void*, address)) core::Atomic<CanaryWord>{CanaryWord::live};
         root.canary_address_ = address;
@@ -297,15 +314,7 @@ struct RootDoor {
                         "one, so a remote free gets no envelope",
                         kEnvelopeCount);
         }
-        EnvelopeBuilt const built = root.envelope_records_.get()
-                                        ->build(RecordIndex{taken})
-                                        .match([](EnvelopeBuilt fresh) noexcept { return fresh; },
-                                               [](os::Errno error) noexcept -> EnvelopeBuilt {
-                                                   core::fatal("foundation: the kernel refused "
-                                                               "the commit of an envelope, with "
-                                                               "{}",
-                                                               core::enum_name_text(error));
-                                               });
+        EnvelopeBuilt const built = root.envelope_records_.get()->build(RecordIndex{taken});
         root.envelope_records_.get()->view().at(built)->self = EnvelopeLink{built};
         return built;
     }
@@ -337,13 +346,19 @@ struct RootDoor {
     [[nodiscard]] static RootWord word(AllocRoot const& root) noexcept { return root.state_.load_acquire(); }
 
     // A fresh slot of the heap table, built and started for a heap of the
-    // node, or none when a claim took each slot (the order of a claim).  The
-    // swap keeps the count of the claimed slots at most kHeapCount.
-    [[nodiscard]] static core::Option<Built<HeapState, HeapSlotTag>> take_fresh(AllocRoot& root,
-                                                                                HeapNode node) noexcept {
+    // node, or the refusal of a full table or of the memory of the slot (the
+    // order of a claim).  The slot commits before the claim, so a refusal
+    // takes no slot.  The swap keeps the count of the claimed slots at most
+    // kHeapCount.
+    [[nodiscard]] static core::Result<Built<HeapState, HeapSlotTag>, TakeRefusal> take_fresh(AllocRoot& root,
+                                                                                             HeapNode node) noexcept {
+        HeapSlots const& slots = *root.heap_slots_.get();
         std::uint32_t seen = root.claimed_heaps_.load_acquire();
         for (;;) {
-            if (seen >= kHeapCount) return core::none;
+            if (seen >= kHeapCount) return core::err(TakeRefusal{TakePart::heap_table_full, os::Errno::enomem});
+            CRUCIBLE_TRY(committed,
+                         slots.commit_through(RecordIndex{seen}).map_err(RefusedBy<TakePart::heap_memory>{}));
+            static_cast<void>(committed);
             bool const is_taken = root.claimed_heaps_.cas_acq_rel(seen, seen + 1)
                                       .match([](core::Unit) noexcept { return true; },
                                              [&seen](core::CasRefusal<std::uint32_t> refusal) noexcept {
@@ -353,23 +368,16 @@ struct RootDoor {
             if (is_taken) break;
         }
         HeapSlot const index = HeapSlot::check(seen).expect("the test above holds the slot below the count");
-        HeapSlots const& slots = *root.heap_slots_.get();
         // The slot of a heap is the record of its index in the heap table.
-        Built<HeapState, HeapSlotTag> const built =
-            slots.build(RecordIndex{seen})
-                .match([](Built<HeapState, HeapSlotTag> slot_built) noexcept { return slot_built; },
-                       [](os::Errno error) noexcept -> Built<HeapState, HeapSlotTag> {
-                           core::fatal("foundation: the kernel refused the memory of the state of one more heap, "
-                                       "with {}",
-                                       core::enum_name_text(error));
-                       });
+        Built<HeapState, HeapSlotTag> const built = slots.build(RecordIndex{seen});
         HeapStateDoor::start(slots.view(), built, heap_id_of(index), *root.host_source_.get(), node);
-        return core::Option<Built<HeapState, HeapSlotTag>>::some(built);
+        return built;
     }
 
     // The claim of a heap for a thread on the sentinel, on the node of its
-    // CPU (the order of a claim).
-    [[nodiscard]] static HeapState& claim(AllocRoot& root) noexcept {
+    // CPU (the order of a claim), or its refusal.  The cell of the thread
+    // names the heap after it.
+    [[nodiscard]] static core::Result<core::Unit, TakeRefusal> claim(AllocRoot& root) noexcept {
         // A claim reads the canary first, so a child of a fork with no hook
         // empties the orphan stacks before a claim adopts a heap of a thread
         // that the child lacks.
@@ -379,11 +387,7 @@ struct RootDoor {
         FreshHeaps fresh{.root = root, .node = node};
         core::Option<RecordClaim<HeapState, HeapSlotTag>> claimed =
             claim_record(root.orphans_, slots.view(), fresh, os::NumaNodeId{node});
-        if (claimed.is_none()) {
-            core::fatal("foundation: the heap table of the allocator holds {} heaps, and a live thread holds each "
-                        "one, so the thread gets no heap.  Lower the count of the live threads of the process.",
-                        kHeapCount);
-        }
+        if (claimed.is_none()) return core::err(fresh.refusal);
         Built<HeapState, HeapSlotTag> const built =
             static_cast<core::Option<RecordClaim<HeapState, HeapSlotTag>>&&>(claimed)
                 .expect("the test above found a claim")
@@ -394,7 +398,7 @@ struct RootDoor {
         // The cell of the thread names the slot of its heap, which the heap
         // table keeps for the life of the process.
         tls_heap_ = &heap;
-        return heap;
+        return core::Unit{};
     }
 
     // The detach of the heap of the calling thread, if it holds one (the
@@ -411,51 +415,38 @@ struct RootDoor {
                            HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));
     }
 
-    // The take of a chunk of the host window for the claimed heap (the doors
-    // of the window of foundation/alloc/HeapState.h), in the order of a claim
-    // of foundation/alloc/Orphans.h: a dirty chunk of the node of the heap,
-    // else a chunk past the claim index, else a dirty chunk of another node.
-    // The proof of the claim reads the chunk source with no test of its fill.
-    [[nodiscard]] static OwnedChunk claim_chunk(AllocRoot& root, ClaimedHeap const& heap) noexcept {
+    // The take of a chunk of the host window for the claimed heap (the two
+    // doors of the window of foundation/alloc/Root.h), in the order of a
+    // claim of foundation/alloc/Orphans.h: a dirty chunk of the node of the
+    // heap, else a chunk past the claim index, else a dirty chunk of another
+    // node.  A dirty chunk is committed, so it also serves a claim whose
+    // commit the kernel refused.  The proof of the claim reads the chunk
+    // source with no test of its fill.
+    [[nodiscard]] static core::Result<OwnedChunk, TakeRefusal> claim_chunk(AllocRoot& root,
+                                                                           ClaimedHeap const& heap) noexcept {
         ChunkOwner const owner = heap.owner();
         ChunkSource& source = *root.host_source_.get(heap);
         os::NumaNodeId const node{
             HeapStateDoor::node_of(*root.heap_slots_.get()->view().at(HeapSlotVoucher::built_of(owner)))};
         core::Option<OwnedChunk> dirty = source.take_dirty_chunk(node, owner);
         if (dirty.is_some()) return std::move(dirty).expect("the test above found a dirty chunk");
-        core::Option<ClaimedChunk> claimed = source.claim_chunk();
-        if (claimed.is_none()) {
-            core::Option<OwnedChunk> remote = source.take_dirty_chunk_of_other_node(node, owner);
-            if (remote.is_some()) return std::move(remote).expect("the test above found a dirty chunk");
-            core::fatal(
-                "foundation: the window of the allocator holds no free chunk for the heap {}: a claim took each "
-                "of its {} chunks.  The window is the address-space limit of the allocator.  Raise the "
-                "address-space limit of the process (ulimit -v), and start it again.",
-                std::uint32_t{static_cast<std::uint16_t>(owner)}, source.record().chunk_count());
-        }
-        ClaimedChunk claim = std::move(claimed).expect("the test above found a claim");
-        require_commit(source.commit_extent_of(claim.chunk()));
-        return source.start_chunk(std::move(claim), owner)
-            .match([](OwnedChunk owned) noexcept { return owned; },
-                   [](os::Errno error) noexcept -> OwnedChunk {
-                       core::fatal("foundation: the kernel refused the memory of the record of a chunk of the "
-                                   "allocator, with {}",
-                                   core::enum_name_text(error));
-                   });
+        return source.claim_chunk().match(
+            [&source, owner](ClaimedChunk claim) noexcept -> core::Result<OwnedChunk, TakeRefusal> {
+                return source.start_chunk(std::move(claim), owner);
+            },
+            [&source, node, owner](TakeRefusal refusal) noexcept -> core::Result<OwnedChunk, TakeRefusal> {
+                return source.take_dirty_chunk_of_other_node(node, owner)
+                    .match(
+                        [](OwnedChunk remote) noexcept -> core::Result<OwnedChunk, TakeRefusal> { return remote; },
+                        [refusal]() noexcept -> core::Result<OwnedChunk, TakeRefusal> { return core::err(refusal); });
+            });
     }
 
-    // The start of the record of a unit of a chunk of a heap (the doors of
-    // the window of foundation/alloc/HeapState.h).
+    // The start of the record of a unit of a chunk of a heap (the two doors
+    // of the window of foundation/alloc/Root.h).
     [[nodiscard]] static SlabBuilt start_slab(AllocRoot& root, ClaimedHeap const& heap, OwnedChunk chunk,
                                               UnitIndex unit) noexcept {
-        return root.host_source_.get(heap)
-            ->start_slab(chunk, unit)
-            .match([](SlabBuilt built) noexcept { return built; },
-                   [](os::Errno error) noexcept -> SlabBuilt {
-                       core::fatal("foundation: the kernel refused the memory of the record of a slab of the "
-                                   "allocator, with {}",
-                                   core::enum_name_text(error));
-                   });
+        return root.host_source_.get(heap)->start_slab(chunk, unit);
     }
 
     [[nodiscard]] static core::ElementCount claimed_chunks(AllocRoot& root, ClaimedHeap const& heap) noexcept {
@@ -474,25 +465,26 @@ struct RootDoor {
 
 private:
     // The fresh slots of the heap table for a claim on the node (the
-    // FreshRecords of foundation/alloc/Orphans.h).
+    // FreshRecords of foundation/alloc/Orphans.h).  refusal holds why the
+    // last take gave none.
     struct FreshHeaps {
         AllocRoot& root;
         HeapNode node;
+        TakeRefusal refusal{TakePart::heap_table_full, os::Errno::enomem};
 
-        [[nodiscard]] core::Option<Built<HeapState, HeapSlotTag>> take() noexcept { return take_fresh(root, node); }
-    };
-
-    // Ends the process for a commit of the path of a chunk that the kernel
-    // refused, such as enomem under strict overcommit.
-    static void require_commit(core::Result<core::Unit, os::Errno> const& committed) noexcept {
-        if (committed.is_err()) {
-            core::fatal("foundation: the kernel refused the memory of a chunk of the allocator, with {}",
-                        core::enum_name_text(committed.err().value_or(os::Errno::enomem)));
+        [[nodiscard]] core::Option<Built<HeapState, HeapSlotTag>> take() noexcept {
+            using Slot = core::Option<Built<HeapState, HeapSlotTag>>;
+            return take_fresh(root, node)
+                .match([](Built<HeapState, HeapSlotTag> built) noexcept { return Slot::some(built); },
+                       [this](TakeRefusal refused) noexcept {
+                           refusal = refused;
+                           return Slot{core::none};
+                       });
         }
-    }
+    };
 };
 
-OwnedChunk claim_window_chunk_(ClaimedHeap const& claimed) noexcept {
+core::Result<OwnedChunk, TakeRefusal> claim_window_chunk_(ClaimedHeap const& claimed) noexcept {
     return RootDoor::claim_chunk(alloc_root_, claimed);
 }
 
@@ -513,7 +505,9 @@ void push_to_inbox_(ChunkOwner owner, EnvelopeLease envelope) noexcept {
 }
 
 core::Result<NodeSpan, AllocError> take_process_span_(SpanRequest request) noexcept {
-    ensure_root();
+    CRUCIBLE_TRY(started,
+                 try_ensure_root().map_err([](TakeRefusal refusal) noexcept { return alloc_error_of(refusal); }));
+    static_cast<void>(started);
     return RootDoor::spans(alloc_root_).take(request);
 }
 
@@ -529,16 +523,6 @@ SpanSource& process_span_source_() noexcept {
     return RootDoor::spans(alloc_root_);
 }
 #pragma GCC diagnostic pop
-
-void arm_fork_epoch_of_root_() noexcept {
-    os::arm_fork_epoch().match([](core::Unit) noexcept {},
-                               [](os::Errno error) noexcept {
-                                   core::fatal("foundation: the C library refused the fork handlers of the root of the "
-                                               "allocator, with {}, so a fork during the init of the root could leave "
-                                               "a child that waits for the init for ever",
-                                               core::enum_name_text(error));
-                               });
-}
 
 void repair_after_fork_() noexcept {
     AllocRoot& root = alloc_root_;
@@ -566,30 +550,43 @@ namespace {
 
 }  // namespace
 
-void start_root_() noexcept {
+core::Result<core::Unit, TakeRefusal> start_root_() noexcept {
     AllocRoot& root = alloc_root_;
-    arm_fork_epoch_of_root_();
-    if (RootDoor::claim_start(root, os::current_fork_epoch())) {
-        RootDoor::start(root);
-        return;
-    }
-    // The thread that claimed the start runs in this process, or a fork left
-    // its start in the parent.  The epoch of the calling thread stays the
-    // same while it waits, because a fork of another thread makes a child in
-    // which this thread does not run.  The wait backs off and counts each
-    // sign of a lost core for SpinSite::root_start (back_off_until of
-    // foundation/os/WaitEngine.h).
+    // The arm comes before a read of the state word, so a fork after the read
+    // raises the epoch of the child (the init after a fork).
+    CRUCIBLE_TRY(armed, os::arm_fork_epoch().map_err(RefusedBy<TakePart::fork_handlers>{}));
+    static_cast<void>(armed);
+    // The epoch of the calling thread stays the same during the call, because
+    // a fork of another thread makes a child in which this thread does not
+    // run.
     os::ForkEpoch const epoch = os::current_fork_epoch();
-    RootWord seen{};
-    auto const has_settled = [&root, &seen, epoch]() noexcept {
-        seen = RootDoor::word(root);
-        return seen == RootWord::ready() || (seen.state() == RootState::starting && seen.epoch() != epoch);
-    };
-    os::BackOffTurns backoff = os::BackOffTurns::first();
-    os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, has_settled);
-    if (seen != RootWord::ready()) [[unlikely]] {
-        die_start_left_by_fork(seen.epoch(), epoch);
+    for (;;) {
+        if (RootDoor::claim_start(root, epoch)) return RootDoor::start(root);
+        // The thread that claimed the start runs in this process, or a fork
+        // left its start in the parent.  The wait ends when the word leaves
+        // the start of that thread.  It backs off and counts each sign of a
+        // lost core for SpinSite::root_start (back_off_until of
+        // foundation/os/WaitEngine.h).
+        RootWord seen{};
+        auto const has_settled = [&root, &seen, epoch]() noexcept {
+            seen = RootDoor::word(root);
+            return seen != RootWord::starting_in(epoch);
+        };
+        os::BackOffTurns backoff = os::BackOffTurns::first();
+        os::WaitEngine::back_off_until(os::SpinSite::root_start, backoff, has_settled);
+        if (seen == RootWord::ready()) return core::Unit{};
+        if (seen.state() == RootState::starting) [[unlikely]] {
+            die_start_left_by_fork(seen.epoch(), epoch);
+        }
+        // The host refused a part to the thread that started the root, so the
+        // word is empty again, and this thread starts the root itself.  Each
+        // turn of the loop ends the call of one other thread, which returned
+        // its own refusal, so the loop ends.
     }
+}
+
+void start_root_or_end_() noexcept {
+    start_root_().match([](core::Unit) noexcept {}, [](TakeRefusal refusal) noexcept { die_take_refused(refusal); });
 }
 
 namespace {
@@ -601,23 +598,130 @@ void detach_at_thread_exit() noexcept {
     tls_heap_end_ = ThreadHeapEnd::none;
 }
 
-// Registers the exit hook for a claim of a thread that no door ends yet.
-void register_exit_detach() noexcept {
-    os::run_at_thread_exit(&detach_at_thread_exit)
-        .match([](core::Unit) noexcept { tls_heap_end_ = ThreadHeapEnd::exit_hook; },
-               [](os::Errno error) noexcept {
-                   core::fatal("foundation: the C library refused the hook that ends the heap of a thread at the "
-                               "end of the thread, with {}, so the heap would stay held for the life of the "
-                               "process",
-                               core::enum_name_text(error));
-               });
+// Registers the exit hook for a claim of a thread that no door ends yet, one
+// time for each life of the hook.
+[[nodiscard]] core::Result<core::Unit, TakeRefusal> register_exit_detach() noexcept {
+    if (tls_heap_end_ != ThreadHeapEnd::none) return core::Unit{};
+    CRUCIBLE_TRY(registered,
+                 os::run_at_thread_exit(&detach_at_thread_exit).map_err(RefusedBy<TakePart::thread_exit_hook>{}));
+    static_cast<void>(registered);
+    tls_heap_end_ = ThreadHeapEnd::exit_hook;
+    return core::Unit{};
 }
 
 }  // namespace
 
+core::Result<core::Unit, TakeRefusal> try_claim_calling_heap_() noexcept {
+    if (!is_sentinel(current_heap())) return core::Unit{};
+    CRUCIBLE_TRY(started, try_ensure_root());
+    static_cast<void>(started);
+    // The hook comes before the claim, so no claimed heap lacks its detach.
+    CRUCIBLE_TRY(registered, register_exit_detach());
+    static_cast<void>(registered);
+    return RootDoor::claim(alloc_root_);
+}
+
 }  // namespace foundation::alloc::detail
 
 namespace foundation::alloc {
+
+RefusalText refusal_text_of(TakeRefusal refusal) noexcept {
+    RefusalText text{};
+    core::TextView const error = core::enum_name_text(refusal.error);
+    // Each text of a part of the root ends with this remedy.
+    constexpr core::TextView limit_remedy{
+        "Raise the address-space limit of the process (ulimit -v), and start it again"};
+    switch (refusal.part) {
+        case TakePart::fork_handlers:
+            static_cast<void>(core::format(text,
+                                           "the C library refused the fork handlers of the allocator, with {}, so a "
+                                           "child of a fork would read the heaps of threads that it lacks",
+                                           error));
+            return text;
+        case TakePart::window:
+            static_cast<void>(core::format(text,
+                                           "the kernel refused each size of the window of the allocator, down to 1 GiB "
+                                           "of address space, the last with {}.  Raise the address-space limit of the "
+                                           "process (ulimit -v) or vm.max_map_count, or end other mappings of the "
+                                           "process, and start it again",
+                                           error));
+            return text;
+        case TakePart::heap_table:
+            static_cast<void>(core::format(text,
+                                           "the kernel gave no address space for the heap table of the allocator of {} "
+                                           "bytes, with {}.  {}",
+                                           detail::kHeapTableBytes.raw(), error, limit_remedy));
+            return text;
+        case TakePart::span_registry:
+            static_cast<void>(core::format(text,
+                                           "the kernel gave no address space for the registry of the spans of the "
+                                           "allocator of {} records, with {}.  {}",
+                                           kProcessSpanRecords, error, limit_remedy));
+            return text;
+        case TakePart::envelope_table:
+            static_cast<void>(core::format(text,
+                                           "the kernel gave no address space for the envelope table of the allocator "
+                                           "of {} bytes, with {}.  {}",
+                                           kEnvelopeTableBytes, error, limit_remedy));
+            return text;
+        case TakePart::fork_canary:
+            static_cast<void>(core::format(text,
+                                           "the kernel refused the page of the fork canary of the allocator or its "
+                                           "MADV_WIPEONFORK, with {}.  The allocator needs Linux 4.14 or a later "
+                                           "version",
+                                           error));
+            return text;
+        case TakePart::thread_exit_hook:
+            static_cast<void>(core::format(text,
+                                           "the C library refused the hook that ends the heap of a thread at the end "
+                                           "of the thread, with {}, so the heap would stay held for the life of the "
+                                           "process",
+                                           error));
+            return text;
+        case TakePart::heap_table_full:
+            static_cast<void>(core::format(text,
+                                           "the heap table of the allocator holds {} heaps, and a live thread holds "
+                                           "each one, so the thread gets no heap.  Lower the count of the live threads "
+                                           "of the process",
+                                           kHeapCount));
+            return text;
+        case TakePart::heap_memory:
+            static_cast<void>(
+                core::format(text, "the kernel refused the memory of the state of one more heap, with {}", error));
+            return text;
+        case TakePart::window_full:
+            static_cast<void>(core::format(text,
+                                           "the window of the allocator holds no free chunk: a claim took each of its "
+                                           "{} chunks.  The window is the address-space limit of the allocator.  {}",
+                                           alloc_root_.window(kHostWindow).chunk_count(), limit_remedy));
+            return text;
+        case TakePart::chunk_memory:
+            static_cast<void>(
+                core::format(text, "the kernel refused the memory of a chunk of the allocator, with {}", error));
+            return text;
+        case TakePart::chunk_records:
+            static_cast<void>(core::format(
+                text, "the kernel refused the memory of the records of a chunk of the allocator, with {}", error));
+            return text;
+        case TakePart::span_memory:
+            static_cast<void>(core::format(text, "the host gave no memory for a block of more than 2 MiB"));
+            return text;
+        case TakePart::span_table:
+            static_cast<void>(core::format(text,
+                                           "the kernel gave no address space for the table of {} bytes that names each "
+                                           "block of more than 2 MiB.  {}",
+                                           kSpanUnitTableBytes, limit_remedy));
+            return text;
+        default:
+            break;
+    }
+    core::unreachable();
+}
+
+void die_take_refused(TakeRefusal refusal) noexcept {
+    RefusalText const text = refusal_text_of(refusal);
+    core::fatal("foundation: {}", text.view());
+}
 
 SpanCounts process_span_counts() noexcept {
     ensure_root();
@@ -625,11 +729,9 @@ SpanCounts process_span_counts() noexcept {
 }
 
 HeapState& detail::claim_calling_heap_() noexcept {
-    HeapState& current = current_heap();
-    if (!is_sentinel(current)) return current;
-    ensure_root();
-    if (tls_heap_end_ == ThreadHeapEnd::none) register_exit_detach();
-    return RootDoor::claim(alloc_root_);
+    try_claim_calling_heap_().match([](core::Unit) noexcept {},
+                                    [](TakeRefusal refusal) noexcept { die_take_refused(refusal); });
+    return current_heap();
 }
 
 ThreadHeapDuty begin_thread_heap() noexcept {

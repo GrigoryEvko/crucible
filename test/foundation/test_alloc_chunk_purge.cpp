@@ -77,9 +77,7 @@ inline constexpr os::NumaNodeId kNodeZero{core::Index<os::kMaxNumaNodes>{core::S
 // The start of the next chunk of the source for the heap.
 [[nodiscard]] alloc::OwnedChunk start_next_chunk(alloc::ChunkSource& source, alloc::HeapId heap) noexcept {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("the window of the test holds a chunk");
-    source.commit_extent_of(claim.chunk()).expect("the kernel commits the extent of the test");
-    return source.start_chunk(std::move(claim), alloc::owner_entry_of(heap))
-        .expect("the kernel commits the record of the chunk");
+    return source.start_chunk(std::move(claim), alloc::owner_entry_of(heap));
 }
 
 [[nodiscard]] alloc::ChunkOwner owner_of_test() noexcept { return alloc::owner_entry_of(alloc::HeapId{3}); }

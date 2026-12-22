@@ -78,6 +78,8 @@ static_assert(grow_refusal_of(::foundation::alloc::AllocError::out_of_memory) ==
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::window_full) == GrowRefusal::window_full);
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::layout_too_large) == GrowRefusal::layout_too_large);
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::span_table_refused) == GrowRefusal::span_table_refused);
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::root_refused) == GrowRefusal::root_refused);
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::heap_table_full) == GrowRefusal::heap_table_full);
 static_assert(sizeof(GrowRefusal) == 1);
 
 }  // namespace detail::grow_checks

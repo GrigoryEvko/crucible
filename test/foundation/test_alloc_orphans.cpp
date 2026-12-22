@@ -65,11 +65,8 @@ struct FakeFresh {
     [[nodiscard]] core::Option<FakeBuilt> take() noexcept {
         std::uint32_t const index = next.fetch_add_acq_rel(1);
         if (index >= table.count().raw()) return core::none;
-        return table.build(alloc::RecordIndex{index})
-            .match([](FakeBuilt built) noexcept { return core::Option<FakeBuilt>::some(built); },
-                   [](os::Errno) noexcept -> core::Option<FakeBuilt> {
-                       core::fatal("the host commits a page of fake records");
-                   });
+        table.commit_through(alloc::RecordIndex{index}).expect("the host commits a page of fake records");
+        return core::Option<FakeBuilt>::some(table.build(alloc::RecordIndex{index}));
     }
 };
 

@@ -6,7 +6,10 @@
 //
 //   detail::AmbientBlockDoor::take(bytes)
 //                     the address of a block that holds the bytes, or the
-//                     AllocError of a span
+//                     address 0 for a refusal
+//   detail::AmbientBlockDoor::take_or_refusal(bytes)
+//                     the address of a block that holds the bytes, or the
+//                     TakeRefusal
 //   detail::AmbientBlockDoor::release(first, bytes)
 //                     the block back to its heap or to its span source
 //
@@ -38,13 +41,18 @@
 //   release.
 //
 // Refusals
-//   A window with no free chunk ends the process, as each take of a slot does
-//   (the full window of foundation/alloc/Window.h).  A span that the kernel
-//   refuses gives an AllocError.
+//   No take ends the process at a refusal, whatever part of the allocator
+//   refuses it (the refused takes of foundation/alloc/TakeRefusal.h).  The
+//   take gives the address 0, which no block has, so its hot path builds no
+//   result.  The caller then asks a second time with take_or_refusal, which
+//   gives the reason, or the block when the host has it by then.  The two
+//   takes ask for the same block, and a refused take leaves the allocator as
+//   it was.
 //
 // Threads
-//   Each thread calls the two doors.  A thread with no heap claims one at its
-//   first take or release.
+//   Each thread calls the doors.  A thread with no heap claims one at its
+//   first take or release.  A release that gets no heap ends the process,
+//   because a release gives no error.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt, beside the
 // span source.  src/foundation/alloc/Spans.cpp holds the bodies of the spans.
@@ -54,10 +62,16 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Quantity.h>
 
 namespace foundation::alloc::detail {
+
+// One block of the class from the heap of the calling thread, or the refusal
+// of the take (the refusals).  src/foundation/alloc/Refill.cpp holds the body.
+[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<AddressWord, TakeRefusal>
+take_slot_(SizeClass size_class) noexcept;
 
 // The door of the ambient blocks to the raw doors of a HeapState and to the
 // span source of the process.  It gives and takes raw words, so it is in
@@ -66,18 +80,26 @@ namespace foundation::alloc::detail {
 // this header.
 class AmbientBlockDoor final : ::foundation::NoObject<AmbientBlockDoor> {
 public:
-    // The address of a block that holds the bytes (the bytes).  The bytes are
-    // above zero.  Complexity: O(1), the class of the bytes and one take from a
-    // bin.  An empty bin takes the cold refill, and a span takes the cold take
-    // of its source.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<AddressWord, AllocError>
-    take(::foundation::core::ByteCount bytes) noexcept {
+    // The address of a block that holds the bytes (the bytes), or the address
+    // 0 for a refusal (the refusals).  The bytes are above zero.  Complexity:
+    // O(1), the class of the bytes and one take from a bin.  An empty bin
+    // takes the cold refill, and a span takes the cold take of its source.
+    [[nodiscard, gnu::always_inline]] static AddressWord take(::foundation::core::ByteCount bytes) noexcept {
         ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
         if (size_class.is_none()) [[unlikely]] {
-            return take_block_span_(bytes);
+            return try_take_block_span_(bytes);
         }
-        return current_heap().allocate(
+        return current_heap().allocate<RefusedBlock::gives_null>(
             ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
+    }
+
+    // The same block, or the refusal of the take, for the cold path of a
+    // caller that got the address 0 (the refusals).
+    [[nodiscard]] static ::foundation::core::Result<AddressWord, TakeRefusal>
+    take_or_refusal(::foundation::core::ByteCount bytes) noexcept {
+        ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
+        if (size_class.is_none()) return take_block_span_(bytes);
+        return take_slot_(::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
     }
 
     // The block at first back to its heap or to its span source (the release).

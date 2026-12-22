@@ -14,6 +14,19 @@
 //                                   puts count dirty chunks into the host
 //                                   source, each a run of its own, for a test
 //                                   of the purge of the host
+//   RootTesting::fill_heap_table(test)
+//                                   makes the heap table read full, and gives
+//                                   the count of its claimed slots
+//   RootTesting::restore_heap_table(test, count)
+//                                   gives the table that count back
+//
+// Full heap table
+//   A live thread holds each heap of a full table, and no test starts 65,534
+//   threads.  The door writes the count of the table into the count of the
+//   claimed slots, and a claim then finds no fresh slot.  It builds no slot, so
+//   no reader of a slot can run while the table reads full: a test fills the
+//   table on the one thread that then asks for a heap, and restores it before
+//   it ends.
 //
 // Wiped canary
 //   A child of a fork of the C library repairs at once, in the child hook of
@@ -89,12 +102,16 @@ class RootTestingDoor final : ::foundation::NoObject<RootTestingDoor> {
         }
     }
 
+    // Writes count into the count of the claimed slots of the heap table, and
+    // gives the count before it (the full heap table).
+    static std::uint32_t exchange_claimed_heaps_(std::uint32_t count) noexcept {
+        CRUCIBLE_PRE(alloc_root_.is_ready() && count <= kHeapCount);
+        return alloc_root_.claimed_heaps_.exchange_acq_rel(count);
+    }
+
     // A fresh chunk of the host source for the owner.
     [[nodiscard]] static OwnedChunk start_host_chunk_(ChunkSource& source, ChunkOwner owner) noexcept {
-        ClaimedChunk claim = source.claim_chunk().expect("the host window holds a chunk for the test");
-        source.commit_extent_of(claim.chunk()).expect("the kernel commits the extent of the chunk of the test");
-        return source.start_chunk(static_cast<ClaimedChunk&&>(claim), owner)
-            .expect("the kernel commits the record of the chunk of the test");
+        return source.start_chunk(source.claim_chunk().expect("the host window holds a chunk for the test"), owner);
     }
 };
 
@@ -112,7 +129,7 @@ public:
     // Complexity: one arm and one compare-and-swap.
     [[nodiscard]] static bool take_start(::foundation::effects::Test const& test) noexcept {
         static_cast<void>(test);
-        ::foundation::alloc::detail::arm_fork_epoch_of_root_();
+        ::foundation::os::arm_fork_epoch().expect("the C library registers the fork handlers of the test");
         return ::foundation::alloc::detail::RootTestingDoor::take_start_(::foundation::os::current_fork_epoch());
     }
 
@@ -134,6 +151,21 @@ public:
     static void release_host_chunks(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
         static_cast<void>(test);
         ::foundation::alloc::detail::RootTestingDoor::release_host_chunks_(count);
+    }
+
+    // Makes the heap table of a ready root read full, and gives the count of
+    // its claimed slots for restore_heap_table (the full heap table).
+    // Complexity: one exchange.
+    [[nodiscard]] static std::uint32_t fill_heap_table(::foundation::effects::Test const& test) noexcept {
+        static_cast<void>(test);
+        return ::foundation::alloc::detail::RootTestingDoor::exchange_claimed_heaps_(::foundation::alloc::kHeapCount);
+    }
+
+    // Gives the heap table the count of its claimed slots back (the full heap
+    // table).  Complexity: one exchange.
+    static void restore_heap_table(::foundation::effects::Test const& test, std::uint32_t count) noexcept {
+        static_cast<void>(test);
+        static_cast<void>(::foundation::alloc::detail::RootTestingDoor::exchange_claimed_heaps_(count));
     }
 };
 

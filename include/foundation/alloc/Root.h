@@ -7,8 +7,10 @@
 //                    window, the heap table (the heap table) and the span
 //                    source of the process
 //   alloc_root_      the root of the process
-//   ensure_root()    initializes the root at its first use, and reads one
-//                    state word after it
+//   try_ensure_root()
+//                    initializes the root at its first use, or gives the part
+//                    that the host refused, and reads one state word after it
+//   ensure_root()    the same, and a refusal ends the process
 //   begin_thread_heap()
 //                    the duty of a thread of the thread door of fixy to end
 //                    its heap, with the claim of the heap
@@ -32,24 +34,36 @@
 //   and sentinel_heap_ and tls_heap_ of foundation/alloc/HeapState.h.
 //
 //   The root starts as zero bytes.  Its first use initializes it behind one
-//   state word: the first thread moves the word from empty to starting,
-//   reserves the host window through the window door, writes its record
-//   into the host slot of the table and the chunk map into the sentinel,
-//   reserves the heap table and the registry of the span source
-//   (foundation/alloc/Spans.h), and publishes the word as ready with release.
-//   Each other thread backs off until it reads ready with acquire, and it
+//   state word: the first thread moves the word from empty to starting, and
+//   reserves each part into a local owner: the host window through the
+//   window door, the heap table, the registry of the span source
+//   (foundation/alloc/Spans.h), the envelope table and the page of the
+//   canary.  Then it moves the parts into the root, writes the record of the
+//   window into the host slot of the table and the chunk map into the
+//   sentinel, and publishes the word as ready with release.  Each other
+//   thread backs off until it reads ready with acquire, and it
 //   counts each sign of a lost core for SpinSite::root_start (back_off_until
 //   of foundation/os/WaitEngine.h).  The process holds
 //   the host window to its end: it is in an Immortal of foundation/core, so
 //   no destructor unmaps it while code at the end of the process still frees
-//   blocks.  A full window ends the process with the remedy text of the
-//   window door (the full window of foundation/alloc/Window.h).
+//   blocks.
 //
 //   No fast path reads the window through the root.  A heap holds a copy of
 //   the chunk map, the base and the views of the records in its HeapState,
 //   and the root is read only at the init, at a claim, and in the three doors
-//   of the window of foundation/alloc/HeapState.h: the take of a chunk, the
-//   start of a slab record, and the claim index for the census.
+//   of the window: the take of a chunk, the start of a slab record, and the
+//   claim index for the census.
+//
+// Refused start
+//   The host can refuse a part of the root, for example under a limit of the
+//   address space.  The start then unmaps each part that it got, stores the
+//   word as empty, and gives the refusal (foundation/alloc/TakeRefusal.h).
+//   No field of the root changed, so the next use starts the root again.  A
+//   thread that waited for that start reads empty and starts the root
+//   itself, and it gives its own refusal.  A plain take ends the process with
+//   the text of the refusal, and a take that can fail gives its error.  The
+//   start registers its fork hooks as its last step, after each part, so the
+//   process holds one row of them.
 //
 // Heap table
 //   The root owns one reservation for the HeapState of each heap, apart from
@@ -80,26 +94,32 @@
 //
 //   A claim takes an orphan heap of the node of its CPU first, then a fresh
 //   slot, and an orphan of another node only when no fresh slot remains (the
-//   order of a claim of foundation/alloc/Orphans.h).  A fresh claim takes the
-//   next slot with a compare-and-swap below the count of the table.  The
-//   table commits the slots from its front in steps of kHeapTableStepBytes,
-//   up to the end of the step of the slot (the commit of
-//   foundation/alloc/RecordTable.h), and builds the HeapState in the slot.
+//   order of a claim of foundation/alloc/Orphans.h).  A fresh claim commits
+//   the next slot: the table commits its slots from its front in steps of
+//   kHeapTableStepBytes, up to the end of the step of the slot (the commit of
+//   foundation/alloc/RecordTable.h).  Then it takes the slot with a
+//   compare-and-swap below the count of the table, and builds the HeapState
+//   in the slot.
 //   The claim then writes the chunk map, the base, the bytes and the views
 //   of the records of the host window, the entry of its id, its node, and
 //   the three addresses of each bin.  It writes no word of the bin stacks.
 //   Each claim then takes the holder of the heap for the thread, and writes
-//   the cell of the thread.  A claim with no orphan and no fresh slot ends
-//   the process with the count of the table, and a commit that the kernel
-//   refuses, such as enomem under strict overcommit, ends it with the error.
+//   the cell of the thread.  A commit that the kernel refuses, such as enomem
+//   under strict overcommit, takes no slot, and the claim then takes an
+//   orphan of another node.  With no such orphan, the claim gives the
+//   refusal: heap_memory with the error, or heap_table_full when a claim took
+//   each slot.
 //
 // Life of a heap
 //   A thread of the thread door of fixy holds a ThreadHeapDuty for the time
 //   of its body, and the end of the duty detaches its heap.  Another thread,
 //   such as a thread of the host of the vessel, registers the exit hook of
 //   foundation/os/ThreadExit.h at its first claim, and the hook detaches the
-//   heap at the end of the thread.  A refusal of the hook ends the process,
-//   because a heap that no detach frees is lost for the life of the process.
+//   heap at the end of the thread.  The hook comes before the claim, and a
+//   refusal of the hook is the refusal of the claim, because a heap that no
+//   detach frees is lost for the life of the process.  A claim that gets the
+//   hook and no heap keeps the hook for its next claim, and the hook of a
+//   thread with no heap does nothing.
 //   The detach puts the heap on the orphan stack of the node of its first
 //   claim, and the next claim of that node takes it whole.  live_heaps()
 //   counts the held heaps.  The heap table thus bounds the live threads, not
@@ -129,8 +149,8 @@
 //   a start of another epoch ends the process with a report, and never
 //   spins.  The vessel and the child door start the root under Init, before
 //   a second thread exists, so only a test that takes the lazy init and
-//   forks reaches the report.  A refused arm ends the process with the
-//   error, because a fork could then leave a child that spins.
+//   forks reaches the report.  A refused arm is a refused start, because a
+//   fork could then leave a child that spins.
 //
 // Repair after a fork
 //   A heap of a thread that the child lacks can be in the middle of a change
@@ -185,8 +205,10 @@
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/alloc/Spans.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/alloc/Window.h>
 #include <foundation/core/Atomic.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Ref.h>
@@ -290,13 +312,37 @@ struct RootDoor;
 // foundation/heap/RootTesting.h defines it, for the Test context.
 class RootTestingDoor;
 
-// The init of the root at its first use, on the cold path of ensure_root.
-[[gnu::cold, gnu::noinline]] void start_root_() noexcept;
+// The init of the root at its first use, or the part that the host refused
+// (the refused start), on the cold path of try_ensure_root.
+[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
+start_root_() noexcept;
 
-// Arms the fork epoch of foundation/os/Fork.h before a read of the state
-// word, so a fork after the read raises the epoch of the child (the init
-// after a fork).  A refused arm ends the process with the error.
-[[gnu::cold, gnu::noinline]] void arm_fork_epoch_of_root_() noexcept;
+// The same, on the cold path of ensure_root: a refusal ends the process.
+[[gnu::cold, gnu::noinline]] void start_root_or_end_() noexcept;
+
+// The heap of the calling thread for a take that can fail: the claim of
+// claim_calling_heap_ of foundation/alloc/HeapState.h, or its refusal.  After
+// a claim, current_heap() is the heap.  A thread that holds a heap keeps it.
+[[nodiscard, gnu::cold, gnu::noinline]] ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
+try_claim_calling_heap_() noexcept;
+
+// The two doors of the window of a claimed heap for the refill
+// (src/foundation/alloc/Refill.cpp).  Each body reads the chunk source of the
+// host window through the proof read of foundation/core/Immortal.h.  No fast
+// path calls one.
+//   claim_window_chunk_(claimed)     a chunk of the window for the claimed
+//                                    heap, committed with its records and
+//                                    started, so its record and its entry
+//                                    name the owner of the heap, or the
+//                                    refusal of a full window or of a commit
+//   start_window_slab_(claimed, chunk, unit)
+//                                    the record of a unit of a chunk of the
+//                                    heap, built in zero bytes and marked
+//                                    built
+[[nodiscard, gnu::cold]] ::foundation::core::Result<OwnedChunk, TakeRefusal>
+claim_window_chunk_(ClaimedHeap const& claimed) noexcept;
+[[nodiscard, gnu::cold]] SlabBuilt start_window_slab_(ClaimedHeap const& claimed, OwnedChunk chunk,
+                                                      UnitIndex unit) noexcept;
 
 }  // namespace detail
 
@@ -382,11 +428,22 @@ private:
 // The root of the process (the root).
 CRUCIBLE_PROCESS_WIDE inline constinit AllocRoot alloc_root_{};
 
-// Initializes the root at its first use (the root).  After the init, one
-// acquire load of the state word and its test.
+// Initializes the root at its first use, or gives the part that the host
+// refused (the refused start).  After the init, one acquire load of the state
+// word and its test.
+[[nodiscard, gnu::always_inline]] inline ::foundation::core::Result<::foundation::core::Unit, TakeRefusal>
+try_ensure_root() noexcept {
+    if (!alloc_root_.is_ready()) [[unlikely]] {
+        return detail::start_root_();
+    }
+    return ::foundation::core::Unit{};
+}
+
+// Initializes the root at its first use, and ends the process at a refusal.
+// After the init, one acquire load of the state word and its test.
 [[gnu::always_inline]] inline void ensure_root() noexcept {
     if (!alloc_root_.is_ready()) [[unlikely]] {
-        detail::start_root_();
+        detail::start_root_or_end_();
     }
 }
 

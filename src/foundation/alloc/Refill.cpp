@@ -8,11 +8,14 @@
 #include <foundation/alloc/HeapState.h>
 
 #include <foundation/Platform.h>
+#include <foundation/alloc/AmbientBlock.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
+#include <foundation/alloc/Root.h>
 #include <foundation/alloc/SlabHeap.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -136,108 +139,233 @@ struct RunCover final {
 
 }  // namespace
 
-AddressWord HeapState::refill_(SizeClass size_class) noexcept {
-    if (is_sentinel(*this)) [[unlikely]] {
-        return detail::claim_calling_heap_().allocate(size_class);
-    }
-    // A child of a fork with no hook repairs before its first drain.
-    detail::repair_after_fork_();
-    count_slow_path_(core::Option<SizeClass>::some(size_class));
-    ClaimedHeap const claimed = claimed_();
-    Bin& bin = bins_[size_class.row().raw()];
-    // A bin holds at least two addresses, so the half is at least one.
-    auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
-    auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
-    // The envelopes of the inbox come first: the words of the class fill the
-    // empty bin with no bitmap work, and they are raw words of an ambient
-    // free, so the bin gets the erased mark (the remote free).
-    std::size_t const from_inbox = drain_linked_inbox_(core::Option<SizeClass>::some(size_class)).raw();
-    if (from_inbox != 0) {
-        AddressWord* const top = empty_end - from_inbox;
-        bin.head =
-            core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, top + 1))
-                .expect("a word of a bin stack is 8 bytes, so its address has no mark bit")
-                .with_mark(detail::BinMark::erased);
-        ++envelope_refills_;
-        return *top;
-    }
-    auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
-    AddressWord* const first = empty_end - wanted;
-    if (is_large_class(size_class)) {
-        for (std::size_t filled = 0; filled < wanted; ++filled) {
-            first[filled] = take_run_(claimed, size_class);
+namespace detail {
+
+// The cold bodies of the refill that a refusal can end (the refused takes of
+// foundation/alloc/TakeRefusal.h).  Each one asks for its chunk before it
+// changes a word of the heap, so a refusal leaves the heap as it was.
+struct RefillDoor {
+    // One block of the class from the heap of the calling thread: from its
+    // bin, or through a refill.  heap is the heap of the calling thread.
+    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> take(HeapState& heap, SizeClass size_class) noexcept {
+        if (is_sentinel(heap)) {
+            CRUCIBLE_TRY(claimed, try_claim_calling_heap_());
+            static_cast<void>(claimed);
+            return take(current_heap(), size_class);
         }
-    } else {
+        HeapState::Bin const& bin = heap.bins_[size_class.row().raw()];
+        if (bin.head.word() < bin.empty_end) return heap.allocate(size_class);
+        return refill(heap, size_class);
+    }
+
+    // The refill of the empty bin of the class of a claimed heap: half a bin
+    // of blocks, or fewer when a chunk is refused after the first block.  It
+    // gives the first block, and the bin holds the others.
+    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> refill(HeapState& heap, SizeClass size_class) noexcept {
+        // A child of a fork with no hook repairs before its first drain.
+        repair_after_fork_();
+        heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
+        ClaimedHeap const claimed = heap.claimed_();
+        HeapState::Bin& bin = heap.bins_[size_class.row().raw()];
+        // A bin holds at least two addresses, so the half is at least one.
+        auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
+        auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - BinHead::mark_mask);
+        // The envelopes of the inbox come first: the words of the class fill
+        // the empty bin with no bitmap work, and they are raw words of an
+        // ambient free, so the bin gets the erased mark (the remote free).
+        std::size_t const from_inbox = heap.drain_linked_inbox_(core::Option<SizeClass>::some(size_class)).raw();
+        if (from_inbox != 0) {
+            AddressWord* const top = empty_end - from_inbox;
+            bin.head = head_after(top).with_mark(BinMark::erased);
+            ++heap.envelope_refills_;
+            return *top;
+        }
+        auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
+        AddressWord* const first = empty_end - wanted;
         std::size_t filled = 0;
         // The check of the rest is the one test of the loop, and its proof
-        // goes to the take of the slots.
+        // goes to the take of the blocks.
         while (true) {
             core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
             if (rest.is_none()) break;
-            SlabLink const lowest = partial_.heaps[size_class.row().raw()].min();
-            SlabBuilt const slab = lowest.is_none()
-                                     ? start_slab_(claimed, size_class)
-                                     : lowest.built().expect("a partial heap that is not empty names a built slab");
-            core::NonZeroCount const wanted_now =
-                static_cast<core::Option<core::NonZeroCount>&&>(rest).expect("the rest is not zero");
-            filled += take_slots_(size_class, slab, first + filled, wanted_now).raw();
+            core::Result<core::ElementCount, TakeRefusal> taken =
+                take_blocks(heap, claimed, size_class, first + filled, std::move(rest).expect("the rest is not zero"));
+            if (taken.is_err()) {
+                if (filled == 0) return core::err(std::move(taken).err().expect("the test above found a refusal"));
+                break;
+            }
+            filled += std::move(taken).expect("the test above found blocks").raw();
         }
+        // The stack of the bin ends at its last word, so the blocks of a
+        // short refill move up to it, the last one first.
+        AddressWord* const top = empty_end - filled;
+        if (top != first) {
+            for (std::size_t index = filled; index-- > 0;)
+                top[index] = first[index];
+        }
+        // The bin was empty, so it holds no word of an erased release, and
+        // the new head has no mark.
+        bin.head = head_after(top);
+        return *top;
     }
-    // The bin was empty, so it holds no word of an erased release, and the
-    // new head has no mark.
-    bin.head =
-        core::mint_marked_address<detail::BinHeadTag, detail::BinMark>(__builtin_bit_cast(std::uint64_t, first + 1))
+
+private:
+    // The head of a bin whose first word at top goes to the caller.
+    [[nodiscard]] static BinHead head_after(AddressWord const* top) noexcept {
+        return core::mint_marked_address<BinHeadTag, BinMark>(__builtin_bit_cast(std::uint64_t, top + 1))
             .expect("a word of a bin stack is 8 bytes, so its address has no mark bit");
-    return *first;
+    }
+
+    // At least one block of the class into the words from first, and at most
+    // wanted: one run of a class of the large runs, or the free slots of the
+    // lowest partial slab.
+    [[nodiscard]] static core::Result<core::ElementCount, TakeRefusal>
+    take_blocks(HeapState& heap, ClaimedHeap const& claimed, SizeClass size_class, AddressWord* first,
+                core::NonZeroCount wanted) noexcept {
+        if (is_large_class(size_class)) {
+            CRUCIBLE_TRY(run, take_run(heap, claimed, size_class));
+            *first = run;
+            return core::ElementCount{std::size_t{1}};
+        }
+        SlabLink const lowest = heap.partial_.heaps[size_class.row().raw()].min();
+        CRUCIBLE_TRY(slab, lowest.is_none() ? start_slab(heap, claimed, size_class)
+                                            : core::Result<SlabBuilt, TakeRefusal>{lowest.built().expect(
+                                                  "a partial heap that is not empty names a built slab")});
+        return heap.take_slots_(size_class, slab, first, wanted);
+    }
+
+    // One run of a class of the large runs: the lowest run of its units in
+    // the lowest chunk of large runs that holds one, or in a fresh chunk (the
+    // large runs).
+    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> take_run(HeapState& heap, ClaimedHeap const& claimed,
+                                                                         SizeClass size_class) noexcept {
+        std::uint32_t const units = large_run_units(size_class);
+        // The lowest chunk whose longest free run holds the run.  A link
+        // keeps the order of the addresses, so the lowest link is the lowest
+        // chunk.
+        SlabLink lowest{};
+        for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
+            SlabLink const candidate = heap.large_chunks_.heaps[longest - 1].min();
+            if (candidate.is_none()) continue;
+            if (lowest.is_none() || candidate < lowest) lowest = candidate;
+        }
+        CRUCIBLE_TRY(first_unit, lowest.is_none()
+                                     ? start_large_chunk(heap, claimed)
+                                     : core::Result<SlabBuilt, TakeRefusal>{lowest.built().expect(
+                                           "a slab heap of the large runs names the unit 0 of a built chunk")});
+        // The record of a unit of a chunk is built, so the record of the
+        // chunk is built too (the voucher of foundation/alloc/Metadata.h).
+        ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(first_unit);
+        auto const chunk = heap.chunk_records_.at(chunk_built);
+        UnitMap const before = chunk->free_units();
+        // The slab heap of the chunk holds its longest free run, so the run
+        // is in the map.  The map is metadata in memory, so the check runs
+        // here.
+        UnitIndex const start = free_units_of(before)
+                                    .first_run(core::ElementCount{units})
+                                    .expect("the slab heap of a chunk names a run that fits");
+        UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
+        chunk->set_free_units(after);
+        heap.file_large_chunk_(first_unit, before, after);
+        SlabBuilt const run = ChunkVoucher::slab_of(heap.chunk_records_, chunk_built, start)
+                                  .expect("a chunk of large runs has the record of each unit built");
+        heap.slab_records_.at(run)->set_size_class(size_class);
+        return AddressWord{slab_first_byte(heap.window_base_, run)};
+    }
+
+    // A fresh chunk of large runs with each unit free, in the slab heap of
+    // the runs of 32 units, as the record of its unit 0.
+    [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_large_chunk(HeapState& heap,
+                                                                                ClaimedHeap const& claimed) noexcept {
+        CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
+        ++heap.chunks_taken_;
+        // Each record of the units starts in zero bytes: the class zero at
+        // each unit, and no link at the unit 0.
+        for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
+            static_cast<void>(start_window_slab_(claimed, chunk, unit));
+        }
+        auto const record = heap.chunk_records_.at(ChunkVoucher::chunk_of(chunk));
+        record->set_role(ChunkRole::large_runs);
+        record->set_free_units(kAllUnitsFree);
+        SlabBuilt const first_unit =
+            ChunkVoucher::slab_of(heap.chunk_records_, ChunkVoucher::chunk_of(chunk), kFirstUnit)
+                .expect("the loop above built the record of each unit");
+        heap.large_chunks_.heaps[kUnitsPerChunk - 1].insert(heap.slab_records_,
+                                                            SlabHeap::prove_detached(heap.slab_records_, first_unit));
+        return first_unit;
+    }
+
+    // A slab of the class with each slot free, in the partial heap of the
+    // class: an empty slab of its kind, or a fresh one, whose record is zero
+    // bytes and so in no heap.
+    [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_slab(HeapState& heap, ClaimedHeap const& claimed,
+                                                                         SizeClass size_class) noexcept {
+        bool const is_small = slab_kind_of(size_class) == SlabKind::small;
+        SlabHeap& empties = is_small ? heap.empty_small_ : heap.empty_medium_;
+        CRUCIBLE_TRY(
+            detached,
+            empties.pop_min(heap.slab_records_)
+                .match([](DetachedSlab empty) noexcept -> core::Result<DetachedSlab, TakeRefusal> { return empty; },
+                       [&heap, &claimed, is_small]() noexcept -> core::Result<DetachedSlab, TakeRefusal> {
+                           CRUCIBLE_TRY(fresh,
+                                        is_small ? start_small_unit(heap, claimed) : start_medium_chunk(heap, claimed));
+                           return SlabHeap::prove_detached(heap.slab_records_, fresh);
+                       }));
+        SlabBuilt const slab = detached.slab();
+        start_bitmap(*heap.slab_records_.at(slab), size_class);
+        heap.partial_.heaps[size_class.row().raw()].insert(heap.slab_records_, std::move(detached));
+        return slab;
+    }
+
+    // The next unit of the chunk of small slabs as a fresh slab, in a fresh
+    // chunk when the chunk of the heap has no unit left.
+    [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_small_unit(HeapState& heap,
+                                                                               ClaimedHeap const& claimed) noexcept {
+        if (heap.small_units_ == kUnitsPerChunk) {
+            CRUCIBLE_TRY(fresh, claim_window_chunk_(claimed));
+            heap.small_chunk_ = fresh.chunk();
+            heap.small_units_ = 0;
+            ++heap.chunks_taken_;
+        }
+        UnitIndex const unit =
+            UnitIndex::check(heap.small_units_).expect("the units of a chunk of small slabs lie below 32");
+        ++heap.small_units_;
+        // The owner check of the chunk gives its OwnedChunk again: one read of
+        // the map on the start of a slab.
+        AddressWord const first_byte{static_cast<std::uint64_t>(heap.window_base_)
+                                     + (std::uint64_t{heap.small_chunk_.raw()} << kChunkShift)};
+        OwnedChunk const chunk =
+            heap.chunk_map_
+                .owned_chunk_of(first_byte, heap.window_base_,
+                                heap_of(heap.self_).expect("a heap that starts a slab has the entry of a heap"))
+                .expect("the heap owns its chunk of small slabs");
+        return start_window_slab_(claimed, chunk, unit);
+    }
+
+    // A fresh medium slab of a whole chunk.
+    [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_medium_chunk(HeapState& heap,
+                                                                                 ClaimedHeap const& claimed) noexcept {
+        CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
+        ++heap.chunks_taken_;
+        return start_window_slab_(claimed, chunk, kFirstUnit);
+    }
+};
+
+core::Result<AddressWord, TakeRefusal> take_slot_(SizeClass size_class) noexcept {
+    return RefillDoor::take(current_heap(), size_class);
 }
 
-AddressWord HeapState::take_run_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
-    std::uint32_t const units = large_run_units(size_class);
-    // The lowest chunk whose longest free run holds the run.  A link keeps
-    // the order of the addresses, so the lowest link is the lowest chunk.
-    SlabLink lowest{};
-    for (std::uint32_t longest = units; longest <= kUnitsPerChunk; ++longest) {
-        SlabLink const candidate = large_chunks_.heaps[longest - 1].min();
-        if (candidate.is_none()) continue;
-        if (lowest.is_none() || candidate < lowest) lowest = candidate;
-    }
-    SlabBuilt const first_unit =
-        lowest.is_none() ? start_large_chunk_(claimed)
-                         : lowest.built().expect("a slab heap of the large runs names the unit 0 of a built chunk");
-    // The record of a unit of a chunk is built, so the record of the chunk is
-    // built too (the voucher of foundation/alloc/Metadata.h).
-    ChunkBuilt const chunk_built = ChunkVoucher::chunk_of(first_unit);
-    auto const chunk = chunk_records_.at(chunk_built);
-    UnitMap const before = chunk->free_units();
-    // The slab heap of the chunk holds its longest free run, so the run is in
-    // the map.  The map is metadata in memory, so the check runs here.
-    UnitIndex const start = free_units_of(before)
-                                .first_run(core::ElementCount{units})
-                                .expect("the slab heap of a chunk names a run that fits");
-    UnitMap const after{static_cast<std::uint32_t>(before) & ~run_bits(start, units)};
-    chunk->set_free_units(after);
-    file_large_chunk_(first_unit, before, after);
-    SlabBuilt const run = ChunkVoucher::slab_of(chunk_records_, chunk_built, start)
-                              .expect("a chunk of large runs has the record of each unit built");
-    slab_records_.at(run)->set_size_class(size_class);
-    return AddressWord{slab_first_byte(window_base_, run)};
+}  // namespace detail
+
+AddressWord HeapState::refill_(SizeClass size_class) noexcept {
+    return detail::RefillDoor::take(*this, size_class)
+        .match([](AddressWord block) noexcept { return block; },
+               [](TakeRefusal refusal) noexcept -> AddressWord { die_take_refused(refusal); });
 }
 
-SlabBuilt HeapState::start_large_chunk_(ClaimedHeap const& claimed) noexcept {
-    OwnedChunk const chunk = detail::claim_window_chunk_(claimed);
-    ++chunks_taken_;
-    // Each record of the units starts in zero bytes: the class zero at each
-    // unit, and no link at the unit 0.
-    for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
-        static_cast<void>(detail::start_window_slab_(claimed, chunk, unit));
-    }
-    auto const record = chunk_records_.at(ChunkVoucher::chunk_of(chunk));
-    record->set_role(ChunkRole::large_runs);
-    record->set_free_units(kAllUnitsFree);
-    SlabBuilt const first_unit = ChunkVoucher::slab_of(chunk_records_, ChunkVoucher::chunk_of(chunk), kFirstUnit)
-                                     .expect("the loop above built the record of each unit");
-    large_chunks_.heaps[kUnitsPerChunk - 1].insert(slab_records_, SlabHeap::prove_detached(slab_records_, first_unit));
-    return first_unit;
+AddressWord HeapState::try_refill_(SizeClass size_class) noexcept {
+    return detail::RefillDoor::take(*this, size_class)
+        .match([](AddressWord block) noexcept { return block; }, [](TakeRefusal) noexcept { return AddressWord{0}; });
 }
 
 void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after) noexcept {
@@ -300,50 +428,6 @@ core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, 
             .end("a full slab is in no slab heap until a give-back frees a slot");
     }
     return core::ElementCount{taken};
-}
-
-SlabBuilt HeapState::start_slab_(ClaimedHeap const& claimed, SizeClass size_class) noexcept {
-    bool const is_small = slab_kind_of(size_class) == SlabKind::small;
-    SlabHeap& empties = is_small ? empty_small_ : empty_medium_;
-    // An empty slab of the kind, else a fresh one, whose record is zero bytes
-    // and so in no heap.
-    DetachedSlab detached =
-        empties.pop_min(slab_records_)
-            .match([](DetachedSlab empty) noexcept { return empty; },
-                   [this, &claimed, is_small]() noexcept {
-                       return SlabHeap::prove_detached(slab_records_, is_small ? start_small_unit_(claimed)
-                                                                               : start_medium_chunk_(claimed));
-                   });
-    SlabBuilt const slab = detached.slab();
-    start_bitmap(*slab_records_.at(slab), size_class);
-    partial_.heaps[size_class.row().raw()].insert(slab_records_, std::move(detached));
-    return slab;
-}
-
-SlabBuilt HeapState::start_small_unit_(ClaimedHeap const& claimed) noexcept {
-    if (small_units_ == kUnitsPerChunk) {
-        small_chunk_ = detail::claim_window_chunk_(claimed).chunk();
-        small_units_ = 0;
-        ++chunks_taken_;
-    }
-    UnitIndex const unit = UnitIndex::check(small_units_).expect("the units of a chunk of small slabs lie below 32");
-    ++small_units_;
-    // The owner check of the chunk gives its OwnedChunk again: one read of
-    // the map on the start of a slab.
-    AddressWord const first_byte{static_cast<std::uint64_t>(window_base_)
-                                 + (std::uint64_t{small_chunk_.raw()} << kChunkShift)};
-    OwnedChunk const chunk =
-        chunk_map_
-            .owned_chunk_of(first_byte, window_base_,
-                            heap_of(self_).expect("a heap that starts a slab has the entry of a heap"))
-            .expect("the heap owns its chunk of small slabs");
-    return detail::start_window_slab_(claimed, chunk, unit);
-}
-
-SlabBuilt HeapState::start_medium_chunk_(ClaimedHeap const& claimed) noexcept {
-    OwnedChunk const chunk = detail::claim_window_chunk_(claimed);
-    ++chunks_taken_;
-    return detail::start_window_slab_(claimed, chunk, kFirstUnit);
 }
 
 HeapCensus HeapState::census() const noexcept {

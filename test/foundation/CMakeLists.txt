@@ -4337,6 +4337,34 @@ set_tests_properties(test_heap_door_on_hearth PROPERTIES LABELS "foundation")
 if(CRUCIBLE_TSAN)
   set_tests_properties(test_heap_door_on_hearth PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
 endif()
+# The refused takes on that door: each request that the first take of a
+# process makes to the host, a full window, a full heap table and a refused
+# start that eight threads share.  Each door to the host goes to a wrapper of
+# the test, which refuses the requests of a case.  The names are the symbols of
+# the doors of foundation/os/PageSource.h, so a door with another signature
+# fails the link of the test.
+add_executable(test_alloc_take_refusals test_alloc_take_refusals.cpp)
+target_link_libraries(test_alloc_take_refusals PRIVATE fixy_on_hearth)
+target_compile_options(test_alloc_take_refusals PRIVATE -UNDEBUG)
+foreach(_door
+    _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
+    _ZN10foundation2os7reserveENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentENS1_2IdINS0_13ReserveCapTagEmEE
+    _ZN10foundation2os18reserve_read_writeENS_4core8QuantityINS1_4unit4ByteEmEENS0_16ReserveAlignmentE
+    _ZN10foundation2os11Reservation6commitERKNS0_13ReservedRangeE
+    _ZN10foundation2os11Reservation19advise_wipe_on_forkERKNS0_13ReservedRangeE
+    pthread_atfork
+    __cxa_thread_atexit_impl)
+  target_link_options(test_alloc_take_refusals PRIVATE "-Wl,--wrap=${_door}")
+endforeach()
+if(CRUCIBLE_SAN_COMPILE_FLAGS)
+  target_compile_options(test_alloc_take_refusals PRIVATE ${CRUCIBLE_SAN_COMPILE_FLAGS})
+  target_link_options(test_alloc_take_refusals PRIVATE ${CRUCIBLE_SAN_LINK_FLAGS})
+endif()
+add_test(NAME test_alloc_take_refusals COMMAND test_alloc_take_refusals)
+set_tests_properties(test_alloc_take_refusals PROPERTIES LABELS "foundation")
+if(CRUCIBLE_TSAN)
+  set_tests_properties(test_alloc_take_refusals PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+endif()
 # A link that holds the library foundation and foundation_on_hearth fails with
 # a duplicate symbol (test/shape/check_heap_door_link.py).  The test reads the
 # link commands of Ninja, so another generator registers no test.

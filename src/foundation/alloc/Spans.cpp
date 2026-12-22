@@ -10,6 +10,8 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
+#include <foundation/alloc/Root.h>
+#include <foundation/alloc/TakeRefusal.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
@@ -255,6 +257,12 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
     std::uint32_t index = next_record_.load_acquire();
     for (;;) {
         if (index >= count) return core::err(AllocError::out_of_memory);
+        // The record commits before the bump, so a refused commit takes no
+        // record (the order of a claim of foundation/alloc/RecordTable.h).
+        CRUCIBLE_TRY(committed, records_.commit_through(RecordIndex{index}).map_err([](os::Errno) noexcept {
+            return AllocError::out_of_memory;
+        }));
+        static_cast<void>(committed);
         core::Result<core::Unit, core::CasRefusal<std::uint32_t>> const moved =
             next_record_.cas_acq_rel(index, index + 1U);
         if (moved.is_ok()) break;
@@ -262,11 +270,7 @@ core::Result<SpanBuilt, AllocError> SpanSource::fresh_record_() noexcept {
     }
     // A record that the bump gives was never on a stack, so no pop reads it
     // during its build.
-    return records_.build(RecordIndex{index})
-        .match([](SpanBuilt built) noexcept -> core::Result<SpanBuilt, AllocError> { return built; },
-               [](os::Errno) noexcept -> core::Result<SpanBuilt, AllocError> {
-                   return core::err(AllocError::out_of_memory);
-               });
+    return records_.build(RecordIndex{index});
 }
 
 NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigin origin) noexcept {
@@ -533,8 +537,21 @@ core::Option<NodeSpan> SpanSource::try_take_from(NodeStackIndex node, SpanClass 
         span_of_(std::move(popped).expect("a popped record"), bytes, SpanOrigin::stack));
 }
 
-core::Result<AddressWord, AllocError> detail::take_block_span_(core::ByteCount bytes) noexcept {
-    return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}});
+core::Result<AddressWord, TakeRefusal> detail::take_block_span_(core::ByteCount bytes) noexcept {
+    CRUCIBLE_TRY(started, try_ensure_root());
+    static_cast<void>(started);
+    // The bytes come from a layout, so they are at most kMaxBlockBytes, and
+    // the source refuses only its memory or its table.
+    return NodeSpanDoor::take_address(process_span_source_(), SpanRequest{bytes, os::Placement{}})
+        .map_err([](AllocError error) noexcept {
+            TakePart const part =
+                error == AllocError::span_table_refused ? TakePart::span_table : TakePart::span_memory;
+            return TakeRefusal{part, os::Errno::enomem};
+        });
+}
+
+AddressWord detail::try_take_block_span_(core::ByteCount bytes) noexcept {
+    return take_block_span_(bytes).value_or(AddressWord{0});
 }
 
 void detail::give_block_span_(AddressWord first, core::ByteCount bytes) noexcept {

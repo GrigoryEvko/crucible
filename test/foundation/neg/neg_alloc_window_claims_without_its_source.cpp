@@ -20,5 +20,5 @@ int main() {
     alloc::WindowDiagnostic diagnostic{};
     alloc::Window window =
         alloc::reserve_window(os::ReserveCap{std::size_t{1} << 30}, core::to(diagnostic)).expect("a window of 1 GiB");
-    return window.claim_chunk().is_some() ? 1 : 0;
+    return window.claim_chunk().is_ok() ? 1 : 0;
 }

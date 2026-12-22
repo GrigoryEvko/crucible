@@ -25,6 +25,6 @@ int main() {
     alloc::ClaimedChunk claim = source.claim_chunk().expect("a new window holds a chunk");
     alloc::ClaimedChunk second{claim};
     alloc::ChunkOwner const owner = alloc::owner_entry_of(alloc::HeapId{1});
-    bool const is_started = source.start_chunk(std::move(claim), owner).is_ok();
-    return is_started && source.start_chunk(std::move(second), owner).is_ok() ? 1 : 0;
+    alloc::OwnedChunk const started = source.start_chunk(std::move(claim), owner);
+    return started.chunk() == source.start_chunk(std::move(second), owner).chunk() ? 1 : 0;
 }

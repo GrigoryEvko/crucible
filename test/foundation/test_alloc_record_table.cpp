@@ -3,14 +3,15 @@
 //
 //   - A build gives the Built of its index, and at() of the Built reads the
 //     record that the build made with its arguments.
-//   - A build commits the section from its front up to the end of the step of
-//     the record, and no further: a record of the first step commits one
-//     step, and a record near the end commits up to the last page of the
-//     section.
+//   - A commit of a record gives the section from its front up to the end of
+//     the step of the record, and no further: a record of the first step
+//     commits one step, and a record near the end commits up to the last page
+//     of the section.
+//   - A build of a record that no commit reached ends the process.
 //   - A RecordLink holds a Built or none, and gives back the same Built.
 //   - The proof of a record that counts its lives gives its Built back until
 //     the life ends, and the generation wraps at 2^32.
-//   - A tag with a stride above its record: a build commits the whole stride,
+//   - A tag with a stride above its record: a commit holds the whole stride,
 //     and the tail of a record starts after the record and one stride after
 //     the tail of the record before it.
 //   - Eight threads build distinct records of one table at the same time, and
@@ -70,9 +71,19 @@ constexpr std::size_t kRecordsOfThread = kRecords / kThreads;
     return alloc::RecordIndex{core::wrapping_narrow<std::uint32_t>(index)};
 }
 
+// Commits the record at the index and builds it.
+template <class T, class Tag>
+[[nodiscard]] alloc::Built<T, Tag> commit_and_build(alloc::RecordTable<T, Tag> const& table,
+                                                    std::size_t index) noexcept {
+    table.commit_through(index_at(index)).expect("the host commits the record of the test");
+    return table.build(index_at(index));
+}
+
 // Builds the record at the index, writes its value, and gives its Built.
 [[nodiscard]] core::Result<SampleBuilt, os::Errno> build_with_value(Table const& table, std::size_t index) noexcept {
-    CRUCIBLE_TRY(built, table.build(index_at(index)));
+    CRUCIBLE_TRY(committed, table.commit_through(index_at(index)));
+    static_cast<void>(committed);
+    SampleBuilt const built = table.build(index_at(index));
     table.view().at(built)->value = value_of(index);
     return built;
 }
@@ -81,7 +92,7 @@ void build_reads_its_record(TestRunnerCtx const& test) {
     os::Reservation reservation = fresh_reservation();
     Table table{reservation, place_of_test()};
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == 0);
-    SampleBuilt const fresh = table.build(index_at(1)).expect("the build of the record 1");
+    SampleBuilt const fresh = commit_and_build(table, 1);
     CRUCIBLE_TEST_ASSERT(test, table.view().at(fresh)->value == 0);
     SampleBuilt const first = build_with_value(table, 0).expect("the build of the record 0");
     CRUCIBLE_TEST_ASSERT(test, first.index() == alloc::RecordIndex{0U});
@@ -97,6 +108,25 @@ void build_reads_its_record(TestRunnerCtx const& test) {
     table.view().at(first)->value = 99;
     CRUCIBLE_TEST_ASSERT(test, table.view().at(first)->value == 99);
     pass(test, "  build_reads_its_record: PASSED\n");
+}
+
+// A build of a record that no commit reached ends the process.  Each record up
+// to the committed one builds with no commit of its own.
+void build_needs_its_commit(TestRunnerCtx const& test) {
+    os::Reservation reservation = fresh_reservation();
+    Table table{reservation, place_of_test()};
+    ::fixy::check::expect_dies(
+        test, [&table] noexcept { static_cast<void>(table.build(index_at(0))); },
+        core::TextView{"fatal invariant failed: end_of_(index) <= front_.load_acquire()"});
+    constexpr std::size_t kRecordsOfStep = kStep / kStride;
+    table.commit_through(index_at(kRecordsOfStep)).expect("the host commits two steps of the test");
+    CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == 2 * kStep);
+    SampleBuilt const last = table.build(index_at(2 * kRecordsOfStep - 1));
+    CRUCIBLE_TEST_ASSERT(test, table.view().at(last)->value == 0);
+    ::fixy::check::expect_dies(
+        test, [&table] noexcept { static_cast<void>(table.build(index_at(2 * kRecordsOfStep))); },
+        core::TextView{"fatal invariant failed: end_of_(index) <= front_.load_acquire()"});
+    pass(test, "  build_needs_its_commit: PASSED\n");
 }
 
 void link_gives_back_its_built(TestRunnerCtx const& test) {
@@ -131,7 +161,7 @@ using LivedTable = alloc::RecordTable<Lived, LivedTag>;
 void proof_ends_with_its_life(TestRunnerCtx const& test) {
     os::Reservation reservation = fresh_reservation();
     LivedTable table{reservation, place_of_test()};
-    alloc::Built<Lived, LivedTag> const built = table.build(index_at(3)).expect("the build of the record 3");
+    alloc::Built<Lived, LivedTag> const built = commit_and_build(table, 3);
     alloc::CheckedBuilt<Lived, LivedTag> const first = table.view().checked(built);
     CRUCIBLE_TEST_ASSERT(test, first.index() == built.index() && first.generation() == alloc::LiveGeneration{0U});
     CRUCIBLE_TEST_ASSERT(test, table.view().check(first).is_some_and(
@@ -155,7 +185,7 @@ struct WideTag final {
 };
 using WideTable = alloc::RecordTable<Sample, WideTag>;
 
-void build_commits_the_tail(TestRunnerCtx const& test) {
+void commit_holds_the_tail(TestRunnerCtx const& test) {
     constexpr std::size_t kWideRecords = 64;
     os::Reservation reservation =
         os::reserve(core::ByteCount{kWideRecords * WideTag::stride}, os::ReserveAlignment::page)
@@ -165,15 +195,15 @@ void build_commits_the_tail(TestRunnerCtx const& test) {
     auto const whole_pages = [page](std::size_t bytes) noexcept { return (bytes + page - 1) / page * page; };
     WideTable const table{reservation, alloc::RecordPlace{core::ByteCount{std::size_t{0}},
                                                           core::ElementCount{kWideRecords}, core::ByteCount{page}}};
-    alloc::Built<Sample, WideTag> const first = table.build(index_at(0)).expect("the build of the record 0");
-    // The build commits the whole stride of the record: its tail too.
+    alloc::Built<Sample, WideTag> const first = commit_and_build(table, 0);
+    // The commit holds the whole stride of the record: its tail too.
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == whole_pages(WideTag::stride));
-    alloc::Built<Sample, WideTag> const second = table.build(index_at(1)).expect("the build of the record 1");
+    alloc::Built<Sample, WideTag> const second = commit_and_build(table, 1);
     CRUCIBLE_TEST_ASSERT(test, table.committed_bytes().raw() == whole_pages(2 * WideTag::stride));
     std::uint64_t const first_tail = table.view().tail_of(first);
     CRUCIBLE_TEST_ASSERT(test, table.view().tail_of(second) - first_tail == WideTag::stride);
     CRUCIBLE_TEST_ASSERT(test, first_tail == reservation.address_of(reservation.whole()) + sizeof(Sample));
-    pass(test, "  build_commits_the_tail: PASSED\n");
+    pass(test, "  commit_holds_the_tail: PASSED\n");
 }
 
 // Eight threads build the records of their own indexes, thread t the indexes
@@ -224,9 +254,10 @@ void threads_build_one_table(TestRunnerCtx const& test) {
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     build_reads_its_record(test);
+    build_needs_its_commit(test);
     link_gives_back_its_built(test);
     proof_ends_with_its_life(test);
-    build_commits_the_tail(test);
+    commit_holds_the_tail(test);
     threads_build_one_table(test);
     pass(test, "test_alloc_record_table: PASSED\n");
     return 0;

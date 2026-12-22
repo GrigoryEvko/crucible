@@ -111,9 +111,15 @@
 //   the same in each build and on each host.  An owner that takes a count
 //   from outside the program gives layout_too_large for a count past the
 //   bound.  A request that the allocator refuses gives out_of_memory.  The
-//   allocator of the base gives window_full when its window has no room for
-//   the layout, and span_table_refused when the process has no address space
-//   for the table that names its blocks of more than 2 MiB.
+//   allocator of the base has four more reasons (foundation/alloc/TakeRefusal.h):
+//     window_full          its window has no room for the layout
+//     span_table_refused   the process has no address space for the table that
+//                          names its blocks of more than 2 MiB
+//     root_refused         the host refused a table that its first take
+//                          reserves
+//     heap_table_full      a live thread holds each of its heaps
+//   The caller can ask again after each reason.  A refused take leaves the
+//   allocator as it was.
 //
 // Size classes
 //   Classes 1 to 8 hold 16 to 128 bytes in steps of 16.  Above 128 bytes each
@@ -200,6 +206,12 @@ enum class AllocError : std::uint8_t {
     // The process has no address space for the table that names the blocks of
     // more than 2 MiB (the unit table of foundation/alloc/Spans.h).
     span_table_refused,
+    // The first take of the process starts the allocator of the base, and the
+    // host refused one of its tables (foundation/alloc/Root.h).
+    root_refused,
+    // A live thread holds each heap of the allocator of the base, so a new
+    // thread gets none.
+    heap_table_full,
 };
 
 // A type that has a layout: a complete object type.  A reference, a

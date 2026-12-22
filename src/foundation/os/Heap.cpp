@@ -29,7 +29,8 @@
 #include <foundation/os/Poison.h>
 #if defined(CRUCIBLE_HEAP_ON_HEARTH)
 #include <foundation/alloc/AmbientBlock.h>
-#include <foundation/alloc/Spans.h>
+#include <foundation/alloc/TakeRefusal.h>
+#include <foundation/os/Errno.h>
 #endif
 
 #include <cstddef>
@@ -74,40 +75,28 @@ constexpr std::size_t kMallocAlignment = 16;
           bytes, alignment, kMallocAlignment);
 }
 
-// The end of the process at a request that got no storage.  A refusal of the
-// table that names the spans gives a text of its own, because a larger limit
-// of the address space is its remedy.  A request at the alignment of a huge
-// page names the catalog entry of the remediation.
+#if defined(CRUCIBLE_HEAP_ON_HEARTH)
+
+// Why the allocator gave no storage: the part of the allocator of the base
+// that refused, and the error.
+using Refusal = ::foundation::alloc::TakeRefusal;
+
+// The error of a refusal, for the caller of a door that can fail.
+[[nodiscard]] AllocError error_of_(Refusal refusal) noexcept { return ::foundation::alloc::alloc_error_of(refusal); }
+
+// The end of the process at a request that got no storage, with the text of
+// the part that refused.  A request at the alignment of a huge page also names
+// the catalog entry of the remediation.
 [[noreturn, gnu::cold, gnu::noinline]] void no_storage_(std::size_t bytes, std::size_t alignment,
-                                                        [[maybe_unused]] AllocError refusal) noexcept {
-#if defined(CRUCIBLE_HEAP_ON_HEARTH)
-    if (refusal == AllocError::span_table_refused) {
-        fatal("the allocator gave no storage for {} bytes at the alignment {}: the kernel gave no address space for "
-              "the table of {} bytes that names each block of more than 2 MiB.  Raise the address-space limit of the "
-              "process (ulimit -v), and start it again",
-              bytes, alignment, ::foundation::alloc::kSpanUnitTableBytes);
-    }
-#endif
+                                                        Refusal refusal) noexcept {
+    ::foundation::alloc::RefusalText const reason = ::foundation::alloc::refusal_text_of(refusal);
     if (alignment >= kHugePageBytes.raw()) {
-        fatal("the allocator gave no storage for {} bytes at the alignment {}.  The catalog entry "
+        fatal("the allocator gave no storage for {} bytes at the alignment {}: {}.  The catalog entry "
               "foundation::diag::HugePageAllocationFailed gives the remediation",
-              bytes, alignment);
+              bytes, alignment, reason.view());
     }
-    fatal("the allocator gave no storage for {} bytes at the alignment {}: the host has no memory left", bytes,
-          alignment);
+    fatal("the allocator gave no storage for {} bytes at the alignment {}: {}", bytes, alignment, reason.view());
 }
-
-// The storage of the second request of a plain door, or the end of the process
-// with the reason of its refusal.
-[[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void* storage_or_end_(HeapTake second, std::size_t bytes,
-                                                                                    std::size_t alignment) noexcept {
-    if (second.is_err()) {
-        no_storage_(bytes, alignment, second.err().value_or(AllocError::out_of_memory));
-    }
-    return std::move(second).expect("a take with no error holds storage");
-}
-
-#if defined(CRUCIBLE_HEAP_ON_HEARTH)
 
 // The bytes of a request, rounded up to a whole count of its alignment, which
 // the ambient blocks take (the bytes of foundation/alloc/AmbientBlock.h).
@@ -116,50 +105,61 @@ constexpr std::size_t kMallocAlignment = 16;
 }
 
 // The storage of bytes at the alignment from the allocator of the base, or
-// the reason when it refuses.  Its blocks of more than 2 MiB start at a whole
-// count of 2 MiB, so it has no block at a larger alignment.  Each door shares
-// this pick.
-[[nodiscard, gnu::always_inline]] inline HeapTake take_storage_(std::size_t bytes, std::size_t alignment) noexcept {
+// null when it refuses.  Its blocks of more than 2 MiB start at a whole count
+// of 2 MiB, so it has no block at a larger alignment.  Each door shares this
+// pick.
+[[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     if (alignment > kHugePageBytes.raw()) [[unlikely]] {
-        return HeapTake{err(AllocError::out_of_memory)};
+        return nullptr;
     }
-    CRUCIBLE_TRY(address, ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
-    return HeapTake{__builtin_bit_cast(void*, address)};
+    return __builtin_bit_cast(void*,
+                              ::foundation::alloc::detail::AmbientBlockDoor::take(rounded_request_(bytes, alignment)));
 }
 
-// The zeroed storage of bytes, or the reason.  The bytes come from a Layout,
-// so they are above zero, as the clear asks.  The door keeps the largest
-// alignment of the arm of the C library.
-[[nodiscard, gnu::always_inline]] inline HeapTake take_zeroed_storage_(std::size_t bytes,
-                                                                       std::size_t alignment) noexcept {
+// True when a slot holds the block of a request.  A slot keeps the bytes of
+// its last owner, so a zeroed door writes zero into them.  A larger block is a
+// span, and SpanSource::take promises zero in each byte of the request, also
+// for a span that an owner wrote and gave back (foundation/alloc/Spans.h).
+[[nodiscard, gnu::always_inline]] inline bool is_slot_request_(std::size_t bytes, std::size_t alignment) noexcept {
+    return rounded_request_(bytes, alignment).raw() <= ::foundation::alloc::kLargestSlotBytes;
+}
+
+// The zeroed storage of bytes, or null when the allocator refuses.  The bytes
+// come from a Layout, so they are above zero, as the clear asks.  The size
+// decides one time, before the take: a test of the size after the take joins
+// the test of null, and -fharden-compares doubles the compound condition.  The
+// door keeps the largest alignment of the arm of the C library.
+[[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     if (alignment > kMallocAlignment) [[unlikely]] {
         refuse_zeroed_alignment_(bytes, alignment);
     }
-    CRUCIBLE_TRY(storage, take_storage_(bytes, alignment));
-    // A slot holds the bytes of its last owner.  A larger block is a span, and
-    // SpanSource::take promises zero in each byte of the request, also for a
-    // span that an owner wrote and gave back (foundation/alloc/Spans.h).
-    if (rounded_request_(bytes, alignment).raw() <= ::foundation::alloc::kLargestSlotBytes) {
-        zeroize_storage_(storage, bytes);
+    if (!is_slot_request_(bytes, alignment)) [[unlikely]] {
+        return take_or_null_(bytes, alignment);
     }
-    return HeapTake{storage};
-}
-
-// The storage of a take, or null for a refusal, whose reason the cold path of
-// each door asks for again.
-[[nodiscard, gnu::always_inline]] inline void* storage_or_null_(HeapTake taken) noexcept {
-    if (taken.is_err()) [[unlikely]] {
+    void* const storage = take_or_null_(bytes, alignment);
+    if (storage == nullptr) [[unlikely]] {
         return nullptr;
     }
-    return std::move(taken).expect("a take with no error holds storage");
+    zeroize_storage_(storage, bytes);
+    return storage;
 }
 
-[[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    return storage_or_null_(take_storage_(bytes, alignment));
+// The two takes with the reason of a refusal, for the cold path of each door.
+[[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_storage_(std::size_t bytes,
+                                                                            std::size_t alignment) noexcept {
+    if (alignment > kHugePageBytes.raw()) {
+        return err(Refusal{::foundation::alloc::TakePart::span_memory, ::foundation::os::Errno::enomem});
+    }
+    CRUCIBLE_TRY(first,
+                 ::foundation::alloc::detail::AmbientBlockDoor::take_or_refusal(rounded_request_(bytes, alignment)));
+    return __builtin_bit_cast(void*, first);
 }
 
-[[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    return storage_or_null_(take_zeroed_storage_(bytes, alignment));
+[[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_zeroed_storage_(std::size_t bytes,
+                                                                                   std::size_t alignment) noexcept {
+    CRUCIBLE_TRY(storage, ask_storage_(bytes, alignment));
+    if (is_slot_request_(bytes, alignment)) zeroize_storage_(storage, bytes);
+    return storage;
 }
 
 // The storage of the rounded bytes back to the allocator of the base.
@@ -169,6 +169,25 @@ constexpr std::size_t kMallocAlignment = 16;
 }
 
 #else
+
+// Why the allocator gave no storage.  The allocator of the C library gives no
+// reason, so the refusal is out_of_memory.
+using Refusal = AllocError;
+
+[[nodiscard]] AllocError error_of_(Refusal refusal) noexcept { return refusal; }
+
+// The end of the process at a request that got no storage.  A request at the
+// alignment of a huge page names the catalog entry of the remediation.
+[[noreturn, gnu::cold, gnu::noinline]] void no_storage_(std::size_t bytes, std::size_t alignment,
+                                                        Refusal /*refusal*/) noexcept {
+    if (alignment >= kHugePageBytes.raw()) {
+        fatal("the allocator gave no storage for {} bytes at the alignment {}.  The catalog entry "
+              "foundation::diag::HugePageAllocationFailed gives the remediation",
+              bytes, alignment);
+    }
+    fatal("the allocator gave no storage for {} bytes at the alignment {}: the host has no memory left", bytes,
+          alignment);
+}
 
 // The storage of bytes at the alignment from the allocator of the C library,
 // or null when it refuses: malloc up to its own alignment, and aligned_alloc
@@ -192,20 +211,20 @@ constexpr std::size_t kMallocAlignment = 16;
 }
 
 // The storage that a function of the C library gave, or out_of_memory for its
-// null pointer.  That library gives no other reason.
-[[nodiscard]] HeapTake taken_or_refused_(void* storage) noexcept {
-    if (storage == nullptr) {
-        return HeapTake{err(AllocError::out_of_memory)};
-    }
-    return HeapTake{storage};
+// null pointer.
+[[nodiscard]] Result<void*, Refusal> taken_or_refused_(void* storage) noexcept {
+    if (storage == nullptr) return err(AllocError::out_of_memory);
+    return storage;
 }
 
 // The two takes with the reason of a refusal, for the cold path of each door.
-[[nodiscard]] HeapTake take_storage_(std::size_t bytes, std::size_t alignment) noexcept {
+[[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_storage_(std::size_t bytes,
+                                                                            std::size_t alignment) noexcept {
     return taken_or_refused_(take_or_null_(bytes, alignment));
 }
 
-[[nodiscard]] HeapTake take_zeroed_storage_(std::size_t bytes, std::size_t alignment) noexcept {
+[[nodiscard, gnu::cold, gnu::noinline]] Result<void*, Refusal> ask_zeroed_storage_(std::size_t bytes,
+                                                                                   std::size_t alignment) noexcept {
     return taken_or_refused_(take_zeroed_or_null_(bytes, alignment));
 }
 
@@ -238,6 +257,16 @@ void compare_release_bytes_(void const* storage, std::size_t bytes) noexcept {
 
 #endif
 
+// The storage of the second request of a plain door, or the end of the process
+// with the reason of its refusal.
+[[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void*
+storage_or_end_(Result<void*, Refusal> second, std::size_t bytes, std::size_t alignment) noexcept {
+    if (second.is_err()) {
+        no_storage_(bytes, alignment, second.err().expect("the test above found a refusal"));
+    }
+    return std::move(second).expect("a take with no error holds storage");
+}
+
 }  // namespace
 
 // Heap.h gives the declaration the attribute returns_nonnull.  GCC 16 at -O3
@@ -255,7 +284,7 @@ void compare_release_bytes_(void const* storage, std::size_t bytes) noexcept {
 void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
-        return storage_or_end_(heap_ask_again_(bytes, alignment), bytes, alignment);
+        return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
     }
     return storage;
 }
@@ -263,7 +292,7 @@ void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
 void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
     void* const storage = take_zeroed_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
-        return storage_or_end_(heap_ask_again_zeroed_(bytes, alignment), bytes, alignment);
+        return storage_or_end_(ask_zeroed_storage_(bytes, alignment), bytes, alignment);
     }
     return storage;
 }
@@ -279,10 +308,12 @@ void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noex
     return take_zeroed_or_null_(bytes, alignment);
 }
 
-HeapTake heap_ask_again_(std::size_t bytes, std::size_t alignment) noexcept { return take_storage_(bytes, alignment); }
+HeapTake heap_ask_again_(std::size_t bytes, std::size_t alignment) noexcept {
+    return ask_storage_(bytes, alignment).map_err([](Refusal refusal) noexcept { return error_of_(refusal); });
+}
 
 HeapTake heap_ask_again_zeroed_(std::size_t bytes, std::size_t alignment) noexcept {
-    return take_zeroed_storage_(bytes, alignment);
+    return ask_zeroed_storage_(bytes, alignment).map_err([](Refusal refusal) noexcept { return error_of_(refusal); });
 }
 
 // The bytes of a layout can end inside a step of its alignment.  The

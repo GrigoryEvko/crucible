@@ -15,9 +15,11 @@ namespace ambient_block_check {
 using Door = detail::AmbientBlockDoor;
 
 // The door takes a count of bytes, and no call gives it a raw number.  The
-// take can refuse, and the release gives nothing.
-static_assert(
-    std::is_same_v<decltype(&Door::take), core::Result<AddressWord, AllocError> (*)(core::ByteCount) noexcept>);
+// take gives one word, the second take gives the refusal, and the release
+// gives nothing.
+static_assert(std::is_same_v<decltype(&Door::take), AddressWord (*)(core::ByteCount) noexcept>);
+static_assert(std::is_same_v<decltype(&Door::take_or_refusal),
+                             core::Result<AddressWord, TakeRefusal> (*)(core::ByteCount) noexcept>);
 static_assert(std::is_same_v<decltype(&Door::release), void (*)(AddressWord, core::ByteCount) noexcept>);
 static_assert(!std::is_invocable_v<decltype(&Door::take), std::size_t>);
 static_assert(!std::is_default_constructible_v<Door>);

@@ -54,9 +54,9 @@
 //   file, grows through try_append.  Its growth takes the door of
 //   foundation/core/Heap.h that can fail, so a growth that the host refuses
 //   gives a GrowRefusal in place of the end of the process.  The refusal full
-//   is the Full<char> of append.  The three other refusals are the three
-//   AllocError kinds (grow_refusal_of), so a reader can tell a text past its
-//   maximum from a host with no memory for it.
+//   is the Full<char> of append.  Each other refusal is the AllocError of the
+//   same name (grow_refusal_of), so a reader can tell a text past its maximum
+//   from a host with no memory for it.
 //
 // A growth moves each character into new storage, so it would end each borrow of
 // the text.  So the text gives no TextView and no cursor out of a frame.  A text
@@ -232,6 +232,8 @@ enum class GrowRefusal : std::uint8_t {
     window_full,
     layout_too_large,
     span_table_refused,
+    root_refused,
+    heap_table_full,
 };
 
 // The GrowRefusal of an AllocError of a growth.  Complexity: O(1).
@@ -245,6 +247,10 @@ enum class GrowRefusal : std::uint8_t {
             return GrowRefusal::layout_too_large;
         case ::foundation::alloc::AllocError::span_table_refused:
             return GrowRefusal::span_table_refused;
+        case ::foundation::alloc::AllocError::root_refused:
+            return GrowRefusal::root_refused;
+        case ::foundation::alloc::AllocError::heap_table_full:
+            return GrowRefusal::heap_table_full;
         default:
             break;
     }
