@@ -60,3 +60,34 @@ exit consumed fail
 finding consumed quarantine raw-pointer-object src/consumed.cpp:19:11 | ring
 finding consumed view-escape two-names src/consumed.cpp:50:16 | argument 0 and a loan of argument 1 of planted::wrap name watched.inner, a linear planted::Handle<0>
 error consumed src/consumed.cpp:50 | this call gives one object to two parameters: argument 0 and a loan of argument 1 of planted::wrap name watched.inner, a linear planted::Handle<0>
+
+# In the unit owners each call gives one object with an owner to two parameters, and the
+# body ends the owner under one name and then reads a borrow that it took under the
+# other name: two references (85), the object of a member function as the one that ends
+# (90) and as the one that lends (91), a loan that lies deeper than the end (97), a
+# member beside its whole object (102) and the whole object beside its member (107), a
+# body that gives its two parameters on (112), and a Ref in each of two holders (118).
+# An element of an owner beside the owner is the kind stale-borrow at the call (134),
+# because the call itself holds the borrow.
+compile owners src/owners.cpp
+flag owners -freflection
+exit owners fail
+finding owners view-escape two-names src/owners.cpp:85:29 | argument 0 and argument 1 of planted::count_after_reset name table, an owner planted::Table
+finding owners view-escape two-names src/owners.cpp:90:20 | argument 0 and argument 1 of planted::Table::copy_from name table, an owner planted::Table
+finding owners view-escape two-names src/owners.cpp:91:20 | argument 0 and argument 1 of planted::Table::copy_into name table, an owner planted::Table
+finding owners view-escape two-names src/owners.cpp:97:35 | argument 0 and argument 1 of planted::count_after_whole_reset name shelf, an owner planted::Shelf
+finding owners view-escape two-names src/owners.cpp:102:37 | argument 0 and argument 1 of planted::count_after_reset_of_part name shelf, an owner planted::Shelf
+finding owners view-escape two-names src/owners.cpp:107:37 | argument 0 and argument 1 of planted::count_of_part_after_reset name shelf, an owner planted::Shelf
+finding owners view-escape two-names src/owners.cpp:112:19 | argument 0 and argument 1 of planted::pass_on name shelf, an owner planted::Shelf
+finding owners view-escape two-names src/owners.cpp:118:33 | argument 0 and argument 1 of planted::count_through_holders name table, an owner planted::Table
+finding owners view-escape stale-borrow src/owners.cpp:134:18 | borrow of rows.items in row after a call of planted::Rows::push with rows
+error owners src/owners.cpp:85 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_after_reset name table, an owner planted::Table
+error owners src/owners.cpp:90 | this call gives one object to two parameters: argument 0 and argument 1 of planted::Table::copy_from name table, an owner planted::Table
+error owners src/owners.cpp:91 | this call gives one object to two parameters: argument 0 and argument 1 of planted::Table::copy_into name table, an owner planted::Table
+error owners src/owners.cpp:97 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_after_whole_reset name shelf, an owner planted::Shelf
+error owners src/owners.cpp:102 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_after_reset_of_part name shelf, an owner planted::Shelf
+error owners src/owners.cpp:107 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_of_part_after_reset name shelf, an owner planted::Shelf
+error owners src/owners.cpp:112 | this call gives one object to two parameters: argument 0 and argument 1 of planted::pass_on name shelf, an owner planted::Shelf
+error owners src/owners.cpp:118 | this call gives one object to two parameters: argument 0 and argument 1 of planted::count_through_holders name table, an owner planted::Table
+error owners src/owners.cpp:134 | this use reads a borrow of rows.items in row after a call of planted::Rows::push with rows
+text owners | the callee reads a borrow here after it can end the borrowed object under the other name

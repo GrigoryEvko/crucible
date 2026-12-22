@@ -23,3 +23,12 @@ compile consumed src/consumed.cpp must-consume=on
 flag consumed -freflection
 exit consumed pass
 finding consumed quarantine raw-pointer-object src/consumed.cpp:19:11 | ring
+
+# In the unit owners a call gives one object with an owner to two parameters, and no
+# body reads a borrow after the end of its object: a read before the end, a borrow that
+# the body takes after the end, two objects of one class, a member that is not the
+# member that the body ends, and a body that ends nothing.  The call of copy_elsewhere
+# is an expected miss: that function has no body in the unit, so it gives no fact.
+compile owners src/owners.cpp
+flag owners -freflection
+exit owners pass

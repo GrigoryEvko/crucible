@@ -1,0 +1,140 @@
+// Each call gives one object with an owner to two parameters of a body that takes a
+// borrow under one name, ends the owner under the other name, and then reads the
+// borrow.  The two names are two references, the object of a member function and its
+// argument in each direction, a Ref in each of two holders, a whole object and one of
+// its members in each direction, and two parameters that a body gives on to such a
+// callee.  The loan can lie deeper than the end.  An element of an owner beside the
+// owner is a use of a stale borrow at the call.  Each body is correct for two objects,
+// so no line names a body.
+#include <foundation/PlantedRef.h>
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Table {
+    Items items{};
+    unsigned long total = 0;
+
+    void copy_from(Table const& other) noexcept {
+        View const view = other.items.view();
+        items = Items{};
+        total = view.size();
+    }
+    void copy_into(Table& other) const noexcept {
+        View const view = items.view();
+        other.items = Items{};
+        other.total = view.size();
+    }
+};
+
+unsigned long count_after_reset(Table& target, Table const& source) noexcept {
+    View const view = source.items.view();
+    target.items = Items{};
+    return view.size();
+}
+
+struct Shelf {
+    Table table{};
+    Items spare{};
+};
+
+unsigned long count_after_whole_reset(Shelf& target, Shelf const& source) noexcept {
+    View const view = source.table.items.view();
+    target.table = Table{};
+    return view.size();
+}
+
+unsigned long count_after_reset_of_part(Shelf& target, Items const& source) noexcept {
+    View const view = source.view();
+    target.spare = Items{};
+    return view.size();
+}
+
+unsigned long count_of_part_after_reset(Items& target, Shelf const& source) noexcept {
+    View const view = source.table.items.view();
+    target = Items{};
+    return view.size();
+}
+
+unsigned long pass_on(Shelf& target, Shelf const& source) noexcept {
+    return count_after_reset(target.table, source.table);
+}
+
+struct Writer {
+    fc::PlantedRef<Table> table;
+};
+struct Reader {
+    fc::PlantedRef<Table const> table;
+};
+
+unsigned long count_through_holders(Writer const& target, Reader const& source) noexcept {
+    View const view = source.table->items.view();
+    target.table->items = Items{};
+    return view.size();
+}
+
+unsigned long read_two_references() noexcept {
+    Table table{};
+    return count_after_reset(table, table);
+}
+
+unsigned long read_the_object() noexcept {
+    Table table{};
+    table.copy_from(table);
+    table.copy_into(table);
+    return table.total;
+}
+
+unsigned long read_deeper() noexcept {
+    Shelf shelf{};
+    return count_after_whole_reset(shelf, shelf);
+}
+
+unsigned long read_a_part() noexcept {
+    Shelf shelf{};
+    return count_after_reset_of_part(shelf, shelf.spare);
+}
+
+unsigned long read_the_whole() noexcept {
+    Shelf shelf{};
+    return count_of_part_after_reset(shelf.table.items, shelf);
+}
+
+unsigned long read_through_a_body() noexcept {
+    Shelf shelf{};
+    return pass_on(shelf, shelf);
+}
+
+unsigned long read_through_holders() noexcept {
+    Table table{};
+    Writer const target{fc::PlantedRef<Table>{table}};
+    return count_through_holders(target, Reader{fc::PlantedRef<Table const>{table}});
+}
+
+struct Rows {
+    Items items{};
+    int last = 0;
+
+    void push(int const& row) noexcept {
+        items = Items{};
+        last = row;
+    }
+};
+
+int push_an_element() noexcept {
+    Rows rows{};
+    for (int const& row : rows.items.view()) {
+        rows.push(row);
+        break;
+    }
+    return rows.last;
+}
+
+}  // namespace planted

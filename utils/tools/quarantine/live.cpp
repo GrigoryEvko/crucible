@@ -472,6 +472,33 @@
 //     The units siblings of the plant plant-stale-borrows and of the control
 //     control-live-borrows pin these forms.
 //
+// One owner for two parameters
+//     A body can take a borrow of the object of one parameter, end an owner in the
+//     object of a second parameter, and then read the borrow.  It is correct for two
+//     objects, and it reads freed storage when the caller gives one object to the two,
+//     as table.copy_from(table) does.  So the body has a fact, and the call is the
+//     finding, of the kind two-names.
+//     The fact: an end of an object behind one parameter also ends each loan of an
+//     object behind a different parameter that can be the same object
+//     (end_alias_loan).  The two can be one object when their classes are one class, or
+//     when one class holds the other one as a member at some depth, as a document holds
+//     its name.  The loan can name any part below that object.  The end keeps the two
+//     parameters and the fields to the common part (AliasPair), and a use of such a loan
+//     is no finding of the body.  this is a parameter as each other one, and the object
+//     behind a Ref in a struct of the caller counts as the object of that parameter.
+//     The call: two arguments name one object by their names or by the loans that they
+//     hold, and the fields from it agree with the fact (judge_alias_calls).  A body that
+//     gives the objects of its own two parameters to such a callee has the fact too.
+//     A call that gives an owner and a borrow of an element of it is a use of a stale
+//     borrow at the call (the ends beside a borrow), with no fact.
+//     Limits: a callee with no body in the unit gives no fact (fail open).  A caller that
+//     takes a Ref by value has no loan of its object, so one such Ref in the holders of
+//     the two parameters is no finding (fail open).  A body that compares the two
+//     addresses first still has the fact, so a call with one object is a finding,
+//     although it does nothing (fail closed).
+//     The units owners of the plant plant-two-names and of the control
+//     control-two-names pin these forms.
+//
 // Members
 //     A member that names one object, as a pointer, a reference or a borrow class
 //     with the mark names_one_object, holds the loans that a store gave it: the
@@ -998,6 +1025,24 @@ struct JudgedEnd {
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
 };
 
+// The DECL_UID of each field from an object to a part of it.
+using FieldPath = std::vector<unsigned>;
+
+// One object that a body reaches through two parameters: the object of the parameter
+// WRITER with the fields of WRITER_PATH, and the object of the parameter READER with
+// the fields of READER_PATH (one owner for two parameters).
+struct AliasPair {
+    unsigned function = 0;
+    int writer = -1;
+    int reader = -1;
+    FieldPath writer_path;
+    FieldPath reader_path;
+
+    auto key() const { return std::tie(function, writer, reader, writer_path, reader_path); }
+    bool operator<(const AliasPair& other) const { return key() < other.key(); }
+    bool operator==(const AliasPair& other) const { return key() == other.key(); }
+};
+
 // A use of a name whose loan has an end (the use).
 struct StaleUse {
     location_t location = UNKNOWN_LOCATION;
@@ -1009,6 +1054,7 @@ struct StaleUse {
     bool is_plain = false;  // a plain borrow beside a writer, which a move changes only through a capture
     Taking borrow_taking;  // the parameter that gets the plain borrow
     bool is_holder = false;  // a closure ends an owner that holds the object that the callee lends
+    AliasPair alias;  // the use is stale only when these two parameters name one object
     bool is_receiver = false;  // the lent object is the object of a member function
     Taking lender;  // the parameter that gets the lent object
     StoreCall store;  // the call that stores the borrow in the holder, when the loan has one (the stores)
@@ -1017,6 +1063,23 @@ struct StaleUse {
 // A call whose two arguments name one object (the two names).
 struct TwoNames {
     location_t location = UNKNOWN_LOCATION;
+    std::string entity;
+};
+
+// A call that gives one object to two parameters of its callee, or the objects of two
+// parameters of the body, which can be one object (one owner for two parameters).
+// FIRST_PATH and SECOND_PATH are the fields from the one object, or from the object of
+// each parameter of the body, to the objects of the two arguments.
+struct AliasCall {
+    location_t location = UNKNOWN_LOCATION;
+    unsigned callee = 0;
+    int first = -1;
+    int second = -1;
+    FieldPath first_path;
+    FieldPath second_path;
+    unsigned caller = 0;  // the body and its two parameters, or none for one object
+    int caller_first = -1;
+    int caller_second = -1;
     std::string entity;
 };
 
@@ -1127,6 +1190,7 @@ struct Reading {
     std::unordered_map<std::uint64_t, Effect> effects;
     std::vector<StaleUse> uses;
     std::vector<TwoNames> two_names;
+    std::vector<AliasCall> alias_calls;
     std::vector<SiblingBorrow> sibling_borrows;
     std::vector<MovedUse> moved_uses;
 };
@@ -1139,6 +1203,7 @@ std::unordered_set<unsigned> read_functions;
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
 std::vector<StaleUse> stale_uses;
+std::vector<AliasCall> alias_calls;
 std::vector<SiblingBorrow> sibling_borrows;
 // The DECL_UID of each member in which the unit stores a borrow of the own bytes of
 // its object (the borrow of a sibling).
@@ -1148,6 +1213,10 @@ std::unordered_map<unsigned, TypeSet> taken_owners;
 
 // The end of the borrow of each finding, by the place of its use.
 std::unordered_map<location_t, location_t> end_locations;
+
+// The read in the body of the callee, for each call that gives one object with an owner
+// to two parameters, by the place of the call (one owner for two parameters).
+std::unordered_map<location_t, location_t> alias_reads;
 
 // The places of the uses that read an object after an unbind, so the notes of the
 // error name the unbind and no move (the unbinds).
@@ -1233,6 +1302,7 @@ struct End {
     bool is_closure = false;
     bool is_own_bytes = false;  // a move or an assignment ends a borrow of the own bytes of the object
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
+    AliasPair alias;  // the end holds only when these two parameters name one object
     Taking taking;
     TypeSet types;
 };
@@ -3452,8 +3522,8 @@ private:
             const End& known = ends_[index];
             if (known.kind == end.kind && known.location == end.location && known.place == end.place
                 && known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
-                && known.is_body_only == end.is_body_only && known.types == end.types && !(known.taking < end.taking)
-                && !(end.taking < known.taking)) {
+                && known.is_body_only == end.is_body_only && known.alias == end.alias && known.types == end.types
+                && !(known.taking < end.taking) && !(end.taking < known.taking)) {
                 return static_cast<int>(index);
             }
         }
@@ -3471,8 +3541,110 @@ private:
 
     void end_loan(int loan, const End& end) { add_index(state_.ended[loan], add_end(end)); }
 
+    // The last object behind a pointer or a reference on the way to PLACE, or kNoPlace.
+    int pointee_on_path(int place) const {
+        while (place != kNoPlace && places_.kind(place) != StepKind::dereference) {
+            place = places_.parent(place);
+        }
+        return place;
+    }
+
+    // The class of the object at PLACE with no const, or null.
+    tree class_at(int place) const {
+        tree const object = place != kNoPlace ? element_class(places_.type(place)) : NULL_TREE;
+        return object != NULL_TREE ? TYPE_MAIN_VARIANT(object) : NULL_TREE;
+    }
+
+    // The fields from an object of the class WHOLE to each part of the class PART, at
+    // most kMemberDepth of them, and no field for one class.  The walk keeps the answer
+    // for each pair of classes.  Complexity: the fields of WHOLE to that depth, one
+    // time for each pair.
+    const std::vector<std::vector<tree>>& part_chains(tree whole, tree part) {
+        auto [found, is_new] = part_chains_.try_emplace(std::make_pair(TYPE_UID(whole), TYPE_UID(part)));
+        if (is_new) {
+            std::vector<tree> chain;
+            add_part_chains(whole, part, chain, found->second);
+        }
+        return found->second;
+    }
+
+    static void add_part_chains(tree whole, tree part, std::vector<tree>& chain, std::vector<std::vector<tree>>& out) {
+        if (TYPE_MAIN_VARIANT(whole) == part) {
+            out.push_back(chain);
+            return;
+        }
+        for (tree field = TYPE_FIELDS(whole); field != NULL_TREE && chain.size() < kMemberDepth;
+             field = DECL_CHAIN(field)) {
+            tree const held = TREE_CODE(field) == FIELD_DECL ? TREE_TYPE(field) : NULL_TREE;
+            if (held != NULL_TREE && CLASS_TYPE_P(held) && COMPLETE_TYPE_P(held)) {
+                chain.push_back(field);
+                add_part_chains(held, part, chain, out);
+                chain.pop_back();
+            }
+        }
+    }
+
+    // The part of the object at PLACE at the end of CHAIN.  PATH gets its fields: a base
+    // is no step of a place.
+    int part_at(int place, const std::vector<tree>& chain, FieldPath& path) {
+        for (tree field : chain) {
+            int const part = places_.field(place, field);
+            if (part != place) {
+                path.push_back(DECL_UID(field));
+            }
+            place = part;
+        }
+        return place;
+    }
+
+    // The loan LOAN borrows from an object behind a parameter, and END ends an object
+    // behind the parameter WRITER.  The two objects can be one object when their classes
+    // are one class, or when one class holds the other one as a part.  A caller that
+    // gives that object to the two parameters ends the loan, so the loan gets the end
+    // with the two parameters and the fields to the part.
+    void end_alias_loan(int loan, int writer, int place, const End& end, tree type) {
+        int const reader = holder_parameter(loans_[loan].place);
+        if (reader < 0 || reader == writer) {
+            return;
+        }
+        int const ended = pointee_on_path(place);
+        int const lent = pointee_on_path(loans_[loan].place);
+        tree const ended_class = class_at(ended);
+        tree const lent_class = class_at(lent);
+        if (ended_class == NULL_TREE || lent_class == NULL_TREE || !holds_replaceable_owner(ended_class)
+            || !holds_replaceable_owner(lent_class)) {
+            return;
+        }
+        for (const std::vector<tree>& chain : part_chains(ended_class, lent_class)) {
+            AliasPair pair{DECL_UID(function_), writer, reader, {}, {}};
+            Loan same = loans_[loan];
+            same.place = places_.rebase(same.place, lent, part_at(ended, chain, pair.writer_path));
+            end_same_loan(loan, same, place, end, type, pair);
+        }
+        if (ended_class == lent_class) {
+            return;
+        }
+        for (const std::vector<tree>& chain : part_chains(lent_class, ended_class)) {
+            AliasPair pair{DECL_UID(function_), writer, reader, {}, {}};
+            int const same_place = places_.rebase(place, ended, part_at(lent, chain, pair.reader_path));
+            end_same_loan(loan, loans_[loan], same_place, end, type, pair);
+        }
+    }
+
+    // Gives the loan LOAN the end END for PAIR when END at PLACE ends SAME, which is the
+    // loan as the two parameters name it for one object.
+    void end_same_loan(int loan, const Loan& same, int place, const End& end, tree type, const AliasPair& pair) {
+        End made = end;
+        if (places_.overlaps(same.place, place) && ends_loan(same, place, made, type)) {
+            made.alias = pair;
+            end_loan(loan, made);
+        }
+    }
+
+    std::map<std::pair<unsigned, unsigned>, std::vector<std::vector<tree>>> part_chains_;
+
     // Ends each loan that END of the object at PLACE ends (the ends).  TYPE is the
-    // type of that object.  The loans of the local THROUGH stay, because the event
+    // type of that object. The loans of the local THROUGH stay, because the event
     // writes through them.  RESULT is the type of the result that can get an owner
     // inside the object, or null.
     void end_loans(int place, const End& end, tree type, tree through, tree result = NULL_TREE) {
@@ -3486,8 +3658,12 @@ private:
                 kept = found->second;
             }
         }
+        int const writer = holder_parameter(place);
         for (std::size_t index = 0; index < loans_.size(); ++index) {
             int const loan = static_cast<int>(index);
+            if (writer >= 0) {
+                end_alias_loan(loan, writer, place, end, type);
+            }
             if (!places_.overlaps(loans_[index].place, place)
                 || std::find(kept.begin(), kept.end(), loan) != kept.end()) {
                 continue;
@@ -3769,10 +3945,21 @@ private:
         use.store = loans_[loan].store;
         for (int index : ends) {
             const End& end = ends_[index];
-            use.ends.push_back(
-                JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only});
+            JudgedEnd judged{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only};
+            if (end.alias.function == 0) {
+                use.ends.push_back(std::move(judged));
+                continue;
+            }
+            StaleUse alias;
+            alias.location = location_;
+            alias.store = loans_[loan].store;
+            alias.alias = end.alias;
+            alias.ends.push_back(std::move(judged));
+            reading_.uses.push_back(std::move(alias));
         }
-        reading_.uses.push_back(std::move(use));
+        if (!use.ends.empty()) {
+            reading_.uses.push_back(std::move(use));
+        }
     }
 
     // A use of the local DECL by the name NAME.
@@ -5807,6 +5994,78 @@ private:
         return object != NULL_TREE && (is_linear || is_unique_borrow_class(object)) ? object : NULL_TREE;
     }
 
+    // Records each pair of arguments that gives one object with an owner to two
+    // parameters of CALLEE, by its name or by a loan, and each pair that can do so when
+    // two parameters of the body name one object.  The end of the unit knows whether
+    // the body of CALLEE reads a borrow of one after an end of the other.
+    void note_alias_call(tree callee, const std::vector<Argument>& arguments) {
+        if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
+            return;
+        }
+        std::vector<std::vector<int>> named(arguments.size());
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            int const place = named_place(arguments[index]);
+            if (place != kNoPlace) {
+                named[index].push_back(place);
+            }
+            for (int loan : arguments[index].loans) {
+                if (loans_[loan].place != kNoPlace) {
+                    named[index].push_back(loans_[loan].place);
+                }
+            }
+        }
+        for (std::size_t first = 0; first < arguments.size(); ++first) {
+            for (std::size_t second = first + 1; second < arguments.size(); ++second) {
+                note_alias_pair(callee, first, second, named[first], named[second]);
+            }
+        }
+    }
+
+    void note_alias_pair(tree callee, std::size_t first, std::size_t second, const std::vector<int>& ones,
+                         const std::vector<int>& others) {
+        for (int one : ones) {
+            for (int other : others) {
+                AliasCall made;
+                made.location = location_;
+                made.callee = DECL_UID(callee);
+                made.first = static_cast<int>(first);
+                made.second = static_cast<int>(second);
+                int const caller_first = holder_parameter(one);
+                int const caller_second = holder_parameter(other);
+                if (places_.overlaps(one, other)) {
+                    int const outer = places_.holds(one, other) ? one : other;
+                    if (!holds_replaceable_owner(class_at(outer)) || !fields_between(outer, one, made.first_path)
+                        || !fields_between(outer, other, made.second_path)) {
+                        continue;
+                    }
+                    made.entity = "argument " + std::to_string(first) + " and argument " + std::to_string(second)
+                                + " of " + qualified_name(callee) + " name " + places_.text(outer) + ", an owner "
+                                + type_text(class_at(outer));
+                } else if (caller_first >= 0 && caller_second >= 0 && caller_first != caller_second
+                           && holds_replaceable_owner(class_at(one)) && holds_replaceable_owner(class_at(other))
+                           && fields_between(pointee_on_path(one), one, made.first_path)
+                           && fields_between(pointee_on_path(other), other, made.second_path)) {
+                    made.caller = DECL_UID(function_);
+                    made.caller_first = caller_first;
+                    made.caller_second = caller_second;
+                } else {
+                    continue;
+                }
+                reading_.alias_calls.push_back(std::move(made));
+            }
+        }
+    }
+
+    // True when an object of TYPE is or holds an owner that code can replace or
+    // move, so the end of the owner under one name ends a borrow under the other name.
+    static bool holds_replaceable_owner(tree type) {
+        if (type == NULL_TREE || !CLASS_TYPE_P(type)) {
+            return false;
+        }
+        const std::vector<OwnerClass>& owners = owner_classes(type);
+        return std::any_of(owners.begin(), owners.end(), [](const OwnerClass& owner) { return !owner.is_fixed; });
+    }
+
     // Records the two names of the call at the place PLACE of the object OBJECT.
     void add_two_names(tree callee, std::string const& names, int place, tree object, bool is_linear) {
         std::string const callee_text =
@@ -5833,6 +6092,7 @@ private:
         if (!reads_uses_ || !state_.is_reachable || arguments.size() < 2 || is_two_names_door(function_)) {
             return;
         }
+        note_alias_call(callee, arguments);
         bool const is_assignment = callee != NULL_TREE && DECL_ASSIGNMENT_OPERATOR_P(callee);
         std::vector<int> places(arguments.size(), kNoPlace);
         for (std::size_t index = 0; index < arguments.size(); ++index) {
@@ -6882,6 +7142,9 @@ void commit(tree function, Reading&& reading) {
     for (SiblingBorrow& store : reading.sibling_borrows) {
         sibling_borrows.push_back(std::move(store));
     }
+    for (AliasCall& call : reading.alias_calls) {
+        alias_calls.push_back(std::move(call));
+    }
     for (MovedUse& use : reading.moved_uses) {
         moved_uses.push_back(std::move(use));
     }
@@ -7694,6 +7957,67 @@ CallEnd call_end(const Taking& taking, unsigned owners) {
     return found != taken_owners.end() ? call_end(taking, found->second) : CallEnd::none;
 }
 
+// The fields of ONE and then the fields of OTHER.
+FieldPath joined_path(FieldPath one, const FieldPath& other) {
+    one.insert(one.end(), other.begin(), other.end());
+    return one;
+}
+
+// The pair of the objects that the two arguments of CALL give to the two parameters of
+// FACT: the writer and the reader are the parameters of the body of the call, or the
+// indices of the arguments for one object.  The function is 0 when CALL does not call
+// the function of FACT with these two parameters.
+AliasPair pair_of_call(const AliasPair& fact, const AliasCall& call) {
+    bool const is_in_order = fact.writer == call.first && fact.reader == call.second;
+    bool const is_reversed = fact.writer == call.second && fact.reader == call.first;
+    if (fact.function != call.callee || (!is_in_order && !is_reversed)) {
+        return AliasPair{};
+    }
+    return AliasPair{call.caller != 0 ? call.caller : call.callee, is_in_order ? call.caller_first : call.caller_second,
+                     is_in_order ? call.caller_second : call.caller_first,
+                     joined_path(is_in_order ? call.first_path : call.second_path, fact.writer_path),
+                     joined_path(is_in_order ? call.second_path : call.first_path, fact.reader_path)};
+}
+
+// The longest path of fields of a fact.  A recursive body that passes a part of its
+// object on would make a longer path in each step of the fixed point.
+constexpr std::size_t kFactFields = 8;
+
+// Gives the facts FACTS of the bodies of the unit to the bodies that pass their
+// parameters on, and adds a finding for each call that gives one object to the two
+// parameters of a fact (one owner for two parameters).  Complexity: the facts times the
+// calls, for each step of a pair through a body.
+void judge_alias_calls(std::map<AliasPair, location_t>& facts) {
+    std::vector<std::pair<AliasPair, location_t>> work(facts.begin(), facts.end());
+    std::map<std::pair<location_t, std::string>, location_t> found;
+    while (!work.empty()) {
+        auto const [fact, read] = std::move(work.back());
+        work.pop_back();
+        for (const AliasCall& call : alias_calls) {
+            AliasPair pair = pair_of_call(fact, call);
+            if (pair.function == 0) {
+                continue;
+            }
+            if (call.caller == 0) {
+                if (pair.writer_path == pair.reader_path) {
+                    found.emplace(std::make_pair(call.location, call.entity), read);
+                }
+            } else if (pair.writer_path.size() <= kFactFields && pair.reader_path.size() <= kFactFields
+                       && facts.emplace(pair, read).second) {
+                work.emplace_back(std::move(pair), read);
+            }
+        }
+    }
+    for (const auto& [call, read] : found) {
+        Place const place = place_of(call.first, Scope::quarantine);
+        if (place.file != nullptr) {
+            add_finding(Kind::two_names, nullptr, place, call.second);
+            alias_reads.emplace(place.spelling, read);
+        }
+    }
+    alias_calls.clear();
+}
+
 void finish_live_borrows() {
     auto const is_of_call = [](const auto& record) { return record.store.source >= 0; };
     bool const has_store = std::any_of(stale_uses.begin(), stale_uses.end(), is_of_call)
@@ -7706,6 +8030,7 @@ void finish_live_borrows() {
     // A use through a capture comes after each other use, so a finding of a
     // different form at the same place keeps its text.  A plain borrow beside a
     // writer keeps its place in the first pass.
+    std::map<AliasPair, location_t> alias_facts;
     for (bool const is_through_pass : {false, true}) {
         for (const StaleUse& use : stale_uses) {
             bool const is_late = use.is_through && !use.is_plain;
@@ -7715,6 +8040,14 @@ void finish_live_borrows() {
             }
             // A loan of a store holds only when the call stores the borrow.
             if (use.store.source >= 0 && store_answer(use.store, with_mark) == StoreAnswer::none) {
+                continue;
+            }
+            // A use that is stale only for two names of one object is a fact of the
+            // body, and a call that gives the two names is the finding.
+            if (use.alias.function != 0) {
+                if (!judged_text(use.ends.front()).empty()) {
+                    alias_facts.emplace(use.alias, use.location);
+                }
                 continue;
             }
             for (const JudgedEnd& end : use.ends) {
@@ -7730,6 +8063,7 @@ void finish_live_borrows() {
             }
         }
     }
+    judge_alias_calls(alias_facts);
     for (const SiblingBorrow& store : sibling_borrows) {
         Place const place = place_of(store.location, Scope::quarantine);
         // A store of a call holds only when the call stores the borrow.
@@ -7792,6 +8126,14 @@ void report_stale_borrow(const Finding& finding) {
 
 void report_two_names(const Finding& finding) {
     error_at(finding.spelling, "this call gives one object to two parameters: %s", finding.entity.c_str());
+    auto const read = alias_reads.find(finding.spelling);
+    if (read != alias_reads.end()) {
+        inform(read->second, "the callee reads a borrow here after it can end the borrowed object under the other name");
+        inform(finding.spelling, "give the callee two objects, or let its body read the borrow before the end or take "
+                                 "the borrow again after it");
+        inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+        return;
+    }
     inform(finding.spelling, "the object is linear or a unique borrow, so the callee can write or move it under one "
                              "name and then use it under the other name");
     inform(finding.spelling, "give the object once, or give the two parts that the callee needs");

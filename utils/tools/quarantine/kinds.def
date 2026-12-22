@@ -395,7 +395,9 @@ CRUCIBLE_KIND(static_borrow, "static-borrow", view_escape, each_mode, place, dir
 // (live.cpp).
 CRUCIBLE_KIND(stale_borrow, "stale-borrow", view_escape, each_mode, place, directory, no_owner)
 // A call whose two arguments name one object of a linear class or of a unique
-// borrow class, and one of them can write or move it (live.cpp).
+// borrow class, and one of them can write or move it, or one object with an owner
+// that the callee ends under one name before it reads a borrow of it under the other
+// name (live.cpp).
 CRUCIBLE_KIND(two_names, "two-names", view_escape, each_mode, place, directory, no_owner)
 // A store of a borrow of one member of an object in a different member of it, when
 // the first member can end or stay behind while the second one keeps the borrow

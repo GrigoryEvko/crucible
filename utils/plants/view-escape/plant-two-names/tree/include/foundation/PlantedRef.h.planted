@@ -1,0 +1,23 @@
+// A borrow class of the base that names one object, as the Ref of the repository: it
+// states names_one_object{} of foundation/Transfer.h.  The headers of the repository
+// are outside the root of the plant, and the rule view-escape trusts the mark only in
+// a base file, so the plant holds a borrow class of its own.
+#pragma once
+
+#include <foundation/Transfer.h>
+
+namespace foundation::core {
+
+template <class Target>
+class[[= ::foundation::transfer::refers{^^Target}]][[= ::foundation::transfer::names_one_object{}]] PlantedRef final {
+public:
+    explicit constexpr PlantedRef(Target& target) noexcept : target_{&target} {}
+
+    [[nodiscard]] constexpr Target& operator*() const noexcept { return *target_; }
+    [[nodiscard]] constexpr Target* operator->() const noexcept { return target_; }
+
+private:
+    Target* target_;
+};
+
+}  // namespace foundation::core

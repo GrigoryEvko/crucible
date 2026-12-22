@@ -11509,6 +11509,21 @@ fixy_neg_compile_test(neg_sibling_view_bound_by_a_member_function
   "neg_sibling_view_bound_by_a_member_function\\.cpp:20:[0-9]+: error: this store keeps a borrow of this->rows_ in this->first_: an assignment of this->rows_ ends the borrow"
   "hold the two in a Paired of foundation/core/Paired.h")
 
+# A body takes a borrow of the object of one parameter, ends an owner in the object
+# of a second parameter, and then reads the borrow.  The call that gives one object to
+# the two parameters is the finding: the object of a member function as its own
+# argument, an object beside one of its members, and one object behind the Ref of
+# each of two structs.
+fixy_neg_compile_test(neg_owner_copied_from_itself
+  "neg_owner_copied_from_itself\\.cpp:35:[0-9]+: error: this call gives one object to two parameters: argument 0 and argument 1 of .anonymous namespace.::Table::copy_from name table, an owner"
+  "the callee reads a borrow here after it can end the borrowed object under the other name")
+fixy_neg_compile_test(neg_owner_beside_its_member
+  "neg_owner_beside_its_member\\.cpp:34:[0-9]+: error: this call gives one object to two parameters: argument 0 and argument 1 of .anonymous namespace.::Document::rename name document, an owner"
+  "the callee reads a borrow here after it can end the borrowed object under the other name")
+fixy_neg_compile_test(neg_owner_behind_two_refs
+  "neg_owner_behind_two_refs\\.cpp:41:[0-9]+: error: this call gives one object to two parameters: argument 0 and argument 1 of .anonymous namespace.::replace_rows name table, an owner"
+  "the callee reads a borrow here after it can end the borrowed object under the other name")
+
 # ── The component walk, read by four gates ────────────────────────────
 #
 # A function type and a pointer to member are components of the walk in

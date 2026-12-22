@@ -1,0 +1,60 @@
+// No line names the rule view-escape: a body that reads the borrow before the end, a
+// body that takes the borrow after the end, two objects of one class, a member that is
+// not the member that the body ends, and a body that ends nothing.  The last call is an
+// expected miss: the callee has no body in the unit, so it gives no fact.
+#include <foundation/core/Array.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Shelf {
+    Items items{};
+    Items spare{};
+    unsigned long total = 0;
+
+    void read_first(Shelf const& other) noexcept {
+        total = other.items.view().size();
+        items = Items{};
+    }
+    void read_last(Shelf const& other) noexcept {
+        items = Items{};
+        total = other.items.view().size();
+    }
+    void copy_from(Shelf const& other) noexcept {
+        View const view = other.items.view();
+        items = Items{};
+        total = view.size();
+    }
+    void end_items(Items const& source) noexcept {
+        View const view = source.view();
+        items = Items{};
+        total = view.size();
+    }
+    void add(Shelf const& other) noexcept {
+        View const view = other.items.view();
+        total = total + 1;
+        total = total + view.size();
+    }
+};
+
+void copy_elsewhere(Shelf& target, Shelf const& source) noexcept;
+
+unsigned long use_each() noexcept {
+    Shelf shelf{};
+    Shelf const other{};
+    shelf.read_first(shelf);
+    shelf.read_last(shelf);
+    shelf.copy_from(other);
+    shelf.end_items(shelf.spare);
+    shelf.add(shelf);
+    copy_elsewhere(shelf, shelf);
+    return shelf.total;
+}
+
+}  // namespace planted
