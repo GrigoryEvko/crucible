@@ -1,0 +1,255 @@
+// A store of a borrow of one member of an object in a different member of it is the
+// kind sibling-borrow, because a later member function can give the first member new
+// storage and read the second one.  The stores are an assignment of a member, a
+// store through a local, a View of a local whose array goes into the member before
+// the store, a call that stores its View, a call that takes the array and stores a
+// View of it, a member initializer, a pair of members inside a member, an append to
+// a list, a store of a free function into an object of its caller, and a View of a
+// public array inside a member with no assignment.  A Ref of a member itself is such a
+// store too when the member ends first and the end of the reader runs code, when the
+// compiler writes the move of the class, and when a written move copies the Ref.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
+#include <foundation/core/SegmentList.h>
+#include <foundation/effects/Effect.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Table {
+public:
+    void bind() noexcept { view_ = items_.view(); }
+    void bind_through_a_local() noexcept {
+        View const view = items_.view();
+        view_ = view;
+    }
+    void take(Items items) noexcept {
+        View const view = items.view();
+        items_ = std::move(items);
+        view_ = view;
+    }
+    void set(View view) noexcept { view_ = view; }
+    void bind_by_a_call() noexcept { set(items_.view()); }
+    void set_of(Items const& items) noexcept { view_ = items.view(); }
+    void bind_by_a_call_of_the_array() noexcept { set_of(items_); }
+    void replace() noexcept { items_ = Items{}; }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    Items items_{};
+    View view_{};
+};
+
+class Built {
+public:
+    explicit Built(Items items) noexcept : items_{std::move(items)}, view_{items_.view()} {}
+    unsigned long count() const noexcept { return view_.size() + items_.view().size(); }
+
+private:
+    Items items_;
+    View view_;
+};
+
+class Nested {
+public:
+    void bind() noexcept { state_.view = state_.items.view(); }
+    unsigned long count() const noexcept { return state_.view.size(); }
+
+private:
+    struct State {
+        Items items{};
+        View view{};
+    };
+    State state_{};
+};
+
+class Listed {
+public:
+    void bind() noexcept { views_.append(::foundation::effects::testing::test().alloc, items_.view()); }
+    unsigned long count() const noexcept { return views_.size(); }
+
+private:
+    Items items_{};
+    fc::SegmentList<View> views_{};
+};
+
+struct Open {
+    Items items{};
+    View view{};
+};
+
+void bind_open(Open& open) noexcept { open.view = open.items.view(); }
+
+// The state of a foreground, and a reader of it.  The reader names the state itself,
+// so an assignment of the state leaves the Ref valid.
+struct State {
+    Items items{};
+};
+
+struct Reader {
+    explicit Reader(State const& state) noexcept : ref{fc::erase_brand(fc::to(state))} {}
+    fc::Ref<State const> ref;
+};
+
+// A reader whose end reads the state.
+struct ClosingReader {
+    ClosingReader() noexcept = default;
+    ClosingReader(ClosingReader const&) = delete("one reader for each state");
+    ClosingReader& operator=(ClosingReader const&) = delete("one reader for each state");
+    ~ClosingReader() { static_cast<void>(count()); }
+    unsigned long count() const noexcept {
+        return state.match([](fc::Ref<State const> named) noexcept { return named->items.view().size(); },
+                           []() noexcept { return 0UL; });
+    }
+    void bind(fc::Ref<State const> named) noexcept { state = fc::Option<fc::Ref<State const>>::some(named); }
+    fc::Option<fc::Ref<State const>> state{};
+};
+
+// The state ends before its reader.
+class LateState {
+public:
+    LateState() noexcept {
+        reader_.state = fc::Option<fc::Ref<State const>>::some(fc::erase_brand(fc::to(state_)));
+    }
+    LateState(LateState const&) = delete("the reader names a member");
+    LateState& operator=(LateState const&) = delete("the reader names a member");
+    bool is_bound() const noexcept { return reader_.state.is_some(); }
+
+private:
+    ClosingReader reader_{};
+    State state_{};
+};
+
+// The member of the base ends after the member of the derived class.
+struct ReaderBase {
+    ClosingReader reader{};
+};
+
+class LateInDerived : ReaderBase {
+public:
+    LateInDerived() noexcept {
+        reader.state = fc::Option<fc::Ref<State const>>::some(fc::erase_brand(fc::to(state_)));
+    }
+    LateInDerived(LateInDerived const&) = delete("the reader names a member");
+    LateInDerived& operator=(LateInDerived const&) = delete("the reader names a member");
+    bool is_bound() const noexcept { return reader.state.is_some(); }
+
+private:
+    State state_{};
+};
+
+// A move that the compiler writes takes the Ref into a new object.
+class Moves {
+public:
+    explicit Moves(Items items) noexcept : state_{std::move(items)}, reader_{state_} {}
+    unsigned long count() const noexcept { return reader_.ref->items.view().size(); }
+
+private:
+    State state_;
+    Reader reader_;
+};
+
+// The class writes its move, and the move copies the Ref of the old object.
+class CopiesTheReader {
+public:
+    explicit CopiesTheReader(Items items) noexcept : state_{std::move(items)}, reader_{state_} {}
+    CopiesTheReader(CopiesTheReader&& other) noexcept : state_{std::move(other.state_)}, reader_{other.reader_} {}
+    CopiesTheReader& operator=(CopiesTheReader&&) = delete("one state for each reader");
+    unsigned long count() const noexcept { return reader_.ref->items.view().size(); }
+
+private:
+    State state_;
+    Reader reader_;
+};
+
+// The part has no assignment, but its array is public and has one.
+struct OpenPart {
+    OpenPart() noexcept = default;
+    OpenPart(OpenPart const&) = delete("one part for each View");
+    OpenPart& operator=(OpenPart const&) = delete("one part for each View");
+    Items items{};
+};
+
+class ReplacesInsideAPart {
+public:
+    void bind() noexcept { view_ = part_.items.view(); }
+    void replace() noexcept { part_.items = Items{}; }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    OpenPart part_{};
+    View view_{};
+};
+
+// The call binds the reader of the object to the state that ends before it.
+class LateByACall {
+public:
+    LateByACall() noexcept { reader_.bind(fc::erase_brand(fc::to(state_))); }
+    LateByACall(LateByACall const&) = delete("the reader names a member");
+    LateByACall& operator=(LateByACall const&) = delete("the reader names a member");
+    bool is_bound() const noexcept { return reader_.state.is_some(); }
+
+private:
+    ClosingReader reader_{};
+    State state_{};
+};
+
+unsigned long use_each_reader() noexcept {
+    LateByACall const called{};
+    ReplacesInsideAPart inside{};
+    inside.bind();
+    inside.replace();
+    LateState const late{};
+    LateInDerived const derived{};
+    Moves const moves{Items{}};
+    CopiesTheReader const copies{Items{}};
+    bool const is_each_bound = late.is_bound() && derived.is_bound() && called.is_bound();
+    return moves.count() + copies.count() + inside.count() + (is_each_bound ? 1UL : 0UL);
+}
+
+unsigned long use_each(Items items) noexcept {
+    Table table{};
+    table.bind();
+    table.bind_through_a_local();
+    table.take(Items{});
+    table.bind_by_a_call();
+    table.bind_by_a_call_of_the_array();
+    table.replace();
+    Built const built{std::move(items)};
+    Nested nested{};
+    nested.bind();
+    Listed listed{};
+    listed.bind();
+    Open open{};
+    bind_open(open);
+    return table.count() + built.count() + nested.count() + listed.count();
+}
+
+// A View of an array of Views on the heap.  The same View of an inline array of Views is
+// no such store, because an assignment writes the inline array in place.
+class HeldViews {
+public:
+    void bind() noexcept { outer_ = views_.view(); }
+    void replace() noexcept { views_ = fc::HeapArray<View>{}; }
+    unsigned long count() const noexcept { return outer_.size(); }
+
+private:
+    fc::HeapArray<View> views_{};
+    fc::View<View const> outer_{};
+};
+
+unsigned long use_held_views() noexcept {
+    HeldViews held{};
+    held.bind();
+    held.replace();
+    return held.count();
+}
+
+}  // namespace planted

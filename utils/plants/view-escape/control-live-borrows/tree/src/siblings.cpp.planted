@@ -1,0 +1,195 @@
+// No store of this unit is the kind sibling-borrow: a borrow of a const member, a Ref
+// of a member whose class has no assignment, a View of a member whose class has no
+// move and so no assignment, a View of an inline array, a Ref of a member that an
+// assignment writes in place, a Ref of a member that ends before an Option with a
+// trivial end, a move of the class that takes the Ref again, a copy of a Ref of an
+// object outside, a borrow of a different object, and an empty value beside an
+// assignment of the owner.
+#include <foundation/core/Array.h>
+#include <foundation/core/Ref.h>
+
+#include <utility>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class ConstOwner {
+public:
+    explicit ConstOwner(Items items) noexcept : items_{std::move(items)}, view_{items_.view()} {}
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    Items const items_;
+    View const view_;
+};
+
+// An assignment of an inline array writes its elements in place, so the View of the
+// numbers and the View of the Views stay valid.
+class InlineArrays {
+public:
+    InlineArrays() noexcept : numbers_view_{numbers_.view()} { views_view_ = views_.view(); }
+    InlineArrays(InlineArrays const&) = delete("the Views name two members");
+    InlineArrays& operator=(InlineArrays const&) = delete("the Views name two members");
+    void replace() noexcept { numbers_ = fc::FixedArray<int, 4>{1, 2, 3, 4}; }
+    unsigned long count() const noexcept { return numbers_view_.size() + views_view_.size(); }
+
+private:
+    fc::FixedArray<int, 4> numbers_{};
+    fc::FixedArray<View, 4> views_{};
+    View numbers_view_;
+    fc::View<View const> views_view_{};
+};
+
+struct Fixed {
+    Fixed() noexcept = default;
+    Fixed(Fixed const&) = delete("a reader keeps a Ref of the object");
+    Fixed& operator=(Fixed const&) = delete("a reader keeps a Ref of the object");
+    Items items{};
+};
+
+class NoAssignment {
+public:
+    NoAssignment() noexcept : fixed_{}, ref_{fc::erase_brand(fc::to(static_cast<Fixed const&>(fixed_)))} {}
+    NoAssignment(NoAssignment const&) = delete("the Ref names a member");
+    NoAssignment& operator=(NoAssignment const&) = delete("the Ref names a member");
+    unsigned long count() const noexcept { return ref_->items.view().size(); }
+
+private:
+    Fixed fixed_;
+    fc::Ref<Fixed const> ref_;
+};
+
+// An owner that deletes its move and says nothing of its assignment, so the language
+// deletes the assignment too, and a class with such an owner as its member.
+class NoMove {
+public:
+    NoMove() noexcept = default;
+    NoMove(NoMove&&) = delete("one owner for each View");
+    View view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the owner");
+
+private:
+    Items items_{};
+};
+
+struct HoldsNoMove {
+    NoMove part{};
+};
+
+class NoMoveOwner {
+public:
+    NoMoveOwner() noexcept { view_ = first_.view(); }
+    void bind_second() noexcept { view_ = second_.part.view(); }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    NoMove first_{};
+    HoldsNoMove second_{};
+    View view_{};
+};
+
+// The state has an assignment, which writes it in place, so the Ref stays valid.  The
+// state stands first, and the holder does not move.
+struct State {
+    Items items{};
+};
+
+class Holder {
+public:
+    Holder() noexcept : state_{}, ref_{fc::erase_brand(fc::to(static_cast<State const&>(state_)))} {}
+    Holder(Holder const&) = delete("the Ref names a member");
+    Holder& operator=(Holder const&) = delete("the Ref names a member");
+    void replace(Items items) noexcept { state_ = State{std::move(items)}; }
+    unsigned long count() const noexcept { return ref_->items.view().size(); }
+
+private:
+    State state_;
+    fc::Ref<State const> ref_;
+};
+
+// The Option stands before the state that it names, as the two ends of an intrusive
+// queue stand before its stub.  The end of the Option runs no code, so nothing reads
+// the state after its end.
+class NamesALaterState {
+public:
+    NamesALaterState() noexcept { ref_ = fc::Option<fc::Ref<State const>>::some(fc::erase_brand(fc::to(state_))); }
+    NamesALaterState(NamesALaterState const&) = delete("the Ref names a member");
+    NamesALaterState& operator=(NamesALaterState const&) = delete("the Ref names a member");
+    bool is_bound() const noexcept { return ref_.is_some(); }
+
+private:
+    fc::Option<fc::Ref<State const>> ref_{};
+    State state_{};
+};
+
+// The move of the class takes the Ref again, for the state of the new object.
+class TakesAgain {
+public:
+    explicit TakesAgain(Items items) noexcept
+        : state_{std::move(items)}, ref_{fc::erase_brand(fc::to(static_cast<State const&>(state_)))} {}
+    TakesAgain(TakesAgain&& other) noexcept
+        : state_{std::move(other.state_)}, ref_{fc::erase_brand(fc::to(static_cast<State const&>(state_)))} {}
+    TakesAgain& operator=(TakesAgain&&) = delete("one state for each Ref");
+    unsigned long count() const noexcept { return ref_->items.view().size(); }
+
+private:
+    State state_;
+    fc::Ref<State const> ref_;
+};
+
+// The Ref names an object outside, so a copy of the Ref in a written copy is right.
+class NamesOutside {
+public:
+    explicit NamesOutside(fc::Ref<State const> state) noexcept : ref_{state} {}
+    NamesOutside(NamesOutside const& other) noexcept : ref_{other.ref_} {}
+    NamesOutside& operator=(NamesOutside const&) = delete("the Ref stays");
+    unsigned long count() const noexcept { return ref_->items.view().size(); }
+
+private:
+    fc::Ref<State const> ref_;
+};
+
+unsigned long use_each_ref() noexcept {
+    Holder holder{};
+    holder.replace(Items{});
+    TakesAgain const taken{Items{}};
+    State const state{};
+    NamesOutside const outside{fc::erase_brand(fc::to(state))};
+    NamesOutside const copy{outside};
+    InlineArrays arrays{};
+    arrays.replace();
+    static_cast<void>(arrays.count());
+    NamesALaterState const later{};
+    NoMoveOwner bound{};
+    bound.bind_second();
+    return holder.count() + taken.count() + copy.count() + bound.count() + (later.is_bound() ? 1UL : 0UL);
+}
+
+class Table {
+public:
+    void bind_other(Table const& other) noexcept { view_ = other.items_.view(); }
+    void end() noexcept { view_ = View{}; }
+    void replace() noexcept { items_ = Items{}; }
+    unsigned long count() const noexcept { return items_.view().size(); }
+
+private:
+    Items items_{};
+    View view_{};
+};
+
+unsigned long use_each(Items items) noexcept {
+    ConstOwner const fixed{std::move(items)};
+    NoAssignment const pinned{};
+    Table const other{};
+    Table table{};
+    table.bind_other(other);
+    table.end();
+    table.replace();
+    return fixed.count() + pinned.count() + table.count();
+}
+
+}  // namespace planted

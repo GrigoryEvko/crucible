@@ -1195,3 +1195,56 @@ error stored_results src/stored_results.cpp:196 | this use reads a borrow of mix
 error stored_results src/stored_results.cpp:204 | this use reads a borrow of block in keeper after an assignment of block
 error stored_results src/stored_results.cpp:226 | this use reads a borrow of block in outer after an assignment of block
 error stored_results src/stored_results.cpp:234 | this use reads a borrow of block in outer after an assignment of block
+
+# In the unit siblings a store keeps a borrow of one member of an object in a
+# different member of it, and the first one can end or stay behind, so the store is
+# the kind sibling-borrow.  An assignment can replace the array: an assignment of a
+# member (28), a store through a local (31), a View of a parameter whose array goes
+# into the member first (36), a call that stores its View (39), a call that takes the
+# array and stores a View of it (41), a member initializer (52), a pair of members
+# inside a member (62), an append to a list (75), a store of a free function into an
+# object of its caller (88), a View of a public array of a member that itself has no
+# assignment (182), and a View of an array of Views on the heap (239).  The state ends
+# before its reader, and the end of the reader runs code: in one class (119), in a class
+# that derives from the class of the reader (138), and through a call that binds the
+# reader (194). The state stays with
+# the old object: a move that the compiler writes (151), and a move of the class that
+# copies the Ref (163).  The array of the line 36 is a parameter by value, so that
+# store is the kind stored-borrow too.
+compile siblings src/siblings.cpp
+flag siblings -freflection
+exit siblings fail
+finding siblings view-escape sibling-borrow src/siblings.cpp:28:48 | borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:31:17 | borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:36:17 | borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+finding siblings view-escape stored-borrow src/siblings.cpp:36:17 | borrow of the parameter items into the object of the member function
+finding siblings view-escape sibling-borrow src/siblings.cpp:39:41 | borrow of this->items_ in *this: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:41:57 | borrow of this->items_ in *this: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:52:87 | borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:62:60 | borrow of this->state_.items in this->state_.view: an assignment of this->state_.items ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:75:41 | borrow of this->items_ in this->views_: an assignment of this->items_ ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:88:67 | borrow of open.items in open.view: an assignment of open.items ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:119:95 | borrow of this->state_ in this->reader_.state: this->state_ ends before this->reader_, whose end runs code
+finding siblings view-escape sibling-borrow src/siblings.cpp:138:94 | borrow of this->state_ in this->reader.state: this->state_ ends before this->reader, whose end runs code
+finding siblings view-escape sibling-borrow src/siblings.cpp:151:70 | borrow of this->state_ in this->reader_: a copy or a move of planted::Moves leaves the borrow with the old object
+finding siblings view-escape sibling-borrow src/siblings.cpp:163:98 | borrow of an old object in this->reader_: other.reader_ names the bytes of its own object
+finding siblings view-escape sibling-borrow src/siblings.cpp:182:53 | borrow of this->part_ in this->view_: an assignment of this->part_.items ends the borrow
+finding siblings view-escape sibling-borrow src/siblings.cpp:194:42 | borrow of this->state_ in this->reader_: this->state_ ends before this->reader_, whose end runs code
+finding siblings view-escape sibling-borrow src/siblings.cpp:239:49 | borrow of this->views_ in this->outer_: an assignment of this->views_ ends the borrow
+error siblings src/siblings.cpp:28 | this store keeps a borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:31 | this store keeps a borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:36 | this store keeps a borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:36 | this function stores a borrow of the parameter items into the object of the member function, and the borrowed object can end before the object that keeps the borrow
+error siblings src/siblings.cpp:39 | this store keeps a borrow of this->items_ in *this: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:41 | this store keeps a borrow of this->items_ in *this: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:52 | this store keeps a borrow of this->items_ in this->view_: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:62 | this store keeps a borrow of this->state_.items in this->state_.view: an assignment of this->state_.items ends the borrow
+error siblings src/siblings.cpp:75 | this store keeps a borrow of this->items_ in this->views_: an assignment of this->items_ ends the borrow
+error siblings src/siblings.cpp:88 | this store keeps a borrow of open.items in open.view: an assignment of open.items ends the borrow
+error siblings src/siblings.cpp:119 | this store keeps a borrow of this->state_ in this->reader_.state: this->state_ ends before this->reader_, whose end runs code
+error siblings src/siblings.cpp:138 | this store keeps a borrow of this->state_ in this->reader.state: this->state_ ends before this->reader, whose end runs code
+error siblings src/siblings.cpp:151 | this store keeps a borrow of this->state_ in this->reader_: a copy or a move of planted::Moves leaves the borrow with the old object
+error siblings src/siblings.cpp:163 | this store keeps a borrow of an old object in this->reader_: other.reader_ names the bytes of its own object
+error siblings src/siblings.cpp:182 | this store keeps a borrow of this->part_ in this->view_: an assignment of this->part_.items ends the borrow
+error siblings src/siblings.cpp:194 | this store keeps a borrow of this->state_ in this->reader_: this->state_ ends before this->reader_, whose end runs code
+error siblings src/siblings.cpp:239 | this store keeps a borrow of this->views_ in this->outer_: an assignment of this->views_ ends the borrow

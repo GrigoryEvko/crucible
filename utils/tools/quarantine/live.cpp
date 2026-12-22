@@ -433,6 +433,45 @@
 //     gives the kind too, also for a parameter by value or to a const object (the
 //     members).
 //
+// Borrow of a sibling
+//     A class can hold an owner and a borrow of it as two members, give the owner
+//     new storage in one member function, and read the borrow in another one.  Each
+//     body alone is correct, and no type of the two members tells that they belong
+//     together.  So the store of the borrow is the finding, of the kind
+//     sibling-borrow: a store of a body, or a store that a call makes, into an object
+//     of the caller, with a loan of a different member of the same object.  The store
+//     is a finding for each of these reasons (sibling_end):
+//       an assignment can replace the borrowed member, or a public member of it that
+//           holds the borrowed object, and ends the loan (replaceable_part)
+//       the borrowed member ends before the member that keeps the loan, because it
+//           stands after it in the class or in a class that derives from it, and the
+//           end of the second one runs code
+//       the loan names the bytes of the object, and a copy or a move that the
+//           compiler writes takes the loan into a new object
+//     A copy or a move that the class writes can take the borrow again, so it is no
+//     such reason.  But when it stores the same member of its source, the new object
+//     keeps a borrow of the old one, and that store is the finding.  The end of the
+//     unit knows which members keep a borrow of their own object
+//     (own_borrow_members).
+//     A member that keeps the loan and has a trivial end is no finding of the second
+//     reason.  Its end reads nothing, no code of the object runs after it, and an
+//     order of the members for the layout can be right: the IntrusiveMpscQueue of the
+//     base declares its two ends, which name its stub, before the stub.
+//     A const member and a member whose class deletes its assignments give no first
+//     reason.  Neither does a Ref of the member itself, because an assignment writes
+//     the object in place.  Neither does a member with a trivial end, such as an inline
+//     array of Views: it owns nothing that an assignment gives back, so its storage
+//     stays at its address.  A move of an owner hands its loans on, so a borrow of a
+//     local whose owner went into a member is a borrow of that member.  A Paired of
+//     foundation/core/Paired.h holds the two as one member, and its body stores no
+//     loan of a sibling.
+//     Limits: a member function of a class with no assignment can replace the storage
+//     inside its own object, and the walk of a different class does not see that
+//     (fail open).  A store that a call makes into the whole object names no member
+//     that keeps the borrow, so the order of the ends is not read there (fail open).
+//     The units siblings of the plant plant-stale-borrows and of the control
+//     control-live-borrows pin these forms.
+//
 // Members
 //     A member that names one object, as a pointer, a reference or a borrow class
 //     with the mark names_one_object, holds the loans that a store gave it: the
@@ -981,6 +1020,18 @@ struct TwoNames {
     std::string entity;
 };
 
+// A store of a borrow of one member of an object in a different member of it (the
+// borrow of a sibling).
+struct SiblingBorrow {
+    location_t location = UNKNOWN_LOCATION;
+    std::string entity;
+    StoreCall store;  // the call that stores the borrow, or none for a store of the body
+    // The DECL_UID of the member that a written copy or move takes from the same
+    // member of its source, or 0.  The store is a finding only when the unit stores a
+    // borrow of the own bytes of an object in that member (own_borrow_members).
+    unsigned copied_member = 0;
+};
+
 // One event that can leave an object moved from (the moves): a move constructor
 // or a move assignment from the object, or a call that takes the object by a
 // reference, whose body judges the move.  A call that takes the object by an
@@ -1076,6 +1127,7 @@ struct Reading {
     std::unordered_map<std::uint64_t, Effect> effects;
     std::vector<StaleUse> uses;
     std::vector<TwoNames> two_names;
+    std::vector<SiblingBorrow> sibling_borrows;
     std::vector<MovedUse> moved_uses;
 };
 
@@ -1087,6 +1139,10 @@ std::unordered_set<unsigned> read_functions;
 // so it runs no code.
 std::unordered_set<unsigned> deleted_functions;
 std::vector<StaleUse> stale_uses;
+std::vector<SiblingBorrow> sibling_borrows;
+// The DECL_UID of each member in which the unit stores a borrow of the own bytes of
+// its object (the borrow of a sibling).
+std::unordered_set<unsigned> own_borrow_members;
 std::vector<MovedUse> moved_uses;
 std::unordered_map<unsigned, TypeSet> taken_owners;
 
@@ -2914,6 +2970,215 @@ private:
             }
         }
         add_store_steps(holder, steps);
+    }
+
+    // ── The borrow of a sibling ──
+
+    // True when an assignment can replace an object of TYPE: a type with no const
+    // and no reference, and for a class an assignment that no rule deletes.  An
+    // implicit assignment that the front end did not declare yet counts when an
+    // assignment can replace each base and each member of the class, and when the
+    // class declares no move of its own, which deletes the implicit copy.
+    // Complexity: linear in the members of the class, at each depth.
+    static bool can_be_assigned(tree type, int depth = 0) {
+        if (type == NULL_TREE || TREE_CODE(type) == REFERENCE_TYPE || TYPE_READONLY(strip_array_types(type))) {
+            return false;
+        }
+        tree const object = element_class(type);
+        if (object == NULL_TREE || !CLASS_TYPE_P(object) || !COMPLETE_TYPE_P(object) || depth >= kTypeDepth) {
+            return true;
+        }
+        bool const is_lazy = CLASSTYPE_LAZY_COPY_ASSIGN(object) != 0 || CLASSTYPE_LAZY_MOVE_ASSIGN(object) != 0;
+        if (is_lazy && !classtype_has_move_assign_or_move_ctor_p(object, true)) {
+            for (tree field = TYPE_FIELDS(object); field != NULL_TREE; field = DECL_CHAIN(field)) {
+                if (TREE_CODE(field) == FIELD_DECL && !can_be_assigned(TREE_TYPE(field), depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (ovl_iterator each(get_class_binding(object, assign_op_identifier)); each; ++each) {
+            if (!DECL_DELETED_FN(STRIP_TEMPLATE(*each))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The member that holds the object at LENT and does not hold the object at
+    // TARGET, or kNoPlace when TARGET is the object at LENT or a part of it.  For
+    // LENT inside the object at TARGET, it is a member of TARGET.  Complexity: linear
+    // in the depth of the two places.
+    int sibling_member(int lent, int target) const {
+        int const shared = std::min(places_.depth(lent), places_.depth(target));
+        int depth = 0;
+        while (depth <= shared && places_.ancestor(lent, depth) == places_.ancestor(target, depth)) {
+            ++depth;
+        }
+        bool const has_step = depth > 0 && depth <= places_.depth(lent);
+        int const member = has_step ? places_.ancestor(lent, depth) : kNoPlace;
+        return member != kNoPlace && places_.kind(member) == StepKind::field ? member : kNoPlace;
+    }
+
+    // True when a copy or a move of an object of TYPE writes the bytes of the source
+    // into a new object: a copy constructor or a move constructor that no rule
+    // deletes.  With IS_OF_COMPILER, only a constructor that the compiler writes
+    // counts, because one that the class writes can take the borrow again.  A
+    // constructor that the front end did not declare yet counts when each base and
+    // each member of the class can move, and when the class declares no move of its
+    // own, which deletes the implicit copy.
+    static bool can_move_bytes(tree type, bool is_of_compiler, int depth = 0) {
+        tree const object = element_class(type);
+        if (object == NULL_TREE || !CLASS_TYPE_P(object) || !COMPLETE_TYPE_P(object) || depth >= kTypeDepth) {
+            return true;
+        }
+        bool const is_lazy = CLASSTYPE_LAZY_COPY_CTOR(object) != 0 || CLASSTYPE_LAZY_MOVE_CTOR(object) != 0;
+        if (is_lazy && !classtype_has_move_assign_or_move_ctor_p(object, true)) {
+            for (tree field = TYPE_FIELDS(object); field != NULL_TREE; field = DECL_CHAIN(field)) {
+                if (TREE_CODE(field) == FIELD_DECL && !can_move_bytes(TREE_TYPE(field), false, depth + 1)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (ovl_iterator each(get_class_binding(object, complete_ctor_identifier)); each; ++each) {
+            tree const constructor = STRIP_TEMPLATE(*each);
+            if ((DECL_COPY_CONSTRUCTOR_P(constructor) || DECL_MOVE_CONSTRUCTOR_P(constructor))
+                && !DECL_DELETED_FN(constructor) && (!is_of_compiler || DECL_DEFAULTED_FN(constructor))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True when the member KEEPER ends after the member OWNER of the same object: it
+    // stands before OWNER in one class, or it is a member of a base of the class of
+    // OWNER.  Complexity: linear in the members of the class.
+    static bool ends_after(tree keeper, tree owner) {
+        tree const context = DECL_CONTEXT(keeper);
+        if (context != DECL_CONTEXT(owner)) {
+            return DERIVED_FROM_P(context, DECL_CONTEXT(owner));
+        }
+        for (tree field = TYPE_FIELDS(context); field != NULL_TREE; field = DECL_CHAIN(field)) {
+            if (field == keeper || field == owner) {
+                return field == keeper;
+            }
+        }
+        return false;
+    }
+
+    // The first object from MEMBER down to the object of LOAN that an assignment can
+    // replace and whose assignment ends the loan, or kNoPlace.  Below MEMBER the walk
+    // takes only a public member, because the holder can assign no other one, and it
+    // stops at a const object.  An object with a trivial end, such as a FixedArray of
+    // numbers, owns nothing that an assignment can give back, so its storage stays at
+    // its address.  Complexity: linear in the depth of the path, times the members of
+    // each class on it.
+    int replaceable_part(const Loan& loan, int member) {
+        for (int depth = places_.depth(member); depth <= places_.depth(loan.place); ++depth) {
+            int const part = places_.ancestor(loan.place, depth);
+            tree const field = places_.kind(part) == StepKind::field ? places_.decl(part) : NULL_TREE;
+            if (field == NULL_TREE || (part != member && (TREE_PRIVATE(field) || TREE_PROTECTED(field)))) {
+                return kNoPlace;
+            }
+            tree const type = places_.type(part);
+            End by_assignment = make_end(EndKind::assignment, part);
+            if (has_end(type) && can_be_assigned(type) && ends_loan(loan, part, by_assignment, type)) {
+                return part;
+            }
+            if (TYPE_READONLY(strip_array_types(type))) {
+                return kNoPlace;
+            }
+        }
+        return kNoPlace;
+    }
+
+    // The way in which the object of LOAN ends or stays behind while the object at
+    // TARGET keeps the loan, or no text (the borrow of a sibling).  MEMBER is the
+    // member of the object of LOAN that TARGET does not share, or kNoPlace when LOAN
+    // names an object that holds TARGET.
+    std::string sibling_end(const Loan& loan, int member, int target) {
+        if (member != kNoPlace) {
+            int const replaced = replaceable_part(loan, member);
+            if (replaced != kNoPlace) {
+                return "an assignment of " + places_.text(replaced) + " ends the borrow";
+            }
+            tree const type = places_.type(member);
+            End by_assignment = make_end(EndKind::assignment, member);
+            bool const is_ended = ends_loan(loan, member, by_assignment, type);
+            End by_scope = make_end(EndKind::scope, member);
+            int const depth = places_.depth(member);
+            int const keeper = places_.depth(target) >= depth ? places_.ancestor(target, depth) : kNoPlace;
+            if (keeper != kNoPlace && places_.kind(keeper) == StepKind::field && has_end(places_.type(keeper))
+                && (is_ended || ends_loan(loan, member, by_scope, type))
+                && ends_after(places_.decl(keeper), places_.decl(member))) {
+                return places_.text(member) + " ends before " + places_.text(keeper) + ", whose end runs code";
+            }
+        }
+        int const holder = member != kNoPlace ? places_.parent(member) : loan.place;
+        tree const object = element_class(places_.type(holder));
+        if (object != NULL_TREE && CLASS_TYPE_P(object) && !is_closure_type(object) && names_own_bytes(holder, loan)
+            && can_move_bytes(object, true)) {
+            return "a copy or a move of " + type_text(object) + " leaves the borrow with the old object";
+        }
+        return std::string();
+    }
+
+    // The object at TARGET, which is of the caller, keeps a value with the loans
+    // LOANS (the borrow of a sibling).  A loan of a different member of the same
+    // object, or of an object that holds TARGET, is a finding when the borrowed object
+    // can end or stay behind while TARGET keeps the loan (sibling_end).  CALL is the
+    // call that stores the value, or no call for a store of the body.  Complexity: the
+    // loans, times the depth of their places and the members of their classes.
+    void note_sibling_borrows(int target, const std::vector<int>& loans, const StoreCall& call = StoreCall{}) {
+        if (!reads_uses_ || !state_.is_reachable || holder_parameter(target) < 0) {
+            return;
+        }
+        for (int index : loans) {
+            Loan const loan = loans_[index];
+            int const member = loan.place != kNoPlace ? sibling_member(loan.place, target) : kNoPlace;
+            bool const is_shared = member != kNoPlace || places_.holds(loan.place, target);
+            // A store of the body into an object writes each member of that object.
+            if (!is_shared || (call.source < 0 && places_.holds(target, loan.place))) {
+                continue;
+            }
+            int const holder = member != kNoPlace ? places_.parent(member) : loan.place;
+            if (places_.kind(target) == StepKind::field && names_own_bytes(holder, loan)) {
+                own_borrow_members.insert(DECL_UID(places_.decl(target)));
+            }
+            std::string const end = sibling_end(loan, member, target);
+            if (!end.empty()) {
+                reading_.sibling_borrows.push_back(
+                    SiblingBorrow{location_,
+                                  "borrow of " + places_.text(member != kNoPlace ? member : loan.place) + " in "
+                                      + places_.text(target) + ": " + end,
+                                  call});
+                return;
+            }
+        }
+    }
+
+    // The body stores in the member at TARGET of its own object the member at SOURCE,
+    // which is the same member of a different object of the class, as a copy or a move
+    // that the class writes does.  A borrow of the own bytes of the old object then
+    // names the old object.  The end of the unit knows whether the member keeps such a
+    // borrow (own_borrow_members).  Complexity: linear in the depth of the two places.
+    void note_copied_member(int target, int source) {
+        if (!reads_uses_ || source == kNoPlace || target == kNoPlace || places_.kind(target) != StepKind::field
+            || places_.depth(source) != places_.depth(target) || holder_parameter(source) < 0
+            || !is_object_parameter(places_.root_decl(target)) || is_object_parameter(places_.root_decl(source))) {
+            return;
+        }
+        for (int depth = places_.depth(target); depth > 0; --depth) {
+            int const kept = places_.ancestor(target, depth);
+            int const given = places_.ancestor(source, depth);
+            if (places_.kind(kept) != places_.kind(given) || places_.decl(kept) != places_.decl(given)) {
+                return;
+            }
+        }
+        std::string const text = "borrow of an old object in " + places_.text(target) + ": " + places_.text(source)
+                               + " names the bytes of its own object";
+        reading_.sibling_borrows.push_back(SiblingBorrow{location_, text, StoreCall{}, DECL_UID(places_.decl(target))});
     }
 
     // The effect on the parameter HOLDER keeps each step of STEPS that stores a
@@ -4778,6 +5043,11 @@ private:
         int const place = place_of_lvalue(target);
         note_parameter_copies(place, value);
         note_stored(place, value, TREE_TYPE(target));
+        if (member != NULL_TREE && TREE_CODE(member) == COMPONENT_REF && value != NULL_TREE
+            && TREE_CODE(TREE_OPERAND(member, 1)) == FIELD_DECL && holds_borrow(TREE_TYPE(target))) {
+            note_sibling_borrows(place, loans_of_member(TREE_OPERAND(member, 1), value, NULL_TREE));
+            note_copied_member(place, copied_place(value));
+        }
         end_trivial_move(value, place);
         // A clobber builds nothing: the clobber before the constructor of a
         // placement new starts the life of the storage, and the constructor builds
@@ -5114,6 +5384,8 @@ private:
         if (is_assignment && arguments.size() == 2) {
             for (int place : arguments[0].places) {
                 note_stored(place, arguments[1].node, arguments[0].held);
+                note_sibling_borrows(place, arguments[1].loans);
+                note_copied_member(place, place_of_pointee(arguments[1].node));
             }
         }
         if (is_assignment) {
@@ -6178,6 +6450,8 @@ private:
                     int const parameter = holder_parameter(place);
                     if (parameter >= 0) {
                         add_store_steps(parameter, steps);
+                        note_sibling_borrows(
+                            place, loans_of_argument(given.node, given.parameter, kept.held, false, -1, false), call);
                     } else if (!places_.has_dereference(place) && VAR_P(places_.root_decl(place))) {
                         give_stored_loans(place, given, kept.held, call);
                         if (!steps.empty()) {
@@ -6274,6 +6548,10 @@ private:
                 return;
             }
             object = object_of(argument_at(call, 0));
+        }
+        if (object != NULL_TREE && TREE_CODE(object) == COMPONENT_REF && holds_borrow(TREE_TYPE(object))) {
+            note_sibling_borrows(place_of_lvalue(object), loans_of_call(call));
+            note_copied_member(place_of_lvalue(object), copied_place(call));
         }
         if (object == NULL_TREE || !VAR_P(object) || DECL_HAS_VALUE_EXPR_P(object) || TREE_STATIC(object)
             || !holds_borrow(TREE_TYPE(object))) {
@@ -6601,6 +6879,9 @@ void commit(tree function, Reading&& reading) {
     for (StaleUse& use : reading.uses) {
         stale_uses.push_back(std::move(use));
     }
+    for (SiblingBorrow& store : reading.sibling_borrows) {
+        sibling_borrows.push_back(std::move(store));
+    }
     for (MovedUse& use : reading.moved_uses) {
         moved_uses.push_back(std::move(use));
     }
@@ -6640,7 +6921,8 @@ void read_body(tree function) {
 // use and the same effects needs no second reading.
 bool read_body_wide(tree function) {
     Reading const reading = read_live_wide(function);
-    if (!reading.uses.empty() || !reading.moved_uses.empty() || !(reading.effects == open_reading.effects)) {
+    if (!reading.uses.empty() || !reading.sibling_borrows.empty() || !reading.moved_uses.empty()
+        || !(reading.effects == open_reading.effects)) {
         return true;
     }
     commit(function, std::move(open_reading));
@@ -7413,8 +7695,9 @@ CallEnd call_end(const Taking& taking, unsigned owners) {
 }
 
 void finish_live_borrows() {
-    bool const has_store =
-        std::any_of(stale_uses.begin(), stale_uses.end(), [](const StaleUse& use) { return use.store.source >= 0; });
+    auto const is_of_call = [](const auto& record) { return record.store.source >= 0; };
+    bool const has_store = std::any_of(stale_uses.begin(), stale_uses.end(), is_of_call)
+                        || std::any_of(sibling_borrows.begin(), sibling_borrows.end(), is_of_call);
     std::set<StoredPair> const with_mark =
         has_store || !store_definitions.empty() ? close_stores() : std::set<StoredPair>{};
     check_store_marks(with_mark);
@@ -7447,8 +7730,19 @@ void finish_live_borrows() {
             }
         }
     }
+    for (const SiblingBorrow& store : sibling_borrows) {
+        Place const place = place_of(store.location, Scope::quarantine);
+        // A store of a call holds only when the call stores the borrow.
+        bool const is_stored = store.store.source < 0 || store_answer(store.store, with_mark) != StoreAnswer::none;
+        bool const is_borrow = store.copied_member == 0 || own_borrow_members.count(store.copied_member) != 0;
+        if (place.file != nullptr && is_stored && is_borrow) {
+            add_finding(Kind::sibling_borrow, nullptr, place, store.entity);
+        }
+    }
     check_hidden_moves();
     judge_moved_uses();
+    sibling_borrows.clear();
+    own_borrow_members.clear();
     stale_uses.clear();
     unit_effects.clear();
     taking_ends.clear();
@@ -7501,6 +7795,16 @@ void report_two_names(const Finding& finding) {
     inform(finding.spelling, "the object is linear or a unique borrow, so the callee can write or move it under one "
                              "name and then use it under the other name");
     inform(finding.spelling, "give the object once, or give the two parts that the callee needs");
+    inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
+}
+
+void report_sibling_borrow(const Finding& finding) {
+    error_at(finding.spelling, "this store keeps a %s", finding.entity.c_str());
+    inform(finding.spelling, "no type of the two members tells that they belong together, so a later read of the "
+                             "borrow can read an ended object");
+    inform(finding.spelling, "hold the two in a Paired of foundation/core/Paired.h, which ends the borrow before its "
+                             "owner, or take the borrow again at each use, or let no code replace the owner and move "
+                             "the object, and declare the owner first");
     inform(finding.spelling, "a test of this refusal is a fixture that must not compile");
 }
 

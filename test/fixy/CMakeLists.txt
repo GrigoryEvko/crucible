@@ -11499,6 +11499,16 @@ fixy_neg_compile_test(neg_witnessed_at_an_unchecked_handle
   "no matching function for call to .mint_witnessed_at\\("
   "required for the satisfaction of .WitnessableAt<UBorrow, Policy>.")
 
+# A class with an array and a View of it can give the array new storage in one
+# member function and read the View in another one.  The store of the View is a
+# finding of the borrow check, in a constructor and in a member function.
+fixy_neg_compile_test(neg_sibling_view_of_a_replaced_array
+  "neg_sibling_view_of_a_replaced_array\\.cpp:20:[0-9]+: error: this store keeps a borrow of this->rows_ in this->first_: an assignment of this->rows_ ends the borrow"
+  "hold the two in a Paired of foundation/core/Paired.h")
+fixy_neg_compile_test(neg_sibling_view_bound_by_a_member_function
+  "neg_sibling_view_bound_by_a_member_function\\.cpp:20:[0-9]+: error: this store keeps a borrow of this->rows_ in this->first_: an assignment of this->rows_ ends the borrow"
+  "hold the two in a Paired of foundation/core/Paired.h")
+
 # ── The component walk, read by four gates ────────────────────────────
 #
 # A function type and a pointer to member are components of the walk in

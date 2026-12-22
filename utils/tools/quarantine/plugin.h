@@ -2376,6 +2376,8 @@ void report_moved_use(const Finding& finding);
 void report_hidden_move(const Finding& finding);
 // live.cpp: the error of one finding of the kind two-names of the rule view-escape.
 void report_two_names(const Finding& finding);
+// live.cpp: the error of one finding of the kind sibling-borrow of the rule view-escape.
+void report_sibling_borrow(const Finding& finding);
 
 // live.cpp: the effects of the calls, which the family borrow match reads too.
 

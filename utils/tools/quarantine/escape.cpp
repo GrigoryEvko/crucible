@@ -2794,6 +2794,10 @@ void report_view_escape(const Finding& finding) {
         report_two_names(finding);
         return;
     }
+    if (finding.kind == Kind::sibling_borrow) {
+        report_sibling_borrow(finding);
+        return;
+    }
     if (finding.kind == Kind::moved_use) {
         report_moved_use(finding);
         return;

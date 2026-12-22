@@ -22,8 +22,13 @@ Rule
     them can write or move it (live.cpp, the two names).  One argument names
     the object itself, and the other one names it itself too, or gives a loan
     or a capture of it.  The body of a door of the base with the annotation
-    two_names_door gives no line of this kind.  The kind number-borrow is a
-    borrow class that names no object: it holds no pointer and states no
+    two_names_door gives no line of this kind.  The kind sibling-borrow is a
+    store of a borrow of one member of an object in a different member of it,
+    when the first member can end or stay behind while the second one keeps the
+    borrow: an assignment replaces it, it ends first and the end of the second one
+    runs code, or a copy or a move of the object leaves it with the old object
+    (live.cpp, the borrow of a sibling).  The kind number-borrow is a borrow
+    class that names no object: it holds no pointer and states no
     refers_by_number{} of foundation/Transfer.h, so no end can reach its loans
     (route.cpp, the numbers).  The kind moved-use is a use of an object after
     an event that can move it or unbind it, on a route that the rule
@@ -79,6 +84,11 @@ MESSAGES = {
     "two-names": (
         "a call gives one linear object or one unique borrow to two parameters ({entity}), so the callee can write "
         "or move it under one name and then use it under the other name.  Give the object once"
+    ),
+    "sibling-borrow": (
+        "a store keeps a borrow of one member of an object in a different member of it ({entity}), so a later read of "
+        "the borrow can read an ended object.  Hold the two in a Paired of foundation/core/Paired.h, or take the "
+        "borrow again at each use, or let no code replace the owner and move the object, and declare the owner first"
     ),
     "number-borrow": (
         "a borrow class names no object by a pointer ({entity}), so no end of an owner can reach its loans.  A class "

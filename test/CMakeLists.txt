@@ -5406,6 +5406,18 @@ crucible_neg_compile_test(neg_crucible_context_scope_copied
 #   * neg_crucible_context_of_static_storage: a context of static storage, a
 #     second name that no capture of a body shows, reaches the SlotMap of its
 #     table, so brand-escape refuses a use of it.
+#   * neg_sibling_table_ends_before_its_context: a holder in the shape of a
+#     Vigil that declares the table after the reader of it, so the table ends
+#     first.
+#   * neg_sibling_state_of_a_moved_holder: a holder of a state and a Ref of it,
+#     whose move the compiler writes, so the Ref names the state of the old
+#     object.
+crucible_neg_compile_test(neg_sibling_table_ends_before_its_context
+  "neg_sibling_table_ends_before_its_context\\.cpp:[0-9]+:[0-9]+: error: this store keeps a borrow of this->held_ in this->reader_.table"
+  "this->held_ ends before this->reader_")
+crucible_neg_compile_test(neg_sibling_state_of_a_moved_holder
+  "neg_sibling_state_of_a_moved_holder\\.cpp:[0-9]+:[0-9]+: error: this store keeps a borrow of this->state_ in this->reader_"
+  "a copy or a move of .anonymous.::MovesWithItsRef leaves the borrow with the old object")
 crucible_neg_compile_test(neg_crucible_context_used_past_the_end_of_its_table
   "neg_crucible_context_used_past_the_end_of_its_table\\.cpp:[0-9]+:[0-9]+: error: this use reads a borrow of table in ctx"
   "after an assignment of table")

@@ -301,6 +301,7 @@ ESCAPE_ERRORS = {
     ),
     "stale-borrow": "this use reads a {entity}",
     "two-names": "this call gives one object to two parameters: {entity}",
+    "sibling-borrow": "this store keeps a {entity}",
     "number-borrow": "this borrow class names no object by a pointer: {entity}",
     "moved-use": "this use reads {entity}",
     "hidden-move": (
