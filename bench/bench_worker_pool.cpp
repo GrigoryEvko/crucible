@@ -123,7 +123,7 @@ constexpr std::size_t kWalkWarmup = 10;
 constexpr std::size_t kLanes = 8;
 // The ranges of a call of a few row and of a callers row, and the grains of a
 // call of a callers row.
-constexpr cc::RangeCount kFewRanges{3};
+constexpr cc::CallShape kFewRanges{.most_ranges = cc::RangeCount{3}};
 constexpr std::size_t kCallerGrains = 12;
 constexpr std::size_t kCallerSamples = 2000;
 // The reports of a run: raw and grain, the empty and the walk of 4 pool

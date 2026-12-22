@@ -43,6 +43,12 @@
 //   slot of a pool, walks each worker one time from worker 0, as the ring
 //   Remote.  The pool walks its caller slots itself.
 //
+// Spread
+//   spread() gives the seats of the workers in the order that spreads a call
+//   over the dies of the host (fixy/concurrent/SpreadOrder.h).  A host with no
+//   trusted die and no trusted L3 group has no seat, and a flat plan has none.
+//   The pool then takes its members near first.
+//
 // First worker of a slot
 //   first_worker_of_slot gives the worker where the map of the calls of a
 //   caller slot starts (the map of fixy/concurrent/RangeCall.h).  It reads the
@@ -59,7 +65,8 @@
 // Storage
 //   A plan holds its arrays in place, with no allocation.  So a pool holds it
 //   by value as a const part, and a copy shares nothing.  of_host allocates
-//   only the two steal orders of its work, and frees them before it returns.
+//   only the two steal orders and the seats of its work, and frees them before
+//   it returns.
 //
 // Claims
 //   A pool that pins its workers first claims its cores in the table of
@@ -73,6 +80,7 @@
 
 #include <fixy/Core.h>
 #include <fixy/concurrent/SleepRoster.h>
+#include <fixy/concurrent/SpreadOrder.h>
 #include <fixy/concurrent/StageCpus.h>
 #include <fixy/os/MachineModel.h>
 #include <fixy/os/Topology.h>
@@ -164,6 +172,10 @@ public:
             static_cast<void>(plan.rings_.append(rings).expect("the plan takes at most MaxWorkers cores"));
         }
         plan.fill_places_();
+        HeapArray<SpreadSeat> const seats =
+            build_spread_seats(alloc, topology, trust, plan.cpus_.view(), plan.places_.view());
+        for (SpreadSeat const seat : seats.view())
+            static_cast<void>(plan.spread_.append(seat).expect("a seat for each worker of the plan"));
         return Answer{plan};
     }
 
@@ -199,6 +211,11 @@ public:
     // The place of each worker, in the order of the workers (the places).
     [[nodiscard]] View<WorkerPlace const> places() const& noexcept { return places_.view(); }
     void places() const&& = delete("the View names the storage of a temporary plan");
+
+    // The seats of the workers in the order that spreads a call over the dies of
+    // the host, or no seat (the spread).
+    [[nodiscard]] View<SpreadSeat const> spread() const& noexcept { return spread_.view(); }
+    void spread() const&& = delete("the View names the storage of a temporary plan");
 
     // The CPU of the pin of the worker, or no value for a worker of a flat
     // plan, for worker 0 of a plan of CallerPlace::first_worker, and for an
@@ -291,6 +308,7 @@ private:
 
     FixedList<WorkerPlace, MaxWorkers> places_{};
     FixedList<::fixy::topology::CpuIndex, MaxWorkers> cpus_{};
+    FixedList<SpreadSeat, MaxWorkers> spread_{};
     FixedList<::fixy::topology::StealRings, MaxWorkers> rings_{};
     ::fixy::topology::StealRingNames names_{};
     CallerPlace caller_ = CallerPlace::none;

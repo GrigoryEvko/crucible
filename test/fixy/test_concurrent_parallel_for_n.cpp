@@ -151,8 +151,11 @@ void test_independent_parts_cut_by_shard_start() {
     for (std::uint32_t const count : kCounts) {
         CRUCIBLE_TEST_ASSERT(kTest, loop_cuts_by_shard_start(spawn::independent_parts(*host), count));
         CRUCIBLE_TEST_ASSERT(
-            kTest, loop_cuts_by_shard_start(
-                       spawn::independent_parts_of_ranges(kTest, *host, ::fixy::concurrent::RangeCount{8}), count));
+            kTest,
+            loop_cuts_by_shard_start(
+                spawn::independent_parts_of_shape(
+                    kTest, *host, ::fixy::concurrent::CallShape{.most_ranges = ::fixy::concurrent::RangeCount{8}}),
+                count));
     }
     ::fixy::check::pass(kTest, "  independent parts of a host cut each count of shards by shard_start\n");
 }

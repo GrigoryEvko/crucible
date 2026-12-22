@@ -14,7 +14,7 @@ int main() {
     const ::fixy::concurrent::ParallelismDecision raw_decision{
         .kind = ::fixy::concurrent::ParallelismDecision::Kind::Parallel,
         .factor = 64,
-        .numa = ::fixy::concurrent::NumaPolicy::NumaIgnore,
+        .order = ::fixy::concurrent::MemberOrder::near,
         .tier = ::fixy::concurrent::Tier::DRAMBound,
     };
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[forges-object-bytes]: the fixture forges an object from bytes with std::bit_cast")

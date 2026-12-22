@@ -23,8 +23,9 @@
 //   [shard_start(G, W, r), shard_start(G, W, r + 1)) of
 //   foundation/core/Arithmetic.h.  The caller runs range 0, and the pool
 //   posts the ticket of range r to the mailbox of the member that the map of
-//   the caller names for r.  The map is a function of the caller and W alone,
-//   so two calls with the same caller, G and W give each grain to the same
+//   the caller names for r.  The map is a function of the caller, W and the
+//   order of the call (MemberOrder of fixy/concurrent/CallShape.h), so two
+//   calls with the same caller, G, W and order give each grain to the same
 //   member first, and its data stays in the cache of that core, as the
 //   affinity partitioner of oneTBB does.  A full mailbox sends the ticket to
 //   the next members of the map.
@@ -67,6 +68,7 @@
 //   after the writes of its grains, so the acquire read of a zero count sees
 //   each write of each grain of the call.
 
+#include <fixy/concurrent/CallShape.h>
 #include <fixy/concurrent/ErasedJob.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
@@ -110,12 +112,6 @@ private:
 // The most grains of one call: the front and the back of a range are 32-bit
 // fields of one word.
 inline constexpr std::size_t kMostCallGrains = std::size_t{0xFFFFFFFF};
-
-// A count of the ranges of a call: the most ranges that a caller asks for.
-// The pool gives a call at most one range for each member that can take one,
-// and at most one for each grain.
-struct RangeCountTag final {};
-using RangeCount = ::foundation::core::Id<RangeCountTag, std::uint32_t>;
 
 // The fields of the word of a range.
 struct RangeFront final {};

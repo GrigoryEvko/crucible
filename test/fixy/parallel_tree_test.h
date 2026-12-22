@@ -43,8 +43,9 @@ using BgCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, ef
 // place of the count of the parallelism rule.
 template <class Host>
 [[nodiscard]] ::fixy::spawn::IndependentParts<Host> independent_ranges(Host const& host, std::uint32_t count) noexcept {
-    return ::fixy::spawn::independent_parts_of_ranges(::fixy::TestRunnerCtx{eff::testing::test()}, host,
-                                                      ::fixy::concurrent::RangeCount{count});
+    return ::fixy::spawn::independent_parts_of_shape(
+        ::fixy::TestRunnerCtx{eff::testing::test()}, host,
+        ::fixy::concurrent::CallShape{.most_ranges = ::fixy::concurrent::RangeCount{count}});
 }
 
 // A float with a random sign, a random mantissa and an exponent from -12 to

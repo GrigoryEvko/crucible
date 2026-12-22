@@ -567,6 +567,8 @@ add_library(fixy STATIC
   src/fixy/check/Digest.cpp
   src/fixy/check/Property.cpp
   src/fixy/concurrent/Dispatch.cpp
+  src/fixy/concurrent/ParallelismRule.cpp
+  src/fixy/concurrent/SpreadOrder.cpp
   src/fixy/concurrent/StageCpus.cpp
   src/fixy/os/Args.cpp
   src/fixy/os/Bpf.cpp

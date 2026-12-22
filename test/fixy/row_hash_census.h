@@ -2762,6 +2762,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::CallOpener, "the role of the proof of the opener of a call: it holds no value"},
     {^^::fixy::concurrent::RangeSlot, "the slot of the call of one depth of one member of a pool, never a value"},
     {^^::fixy::concurrent::RangeCountTag, "the tag of the count of the ranges of a call: it holds no value"},
+    {^^::fixy::concurrent::CallShape,
+     "the most ranges of a call and the order of its members: a plain value that makes no claim"},
     {^^::fixy::concurrent::PoolWorker,
      "the worker of one thread of a pool, which a body borrows for one call, never a kernel signature argument"},
     {^^::fixy::concurrent::WorkerPool,
@@ -2781,6 +2783,8 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::WorkerPlan,
      "the places, the CPUs and the steal order of the workers of a pool, which the pool reads, never a value in "
      "a kernel signature"},
+    {^^::fixy::concurrent::SpreadSeat,
+     "the seat of a worker in the order over the dies: a plain value that makes no claim"},
     {^^::fixy::concurrent::VictimWorker, "a victim of a walk of a worker plan: a plain value that makes no claim"},
     {^^::fixy::concurrent::WorkerCountTag, "the tag of the count of the workers of a plan: it holds no value"},
     {^^::fixy::concurrent::CallerSlotIdTag, "the tag of the index of a caller slot of a pool: it holds no value"},

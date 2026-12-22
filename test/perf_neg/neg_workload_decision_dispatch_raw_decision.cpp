@@ -17,7 +17,7 @@ int main() {
     const ::fixy::concurrent::ParallelismDecision raw_decision{
         .kind = ::fixy::concurrent::ParallelismDecision::Kind::Parallel,
         .factor = 64,
-        .numa = ::fixy::concurrent::NumaPolicy::NumaIgnore,
+        .order = ::fixy::concurrent::MemberOrder::near,
         .tier = ::fixy::concurrent::Tier::DRAMBound,
     };
 

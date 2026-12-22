@@ -193,8 +193,9 @@ template <class E, std::size_t Rank, std::size_t Inputs, class Op>
         && parallel_agrees<E>(ctx, waiting_ranges(8), drawn, op)
         && parallel_agrees<E>(ctx, waiting_ranges(16), drawn, op)
         && parallel_agrees<E>(ctx,
-                              ::fixy::spawn::independent_parts_of_ranges(::fixy::TestRunnerCtx{eff::testing::test()},
-                                                                         host, ::fixy::concurrent::RangeCount{4}),
+                              ::fixy::spawn::independent_parts_of_shape(
+                                  ::fixy::TestRunnerCtx{eff::testing::test()}, host,
+                                  ::fixy::concurrent::CallShape{.most_ranges = ::fixy::concurrent::RangeCount{4}}),
                               drawn, op);
 }
 

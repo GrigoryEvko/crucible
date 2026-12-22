@@ -11,7 +11,7 @@ int main() {
     const ::fixy::concurrent::ParallelismDecision raw_decision{
         .kind = ::fixy::concurrent::ParallelismDecision::Kind::Parallel,
         .factor = 64,
-        .numa = ::fixy::concurrent::NumaPolicy::NumaIgnore,
+        .order = ::fixy::concurrent::MemberOrder::near,
         .tier = ::fixy::concurrent::Tier::DRAMBound,
     };
     const crucible::perf::ProfiledDecision forged{raw_decision};

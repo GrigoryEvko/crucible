@@ -1,7 +1,7 @@
 #pragma once
 
-// Decides whether a body runs inline or in parallel, and at what factor
-// and NUMA policy.  The decision comes from the working set's size
+// Decides whether a body runs inline or in parallel, at what factor, and in
+// which order of the members.  The decision comes from the working set's size
 // against the host's cache hierarchy and against the cost of a thread
 // start, and from nothing else.  There is no per-item time estimate and
 // no caller hint, because a hint of that kind cannot be checked and is
@@ -12,11 +12,14 @@
 // invalidation traffic and no bandwidth, and the rule keeps it
 // sequential.  Past L2 the factor is still capped by what the memory
 // hierarchy can stream.  A set that fits one L3 instance gets at most the
-// cores that share one instance, and the intent to stay on one NUMA node.
+// cores that share one instance, the members nearest to the caller first.
 // The L3 size is the size of one instance, not of a socket.  Beyond L3
-// the work is bandwidth-bound, the factor tracks how many L2-sized pieces the
-// set divides into, and spreading over NUMA nodes puts independent
-// memory controllers to work.
+// the memory feeds the work, the factor tracks how many L2-sized pieces the
+// set divides into, and the members spread over the dies of the node of the
+// caller, because each die reads the memory through a link of its own
+// (fixy/concurrent/SpreadOrder.h).  The rule sees the size of a set and not the
+// work for each byte, so it does not lower the factor to the count that fills
+// the links: a body that computes much for each byte would lose by it.
 //
 // Its honest scope is the data side.  A caller that wants parallelism
 // because the computation is expensive, over data that is cheap, is
@@ -72,6 +75,7 @@
 //     costs the join of one worker of the pool and no start:
 //     apply_pool_join_cost gives the facts with kPoolJoinBytes.
 
+#include <fixy/concurrent/CallShape.h>
 #include <fixy/handle/Once.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
@@ -80,6 +84,8 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/WaitBudget.h>
 
@@ -108,23 +114,9 @@ enum class Tier : std::uint8_t {
     DRAMBound = 3,
 };
 
-// An intent, not a binding.  The worker placement happens in the
-// scheduler and the thread pool.
-//
-//   NumaIgnore  leaves placement to the OS scheduler.
-//   NumaLocal   holds every worker on one node.
-//   NumaSpread  distributes workers across nodes in proportion to
-//               their core counts.
-
-enum class NumaPolicy : std::uint8_t {
-    NumaIgnore = 0,
-    NumaLocal = 1,
-    NumaSpread = 2,
-};
-
-// The tier and the policy carry the rationale for the decision, which
-// is what telemetry and worker placement want.
-
+// The factor, and the order of the members that run it (MemberOrder of
+// fixy/concurrent/CallShape.h).  A loop gives both to the call of its pool.
+// The tier carries the reason of the decision, for a text.
 struct ParallelismDecision {
     enum class Kind : std::uint8_t {
         Sequential = 0,
@@ -133,7 +125,7 @@ struct ParallelismDecision {
 
     Kind kind = Kind::Sequential;
     std::size_t factor = 1;
-    NumaPolicy numa = NumaPolicy::NumaIgnore;
+    MemberOrder order = MemberOrder::near;
     Tier tier = Tier::L1Resident;
 
     [[nodiscard]] constexpr bool is_parallel() const noexcept { return kind == Kind::Parallel; }
@@ -483,18 +475,42 @@ public:
         if (shape == PartShape::own_threads) {
             return is_core_private_tier(classify_for(host, budget.working_set_bytes())) ? 1 : parts;
         }
+        return shape_loop_for(host, budget, parts).most_ranges.raw();
+    }
+
+    // The shape of the call of a loop of parts independent parts, with the
+    // budget, on a host: the factor of the rule with the cost of a pool join,
+    // never more than parts, and the order of the members.  One range is the
+    // calling thread.  Complexity: the decision of the rule.
+    [[nodiscard]] static constexpr CallShape shape_loop_for(HostFacts const& host, WorkBudget budget,
+                                                            std::size_t parts) noexcept {
         ParallelismDecision const decision = recommend_for(apply_pool_join_cost(host), budget);
-        if (!decision.is_parallel()) return 1;
-        return decision.factor < parts ? decision.factor : parts;
+        if (!decision.is_parallel()) return CallShape{};
+        RangeCount const factor{
+            ::foundation::core::narrow<std::uint32_t>(decision.factor).expect("a factor counts the cores of a host")};
+        return CallShape{.most_ranges = factor, .order = decision.order}.with_at_most(parts);
     }
 
     // The count door: count_threads_for on the facts of this host.  It gives
     // a count and never the facts, so it takes no tag of Nondet: a loop, a
     // spawn and a pipeline of the base give the same bits for each count of
     // threads, so the count changes the speed of a call and never its result.
-    [[nodiscard]] static std::size_t count_threads(PartShape shape, WorkBudget budget, std::size_t parts) noexcept {
-        return count_threads_for(read_host_facts_(), shape, budget, parts);
-    }
+    //
+    // The bodies of this door and of the two next ones are in
+    // src/fixy/concurrent/ParallelismRule.cpp: a loop asks one time, so each unit
+    // with a loop has one call and no copy of the decision.
+    [[nodiscard]] static std::size_t count_threads(PartShape shape, WorkBudget budget, std::size_t parts) noexcept;
+
+    // The shape of the call of a loop on this host: shape_loop_for on its facts.
+    // It takes no tag of Nondet, as the count door does: the count and the order
+    // change the speed of a loop and never its result.
+    [[nodiscard]] static CallShape shape_loop(WorkBudget budget, std::size_t parts) noexcept;
+
+    // The shape that a loop states, with at most one range for each part, or
+    // shape_loop for a loop that states none.  Complexity: the decision of the
+    // rule.
+    [[nodiscard]] static CallShape shape_loop_or_stated(::foundation::core::Option<CallShape> stated, WorkBudget budget,
+                                                        std::size_t parts) noexcept;
 
     // Deterministic: the same host and the same budget always give the
     // same answer.  There is no randomness and no per-call-site state.
@@ -512,23 +528,22 @@ public:
         if (is_core_private_tier(dec.tier)) return dec;
 
         std::size_t ceiling = 1;
-        NumaPolicy numa = NumaPolicy::NumaIgnore;
+        MemberOrder order = MemberOrder::near;
         if (dec.tier == Tier::L3Resident) {
             // The set fits one L3 instance.  Each core of the group reads the
             // instance at its own rate, so the cap is the count of the cores of
-            // the largest L3 group, and the intent keeps the workers on one
-            // NUMA node.
+            // the largest L3 group, and the members nearest to the caller take
+            // the ranges.
             ceiling = cores_avail < group_cores ? cores_avail : group_cores;
-            numa = NumaPolicy::NumaLocal;
         } else {
-            // Bandwidth-bound.  The factor follows how many L2-sized pieces
-            // the set divides into, and spreading over nodes recruits their
-            // memory controllers.
+            // The memory feeds the set.  The factor follows how many L2-sized
+            // pieces the set divides into.  Each die reads the memory through a
+            // link of its own, so the members spread over the dies.
+            order = MemberOrder::spread;
             const std::size_t l2 = host.l2_bytes == 0 ? 1 : host.l2_bytes;
             const std::size_t l2_pieces = ws / l2;
             const std::size_t pieces = l2_pieces == 0 ? 1 : l2_pieces;
             ceiling = parallelism_rule_detail::round_to_factor_ladder(pieces < cores_avail ? pieces : cores_avail);
-            numa = host.numa_nodes > 1 ? NumaPolicy::NumaSpread : NumaPolicy::NumaIgnore;
         }
 
         // The factor with the least cost, of the powers of two below the cap of
@@ -558,7 +573,7 @@ public:
         if (factor < 2) return dec;
         dec.kind = ParallelismDecision::Kind::Parallel;
         dec.factor = factor;
-        dec.numa = numa;
+        dec.order = order;
         return dec;
     }
 

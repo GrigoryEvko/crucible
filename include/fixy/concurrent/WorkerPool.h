@@ -20,11 +20,13 @@
 //                       grain runs its own joins and loops on that worker
 //   worker.reduce_grains<MaxGrains>(scope, plan, map, combine)
 //                       the tree of map(grain) over the grains in grain order
-//   worker.for_each_span(scope, plan, most_ranges, body)
+//   worker.for_each_span(scope, plan, shape, body)
 //                       runs body(worker, span) one time for each span of the
-//                       grains of the plan that a member of one call of at
-//                       most most_ranges ranges takes: the door of a loop that
-//                       cuts its outputs at the spans of its grains
+//                       grains of the plan that a member of one call of the
+//                       shape takes: the door of a loop that cuts its outputs
+//                       at the spans of its grains.  The shape gives the most
+//                       ranges and the order of the members (CallShape of
+//                       fixy/concurrent/RangeCall.h)
 //
 // Join
 //   Child stealing, as rayon does.  Each worker holds a stack of kDepth frame
@@ -71,14 +73,19 @@
 //   (wake_one of fixy/concurrent/SleepRoster.h).  The map of a worker is its
 //   steal order, and the map of a caller slot is the workers from the first
 //   worker of the slot (first_worker_of_slot of fixy/concurrent/WorkerPlan.h).
-//   So two calls of one caller with one count of grains give each grain to
-//   the same worker first, and the calls of some callers with few ranges name
-//   different workers.  A mailbox that holds the ticket of another call sends
-//   the new ticket to the next workers of the map.  The owner of a range
-//   takes grains from its front, and a member that ended its own range takes
-//   whole grains from the back of each other range, so no range blocks the
-//   call: a worker that is busy and never takes its ticket leaves its range to
-//   the others, and the caller takes its ticket back.  The slot of a call is a
+//   A call of for_each_span with MemberOrder::spread takes the workers in the
+//   order that spreads it over the dies of the host in place of the near one
+//   (fixy/concurrent/SpreadOrder.h).  A caller slot counts there as the member
+//   at the place of its first worker, because the pool does not know its CPU,
+//   and the map names that worker last.  So two calls of one caller with one
+//   count of grains and one order give each grain to the same worker first, and
+//   the calls of some callers with few ranges name different workers.  A
+//   mailbox that holds the ticket of another call sends the new ticket to the
+//   next workers of the map.  The owner of a range takes grains from its front,
+//   and a member that ended its own range takes whole grains from the back of
+//   each other range, so no range blocks the call: a worker that is busy and
+//   never takes its ticket leaves its range to the others, and the caller takes
+//   its ticket back.  The slot of a call is a
 //   part of the pool, one for each member and each depth, and the call returns
 //   only when each grain and each ticket settled.  A call of one range, and a
 //   call of a worker at the depth of its deque, runs the grains inline in
@@ -536,9 +543,9 @@ template <class Body, class Worker>
 concept SpanBody = ::foundation::linear::LentNothrowCall<Body const&, Worker&, GrainSpan>
                 && std::is_void_v<::foundation::linear::lent_result_t<Body const&, Worker&, GrainSpan>>;
 
-// The most ranges of a call that asks for no fewer: one for each member that
-// can take one.
-inline constexpr RangeCount kEachMember{0xFFFFFFFF};
+// The shape of a call that asks for one range for each member that can take one,
+// the near members first.
+inline constexpr CallShape kEachMember{.most_ranges = RangeCount{0xFFFFFFFF}, .order = MemberOrder::near};
 
 // A value of a grain of a reduce: a trivially copyable value of 4 or 8 bytes,
 // whose bits cross threads in an Atomic of the base.
@@ -610,19 +617,19 @@ public:
     }
 
     // Runs body(worker, span) one time for each span of the grains of the
-    // plan that a member of one call of at most most_ranges ranges takes (the
-    // grains).  The spans of the call tile the grains of the plan.  The body
-    // reads the scope itself, and the loop gives Cancelled when the scope was
-    // cancelled at its end.
+    // plan that a member of one call of the shape takes (the grains).  The
+    // spans of the call tile the grains of the plan.  The body reads the scope
+    // itself, and the loop gives Cancelled when the scope was cancelled at its
+    // end.
     template <std::size_t Grain, SpanBody<PoolWorker> Body>
     [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, Cancelled>
-    for_each_span(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, RangeCount most_ranges,
+    for_each_span(TaskScope& scope, ::foundation::core::GrainPlan<Grain> plan, CallShape shape,
                   Body const& body) noexcept {
         ::foundation::linear::lend_kept(body);
         constexpr ::foundation::closure::ClosureVerdict verdict =
             ::foundation::closure::check_closure(^^Body, pool_grain_policy, "for_each_span");
         static_assert(verdict.is_admitted(), verdict);
-        run_call_(plan.grain_count(), most_ranges, body);
+        run_call_(plan.grain_count(), shape, body);
         if (scope.is_cancelled(nondet_)) return ::foundation::core::err(Cancelled::by_scope);
         return ::foundation::core::Unit{};
     }
@@ -718,21 +725,22 @@ private:
         --depth_;
     }
 
-    // The grains [0, grains) as one call of at most most_ranges ranges (the
-    // grains): body(worker, span) runs one time for each span that a member
-    // of the call takes.  A call of one range, and a call of a worker at the
+    // The grains [0, grains) as one call of the shape (the grains):
+    // body(worker, span) runs one time for each span that a member of the call
+    // takes.  A call of one range, and a call of a worker at the
     // depth of its deque, runs the whole span inline.
     template <class Body>
-    void run_call_(std::size_t grains, RangeCount most_ranges, Body const& body) noexcept {
+    void run_call_(std::size_t grains, CallShape shape, Body const& body) noexcept {
         if (grains == 0) return;
         CRUCIBLE_PRE(grains <= kMostCallGrains);
-        std::uint32_t const ranges = ::foundation::core::min(pool_.count_call_ranges(*this, grains), most_ranges.raw());
+        std::uint32_t const ranges =
+            ::foundation::core::min(pool_.count_call_ranges(*this, grains), shape.most_ranges.raw());
         if (ranges < 2 || FrameDepth::check(depth_).is_none()) {
             ::foundation::linear::call_lent(
                 body, *this, GrainSpan{::foundation::core::GrainId{0}, ::foundation::core::GrainId{grains}});
             return;
         }
-        pool_.run_call(*this, grains, ranges, body);
+        pool_.run_call(*this, grains, CallShape{.most_ranges = RangeCount{ranges}, .order = shape.order}, body);
     }
 
     // The grains of a span in order (the scope): a grain reads the cancel of
@@ -793,8 +801,9 @@ public:
     // on 2026-12-22, three rounds with the spin and without it.  With a caller
     // and 15 workers, a walk that follows the last one within 10 us takes 16 to
     // 43 % less time with the spin.  With a caller and 31, 55 or 103 workers, a
-    // walk that follows after 5 to 20 us takes up to 88 % more.  No count from
-    // 16 to 30 workers is measured.
+    // walk that follows after 5 to 20 us takes up to 88 % more.  With a caller
+    // and 23 workers it takes 49 % more after 5 us and 25 % less after 10 us.
+    // No count from 16 to 22 workers is measured.
     static constexpr std::size_t kMostSpinningWorkers = 16;
 
     using Worker = PoolWorker<MaxWorkers, MaxCallers>;
@@ -931,7 +940,8 @@ public:
     // The doors of a grain loop of a worker (the grains).  count_call_ranges
     // gives the ranges of a call of grains grains: one for each member that
     // can take a range, and at most one for each grain.  run_call runs a call
-    // of ranges ranges with the worker as its caller, at the depth of the
+    // of the shape, of exactly its most ranges and in its order of the
+    // members, with the worker as its caller, at the depth of the
     // worker, which the worker checked (the life of a call of
     // fixy/concurrent/RangeCall.h).  It opens the words and the job of the
     // call, posts the ticket of each range after range 0, runs range 0 and
@@ -944,13 +954,13 @@ public:
         return grains < members ? static_cast<std::uint32_t>(grains) : members;
     }
     template <class SpanBody>
-    void run_call(Worker& self, std::size_t grains, std::uint32_t ranges, SpanBody const& body) const noexcept {
+    void run_call(Worker& self, std::size_t grains, CallShape shape, SpanBody const& body) const noexcept {
         // The worker checked that its depth is below the depth of the deque,
         // so the mask gives the depth itself.  The mask takes no Fmt, so an
         // instantiation of the call evaluates no constant text of its own.
         FrameDepth const depth = FrameDepth::mask(self.depth_);
         CallSlot& slot = call_slot_(self.index_, depth);
-        CallWords<kMembers> const words{grains, ranges};
+        CallWords<kMembers> const words{grains, shape.most_ranges.raw()};
         auto job = [&words, &body, &slot](CallArg& arg) noexcept {
             std::size_t const done = run_ranges_(words, body, arg.worker, arg.range);
             // The ticket of the member keeps one part of the call pending, so
@@ -962,7 +972,7 @@ public:
         ::foundation::SoleWriterProof<WorkerPool, CallOpener> const proof{};
         slot.open(typename CallSlot::OpenKey{proof}, job, grains, self.fp_control_.current());
         ++self.depth_;
-        PostedTickets const posted = post_tickets_(self.index_, depth, ranges, slot);
+        PostedTickets const posted = post_tickets_(self.index_, depth, shape, slot);
         std::size_t const done = run_ranges_(words, body, self, 0);
         if (done != 0) static_cast<void>(slot.settle(done));
         take_back_tickets_(self.index_, depth, posted, slot);
@@ -1048,21 +1058,35 @@ private:
         return ticket;
     }
 
-    // Visits the members of the map of the caller, near first, until visit
-    // gives false (the map of fixy/concurrent/RangeCall.h).  A worker visits
-    // the other workers in its steal order, each one time.  A caller slot
-    // visits each worker one time, from the first worker of its slot on
-    // (first_worker_of_slot of fixy/concurrent/WorkerPlan.h), so the calls of
-    // some callers with few ranges name different workers.  The map depends on
-    // the caller alone.  Complexity: O(workers).
+    // Visits the members of the map of the caller in the order of the call,
+    // until visit gives false (the map of fixy/concurrent/RangeCall.h).
+    //
+    // MemberOrder::near: a worker visits the other workers in its steal order,
+    // each one time.  A caller slot visits each worker one time, from the first
+    // worker of its slot on (first_worker_of_slot of
+    // fixy/concurrent/WorkerPlan.h), so the calls of some callers with few
+    // ranges name different workers.
+    //
+    // MemberOrder::spread: the order of the plan that spreads a call over the
+    // dies, after the place of the caller.  A caller slot has the place of the
+    // first worker of its slot, so that worker comes last.  Else the die of the
+    // caller has one member more than the other dies.  A plan that knows no die
+    // and no L3 group gives the near order.
+    //
+    // The map depends on the caller and on the order alone.  Complexity:
+    // O(workers).
     template <class Visit>
-    void visit_call_members_(std::uint32_t caller, Visit const& visit) const noexcept {
-        if (caller >= workers_) {
-            std::uint32_t const first =
-                first_worker_of_slot(CallerSlotId{caller - workers_}, WorkerCount{workers_}).raw();
+    void visit_call_members_(std::uint32_t caller, MemberOrder order, Visit const& visit) const noexcept {
+        bool const is_slot = caller >= workers_;
+        std::uint32_t const first =
+            is_slot ? first_worker_of_slot(CallerSlotId{caller - workers_}, WorkerCount{workers_}).raw() : caller;
+        bool const is_spread = order == MemberOrder::spread && plan_.spread().size() != 0;
+        if (is_slot || is_spread) {
             for (std::uint32_t step = 0; step < workers_; ++step) {
-                std::uint32_t const member = first + step < workers_ ? first + step : first + step - workers_;
-                if (!::foundation::linear::call_lent(visit, member)) return;
+                std::uint32_t const next = first + step < workers_ ? first + step : first + step - workers_;
+                std::uint32_t const member =
+                    is_spread ? pick_spread_member(plan_.spread(), RosterWorker{first}, step).raw() : next;
+                if (member != caller && !::foundation::linear::call_lent(visit, member)) return;
             }
             return;
         }
@@ -1093,9 +1117,10 @@ private:
     // does not wait behind the wakes of the members before it, run out of its
     // rounds of search, and park, so that the next call wakes it again.
     // Complexity: O(workers).
-    [[nodiscard]] PostedTickets post_tickets_(std::uint32_t caller, FrameDepth depth, std::uint32_t ranges,
+    [[nodiscard]] PostedTickets post_tickets_(std::uint32_t caller, FrameDepth depth, CallShape shape,
                                               CallSlot& slot) const noexcept {
         using RangeKey = ::foundation::core::Index<kMembers>;
+        std::uint32_t const ranges = shape.most_ranges.raw();
         PostedTickets posted{};
         ::foundation::core::BitSet<kMembers> refused{};
         auto const post_or_keep = [this, caller, depth, &posted, &refused](std::uint32_t member,
@@ -1120,7 +1145,7 @@ private:
             }
             return range < ranges || refused.size() != 0;
         };
-        visit_call_members_(caller, visit);
+        visit_call_members_(caller, shape.order, visit);
         if (refused.size() != 0) static_cast<void>(slot.settle(refused.size()));
         if (roster_.announce_jobs()) wake_for_tickets_(caller, depth, posted);
         return posted;

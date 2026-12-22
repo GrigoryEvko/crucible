@@ -203,7 +203,7 @@ void test_start_cost_picks_the_cheapest_factor() {
     host.thread_start_bytes = std::size_t{1} << 30;
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend_for(host, l3_set).is_parallel());
     CRUCIBLE_TEST_REQUIRE(!ParallelismRule::recommend_for(host, dram_set).is_parallel());
-    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, dram_set).numa == NumaPolicy::NumaIgnore);
+    CRUCIBLE_TEST_REQUIRE(ParallelismRule::recommend_for(host, dram_set).order == MemberOrder::near);
 }
 
 void test_factor_ladder() {
@@ -248,10 +248,10 @@ void test_kind_matches_factor() {
     }
 }
 
-void test_numa_policy_l3_resident() {
-    // The cores of one L3 instance share it, so a set that fits one
-    // instance stays on one NUMA node, and no more threads than the cores of
-    // the group run it.
+void test_near_members_for_an_l3_set() {
+    // The cores of one L3 instance share it, so the members nearest to the
+    // caller run a set that fits one instance, and no more threads than the
+    // cores of the group.
     const auto& topo = loaded_topology();
     const std::size_t l2 = topo.l2_per_core_bytes();
     const std::size_t l3 = topo.l3_instance_bytes();
@@ -266,12 +266,12 @@ void test_numa_policy_l3_resident() {
     };
     const auto dec = ParallelismRule::recommend(kFactsRead, budget);
     if (dec.kind == ParallelismDecision::Kind::Parallel && dec.tier == Tier::L3Resident) {
-        CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaLocal);
+        CRUCIBLE_TEST_REQUIRE(dec.order == MemberOrder::near);
         CRUCIBLE_TEST_REQUIRE(dec.factor <= ParallelismRule::host_facts(kFactsRead).largest_l3_group_cores);
     }
 }
 
-void test_numa_policy_dram_bound() {
+void test_spread_members_for_a_dram_set() {
     const auto& topo = loaded_topology();
     const std::size_t ws = topo.l3_instance_bytes() * 2;
     WorkBudget budget{
@@ -280,13 +280,7 @@ void test_numa_policy_dram_bound() {
         .item_count = 1000000,
     };
     const auto dec = ParallelismRule::recommend(kFactsRead, budget);
-    if (dec.kind == ParallelismDecision::Kind::Parallel) {
-        if (topo.numa_nodes() > 1) {
-            CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaSpread);
-        } else {
-            CRUCIBLE_TEST_REQUIRE(dec.numa == NumaPolicy::NumaIgnore);
-        }
-    }
+    CRUCIBLE_TEST_REQUIRE(dec.order == (dec.is_parallel() ? MemberOrder::spread : MemberOrder::near));
 }
 
 void test_determinism() {
@@ -300,7 +294,7 @@ void test_determinism() {
         const auto again = ParallelismRule::recommend(kFactsRead, budget);
         CRUCIBLE_TEST_REQUIRE(again.kind == first.kind);
         CRUCIBLE_TEST_REQUIRE(again.factor == first.factor);
-        CRUCIBLE_TEST_REQUIRE(again.numa == first.numa);
+        CRUCIBLE_TEST_REQUIRE(again.order == first.order);
         CRUCIBLE_TEST_REQUIRE(again.tier == first.tier);
     }
 }
@@ -385,8 +379,7 @@ void test_parallel_only_with_two_workers() {
             };
             for (std::size_t ws = 1024; ws <= (std::size_t{1} << 32); ws *= 4) {
                 const auto dec = ParallelismRule::recommend_for(host, WorkBudget{.read_bytes = ws});
-                const bool is_sequential_form =
-                    !dec.is_parallel() && dec.factor == 1 && dec.numa == NumaPolicy::NumaIgnore;
+                const bool is_sequential_form = !dec.is_parallel() && dec.factor == 1 && dec.order == MemberOrder::near;
                 if (dec.is_parallel() ? dec.factor < 2 : !is_sequential_form) {
                     fixy::report(fixy::Sink::Err,
                                  "  the rule gives factor {} and kind {} for {} bytes, {} process CPUs and an L3 "
@@ -454,8 +447,8 @@ int main() {
     run_test("parallel when DRAM-bound", test_parallel_when_dram_bound);
     run_test("factor always on ladder", test_factor_ladder);
     run_test("Sequential iff factor==1", test_kind_matches_factor);
-    run_test("NumaLocal on L3-resident", test_numa_policy_l3_resident);
-    run_test("NumaSpread/Ignore on DRAM", test_numa_policy_dram_bound);
+    run_test("near members for an L3 set", test_near_members_for_an_l3_set);
+    run_test("spread members for a DRAM set", test_spread_members_for_a_dram_set);
     run_test("determinism", test_determinism);
     run_test("container-aware factor cap", test_container_cap);
     run_test("budget_for_span helper", test_budget_for_span);

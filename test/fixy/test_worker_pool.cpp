@@ -391,8 +391,8 @@ void test_the_spans_of_a_call_tile_its_grains() {
             }
         };
         return caller
-            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}}, cc::RangeCount{3},
-                           mark)
+            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kGrains}},
+                           cc::CallShape{.most_ranges = cc::RangeCount{3}}, mark)
             .is_ok();
     });
     std::size_t missing = 0;

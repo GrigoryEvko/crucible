@@ -6880,6 +6880,12 @@ set_tests_properties(test_range_call PROPERTIES PROCESSORS 4)
 fixy_test(test_pool_tickets)
 set_tests_properties(test_pool_tickets PROPERTIES PROCESSORS 12)
 
+# test_pool_spread runs calls that spread over the dies of a planted host of two
+# dies: the units that the trust picks, the worker that a call names, and each
+# grain of a call one time.
+fixy_test(test_pool_spread)
+set_tests_properties(test_pool_spread PROPERTIES PROCESSORS 9)
+
 # test_pool_wakes counts on the futex wakes of a host of 64 seats with little
 # work: two joins that relied on one searcher each get a thief, and a loop of
 # two ranges and a join wake at most one helper and their caller.

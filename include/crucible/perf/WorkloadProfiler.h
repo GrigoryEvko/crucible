@@ -148,7 +148,7 @@ public:
             return ::fixy::concurrent::ParallelismDecision{
                 .kind = ::fixy::concurrent::ParallelismDecision::Kind::Sequential,
                 .factor = 1,
-                .numa = ::fixy::concurrent::NumaPolicy::NumaIgnore,
+                .order = ::fixy::concurrent::MemberOrder::near,
                 .tier = decision.tier,  // the structural tier stays, for diagnostics
             };
         }

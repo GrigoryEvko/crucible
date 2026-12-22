@@ -2014,10 +2014,10 @@ witness <fixy/concurrent/SpscEnds.h> private | fixy::concurrent::SpscHeldSplit<f
 witness <fixy/concurrent/Stage.h> private | fixy::concurrent::Stage<&fixy::concurrent::detail::stage_witness::stage_pass_through, fixy::HotFgCtx> | fixy::concurrent::Stage<&fixy::concurrent::detail::stage_witness::stage_pass_through, fixy::HotFgCtx>{forge::lvalue<fixy::HotFgCtx>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeConsumer<int>>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeProducer<int>>()}
 witness <fixy/concurrent/Stage.h> private | fixy::concurrent::MpmcStage<&fixy::concurrent::detail::stage_witness::stage_fan_in_two, fixy::HotFgCtx> | fixy::concurrent::MpmcStage<&fixy::concurrent::detail::stage_witness::stage_fan_in_two, fixy::HotFgCtx>{forge::lvalue<fixy::HotFgCtx>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeConsumer<int>>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeConsumer<int>>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeProducer<int>>()}
 witness <fixy/concurrent/Stage.h> private | fixy::concurrent::SwmrStage<&fixy::concurrent::detail::stage_witness::stage_swmr_publish, fixy::HotFgCtx> | fixy::concurrent::SwmrStage<&fixy::concurrent::detail::stage_witness::stage_swmr_publish, fixy::HotFgCtx>{forge::lvalue<fixy::HotFgCtx>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeConsumer<int>>(), forge::rvalue<fixy::concurrent::detail::stage_witness::FakeWriter<int>>()}
-# Independent parts with a stated count of ranges come only from
-# independent_parts_of_ranges, which takes a test context, so no loop of the
-# product states the count of its ranges in place of the parallelism rule.
-witness <fixy/concurrent/Spawn.h> private | fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>> | fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>>{forge::lvalue<fixy::concurrent::PoolHost<8, 2> const>(), fixy::concurrent::RangeCount{8}}
+# Independent parts with a stated count of ranges and order of members come only
+# from independent_parts_of_shape, which takes a test context, so no loop of the
+# product states them in place of the parallelism rule.
+witness <fixy/concurrent/Spawn.h> private | fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>> | fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>>{forge::lvalue<fixy::concurrent::PoolHost<8, 2> const>(), fixy::concurrent::CallShape{}}
 # The place of a shard of mint_parallel_for_n comes only from the runner,
 # which gives each shard the place of its own cut, so no body states the
 # place of another shard.

@@ -166,8 +166,10 @@ struct TwoRangeRun {
         }
     };
     cc::TaskScope scope{};
-    bool const is_complete =
-        caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{kSumGrains}}, cc::RangeCount{2}, body).is_ok();
+    bool const is_complete = caller
+                                 .for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{kSumGrains}},
+                                                cc::CallShape{.most_ranges = cc::RangeCount{2}}, body)
+                                 .is_ok();
     CRUCIBLE_FATAL_INVARIANT(is_complete);
     return TwoRangeRun{.bits = bits_of_sums(sums), .taker = taker.load_acquire()};
 }

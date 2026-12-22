@@ -55,10 +55,10 @@ static_assert(!ParallelismRule::recommend_for(kOneCpu, kL3Set).is_parallel());
 static_assert(ParallelismRule::recommend_for(kOneCpu, kL3Set).factor == 1);
 static_assert(ParallelismRule::recommend_for(kOneCpu, kL3Set).tier == Tier::L3Resident);
 static_assert(!ParallelismRule::recommend_for(kOneCpu, kDramSet).is_parallel());
-static_assert(ParallelismRule::recommend_for(kOneCpu, kDramSet).numa == NumaPolicy::NumaIgnore);
+static_assert(ParallelismRule::recommend_for(kOneCpu, kDramSet).order == MemberOrder::near);
 static_assert(!ParallelismRule::recommend_for(kGroupOfOne, kL3Set).is_parallel());
 static_assert(ParallelismRule::recommend_for(kGroupOfOne, kDramSet).factor == 16);
-static_assert(ParallelismRule::recommend_for(kGroupOfOne, kDramSet).numa == NumaPolicy::NumaSpread);
+static_assert(ParallelismRule::recommend_for(kGroupOfOne, kDramSet).order == MemberOrder::spread);
 
 // Design note 4: a set whose work does not pay for the starts of two threads
 // stays sequential, and the start cost picks the factor with the least cost.
@@ -119,6 +119,19 @@ static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool
 static_assert(ParallelismRule::count_threads_for(kStartCostHost, PartShape::pool_loop,
                                                  WorkBudget{.read_bytes = 64 << 10}, 8)
               == 1);
+
+// The shape of the call of a loop: the near members for a set in L3, the spread
+// ones for a set that the memory feeds, and the calling thread alone for a small
+// set.  The order does not depend on the count of the parts.
+[[nodiscard]] consteval bool gives_shape(WorkBudget budget, std::size_t parts, std::uint32_t ranges,
+                                         MemberOrder order) noexcept {
+    CallShape const shape = ParallelismRule::shape_loop_for(kStartCostHost, budget, parts);
+    return shape.most_ranges.raw() == ranges && shape.order == order;
+}
+static_assert(gives_shape(kWalk, 16, 8, MemberOrder::near));
+static_assert(gives_shape(kDramSet, 16, 8, MemberOrder::spread));
+static_assert(gives_shape(kDramSet, 3, 3, MemberOrder::spread));
+static_assert(gives_shape(WorkBudget{.read_bytes = 64 << 10}, 16, 1, MemberOrder::near));
 
 // A read of the facts, of a tier or of a decision of this host takes the bare
 // tag of Nondet, and the count door gives a count only.

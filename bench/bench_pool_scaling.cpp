@@ -109,7 +109,7 @@ using Worker = cc::PoolWorker<kMostSeats, 1>;
 // The blocks of one grain, and the grains of each member in one row.
 constexpr std::uint64_t kBlocks = 3500;
 constexpr std::size_t kGrainsEach = 16;
-constexpr cc::RangeCount kFewRanges{3};
+constexpr cc::CallShape kFewRanges{.most_ranges = cc::RangeCount{3}};
 constexpr std::size_t kWarmup = 10;
 constexpr std::size_t kSamples = 200;
 constexpr std::size_t kEmptySamples = 2000;
@@ -370,10 +370,10 @@ void add_compute_rows(MemberCount members, bench::Spread const& spread, double i
     MemberPlaces const places = places_of_members(spread, members);
     ::fixy::Box<Host> const host = start_host(ctx, spread, members);
     std::size_t const grains = kGrainsEach * members.raw();
-    auto const run_grains = [&host, &ctx, grains](cc::RangeCount most, auto const& body) noexcept {
-        bool const has_ended = host->run(ctx, [&body, most, grains](Worker& caller) noexcept {
+    auto const run_grains = [&host, &ctx, grains](cc::CallShape shape, auto const& body) noexcept {
+        bool const has_ended = host->run(ctx, [&body, shape, grains](Worker& caller) noexcept {
             cc::TaskScope scope{};
-            return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, most, body).is_ok();
+            return caller.for_each_span(scope, GrainPlan<1>{::fixy::ElementCount{grains}}, shape, body).is_ok();
         });
         bench::do_not_optimize(has_ended);
     };
@@ -382,7 +382,7 @@ void add_compute_rows(MemberCount members, bench::Spread const& spread, double i
             bench::do_not_optimize(compute_grain(grain));
     };
     auto const nothing = [](Worker& /*worker*/, cc::GrainSpan /*span*/) noexcept {};
-    cc::RangeCount const each{members.raw()};
+    cc::CallShape const each{.most_ranges = cc::RangeCount{members.raw()}};
     auto const run_joins = [&host, &ctx, grains]() noexcept {
         bool const has_ended = host->run(ctx, [grains](Worker& caller) noexcept {
             join_grains(caller, 0, grains);
@@ -428,7 +428,7 @@ void add_walk_row(MemberCount members, bench::Spread const& spread, WalkKind con
     PoolCtx const ctx{eff::testing::bg()};
     ::fixy::Box<Host> const host = start_host(ctx, spread, members);
     std::size_t const grains = kind.grains_each * members.raw();
-    cc::RangeCount const each{members.raw()};
+    cc::CallShape const each{.most_ranges = cc::RangeCount{members.raw()}};
     auto const walk = [plane](Worker& /*worker*/, cc::GrainSpan span) noexcept {
         bench::do_not_optimize(sum_grains(plane, span.first().raw(), span.end().raw()));
     };
@@ -478,7 +478,7 @@ void add_gap_rows(MemberCount members, bench::Spread const& spread, double alone
     ::fixy::process::ThreadId const caller_thread = ::fixy::process::current_thread(ctx);
     ::fixy::Box<Host> const host = start_host(ctx, spread, members);
     std::size_t const grains = kNearWalk.grains_each * members.raw();
-    cc::RangeCount const each{members.raw()};
+    cc::CallShape const each{.most_ranges = cc::RangeCount{members.raw()}};
     auto const walk = [plane](Worker& /*worker*/, cc::GrainSpan span) noexcept {
         bench::do_not_optimize(sum_grains(plane, span.first().raw(), span.end().raw()));
     };

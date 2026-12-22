@@ -24,6 +24,6 @@ template <class T> T&& rvalue() noexcept;
 }  // namespace forge
 
 int main() {
-    [[maybe_unused]] auto forged = fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>>{forge::lvalue<fixy::concurrent::PoolHost<8, 2> const>(), fixy::concurrent::RangeCount{8}};
+    [[maybe_unused]] auto forged = fixy::spawn::IndependentParts<fixy::concurrent::PoolHost<8, 2>>{forge::lvalue<fixy::concurrent::PoolHost<8, 2> const>(), fixy::concurrent::CallShape{}};
     return 0;
 }

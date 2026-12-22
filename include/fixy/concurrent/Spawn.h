@@ -173,11 +173,14 @@
 //     slot for each grain, and the outputs as a ViewMut each in cuts(), which
 //     holds one value for each unit.  The parts give the count W of the
 //     ranges at run time: the count of waiting parts, the count that a test
-//     states for independent parts (independent_parts_of_ranges), or else the
+//     states for independent parts (independent_parts_of_shape), or else the
 //     count of the parallelism rule for the bytes of the loop, at most the cap
-//     of its factor.  Range r holds the grains [shard_start(grains, W, r),
-//     shard_start(grains, W, r + 1)).  A waiting part runs its range as one
-//     span.  Independent parts run one call of the W ranges on the host
+//     of its factor.  The rule also gives the order of the members that take
+//     the ranges: the near ones for a set in L3, and members spread over the
+//     dies for a set that the memory feeds.  Range r holds the grains
+//     [shard_start(grains, W, r), shard_start(grains, W, r + 1)).  A waiting
+//     part runs its range as one span.  Independent parts run one call of the
+//     W ranges on the host
 //     (for_each_span of fixy/concurrent/WorkerPool.h), whose members take
 //     spans of whole grains: the owner of a range from its front, each other
 //     member from its back.  Each grain writes the slot of its own index, so
@@ -528,21 +531,21 @@ public:
         return host_.run(ctx, static_cast<Body&&>(body));
     }
 
-    // The count of the ranges of a grain loop that a test states, or no value
-    // when the parallelism rule gives the count (design note 7).
-    [[nodiscard]] constexpr ::foundation::core::Option<::fixy::concurrent::RangeCount> stated_ranges() const noexcept {
+    // The shape of a grain loop that a test states, or no value when the
+    // parallelism rule gives the count and the order (design note 7).
+    [[nodiscard]] constexpr ::foundation::core::Option<::fixy::concurrent::CallShape> stated_shape() const noexcept {
         return stated_;
     }
 
 private:
     template <class TestCtx, class OtherHost>
         requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
-    friend IndependentParts<OtherHost> independent_parts_of_ranges(TestCtx const& test, OtherHost const& host,
-                                                                   ::fixy::concurrent::RangeCount ranges) noexcept;
+    friend IndependentParts<OtherHost> independent_parts_of_shape(TestCtx const& test, OtherHost const& host,
+                                                                  ::fixy::concurrent::CallShape shape) noexcept;
 
-    constexpr IndependentParts(Host const& host CRUCIBLE_LIFETIMEBOUND, ::fixy::concurrent::RangeCount ranges) noexcept
-        : host_{host}, stated_{::foundation::core::Option<::fixy::concurrent::RangeCount>::some(ranges)} {}
-    IndependentParts(Host const&& host, ::fixy::concurrent::RangeCount ranges) =
+    constexpr IndependentParts(Host const& host CRUCIBLE_LIFETIMEBOUND, ::fixy::concurrent::CallShape shape) noexcept
+        : host_{host}, stated_{::foundation::core::Option<::fixy::concurrent::CallShape>::some(shape)} {}
+    IndependentParts(Host const&& host, ::fixy::concurrent::CallShape shape) =
         delete("the parts borrow the host, so a temporary host ends before the loop");
 
     // The borrow of the host, as a reference member.  The rule view-escape
@@ -551,7 +554,7 @@ private:
     // constructor from an rvalue refuses a temporary host, and no door gives
     // the reference out.
     Host const& host_;
-    ::foundation::core::Option<::fixy::concurrent::RangeCount> stated_{};
+    ::foundation::core::Option<::fixy::concurrent::CallShape> stated_{};
     // The seal refuses each byte route, so only the doors build the parts.
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
@@ -603,20 +606,20 @@ template <class Host>
 void independent_parts(Host const&& host) =
     delete("the parts borrow the host, so a temporary host ends before the loop");
 
-// The independent parts of a grain loop of a stated count of ranges on the
-// workers of host, for a test (design note 7): the loop asks the pool for
-// ranges ranges in place of the count of the parallelism rule.  The test
-// context is the authority of the count.  Complexity: O(1).
+// The independent parts of a grain loop of a stated shape on the workers of
+// host, for a test or a bench (design note 7): the loop asks the pool for the
+// ranges and the order of the shape in place of those of the parallelism rule.
+// The test context is the authority of the shape.  Complexity: O(1).
 template <class TestCtx, class Host>
     requires eff::CtxOwnsCapability<TestCtx, eff::Effect::Test>
-[[nodiscard]] IndependentParts<Host> independent_parts_of_ranges(TestCtx const& test,
-                                                                 Host const& host CRUCIBLE_LIFETIMEBOUND,
-                                                                 ::fixy::concurrent::RangeCount ranges) noexcept {
+[[nodiscard]] IndependentParts<Host> independent_parts_of_shape(TestCtx const& test,
+                                                                Host const& host CRUCIBLE_LIFETIMEBOUND,
+                                                                ::fixy::concurrent::CallShape shape) noexcept {
     static_cast<void>(test);
-    return IndependentParts<Host>{host, ranges};
+    return IndependentParts<Host>{host, shape};
 }
 template <class TestCtx, class Host>
-void independent_parts_of_ranges(TestCtx const& test, Host const&& host, ::fixy::concurrent::RangeCount ranges) =
+void independent_parts_of_shape(TestCtx const& test, Host const&& host, ::fixy::concurrent::CallShape shape) =
     delete("the parts borrow the host, so a temporary host ends before the loop");
 
 // The waiting parts of a loop, each on a thread of its own with the default
@@ -655,27 +658,30 @@ concept CtxRunsParts =
     && ((Parts::coupling == BodyCoupling::Independent && ::fixy::concurrent::CtxVisitsPool<Ctx>)
         || (Parts::coupling == BodyCoupling::WaitOnEachOther && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>));
 
-// The count of the ranges of a loop of grains grains on the parts (design
-// note 7): the count of waiting parts, the count that a test states for
-// independent parts, or else the count of the parallelism rule for the bytes
-// of the loop.  At most one range for each grain.  A form that runs its work
-// on the calling thread for one range asks the same count.  Complexity: O(1).
+// The shape of the call of a loop of grains grains on the parts (design note 7):
+// the count of its ranges and the order of the members that take them.  Waiting
+// parts state their count, and a test states the shape of independent parts.
+// Else the parallelism rule gives both for the bytes of the loop.  At most one
+// range for each grain.  Complexity: O(1).
+template <class Parts>
+    requires LoopParts<Parts>
+[[nodiscard]] ::fixy::concurrent::CallShape shape_loop_of(Parts const& parts, ::fixy::concurrent::WorkBudget budget,
+                                                          std::size_t grains) noexcept {
+    if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
+        static_cast<void>(budget);
+        return ::fixy::concurrent::CallShape{.most_ranges = parts.ranges()}.with_at_most(grains);
+    } else {
+        return ::fixy::concurrent::ParallelismRule::shape_loop_or_stated(parts.stated_shape(), budget, grains);
+    }
+}
+
+// The count of the ranges of a loop.  A form that runs its work on the calling
+// thread for one range asks it.  Complexity: O(1).
 template <class Parts>
     requires LoopParts<Parts>
 [[nodiscard]] std::size_t count_loop_ranges(Parts const& parts, ::fixy::concurrent::WorkBudget budget,
                                             std::size_t grains) noexcept {
-    if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
-        static_cast<void>(budget);
-        return ::foundation::core::min(std::size_t{parts.ranges().raw()}, grains);
-    } else {
-        return parts.stated_ranges().match(
-            [grains](::fixy::concurrent::RangeCount stated) noexcept {
-                return ::foundation::core::min(std::size_t{stated.raw()}, grains);
-            },
-            [budget, grains]() noexcept {
-                return parallel_for_threads_on_this_host(BodyCoupling::Independent, budget, grains);
-            });
-    }
+    return shape_loop_of(parts, budget, grains).most_ranges.raw();
 }
 
 namespace detail {
@@ -1656,27 +1662,31 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
         (run_shard_<Is, sizeof...(Is)>(shards, body, whole_first, inputs...), ...);
     }
 
-    // Runs the work of `threads` workers of a loop as `threads` grains of one
-    // run on the host (design note 4).  Grain w runs Work on the frame of
-    // worker w, so it copies the body and runs each part whose index is w
-    // modulo `threads`, as a thread of the thread door does.  The grains read
-    // the frame of worker 0 through a reference to const, and the run returns
-    // only after each grain ended, so the frame outlives each grain.
+    // Runs the work of one thread for each range of a shape as one grain each of
+    // one run on the host, in the order of the shape (design note 4).  Grain w
+    // runs Work on the frame of worker w, so it copies the body and runs each
+    // part whose index is w modulo the threads, as a thread of the thread door
+    // does.  The grains read the frame of worker 0 through a reference to const,
+    // and the run returns only after each grain ended, so the frame outlives
+    // each grain.
     template <auto Work, typename Ctx, typename Parts, typename Loop>
-    static void run_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop, std::size_t threads) noexcept {
+    static void run_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop,
+                             ::fixy::concurrent::CallShape shape) noexcept {
         using Worker = typename Parts::Worker;
-        worker_frame_<Loop> const base{&loop, 0, threads};
-        bool const has_run = parts.run(ctx, [&base](Worker& caller) noexcept {
+        worker_frame_<Loop> const base{&loop, 0, shape.most_ranges.raw()};
+        bool const has_run = parts.run(ctx, [&base, shape](Worker& caller) noexcept {
             ::fixy::concurrent::TaskScope scope{};
             // Grain w is the work of worker w of the loop.
-            auto const work = [&base](Worker& /*worker*/, ::foundation::core::GrainId grain) noexcept {
-                worker_frame_<Loop> frame = base;
-                frame.worker = grain.raw();
-                Work(frame);
+            auto const work = [&base](Worker& /*worker*/, ::fixy::concurrent::GrainSpan span) noexcept {
+                for (std::size_t grain = span.first().raw(); grain < span.end().raw(); ++grain) {
+                    worker_frame_<Loop> frame = base;
+                    frame.worker = grain;
+                    Work(frame);
+                }
             };
             return caller
-                .for_each_grain(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{base.threads}},
-                                work)
+                .for_each_span(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{base.threads}},
+                               shape, work)
                 .is_ok();
         });
         CRUCIBLE_FATAL_INVARIANT(has_run);
@@ -1707,9 +1717,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             return true;
         } else {
             static_cast<void>(refusal);
-            std::size_t const threads = parallel_for_threads_on_this_host(Parts::coupling, budget, N);
-            if (threads <= 1) return false;
-            run_on_host_<Work>(ctx, parts, loop, threads);
+            ::fixy::concurrent::CallShape const shape = ::fixy::concurrent::ParallelismRule::shape_loop(budget, N);
+            if (shape.most_ranges.raw() <= 1) return false;
+            run_on_host_<Work>(ctx, parts, loop, shape);
             return true;
         }
     }
@@ -1842,11 +1852,11 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                     .expect("mint_parallel_for_n: no thread of the shards started.  The shards wait on each other, "
                             "so they cannot run one after another on the calling thread");
             } else {
-                std::size_t const ranges = count_loop_ranges(parts, budget, shards.raw());
-                if (ranges <= 1) {
+                ::fixy::concurrent::CallShape const shape = shape_loop_of(parts, budget, shards.raw());
+                if (shape.most_ranges.raw() <= 1) {
                     run_span_(loop, 0, shards.raw());
                 } else {
-                    run_spans_on_host_(ctx, parts, loop, ranges);
+                    run_spans_on_host_(ctx, parts, loop, shape);
                 }
             }
         }
@@ -2165,24 +2175,22 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
                   ::foundation::core::shard_start(loop.grains, frame.threads, frame.worker + 1));
     }
 
-    // Runs the spans of a grain loop as one call of at most `ranges` ranges on
-    // the host of the parts (design note 7): the caller is a worker of the
-    // host, and each member of the call runs the spans that it takes.  The run
-    // returns only after each span ended, so the state of the loop outlives
-    // each span.
+    // Runs the spans of a grain loop as one call of the shape on the host of the
+    // parts (design note 7): the caller is a worker of the host, and each member
+    // of the call runs the spans that it takes.  The run returns only after each
+    // span ended, so the state of the loop outlives each span.
     template <typename Ctx, typename Parts, typename Loop>
-    static void run_spans_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop, std::size_t ranges) noexcept {
+    static void run_spans_on_host_(Ctx const& ctx, Parts const& parts, Loop const& loop,
+                                   ::fixy::concurrent::CallShape shape) noexcept {
         using Worker = typename Parts::Worker;
-        bool const has_run = parts.run(ctx, [&loop, ranges](Worker& caller) noexcept {
+        bool const has_run = parts.run(ctx, [&loop, shape](Worker& caller) noexcept {
             ::fixy::concurrent::TaskScope scope{};
             auto const each = [&loop](Worker& /*worker*/, ::fixy::concurrent::GrainSpan span) noexcept {
                 run_span_(loop, span.first().raw(), span.end().raw());
             };
             return caller
                 .for_each_span(scope, ::foundation::core::GrainPlan<1>{::foundation::core::ElementCount{loop.grains}},
-                               ::fixy::concurrent::RangeCount{
-                                   ::foundation::core::narrow<std::uint32_t>(ranges).expect("at most kMaxFactor")},
-                               each)
+                               shape, each)
                 .is_ok();
         });
         CRUCIBLE_FATAL_INVARIANT(has_run);
@@ -2257,16 +2265,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             .outs = take_output_runs_(outputs.outs_, std::index_sequence_for<Outs...>{}),
             .body = &body,
         };
-        std::size_t const ranges = count_loop_ranges(parts, budget, grains);
-        if (ranges <= 1) {
+        ::fixy::concurrent::CallShape const shape = shape_loop_of(parts, budget, grains);
+        if (shape.most_ranges.raw() <= 1) {
             run_span_(loop, 0, grains);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                ctx, loop, ranges, parts.options())
+                ctx, loop, shape.most_ranges.raw(), parts.options())
                 .expect("for_each_grain_range: no thread of the ranges started.  The ranges wait on each other, so "
                         "they cannot run one after another on the calling thread");
         } else {
-            run_spans_on_host_(ctx, parts, loop, ranges);
+            run_spans_on_host_(ctx, parts, loop, shape);
         }
         return ::foundation::core::Unit{};
     }
@@ -2304,16 +2312,16 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             .ins = inputs.ins_,
             .body = &body,
         };
-        std::size_t const ranges = count_loop_ranges(parts, budget, units);
-        if (ranges <= 1) {
+        ::fixy::concurrent::CallShape const shape = shape_loop_of(parts, budget, units);
+        if (shape.most_ranges.raw() <= 1) {
             run_span_(loop, 0, units);
         } else if constexpr (Parts::coupling == BodyCoupling::WaitOnEachOther) {
             run_workers_<::fixy::concurrent::parallelism_rule_detail::kMaxFactor, &run_waiting_range_<Loop>>(
-                ctx, loop, ranges, parts.options())
+                ctx, loop, shape.most_ranges.raw(), parts.options())
                 .expect("for_each_cut: no thread of the ranges started.  The ranges wait on each other, so they "
                         "cannot run one after another on the calling thread");
         } else {
-            run_spans_on_host_(ctx, parts, loop, ranges);
+            run_spans_on_host_(ctx, parts, loop, shape);
         }
         return ::foundation::core::Unit{};
     }
