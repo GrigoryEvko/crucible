@@ -340,11 +340,12 @@ void wait_region_published(Vigil& vigil) {
 // The state of a COMPILED row in its home (bench::RowHome): a Vigil that
 // replays the region of the ops of the iteration 10, the count of the
 // unexpected results of its setup, the ops and their cycle.  The members are
-// built in this order, so the setup runs before the ops are made.
+// built in this order, so the setup runs before the ops are made.  The cycle is a
+// View of the ops, so no code can give the ops a new array.
 struct CompiledVigil {
     Vigil vigil;
     uint32_t unexpected_results;
-    Ops ops;
+    Ops const ops;
     Cycle cycle;
 
     CompiledVigil(InputSource source, ::fixy::AffinityMask const& pipeline_cores) noexcept

@@ -81,10 +81,15 @@ template <std::size_t N>
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[form-result-in-place]: a wrapper builds the result of a door in place, so no byte of the key goes through a register of the wrapper")
 
-// The storage of one object that the test starts and ends itself.
+// The storage of one object that the test starts and ends itself.  The slot names
+// its own storage, so it stays in one place.
 template <class T>
 class Slot {
 public:
+    Slot() noexcept = default;
+    Slot(Slot const&) = delete("the object stands in the storage of this slot");
+    Slot& operator=(Slot const&) = delete("the object stands in the storage of this slot");
+
     template <class Make>
     void build(Make const& make) noexcept {
         object_ = ::new(static_cast<void*>(storage_)) T(make());
