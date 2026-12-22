@@ -139,6 +139,7 @@ static_assert(kMapHugeTlb == MAP_HUGETLB, "kMapHugeTlb is not MAP_HUGETLB of <li
 static_assert(kMapHuge2Mb == MAP_HUGE_2MB, "kMapHuge2Mb is not MAP_HUGE_2MB of <linux/mman.h>");
 static_assert(kMapFixedNoReplace == MAP_FIXED_NOREPLACE,
               "kMapFixedNoReplace is not MAP_FIXED_NOREPLACE of <linux/mman.h>");
+static_assert(kMapFixed == MAP_FIXED, "kMapFixed is not MAP_FIXED of <linux/mman.h>");
 static_assert(kAdviseRandom == MADV_RANDOM, "kAdviseRandom is not MADV_RANDOM of <linux/mman.h>");
 static_assert(kAdviseSequential == MADV_SEQUENTIAL, "kAdviseSequential is not MADV_SEQUENTIAL of <linux/mman.h>");
 static_assert(kAdviseWillNeed == MADV_WILLNEED, "kAdviseWillNeed is not MADV_WILLNEED of <linux/mman.h>");
@@ -195,6 +196,10 @@ static_assert(kPrctlSetThpDisable == PR_SET_THP_DISABLE,
 static_assert(kPrctlGetThpDisable == PR_GET_THP_DISABLE,
               "kPrctlGetThpDisable is not PR_GET_THP_DISABLE of <linux/prctl.h>");
 static_assert(kPrctlSetName == PR_SET_NAME, "kPrctlSetName is not PR_SET_NAME of <linux/prctl.h>");
+static_assert(kPrctlGetCounterRead == PR_GET_TSC, "kPrctlGetCounterRead is not PR_GET_TSC of <linux/prctl.h>");
+static_assert(kPrctlSetCounterRead == PR_SET_TSC, "kPrctlSetCounterRead is not PR_SET_TSC of <linux/prctl.h>");
+static_assert(kCounterGivesCount == PR_TSC_ENABLE, "kCounterGivesCount is not PR_TSC_ENABLE of <linux/prctl.h>");
+static_assert(kCounterSendsSignal == PR_TSC_SIGSEGV, "kCounterSendsSignal is not PR_TSC_SIGSEGV of <linux/prctl.h>");
 
 // The argument words of foundation/os/FutexWords.h are the words of the
 // kernel headers.

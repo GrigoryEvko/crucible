@@ -285,6 +285,7 @@ that the axis does not apply to the row.
 | `mint_bpf_type_info` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_character_device_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_clock_reader` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 9 |
+| `mint_counter_trap` | `include/fixy/os/CounterTrap.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_duplicate` | `include/fixy/os/Handle.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_durable_file_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 4 |
 | `mint_durable_log_at` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
@@ -313,6 +314,7 @@ that the axis does not apply to the row.
 | `mint_perf_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_priority` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_ptp_clock_reader` | `include/fixy/os/Time.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_range_snapshot` | `include/fixy/os/RangeSnapshot.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_root_set` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_scheduler_policy` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 5 |
 | `mint_sealed_memory` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
@@ -323,6 +325,7 @@ that the axis does not apply to the row.
 | `mint_test_census` | `include/fixy/os/SpanCensus.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_test_root_set` | `include/fixy/os/Fs.h` | Y | - | Y | Y | ctx | Y | HS14: 10 |
 | `mint_test_signal_key` | `include/fixy/os/SignalTesting.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_thread_block` | `include/fixy/os/ThreadBlock.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_thread_name` | `include/fixy/os/ThreadName.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_timing_sink` | `include/fixy/os/TimingSink.h` | Y | - | Y | Y | token | · | HS14: 5 |
 | `mint_tracepoint_event` | `include/fixy/os/PerfEvent.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
@@ -504,4 +507,4 @@ that the axis does not apply to the row.
 | layer | mints | ctx | token | member | ctx with no fit | under the HS14 floor |
 |---|---|---|---|---|---|---|
 | crucible (`include/crucible/`) | 86 | 49 | 29 | 8 | 0 | 0 |
-| substrate (`include/foundation/`, `include/fixy/`) | 254 | 103 | 147 | 4 | 0 | 0 |
+| substrate (`include/foundation/`, `include/fixy/`) | 257 | 106 | 147 | 4 | 0 | 0 |

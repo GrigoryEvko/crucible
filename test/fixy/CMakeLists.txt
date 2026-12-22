@@ -6717,6 +6717,51 @@ fixy_neg_compile_test(neg_concurrent_mint_fenced_fence_plain_struct
   "no matching function for call to .mint_fenced_fence"
   "IsCtx")
 
+# test_range_snapshot puts the pages of an object back after a write, two times,
+# and it reads the refusal of each wrong range.  The mint of
+# fixy/os/RangeSnapshot.h has two fixtures that its constraint refuses: the
+# context of a background thread, which owns no Test, and a value that is no
+# context.  The third fixture copies a snapshot.  The witness rows of
+# utils/rule-table.txt forge the snapshot and its door.
+fixy_test(test_range_snapshot)
+fixy_neg_compile_test(neg_range_snapshot_from_the_background
+  "no matching function for call to .mint_range_snapshot"
+  "CtxTakesSnapshots")
+fixy_neg_compile_test(neg_range_snapshot_from_a_plain_struct
+  "no matching function for call to .mint_range_snapshot"
+  "CtxTakesSnapshots")
+fixy_neg_compile_test(neg_range_snapshot_copy
+  "use of deleted function"
+  "a second owner would rewind the range")
+
+# test_counter_trap reads the counter of the core under a trap, in a child that
+# must end by SIGSEGV, and after the end of a trap.  The mint of
+# fixy/os/CounterTrap.h has two fixtures that its constraint refuses: the
+# context of a background thread, which owns no Test, and a value that is no
+# context.  The witness rows of utils/rule-table.txt forge the trap and its
+# door.
+fixy_test(test_counter_trap)
+fixy_neg_compile_test(neg_counter_trap_from_the_background
+  "no matching function for call to .mint_counter_trap"
+  "CtxTrapsCounter")
+fixy_neg_compile_test(neg_counter_trap_from_a_plain_struct
+  "no matching function for call to .mint_counter_trap"
+  "CtxTrapsCounter")
+
+# test_thread_block takes the thread-local blocks of five threads that sleep, and
+# the process then ends with these threads.  The mint of fixy/os/ThreadBlock.h
+# has two fixtures that its constraint refuses: the context of a background
+# thread, which owns no Test, and a value that is no context.  The witness rows
+# of utils/rule-table.txt forge the block, its door and the key of the raw start
+# of a thread (fixy/os/RawThread.h).
+fixy_test(test_thread_block)
+fixy_neg_compile_test(neg_thread_block_from_the_background
+  "no matching function for call to .mint_thread_block"
+  "CtxTakesThreadBlocks")
+fixy_neg_compile_test(neg_thread_block_from_a_plain_struct
+  "no matching function for call to .mint_thread_block"
+  "CtxTakesThreadBlocks")
+
 # test_concurrent_park_word runs one consumer that parks with no deadline
 # against three notifiers, two that notify and one that wakes, on the kind of
 # fence of the host and on the fenced kind.  Two runs share one word, so the

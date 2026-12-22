@@ -22,7 +22,7 @@
 // Caller
 //   Each call takes a RawThreadKey, or the attributes that a call with the key
 //   gave.  Only the thread door of
-//   fixy/os/ThreadTasks.h makes one.
+//   fixy/os/ThreadTasks.h and the test door of fixy/os/ThreadBlock.h make one.
 //   A thread of this door has no gate, no name, no hook of its end, no
 //   alternate signal stack and no duty for its heap.  Each of them comes from
 //   the thread door, so each other caller starts its threads there.
@@ -47,10 +47,14 @@ class ThreadDoorKey;
 
 }  // namespace detail
 
+// The door of a test to the key below (fixy/os/ThreadBlock.h).
+class ThreadBlockDoor;
+
 // The key of the raw calls (the caller).  Its constructor is private, and each
 // friend is a door class with one definition.
 class [[nodiscard]] RawThreadKey final {
     friend class detail::ThreadDoorKey;
+    friend class ThreadBlockDoor;
 
     constexpr RawThreadKey() noexcept = default;
 

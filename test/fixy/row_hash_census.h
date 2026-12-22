@@ -581,8 +581,12 @@ inline constexpr StatedVocabulary kVocabularyNamespaces[] = {
     {^^::fixy::mmap::advice, kGradeVocabulary},
     {^^::fixy::concurrent::channel_tag, kGradeVocabulary},
     {^^::fixy::spawn, "the holder of the parallel-for fan-out: static members only, and no object of it exists"},
-    {^^::fixy::thread, "the options and the name of a thread that the thread door starts: settings of the door, which "
-                       "carry no claim to fold"},
+    {^^::fixy::thread, "the options and the name of a thread that the thread door starts, and the block of a thread "
+                       "that sleeps for a test: settings and an address of the doors, which carry no claim to fold"},
+    {^^::fixy::snapshot, "the range and the snapshot of the pages that a test puts back, and the refusal of the mint: "
+                         "memory of the process and words of the kernel interface that carry no claim to fold"},
+    {^^::fixy::counter, "the trap of a test on a read of the counter of the core: process state of the door, which "
+                        "carries no claim to fold"},
     {^^::fixy::futex, "the word, the deadline and the ends of a wait of the futex door: words of the kernel interface "
                       "that carry no claim to fold"},
     {^^::fixy::membarrier, "the proof of the registration of the process for the expedited barrier and the door of "

@@ -2,12 +2,13 @@
 
 // The argument words of the prctl calls of the doors: the dumpable flag of
 // the child door (foundation/os/ChildProcess.h), the setting of the
-// transparent huge pages of the page door (fixy/os/Pages.h), and the name of
-// a thread of the thread door (fixy/os/ThreadTasks.h).
+// transparent huge pages of the page door (fixy/os/Pages.h), the name of a
+// thread of the thread door (fixy/os/ThreadTasks.h), and the read of the
+// timestamp counter of the trap door (fixy/os/CounterTrap.h).
 //
 // The options are the values of <linux/prctl.h> on x86_64 and aarch64.  The
 // door file src/foundation/os/Syscall.cpp compares each one with that header,
-// so the two doors include no header of the kernel.
+// so the doors include no header of the kernel.
 //
 // This header is in the floor layer F0_os of utils/rule-table.txt.
 
@@ -35,5 +36,13 @@ inline constexpr int kPrctlGetThpDisable = 42;
 // The kernel copies at most 15 characters and a zero, as the comm of the
 // thread.
 inline constexpr int kPrctlSetName = 15;
+
+// The options of prctl that read and set what a read of the timestamp counter
+// does (PR_GET_TSC and PR_SET_TSC), and its two states: the read gives the
+// count (PR_TSC_ENABLE), or it sends SIGSEGV (PR_TSC_SIGSEGV).
+inline constexpr int kPrctlGetCounterRead = 25;
+inline constexpr int kPrctlSetCounterRead = 26;
+inline constexpr int kCounterGivesCount = 1;
+inline constexpr int kCounterSendsSignal = 2;
 
 }  // namespace foundation::os

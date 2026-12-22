@@ -61,6 +61,10 @@ inline constexpr int kMapHuge2Mb = 21 << 26;
 // MAP_FIXED does.  MAP_FIXED_NOREPLACE.
 inline constexpr int kMapFixedNoReplace = 0x100000;
 
+// A map at the address of the first argument, which takes the place of each
+// map that holds a part of the range.  MAP_FIXED.
+inline constexpr int kMapFixed = 0x10;
+
 // A private map of memory with no file.  MAP_PRIVATE | MAP_ANONYMOUS.
 inline constexpr int kMapPrivateAnonymous = kMapPrivate | kMapAnonymous;
 

@@ -575,6 +575,7 @@ add_library(fixy STATIC
   src/fixy/os/BtfExt.cpp
   src/fixy/os/Cgroup.cpp
   src/fixy/os/ChunkPurger.cpp
+  src/fixy/os/CounterTrap.cpp
   src/fixy/os/CpuPinned.cpp
   src/fixy/os/ExitHooks.cpp
   src/fixy/os/Fd.cpp
@@ -591,12 +592,14 @@ add_library(fixy STATIC
   src/fixy/os/Pages.cpp
   src/fixy/os/PerfEvent.cpp
   src/fixy/os/Process.cpp
+  src/fixy/os/RangeSnapshot.cpp
   src/fixy/os/RawThread.cpp
   src/fixy/os/Sched.cpp
   src/fixy/os/Signal.cpp
   src/fixy/os/Socket.cpp
   src/fixy/os/SpinBudget.cpp
   src/fixy/os/Stdio.cpp
+  src/fixy/os/ThreadBlock.cpp
   src/fixy/os/ThreadTasks.cpp
   src/fixy/os/Time.cpp
   src/fixy/os/HostProfile.cpp
