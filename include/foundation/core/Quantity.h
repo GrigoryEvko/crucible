@@ -705,7 +705,7 @@ template <QuantityUnit ToUnit, class FromUnit, Float Rep>
 [[nodiscard]] constexpr Quantity<ToUnit, Rep> convert(Quantity<FromUnit, Rep> quantity) noexcept {
     constexpr int steps = detail::scale_steps<FromUnit, ToUnit>;
     if constexpr (steps == 0) {
-        return Quantity<ToUnit, Rep>{quantity.raw()};
+        return detail::float_quantity_of<ToUnit>(quantity.raw());
     } else if constexpr (steps > 0) {
         constexpr Rep factor = static_cast<Rep>(detail::power_of_1000(steps));
         return detail::float_quantity_of<ToUnit>(quantity.raw() * factor);

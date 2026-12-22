@@ -241,6 +241,7 @@ void test_float_set_is_one_operation(Test const& test, PropertyPlan const& plan)
                 && bits_of_number(core::divide(bytes, right).raw()) == canonical_bits(left / right)
                 && bits_of_number(core::multiply(Rate{left}, Seconds{right}).raw()) == canonical_bits(left * right)
                 && bits_of_number(core::divide(bytes, Rate{right}).raw()) == canonical_bits(left / right)
+                && bits_of_number(core::convert<unit::Second>(Seconds{left}).raw()) == canonical_bits(left)
                 && bits_of_number(core::convert<unit::Nanosecond>(Seconds{left}).raw()) == canonical_bits(left * 1e9)
                 && bits_of_number(core::convert<unit::Microsecond>(Nanoseconds{left}).raw())
                        == canonical_bits(left / 1e3);
