@@ -35,10 +35,12 @@
 //   runs gets the arguments through the launcher, and a program that a person
 //   runs by hand gets none.
 //     --crucible-heap-pad=N
-//         reserved_heap_pad: the bytes of the heap pad of a test with a digest
+//         reserved_heap_pad: the size of the heap pad of a test with a digest
 //         line (src/fixy/check/Digest.cpp), a decimal count above zero, below
-//         kTestHeapPadBound and a multiple of kTestHeapPadStep.  The runner of
-//         repetitions gives each round its own pad.  Absent: no heap pad
+//         kTestHeapPadBound and a multiple of kTestHeapPadStep.  The count of
+//         its steps gives the blocks that the pad keeps in each size class.
+//         The runner of repetitions gives each round its own pad.  Absent: no
+//         heap pad
 //     --crucible-temporary-directory=PATH
 //         reserved_temporary_directory: the temporary directory of the root
 //         set of a test (mint_test_root_set of fixy/os/Fs.h), the scratch
@@ -91,9 +93,9 @@ check_directory_path(::foundation::core::TextView value) noexcept {
     return ::foundation::core::Option<DirectoryPath>::some(path);
 }
 
-// The bound and the step of the heap pad of a test process.  A pad below one
-// page moves the bits of an address below 12, and a step of 16 bytes keeps the
-// alignment of each later block.
+// The bound and the step of the heap pad of a test process.  The pad moves the
+// bits of an address below 12, the bits of an offset in one page, by whole
+// slots of a size class, and the smallest slot has 16 bytes.
 inline constexpr std::size_t kTestHeapPadBound = 4096;
 inline constexpr std::size_t kTestHeapPadStep = 16;
 

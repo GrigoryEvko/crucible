@@ -455,6 +455,16 @@ target_compile_definitions(test_mimic_cpu_kernels PRIVATE CRUCIBLE_TEST_HAS_V3_U
 crucible_test(test_bit_exact_replay_invariant)
 set_tests_properties(test_bit_exact_replay_invariant PROPERTIES
   LABELS "determinism;axiom-detsafe;output_digest")
+# The same test with the heap pads of the first three rounds of the runner of
+# repetitions.  Each pad moves the blocks of each size class by its own count
+# of slots (src/fixy/check/Digest.cpp), and the test holds the same committed
+# hashes.  So an address of the heap in an output fails one of the runs.
+foreach(_heap_pad IN ITEMS 656 1312 1968)
+  add_test(NAME test_bit_exact_replay_invariant_pad_${_heap_pad}
+    COMMAND test_bit_exact_replay_invariant --crucible-heap-pad=${_heap_pad})
+  set_tests_properties(test_bit_exact_replay_invariant_pad_${_heap_pad} PROPERTIES
+    LABELS "determinism;axiom-detsafe")
+endforeach()
 # The two serialize tests carry the checkpoint_format_stability gate of
 # misc/GUIDE.md §XIII.  Measured 2026-09-20: no TrainingCheckpoint type exists
 # in the code, so the DAG wire format that serialize_region writes is the

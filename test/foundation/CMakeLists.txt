@@ -4424,6 +4424,18 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
     COMMAND python3 ${CMAKE_SOURCE_DIR}/test/shape/check_heap_door_link.py ${CMAKE_BINARY_DIR} ${CMAKE_MAKE_PROGRAM}
             $<TARGET_OBJECTS:heap_door_of_the_other_arm>)
 endif()
+# The heap pad of a test with a digest line moves the first block of each size
+# class (src/fixy/check/Digest.cpp).  The program prints the offset of each
+# block in its page.  The allocator of a sanitizer takes the slots of a class
+# in a random order, so the check runs only on the allocator of the base.
+if(_foundation_is_on_hearth)
+  add_executable(print_first_blocks print_first_blocks.cpp)
+  target_link_libraries(print_first_blocks PRIVATE fixy)
+  crucible_script_test(NAME heap_pad_moves_each_class
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:print_first_blocks>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_heap_pad.cmake)
+  set_tests_properties(heap_pad_moves_each_class PROPERTIES LABELS "foundation")
+endif()
 # The typed testing door of foundation/heap/HeapScope.h: a scope claims the
 # heap of its thread, its blocks of each slab kind lie in chunks of that heap,
 # and two scopes of one thread name one heap.  The fixtures: a block does not

@@ -43,15 +43,12 @@ Digests
         variable HEAP_PAD_ENV of assay.loop.teststep in the environment of
         the ctest run of the round, which the launcher gives each test of the
         build as the reserved argument --crucible-heap-pad.  A test with a
-        digest line takes a block of that size from the heap at its start
-        (src/fixy/check/Digest.cpp),
-        so the later blocks of the heap get other bits below 12 too.  The
-        launcher keeps the pad out of the key of the test.  The pad does not
-        move a block that the allocator maps alone, and under
-        AddressSanitizer it moves only the blocks of its own size class.
-        AddressSanitizer moves the base of its heap in fewer rounds than the
-        allocator of the C library, so the leg runs in default and in
-        release-v3.
+        digest line takes some blocks of each size class from the heap at its
+        start (src/fixy/check/Digest.cpp), so the later blocks of the heap get
+        other bits below 12 too.  The launcher keeps the pad out of the key of
+        the test.  The pad does not move a block that the allocator maps
+        alone.  The leg runs in default, on the allocator of AddressSanitizer,
+        and in release-v3, on the allocator of the base.
       * The thread leg.  A test that runs one form at some thread counts
         prints one NAME for each count.  Two values of one NAME in one run
         keep a failure at once.
@@ -99,9 +96,8 @@ ROUND_ARGUMENTS = ("--test-output-size-passed", str(OUTPUT_LIMIT_BYTES))
 PAD_STEP_BYTES = 16
 PAD_STEPS = 256
 # The odd factor of the steps of the pads of the rounds.  It is coprime to PAD_STEPS, so the rounds 1 to 255 give 255
-# pads, each above zero.  The pad grows by 656 bytes from round to round, modulo one page: 10.25 lines of 64 bytes.
-# So the rounds 1 to 10 move a later block by ten different counts of whole lines modulo 16 lines, the cycle of the
-# bits 6 to 9 of an address.  A stride near 1024 bytes, such as 61, gives two near rounds the same bits.
+# pads, each above zero.  The steps of two rounds in sequence differ by an odd count, so the pad keeps two different
+# counts of blocks in each size class (src/fixy/check/Digest.cpp).
 PAD_STRIDE = 41
 
 

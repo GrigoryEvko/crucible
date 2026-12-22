@@ -128,8 +128,8 @@ Environment
         clean environment with it.  The runner of repetitions sets it to a
         new value for each round, and the launcher gives the value to the
         test as the reserved argument --crucible-heap-pad (the reserved
-        arguments).  A test with a digest line then takes a block of that
-        size from the heap at its start (the heap pad of
+        arguments).  A test with a digest line then takes some blocks of each
+        size class from the heap at its start (the heap pad of
         src/fixy/check/Digest.cpp).  The pad moves the addresses of the heap,
         and it changes no result of a correct test, so each round of a test
         keeps one key (assay.loop.evidence.repetition, the digests).
