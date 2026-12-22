@@ -47,14 +47,13 @@ it.  The replay module watches the dicts across the forward, and the pins
 compare each global, each class attribute, each closure variable and each
 object of the walk before the forward and after it (Binding, ObjectPin).
 
-What none of them sees
-    - A module that code takes from sys.modules or imports by a computed name.
-    - State inside numpy, the standard library or a C extension, and a flag of
-      torch that the forward reads through a function with an argument.  A
-      replay reads grad mode, the modes, the default element type and the keys
-      that the thread gives the dispatcher, such as autocast and inference
-      mode (CRUCIBLE_REPLAY_DISPATCH_STATE).
-    The sampled follow covers these (ReplayFollow).
+State of the thread
+    A replay reads grad mode, the modes, the default element type and the keys
+    that the thread gives the dispatcher, such as autocast and inference mode
+    (CRUCIBLE_REPLAY_DISPATCH_STATE).
+
+What none of them sees is one list in the head of replay_module.cpp, "What a
+replay does not see".
 
 A change from another thread is a change like each other one: the watchers and
 the compare see it.

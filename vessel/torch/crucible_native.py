@@ -2930,6 +2930,11 @@ class CrucibleNative:
         The end of the session gives model its forward back and drops the
         plan.
 
+        A few facts have no check, such as the gradient of a parameter that
+        the forward reads, or a call of print.  The head of
+        replay_module.cpp lists them under "What a replay does not see".
+        Read that list before you call this function.
+
         Raises:
             RuntimeError: If the session has no dispatch library
             CrucibleAbiMismatchError: If the build holds no replay module

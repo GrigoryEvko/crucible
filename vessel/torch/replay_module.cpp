@@ -73,6 +73,28 @@
 // while the plan holds it.  A change that comes back to the first object
 // leaves the plan live, because the forward then reads the first state again.
 //
+// What a replay does not see: the prepare refuses a forward, or a call
+// compares a state, for each fact that this build knows.  These facts have no
+// check.  A forward that depends on one of them must not replay.
+//
+//   A sampled follow (ReplayFollow) finds a wrong result of these, on the
+//   calls that it follows:
+//   - A module that code takes from sys.modules or imports by a computed name.
+//   - State inside numpy, the standard library or a C extension, such as the
+//     recursion limit.
+//   - A flag of torch that the forward reads through a function with an
+//     argument.
+//   - The gradient of a parameter that the forward reads as an attribute.
+//   - The identity of an argument and a buffer of the module: a call that
+//     passes a buffer as an argument, and a forward that compares the two
+//     with "is".
+//   - Ops that an extension of C++ runs with the Crucible key excluded.
+//
+//   No follow finds these, because the bits of the result are equal:
+//   - A side effect of the forward, such as print.  Only an eager call has it.
+//   - A result that the forward makes under its own inference mode.  A replay
+//     gives an ordinary tensor with the same bits.
+//
 // The module assumes the GIL: the epoch, the watches and the plans have no
 // lock.  A free-threaded interpreter refuses the import.  A refused handle
 // raises HandleStatusError with the CRUCIBLE_HANDLE_* status, and an error of
