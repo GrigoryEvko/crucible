@@ -39,16 +39,19 @@ static_assert(WakesAs<ParkedHeap> && !WakesAs<ParkedHeap&>);
 
 // A thread reads the word of the watcher with a proof of its fence: a parked
 // heap for the duty, an orphaned heap for the request, and a silent watch for
-// the second read.  No number and no other proof goes in.
+// the second read.  A step takes the duty.  No other proof goes in.
 template <class Argument>
 concept AsksForTheDuty = requires(WatcherWord& word, Argument&& argument) { word.try_watch(argument); };
 template <class Argument>
 concept AsksForAWatcher =
     requires(WatcherWord& word, Argument&& argument) { word.ask_for_watcher(static_cast<Argument&&>(argument)); };
 template <class Argument>
+concept Steps = requires(HeapSeat& seat, Argument&& argument, SeatEpoch now) { seat.try_purge(argument, now); };
+template <class Argument>
 concept ReadsASecondTime = requires(HeapSeat const& seat, Argument&& argument) { seat.is_unsettled(argument); };
 static_assert(AsksForTheDuty<ParkedHeap> && !AsksForTheDuty<OrphanedHeap> && !AsksForTheDuty<HeapSeat&>);
 static_assert(AsksForAWatcher<OrphanedHeap> && !AsksForAWatcher<OrphanedHeap&> && !AsksForAWatcher<ParkedHeap>);
+static_assert(Steps<WatchDuty> && !Steps<SilentWatch> && !Steps<ParkedHeap>);
 static_assert(ReadsASecondTime<SilentWatch> && !ReadsASecondTime<WatchDuty> && !ReadsASecondTime<int>);
 
 }  // namespace foundation::alloc

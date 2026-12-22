@@ -20,6 +20,7 @@
 #include "Runtime.h"
 
 #include <fixy/Core.h>
+#include <foundation/Linear.h>
 #include <foundation/alloc/HeapSeat.h>
 #include <foundation/core/Atomic.h>
 
@@ -64,6 +65,8 @@ enum class Missing : std::uint8_t {
     take_back,
     // A thread that ends asks for a watcher.
     ask_at_the_end,
+    // A thread that stepped while it was awake goes silent as a watcher does.
+    go_silent_awake,
 };
 
 constexpr std::uint32_t kHeaps = 2;
@@ -71,14 +74,30 @@ constexpr std::uint32_t kHeaps = 2;
 constexpr std::uint32_t kHeap = 0;
 constexpr std::uint32_t kHeapOfWatcher = 1;
 
+// What a thread that sleeps for good keeps: the proof of its heap, and the duty while it is
+// the first watcher.  Only that thread reaches it.  A sleeper that is left at the end of the
+// program wakes.
+struct[[= ::foundation::linear::scope_end_door{}]] Sleeper final {
+    Sleeper() noexcept = default;
+    Sleeper(Sleeper const&) = delete("a thread sleeps in one place");
+    Sleeper& operator=(Sleeper const&) = delete("a thread sleeps in one place");
+    ~Sleeper() {
+        parked.take().match([](ParkedHeap held) noexcept { static_cast<void>(std::move(held).wake()); },
+                            []() noexcept {});
+        std::move(duty).expect_none("the first watcher takes its duty before the program ends");
+    }
+
+    ::fixy::Option<ParkedHeap> parked{};
+    ::fixy::Option<WatchDuty> duty{};
+};
+
 struct Heap final {
     HeapSeat seat{};
     // The blocks that other threads freed.
     core::Atomic<std::uint32_t> inbox{0};
     // The memory of the heap, which only its user reaches.
     std::uint32_t memory = 0;
-    // The proof of a thread that sleeps for good, and only that thread reaches it.
-    ::fixy::Option<ParkedHeap> sleeper{};
+    Sleeper sleeper{};
 };
 
 template <Missing Rule>
@@ -127,29 +146,49 @@ public:
         }
     }
 
-    // One step of the purge over each heap, in the epoch after its flip.  True when a heap
+    // One step of the watcher over each heap, in the epoch after its flip.  True when a heap
     // gave memory back.
-    bool purge() noexcept {
+    bool purge(WatchDuty const& duty) noexcept {
         SeatEpoch const now{epoch_.fetch_add_acq_rel(1) + 1};
         bool has_found = false;
         for (std::uint32_t index = 0; index < kHeaps; ++index)
-            has_found = purge_one_(index, now) || has_found;
+            has_found = purge_one_(duty, index, now) || has_found;
         return has_found;
+    }
+
+    // Some steps, for a program that examines the places of the heaps only.
+    void step(std::uint32_t steps) noexcept {
+        WatchDuty duty = watcher_.try_watch_awake().expect("no other thread of the program watches");
+        for (std::uint32_t number = 0; number < steps; ++number)
+            static_cast<void>(purge(duty));
+        watcher_.release(std::move(duty));
+    }
+
+    // A thread that is awake steps until a step finds nothing.  When a different thread
+    // watches, that one finds the memory.
+    void step_awake() noexcept {
+        can_another_watch_.store_release(1);
+        ::fixy::Option<WatchDuty> taken = watcher_.try_watch_awake();
+        if (taken.is_none()) return;
+        WatchDuty duty = std::move(taken).expect("the test above found the duty");
+        if constexpr (Rule != Missing::go_silent_awake) return watch(std::move(duty));
+        while (purge(duty)) {}
+        watcher_.release(std::move(duty));
     }
 
     // A thread uses its heap and sleeps for good.
     void sleep_for_good(std::uint32_t index) noexcept {
         use_(index);
         ParkedHeap parked = heap_(index).seat.park(read_epoch_());
-        can_a_sleeper_watch_.store_release(1);
+        can_another_watch_.store_release(1);
         ::fixy::Option<WatchDuty> duty = watcher_.try_watch(parked);
-        heap_(index).sleeper.fill(std::move(parked));
+        heap_(index).sleeper.parked.fill(std::move(parked));
         std::move(duty).match([this](WatchDuty held) noexcept { watch(std::move(held)); }, []() noexcept {});
     }
 
     // A thread with no heap sleeps for good.
     void sleep_with_no_heap() noexcept {
-        can_a_sleeper_watch_.store_release(1);
+        can_another_watch_.store_release(1);
         watcher_.try_watch_if_wanted().match([this](WatchDuty held) noexcept { watch(std::move(held)); },
                                              []() noexcept {});
     }
@@ -157,7 +196,7 @@ public:
     // The watcher gets work, does it with the heap that it has then, and sleeps for good.
     void work_and_sleep(WatchDuty duty) noexcept {
         watcher_.release(std::move(duty));
-        ParkedHeap parked = heap_(kHeapOfWatcher).sleeper.take().expect("the heap of the watcher is parked");
+        ParkedHeap parked = heap_(kHeapOfWatcher).sleeper.parked.take().expect("a parked watcher");
         if (std::move(parked).wake() == SeatReturn::kept) return sleep_for_good(kHeapOfWatcher);
         sleep_with_no_heap();
     }
@@ -167,17 +206,21 @@ public:
 
     // The first watcher of a program: it has the duty, its heap is parked, and a step
     // emptied the heap.
-    [[nodiscard]] WatchDuty begin_to_watch() noexcept {
+    void begin_to_watch() noexcept {
         ParkedHeap parked = heap_(kHeapOfWatcher).seat.park(read_epoch_());
-        static_cast<void>(purge());
         WatchDuty duty = watcher_.try_watch(parked).expect("no thread watches at the start");
-        heap_(kHeapOfWatcher).sleeper.fill(std::move(parked));
-        return duty;
+        static_cast<void>(purge(duty));
+        heap_(kHeapOfWatcher).sleeper.parked.fill(std::move(parked));
+        heap_(kHeapOfWatcher).sleeper.duty.fill(std::move(duty));
+    }
+    // The duty of the first watcher, for its thread.
+    [[nodiscard]] WatchDuty take_duty() noexcept {
+        return heap_(kHeapOfWatcher).sleeper.duty.take().expect("the first watcher has the duty");
     }
 
     // A watcher steps until a step finds nothing, and then it goes silent.
     void watch(WatchDuty duty) noexcept {
-        while (purge()) {}
+        while (purge(duty)) {}
         watch_the_last_step(std::move(duty));
     }
 
@@ -189,7 +232,7 @@ public:
         watcher_.try_take_back(std::move(silent))
             .match([this](WatchDuty again) noexcept { watch(std::move(again)); },
                    [this]() noexcept {
-                       run_.require(can_a_sleeper_watch_.load_acquire() != 0,
+                       run_.require(can_another_watch_.load_acquire() != 0,
                                     "a watcher leaves a heap with memory, and no thread takes the duty");
                    });
     }
@@ -209,7 +252,7 @@ public:
             Heap& heap = heap_(index);
             run_.require(heap.memory == 0 && heap.inbox.load_acquire() == 0,
                          "an idle heap keeps its memory, and no thread watches");
-            heap.sleeper.take().match(
+            heap.sleeper.parked.take().match(
                 [this](ParkedHeap parked) noexcept {
                     run_.require(std::move(parked).wake() == SeatReturn::kept, "a step has a heap with no watcher");
                 },
@@ -232,14 +275,14 @@ private:
         run_.require((before & bit_(index)) == 0, "a heap is on the stack two times");
     }
 
-    [[nodiscard]] bool purge_one_(std::uint32_t index, SeatEpoch now) noexcept {
-        return heap_(index).seat.try_purge(now).match(
-            [this, index, now](PurgingHeap purging) noexcept {
+    [[nodiscard]] bool purge_one_(WatchDuty const& duty, std::uint32_t index, SeatEpoch now) noexcept {
+        return heap_(index).seat.try_purge(duty, now).match(
+            [this, &duty, index, now](PurgingHeap purging) noexcept {
                 Heap& heap = heap_(index);
                 bool const has_memory = heap.inbox.exchange_acq_rel(0) != 0 || heap.memory != 0;
                 heap.memory = 0;
                 SeatRest const rest = Rule == Missing::settle ? SeatRest::some : SeatRest::none;
-                bool const is_orphaned = std::move(purging).finish(now, rest) == StepEnd::push_orphan;
+                bool const is_orphaned = std::move(purging).finish(duty, now, rest) == StepEnd::push_orphan;
                 if (is_orphaned && Rule != Missing::push_after_a_step) push_(index);
                 return has_memory;
             },
@@ -260,8 +303,8 @@ private:
     core::Atomic<std::uint32_t> epoch_{1};
     // A bit for each heap on the stack of the orphans.
     core::Atomic<std::uint32_t> orphans_{0};
-    // One from the time when a thread that goes to sleep can take the duty.
-    core::Atomic<std::uint32_t> can_a_sleeper_watch_{0};
+    // One from the time when a thread other than the first watcher can take the duty.
+    core::Atomic<std::uint32_t> can_another_watch_{0};
 };
 
 // The sleeps and the wakes of a thread beside steps.  Two sleeps in one epoch write the same
@@ -269,11 +312,7 @@ private:
 template <Missing Rule, std::uint32_t Sleeps, std::uint32_t Steps>
 void run_wake(model::Run run) noexcept {
     Hall<Rule> hall{run};
-    run.threads([&]() noexcept { hall.sleep_and_wake(Sleeps); },
-                [&]() noexcept {
-                    for (std::uint32_t step = 0; step < Steps; ++step)
-                        static_cast<void>(hall.purge());
-                });
+    run.threads([&]() noexcept { hall.sleep_and_wake(Sleeps); }, [&]() noexcept { hall.step(Steps); });
     hall.require_one_place();
 }
 
@@ -282,8 +321,7 @@ template <Missing Rule>
 void run_claim(model::Run run) noexcept {
     Hall<Rule> hall{run};
     hall.end_thread();
-    run.threads([&]() noexcept { static_cast<void>(hall.claim()); },
-                [&]() noexcept { static_cast<void>(hall.purge()); });
+    run.threads([&]() noexcept { static_cast<void>(hall.claim()); }, [&]() noexcept { hall.step(1); });
     hall.require_one_place();
 }
 
@@ -292,7 +330,7 @@ void run_two_claims(model::Run run) noexcept {
     Hall<Missing::none> hall{run};
     hall.end_thread();
     auto claim = [&]() noexcept { static_cast<void>(hall.claim()); };
-    run.threads(claim, claim, [&]() noexcept { static_cast<void>(hall.purge()); });
+    run.threads(claim, claim, [&]() noexcept { hall.step(1); });
     hall.require_one_place();
 }
 
@@ -300,7 +338,7 @@ void run_two_claims(model::Run run) noexcept {
 void run_end_and_claim(model::Run run) noexcept {
     Hall<Missing::none> hall{run};
     run.threads([&]() noexcept { hall.end_thread(); }, [&]() noexcept { static_cast<void>(hall.claim()); },
-                [&]() noexcept { static_cast<void>(hall.purge()); });
+                [&]() noexcept { hall.step(1); });
     hall.require_one_place();
 }
 
@@ -326,10 +364,10 @@ enum class Second : std::uint8_t {
 template <Missing Rule, First Watcher, Second Other>
 void run_silence(model::Run run) noexcept {
     Hall<Rule> hall{run};
-    ::fixy::Option<WatchDuty> duty = ::fixy::some(hall.begin_to_watch());
+    hall.begin_to_watch();
     run.threads(
         [&]() noexcept {
-            WatchDuty held = duty.take().expect("one duty");
+            WatchDuty held = hall.take_duty();
             if constexpr (Watcher == First::whole) return hall.watch(std::move(held));
             if constexpr (Watcher == First::last_step) return hall.watch_the_last_step(std::move(held));
             if constexpr (Watcher == First::gets_work) hall.work_and_sleep(std::move(held));
@@ -340,7 +378,6 @@ void run_silence(model::Run run) noexcept {
             hall.end_thread();
             hall.sleep_with_no_heap();
         });
-    std::move(duty).expect_none("the first watcher took its duty");
     hall.require_rest();
 }
 
@@ -348,8 +385,8 @@ void run_silence(model::Run run) noexcept {
 // joiner has no heap.
 void run_silence_with_a_claim(model::Run run) noexcept {
     Hall<Missing::none> hall{run};
-    ::fixy::Option<WatchDuty> duty = ::fixy::some(hall.begin_to_watch());
-    run.threads([&]() noexcept { hall.watch(duty.take().expect("one duty")); },
+    hall.begin_to_watch();
+    run.threads([&]() noexcept { hall.watch(hall.take_duty()); },
                 [&]() noexcept {
                     hall.end_thread();
                     hall.sleep_with_no_heap();
@@ -360,7 +397,21 @@ void run_silence_with_a_claim(model::Run run) noexcept {
                     for (std::uint32_t const index : claimed)
                         hall.sleep_for_good(index);
                 });
-    std::move(duty).expect_none("the first watcher took its duty");
+    hall.require_rest();
+}
+
+// A thread that is awake steps, such as a stage with a clock, beside a thread that frees a
+// block and then sleeps.  The first watcher is silent.
+template <Missing Rule>
+void run_awake_steps(model::Run run) noexcept {
+    Hall<Rule> hall{run};
+    hall.begin_to_watch();
+    hall.watch_the_last_step(hall.take_duty());
+    run.threads([&]() noexcept { hall.step_awake(); },
+                [&]() noexcept {
+                    hall.free_into(kHeapOfWatcher);
+                    hall.sleep_for_good(kHeap);
+                });
     hall.require_rest();
 }
 
@@ -382,7 +433,7 @@ void run_each_small_program(model::Run run) noexcept {
 }
 
 void run_each_program(model::Run run) noexcept {
-    switch (run.pick(5)) {
+    switch (run.pick(6)) {
         case 0:
             return run_each_small_program(run);
         case 1:
@@ -390,6 +441,8 @@ void run_each_program(model::Run run) noexcept {
         case 2:
             return run_silence<kWhole, First::whole, Second::end_and_join>(run);
         case 3:
+            return run_awake_steps<kWhole>(run);
+        case 4:
             return run_silence<kWhole, First::gets_work, Second::sleep>(run);
         default:
             return run_silence<kWhole, First::gets_work, Second::end_and_join>(run);
@@ -410,10 +463,8 @@ void run_each_program(model::Run run) noexcept {
 //                         These words publish nothing.  The thread that stores one did not
 //                         write the heap before it.
 //   try_come_back_        No thread reads the heap through the word held.
-//   put_back_, the store  The push after it publishes the heap for a claim, and the word of
-//                         the watcher gives the order to the next watcher.  A step of a
-//                         thread with no duty needs the release order, and no program has
-//                         one.
+//   put_back_, the store  The push after it publishes the heap for a claim, and the end of
+//                         the duty publishes it for the next watcher.
 //   is_unsettled          It reads no data of the heap.
 //   try_watch_if_wanted   The swap after the load reads the word again.
 //   ask_for_watcher       The request names no heap.  The fences of retire and of go_silent
@@ -478,6 +529,7 @@ int main() {
     expect_success("a free beside a watcher", run_silence<kWhole, First::whole, Second::free_and_sleep>);
     expect_success("an end beside a watcher", run_silence<kWhole, First::whole, Second::end_and_join>);
     expect_success("a sleep beside a watcher with work", run_silence<kWhole, First::gets_work, Second::sleep>);
+    expect_success("steps of an awake thread", run_awake_steps<kWhole>);
     // Three threads have too many executions, so this search has a bound.  A green answer
     // holds for the executions with at most one preemption.
     expect_success("an end and a claim beside a watcher", run_silence_with_a_claim, {.preemptions = 1});
@@ -490,6 +542,7 @@ int main() {
                    run_silence<Missing::take_back, First::last_step, Second::sleep>);
     expect_failure("an end that asks nobody", kKept,
                    run_silence<Missing::ask_at_the_end, First::last_step, Second::end_and_join>);
+    expect_failure("an awake thread that only ends its duty", kKept, run_awake_steps<Missing::go_silent_awake>);
     // The watcher finds the same heap for ever.
     expect_failure("a step that settles nothing", "an execution has too many",
                    run_silence<Missing::settle, First::last_step, Second::sleep>);

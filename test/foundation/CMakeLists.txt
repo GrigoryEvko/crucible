@@ -4381,8 +4381,11 @@ foundation_neg_compile_test(neg_thread_heap_duty_discarded
   "ignoring return value of .foundation::alloc::ThreadHeapDuty foundation::alloc::begin_thread_heap\\(\\)."
   "neg_thread_heap_duty_discarded\\.cpp:[0-9]+:[0-9]+: error:")
 # A thread that gives its heap up keeps the proof of it, wakes one time with it,
-# and reads the word of the watcher only with it.  One step has an idle heap
-# (foundation/alloc/HeapSeat.h).
+# and reads the word of the watcher only with it.  Only the watcher steps, and
+# its step has an idle heap alone (foundation/alloc/HeapSeat.h).
+foundation_neg_compile_test(neg_alloc_heap_seat_step_with_no_duty
+  "no matching function for call to .foundation::alloc::HeapSeat::try_purge\\(foundation::alloc::SeatEpoch\\)."
+  "neg_alloc_heap_seat_step_with_no_duty\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_alloc_heap_seat_park_dropped
   "ignoring return value of .foundation::alloc::ParkedHeap foundation::alloc::HeapSeat::park\\(foundation::alloc::SeatEpoch\\) &."
   "neg_alloc_heap_seat_park_dropped\\.cpp:[0-9]+:[0-9]+: error:")

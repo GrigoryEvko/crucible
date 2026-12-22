@@ -15,13 +15,17 @@
 //                               that a step has it
 //   seat.retire(now)            gives the heap up at the end of its thread,
 //                               and gives an OrphanedHeap
-//   seat.try_purge(now)         a PurgingHeap of an idle heap, for one step
-//   purging.finish(now, rest)   the end of the step
+//   seat.try_purge(duty, now)   a PurgingHeap of an idle heap, for the step of
+//                               the watcher
+//   purging.finish(duty, now, rest)
+//                               the end of the step on the heap
 //   seat.is_unsettled(silent)   the second read of a watcher
 //   WatcherWord                 the word of the one thread that watches
 //   word.try_watch(parked)      a WatchDuty for a thread that sleeps, when no
 //                               thread watches
 //   word.try_watch_if_wanted()  the same for a thread with no heap
+//   word.try_watch_awake()      the same for a thread that is awake and steps
+//                               now
 //   word.ask_for_watcher(ended) the request of a thread that ends
 //   word.go_silent(duty)        ends the duty and gives a SilentWatch
 //   word.try_take_back(silent)  the duty again after the second read
@@ -52,15 +56,35 @@
 //   writes the word between left and that store.
 //
 // Watcher
-//   At most one thread of the process sleeps with a timer and runs the steps:
-//   the watcher.  A thread that parks takes the duty when the word is free or
-//   wanted.  A thread with no heap takes it only when the word is wanted.  A
-//   thread that ends cannot watch, so it changes free to wanted, and the next
-//   thread that parks sees that.
+//   At most one thread of the process runs the steps, and it is the only one
+//   that sleeps with a timer: the watcher.  A thread that parks takes the duty
+//   when the word is free or wanted.  A thread with no heap takes it only when
+//   the word is wanted.  A thread that ends cannot watch, so it changes free to
+//   wanted, and the next thread that parks sees that.
 //   A watcher whose steps find nothing goes silent.  It stores free, and then
 //   it reads each seat one more time.  When a heap is idle and not settled,
 //   the watcher takes the word back from free or from wanted.  Only the word
 //   taken tells it that a different thread watches.
+//
+// Rules of the watcher
+//   1. Only the watcher steps, so a step takes the duty.  With two steps at
+//      one time, the second one passes over a heap that the first one has.  A
+//      block that gets free after the first step read the inbox is then in no
+//      step, and the memory stays with no watcher.
+//   2. A thread that takes the word tries again when the word changed from
+//      free to wanted during its swap.  The word wanted has no watcher, so a
+//      thread that gave up there would sleep beside a heap with memory.
+//   3. The end of a duty has release order, and the take of a duty has acquire
+//      order.  So the next watcher reads each seat as the last one left it.
+//      Else it could read purging from a step that ended, and pass over a heap
+//      that holds a freed block.
+//   4. The swap that starts a step on a heap has acquire order, and the order
+//      of the load before it is not enough.  A thread can wake, write its heap
+//      and sleep again in one epoch.  Its seat then holds the same word, so the
+//      swap can take the second sleep after a load of the first one.
+//   5. A watcher that is awake and does not read the word again before its next
+//      sleep ends its duty with go_silent and the second read.  A thread that
+//      parked during the duty found the word taken, so it counts on the watcher.
 //
 // Fences
 //   A thread that parks or ends stores its seat and then reads the word of the
@@ -192,7 +216,9 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
-// The proof that one step of the purge has an idle heap alone.  It is the one
+class WatchDuty;
+
+// The proof that a step of the watcher has an idle heap alone.  It is the one
 // route of a step to a heap of a different thread, and only finish() ends it.
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume{}]]
                    [[= ::foundation::transfer::not_sendable{}]] PurgingHeap final {
@@ -203,9 +229,9 @@ public:
     PurgingHeap& operator=(PurgingHeap&&) = delete("a proof names one heap for its life");
     ~PurgingHeap() = default;
 
-    // Puts the heap back with the epoch of now (the way back).  Complexity:
-    // O(1), one compare-and-swap.
-    StepEnd finish(SeatEpoch now, SeatRest rest) && noexcept;
+    // Puts the heap back with the epoch of now (the way back).  The watcher
+    // still has its duty.  Complexity: O(1), one compare-and-swap.
+    StepEnd finish(WatchDuty const& duty, SeatEpoch now, SeatRest rest) && noexcept;
 
 private:
     friend class HeapSeat;
@@ -302,10 +328,11 @@ public:
         return OrphanedHeap{};
     }
 
-    // Takes the heap for one step when it is idle since an epoch before now,
-    // or gives none.  Complexity: O(1), one load, and one compare-and-swap for
-    // an idle heap.
-    [[nodiscard]] ::foundation::core::Option<PurgingHeap> try_purge(SeatEpoch now) & noexcept {
+    // Takes the heap for a step of the watcher when it is idle since an epoch
+    // before now, or gives none.  Complexity: O(1), one load, and one
+    // compare-and-swap for an idle heap.
+    [[nodiscard]] ::foundation::core::Option<PurgingHeap> try_purge(WatchDuty const& /*duty*/,
+                                                                    SeatEpoch now) & noexcept {
         SeatWord const seen = word_.load_acquire();
         SeatState const state = state_of_(seen);
         if (!is_idle_(state) || !(epoch_of_(seen) < now)) return ::foundation::core::none;
@@ -396,7 +423,7 @@ private:
 
 inline SeatReturn ParkedHeap::wake() && noexcept { return seat_.try_come_back_(SeatState::parked); }
 
-inline StepEnd PurgingHeap::finish(SeatEpoch now, SeatRest rest) && noexcept {
+inline StepEnd PurgingHeap::finish(WatchDuty const& /*duty*/, SeatEpoch now, SeatRest rest) && noexcept {
     return seat_.put_back_(before_, now, rest);
 }
 
@@ -423,6 +450,13 @@ public:
         if (word_.cas_acq_rel(Watch::wanted, Watch::taken).is_err()) return ::foundation::core::none;
         return ::foundation::core::Option<WatchDuty>::some(WatchDuty{});
     }
+
+    // The duty for a thread that is awake and steps now, such as the end of a
+    // model or a stage with a clock, or none while a different thread watches.
+    // That thread then gives the memory back at its next step.  The thread can
+    // keep the duty over its sleeps.  Else it ends the duty as rule 5 of the
+    // watcher tells.  Complexity: as try_watch.
+    [[nodiscard]] ::foundation::core::Option<WatchDuty> try_watch_awake() noexcept { return try_take_(); }
 
     // Asks for a watcher at the end of a thread, when no thread watches.
     // Complexity: O(1), one load, and one compare-and-swap when the word is
@@ -451,9 +485,10 @@ public:
         return try_take_();
     }
 
-    // Ends the duty of a watcher that has work.  The thread is awake, so it
-    // parks or ends later, and it then reads the word again.  Complexity:
-    // O(1), one store.
+    // Ends the duty of a watcher that has work.  The thread is awake, and it
+    // reads the word again when it parks or ends.  A thread that does not read
+    // it again calls go_silent (rule 5 of the watcher).  Complexity: O(1), one
+    // store.
     void release(WatchDuty&& duty) noexcept {
         static_cast<WatchDuty&&>(duty).end_();
         word_.store_release(Watch::free);
