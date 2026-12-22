@@ -1375,6 +1375,11 @@ PROBES: tuple[Probe, ...] = (
         calls=("foundation::os::detail::copy_apart_by_fact_out_",),
     ),
     Probe(
+        "memory_copy_short",
+        "copy_short of at most seven elements of 4 bytes is one test for each power of two in the count and one move "
+        "for each element, with no call and no loop",
+    ),
+    Probe(
         "memory_equal_fixed",
         "equal_fixed of a constant count joins the bits that differ in each pair of units and takes one test",
     ),

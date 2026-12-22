@@ -53,6 +53,16 @@ static_assert(ramp_after_copy<RunRelation::apart>(0, 0, 0) == Ramp{1, 2, 3, 4, 5
 }
 static_assert(copy_of(Ramp{8, 7, 6, 5, 4, 3, 2, 1}) == Ramp{8, 7, 6, 5, 4, 3, 2, 1});
 
+// A short run of no element, of some and of the most.
+[[nodiscard]] consteval Ramp short_copy_of(Ramp const& source, std::size_t count) noexcept {
+    return build_fixed_array<int, 8>([source, count](auto run) noexcept {
+        copy_short<8, RunRelation::apart>(foreign_first(run), foreign_first(source.view()), count);
+    });
+}
+static_assert(short_copy_of(Ramp{8, 7, 6, 5, 4, 3, 2, 1}, 0) == Ramp{});
+static_assert(short_copy_of(Ramp{8, 7, 6, 5, 4, 3, 2, 1}, 3) == Ramp{8, 7, 6, 0, 0, 0, 0, 0});
+static_assert(short_copy_of(Ramp{8, 7, 6, 5, 4, 3, 2, 1}, 8) == Ramp{8, 7, 6, 5, 4, 3, 2, 1});
+
 static_assert(build_fixed_array<bool, 3>([](auto run) noexcept { fill_run(foreign_first(run), true, 2); })
               == FixedArray<bool, 3>{true, true, false});
 static_assert(build_fixed_array<Color, 2>([](auto run) noexcept {

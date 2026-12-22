@@ -6,6 +6,8 @@
 //   copy_fixed<Bytes, Relation>(to, from)    the elements of a constant count
 //                                            of bytes
 //   copy_run<Relation, Store>(to, from, n)   n elements
+//   copy_short<Most, Relation>(to, from, n)  n elements, at most Most, with no
+//                                            call and no loop
 //   fill_run<Store>(to, value, n)            value in n elements of one byte
 //   equal_fixed<Bytes>(left, right)          true when a constant count of
 //                                            bytes is the same
@@ -53,6 +55,14 @@
 //   line, each load before each store, so it holds for an overlap too.  Each
 //   other call is a call of a body of foundation/core/MemoryBodies.h.
 //   Complexity: linear in the bytes.
+//
+//   copy_short always stands in line, for a run of at most 128 bytes whose
+//   count GCC does not know, such as a push of some items into a ring.  An
+//   element of whole words of 8 or 4 bytes moves word by word, so a load never
+//   waits for the stores that wrote the elements one by one a moment before
+//   (copy_short_ of foundation/core/MemoryForms.h).  The caller compares the
+//   count with Most.  A count past Most that GCC knows ends the build, and a
+//   build with the oracles ends the process at each other one
 
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/MemoryBodies.h>
@@ -119,6 +129,7 @@ template <class T>
 // call.
 [[gnu::error("a memory run writes past the end of the object of its target")]] void run_past_target_() noexcept;
 [[gnu::error("a memory run reads past the end of the object of its source")]] void run_past_source_() noexcept;
+[[gnu::error("a short run has more elements than its type gives")]] void run_past_most_() noexcept;
 
 // The compare of a run of size bytes with the size that GCC knows of its
 // object at the call: a variable, a member, an array or a block of an
@@ -157,6 +168,18 @@ template <RunRelation Relation>
     if constexpr (kMemoryProfile.checks_overlap && Relation == RunRelation::apart) {
         if (overlaps_(to, from, size)) [[unlikely]]
             refuse_overlap_(to, from, size);
+    }
+}
+
+// The compare of the count of a short run with the most elements of its type.
+// A count that GCC knows ends the build.  A build with the oracles also compares
+// a count of the run time.  The lean build makes no compare.
+template <std::size_t Most>
+[[gnu::always_inline]] inline void check_most_(std::size_t count) noexcept {
+    if (__builtin_constant_p(count > Most) && count > Most) run_past_most_();
+    if constexpr (kMemoryProfile.checks_object) {
+        if (count > Most) [[unlikely]]
+            refuse_past_most_(count, Most);
     }
 }
 
@@ -249,6 +272,27 @@ template <RunRelation Relation, StoreClass Store = StoreClass::by_start_fact, co
         } else {
             detail::copy_apart_past_caches_out_(target, source, size);
         }
+    }
+}
+
+// Copies count elements, at most Most, with no call and no loop.  The moves
+// follow each other, a load and then its store, so only two runs apart take
+// them.
+template <std::size_t Most, RunRelation Relation, core::detail::ByteCopyElement T>
+    requires(Relation == RunRelation::apart && Most > 0 && Most <= detail::kShortRunBytes / sizeof(T))
+[[gnu::always_inline]] constexpr void copy_short(T* to, T const* from, std::size_t count) noexcept {
+    if consteval {
+        if (count > Most) detail::run_past_most_();
+        detail::copy_elements_<Relation>(to, from, count);
+    } else {
+        unsigned char* const target = detail::bytes_of_run_(to);
+        unsigned char const* const source = detail::bytes_of_run_(from);
+        std::size_t const size = count * sizeof(T);
+        detail::check_most_<Most>(count);
+        detail::check_target_(to, size);
+        detail::check_source_(from, size);
+        detail::check_relation_<Relation>(target, source, size);
+        detail::copy_short_<Most * sizeof(T), sizeof(T)>(target, source, size);
     }
 }
 

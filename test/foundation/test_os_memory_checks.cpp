@@ -113,6 +113,12 @@ template <::foundation::os::StoreClass Store>
                                                                            ::foundation::core::foreign_first(from));
 }
 
+// The copy of a short run, which stands in line, of at most 48 elements.
+[[gnu::noipa]] void copy_short_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
+    ::foundation::os::copy_short<48, ::foundation::os::RunRelation::apart>(
+        ::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
+}
+
 [[gnu::noipa]] void copy_batch_between(View<std::uint8_t> to, View<std::uint8_t> from, std::size_t size) noexcept {
     ::foundation::os::StreamBatch batch{};
     batch.copy(::foundation::core::foreign_first(to), ::foundation::core::foreign_first(from), size);
@@ -223,6 +229,22 @@ void test_an_overlap_of_a_typed_copy(TestRunnerCtx const& test) {
     check([](Bytes to, Bytes from) noexcept { copy_apart_between<StoreClass::past_caches>(to, from, 32); });
     check([](Bytes to, Bytes from) noexcept { copy_batch_between(to, from, 32); });
     check([](Bytes to, Bytes from) noexcept { copy_fixed_between(to, from); });
+    check([](Bytes to, Bytes from) noexcept { copy_short_between(to, from, 32); });
+}
+
+// A short run of the most elements of its type passes in each build.  One
+// element more ends the process in a build with the oracles.  The lean build
+// makes no compare, so this test runs no such call there.
+void test_a_short_run_past_its_most(TestRunnerCtx const& test) {
+    Block source = mint_ramp<kBlockBytes>(test, 7);
+    Block target = mint_ramp<kBlockBytes>(test, 0);
+    copy_short_between(target.view(), source.view(), 48);
+    CRUCIBLE_TEST_ASSERT(test, holds_ramp(target.view(), 0, 48, 7) && holds_ramp(target.view(), 48, 16, 48));
+    if constexpr (::foundation::has_test_oracles) {
+        ::fixy::check::expect_dies(
+            test, [&source, &target]() noexcept { copy_short_between(target.view(), source.view(), 49); },
+            "a short run got 49 elements, and its type gives at most 48");
+    }
 }
 
 // A typed entry whose count goes past an object that GCC knows ends the process
@@ -315,6 +337,7 @@ int main() {
     test_ranges_that_pass(test);
     test_an_overlap_of_memcpy(test);
     test_an_overlap_of_a_typed_copy(test);
+    test_a_short_run_past_its_most(test);
     test_a_run_past_its_object(test);
     test_fortified_calls(test);
     test_a_range_past_a_block(test);

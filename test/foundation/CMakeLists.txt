@@ -6590,6 +6590,15 @@ foundation_neg_compile_test(neg_memory_constant_copy_of_no_value
 foundation_neg_compile_test(neg_memory_constant_overlap_of_apart
   "non-constant condition for static assertion"
   "call to non-.constexpr. function .void foundation::os::detail::two_runs_apart_overlap_\\(\\).")
+foundation_neg_compile_test(neg_memory_short_run_overlap
+  "no matching function for call to .copy_short<4, foundation::os::RunRelation::may_overlap>\\(uint64_t\\*, const uint64_t\\*, std::size_t&\\)."
+  "the expression .Relation == foundation::os::RunRelation::apart \\[with Relation = foundation::os::RunRelation::may_overlap\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_short_run_of_long_type
+  "no matching function for call to .copy_short<17, foundation::os::RunRelation::apart>\\(uint64_t\\*, const uint64_t\\*, std::size_t&\\)."
+  "Most <= .*kShortRunBytes.*Most = 17.* evaluated to .false.")
+foundation_neg_compile_test(neg_memory_short_run_past_most
+  "call to .foundation::os::detail::run_past_most_. declared with attribute error: a short run has more elements than its type gives"
+  "copy_five_of_four")
 foundation_neg_compile_test(neg_memory_batch_moved_out
   "use of deleted function .foundation::os::StreamBatch::StreamBatch\\(const foundation::os::StreamBatch&\\)."
   "the end of the batch fences its stores in the scope of the batch")

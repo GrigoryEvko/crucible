@@ -192,6 +192,10 @@ inline constexpr MemoryProfile kMemoryProfile = memory_profile_of(kMemoryBuild);
 [[noreturn, gnu::cold, gnu::noinline]] void refuse_past_object_(void const* first, std::size_t size,
                                                                 std::size_t held) noexcept;
 
+// Ends the process with a report of a short run of count elements whose type
+// gives at most most elements (src/foundation/os/MemoryReport.cpp).
+[[noreturn, gnu::cold, gnu::noinline]] void refuse_past_most_(std::size_t count, std::size_t most) noexcept;
+
 inline namespace CRUCIBLE_SIMD_TARGET {
 
 #if defined(__AVX512F__)
@@ -641,6 +645,100 @@ template <std::size_t Bytes>
         copy_two_<width>(to, from, Bytes);
     } else {
         copy_less_than_chunk_(to, from, Bytes);
+    }
+}
+
+// The most bytes of a short run.  It is at most eight chunks at each level.
+inline constexpr std::size_t kShortRunBytes = 128;
+
+// The width of the words of a short run whose elements have a size: 8 or 4
+// bytes, or 0 for elements that hold no whole number of such words.
+[[nodiscard]] consteval std::size_t short_word_bytes_(std::size_t element) noexcept {
+    return element % 8 == 0 ? 8 : element % 4 == 0 ? 4 : 0;
+}
+
+// The move of Count words, each one through a general register, with no loop.
+// Count is a power of two.  The empty asm statement hides the word from GCC,
+// which else joins the moves of neighbor words into one wide load.  A core
+// forwards a load from its store buffer only when one store holds each byte of
+// it.  So a wide load of words that single stores wrote a moment before waits
+// until those stores reach the cache, and a load of one word does not wait.  A
+// word that two stores of its halves wrote still waits.
+template <std::size_t Width, std::size_t Count>
+[[gnu::always_inline]] inline void move_words_(unsigned char* to, unsigned char const* from) noexcept {
+    if constexpr (Count == 1) {
+        auto word = load_unit_<Width>(from);
+        asm("" : "+r"(word));
+        store_unit_<Width>(to, word);
+    } else {
+        move_words_<Width, Count / 2>(to, from);
+        move_words_<Width, Count / 2>(to + Count / 2 * Width, from + Count / 2 * Width);
+    }
+}
+
+// The copy of the parts of size of at most Part words: one part for each bit of
+// the count of words, the largest first.  A run has at most Most words, so the
+// largest part starts at its first byte.  Each count is a multiple of Least
+// words, so a part below the lowest bit of Least does not occur.
+template <std::size_t Width, std::size_t Part, std::size_t Most, std::size_t Least>
+[[gnu::always_inline]] inline void copy_parts_(unsigned char* to, unsigned char const* from,
+                                               std::size_t size) noexcept {
+    constexpr std::size_t bytes = Part * Width;
+    if ((size & bytes) != 0) {
+        // The bytes of the larger parts, which come first in the run.
+        std::size_t const larger = 2 * Part > Most ? 0 : size & ~(2 * bytes - 1);
+        move_words_<Width, Part>(to + larger, from + larger);
+    }
+    if constexpr (Part > 1 && Least % Part != 0) copy_parts_<Width, Part / 2, Most, Least>(to, from, size);
+}
+
+// The copy of a size of at most two units of Width bytes with two units, one at
+// each end, and of a smaller size with smaller units.  A width that no size
+// from Least to Most takes has no test.
+template <std::size_t Width, std::size_t Most, std::size_t Least>
+[[gnu::always_inline]] inline void copy_ends_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    if constexpr (Width == 8 && Least == 1) {
+        copy_small_(to, from, size);
+    } else if constexpr (Width > Most) {
+        copy_ends_<Width / 2, Most, Least>(to, from, size);
+    } else if constexpr (2 * Width > Least) {
+        if (size >= Width) {
+            copy_two_<Width>(to, from, size);
+        } else {
+            copy_ends_<Width / 2, Most, Least>(to, from, size);
+        }
+    }
+}
+
+// The copy of two ranges apart of at most Most bytes, a whole number of
+// elements of Least bytes, with no call and no loop.  Elements of whole words
+// move word by word.  Smaller elements take wide units at both ends, because a
+// move for each element would be up to 128 moves.  Such a copy of elements that
+// single stores wrote a moment before waits for those stores.  A size of 0
+// writes nothing.
+template <std::size_t Most, std::size_t Least>
+    requires(Least > 0 && Least <= Most && Most <= kShortRunBytes)
+[[gnu::always_inline]] inline void copy_short_(unsigned char* to, unsigned char const* from,
+                                               std::size_t size) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    if constexpr (constexpr std::size_t word = short_word_bytes_(Least); word != 0) {
+        // The largest part is the largest power of two in the most words.
+        constexpr std::size_t largest = std::size_t{1} << (63 - __builtin_clzll(Most / word));
+        copy_parts_<word, largest, Most / word, Least / word>(to, from, size);
+    } else {
+        if constexpr (Most > 4 * width) {
+            if (size > 4 * width) {
+                copy_eight_(to, from, size);
+                return;
+            }
+        }
+        if constexpr (Most > 2 * width) {
+            if (size > 2 * width) {
+                copy_four_(to, from, size);
+                return;
+            }
+        }
+        copy_ends_<width, Most, Least>(to, from, size);
     }
 }
 

@@ -30,7 +30,7 @@
 // ranges apart and the fills past the caches (ApartForms), on the typed
 // entries of foundation/core/MemoryRuns.h (EntryForms) and on the C symbols
 // (SymbolForms).  The phase doors of ApartForms checks the copy and the equal
-// compare of each constant count.
+// compare of each constant count, and each count of the shapes of a short run.
 //
 // Each check reads each byte of the target and kGuard bytes on each side of
 // it.  Under AddressSanitizer the guards of each range are poisoned, so a
@@ -812,16 +812,21 @@ void with_fenced_bytes(Body&& body) noexcept {
     body(FencedBytes{.first = first, .end = first + low.usable_bytes()});
 }
 
+// Writes the byte of the pattern into each byte between the two pages.
+void write_pattern(FencedBytes const& source) noexcept {
+    std::size_t position = 0;
+    for (unsigned char* at = source.first; at != source.end; ++at) {
+        *at = pattern_at(position);
+        ++position;
+    }
+}
+
 template <class Forms>
 [[nodiscard]] std::uint64_t run_fences() noexcept {
     std::uint64_t checks = 0;
     with_fenced_bytes([&checks](FencedBytes const& target) noexcept {
         with_fenced_bytes([&target, &checks](FencedBytes const& source) noexcept {
-            std::size_t position = 0;
-            for (unsigned char* at = source.first; at != source.end; ++at) {
-                *at = pattern_at(position);
-                ++position;
-            }
+            write_pattern(source);
             for (std::size_t size = 0; size <= kLongest; ++size) {
                 check_fences<Forms>(target, source, size);
                 ++checks;
@@ -954,6 +959,100 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
     return checks;
 }
 
+// The shapes of a short run: the bytes of an element, and the most elements.
+// Elements of 8, 16, 24 and 64 bytes move in words of 8 bytes, those of 4 and 12
+// bytes in words of 4 bytes, and each other one takes wide units at both ends.
+struct ShortShape final {
+    std::size_t element = 0;
+    std::size_t most = 0;
+};
+inline constexpr ::foundation::core::FixedArray<ShortShape, 12> kShortShapes{
+    ShortShape{8, 16},  ShortShape{8, 5},   ShortShape{16, 8}, ShortShape{24, 5}, ShortShape{64, 2}, ShortShape{4, 32},
+    ShortShape{12, 10}, ShortShape{1, 128}, ShortShape{1, 7},  ShortShape{2, 64}, ShortShape{3, 42}, ShortShape{6, 21}};
+
+[[nodiscard]] constexpr ShortShape short_shape_at(std::size_t place) noexcept {
+    return kShortShapes.at(
+        ::foundation::core::Index<kShortShapes.size()>::check(place).expect("a place past the shapes"));
+}
+
+// The copy of size bytes through the form of the shape at a place.
+[[gnu::noinline]] void copy_short_count(Runs runs, std::size_t place, std::size_t size) noexcept {
+    auto const copy_when = [runs, place, size]<std::size_t Place>(std::integral_constant<std::size_t, Place>) noexcept {
+        constexpr ShortShape shape = short_shape_at(Place);
+        if (place == Place) {
+            forms::copy_short_<shape.element * shape.most, shape.element>(runs.target, runs.source, size);
+        }
+    };
+    [&copy_when]<std::size_t... Place>(std::index_sequence<Place...>) noexcept {
+        (copy_when(std::integral_constant<std::size_t, Place>{}), ...);
+    }(std::make_index_sequence<kShortShapes.size()>{});
+}
+
+// Each byte of the target holds a value other than its source before the copy,
+// and the byte of its source after it.
+template <class Body>
+[[gnu::no_sanitize_thread]] void check_short_bytes(Runs runs, std::size_t size, std::size_t to_place,
+                                                   std::size_t from_place, Body const& copy) noexcept {
+    for (std::size_t at = 0; at < size; ++at)
+        runs.target[at] = static_cast<unsigned char>(runs.source[at] ^ 0xFFU);
+    copy();
+    for (std::size_t at = 0; at < size; ++at) {
+        if (runs.target[at] != runs.source[at]) refuse("copy of a short run", size, to_place, from_place, at);
+    }
+}
+
+// Each count of the shape at a place, with each pair of kDoorOffsets between
+// guards, and with each range at the start or at the end of the bytes between
+// two pages with no access.
+[[nodiscard]] std::uint64_t check_short_shape(Blocks const& blocks, std::size_t place, FencedBytes const& target,
+                                              FencedBytes const& source) noexcept {
+    std::uint64_t checks = 0;
+    ShortShape const shape = short_shape_at(place);
+    for (std::size_t count = 0; count <= shape.most; ++count) {
+        std::size_t const size = count * shape.element;
+        for (std::size_t const to_offset : kDoorOffsets) {
+            for (std::size_t const from_offset : kDoorOffsets) {
+                Runs const runs{.target = blocks.first + kGuard + to_offset,
+                                .source = blocks.second + kGuard + from_offset};
+                set_guards(runs.target, size);
+                check_short_bytes(runs, size, to_offset, from_offset, [runs, place, size]() noexcept {
+                    poison_guards(runs.target, size);
+                    poison_guards(runs.source, size);
+                    copy_short_count(runs, place, size);
+                    unpoison_guards(runs.source, size);
+                    unpoison_guards(runs.target, size);
+                });
+                check_guards("copy of a short run", runs.target, size, to_offset, from_offset);
+                ++checks;
+            }
+        }
+        for (bool const is_target_end : ::foundation::core::FixedArray<bool, 2>{false, true}) {
+            for (bool const is_source_end : ::foundation::core::FixedArray<bool, 2>{false, true}) {
+                Runs const runs{.target = is_target_end ? target.end - size : target.first,
+                                .source = is_source_end ? source.end - size : source.first};
+                check_short_bytes(runs, size, is_target_end, is_source_end,
+                                  [runs, place, size]() noexcept { copy_short_count(runs, place, size); });
+                ++checks;
+            }
+        }
+    }
+    return checks;
+}
+
+[[nodiscard]] std::uint64_t check_short_runs(Blocks const& blocks) noexcept {
+    for (std::size_t at = 0; at < kBlockBytes; ++at)
+        blocks.second[at] = pattern_at(at);
+    std::uint64_t checks = 0;
+    with_fenced_bytes([&blocks, &checks](FencedBytes const& target) noexcept {
+        with_fenced_bytes([&blocks, &target, &checks](FencedBytes const& source) noexcept {
+            write_pattern(source);
+            for (std::size_t place = 0; place < kShortShapes.size(); ++place)
+                checks += check_short_shape(blocks, place, target, source);
+        });
+    });
+    return checks;
+}
+
 // The blocks of the phases, which each run of a program uses one time.
 [[nodiscard]] Blocks blocks_of_program() noexcept {
     alignas(kPage) static constinit unsigned char first[kBlockBytes]{};
@@ -974,7 +1073,7 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
         case MemoryPhase::fence:
             return run_fences<ApartForms>();
         case MemoryPhase::doors:
-            return check_constant_counts(blocks_of_program());
+            return check_constant_counts(blocks_of_program()) + check_short_runs(blocks_of_program());
         case MemoryPhase::move:
         case MemoryPhase::compare:
         default:

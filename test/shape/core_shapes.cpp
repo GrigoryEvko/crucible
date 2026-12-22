@@ -1828,6 +1828,13 @@ using ::foundation::core::foreign_first;
                                                                      from.size());
 }
 
+// A copy of a short run is one test for each power of two in the count and one
+// move for each element, with no call and no loop.
+[[gnu::used]] void memory_copy_short(fixy::View<std::uint32_t> to, fixy::View<std::uint32_t const> from) noexcept {
+    ::foundation::os::copy_short<7, ::foundation::os::RunRelation::apart>(foreign_first(to), foreign_first(from),
+                                                                          from.size());
+}
+
 [[gnu::used]] bool memory_equal_fixed(fixy::View<std::uint64_t const, 4> left,
                                       fixy::View<std::uint64_t const, 4> right) noexcept {
     return ::foundation::os::equal_fixed<32>(foreign_first(left), foreign_first(right));
@@ -3366,6 +3373,33 @@ typedef std::uint16_t RawStoredWord __attribute__((aligned(1), may_alias));
 
 [[gnu::used]] void memory_copy_run_raw(RawHeap to, RawWindow from) noexcept {
     std::memcpy(to.first, from.first, from.count * sizeof(std::uint32_t));
+}
+
+// One word, by one load and one store.  GCC joins no volatile access with its
+// neighbors, so the moves of a run stay apart.
+[[gnu::always_inline]] inline void move_word_raw(std::uint32_t volatile& to,
+                                                 std::uint32_t const volatile& from) noexcept {
+    std::uint32_t const word = from;
+    to = word;
+}
+
+[[gnu::used]] void memory_copy_short_raw(RawHeap to, RawWindow from) noexcept {
+    std::size_t const bytes = from.count * sizeof(std::uint32_t);
+    if ((bytes & 16) != 0) {
+        move_word_raw(to.first[0], from.first[0]);
+        move_word_raw(to.first[1], from.first[1]);
+        move_word_raw(to.first[2], from.first[2]);
+        move_word_raw(to.first[3], from.first[3]);
+    }
+    if ((bytes & 8) != 0) {
+        std::size_t const at = (bytes & ~std::size_t{15}) / 4;
+        move_word_raw(to.first[at], from.first[at]);
+        move_word_raw(to.first[at + 1], from.first[at + 1]);
+    }
+    if ((bytes & 4) != 0) {
+        std::size_t const at = (bytes & ~std::size_t{7}) / 4;
+        move_word_raw(to.first[at], from.first[at]);
+    }
 }
 
 [[gnu::used]] bool memory_equal_fixed_raw(RawFourWords const& left, RawFourWords const& right) noexcept {

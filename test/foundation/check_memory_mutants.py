@@ -48,7 +48,8 @@ Kinds of defect
       * An overlap that runs in the wrong direction: the long copy
       * A store before the last load of an overlap: the copy of four chunks
       * A store that the form drops: the stream loop, the copy down, the long
-        fill and the copy of a constant count
+        fill, the copy of a constant count and a short run of words
+      * A unit that is longer than its run: a short run of small elements
       * A word that a compare drops: the equal compare of a constant count
       * A loop that starts one chunk late: the copy up and the long fill
       * A masked access of one byte past the range: the fill and the compare
@@ -186,6 +187,20 @@ MUTANTS = (
         "x86-64-v3",
         "        if constexpr (Bytes % width != 0) {\n            difference |=",
         "        if constexpr (Bytes > kEqualConstantBytes) {\n            difference |=",
+    ),
+    Mutant(
+        "a short run of words drops its last word",
+        "doors apart",
+        "x86-64",
+        "    if constexpr (Part > 1 && Least % Part != 0) copy_parts_",
+        "    if constexpr (Part > 2 && Least % Part != 0) copy_parts_",
+    ),
+    Mutant(
+        "a short run of small elements takes units that are longer than the run",
+        "doors apart",
+        "x86-64-v3",
+        "        if (size >= Width) {\n            copy_two_<Width>(to, from, size);\n",
+        "        if (size >= Width / 2) {\n            copy_two_<Width>(to, from, size);\n",
     ),
     Mutant(
         "the copy down drops the first store of its block",
