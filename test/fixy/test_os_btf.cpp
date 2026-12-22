@@ -418,6 +418,26 @@ void test_compares_layouts() {
     ::fixy::check::pass(kTest, "  test_compares_layouts: PASSED\n");
 }
 
+// The records describe a class by its layout and an integer by its size and
+// its sign, also through an alias and a qualifier.  The integer of the records
+// is a signed one of 4 bytes.
+void test_describes_types() {
+    Ids ids{};
+    Blob const blob = full_records(ids).bytes();
+    btf::TypeRecords const records = records_of(blob.view());
+    CRUCIBLE_TEST_ASSERT(kTest, btf::describes_type<Pair>(records, btf::TypeId{ids.pair}));
+    CRUCIBLE_TEST_ASSERT(kTest, btf::describes_type<Pair>(records, btf::TypeId{ids.alias}));
+    CRUCIBLE_TEST_ASSERT(kTest, btf::describes_type<Pair>(records, btf::TypeId{ids.constant}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<Swapped>(records, btf::TypeId{ids.constant}));
+    CRUCIBLE_TEST_ASSERT(kTest, btf::describes_type<std::int32_t>(records, btf::TypeId{ids.integer}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<std::uint32_t>(records, btf::TypeId{ids.integer}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<std::int64_t>(records, btf::TypeId{ids.integer}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<std::int32_t>(records, btf::TypeId{ids.pointer}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<std::int32_t>(records, btf::TypeId{ids.pair}));
+    CRUCIBLE_TEST_ASSERT(kTest, !btf::describes_type<std::int32_t>(records, btf::TypeId{0}));
+    ::fixy::check::pass(kTest, "  test_describes_types: PASSED\n");
+}
+
 // The corrections of a load change the words of one record and no other
 // byte, and a correction that does not fit changes no byte.
 void test_corrects_a_section_and_a_variable() {
@@ -471,6 +491,7 @@ int main() {
     test_follows_chains_and_sizes();
     test_refuses_each_broken_rule();
     test_compares_layouts();
+    test_describes_types();
     test_reads_damaged_records();
     ::fixy::check::pass(kTest, "test_os_btf: all PASSED\n");
     return 0;

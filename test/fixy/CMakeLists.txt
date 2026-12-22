@@ -9415,6 +9415,18 @@ fixy_neg_compile_test(neg_os_bpf_lookup_with_a_key_of_another_type
 fixy_neg_compile_test(neg_os_bpf_update_of_a_map_of_bytes
   "no matching function for call"
   "deduced conflicting types for parameter .const Key. ..fixy::bpf::UntypedEntry. and .uint32_t.")
+# The typed borrow of a map of bytes: the refusal of each part whose type
+# records differ from the C++ types, and an update and a lookup through a
+# borrow of a map of the kernel.  The refusals need no capability.
+fixy_test(test_os_bpf_typed_map)
+set_property(TEST test_os_bpf_typed_map APPEND PROPERTY LABELS bpf)
+set_property(TEST test_os_bpf_typed_map PROPERTY SKIP_RETURN_CODE 77)
+fixy_neg_compile_test(neg_os_bpf_typed_ref_of_a_bool
+  "no matching function for call"
+  "required for the satisfaction of .MapEntry<Value>. .with Value = bool.")
+fixy_neg_compile_test(neg_os_bpf_typed_ref_of_a_temporary_map
+  "use of deleted function"
+  "the borrow of a temporary map dangles at the end of the full expression")
 
 # The perf event mint and the identity reads.  The first fixture is a
 # context without Block, and the second a context without IO: the row of

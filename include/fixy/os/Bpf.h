@@ -456,18 +456,33 @@ public:
     [[nodiscard]] ::foundation::core::ByteCount key_bytes() const noexcept { return key_bytes_; }
     [[nodiscard]] ::foundation::core::ByteCount value_bytes() const noexcept { return value_bytes_; }
 
+    // The types of the key and of the value in the type records of the make, or
+    // void for a map whose make named no types.  mint_typed_bpf_map_ref of
+    // fixy/os/BpfTypedMap.h compares them with two C++ types.
+    [[nodiscard]] ::fixy::btf::TypeId key_type() const noexcept { return key_type_; }
+    [[nodiscard]] ::fixy::btf::TypeId value_type() const noexcept { return value_type_; }
+
 private:
     template <class Kind, ::fixy::os::RightSet Rights>
     friend struct MakeDoor_;
 
     // The map of handle, whose make had the shape shape.
     UntypedMap(UntypedMapHandle handle, UntypedMapShape const& shape) noexcept
-        : handle_{std::move(handle)}, type_{shape.type}, key_bytes_{shape.key_bytes}, value_bytes_{shape.value_bytes} {}
+        : handle_{std::move(handle)},
+          type_{shape.type},
+          key_bytes_{shape.key_bytes},
+          value_bytes_{shape.value_bytes},
+          key_type_{shape.types.match([](MapTypeIds const& types) noexcept { return types.key; },
+                                      []() noexcept { return ::fixy::btf::TypeId{0}; })},
+          value_type_{shape.types.match([](MapTypeIds const& types) noexcept { return types.value; },
+                                        []() noexcept { return ::fixy::btf::TypeId{0}; })} {}
 
     UntypedMapHandle handle_{};
     UntypedMapType type_ = UntypedMapType::array;
     ::foundation::core::ByteCount key_bytes_{0};
     ::foundation::core::ByteCount value_bytes_{0};
+    ::fixy::btf::TypeId key_type_{0};
+    ::fixy::btf::TypeId value_type_{0};
 };
 
 // One instruction of a program, as the kernel reads it: the opcode, the

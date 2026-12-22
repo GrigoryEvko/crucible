@@ -8,6 +8,9 @@
 //       or no value when the two have one layout: a struct or a union of
 //       the size of Mirror, with the members of Mirror in order, each of the
 //       same name, byte offset and byte size, and no bit field
+//   describes_type<T>(records, id)
+//       true when the type of id, without its aliases and qualifiers, is the
+//       class T by its layout, or an integer of the size and the sign of T
 //
 // A C struct of a BPF program names its padding _pad, and a mirror names it
 // pad or _pad, so each name compares without one leading underscore on each
@@ -108,6 +111,29 @@ template <class Mirror>
     }
     if (index != owner.record_count) return differ(LayoutPart::member_count, index);
     return ::foundation::core::none;
+}
+
+// A C++ type that the type records can describe: a class with a layout, or an
+// integer.  A bool is no such type, because the records give it as an integer
+// of one byte that can hold each value.
+template <class T>
+concept DescribedType = std::meta::is_class_type(^^T) || (std::meta::is_integral_type(^^T) && !__is_same(T, bool));
+
+// True when the type of id in records describes T.  The compare goes through
+// each alias and qualifier of the type, such as __u32 and const.  Complexity:
+// the one of find_layout_difference, and linear in the chain of the aliases.
+template <DescribedType T>
+[[nodiscard]] bool describes_type(TypeRecords const& records, TypeId id) noexcept {
+    CRUCIBLE_LET_ELSE(plain, records.skip_qualifiers(id), false);
+    if constexpr (std::meta::is_class_type(^^T)) {
+        return find_layout_difference<T>(records, plain).is_none();
+    } else {
+        // The sign of an integer is the bit 24 of its encoding word.
+        CRUCIBLE_LET_ELSE(type, records.type(plain), false);
+        CRUCIBLE_LET_ELSE(encoding, records.integer_encoding(type), false);
+        bool const is_signed = ((encoding >> 24U) & 1U) != 0;
+        return type.size_or_type == sizeof(T) && is_signed == std::meta::is_signed_type(^^T);
+    }
 }
 
 }  // namespace fixy::btf
