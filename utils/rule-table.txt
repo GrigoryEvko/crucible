@@ -902,6 +902,9 @@ witness <fixy/concurrent/HugePageBroker.h> deleted | foundation::alloc::SpanFeed
 # A proof that the kernel admits a flag comes only from its mint, after the
 # judge of the row of the flag.
 witness <foundation/os/FlagAdmitted.h> private | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan> | foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>{}
+# The proof of a store fence comes only from the end of a StreamBatch, which
+# runs the fence.
+witness <foundation/core/MemoryRuns.h> private | foundation::os::StoresFenced | foundation::os::StoresFenced{}
 # The key of a system call has a private constructor.  Its friends are the
 # grant of fixy/os/GrantKey.h and the key sources of the foundation door files.
 witness <foundation/os/Syscall.h> private | foundation::os::SyscallKey<foundation::os::Syscall::getpid> | foundation::os::SyscallKey<foundation::os::Syscall::getpid>{}

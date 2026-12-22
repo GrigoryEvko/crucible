@@ -62,6 +62,7 @@
 // base.  The file includes no system header.
 
 #include <foundation/StartOrder.h>
+#include <foundation/core/MemoryBodies.h>
 #include <foundation/core/MemoryForms.h>
 #include <foundation/os/StreamStart.h>
 
@@ -154,18 +155,100 @@ namespace {
 #endif
 }
 
-// The alignment of each symbol with a body: the next power of two that is not
-// less than its size at each level.  The symbol then stands whole in one page of
+// The alignment of each symbol with a body: a power of two that is not less
+// than its size at each level.  The symbol then stands whole in one page of
 // code at each link order (test/shape/check_symbol_places.py).  A core fetches a
 // path that runs over the end of a page slower, so without the alignment the
 // code that links before a symbol sets the cost of a short call: a compare of 16
 // bytes takes 2.2 ns inside a page and 2.6 ns over its end.  In the lean build
-// memmove is a second name of memcpy, so it stands where memcpy stands.
+// memmove is a second name of memcpy, so it stands where memcpy stands.  A copy
+// that knows the class of its stores holds one loop less than memcpy, so half
+// the alignment is sufficient for it.
 constexpr std::size_t kCopyAlignment = 2048;
+constexpr std::size_t kKnownStoreCopyAlignment = 1024;
 constexpr std::size_t kFillAlignment = 1024;
 constexpr std::size_t kCompareAlignment = 2048;
 
+// The checks of a copy of two ranges apart, as memcpy makes them.
+[[gnu::always_inline]] inline void check_apart_(unsigned char* to, unsigned char const* from,
+                                                std::size_t size) noexcept {
+    if constexpr (kMemoryProfile.checks_overlap) {
+        if (overlaps_(to, from, size)) [[unlikely]]
+            refuse_overlap_(to, from, size);
+    }
+    check_read_range_(from, size);
+    check_write_range_(to, size);
+}
+
 }  // namespace
+
+// The bodies of the typed entries (foundation/core/MemoryBodies.h).  Each one
+// makes the checks of the symbol that it stands for, and it has an alignment as
+// that symbol has.
+
+[[gnu::aligned(kCopyAlignment)]] void copy_apart_by_fact_out_(unsigned char* to, unsigned char const* from,
+                                                              std::size_t size) noexcept {
+    check_apart_(to, from, size);
+    copy_apart_bytes_<StoreClass::by_start_fact>(to, from, size);
+}
+
+[[gnu::aligned(kKnownStoreCopyAlignment)]] void
+copy_apart_through_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    check_apart_(to, from, size);
+    copy_apart_bytes_<StoreClass::through_caches>(to, from, size);
+}
+
+[[gnu::aligned(kKnownStoreCopyAlignment)]] void
+copy_apart_past_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    check_apart_(to, from, size);
+    copy_apart_bytes_<StoreClass::past_caches>(to, from, size);
+}
+
+[[gnu::aligned(kKnownStoreCopyAlignment)]] void copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from,
+                                                                         std::size_t size) noexcept {
+    check_apart_(to, from, size);
+    if (size > 8 * kMemoryChunkBytes) {
+        copy_up_<LoopStores::past_caches_unfenced>(to, from, size);
+    } else {
+        copy_apart_bytes_<StoreClass::through_caches>(to, from, size);
+    }
+}
+
+[[gnu::aligned(kCopyAlignment)]] void move_bytes_out_(unsigned char* to, unsigned char const* from,
+                                                      std::size_t size) noexcept {
+    check_read_range_(from, size);
+    check_write_range_(to, size);
+    copy_bytes_(to, from, size);
+}
+
+[[gnu::aligned(kFillAlignment)]] void fill_bytes_out_(unsigned char* to, unsigned char value,
+                                                      std::size_t size) noexcept {
+    check_write_range_(to, size);
+    fill_bytes_(to, value, size);
+}
+
+[[gnu::aligned(kFillAlignment)]] void fill_past_caches_out_(unsigned char* to, unsigned char value,
+                                                            std::size_t size) noexcept {
+    check_write_range_(to, size);
+    fill_bytes_<StoreClass::past_caches>(to, value, size);
+}
+
+[[gnu::aligned(kFillAlignment)]] void fill_unfenced_out_(unsigned char* to, unsigned char value,
+                                                         std::size_t size) noexcept {
+    check_write_range_(to, size);
+    if (size > 8 * kMemoryChunkBytes) {
+        fill_long_<LoopStores::past_caches_unfenced>(to, spread_chunk_(value), size);
+    } else {
+        fill_bytes_(to, value, size);
+    }
+}
+
+[[gnu::aligned(kCompareAlignment)]] int compare_bytes_out_(unsigned char const* left, unsigned char const* right,
+                                                           std::size_t size) noexcept {
+    check_read_range_(left, size);
+    check_read_range_(right, size);
+    return compare_bytes_(left, right, size);
+}
 
 }  // namespace foundation::os::detail
 

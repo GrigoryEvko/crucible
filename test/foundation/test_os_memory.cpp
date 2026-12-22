@@ -1,13 +1,17 @@
 // Runs one phase of the differential harness of the memory forms
 // (memory_harness.h) on the forms of foundation/core/MemoryForms.h at the level
-// of this program, or on the C symbols of src/foundation/os/Memory.cpp.
+// of this program, on the typed entries of foundation/core/MemoryRuns.h, or on
+// the C symbols of src/foundation/os/Memory.cpp.
 //
 //   test_os_memory_LEVEL PHASE FORMS SCOPE
 //
 //   PHASE   copy, move, fill, compare, fence or doors
-//   FORMS   level, the forms of the level of the program, or symbols, the C
-//           symbols memcpy, memmove, memset and memcmp, which run the forms of
-//           the level of the build
+//   FORMS   level, the forms of the level of the program.  apart, its copies
+//           of two ranges apart, its fills past the caches and its forms of a
+//           constant count, with the phases copy, fill, fence and doors.
+//           entries, the typed entries, and symbols, the C symbols memcpy,
+//           memmove, memset and memcmp, which both run the forms of the level
+//           of the build
 //   SCOPE   split, the scope of each run of the suite, or whole, the scope of
 //           the nightly
 //
@@ -32,6 +36,14 @@ using ::foundation::core::TextView;
 using ::memory_harness::MemoryPhase;
 using ::memory_harness::MemoryScope;
 
+// The forms that a run checks.
+enum class FormsUnderTest : std::uint8_t {
+    level,
+    apart,
+    entries,
+    symbols,
+};
+
 // One word of an argument and the value that it names.
 template <typename Value>
 struct NamedValue final {
@@ -43,19 +55,22 @@ constexpr ::foundation::core::FixedArray<NamedValue<MemoryPhase>, 6> kPhases{
     NamedValue<MemoryPhase>{"copy", MemoryPhase::copy},   NamedValue<MemoryPhase>{"move", MemoryPhase::move},
     NamedValue<MemoryPhase>{"fill", MemoryPhase::fill},   NamedValue<MemoryPhase>{"compare", MemoryPhase::compare},
     NamedValue<MemoryPhase>{"fence", MemoryPhase::fence}, NamedValue<MemoryPhase>{"doors", MemoryPhase::doors}};
-constexpr ::foundation::core::FixedArray<NamedValue<bool>, 2> kUsesSymbols{NamedValue<bool>{"level", false},
-                                                                           NamedValue<bool>{"symbols", true}};
+constexpr ::foundation::core::FixedArray<NamedValue<FormsUnderTest>, 4> kForms{
+    NamedValue<FormsUnderTest>{"level", FormsUnderTest::level},
+    NamedValue<FormsUnderTest>{"apart", FormsUnderTest::apart},
+    NamedValue<FormsUnderTest>{"entries", FormsUnderTest::entries},
+    NamedValue<FormsUnderTest>{"symbols", FormsUnderTest::symbols}};
 constexpr ::foundation::core::FixedArray<NamedValue<MemoryScope>, 2> kScopes{
     NamedValue<MemoryScope>{"split", MemoryScope::split}, NamedValue<MemoryScope>{"whole", MemoryScope::whole}};
 
-// The value of the word of an argument, or the end of the process for an
+// The entry of the word of an argument, or the end of the process for an
 // argument that is missing or that the list does not hold.
 template <typename Value, std::size_t Count>
-[[nodiscard]] Value value_of(std::size_t argument,
-                             ::foundation::core::FixedArray<NamedValue<Value>, Count> const& known) {
+[[nodiscard]] NamedValue<Value> entry_of(std::size_t argument,
+                                         ::foundation::core::FixedArray<NamedValue<Value>, Count> const& known) {
     for (::foundation::core::CText const word : ::fixy::os::args().get(argument)) {
         for (NamedValue<Value> const& entry : known) {
-            if (word.view() == entry.word) return entry.value;
+            if (word.view() == entry.word) return entry;
         }
         ::foundation::core::fatal("test_os_memory: the argument {} is \"{}\" and no word of its list", argument,
                                   word.view());
@@ -63,15 +78,29 @@ template <typename Value, std::size_t Count>
     ::foundation::core::fatal("test_os_memory: the argument {} is missing", argument);
 }
 
+[[nodiscard]] std::uint64_t run_forms(FormsUnderTest forms, MemoryPhase phase, MemoryScope scope) {
+    switch (forms) {
+        case FormsUnderTest::level:
+            return memory_harness::run_phase<memory_harness::LevelForms>(phase, scope);
+        case FormsUnderTest::apart:
+            return memory_harness::run_apart_phase(phase, scope);
+        case FormsUnderTest::entries:
+            return memory_harness::run_phase<memory_harness::EntryForms>(phase, scope);
+        case FormsUnderTest::symbols:
+            return memory_harness::run_phase<memory_harness::SymbolForms>(phase, scope);
+        default:
+            ::foundation::core::fatal("test_os_memory: the forms are no value of FormsUnderTest");
+    }
+}
+
 }  // namespace
 
 int main() {
-    MemoryPhase const phase = value_of(1, kPhases);
-    bool const uses_symbols = value_of(2, kUsesSymbols);
-    MemoryScope const scope = value_of(3, kScopes);
-    std::uint64_t const checks = uses_symbols ? memory_harness::run_phase<memory_harness::SymbolForms>(phase, scope)
-                                              : memory_harness::run_phase<memory_harness::LevelForms>(phase, scope);
-    ::foundation::core::report(::foundation::core::Sink::Out, "test_os_memory: {} checks of the {} passed\n", checks,
-                               uses_symbols ? TextView{"C symbols"} : TextView{"forms of the level"});
+    MemoryPhase const phase = entry_of(1, kPhases).value;
+    NamedValue<FormsUnderTest> const forms = entry_of(2, kForms);
+    MemoryScope const scope = entry_of(3, kScopes).value;
+    std::uint64_t const checks = run_forms(forms.value, phase, scope);
+    ::foundation::core::report(::foundation::core::Sink::Out, "test_os_memory: {} checks of the forms \"{}\" passed\n",
+                               checks, forms.word);
     return checks == 0 ? 1 : 0;
 }

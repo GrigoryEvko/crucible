@@ -26,6 +26,12 @@
 //            and a compare over Views, a refusal of two counts, and a run of
 //            stores of lines past the caches (PastCacheStores)
 //
+// The phases run on the forms of the level (LevelForms), on the copies of two
+// ranges apart and the fills past the caches (ApartForms), on the typed
+// entries of foundation/core/MemoryRuns.h (EntryForms) and on the C symbols
+// (SymbolForms).  The phase doors of ApartForms checks the copy and the equal
+// compare of each constant count.
+//
 // Each check reads each byte of the target and kGuard bytes on each side of
 // it.  Under AddressSanitizer the guards of each range are poisoned, so a
 // form that reads one byte outside a range ends the process too.
@@ -49,6 +55,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/MemoryForms.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
@@ -326,43 +333,106 @@ void check_door_mismatch(DoorBlock& target, DoorBlock const& source) noexcept {
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[memory-forms-harness]: the forms take raw addresses, and the harness poisons the guards beside each range and puts ranges beside a page with no access.  The base has no View of writable bytes over mapped pages, so the region can go when it has one")
 
+// The starts of the two runs of a call of a form: the target and the source of a
+// copy or a move, or the left and the right run of a compare.
+struct Runs final {
+    unsigned char* target = nullptr;
+    unsigned char const* source = nullptr;
+};
+
 // The forms of the level of the unit.  Only the phases read takes_threshold,
 // and the property program runs no phase.
-struct LevelForms final {
-    static void copy(unsigned char* to, unsigned char const* from, std::size_t size, std::size_t stream) noexcept {
-        forms::copy_bytes_(to, from, size, stream);
+struct LevelForms {
+    static void copy(Runs runs, std::size_t size, std::size_t stream) noexcept {
+        forms::copy_bytes_(runs.target, runs.source, size, stream);
     }
-    static void move(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
-        forms::copy_bytes_(to, from, size, kNoStream);
+    static void move(Runs runs, std::size_t size) noexcept {
+        forms::copy_bytes_(runs.target, runs.source, size, kNoStream);
     }
-    static void fill(unsigned char* to, unsigned char value, std::size_t size) noexcept {
-        forms::fill_bytes_(to, value, size);
+    static void fill(unsigned char* target, unsigned char value, std::size_t size) noexcept {
+        forms::fill_bytes_(target, value, size);
     }
-    [[nodiscard]] static int compare(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
-        return forms::compare_bytes_(left, right, size);
+    [[nodiscard]] static int compare(Runs runs, std::size_t size) noexcept {
+        return forms::compare_bytes_(runs.target, runs.source, size);
     }
     [[maybe_unused]] static constexpr bool takes_threshold = true;
+    [[maybe_unused]] static constexpr std::size_t first_copy = 0;
+};
+
+// The copies of two ranges apart and the fills past the caches, at the level
+// of the unit.  The largest threshold stands for the stores through the
+// caches, the threshold 0 for the stores past them, and each other one for the
+// start fact.  A copy of at most eight chunks has the classes of LevelForms, so
+// the copy phase starts after them.  The move and the compare are those of
+// LevelForms.
+struct ApartForms final : LevelForms {
+    static void copy(Runs runs, std::size_t size, std::size_t stream) noexcept {
+        using ::foundation::os::StoreClass;
+        if (stream == kNoStream) {
+            forms::copy_apart_bytes_<StoreClass::through_caches>(runs.target, runs.source, size);
+        } else if (stream == 0) {
+            forms::copy_apart_bytes_<StoreClass::past_caches>(runs.target, runs.source, size);
+        } else {
+            forms::copy_apart_bytes_<StoreClass::by_start_fact>(runs.target, runs.source, size, stream);
+        }
+    }
+    static void fill(unsigned char* target, unsigned char value, std::size_t size) noexcept {
+        forms::fill_bytes_<::foundation::os::StoreClass::past_caches>(target, value, size);
+    }
+    [[maybe_unused]] static constexpr std::size_t first_copy = 8 * kChunkBytes + 1;
+};
+
+// The typed entries of foundation/core/MemoryRuns.h, whose bodies run the
+// forms of the level of the build.  A threshold picks the class of the stores
+// as for ApartForms, and the start fact of the process stands for each one that
+// is neither 0 nor the largest.  A fill of 0x5A stores past the caches.
+struct EntryForms final {
+    static void copy(Runs runs, std::size_t size, std::size_t stream) noexcept {
+        using ::foundation::os::RunRelation;
+        using ::foundation::os::StoreClass;
+        if (stream == kNoStream) {
+            ::foundation::os::copy_run<RunRelation::apart, StoreClass::through_caches>(runs.target, runs.source, size);
+        } else if (stream == 0) {
+            ::foundation::os::copy_run<RunRelation::apart, StoreClass::past_caches>(runs.target, runs.source, size);
+        } else {
+            ::foundation::os::copy_run<RunRelation::apart>(runs.target, runs.source, size);
+        }
+    }
+    static void move(Runs runs, std::size_t size) noexcept {
+        ::foundation::os::copy_run<::foundation::os::RunRelation::may_overlap>(runs.target, runs.source, size);
+    }
+    static void fill(unsigned char* target, unsigned char value, std::size_t size) noexcept {
+        if (value == 0x5A) {
+            ::foundation::os::fill_run<::foundation::os::StoreClass::past_caches>(target, value, size);
+        } else {
+            ::foundation::os::fill_run(target, value, size);
+        }
+    }
+    [[nodiscard]] static int compare(Runs runs, std::size_t size) noexcept {
+        return ::foundation::os::compare_run<unsigned char>(runs.target, runs.source, size);
+    }
+    [[maybe_unused]] static constexpr bool takes_threshold = true;
+    [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
 
 // The C symbols of the program, through calls that the optimizer cannot read
 // (src/foundation/os/Memory.cpp).  They read the stream threshold of the
 // start fact, so the harness gives them no other one.
 struct SymbolForms final {
-    [[gnu::noipa]] static void copy(unsigned char* to, unsigned char const* from, std::size_t size,
-                                    std::size_t) noexcept {
-        __builtin_memcpy(to, from, size);
+    [[gnu::noipa]] static void copy(Runs runs, std::size_t size, std::size_t) noexcept {
+        __builtin_memcpy(runs.target, runs.source, size);
     }
-    [[gnu::noipa]] static void move(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
-        __builtin_memmove(to, from, size);
+    [[gnu::noipa]] static void move(Runs runs, std::size_t size) noexcept {
+        __builtin_memmove(runs.target, runs.source, size);
     }
-    [[gnu::noipa]] static void fill(unsigned char* to, unsigned char value, std::size_t size) noexcept {
-        __builtin_memset(to, value, size);
+    [[gnu::noipa]] static void fill(unsigned char* target, unsigned char value, std::size_t size) noexcept {
+        __builtin_memset(target, value, size);
     }
-    [[nodiscard, gnu::noipa]] static int compare(unsigned char const* left, unsigned char const* right,
-                                                 std::size_t size) noexcept {
-        return __builtin_memcmp(left, right, size);
+    [[nodiscard, gnu::noipa]] static int compare(Runs runs, std::size_t size) noexcept {
+        return __builtin_memcmp(runs.target, runs.source, size);
     }
     [[maybe_unused]] static constexpr bool takes_threshold = false;
+    [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
 
 // The blocks of the harness, each at the start of a page.
@@ -413,7 +483,7 @@ template <class Forms>
     set_guards(to, size);
     poison_guards(to, size);
     poison_guards(from, size);
-    Forms::copy(to, from, size, stream);
+    Forms::copy(Runs{.target = to, .source = from}, size, stream);
     unpoison_guards(from, size);
     unpoison_guards(to, size);
     check_guards("copy", to, size, to_offset, from_offset);
@@ -441,7 +511,8 @@ template <class Forms>
     for (std::size_t const stream : streams) {
         if (!Forms::takes_threshold && stream != kNoStream) continue;
         std::size_t const eight_chunks = 8 * kChunkBytes + 1;
-        std::size_t const first_size = stream == kNoStream ? 0 : (stream > eight_chunks ? stream : eight_chunks);
+        std::size_t const first_size =
+            stream == kNoStream ? Forms::first_copy : (stream > eight_chunks ? stream : eight_chunks);
         for (std::size_t size = first_size; size <= bounds.pairs_to; ++size) {
             for (std::size_t to_offset = 0; to_offset < kAlignments; ++to_offset) {
                 for (std::size_t from_offset = 0; from_offset < kAlignments; ++from_offset) {
@@ -479,7 +550,7 @@ template <class Forms>
     }
     ::foundation::os::poison_bytes(block + low, kGuard);
     ::foundation::os::poison_bytes(block + high - kGuard, kGuard);
-    Forms::move(block + to_first, block + from_first, size);
+    Forms::move(Runs{.target = block + to_first, .source = block + from_first}, size);
     ::foundation::os::unpoison_bytes(block + low, kGuard);
     ::foundation::os::unpoison_bytes(block + high - kGuard, kGuard);
     for (std::size_t at = low; at < high; ++at) {
@@ -569,7 +640,7 @@ struct ComparePair final {
 
 template <class Forms>
 void expect_order(ComparePair const& pair, int expected, std::size_t at) noexcept {
-    if (Forms::compare(pair.left, pair.right, pair.size) != expected) {
+    if (Forms::compare(Runs{.target = pair.left, .source = pair.right}, pair.size) != expected) {
         refuse("compare", pair.size, pair.left_offset, pair.right_offset, at);
     }
 }
@@ -602,6 +673,20 @@ template <class Forms>
     pair.right[at] = kept;
 }
 
+// Writes the pattern into both ranges of a pair, and a byte that differs beside
+// each end of the two ranges.
+[[gnu::no_sanitize_thread]] void write_equal_pair(ComparePair const& pair) noexcept {
+    for (std::size_t at = 0; at < pair.size; ++at) {
+        unsigned char const value = pattern_at(at);
+        pair.left[at] = value;
+        pair.right[at] = value;
+    }
+    *(pair.left - 1) = 0x00;
+    *(pair.right - 1) = 0xFF;
+    pair.left[pair.size] = 0x00;
+    pair.right[pair.size] = 0xFF;
+}
+
 // Compares two equal ranges, then runs the body on the pair, whose guards
 // stay poisoned.
 template <class Forms, class Body>
@@ -612,15 +697,7 @@ template <class Forms, class Body>
                            .size = size,
                            .left_offset = left_offset,
                            .right_offset = right_offset};
-    for (std::size_t at = 0; at < size; ++at) {
-        unsigned char const value = pattern_at(at);
-        pair.left[at] = value;
-        pair.right[at] = value;
-    }
-    *(pair.left - 1) = 0x00;
-    *(pair.right - 1) = 0xFF;
-    pair.left[size] = 0x00;
-    pair.right[size] = 0xFF;
+    write_equal_pair(pair);
     poison_guards(pair.left, size);
     poison_guards(pair.right, size);
     expect_order<Forms>(pair, 0, size);
@@ -697,20 +774,20 @@ void check_fences(FencedBytes const& target, FencedBytes const& source, std::siz
     for (bool const is_target_end : sides) {
         unsigned char* const to = is_target_end ? target.end - size : target.first;
         for (bool const is_source_end : sides) {
-            unsigned char const* const from = is_source_end ? source.end - size : source.first;
+            Runs const runs{.target = to, .source = is_source_end ? source.end - size : source.first};
             for (std::size_t const stream : streams) {
                 if (!Forms::takes_threshold && stream != kNoStream) continue;
                 Forms::fill(to, kGuardByte, size);
-                Forms::copy(to, from, size, stream);
-                if (Forms::compare(to, from, size) != 0) {
+                Forms::copy(runs, size, stream);
+                if (Forms::compare(runs, size) != 0) {
                     refuse("copy beside a page with no access", size, is_target_end, is_source_end, 0);
                 }
             }
         }
         if (size >= 1) {
             unsigned char* const beside = is_target_end ? to - 1 : to + 1;
-            Forms::move(to, beside, size);
-            Forms::move(beside, to, size);
+            Forms::move(Runs{.target = to, .source = beside}, size);
+            Forms::move(Runs{.target = beside, .source = to}, size);
         }
     }
 }
@@ -754,14 +831,162 @@ template <class Forms>
     return checks;
 }
 
+// The constant counts: each count to 80, and the counts beside an edge of a
+// class at a chunk of 16, 32 or 64 bytes.
+inline constexpr std::size_t kEachConstantTo = 80;
+inline constexpr ::foundation::core::FixedArray<std::size_t, 13> kConstantEdges{96,  97,  127, 128, 129, 191, 192,
+                                                                                255, 256, 257, 384, 511, 512};
+
+inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.size();
+
+// The constant count at a place below kConstantCounts.
+[[nodiscard]] constexpr std::size_t constant_count_at(std::size_t place) noexcept {
+    if (place < kEachConstantTo) return place + 1;
+    return kConstantEdges.at(::foundation::core::Index<kConstantEdges.size()>::check(place - kEachConstantTo)
+                                 .expect("a place past the edges names no count"));
+}
+
+// The copy of size bytes through the form of that constant count.  A size of no
+// form copies nothing, which the check of the bytes refuses.  Only this function
+// and the next one hold a body for each count, so the loops of the check compile
+// one time.
+[[gnu::noinline]] void copy_constant_count(Runs runs, std::size_t size) noexcept {
+    auto const copy_when = [runs, size]<std::size_t Bytes>(std::integral_constant<std::size_t, Bytes>) noexcept {
+        if constexpr (Bytes <= 8 * kChunkBytes) {
+            if (size == Bytes) forms::copy_constant_<Bytes>(runs.target, runs.source);
+        }
+    };
+    [&copy_when]<std::size_t... Place>(std::index_sequence<Place...>) noexcept {
+        (copy_when(std::integral_constant<std::size_t, constant_count_at(Place)>{}), ...);
+    }(std::make_index_sequence<kConstantCounts>{});
+}
+
+// The equal compare of size bytes through the form of that constant count, or
+// false for a size of no form.
+[[nodiscard, gnu::noinline]] bool is_equal_constant_count(Runs runs, std::size_t size) noexcept {
+    auto const is_equal_when = [runs, size]<std::size_t Bytes>(std::integral_constant<std::size_t, Bytes>) noexcept {
+        if constexpr (Bytes <= forms::kEqualConstantBytes) {
+            return size == Bytes && forms::equal_constant_<Bytes>(runs.target, runs.source);
+        } else {
+            return false;
+        }
+    };
+    return [&is_equal_when]<std::size_t... Place>(std::index_sequence<Place...>) noexcept {
+        return (is_equal_when(std::integral_constant<std::size_t, constant_count_at(Place)>{}) || ...);
+    }(std::make_index_sequence<kConstantCounts>{});
+}
+
+// The copy of a constant count at each pair of kDoorOffsets, and by some shifts
+// in each direction.
+[[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_constant_copy(Blocks const& blocks,
+                                                                         std::size_t size) noexcept {
+    std::uint64_t checks = 0;
+    for (std::size_t const to_offset : kDoorOffsets) {
+        for (std::size_t const from_offset : kDoorOffsets) {
+            Runs const runs{.target = blocks.first + kGuard + to_offset,
+                            .source = blocks.second + kGuard + from_offset};
+            for (std::size_t at = 0; at < size; ++at)
+                runs.target[at] = static_cast<unsigned char>(runs.source[at] ^ 0xFFU);
+            set_guards(runs.target, size);
+            copy_constant_count(runs, size);
+            check_guards("copy of a constant count", runs.target, size, to_offset, from_offset);
+            for (std::size_t at = 0; at < size; ++at) {
+                if (runs.target[at] != runs.source[at])
+                    refuse("copy of a constant count", size, to_offset, from_offset, at);
+            }
+            ++checks;
+        }
+    }
+    ::foundation::core::FixedArray<std::size_t, 8> const shifts{0, 1, 3, 8, 16, 33, size / 2, size - 1};
+    std::size_t const end = 2 * (kGuard + size) + 64;
+    for (std::size_t const shift : shifts) {
+        for (bool const is_up : ::foundation::core::FixedArray<bool, 2>{false, true}) {
+            std::size_t const to_first = kGuard + (is_up ? 0 : shift);
+            std::size_t const from_first = kGuard + (is_up ? shift : 0);
+            for (std::size_t at = 0; at < end; ++at)
+                blocks.moving[at] = pattern_at(at);
+            copy_constant_count(Runs{.target = blocks.moving + to_first, .source = blocks.moving + from_first}, size);
+            for (std::size_t at = 0; at < end; ++at) {
+                bool const is_target = at >= to_first && at < to_first + size;
+                if (blocks.moving[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
+                    refuse("move of a constant count", size, to_first, from_first, at);
+                }
+            }
+            ++checks;
+        }
+    }
+    return checks;
+}
+
+// The equal compare of a constant count, of two ranges with no byte that differs
+// and with each one.
+[[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_constant_equal(Blocks const& blocks,
+                                                                          std::size_t size) noexcept {
+    std::uint64_t checks = 1;
+    ComparePair const pair{.left = blocks.first + kGuard + 1,
+                           .right = blocks.moving + kGuard + 3,
+                           .size = size,
+                           .left_offset = 1,
+                           .right_offset = 3};
+    Runs const runs{.target = pair.left, .source = pair.right};
+    write_equal_pair(pair);
+    if (!is_equal_constant_count(runs, size)) refuse("equal of a constant count", size, 1, 3, size);
+    for (std::size_t at = 0; at < size; ++at) {
+        for (unsigned char const bit : ::foundation::core::FixedArray<unsigned char, 2>{0x01, 0x80}) {
+            pair.right[at] = static_cast<unsigned char>(pair.right[at] ^ bit);
+            if (is_equal_constant_count(runs, size)) refuse("equal of a constant count", size, 1, 3, at);
+            pair.right[at] = static_cast<unsigned char>(pair.right[at] ^ bit);
+            ++checks;
+        }
+    }
+    return checks;
+}
+
+[[nodiscard]] std::uint64_t check_constant_counts(Blocks const& blocks) noexcept {
+    for (std::size_t at = 0; at < kBlockBytes; ++at)
+        blocks.second[at] = pattern_at(at);
+    std::uint64_t checks = 0;
+    for (std::size_t place = 0; place < kConstantCounts; ++place) {
+        std::size_t const size = constant_count_at(place);
+        if (size <= 8 * kChunkBytes) checks += check_constant_copy(blocks, size);
+        if (size <= forms::kEqualConstantBytes) checks += check_constant_equal(blocks, size);
+    }
+    return checks;
+}
+
+// The blocks of the phases, which each run of a program uses one time.
+[[nodiscard]] Blocks blocks_of_program() noexcept {
+    alignas(kPage) static constinit unsigned char first[kBlockBytes]{};
+    alignas(kPage) static constinit unsigned char second[kBlockBytes]{};
+    alignas(kPage) static constinit unsigned char moving[kMoveBlockBytes]{};
+    return Blocks{.first = first, .second = second, .moving = moving};
+}
+
+// Runs one phase of the harness on ApartForms.  The move and the compare have
+// one body with LevelForms, so only the phases with a form of its own run.
+[[nodiscard, maybe_unused]] std::uint64_t run_apart_phase(MemoryPhase phase, MemoryScope scope) noexcept {
+    Bounds const bounds = bounds_of(scope);
+    switch (phase) {
+        case MemoryPhase::copy:
+            return run_copies<ApartForms>(blocks_of_program(), bounds);
+        case MemoryPhase::fill:
+            return run_fills<ApartForms>(blocks_of_program(), bounds);
+        case MemoryPhase::fence:
+            return run_fences<ApartForms>();
+        case MemoryPhase::doors:
+            return check_constant_counts(blocks_of_program());
+        case MemoryPhase::move:
+        case MemoryPhase::compare:
+        default:
+            ::foundation::core::fatal("the forms of two ranges apart have the phases copy, fill, fence and doors");
+    }
+}
+
 // Runs one phase of the harness on the forms, and gives the count of the
 // checks.  Complexity: the checks of the scope, each linear in its size.
 template <class Forms>
 [[nodiscard]] std::uint64_t run_phase(MemoryPhase phase, MemoryScope scope) noexcept {
-    alignas(kPage) static constinit unsigned char first[kBlockBytes]{};
-    alignas(kPage) static constinit unsigned char second[kBlockBytes]{};
-    alignas(kPage) static constinit unsigned char moving[kMoveBlockBytes]{};
-    Blocks const blocks{.first = first, .second = second, .moving = moving};
+    Blocks const blocks = blocks_of_program();
     Bounds const bounds = bounds_of(scope);
     switch (phase) {
         case MemoryPhase::copy:

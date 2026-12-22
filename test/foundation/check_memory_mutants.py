@@ -39,13 +39,17 @@ Refusal
     too.  A program that ends for another reason, such as a fault in a copy of
     its own or an abort with no report of the harness, does not count as a
     refusal.  It fails the test, which prints the exit code and the last text
-    of the program.
+    of the program.  The fence check gives a verdict only when it finds a store
+    past the caches in each probe.  A probe with none, such as one whose form
+    GCC keeps behind a call, fails the test too.
 
 Kinds of defect
     The rows stand for these kinds, each in the arms that it names:
       * An overlap that runs in the wrong direction: the long copy
       * A store before the last load of an overlap: the copy of four chunks
-      * A store that the form drops: the stream loop and the long fill
+      * A store that the form drops: the stream loop, the copy down, the long
+        fill and the copy of a constant count
+      * A word that a compare drops: the equal compare of a constant count
       * A loop that starts one chunk late: the copy up and the long fill
       * A masked access of one byte past the range: the fill and the compare
         at x86-64-v4
@@ -53,14 +57,14 @@ Kinds of defect
         bytes
       * A later difference that wins over the first one: the compare of two
         units
-      * A store past the caches with no fence after it: the stream arm and the
-        run of lines
+      * A store past the caches with no fence after it: the stream arm, the
+        fill past the caches and the run of lines
     No row covers these kinds, so the test does not prove that a check sees
     them:
       * A defect of another arm.  No row names the copies of at most two chunks
-        and of four to eight chunks, the copy down, the fills with no mask up
-        to eight chunks, and the compares of less than 8 bytes and of more
-        than two units.  The harness runs each of them
+        and of four to eight chunks, the fills with no mask up to eight
+        chunks, and the compares of less than 8 bytes and of more than two
+        units.  The harness runs each of them
       * A defect of the arms of x86-64-v2 only, or of aarch64
       * A defect that keeps each byte, such as a wrong stream threshold or a
         slow arm.  No check of the harness sees one
@@ -112,7 +116,7 @@ class Outcome(enum.Enum):
 
     PASSES = "passes the forms"
     REFUSES = "refuses the forms"
-    BREAKS = "ends with no report of the harness"
+    BREAKS = "gives no verdict on the forms"
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,8 +163,36 @@ MUTANTS = (
         "the stream arm has no store fence",
         FENCE_CHECK,
         "x86-64-v3",
-        "    if constexpr (IsStreaming) fence_stores_past_caches_();\n",
-        "",
+        "    if constexpr (Stores == LoopStores::past_caches) fence_stores_past_caches_();\n    store_chunk_(to + end,",
+        "    store_chunk_(to + end,",
+    ),
+    Mutant(
+        "the fill past the caches has no store fence",
+        FENCE_CHECK,
+        "x86-64-v3",
+        "    if constexpr (Stores == LoopStores::past_caches) fence_stores_past_caches_();\n    unsigned char* const",
+        "    unsigned char* const",
+    ),
+    Mutant(
+        "the copy of a constant count between two and four chunks drops the chunks in its middle",
+        "doors apart",
+        "x86-64-v3",
+        "    } else if constexpr (Bytes > 2 * width) {\n        copy_four_(to, from, Bytes);\n",
+        "    } else if constexpr (Bytes > 2 * width) {\n        copy_two_<width>(to, from, Bytes);\n",
+    ),
+    Mutant(
+        "the equal compare of a constant count drops its last word",
+        "doors apart",
+        "x86-64-v3",
+        "        if constexpr (Bytes % width != 0) {\n            difference |=",
+        "        if constexpr (Bytes > kEqualConstantBytes) {\n            difference |=",
+    ),
+    Mutant(
+        "the copy down drops the first store of its block",
+        "copy",
+        "x86-64-v3",
+        "        store_aligned_chunk_(to + offset, first);\n        if (offset <= block) break;\n",
+        "        static_cast<void>(first);\n        if (offset <= block) break;\n",
     ),
     Mutant(
         "the end of a run of lines has no store fence",
@@ -299,12 +331,17 @@ def outcome_of(build: Path, check: str, objects: dict[str, Path], scratch: Path)
         from assay.guard.engines.elf import codegen_shapes as shapes
 
         codes = shapes.codes_of(shapes.disassembled(objects[FENCES]))
-        open_names = [name for name in fences.FENCED if fences.unfenced_ends(codes[fences.NAMESPACE + name])[1]]
+        found = {name: fences.unfenced_ends(codes[fences.NAMESPACE + name]) for name in fences.FENCED}
+        unread = [name for name, (stores, _) in found.items() if stores == 0]
+        if unread:
+            return Outcome.BREAKS, f"{' '.join(unread)} holds no store past the caches, so the check reads nothing"
+        open_names = [name for name, (_, ends) in found.items() if ends]
         return (Outcome.REFUSES if open_names else Outcome.PASSES), " ".join(open_names)
     program = scratch / "program"
     if not program.exists():
         link_program(build, command_of(build, PROGRAM), objects[PROGRAM], program)
-    words = [program, check, "level", "split"]
+    phase, _, forms = check.partition(" ")
+    words = [program, phase, forms or "level", "split"]
     done = subprocess.run(words, env=os.environ | FAULT_OPTIONS, capture_output=True, text=True, check=False)
     if done.returncode == 0:
         return Outcome.PASSES, ""

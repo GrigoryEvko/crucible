@@ -11,17 +11,23 @@
 #include <foundation/Quarantine.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/MemoryForms.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/os/MemoryLevel.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace crucible::shape {
 
 using ::foundation::os::MemoryLine;
+using ::foundation::core::foreign_first;
 using Lines = ::foundation::core::View<MemoryLine>;
 using Flag = ::foundation::core::Atomic<std::uint32_t>;
+// The target and the source of a probe.  Each copy takes the count of the target.
+using Target = ::foundation::core::View<unsigned char>;
+using Source = ::foundation::core::View<unsigned char const>;
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[store-fence-marker]: the forms take raw addresses, a marker instruction names each release store for the reader of the code, and the control stores past the caches with no fence")
 
@@ -29,18 +35,50 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[store-fence-marker]: the forms take raw add
     asm volatile("testl $0x5efe7ce, %%eax" : : : "cc", "memory");
 }
 
-void copy_past_caches(unsigned char* to, unsigned char const* from, std::size_t size) noexcept;
-void copy_then_publish(unsigned char* to, unsigned char const* from, std::size_t size, Flag& flag) noexcept;
-void store_lines_then_publish(Lines lines, Flag& flag) noexcept;
-void store_lines_with_no_fence(Lines lines, Flag& flag) noexcept;
+// The check does not read the code of a call, so each probe holds the code of its
+// forms in line (gnu::flatten).
+[[gnu::flatten]] void copy_past_caches(Target to, Source from) noexcept;
+[[gnu::flatten]] void copy_then_publish(Target to, Source from, Flag& flag) noexcept;
+[[gnu::flatten]] void fill_past_caches(Target to, unsigned char value) noexcept;
+[[gnu::flatten]] void end_batch_then_publish(Target to, Source from, Flag& flag) noexcept;
+[[gnu::flatten]] void leave_batch_then_publish(Target to, Source from, Flag& flag) noexcept;
+[[gnu::flatten]] void store_lines_then_publish(Lines lines, Flag& flag) noexcept;
+[[gnu::flatten]] void store_lines_with_no_fence(Lines lines, Flag& flag) noexcept;
 
 // A copy of the forms whose stream threshold each long size reaches.
-void copy_past_caches(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
-    ::foundation::os::detail::copy_bytes_(to, from, size, 0);
+void copy_past_caches(Target to, Source from) noexcept {
+    ::foundation::os::detail::copy_bytes_(foreign_first(to), foreign_first(from), to.size(), 0);
 }
 
-void copy_then_publish(unsigned char* to, unsigned char const* from, std::size_t size, Flag& flag) noexcept {
-    ::foundation::os::detail::copy_bytes_(to, from, size, 0);
+void copy_then_publish(Target to, Source from, Flag& flag) noexcept {
+    ::foundation::os::detail::copy_bytes_(foreign_first(to), foreign_first(from), to.size(), 0);
+    mark_release_store();
+    flag.store_release(1);
+}
+
+void fill_past_caches(Target to, unsigned char value) noexcept {
+    ::foundation::os::detail::fill_bytes_<::foundation::os::StoreClass::past_caches>(foreign_first(to), value,
+                                                                                     to.size());
+}
+
+// A batch of stores past the caches.  The body of a run of a batch has no
+// fence.  The end of the batch fences its stores, and so does the end of its
+// scope.
+void end_batch_then_publish(Target to, Source from, Flag& flag) noexcept {
+    ::foundation::os::StreamBatch batch{};
+    ::foundation::os::detail::copy_up_<::foundation::os::detail::LoopStores::past_caches_unfenced>(
+        foreign_first(to), foreign_first(from), to.size());
+    static_cast<void>(std::move(batch).end());
+    mark_release_store();
+    flag.store_release(1);
+}
+
+void leave_batch_then_publish(Target to, Source from, Flag& flag) noexcept {
+    {
+        ::foundation::os::StreamBatch const batch{};
+        ::foundation::os::detail::copy_up_<::foundation::os::detail::LoopStores::past_caches_unfenced>(
+            foreign_first(to), foreign_first(from), to.size());
+    }
     mark_release_store();
     flag.store_release(1);
 }

@@ -14,8 +14,9 @@ Claim
 
 Probes
     test/shape/store_fences.cpp holds the probes: a copy of the forms with a
-    stream threshold of 0, a run of PastCacheStores that a release store
-    follows, and a run with no fence, the control.  Each probe with a release
+    stream threshold of 0, a fill past the caches, a StreamBatch that its end()
+    or its scope ends, a run of PastCacheStores that a release store follows,
+    and a run with no fence, the control.  Each probe with a release
     store has the marker right before that store, a test with the immediate
     MARKER.  The check must find a store past the caches in each probe, and
     it must refuse the control, so it cannot pass on code that it does not
@@ -53,7 +54,14 @@ STEADY_LEVELS = ("-O2", "-O3")
 DROPPED_PREFIXES = ("-march=", "-mtune=", "-fplugin")
 DROPPED_WORDS = frozenset({"-DCRUCIBLE_QUARANTINE_ACTIVE"})
 NAMESPACE = "crucible::shape::"
-FENCED = ("copy_past_caches", "copy_then_publish", "store_lines_then_publish")
+FENCED = (
+    "copy_past_caches",
+    "copy_then_publish",
+    "fill_past_caches",
+    "end_batch_then_publish",
+    "leave_batch_then_publish",
+    "store_lines_then_publish",
+)
 CONTROL = "store_lines_with_no_fence"
 PAST_CACHE_PREFIXES = ("movnt", "vmovnt")
 # A load past the caches has the prefix of a store too.

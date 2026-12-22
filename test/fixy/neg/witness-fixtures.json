@@ -2127,6 +2127,11 @@
       "constructor": "(?<!~)\\bStatedCensusKey\\("
     },
     {
+      "name": "neg_witness_os_storesfenced_direct_construction",
+      "reason": "is private within this context",
+      "constructor": "(?<!~)\\bStoresFenced\\("
+    },
+    {
       "name": "neg_witness_os_syscallkey_direct_construction",
       "reason": "is private within this context",
       "constructor": "(?<!~)\\bSyscallKey\\("
@@ -2993,6 +2998,10 @@
     {
       "type": "foundation::os::FlagAdmitted<foundation::os::KernelFlag::pagemap_scan>",
       "header": "foundation/os/FlagAdmitted.h"
+    },
+    {
+      "type": "foundation::os::StoresFenced",
+      "header": "foundation/core/MemoryRuns.h"
     },
     {
       "type": "foundation::os::SyscallKey<foundation::os::Syscall::getpid>",

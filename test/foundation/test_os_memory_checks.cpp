@@ -6,7 +6,9 @@
 //   memcpy of two ranges that overlap ends the process with the size, the
 //   distance and the two addresses.  Two equal ranges, two ranges that touch
 //   and a memmove of an overlap pass.  In the lean build, memcpy of an
-//   overlap runs the body of memmove and gives the bytes of the source.
+//   overlap runs the body of memmove and gives the bytes of the source.  Each
+//   typed copy of two runs apart (foundation/core/MemoryRuns.h) ends the
+//   process in the same way.
 //
 // Shadow
 //   Under AddressSanitizer, each symbol checks each whole range before its
@@ -25,6 +27,7 @@
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Algorithms.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
@@ -72,6 +75,22 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[raw-memory-symbols]: the C symbols of memor
 [[gnu::noipa, nodiscard]] int compare_blocks(View<std::uint8_t> left, View<std::uint8_t> right,
                                              std::size_t size) noexcept {
     return __builtin_memcmp(::foundation::core::foreign_first(left), ::foundation::core::foreign_first(right), size);
+}
+
+// The typed copies of two runs apart, one for each class of stores and one of
+// a batch (foundation/core/MemoryRuns.h).
+template <::foundation::os::StoreClass Store>
+[[gnu::noipa]] void copy_apart_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
+                                        std::size_t size) noexcept {
+    std::uint8_t* const first = ::foundation::core::foreign_first(block);
+    ::foundation::os::copy_run<::foundation::os::RunRelation::apart, Store>(first + to, first + from, size);
+}
+
+[[gnu::noipa]] void copy_batch_in_block(View<std::uint8_t> block, std::size_t to, std::size_t from,
+                                        std::size_t size) noexcept {
+    std::uint8_t* const first = ::foundation::core::foreign_first(block);
+    ::foundation::os::StreamBatch batch{};
+    batch.copy(first + to, first + from, size);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -122,7 +141,7 @@ void test_an_overlap_of_memcpy(TestRunnerCtx const& test) {
         Block block = mint_ramp<kBlockBytes>(test, 0);
         ::fixy::check::expect_dies(
             test, [&block]() noexcept { copy_in_block(block.view(), 16, 0, 32); },
-            "memcpy got two ranges of 32 bytes that overlap");
+            "a copy of two ranges apart got two ranges of 32 bytes that overlap");
         ::fixy::check::expect_dies(
             test, [&block]() noexcept { copy_in_block(block.view(), 16, 0, 32); }, "starts 16 bytes after the source");
         ::fixy::check::expect_dies(
@@ -137,6 +156,39 @@ void test_an_overlap_of_memcpy(TestRunnerCtx const& test) {
         copy_in_block(down.view(), 0, 16, 32);
         CRUCIBLE_TEST_ASSERT(test, holds_ramp(down.view(), 0, 32, 16) && holds_ramp(down.view(), 32, 16, 32));
     }
+}
+
+// Each typed copy of two runs apart ends the process at an overlap in a build
+// with the oracles, and it passes two runs that touch in each build.
+void test_an_overlap_of_a_typed_copy(TestRunnerCtx const& test) {
+    using ::foundation::os::StoreClass;
+    auto const by_fact = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
+        copy_apart_in_block<StoreClass::by_start_fact>(block, to, from, size);
+    };
+    auto const through = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
+        copy_apart_in_block<StoreClass::through_caches>(block, to, from, size);
+    };
+    auto const past = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
+        copy_apart_in_block<StoreClass::past_caches>(block, to, from, size);
+    };
+    auto const in_batch = [](View<std::uint8_t> block, std::size_t to, std::size_t from, std::size_t size) noexcept {
+        copy_batch_in_block(block, to, from, size);
+    };
+    auto const check = [&test](auto const& copy) {
+        Block touching = mint_ramp<kBlockBytes>(test, 0);
+        copy(touching.view(), 32, 0, 32);
+        CRUCIBLE_TEST_ASSERT(test, holds_ramp(touching.view(), 0, 32, 0) && holds_ramp(touching.view(), 32, 32, 0));
+        if constexpr (::foundation::has_test_oracles) {
+            Block block = mint_ramp<kBlockBytes>(test, 0);
+            ::fixy::check::expect_dies(
+                test, [&block, &copy]() noexcept { copy(block.view(), 16, 0, 32); },
+                "a copy of two ranges apart got two ranges of 32 bytes that overlap");
+        }
+    };
+    check(by_fact);
+    check(through);
+    check(past);
+    check(in_batch);
 }
 
 // Runs body in a child and tells if AddressSanitizer ended it with a report
@@ -195,6 +247,7 @@ int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_ranges_that_pass(test);
     test_an_overlap_of_memcpy(test);
+    test_an_overlap_of_a_typed_copy(test);
     test_a_range_past_a_block(test);
     ::foundation::core::report(::foundation::core::Sink::Out, "test_os_memory_checks: ALL PASSED\n");
     return 0;

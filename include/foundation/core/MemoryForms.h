@@ -71,7 +71,39 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace foundation::os {
+
+// The stores of a copy of two ranges apart or of a fill, of more than eight
+// chunks.  A shorter one stores through the caches in each class.
+//
+//   by_start_fact   past the caches from the count of the start fact on, and
+//                   through the caches below it.  A fill has no such count,
+//                   so it stores through the caches
+//   through_caches  through the caches at each size, because a core reads the
+//                   target soon
+//   past_caches     past the caches at each size, because no core reads the
+//                   target soon
+//
+// On aarch64 each class stores through the caches.
+enum class StoreClass : std::uint8_t {
+    by_start_fact,
+    through_caches,
+    past_caches,
+};
+
+}  // namespace foundation::os
+
 namespace foundation::os::detail {
+
+// The stores of the loop of a long form.  The stores past the caches are
+// weakly ordered, so past_caches ends them with a fence before the stores of
+// the ends.  With past_caches_unfenced, the caller fences them, as a batch of
+// runs does.
+enum class LoopStores : std::uint8_t {
+    through_caches,
+    past_caches,
+    past_caches_unfenced,
+};
 
 // The count of bytes from which a copy of two ranges apart stores past the
 // caches, the start fact of the memory forms.  The vendor of the core and its
@@ -373,7 +405,7 @@ template <std::size_t Width>
 // block starts before the four chunks at the end.  The four chunks at the
 // end, then the first chunk, take the rest.  Each load of the loop reads
 // bytes that no store has covered yet, also when the target is below an
-// overlapping source.  With IsStreaming, the loop stores past the caches, for
+// overlapping source.  With past_caches, the loop stores past the caches, for
 // two ranges apart only, and a store fence ends the stores of the loop
 // before the stores of the ends.  A store past the caches is weakly ordered:
 // with no fence, a later store of the caller could reach another thread
@@ -381,8 +413,9 @@ template <std::size_t Width>
 // release store of the caller after the copy publishes its bytes, and the
 // copy keeps the memory model of a plain copy
 // (test/fixy/test_os_memory_publish.cpp).
-template <bool IsStreaming>
+template <LoopStores Stores>
 [[gnu::always_inline]] inline void copy_up_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
+    constexpr bool is_streaming = Stores != LoopStores::through_caches;
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
     std::size_t const end = size - block;
@@ -397,7 +430,7 @@ template <bool IsStreaming>
         MemoryChunk const second = load_chunk_(from + offset + width);
         MemoryChunk const third = load_chunk_(from + offset + 2 * width);
         MemoryChunk const fourth = load_chunk_(from + offset + 3 * width);
-        if constexpr (IsStreaming) {
+        if constexpr (is_streaming) {
             stream_aligned_chunk_(to + offset, first);
             stream_aligned_chunk_(to + offset + width, second);
             stream_aligned_chunk_(to + offset + 2 * width, third);
@@ -410,7 +443,7 @@ template <bool IsStreaming>
         }
         offset += block;
     } while (offset < end);
-    if constexpr (IsStreaming) fence_stores_past_caches_();
+    if constexpr (Stores == LoopStores::past_caches) fence_stores_past_caches_();
     store_chunk_(to + end, tail_first);
     store_chunk_(to + end + width, tail_second);
     store_chunk_(to + end + 2 * width, tail_third);
@@ -479,13 +512,40 @@ template <bool IsStreaming>
     bool const is_apart = target - source >= size && source - target >= size;
 #if defined(__x86_64__)
     if (is_apart && size >= __atomic_load_n(&stream_bytes, __ATOMIC_ACQUIRE)) [[unlikely]] {
-        copy_up_<true>(to, from, size);
+        copy_up_<LoopStores::past_caches>(to, from, size);
         return;
     }
 #endif
     bool const is_up = is_apart ? ((target - source) & (4096U - 8U * width)) != 0 : target < source;
     if (is_up) {
-        copy_up_<false>(to, from, size);
+        copy_up_<LoopStores::through_caches>(to, from, size);
+    } else {
+        copy_down_(to, from, size);
+    }
+}
+
+// The copy of more than eight chunks of two ranges apart, with the stores of
+// the class.  The caller proves that the ranges share no byte, so the copy
+// tests no overlap.  It runs up, or down when the target is less than eight
+// chunks past the source in its page, as copy_long_ does.
+template <StoreClass Store>
+[[gnu::always_inline]] inline void copy_apart_long_(unsigned char* to, unsigned char const* from, std::size_t size,
+                                                    [[maybe_unused]] std::size_t const& stream_bytes) noexcept {
+    if constexpr (Store == StoreClass::past_caches) {
+        copy_up_<LoopStores::past_caches>(to, from, size);
+        return;
+    }
+#if defined(__x86_64__)
+    if constexpr (Store == StoreClass::by_start_fact) {
+        if (size >= __atomic_load_n(&stream_bytes, __ATOMIC_ACQUIRE)) [[unlikely]] {
+            copy_up_<LoopStores::past_caches>(to, from, size);
+            return;
+        }
+    }
+#endif
+    std::uintptr_t const distance = address_of_(to) - address_of_(from);
+    if ((distance & (4096U - 8U * kMemoryChunkBytes)) != 0) {
+        copy_up_<LoopStores::through_caches>(to, from, size);
     } else {
         copy_down_(to, from, size);
     }
@@ -528,6 +588,48 @@ template <bool IsStreaming>
         copy_eight_(to, from, size);
     } else {
         copy_long_(to, from, size, stream_bytes);
+    }
+}
+
+// The copy of two ranges apart, with the classes of copy_bytes_ and the stores
+// of the class Store.
+template <StoreClass Store>
+[[gnu::always_inline]] inline void copy_apart_bytes_(unsigned char* to, unsigned char const* from, std::size_t size,
+                                                     std::size_t const& stream_bytes = memory_stream_bytes_) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    if (size < width) [[unlikely]] {
+        copy_less_than_chunk_(to, from, size);
+    } else if (size <= 2 * width) [[likely]] {
+        copy_two_<width>(to, from, size);
+    } else if (size <= 4 * width) {
+        copy_four_(to, from, size);
+    } else if (size <= 8 * width) {
+        copy_eight_(to, from, size);
+    } else {
+        copy_apart_long_<Store>(to, from, size, stream_bytes);
+    }
+}
+
+// The copy of Bytes bytes, a constant count of at most eight chunks, also when
+// the two ranges overlap: each load comes before each store.  A count that is
+// a width of a unit takes one unit, and each other count takes the units of
+// its class.
+template <std::size_t Bytes>
+    requires(Bytes > 0 && Bytes <= 8 * kMemoryChunkBytes)
+[[gnu::always_inline]] inline void copy_constant_(unsigned char* to, unsigned char const* from) noexcept {
+    constexpr std::size_t width = kMemoryChunkBytes;
+    if constexpr (Bytes > 4 * width) {
+        copy_eight_(to, from, Bytes);
+    } else if constexpr (Bytes > 2 * width) {
+        copy_four_(to, from, Bytes);
+    } else if constexpr (Bytes == 1) {
+        to[0] = from[0];
+    } else if constexpr (Bytes <= width && (Bytes & (Bytes - 1)) == 0) {
+        store_unit_<Bytes>(to, load_unit_<Bytes>(from));
+    } else if constexpr (Bytes > width) {
+        copy_two_<width>(to, from, Bytes);
+    } else {
+        copy_less_than_chunk_(to, from, Bytes);
     }
 }
 
@@ -623,17 +725,28 @@ template <std::size_t Width>
 // The fill of more than eight chunks: an unaligned chunk at the start, a
 // loop of four aligned chunks up to the block of the end, and four unaligned
 // chunks at the end.  It stands in the body of the fill, so the value stays in
-// its vector register and a long fill makes no call.
+// its vector register and a long fill makes no call.  With past_caches, the
+// loop stores past the caches, and a store fence ends its stores before the
+// stores of the end.
+template <LoopStores Stores>
 [[gnu::always_inline]] inline void fill_long_(unsigned char* to, MemoryChunk chunk, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     constexpr std::size_t block = 4 * width;
     store_chunk_(to, chunk);
     for (std::size_t offset = width - (address_of_(to) & (width - 1)); offset < size - block; offset += block) {
-        store_aligned_chunk_(to + offset, chunk);
-        store_aligned_chunk_(to + offset + width, chunk);
-        store_aligned_chunk_(to + offset + 2 * width, chunk);
-        store_aligned_chunk_(to + offset + 3 * width, chunk);
+        if constexpr (Stores == LoopStores::through_caches) {
+            store_aligned_chunk_(to + offset, chunk);
+            store_aligned_chunk_(to + offset + width, chunk);
+            store_aligned_chunk_(to + offset + 2 * width, chunk);
+            store_aligned_chunk_(to + offset + 3 * width, chunk);
+        } else {
+            stream_aligned_chunk_(to + offset, chunk);
+            stream_aligned_chunk_(to + offset + width, chunk);
+            stream_aligned_chunk_(to + offset + 2 * width, chunk);
+            stream_aligned_chunk_(to + offset + 3 * width, chunk);
+        }
     }
+    if constexpr (Stores == LoopStores::past_caches) fence_stores_past_caches_();
     unsigned char* const target_end = to + size - block;
     store_chunk_(target_end, chunk);
     store_chunk_(target_end + width, chunk);
@@ -644,7 +757,9 @@ template <std::size_t Width>
 // The classes of the fill come in the order of the memset of glibc: the
 // broadcast of the byte comes first, a fill of one to two chunks tests two
 // counts and takes no jump, a shorter fill jumps to fill_less_than_chunk_,
-// and a longer fill jumps to four, eight or more chunks.
+// and a longer fill jumps to four, eight or more chunks.  A fill of more than
+// eight chunks takes the stores of the class Store.
+template <StoreClass Store = StoreClass::by_start_fact>
 [[gnu::always_inline]] inline void fill_bytes_(unsigned char* to, unsigned char value, std::size_t size) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     MemoryChunk const chunk = spread_chunk_(value);
@@ -671,12 +786,13 @@ template <std::size_t Width>
         store_chunk_(target_end + 2 * width, chunk);
         store_chunk_(target_end + 3 * width, chunk);
     } else {
-        fill_long_(to, chunk, size);
+        fill_long_<Store == StoreClass::past_caches ? LoopStores::past_caches : LoopStores::through_caches>(to, chunk,
+                                                                                                            size);
     }
 }
 
 // The difference of two bytes as unsigned char.
-[[nodiscard, gnu::always_inline]] inline int byte_difference_(unsigned char left, unsigned char right) noexcept {
+[[nodiscard, gnu::always_inline]] constexpr int byte_difference_(unsigned char left, unsigned char right) noexcept {
     return static_cast<int>(left) - static_cast<int>(right);
 }
 
@@ -721,6 +837,83 @@ template <std::size_t Width>
     }
     if (size == 1) return byte_difference_(left[0], right[0]);
     return 0;
+}
+
+// The largest constant count of an equal compare in line: eight words of each
+// range.
+inline constexpr std::size_t kEqualConstantBytes = 64;
+
+// The width of the units of an equal compare of a constant count of at least 8
+// bytes: the widest one that fits, up to 32 bytes with AVX and 16 bytes with
+// SSE2.  A core of Zen 4 runs a load of 64 bytes as two loads of 32 bytes.  On
+// aarch64 the widest unit is a word, because the test of a vector for zero
+// moves it to the general registers.
+[[nodiscard]] consteval std::size_t equal_unit_bytes_([[maybe_unused]] std::size_t size) noexcept {
+#if defined(__AVX__)
+    if (size >= 32) return 32;
+#endif
+#if defined(__x86_64__)
+    if (size >= 16) return 16;
+#endif
+    return 8;
+}
+
+// True when each byte of a unit of equal_unit_bytes_ is zero.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline bool is_zero_unit_(typename MemoryUnit<Width>::type unit) noexcept {
+    if constexpr (Width == 8) {
+        return unit == 0;
+    }
+#if defined(__AVX__)
+    else if constexpr (Width == 32) {
+        typedef long long Lanes __attribute__((vector_size(32)));
+        Lanes const lanes = __builtin_bit_cast(Lanes, unit);
+        return __builtin_ia32_ptestz256(lanes, lanes) != 0;
+    }
+#endif
+#if defined(__SSE4_1__)
+    else if constexpr (Width == 16) {
+        typedef long long Lanes __attribute__((vector_size(16)));
+        Lanes const lanes = __builtin_bit_cast(Lanes, unit);
+        return __builtin_ia32_ptestz128(lanes, lanes) != 0;
+    }
+#elif defined(__x86_64__)
+    else if constexpr (Width == 16) {
+        typedef char Bytes __attribute__((vector_size(16)));
+        Bytes const zero_bytes = __builtin_bit_cast(Bytes, __builtin_bit_cast(Bytes, unit) == Bytes{});
+        return __builtin_ia32_pmovmskb128(zero_bytes) == 0xFFFF;
+    }
+#endif
+}
+
+// True when the Bytes bytes of two ranges are the same, a constant count.  The
+// units of the ranges are the widest ones that fit (equal_unit_bytes_), and a
+// last unit ends at the end of the range.  The form joins the bits that differ
+// in each pair of units, so it takes one test.
+template <std::size_t Bytes>
+    requires(Bytes > 0 && Bytes <= kEqualConstantBytes)
+[[nodiscard, gnu::always_inline]] inline bool equal_constant_(unsigned char const* left,
+                                                              unsigned char const* right) noexcept {
+    if constexpr (Bytes == 1) {
+        return left[0] == right[0];
+    } else if constexpr (Bytes < 8) {
+        constexpr std::size_t width = Bytes >= 4 ? 4 : 2;
+        std::uint64_t const head = std::uint64_t{load_unit_<width>(left)} ^ std::uint64_t{load_unit_<width>(right)};
+        std::uint64_t const tail = std::uint64_t{load_unit_<width>(left + Bytes - width)}
+                                 ^ std::uint64_t{load_unit_<width>(right + Bytes - width)};
+        return (head | tail) == 0;
+    } else {
+        constexpr std::size_t width = equal_unit_bytes_(Bytes);
+        typename MemoryUnit<width>::type difference{};
+#pragma GCC unroll 8
+        for (std::size_t offset = 0; offset + width <= Bytes; offset += width) {
+            difference |= load_unit_<width>(left + offset) ^ load_unit_<width>(right + offset);
+        }
+        if constexpr (Bytes % width != 0) {
+            difference |= load_unit_<width>(left + Bytes - width) ^ load_unit_<width>(right + Bytes - width);
+        }
+        return is_zero_unit_<width>(difference);
+    }
 }
 
 #if defined(__x86_64__)

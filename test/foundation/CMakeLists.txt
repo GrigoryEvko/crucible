@@ -6511,31 +6511,82 @@ endif()
 # (memory_harness.h).  On x86_64 the build compiles test_os_memory.cpp one
 # time for each of x86-64, x86-64-v2, x86-64-v3 and x86-64-v4, so each build
 # tests the forms of each level, and the test launcher skips a program whose
-# level the host does not have.  One program more runs the harness on the C
-# symbols at the level of the build.  Each phase of a program is one test.
+# level the host does not have.  Each of these programs also runs the copies of
+# two ranges apart, the fills past the caches and the forms of a constant
+# count of its level.  One program more runs the harness on the C symbols and
+# on the typed entries of foundation/core/MemoryRuns.h, whose bodies have the
+# level of the build.  Each phase of a program is one test.
 # Each program compiles with -fno-tree-loop-distribute-patterns, so each loop
 # of a form stays the loop of its level and turns into no call of memmove.  A
 # Debug build compiles it at -O2, because the harness reads each byte in
 # loops.  CRUCIBLE_MEMORY_HARNESS gives the scope.
-function(crucible_memory_harness name forms)
+function(crucible_memory_program name)
   foundation_program(${name} test_os_memory.cpp)
   target_link_libraries(${name} PRIVATE fixy)
   target_compile_options(${name} PRIVATE ${ARGN} -fno-tree-loop-distribute-patterns $<$<CONFIG:Debug>:-O2>)
-  foreach(_phase IN ITEMS copy move fill compare fence doors)
-    add_test(NAME ${name}_${_phase} COMMAND ${name} ${_phase} ${forms} ${CRUCIBLE_MEMORY_HARNESS})
-    set_tests_properties(${name}_${_phase} PROPERTIES LABELS "foundation")
+endfunction()
+# The tests of the phases after forms, with the name prefix_PHASE.
+function(crucible_memory_phases program forms prefix)
+  foreach(_phase IN LISTS ARGN)
+    add_test(NAME ${prefix}_${_phase} COMMAND ${program} ${_phase} ${forms} ${CRUCIBLE_MEMORY_HARNESS})
+    set_tests_properties(${prefix}_${_phase} PROPERTIES LABELS "foundation")
   endforeach()
 endfunction()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  crucible_memory_harness(test_os_memory_v1 level -march=x86-64)
-  crucible_memory_harness(test_os_memory_v2 level -march=x86-64-v2)
-  crucible_memory_harness(test_os_memory_v3 level -march=x86-64-v3)
-  crucible_memory_harness(test_os_memory_v4 level -march=x86-64-v4)
+  crucible_memory_program(test_os_memory_v1 -march=x86-64)
+  crucible_memory_program(test_os_memory_v2 -march=x86-64-v2)
+  crucible_memory_program(test_os_memory_v3 -march=x86-64-v3)
+  crucible_memory_program(test_os_memory_v4 -march=x86-64-v4)
+  set(_memory_levels v1 v2 v3 v4)
 else()
-  crucible_memory_harness(test_os_memory_level level)
+  crucible_memory_program(test_os_memory_level)
+  set(_memory_levels level)
 endif()
-crucible_memory_harness(test_os_memory_symbols symbols)
+foreach(_level IN LISTS _memory_levels)
+  crucible_memory_phases(test_os_memory_${_level} level test_os_memory_${_level} copy move fill compare fence doors)
+  crucible_memory_phases(test_os_memory_${_level} apart test_os_memory_${_level}_apart copy fill fence doors)
+endforeach()
+crucible_memory_program(test_os_memory_symbols)
+crucible_memory_phases(test_os_memory_symbols symbols test_os_memory_symbols copy move fill compare fence doors)
+crucible_memory_phases(test_os_memory_symbols entries test_os_memory_entries copy move fill compare fence)
+
+# The refusals of the typed entries (foundation/core/MemoryRuns.h): an element
+# that an entry does not take, a relation that its stores do not hold for, and
+# the defects that a constant evaluation of an entry sees.
+foundation_neg_compile_test(neg_memory_run_overlap_past_caches
+  "no matching function for call to .copy_run<foundation::os::RunRelation::may_overlap, foundation::os::StoreClass::past_caches>"
+  "no operand of the disjunction is satisfied")
+foundation_neg_compile_test(neg_memory_run_of_padded
+  "no matching function for call to .copy_run<foundation::os::RunRelation::apart>\\(WithGap\\*, const WithGap\\*, int\\)."
+  "with Kind = foundation::core::CopyKind::padded\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_run_of_secret
+  "no matching function for call to .copy_fixed<sizeof \\(Key\\), foundation::os::RunRelation::apart>\\(Key\\*, const Key\\*\\)."
+  "with Kind = foundation::core::CopyKind::secret\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_fixed_part_of_element
+  "no matching function for call to .copy_fixed<12, foundation::os::RunRelation::apart>"
+  "the expression .Bytes % +sizeof \\(T\\) == 0 \\[with Bytes = 12. T = long unsigned int\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_fill_of_wide_element
+  "no matching function for call to .fill_run\\(uint16_t\\*, uint16_t, int\\)."
+  "the expression .sizeof \\(T\\) == 1 \\[with T = short unsigned int\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_compare_of_address
+  "no matching function for call to .compare_run\\(const Addresses\\*, const Addresses\\*, int\\)."
+  "with Kind = foundation::core::CopyKind::borrow\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_memory_word_of_three_bytes
+  "no matching function for call to .load_word<3>\\(const std::byte\\*\\)."
+  "required for the satisfaction of .WordWidth<Width>. \\[with Width = 3\\]")
+foundation_neg_compile_test(neg_memory_constant_copy_past_target
+  "non-constant condition for static assertion"
+  "build_fixed_array::held\\[1\\].*is not a constant expression")
+foundation_neg_compile_test(neg_memory_constant_copy_of_no_value
+  "non-constant condition for static assertion"
+  "accessing uninitialized member .Unwritten::word.")
+foundation_neg_compile_test(neg_memory_constant_overlap_of_apart
+  "non-constant condition for static assertion"
+  "call to non-.constexpr. function .void foundation::os::detail::two_runs_apart_overlap_\\(\\).")
+foundation_neg_compile_test(neg_memory_batch_moved_out
+  "use of deleted function .foundation::os::StreamBatch::StreamBatch\\(const foundation::os::StreamBatch&\\)."
+  "the end of the batch fences its stores in the scope of the batch")
 
 # The power of the harness and of the check of the store fence.  The test
 # plants one defect at a time in a copy of MemoryForms.h, and one of the two

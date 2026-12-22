@@ -37,8 +37,14 @@ import tempfile
 from pathlib import Path
 
 SOURCE = "src/foundation/os/Memory.cpp"
-# The C symbols of memory.  In a release build memmove is a second name of memcpy, in the section of memcpy.
-PLACED = ("memcpy", "memmove", "memset", "memcmp")
+# The C symbols of memory, and the bodies of the typed entries (foundation/core/MemoryBodies.h).  In a release build
+# memmove is a second name of memcpy, in the section of memcpy.
+PLACED = (
+    *("memcpy", "memmove", "memset", "memcmp"),
+    *("copy_apart_by_fact_out_", "copy_apart_through_caches_out_", "copy_apart_past_caches_out_"),
+    *("copy_apart_unfenced_out_", "move_bytes_out_", "compare_bytes_out_"),
+    *("fill_bytes_out_", "fill_past_caches_out_", "fill_unfenced_out_"),
+)
 PAGE_BYTES = 4096
 
 
@@ -46,6 +52,11 @@ def is_in_one_page(alignment: int, size: int) -> bool:
     """Return True when a symbol of a size at the start of a section with an alignment is whole in one page."""
     is_power = alignment > 0 and alignment & (alignment - 1) == 0
     return is_power and size <= alignment <= PAGE_BYTES
+
+
+def is_symbol_of(symbol: str, name: str) -> bool:
+    """Return True for the C symbol of a name, and for the mangled symbol of a function with that name in a namespace."""
+    return symbol == name or f"{len(name)}{name}E" in symbol
 
 
 def check_level(build: Path, level: str) -> list[str]:
@@ -58,10 +69,10 @@ def check_level(build: Path, level: str) -> list[str]:
         fences.compile_at(build, SOURCE, level, obj)
         member = elf.members(obj)[0]
         sections = member.sections()
-        found = {symbol.name: symbol for symbol in member.symbols() if symbol.is_defined and symbol.is_function}
+        functions = [symbol for symbol in member.symbols() if symbol.is_defined and symbol.is_function]
     problems: list[str] = []
     for name in PLACED:
-        symbol = found.get(name)
+        symbol = next((symbol for symbol in functions if is_symbol_of(symbol.name, name)), None)
         if symbol is None or symbol.size == 0:
             problems.append(f"{level}: the object holds no body of {name}")
             continue
@@ -98,7 +109,7 @@ def main(arguments: list[str]) -> int:
         print(f"check_symbol_places: {problem}")
     if problems:
         return 1
-    print(f"check_symbol_places: {', '.join(PLACED)} are whole in one page at {len(fences.LEVELS)} levels.")
+    print(f"check_symbol_places: {len(PLACED)} symbols are whole in one page at {len(fences.LEVELS)} levels.")
     return 0
 
 
