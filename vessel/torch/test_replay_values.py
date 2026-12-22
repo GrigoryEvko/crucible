@@ -49,6 +49,9 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         the count of a unique, or that selects with a mask.
                         The sizes depend on values, so the prepare refuses the
                         op with DYNAMIC_SHAPE
+    gradient state      a forward that branches on x.requires_grad, and a call
+                        with a tangent of forward-mode differentiation, give
+                        BINDING after a plan for a plain argument
 
 Usage:
     python test_replay_values.py
@@ -70,6 +73,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
+from torch.autograd import forward_ad  # noqa: E402
 from torch.overrides import TorchFunctionMode  # noqa: E402
 from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
@@ -283,6 +287,11 @@ def select_with_mask(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.tanh(torch.exp(source) * count) + 1.0
 
 
+def branch_on_gradient(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Take the number of a branch that reads requires_grad, which runs no op."""
+    return torch.tanh(torch.exp(source) * (3.0 if source.requires_grad else 2.0)) + 1.0
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -350,6 +359,21 @@ def make_conjugate(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
 def make_complex_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return a complex warm-up of zeros and a complex input."""
     return torch.zeros(shape, dtype=torch.complex64), torch.randn(shape, dtype=torch.complex64)
+
+
+def make_gradient(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one that requires a gradient."""
+    return torch.randn(shape), torch.randn(shape).requires_grad_()
+
+
+def make_tangent(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one with a tangent."""
+    return torch.randn(shape), forward_ad.make_dual(torch.randn(shape), torch.randn(shape))
+
+
+def make_early_tangent(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return two inputs with a tangent, so the warm-up has one too."""
+    return make_tangent(shape)[1], make_tangent(shape)[1]
 
 
 def make_subclass(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -423,23 +447,28 @@ CASES = {
     "count of a nonzero": Case(scale_by_count, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a unique": Case(scale_by_unique, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a mask": Case(select_with_mask, prepare=ReplayOutcome.DYNAMIC_SHAPE),
+    "argument that requires a gradient": Case(branch_on_gradient, make_inputs=make_gradient,
+                                              outcome=ReplayOutcome.BINDING),
+    "argument with a tangent": Case(scale, make_inputs=make_tangent, outcome=ReplayOutcome.BINDING),
+    "warm-up with a tangent": Case(scale, make_inputs=make_early_tangent, prepare=ReplayOutcome.BINDING),
 }
 
 
 def has_same_bits(result: Any, eager: Any) -> bool:
-    """Return True when two results of a forward have one class and the same bits in each tensor.
+    """Return True when two results of a forward have one class and the same bits in each tensor and in its tangent.
 
     Two errors are equal when they have one class and one text.
     """
     if type(result) is not type(eager):
         return False
-    if isinstance(result, Exception):
+    if result is None or isinstance(result, Exception):
         return str(result) == str(eager)
     if isinstance(result, dict):
         return result.keys() == eager.keys() and all(has_same_bits(result[key], eager[key]) for key in result)
     if isinstance(result, tuple):
         return len(result) == len(eager) and all(map(has_same_bits, result, eager))
-    return same_bits(result, eager)
+    tangents = (forward_ad.unpack_dual(result).tangent, forward_ad.unpack_dual(eager).tangent)
+    return same_bits(result, eager) and (tangents == (None, None) or has_same_bits(*tangents))
 
 
 def result_of(model: Net, inputs: tuple[torch.Tensor, ...]) -> Any:
@@ -507,7 +536,9 @@ def main() -> int:
     problems = []
     for name, case in CASES.items():
         try:
-            problems += [f"{name}: {line}" for line in judge_case(case)]
+            # A tangent lives in a dual level, which changes no plain tensor.
+            with forward_ad.dual_level():
+                problems += [f"{name}: {line}" for line in judge_case(case)]
         except RuntimeError as error:
             problems.append(f"{name}: a call of the forward raises {error}")
     for line in problems:

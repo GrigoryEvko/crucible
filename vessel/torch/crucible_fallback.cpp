@@ -1850,9 +1850,11 @@ inline constexpr uint32_t kTagNone = 3;
 
 // The place of a tensor that a call of a plan checks: the rank, the sizes,
 // the strides, the storage offset, the element type, the device and the
-// layout, each as the integer of its PyTorch enum, and the negative and the
-// conjugate bit as the bits of crucible::meta_flags.  The check reads them
-// from the TensorImpl with no record of the tensor.
+// layout, each as the integer of its PyTorch enum, the negative and the
+// conjugate bit as the bits of crucible::meta_flags, and the gradient state as
+// the bits of grad_bits.  The check reads them from the TensorImpl with no
+// record of the tensor.  Python reads the gradient state with no op, as
+// x.requires_grad does, so a forward can branch on it.
 struct TensorPlace {
     ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> sizes{};
     ::fixy::FixedArray<int64_t, crucible::kMaxTensorNDim> strides{};
@@ -1863,12 +1865,22 @@ struct TensorPlace {
     int8_t device_index = 0;
     int8_t layout = 0;
     uint8_t value_bits = 0;
-    uint16_t pad0 = 0;
+    uint8_t grad_bits = 0;
+    uint8_t pad0 = 0;
 
     // Each place starts as the zero place, and a fill writes the lanes below
     // the rank, so two places of one tensor compare equal field by field.
     [[nodiscard]] bool operator==(TensorPlace const&) const noexcept = default;
 };
+
+// The bits of TensorPlace::grad_bits.  A tensor with no gradient state, as each
+// result of an op under no_grad, has none of them.
+namespace grad_state {
+inline constexpr uint8_t REQUIRES_GRAD = 1 << 0;
+inline constexpr uint8_t HAS_GRAD_FN = 1 << 1;
+// A replay calls the kernels at the CPU key and computes no tangent.
+inline constexpr uint8_t HAS_TANGENT = 1 << 2;
+}  // namespace grad_state
 
 // The source of the tensor of an external slot at each call: the tensor at
 // position in the block of the call.  A position below n_bound is a
@@ -2443,9 +2455,9 @@ template <class RefusalAt>
 }
 
 // The own part of the place of a tensor of a supported kind: the rank, the
-// sizes, the strides, the storage offset, and the negative and the conjugate
-// bit.  The region writes the element type, the device and the layout, which
-// are enums of PyTorch.  Linear in the rank.
+// sizes, the strides, the storage offset, the negative and the conjugate bit,
+// and the gradient state.  The region writes the element type, the device and
+// the layout, which are enums of PyTorch.  Linear in the rank.
 static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noexcept {
     place.ndim = tensor.rank();
     uint8_t axis = 0;
@@ -2463,6 +2475,9 @@ static void fill_shape_of(TensorPlace& place, SupportedTensor const& tensor) noe
     place.storage_offset = tensor.storage_offset();
     place.value_bits = static_cast<uint8_t>((tensor.is_neg() ? crucible::meta_flags::IS_NEG : 0)
                                             | (tensor.is_conj() ? crucible::meta_flags::IS_CONJ : 0));
+    place.grad_bits = static_cast<uint8_t>((tensor.requires_grad() ? grad_state::REQUIRES_GRAD : 0)
+                                           | (tensor.grad_fn() != nullptr ? grad_state::HAS_GRAD_FN : 0)
+                                           | (tensor.has_tangent() ? grad_state::HAS_TANGENT : 0));
 }
 
 // The facts of one tensor of a call that the binding of a source reads: the
@@ -2547,6 +2562,7 @@ bind_sources_with(CopiedRegion const& region, uint32_t n_bound, uint32_t n_tenso
             if (matches > 1) return CRUCIBLE_REPLAY_AMBIGUOUS;
             const CallTensorFacts facts = facts_at(found);
             if (!facts.is_described || !has_same_view(facts.layout, view)) return CRUCIBLE_REPLAY_BINDING;
+            if ((facts.place.grad_bits & grad_state::HAS_TANGENT) != 0) return CRUCIBLE_REPLAY_BINDING;
             const bool is_bound = found < n_bound;
             if (!is_bound) is_arg_used.set(found - n_bound, uint8_t{1});
             const uint32_t value = values.add(slot, view);

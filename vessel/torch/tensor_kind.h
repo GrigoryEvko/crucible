@@ -312,6 +312,12 @@ public:
         if (impl_().autograd_meta() == nullptr) return nullptr;
         return torch::autograd::impl::get_autograd_meta(*tensor_);
     }
+    // True when the tensor holds a tangent of forward-mode differentiation, as
+    // the result of torch.autograd.forward_ad.make_dual does.
+    [[nodiscard]] bool has_tangent() const noexcept {
+        torch::autograd::AutogradMeta const* const meta = autograd_meta();
+        return meta != nullptr && meta->fw_grad_ != nullptr && !meta->fw_grad_->empty();
+    }
     [[nodiscard]] torch::autograd::Node* grad_fn() const noexcept {
         if (impl_().autograd_meta() == nullptr) return nullptr;
         return torch::autograd::impl::grad_fn_unsafe(*tensor_);
