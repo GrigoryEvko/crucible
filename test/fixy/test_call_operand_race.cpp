@@ -9,24 +9,22 @@
 // threads of a run, so ThreadSanitizer must report a data race for each run,
 // with a read in pass_argument and a write in store_result.
 //
+// Each run has a pair of its own, and its two accesses run in turn
+// (racing_turns.h gives the reasons).
+//
 // Each body holds the address of the pair as an integer, which a body beside
 // the caller can hold, and the accesses run in an opt-out region of the class
 // PROBE.  test/fixy/CMakeLists.txt registers the program only in a build with
 // ThreadSanitizer, and the test passes only on the text of both reports.
 
-#include <fixy/os/ThreadTasks.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Report.h>
-#include <foundation/effects/Ctx.h>
-#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 
-namespace {
+#include "racing_turns.h"
 
-namespace eff = ::foundation::effects;
-using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
-using Count = ::fixy::thread::BesideCount<2>;
+namespace {
 
 // A struct of two words, which a call takes and returns in registers.
 struct Pair {
@@ -50,31 +48,24 @@ namespace {
 [[gnu::noipa]] void write_pair(Pair* to) noexcept { *to = Pair{.first = 1, .second = 2}; }
 [[gnu::noipa]] std::uint64_t read_word(Pair const* from) noexcept { return from->second; }
 
-// Runs left and right on pair in two threads with no order between them.
-template <class Left, class Right>
-void race(Pair& pair, Left left, Right right) {
+// Runs earlier and later on pair in two threads.
+template <class Earlier, class Later>
+void race(Pair& pair, Earlier earlier, Later later) {
     std::uintptr_t const place = __builtin_bit_cast(std::uintptr_t, &pair);
-    ::fixy::thread::run_beside_each(
-        StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, Count::check(2).expect("two threads"),
-        [place, left, right](::fixy::thread::BesideIndex index) noexcept {
-            Pair* const shared = __builtin_bit_cast(Pair*, place);
-            if (index.raw() == 0) {
-                left(shared);
-            } else {
-                right(shared);
-            }
-        },
-        []() noexcept {})
-        .expect("the door starts the threads");
+    racing_turns::run_in_turn([place, earlier]() noexcept { earlier(__builtin_bit_cast(Pair*, place)); },
+                              [place, later]() noexcept { later(__builtin_bit_cast(Pair*, place)); });
 }
 
 }  // namespace
 
 int main() {
-    Pair pair{};
-    race(pair, [](Pair* shared) noexcept { write_pair(shared); }, [](Pair* shared) noexcept { pass_argument(shared); });
+    Pair argument{};
+    Pair result{};
     race(
-        pair, [](Pair* shared) noexcept { static_cast<void>(read_word(shared)); },
+        argument, [](Pair* shared) noexcept { write_pair(shared); },
+        [](Pair* shared) noexcept { pass_argument(shared); });
+    race(
+        result, [](Pair* shared) noexcept { static_cast<void>(read_word(shared)); },
         [](Pair* shared) noexcept { store_result(shared); });
     ::foundation::core::report(::foundation::core::Sink::Out, "the two runs end\n");
     return 0;

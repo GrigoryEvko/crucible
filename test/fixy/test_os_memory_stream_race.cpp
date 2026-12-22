@@ -4,16 +4,11 @@
 // A store past the caches is a builtin of the target, and GCC gives it no
 // check of ThreadSanitizer.  A form gives each such chunk to the sanitizer
 // first (foundation/core/BuiltinAccess.h).  The first thread of this program
-// stores past the caches, and the second thread writes one byte in the middle
-// of the range.  The first and the last chunks of a copy are plain stores,
-// which carry a check of their own, so the byte is far from the two ends.
-// ThreadSanitizer must report a data race between the byte and the form.
-//
-// The byte comes first in each run, and the second thread stays alive until
-// the end of the stores, because ThreadSanitizer gives no report of a race
-// with an access whose stack it no longer holds.  The two threads step a count
-// with relaxed order for that.  Such a step publishes nothing, so it gives
-// the two accesses no order.
+// writes one byte in the middle of the range, and the second thread stores
+// past the caches in its turn (racing_turns.h).  The first and the last
+// chunks of a copy are plain stores, which carry a check of their own, so the
+// byte is far from the two ends.  ThreadSanitizer must report a data race
+// between the byte and the form.
 //
 //   test_os_memory_stream_race        the memcpy of the base, of 4 KiB more
 //                                     than its stream threshold
@@ -23,20 +18,18 @@
 // ThreadSanitizer, and each test passes only on the report.
 
 #include <fixy/os/Args.h>
-#include <fixy/os/ThreadTasks.h>
-#include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/Atomic.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
-#include <foundation/effects/Effect.h>
 #include <foundation/os/MemoryLevel.h>
 
 #include <cstddef>
 #include <cstdint>
+
+#include "racing_turns.h"
 
 namespace {
 
@@ -45,8 +38,6 @@ namespace os = ::foundation::os;
 using ::foundation::core::HeapArray;
 using ::foundation::core::HeapCount;
 using ::foundation::os::MemoryLine;
-using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
-using Count = ::fixy::thread::BesideCount<2>;
 
 // The lines of a range of PastCacheStores: 8 KiB.
 constexpr std::size_t kLines = 128;
@@ -85,15 +76,6 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[stream-store-race]: raw stores past the cac
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-// The steps of the two threads: the byte is written, and the stores ended.
-using Steps = ::foundation::core::Atomic<std::uint32_t, ::foundation::core::Counter>;
-
-void wait_for_steps(Steps const& steps, std::uint32_t count) noexcept {
-    while (steps.load_acquire() < count) {
-        CRUCIBLE_SPIN_PAUSE;
-    }
-}
-
 }  // namespace
 
 int main() {
@@ -106,26 +88,14 @@ int main() {
     HeapArray<MemoryLine> target = ::foundation::core::mint_heap_array(alloc, count, MemoryLine{});
     std::uintptr_t const to = address_of(target);
     std::uintptr_t const from = address_of(source);
-    Steps steps{0};
-    ::fixy::thread::run_beside_each(
-        StarterCtx{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, Count::check(2).expect("two threads"),
-        [to, from, lines, uses_lines, &steps](::fixy::thread::BesideIndex index) noexcept {
-            if (index.raw() == 1) {
-                write_middle_byte(to, lines * sizeof(MemoryLine));
-                static_cast<void>(steps.fetch_add_relaxed(1));
-                wait_for_steps(steps, 2);
-                return;
-            }
-            wait_for_steps(steps, 1);
-            if (uses_lines) {
-                store_lines_past_caches(to, lines);
-            } else {
-                copy_past_caches(to, from, lines * sizeof(MemoryLine));
-            }
-            static_cast<void>(steps.fetch_add_relaxed(1));
-        },
-        []() noexcept {})
-        .expect("the door starts the threads");
+    racing_turns::run_in_turn([to, lines]() noexcept { write_middle_byte(to, lines * sizeof(MemoryLine)); },
+                              [to, from, lines, uses_lines]() noexcept {
+                                  if (uses_lines) {
+                                      store_lines_past_caches(to, lines);
+                                  } else {
+                                      copy_past_caches(to, from, lines * sizeof(MemoryLine));
+                                  }
+                              });
     ::foundation::core::report(::foundation::core::Sink::Out, "the stores past the caches gave no report\n");
     return 0;
 }
