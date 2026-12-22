@@ -1506,6 +1506,85 @@ void test_clean_windows_of_planted_losses() {
     CHECK(!short_loop.has_clean_windows());
 }
 
+// The percentiles of a planted sample set, whose p50 is the time, and each
+// other time a multiple of it.
+[[nodiscard]] bench::Percentiles planted_percentiles(double time) noexcept {
+    bench::Percentiles pct{};
+    pct.p50 = time;
+    pct.p75 = 2 * time;
+    pct.p90 = 3 * time;
+    pct.p95 = 4 * time;
+    pct.p99 = 5 * time;
+    pct.p99_9 = 6 * time;
+    pct.p99_99 = 7 * time;
+    pct.min = time / 2;
+    pct.max = 8 * time;
+    pct.mean = 1.5 * time;
+    pct.stddev = time / 4;
+    pct.cv = 0.125;
+    pct.n = 3;
+    return pct;
+}
+
+[[nodiscard]] bool holds_planted_times(bench::Percentiles const& pct, double time) noexcept {
+    return approx(pct.p50, time) && approx(pct.p75, 2 * time) && approx(pct.p90, 3 * time) && approx(pct.p95, 4 * time)
+        && approx(pct.p99, 5 * time) && approx(pct.p99_9, 6 * time) && approx(pct.p99_99, 7 * time)
+        && approx(pct.min, time / 2) && approx(pct.max, 8 * time) && approx(pct.mean, 1.5 * time)
+        && approx(pct.stddev, time / 4) && approx(pct.cv, 0.125) && pct.n == 3;
+}
+
+// A body of 1024 operations whose windows judged its report: loop bench then
+// reads the clean percentiles, so they must hold the time of one operation as
+// the percentiles of all samples do.  The two sets differ, so a test of one
+// of them cannot pass for the other.
+void test_per_operation_divides_each_time() {
+    bench::Report body{};
+    body.name = bench::name_of("a body of 1024 operations");
+    body.batch = 2;
+    body.is_window_judged = true;
+    body.window_count = bench::kMaxWindows;
+    body.clean_windows = bench::kCleanWindowsNeeded;
+    CHECK(body.has_clean_windows());
+    body.pct = planted_percentiles(3072.0);
+    body.clean_pct = planted_percentiles(2048.0);
+    body.windows.median = 4096.0;
+    body.windows.spread = 0.25;
+    body.cycles_per_op = 5120.0;
+    body.p50_cycles = 6144.0;
+    body.drift_pct = 1.5;
+    body.wall_ns = 1e6;
+    body.samples = run_of(3, [](std::size_t index) noexcept { return 1024.0 * static_cast<double>(index + 1); });
+
+    bench::Report const one = bench::per_operation(std::move(body), ::fixy::ElementCount{1024});
+    CHECK(holds_planted_times(one.clean_pct, 2.0));
+    CHECK(holds_planted_times(one.pct, 3.0));
+    CHECK(approx(one.windows.median, 4.0) && approx(one.windows.spread, 0.25));
+    CHECK(approx(one.cycles_per_op, 5.0) && approx(one.p50_cycles, 6.0));
+    CHECK(one.batch == 2048u);
+    CHECK(approx(one.drift_pct, 1.5) && approx(one.wall_ns, 1e6));
+    CHECK(one.has_clean_windows() && one.name == bench::name_of("a body of 1024 operations"));
+    double expected = 1.0;
+    for (double const sample : one.samples) {
+        CHECK(approx(sample, expected));
+        expected += 1.0;
+    }
+    CHECK(approx(expected, 4.0));
+}
+
+// The report of samples that a bench took itself: their percentiles, the time
+// of their loop, and no window and no reading of steal, so loop bench judges
+// the steal of the whole run.
+void test_report_of_samples() {
+    ::fixy::HeapArray<double> samples =
+        run_of(5, [](std::size_t index) noexcept { return static_cast<double>(5 - index); });
+    bench::Report const report =
+        bench::report_of_samples(bench::name_of("five samples"), ::fixy::ElementCount{10}, samples);
+    CHECK(report.name == bench::name_of("five samples") && report.batch == 10u);
+    CHECK(report.pct.n == 5 && approx(report.pct.p50, 3.0) && approx(report.pct.max, 5.0));
+    CHECK(approx(report.wall_ns, 150.0));
+    CHECK(!report.is_window_judged && report.pause.steal_cores == 0u);
+}
+
 // The windows judge their lost time only when the check of the whole loop
 // judged the lost time of the measuring thread.  On planted lost times, the
 // windows over the bound of 1 ms count under that basis, and none counts
@@ -2394,14 +2473,16 @@ int main() {
     test_run_measures_in_windows();
     test_window_count_of_a_plan();
     test_clean_windows_of_planted_losses();
+    test_per_operation_divides_each_time();
+    test_report_of_samples();
     test_windows_judge_no_sleep();
 
     // The count of the groups that main runs.  The group of the off-CPU top
     // runs only in a build with BPF.
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    constexpr int kNumGroups = 37;
+    constexpr int kNumGroups = 39;
 #else
-    constexpr int kNumGroups = 36;
+    constexpr int kNumGroups = 38;
 #endif
     if (g_failures == 0) {
         ::fixy::check::pass(kTest, "test_bench_harness: PASS ({} groups, 0 failures)\n", kNumGroups);

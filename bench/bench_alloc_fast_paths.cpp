@@ -403,27 +403,6 @@ struct FloorLoop {
     return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
 }
 
-// The Report of one operation, from the Report of windows of OPERATIONS
-// operations each (the windows): each time over the count.  The cv does not
-// change.
-[[nodiscard]] bench::Report per_operation(bench::Report window, core::ElementCount operations) noexcept {
-    double const count = static_cast<double>(operations.raw());
-    bench::Percentiles& pct = window.pct;
-    pct.p50 /= count;
-    pct.p75 /= count;
-    pct.p90 /= count;
-    pct.p95 /= count;
-    pct.p99 /= count;
-    pct.p99_9 /= count;
-    pct.p99_99 /= count;
-    pct.min /= count;
-    pct.max /= count;
-    pct.mean /= count;
-    pct.stddev /= count;
-    window.cycles_per_op /= count;
-    return window;
-}
-
 void print_row(fixy::TextView name, bench::Report const& measured) noexcept {
     bench::print("  {}  p50={} ps  p99={} ps  max={} ps  cv={} permille\n", name, picoseconds(measured.pct.p50),
                  picoseconds(measured.pct.p99), picoseconds(measured.pct.max),
@@ -460,24 +439,42 @@ template <class Calls>
     RowSet rows{};
     core::ElementCount const window{kBatch};
     core::ElementCount const warm_window{kWarmBatch};
+    // The run of one row of the allocator.  The name of a report is the key of
+    // loop bench, so each row has a name of its own.
+    auto const run_of = [label](fixy::TextView row) noexcept {
+        bench::Run run{bench::format_name("{} {}", label, row)};
+        static_cast<void>(run.batch(1).samples(kSamples));
+        return run;
+    };
     PairLoop<Calls> pair{calls};
-    rows.pair = per_operation(bench::Run(label).batch(1).samples(kSamples).measure(pair), window);
+    rows.pair = per_operation(run_of("pair").measure(pair), window);
     bench::do_not_optimize(pair.sum);
     AllocateLoop<Calls> allocate{calls, blocks};
-    rows.allocate = per_operation(bench::Run(label).batch(1).samples(kSamples).warmup(0).measure(allocate), window);
+    rows.allocate = per_operation(run_of("allocate, with refills").warmup(0).measure(allocate), window);
     allocate.release_all();
     ReleaseLoop<Calls> release{calls, blocks};
-    rows.release = per_operation(bench::Run(label).batch(1).samples(kSamples).warmup(0).measure(release), window);
+    rows.release = per_operation(run_of("release, with flushes").warmup(0).measure(release), window);
     warm_the_bin(calls, blocks);
     WarmAllocateLoop<Calls> warm_allocate{calls, blocks};
-    rows.warm_allocate =
-        per_operation(bench::Run(label).batch(1).samples(kSamples).warmup(0).measure(warm_allocate), warm_window);
+    rows.warm_allocate = per_operation(run_of("warm allocate").warmup(0).measure(warm_allocate), warm_window);
     warm_allocate.before_sample();
     warm_the_bin(calls, blocks);
     WarmReleaseLoop<Calls> warm_release{calls, blocks};
-    rows.warm_release =
-        per_operation(bench::Run(label).batch(1).samples(kSamples).warmup(0).measure(warm_release), warm_window);
+    rows.warm_release = per_operation(run_of("warm release").warmup(0).measure(warm_release), warm_window);
     return rows;
+}
+
+// The reports of the five rows of each of the three allocators, of the two
+// other pairs of the base, of the two rows of the floor and of the claim.
+using RowReports = ::fixy::FixedList<bench::Report, 3 * 5 + 5>;
+
+// Keeps the reports of the rows of one allocator for the JSON tail.
+void keep_rows(RowReports& reports, RowSet rows) noexcept {
+    bench::add_report(reports, std::move(rows.pair));
+    bench::add_report(reports, std::move(rows.allocate));
+    bench::add_report(reports, std::move(rows.release));
+    bench::add_report(reports, std::move(rows.warm_allocate));
+    bench::add_report(reports, std::move(rows.warm_release));
 }
 
 // The rows of one allocator on the blocks of the Box blocks, in a frame of the
@@ -549,8 +546,9 @@ void print_ratios(fixy::TextView name, RowSet const& base, RowSet const& referen
     return values.at(::fixy::index<0>());
 }
 
-// The measures of the owner (the measures of the owner).
-void run_owner_measures() {
+// The measures of the owner (the measures of the owner).  The claim is a
+// report, and the resident bytes are a line of text.
+void run_owner_measures(RowReports& reports) {
     static_cast<void>(claim_ticks());
     std::uint64_t const before = resident_bytes();
     std::uint32_t const claimed_before = alloc::alloc_root_.claimed_heaps();
@@ -560,7 +558,10 @@ void run_owner_measures() {
         [](std::size_t) noexcept { return static_cast<double>(claim_ticks()) * bench::Timer::ns_per_cycle(); });
     std::uint64_t const after = resident_bytes();
     std::uint32_t const claimed = alloc::alloc_root_.claimed_heaps() - claimed_before;
-    bench::Percentiles const claim = bench::Percentiles::compute(samples);
+    bench::Report claim_report =
+        bench::report_of_samples(bench::name_of("hearth claim of a heap"), core::ElementCount{1}, samples);
+    bench::Percentiles const claim = claim_report.pct;
+    bench::add_report(reports, std::move(claim_report));
     bench::print("=== the measures of the owner: {} threads, one after the other, each claims a heap and takes one "
                  "block of 16 bytes\n",
                  kClaimThreads);
@@ -579,28 +580,28 @@ int run_bench() {
     alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
     bench::print("=== alloc_fast_paths: blocks of 16 bytes, the mean of one operation in a window of {} operations\n",
                  kBatch);
-    RowSet const hearth =
+    RowSet hearth =
         run_rows_in("hearth", [] noexcept { return HearthCalls{alloc::claim_thread_heap(grant_alloc())}; }, blocks);
     print_rows("hearth", hearth);
     core::ElementCount const window{kBatch};
     PairLoop<HearthCallCalls> call_pair{HearthCallCalls{heap}};
-    bench::Report const hearth_call =
-        per_operation(bench::Run("hearth, call").batch(1).samples(kSamples).measure(call_pair), window);
+    bench::Report hearth_call =
+        per_operation(bench::Run("hearth pair, call").batch(1).samples(kSamples).measure(call_pair), window);
     bench::do_not_optimize(call_pair.sum);
     print_row("hearth pair, call      ", hearth_call);
     ScopePairLoop scope_pair{};
-    bench::Report const hearth_scope =
-        per_operation(bench::Run("hearth, scope").batch(1).samples(kSamples).measure(scope_pair), window);
+    bench::Report hearth_scope =
+        per_operation(bench::Run("hearth pair, scope").batch(1).samples(kSamples).measure(scope_pair), window);
     bench::do_not_optimize(scope_pair.sum);
     print_row("hearth pair, scope     ", hearth_scope);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
-    RowSet const mimalloc = run_rows_in("mimalloc", [] noexcept { return bench::reference::MimallocCalls{}; }, blocks);
+    RowSet mimalloc = run_rows_in("mimalloc", [] noexcept { return bench::reference::MimallocCalls{}; }, blocks);
     print_rows("mimalloc 3.7.0", mimalloc);
 #else
     bench::print("  mimalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
-    RowSet const jemalloc = run_rows_in("jemalloc", [] noexcept { return bench::reference::JemallocCalls{}; }, blocks);
+    RowSet jemalloc = run_rows_in("jemalloc", [] noexcept { return bench::reference::JemallocCalls{}; }, blocks);
     print_rows("jemalloc 5.4.0", jemalloc);
 #else
     bench::print("  jemalloc: the pin is not installed, so the bench has no row of it\n");
@@ -619,11 +620,10 @@ int run_bench() {
                  static_cast<std::uint64_t>(cycles_per_ns), static_cast<std::uint64_t>(cycles_per_ns * 10.0) % 10,
                  static_cast<std::uint64_t>(cycles_per_ns * 100.0) % 10);
     FloorLoop floor{};
-    bench::Report const floor_row =
-        per_operation(bench::Run("floor").batch(1).samples(kSamples).measure(floor), window);
+    bench::Report floor_row = per_operation(bench::Run("floor").batch(1).samples(kSamples).measure(floor), window);
     bench::do_not_optimize(floor.sum);
     MemoryWordLoop memory_word{};
-    bench::Report const memory_row = bench::Run("memory word").batch(kBatch).samples(kSamples).measure(memory_word);
+    bench::Report memory_row = bench::Run("memory word").batch(kBatch).samples(kSamples).measure(memory_word);
     bench::do_not_optimize(memory_word.word);
     print_light("floor row              ", floor_row, cycles_per_ns, kFloorRowCycles);
     print_light("memory word, measured  ", memory_row, cycles_per_ns, kFloorRowCycles);
@@ -643,7 +643,20 @@ int run_bench() {
                  refill / 100, refill % 100 / 10, refill % 10);
     bench::print("  flush for each block:  {}.{}{} cycles (release less warm release, a step of 0.16 ns)\n",
                  flush / 100, flush % 100 / 10, flush % 10);
-    run_owner_measures();
+    RowReports reports{};
+    run_owner_measures(reports);
+    keep_rows(reports, std::move(hearth));
+    bench::add_report(reports, std::move(hearth_call));
+    bench::add_report(reports, std::move(hearth_scope));
+#if defined(CRUCIBLE_BENCH_MIMALLOC)
+    keep_rows(reports, std::move(mimalloc));
+#endif
+#if defined(CRUCIBLE_BENCH_JEMALLOC)
+    keep_rows(reports, std::move(jemalloc));
+#endif
+    bench::add_report(reports, std::move(floor_row));
+    bench::add_report(reports, std::move(memory_row));
+    bench::emit_reports_json(reports.view(), bench::env_json());
     return 0;
 }
 

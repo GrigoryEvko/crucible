@@ -550,13 +550,12 @@ void run_light_rows(bench::Report const& inline_read, bench::Report const& call_
     print_light("throughput, hearth inline ", inline_read, cycles_per_ns, kInlineFloorCycles);
     print_light("throughput, floor row     ", floor_read, cycles_per_ns, kFloorRowCycles);
     print_light("throughput, hearth call   ", call_read, cycles_per_ns, kCallFloorCycles);
-    // The unrolled row times two reads in each call of its body, so its times
-    // are halved for one read.
+    // The unrolled row times two reads in each call of its body, so its report
+    // is the one of two operations.
     ReadLoopTwo<InlineRead> two{InlineRead{map}, picks};
-    bench::Report unrolled = bench::Run("hearth inline, two reads").batch(kBatch / 2).samples(kSamples).measure(two);
+    bench::Report const unrolled = bench::per_operation(
+        bench::Run("hearth inline, two reads").batch(kBatch / 2).samples(kSamples).measure(two), core::ElementCount{2});
     bench::do_not_optimize(two.sum);
-    unrolled.pct.p50 /= 2.0;
-    unrolled.pct.p99 /= 2.0;
     print_light("throughput, inline by 2   ", unrolled, cycles_per_ns, kUnrolledFloorCycles);
 
     core::Box<alloc::ChunkSource> source = mint_source(os::ReserveCap{~std::size_t{0}});

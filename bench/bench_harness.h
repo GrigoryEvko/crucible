@@ -5595,6 +5595,67 @@ template <typename Build, typename Step>
     return run(name, *home);
 }
 
+// The report of samples that a bench took with a loop of its own, each in ns
+// of one operation, as the mean of batch operations.  Such a loop is one that
+// several threads run together, such as the episodes of a barrier, so the
+// harness cannot run it.  The report holds no steal, no pause and no window of
+// that loop.  loop bench then judges the steal of the whole run, and steal on
+// a core of the claim refuses each such report.  A row whose body the harness
+// can call uses run() and not this.  Complexity: one sort of the samples.
+[[nodiscard]] inline Report report_of_samples(RunName const& name, ::fixy::ElementCount batch,
+                                              ::fixy::HeapArray<double>& samples) noexcept {
+    Report report{};
+    report.name = name;
+    report.batch = batch.raw();
+    for (double const sample : samples) {
+        report.wall_ns += sample * static_cast<double>(report.batch);
+    }
+    report.pct = Percentiles::compute(samples);
+    return report;
+}
+
+// The report of one operation, from the report of a body that does operations
+// of them in each call.  Each time of the report goes over that count, and the
+// batch goes times the count.  A report holds its times in more than one
+// place, and each has its reader: loop bench reads the percentiles of the
+// clean windows when the windows judged the report and those of all samples
+// when they did not, compare() reads the samples, and the cycle floor reads
+// p50_cycles.  So a bench calls this, and it does not divide one field.  The
+// cv, the drift and the spread are ratios, and the lost times are times of the
+// loop, so they stay.  Complexity: linear in the samples.
+[[nodiscard]] inline Report per_operation(Report body, ::fixy::ElementCount operations) noexcept {
+    CRUCIBLE_PRE(operations.raw() > 0);
+    double const count = static_cast<double>(operations.raw());
+    auto const divide = [count](Percentiles& pct) noexcept {
+        pct.p50 /= count;
+        pct.p75 /= count;
+        pct.p90 /= count;
+        pct.p95 /= count;
+        pct.p99 /= count;
+        pct.p99_9 /= count;
+        pct.p99_99 /= count;
+        pct.min /= count;
+        pct.max /= count;
+        pct.mean /= count;
+        pct.stddev /= count;
+    };
+    divide(body.pct);
+    divide(body.clean_pct);
+    body.windows.median /= count;
+    body.cycles_per_op /= count;
+    body.p50_cycles /= count;
+    body.batch *= operations.raw();
+    if (body.samples.size() > 0) {
+        body.samples = ::fixy::mint_heap_array_with<double>(
+            ::foundation::effects::testing::test().alloc,
+            ::fixy::HeapCount<double>::expect_fits(body.samples.size(), "the samples of a report fit a layout"),
+            [&body, count](std::size_t index) noexcept {
+                return *body.samples.view().get(index).expect("the index is below the samples") / count;
+            });
+    }
+    return body;
+}
+
 // State of a row
 //   run_with(name, state, body) times body(state) as run(name, body) times
 //   body().  The harness holds the state by value for the whole row, the
