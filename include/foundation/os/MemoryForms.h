@@ -73,8 +73,10 @@
 namespace foundation::os::detail {
 
 // The count of bytes from which a copy of two ranges apart stores past the
-// caches, the start fact of the memory forms: three quarters of the cache of
-// level 3, as in the memmove of glibc.  The start step memory_facts of
+// caches, the start fact of the memory forms.  The vendor of the core and its
+// cache of level 3 give the count: three quarters of the cache on AMD, and one
+// half of a cache that threads share on Intel (foundation/os/StreamStart.h,
+// which states the rule and the one of glibc).  The start step memory_facts of
 // src/foundation/os/Memory.cpp writes it one time, at the load of the
 // library, and each copy reads it with an acquire load.  A copy before the
 // step reads the largest count, so it stores through the caches, which gives

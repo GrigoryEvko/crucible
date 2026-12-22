@@ -43,12 +43,13 @@
 // runs past its block after it would get no report.  The lean build compiles
 // none of these checks.
 //
-// The start step memory_facts of foundation/StartOrder.h reads the cache of
-// level 3 that CPUID names, and it writes three quarters of it as the count
-// from which a copy of two ranges apart stores past the caches
-// (memory_stream_bytes_ of MemoryForms.h).  Before the step the count is the
-// largest count, so a copy of an earlier start step stores through the
-// caches, with the same bytes (test/foundation/test_os_memory_start.cpp).
+// The start step memory_facts of foundation/StartOrder.h reads the vendor and
+// the cache of level 3 that CPUID names, and it writes the count from which a
+// copy of two ranges apart stores past the caches (memory_stream_bytes_ of
+// MemoryForms.h, by the rule of foundation/os/StreamStart.h).  Before the step
+// the count is the largest count, so a copy of an earlier start step stores
+// through the caches, with the same bytes
+// (test/foundation/test_os_memory_start.cpp).
 //
 // The unit compiles with -ffreestanding and -fno-tree-loop-distribute-patterns
 // (CMakeLists.txt), so GCC turns no loop of a form into a call of the symbol
@@ -60,8 +61,8 @@
 // base.  The file includes no system header.
 
 #include <foundation/StartOrder.h>
-#include <foundation/os/Cpuid.h>
 #include <foundation/os/MemoryForms.h>
+#include <foundation/os/StreamStart.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -70,25 +71,22 @@ namespace foundation::os::detail {
 
 // The count of the start fact, with no store past the caches before the start
 // step: a copy before the step gives the same bytes.
-[[gnu::visibility("hidden")]] constinit std::size_t memory_stream_bytes_ = ~std::size_t{0};
+[[gnu::visibility("hidden")]] constinit std::size_t memory_stream_bytes_ = kNoStreamStart;
 
 namespace {
 
 // The hook of the start fact, at the start step memory_facts of
-// foundation/StartOrder.h: three quarters of the cache of level 3 that CPUID
-// names, as the count of glibc, or no count when CPUID names no such cache.
-// A hypervisor can give the words of another cache, which changes the speed
-// of a long copy and never its bytes.  The hook holds the words of CPUID in
-// its frame, and a guard of the frame would import __stack_chk_fail of glibc
-// into the memory symbols, which import nothing.  The hook holds no buffer
-// and runs one time, so it takes no guard.
+// foundation/StartOrder.h: the start of the calling core
+// (foundation/os/StreamStart.h).  A hypervisor can give the words of another
+// cache, which changes the speed of a long copy and never its bytes.  The hook
+// holds the words of CPUID in its frame, and a guard of the frame would import
+// __stack_chk_fail of glibc into the memory symbols, which import nothing.
+// The hook holds no buffer and runs one time, so it takes no guard.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::memory_facts)),
   gnu::no_stack_protector]] void
 load_memory_facts() noexcept {
 #if defined(__x86_64__)
-    std::uint64_t const level3 = read_cache_bytes(CoreCache::Level3);
-    if (level3 == 0) return;
-    __atomic_store_n(&memory_stream_bytes_, level3 / 4 * 3, __ATOMIC_RELEASE);
+    __atomic_store_n(&memory_stream_bytes_, read_stream_start(), __ATOMIC_RELEASE);
 #endif
 }
 

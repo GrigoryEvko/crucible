@@ -1,16 +1,16 @@
 // A copy before the start step memory_facts, and the same copy after it.
 //
 // The start step memory_facts of src/foundation/os/Memory.cpp writes the
-// count from which a copy of two ranges apart stores past the caches: three
-// quarters of the cache of level 3 that CPUID names.  Before the step the
-// count is the largest count, so each copy stores through the caches.  A
-// start function of this program runs at the step wait_facts, before
-// memory_facts.  It reads the count, and it copies a block of the count of
-// the step and 4 KiB more through the C symbol memmove, through the caches.
-// main then reads the count of the step, and it copies a block of the same
-// count, which now stores past the caches.  Each copy must give the bytes of
-// its source.  A core whose CPUID names no cache of level 3 copies a block of
-// 64 KiB before and after the step, through the caches both times.
+// count from which a copy of two ranges apart stores past the caches, by the
+// rule of foundation/os/StreamStart.h.  Before the step the count is the
+// largest count, so each copy stores through the caches.  A start function of
+// this program runs at the step wait_facts, before memory_facts.  It reads the
+// count, and it copies a block of the count of the step and 4 KiB more through
+// the C symbol memmove, through the caches.  main then reads the count of the
+// step, and it copies a block of the same count, which now stores past the
+// caches.  Each copy must give the bytes of its source.  A core with no such
+// start copies a block of 64 KiB before and after the step, through the caches
+// both times.
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/StartOrder.h>
@@ -19,15 +19,16 @@
 #include <foundation/core/Algorithms.h>
 #include <foundation/core/Report.h>
 #include <foundation/effects/Effect.h>
-#include <foundation/os/Cpuid.h>
 #include <foundation/os/MemoryLevel.h>
+#include <foundation/os/StreamStart.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace {
 
-inline constexpr std::size_t kNoStreamBytes = ~std::size_t{0};
+using ::foundation::os::kNoStreamStart;
+
 inline constexpr std::size_t kSmallCopyBytes = std::size_t{64} << 10;
 inline constexpr std::size_t kPastTheCountBytes = 4096;
 
@@ -39,12 +40,12 @@ using Block = ::foundation::AlignedBytes<64>;
     return static_cast<std::uint8_t>((mixed * 131U + 17U) & 0xFFU);
 }
 
-// The count of the copy of the test: the count of the step and 4 KiB more,
-// from the cache of level 3 that CPUID names, or 64 KiB with no such cache.
+// The count of the copy of the test: the count of the step and 4 KiB more, or
+// 64 KiB for a core with no start.
 [[nodiscard]] std::size_t copy_bytes_of_core() noexcept {
 #if defined(__x86_64__)
-    std::uint64_t const level3 = ::foundation::os::read_cache_bytes(::foundation::os::CoreCache::Level3);
-    if (level3 != 0) return level3 / 4 * 3 + kPastTheCountBytes;
+    std::size_t const start = ::foundation::os::read_stream_start();
+    if (start != kNoStreamStart) return start + kPastTheCountBytes;
 #endif
     return kSmallCopyBytes;
 }
@@ -93,11 +94,11 @@ copy_before_the_memory_facts() noexcept {
 }  // namespace
 
 int main() {
-    CRUCIBLE_FATAL_INVARIANT(early_copy.stream_bytes == kNoStreamBytes);
+    CRUCIBLE_FATAL_INVARIANT(early_copy.stream_bytes == kNoStreamStart);
     CRUCIBLE_FATAL_INVARIANT(early_copy.has_source_bytes);
     std::size_t const stream_bytes = ::foundation::os::memory_stream_bytes();
     if (early_copy.copy_bytes == kSmallCopyBytes) {
-        CRUCIBLE_FATAL_INVARIANT(stream_bytes == kNoStreamBytes);
+        CRUCIBLE_FATAL_INVARIANT(stream_bytes == kNoStreamStart);
     } else {
         CRUCIBLE_FATAL_INVARIANT(stream_bytes + kPastTheCountBytes == early_copy.copy_bytes);
     }

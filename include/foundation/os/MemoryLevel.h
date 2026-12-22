@@ -12,9 +12,9 @@
 //   memory_stream_bytes()                the count from which a copy of two
 //                                        runs apart stores past the caches,
 //                                        the start fact of the memory forms,
-//                                        or the largest count before its
-//                                        start step and with no cache of
-//                                        level 3
+//                                        or kNoStreamStart before its start
+//                                        step and on a core with no start
+//                                        (foundation/os/StreamStart.h)
 //   MemoryLine                           a line of eight words at an address
 //                                        that is a multiple of 64
 //   PastCacheStores                      a run of stores of lines past the
