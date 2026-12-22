@@ -25,10 +25,12 @@
 // Each iteration draws a random TensorMeta with parameters that
 // span the algorithmic space:
 //   * ndim in [0, 8]
-//   * sizes in [0, 2^40] (forces some zero-size short-circuits;
-//     forces some pre-screen failures and fallback)
-//   * strides in [-2^40, 2^40] (negative + extreme magnitudes)
-//   * dtype across all enum variants
+//   * a kind for each size (SizeKind): one, a common size, up to
+//     2^40, or near the largest extent of a dimension
+//   * a kind for each stride (StrideKind): narrow, common, below
+//     zero, up to 2^40 on each side, or near the largest extent
+//   * a size of zero at a drawn position, in one descriptor of four
+//   * eight common dtypes
 //
 // Compares scalar vs SIMD bit-for-bit.  Failure prints the
 // triggering input + both return values for trivial reproduction.
@@ -41,7 +43,65 @@
 #include <crucible/TensorMeta.h>
 #include <crucible/Types.h>
 
+#include <cstddef>
 #include <cstdint>
+
+namespace {
+
+using ::crucible::fuzz::prop::Draw;
+
+// The kinds of a drawn size of one or more.
+enum class SizeKind : std::uint8_t {
+    one,  // the dimension adds no extent
+    common,  // the sizes of real shapes
+    wide,  // up to 2^40, so a product with a wide stride overflows
+    largest,  // the largest extent of a dimension, or some less
+};
+
+// The kinds of a drawn stride.
+enum class StrideKind : std::uint8_t {
+    narrow,  // zero to 16, so the extent of the largest size comes near 2^63
+    common,  // the strides of real shapes
+    reversed,  // a common stride below zero
+    wide,  // up to 2^40 on each side of zero
+    largest,  // the largest extent of a dimension, or some less
+};
+
+// A size of one kind, each kind as often as the others.
+[[nodiscard]] std::int64_t draw_size(Draw& draw) noexcept {
+    switch (draw.enumerator<SizeKind>()) {
+        case SizeKind::one:
+            return 1;
+        case SizeKind::common:
+            return draw.integer<std::int64_t>(2, 1024);
+        case SizeKind::wide:
+            return draw.integer<std::int64_t>(1, std::int64_t{1} << 40);
+        case SizeKind::largest:
+            return crucible::kMaxTensorDimExtent - draw.integer<std::int64_t>(0, 16);
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// A stride of one kind, each kind as often as the others.
+[[nodiscard]] std::int64_t draw_stride(Draw& draw) noexcept {
+    switch (draw.enumerator<StrideKind>()) {
+        case StrideKind::narrow:
+            return draw.integer<std::int64_t>(0, 16);
+        case StrideKind::common:
+            return draw.integer<std::int64_t>(1, 1024);
+        case StrideKind::reversed:
+            return -draw.integer<std::int64_t>(1, 1024);
+        case StrideKind::wide:
+            return draw.integer<std::int64_t>(-(std::int64_t{1} << 40), std::int64_t{1} << 40);
+        case StrideKind::largest:
+            return crucible::kMaxTensorDimExtent - draw.integer<std::int64_t>(0, 16);
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+}  // namespace
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::check::PropertyPlan const& plan) {
     using namespace crucible;
@@ -85,22 +145,19 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& test, ::fixy::ch
                     meta.dtype = ScalarType::Double;
             }
 
-            // For each valid dim, pick a size in [0, 2^40] and a
-            // stride in [-(2^40), 2^40].  This range:
-            //   - includes 0 sizes (zero-size short-circuit path)
-            //   - includes huge sizes / strides (forces pre-screen
-            //     failure, scalar fallback path)
-            //   - includes negative strides (max/min split)
             ::fixy::FixedArray<TensorDim, kMaxTensorNDim> sizes = zero_tensor_dims();
             ::fixy::FixedArray<TensorDim, kMaxTensorNDim> strides = zero_tensor_dims();
             for (uint8_t d = 0; d < ndim; ++d) {
                 const TensorDimArray::LaneIndex lane =
                     TensorDimArray::LaneIndex::check(d).expect("the rank is at most 8");
-                const uint64_t s = draw.integer<std::uint64_t>(0, (uint64_t{1} << 40) - 1);
-                sizes.set(lane, tensor_dim(static_cast<int64_t>(s)));
-
-                const uint64_t st = draw.integer<std::uint64_t>(0, (uint64_t{1} << 41) - 1);
-                strides.set(lane, tensor_dim(static_cast<int64_t>(st) - (int64_t{1} << 40)));
+                sizes.set(lane, tensor_dim(draw_size(draw)));
+                strides.set(lane, tensor_dim(draw_stride(draw)));
+            }
+            // One descriptor of four has a size of zero, at a drawn position.
+            // So the zero often stands after an extent that overflows.
+            if (ndim > 0 && draw.integer<std::uint32_t>(0, 3) == 3) {
+                const auto zero = draw.integer<std::size_t>(0, std::size_t{ndim} - 1);
+                sizes.set(TensorDimArray::LaneIndex::check(zero).expect("a position below the rank"), tensor_dim(0));
             }
             meta.set_shape(
                 mint_tensor_shape(TensorSizes{sizes.view().window(0, ndim).expect("the rank is at most 8")},
