@@ -35,9 +35,19 @@
 //   grain      the sum of each grain in a plain loop on the measuring core,
 //              so a gap between raw and walk at 1 worker shows in the kernel
 //              of a grain or in the pool
+//   few        the empty loop in 3 ranges, for the counts of 4 and 8, so the
+//              other workers sleep.  A gap to empty is the cost of a post
+//              beside sleepers
 //   host empty, host walk, host start
 //              the empty loop and the walk, each in one host.run of the
 //              caller on a host of count - 1 seats
+//   callers 1, callers 4
+//              a call of 3 ranges over 12 grains of the planes, on a host with
+//              4 caller slots and up to 8 seats.  callers 1 is one caller
+//              alone.  callers 4 is the same caller beside 3 callers that make
+//              such calls over their own grains without a stop.  With 8 seats
+//              the 12 ranges have 12 members, so a gap between the two rows
+//              shows seats that the calls do not use
 //
 // Reports
 //   Each row other than a start row is a report of the harness (bench::Run):
@@ -92,6 +102,9 @@ using Worker = cc::PoolWorker<kMostWorkers, 0>;
 constexpr std::size_t kHostSeats = 8;
 using Host = cc::PoolHost<kHostSeats, 1>;
 using Visitor = cc::PoolWorker<kHostSeats, 1>;
+constexpr std::size_t kCallers = 4;
+using CallerHost = cc::PoolHost<kHostSeats, kCallers>;
+using HostCaller = cc::PoolWorker<kHostSeats, kCallers>;
 
 constexpr std::size_t kSide = 1024;
 constexpr std::size_t kUnits = kSide * kSide;
@@ -103,9 +116,15 @@ constexpr std::size_t kEmptyWarmup = 100;
 constexpr std::size_t kWalkSamples = 200;
 constexpr std::size_t kWalkWarmup = 10;
 constexpr std::size_t kLanes = 8;
+// The ranges of a call of a few row and of a callers row, and the grains of a
+// call of a callers row.
+constexpr cc::RangeCount kFewRanges{3};
+constexpr std::size_t kCallerGrains = 12;
+constexpr std::size_t kCallerSamples = 2000;
 // The reports of a run: raw and grain, the empty and the walk of 4 pool
-// counts, and the empty and the walk of 3 host counts.
-constexpr std::size_t kReports = 2 + 2 * 4 + 2 * 3;
+// counts, the few of 2 of them, the empty and the walk of 3 host counts, and
+// the 2 rows of the callers.
+constexpr std::size_t kReports = 2 + 2 * 4 + 2 + 2 * 3 + 2;
 
 using StartSamples = ::fixy::FixedList<std::uint64_t, kWalkSamples>;
 using RowName = ::fixy::FixedText<64>;
@@ -193,24 +212,25 @@ void print_ratio(std::size_t count, ::fixy::TextView kind, double raw_p50, bench
     return total;
 }
 
-// A plane of floats of one Philox stream.
+// A plane of Units floats of one Philox stream.
+template <std::size_t Units>
 [[nodiscard]] ::fixy::HeapArray<float> plane_of(std::uint64_t seed) noexcept {
-    return ::fixy::mint_heap_array_with<float>(eff::testing::test().alloc, ::fixy::HeapCount<float>::constant<kUnits>(),
-                                               [seed](std::size_t position) noexcept {
-                                                   ::fixy::Philox4x32::Counter const block =
-                                                       ::fixy::Philox4x32::generate(position, seed);
-                                                   std::uint32_t const word = block.at(::foundation::core::index<0>());
-                                                   return static_cast<float>(word >> 8) * 0x1p-24F;
-                                               });
+    return ::fixy::mint_heap_array_with<float>(
+        eff::testing::test().alloc, ::fixy::HeapCount<float>::constant<Units>(), [seed](std::size_t position) noexcept {
+            ::fixy::Philox4x32::Counter const block = ::fixy::Philox4x32::generate(position, seed);
+            std::uint32_t const word = block.at(::foundation::core::index<0>());
+            return static_cast<float>(word >> 8) * 0x1p-24F;
+        });
 }
 
-// The options of the workers of a pool of count workers: the CPUs of slots 1
-// to count - 1, one for each worker, or the affinity of the process with no
+// The options of the workers of a pool or of a host: the CPUs of the slots
+// [first, end), one for each worker, or the affinity of the process with no
 // claim (the cores).
-[[nodiscard]] ::fixy::thread::ThreadOptions options_of(bench::Spread const& spread, std::size_t count) noexcept {
-    if (spread.source() != bench::SpreadSource::Claim || count < 2) return ::fixy::thread::ThreadOptions{};
+[[nodiscard]] ::fixy::thread::ThreadOptions options_of(bench::Spread const& spread, std::uint32_t first,
+                                                       std::size_t end) noexcept {
+    if (spread.source() != bench::SpreadSource::Claim || first >= end) return ::fixy::thread::ThreadOptions{};
     ::fixy::AffinityMask mask{};
-    for (std::uint32_t slot = 1; slot < count; ++slot) {
+    for (std::uint32_t slot = first; slot < end; ++slot) {
         ::fixy::CpuIndex const cpu = spread.of_slot(bench::ThreadSlot{slot}).expect("a slot of the claim");
         mask = ::fixy::AffinityLattice::join(
             mask, ::foundation::algebra::lattices::mask_of_cpu(cpu).expect("a CPU of a claim has a mask"));
@@ -230,6 +250,8 @@ struct CountRows {
     bench::Report empty{};
     bench::Report walk{};
     StartSamples start{};
+    // The few row, for a count of 4 or more.
+    ::fixy::Option<bench::Report> few{};
 };
 
 // The start of each grain of one walk.  Each grain stores its own element
@@ -270,7 +292,7 @@ template <class Walk>
                                  ::fixy::View<float const> right) noexcept {
     ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
     return cc::run_worker_pool<kMostWorkers>(
-               PoolCtx{eff::testing::bg()}, options_of(spread, count), flat_plan(count),
+               PoolCtx{eff::testing::bg()}, options_of(spread, 1, count), flat_plan(count),
                [count, core, left, right](Worker& caller) noexcept {
                    CountRows rows{};
                    cc::TaskScope scope{};
@@ -281,6 +303,16 @@ template <class Walk>
                            static_cast<void>(caller.for_each_grain(
                                scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}}, empty));
                        });
+                   if (count >= 4) {
+                       auto const span = [](Worker& /*worker*/, cc::GrainSpan /*grains*/) noexcept {};
+                       rows.few = ::fixy::some(measure_row(
+                           row_name(count, "few"), core, kEmptyWarmup, kEmptySamples,
+                           [&caller, &scope, &span]() noexcept {
+                               static_cast<void>(caller.for_each_span(
+                                   scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kEmptyGrains}},
+                                   kFewRanges, span));
+                           }));
+                   }
                    GrainStarts starts{};
                    auto const map = [left, right, &starts](::foundation::core::GrainId grain) noexcept {
                        mark_start(starts, grain);
@@ -312,7 +344,7 @@ template <class Walk>
     ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
     ::fixy::Box<Host> const host =
         cc::mint_pool_host<kHostSeats, 1>(
-            ctx, options_of(spread, count),
+            ctx, options_of(spread, 1, count),
             cc::WorkerPlan<kHostSeats>::flat(
                 cc::WorkerCount{::fixy::narrow<std::uint32_t>(count - 1).expect("a count of at most kHostSeats")}))
             .expect("the bench starts each seat of the host");
@@ -350,6 +382,70 @@ template <class Walk>
     return rows;
 }
 
+// One run of a caller on the host: a call of 3 ranges over the first 12 grains
+// of its planes.
+void run_caller(CallerHost const& host, ::fixy::View<float const> left, ::fixy::View<float const> right) noexcept {
+    auto const span = [left, right](HostCaller& /*worker*/, cc::GrainSpan grains) noexcept {
+        for (std::size_t grain = grains.first().raw(); grain < grains.end().raw(); ++grain) {
+            bench::do_not_optimize(sum_run(left, right, grain * kGrain, kGrain));
+        }
+    };
+    bool const has_ended = host.run(PoolCtx{eff::testing::bg()}, [&span](HostCaller& visitor) noexcept {
+        cc::TaskScope scope{};
+        return visitor
+            .for_each_span(scope, ::foundation::core::GrainPlan<1>{::fixy::ElementCount{kCallerGrains}}, kFewRanges,
+                           span)
+            .is_ok();
+    });
+    bench::do_not_optimize(has_ended);
+}
+
+// The rows of the callers on a host whose seats take the slots after those of
+// the callers, at most kHostSeats of them.  Caller 0 is the measuring thread.
+// Each other caller has planes of its own.
+void add_caller_rows(::fixy::FixedList<bench::Report, kReports>& reports, bench::Spread const& spread,
+                     ::fixy::View<float const> left, ::fixy::View<float const> right) noexcept {
+    PoolCtx const ctx{eff::testing::bg()};
+    ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
+    std::size_t const seats = ::fixy::min(kHostSeats, spread.count() - kCallers);
+    ::fixy::Box<CallerHost> const host =
+        cc::mint_pool_host<kHostSeats, kCallers>(
+            ctx, options_of(spread, kCallers, kCallers + seats),
+            cc::WorkerPlan<kHostSeats>::flat(
+                cc::WorkerCount{::fixy::narrow<std::uint32_t>(seats).expect("a count of at most kHostSeats")}))
+            .expect("the bench starts each seat of the host");
+    CallerHost const& shared = *host;
+    auto const measured = [&shared, left, right]() noexcept { run_caller(shared, left, right); };
+    bench::add_report(reports, measure_row(row_name(seats, "callers 1"), core, kEmptyWarmup, kCallerSamples, measured));
+    ::fixy::Atomic<bool> is_stopped{false};
+    ::fixy::Atomic<std::uint32_t> running{0};
+    auto const beside = [&shared, &is_stopped, &running, spread](::fixy::thread::BesideIndex index) noexcept {
+        std::uint32_t const caller = index.raw() + 1;
+        if (spread.source() == bench::SpreadSource::Claim) {
+            bench::pin_calling_thread_to(spread.of_slot(bench::ThreadSlot{caller}).expect("a slot of a caller"))
+                .expect("the pin of a caller to its slot");
+        }
+        ::fixy::HeapArray<float> const own_left = plane_of<kCallerGrains * kGrain>(2 * std::uint64_t{caller} + 13);
+        ::fixy::HeapArray<float> const own_right = plane_of<kCallerGrains * kGrain>(2 * std::uint64_t{caller} + 14);
+        static_cast<void>(running.fetch_add_acq_rel(1));
+        while (!is_stopped.load_acquire())
+            run_caller(shared, own_left.view(), own_right.view());
+    };
+    auto const measure = [&measured, &is_stopped, &running, core, seats]() noexcept {
+        while (running.load_acquire() != kCallers - 1)
+            CRUCIBLE_SPIN_PAUSE;
+        bench::Report report = measure_row(row_name(seats, "callers 4"), core, kEmptyWarmup, kCallerSamples, measured);
+        is_stopped.store_release(true);
+        return report;
+    };
+    bench::add_report(reports,
+                      ::fixy::thread::run_beside_each(
+                          ctx, ::fixy::thread::ThreadOptions{},
+                          ::fixy::thread::BesideCount<kCallers - 1>::check(kCallers - 1).expect("the other callers"),
+                          beside, measure)
+                          .expect("the bench starts the other callers"));
+}
+
 }  // namespace
 
 int main() {
@@ -362,8 +458,8 @@ int main() {
             .expect("the pin of the main thread to slot 0");
     }
     ::fixy::Option<::fixy::CpuIndex> const core = measuring_core_of(spread);
-    ::fixy::HeapArray<float> const left = plane_of(11);
-    ::fixy::HeapArray<float> const right = plane_of(13);
+    ::fixy::HeapArray<float> const left = plane_of<kUnits>(11);
+    ::fixy::HeapArray<float> const right = plane_of<kUnits>(13);
     ::fixy::FixedList<bench::Report, kReports> reports{};
     float raw_sum = 0.0F;
     bench::Report raw =
@@ -389,6 +485,8 @@ int main() {
         print_start_row(count, "start", rows.start);
         print_ratio(count, "walk", raw_p50, rows.walk);
         bench::add_report(reports, std::move(rows.empty));
+        std::move(rows.few).match(
+            [&reports](bench::Report few) noexcept { bench::add_report(reports, std::move(few)); }, []() noexcept {});
         bench::add_report(reports, std::move(rows.walk));
     }
     for (std::size_t const count : ::fixy::FixedArray<std::size_t, 3>{2u, 4u, 8u}) {
@@ -399,6 +497,7 @@ int main() {
         bench::add_report(reports, std::move(rows.empty));
         bench::add_report(reports, std::move(rows.walk));
     }
+    if (slots > kCallers) add_caller_rows(reports, spread, left.view(), right.view());
     bench::emit_reports(reports.view(), json);
     return 0;
 }
