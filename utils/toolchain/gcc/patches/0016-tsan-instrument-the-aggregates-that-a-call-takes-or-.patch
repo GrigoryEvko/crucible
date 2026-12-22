@@ -1,0 +1,442 @@
+From 6133a82cb384b1c4c1ea9adfe2f6abb1a1acb5c5 Mon Sep 17 00:00:00 2001
+From: Grigory Evko <grigory@evko.io>
+Date: Mon, 21 Dec 2026 18:53:01 +0000
+Subject: [PATCH 16/18] tsan: instrument the aggregates that a call takes or
+ returns by value
+
+An aggregate that a call takes or returns by value is an operand of the call
+itself in GIMPLE, so no assignment holds its read or its write.
+instrument_gimple returned early for each call, and these accesses had no
+check: neither the read of *from in take (*from), nor the write of *to in
+*to = give ().  A data race through them gave no report.
+
+Instrument each argument in memory with a read before the call, and the
+result in memory with a write after it.  The address sanitizer looks at the
+arguments in the same way (maybe_instrument_call).
+
+A result of an addressable type has no write here.  The callee constructs it
+in place through a pointer, and instruments that write itself.  Its
+constructor can give the address to another thread, and a second write after
+the call would be a false race with that thread.
+
+An operand of an empty type has no check, because a call reads and writes no
+byte of it.  The C++ front end passes a temporary object for an empty class.
+For a class whose only member is an empty class it passes the memory, and a
+check of that byte would be an access that the program does not make.
+
+Two kinds of access still have no check: the target builtins of a masked
+load or store, a gather and a non-temporal store, and the memory operands of
+an inline assembly.  A loop that the vectorizer changes keeps its checks,
+because this pass runs before the vectorizer.
+
+gcc/ChangeLog:
+
+	* tsan.cc (instrument_call_operands): New function.
+	(instrument_gimple): Call it for each call that is no normal builtin
+	and no internal function.
+
+gcc/testsuite/ChangeLog:
+
+	* c-c++-common/tsan/call_arg_race.c: New test.
+	* c-c++-common/tsan/call_result_race.c: New test.
+	* g++.dg/tsan/call-operands-1.C: New test.
+	* g++.dg/tsan/call-operands-2.C: New test.
+	* g++.dg/tsan/call_operands_norace.C: New test.
+---
+ .../c-c++-common/tsan/call_arg_race.c         | 54 +++++++++++++
+ .../c-c++-common/tsan/call_result_race.c      | 56 +++++++++++++
+ gcc/testsuite/g++.dg/tsan/call-operands-1.C   | 68 ++++++++++++++++
+ gcc/testsuite/g++.dg/tsan/call-operands-2.C   | 46 +++++++++++
+ .../g++.dg/tsan/call_operands_norace.C        | 79 +++++++++++++++++++
+ gcc/tsan.cc                                   | 33 ++++++++
+ 6 files changed, 336 insertions(+)
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/call_arg_race.c
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/call_result_race.c
+ create mode 100644 gcc/testsuite/g++.dg/tsan/call-operands-1.C
+ create mode 100644 gcc/testsuite/g++.dg/tsan/call-operands-2.C
+ create mode 100644 gcc/testsuite/g++.dg/tsan/call_operands_norace.C
+
+diff --git a/gcc/testsuite/c-c++-common/tsan/call_arg_race.c b/gcc/testsuite/c-c++-common/tsan/call_arg_race.c
+new file mode 100644
+index 00000000000..2bcd42604cb
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/call_arg_race.c
+@@ -0,0 +1,54 @@
++/* One thread writes a struct, and one thread passes it by value.  */
++/* { dg-set-target-env-var TSAN_OPTIONS "halt_on_error=1" } */
++/* { dg-shouldfail "tsan" } */
++/* { dg-additional-options "-ldl" } */
++
++#include <pthread.h>
++#include <unistd.h>
++#include "tsan_barrier.h"
++
++struct Pair { unsigned long first, second; };
++
++static pthread_barrier_t barrier;
++struct Pair Global;
++unsigned long Sum;
++
++__attribute__((noipa)) void take (struct Pair pair)
++{
++  Sum = pair.first + pair.second;
++}
++
++__attribute__((noipa)) void pass (const struct Pair *from)
++{
++  take (*from);
++}
++
++void *Thread1 (void *x)
++{
++  barrier_wait (&barrier);
++  usleep (1000);
++  pass (&Global);
++  return NULL;
++}
++
++void *Thread2 (void *x)
++{
++  Global.second = 43;
++  barrier_wait (&barrier);
++  return NULL;
++}
++
++int main ()
++{
++  pthread_t t[2];
++  barrier_init (&barrier, 2);
++  pthread_create (&t[0], NULL, Thread1, NULL);
++  pthread_create (&t[1], NULL, Thread2, NULL);
++  pthread_join (t[0], NULL);
++  pthread_join (t[1], NULL);
++  return 0;
++}
++
++/* { dg-output "WARNING: ThreadSanitizer: data race.*(\n|\r\n|\r)" } */
++/* { dg-output "  Read of size .*(\n|\r\n|\r)" } */
++/* { dg-output "    #0 pass.*" } */
+diff --git a/gcc/testsuite/c-c++-common/tsan/call_result_race.c b/gcc/testsuite/c-c++-common/tsan/call_result_race.c
+new file mode 100644
+index 00000000000..07f968efd24
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/call_result_race.c
+@@ -0,0 +1,56 @@
++/* One thread reads a struct, and one thread writes it with the result of a
++   call.  */
++/* { dg-set-target-env-var TSAN_OPTIONS "halt_on_error=1" } */
++/* { dg-shouldfail "tsan" } */
++/* { dg-additional-options "-ldl" } */
++
++#include <pthread.h>
++#include <unistd.h>
++#include "tsan_barrier.h"
++
++struct Pair { unsigned long first, second; };
++
++static pthread_barrier_t barrier;
++struct Pair Global;
++volatile unsigned long Seen;
++
++__attribute__((noipa)) struct Pair give (unsigned long word)
++{
++  struct Pair pair = { word, word };
++  return pair;
++}
++
++__attribute__((noipa)) void store (struct Pair *to)
++{
++  *to = give (42);
++}
++
++void *Thread1 (void *x)
++{
++  barrier_wait (&barrier);
++  usleep (1000);
++  store (&Global);
++  return NULL;
++}
++
++void *Thread2 (void *x)
++{
++  Seen = Global.second;
++  barrier_wait (&barrier);
++  return NULL;
++}
++
++int main ()
++{
++  pthread_t t[2];
++  barrier_init (&barrier, 2);
++  pthread_create (&t[0], NULL, Thread1, NULL);
++  pthread_create (&t[1], NULL, Thread2, NULL);
++  pthread_join (t[0], NULL);
++  pthread_join (t[1], NULL);
++  return 0;
++}
++
++/* { dg-output "WARNING: ThreadSanitizer: data race.*(\n|\r\n|\r)" } */
++/* { dg-output "  Write of size .*(\n|\r\n|\r)" } */
++/* { dg-output "    #0 store.*" } */
+diff --git a/gcc/testsuite/g++.dg/tsan/call-operands-1.C b/gcc/testsuite/g++.dg/tsan/call-operands-1.C
+new file mode 100644
+index 00000000000..f9933c988bd
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/tsan/call-operands-1.C
+@@ -0,0 +1,68 @@
++/* An aggregate in memory that a call takes or returns by value has its check:
++   a read before the call for each argument, and a write after the call for
++   the result.  */
++/* { dg-do compile { target lp64 } } */
++/* { dg-options "-fsanitize=thread -fdump-tree-optimized -ffat-lto-objects" } */
++
++struct Word { unsigned long only; };
++struct Pair { unsigned long first, second; };
++struct Triple { unsigned long words[3]; };
++struct Big { unsigned long words[64]; };
++struct Flag { bool is_set; };
++struct Holder { unsigned long before; Pair pair; };
++struct Sink { void take (Pair); };
++
++void take_word (Word);
++void take_pair (Pair);
++void take_triple (Triple);
++void take_big (Big);
++void take_flag (Flag);
++void take_two (Pair, Pair);
++Word give_word ();
++Pair give_pair ();
++Triple give_triple ();
++Big give_big ();
++Pair change_pair (Pair);
++void handle ();
++extern Pair global_pair;
++
++void arg_word (const Word *from) { take_word (*from); }
++void arg_pair (const Pair *from) { take_pair (*from); }
++void arg_triple (const Triple *from) { take_triple (*from); }
++void arg_big (const Big *from) { take_big (*from); }
++void arg_flag (const Flag *from) { take_flag (*from); }
++void arg_member (const Holder *from) { take_pair (from->pair); }
++void arg_element (const Pair *from, int index) { take_pair (from[index]); }
++void arg_two (const Pair *left, const Pair *right) { take_two (*left, *right); }
++void arg_global () { take_pair (global_pair); }
++void arg_method (Sink *sink, const Pair *from) { sink->take (*from); }
++void arg_indirect (void (*call) (Pair), const Pair *from) { call (*from); }
++
++void ret_word (Word *to) { *to = give_word (); }
++void ret_pair (Pair *to) { *to = give_pair (); }
++void ret_triple (Triple *to) { *to = give_triple (); }
++void ret_big (Big *to) { *to = give_big (); }
++void ret_global () { global_pair = give_pair (); }
++void ret_and_arg (Pair *to, const Pair *from) { *to = change_pair (*from); }
++
++/* The write goes to the normal successor of a call that can throw.  */
++void
++ret_throw (Pair *to)
++{
++  try
++    {
++      *to = give_pair ();
++    }
++  catch (...)
++    {
++      handle ();
++    }
++}
++
++/* { dg-final { scan-tree-dump-times "__tsan_read1 \\(" 1 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_read8 \\(" 1 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_read16 \\(" 9 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_read_range \\(" 2 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_write8 \\(" 1 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_write16 \\(" 4 "optimized" } } */
++/* { dg-final { scan-tree-dump-times "__tsan_write_range \\(" 2 "optimized" } } */
+diff --git a/gcc/testsuite/g++.dg/tsan/call-operands-2.C b/gcc/testsuite/g++.dg/tsan/call-operands-2.C
+new file mode 100644
+index 00000000000..04327f7976f
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/tsan/call-operands-2.C
+@@ -0,0 +1,46 @@
++/* A call has no check for an operand that it does not read or write: an empty
++   class, a class that holds only an empty class, a result that the callee
++   constructs in place, and a local object whose address no other thread can
++   have.  Only an optimized build knows the last one.  */
++/* { dg-do compile } */
++/* { dg-options "-fsanitize=thread -fdump-tree-optimized -ffat-lto-objects" } */
++
++inline void *operator new (__SIZE_TYPE__, void *place) noexcept { return place; }
++
++struct Empty { };
++struct Nested { Empty empty; };
++struct Derived : Empty { int value; };
++struct Pair { unsigned long first, second; };
++struct Object
++{
++  Object ();
++  Object (const Object &);
++  ~Object ();
++  unsigned long words[2];
++};
++
++void take_empty (Empty);
++void take_nested (Nested);
++void take_pair (Pair);
++Empty give_empty ();
++Nested give_nested ();
++Pair give_pair ();
++Object give_object ();
++
++void arg_empty (const Empty *from) { take_empty (*from); }
++void arg_empty_base (const Derived *from) { take_empty (*from); }
++void arg_nested (const Nested *from) { take_nested (*from); }
++void ret_empty (Empty *to) { *to = give_empty (); }
++void ret_nested (Nested *to) { *to = give_nested (); }
++void ret_in_place (void *to) { new (to) Object (give_object ()); }
++
++#ifdef __OPTIMIZE__
++void
++local_operands ()
++{
++  Pair pair = give_pair ();
++  take_pair (pair);
++}
++#endif
++
++/* { dg-final { scan-tree-dump-not "__tsan_(read|write|unaligned)" "optimized" } } */
+diff --git a/gcc/testsuite/g++.dg/tsan/call_operands_norace.C b/gcc/testsuite/g++.dg/tsan/call_operands_norace.C
+new file mode 100644
+index 00000000000..c72d9eea1e1
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/tsan/call_operands_norace.C
+@@ -0,0 +1,79 @@
++/* Two uses of a call that are no race.  An empty base that a call takes by
++   value shares its address with a member that another thread writes.  An object
++   that a call returns in place gives its address to another thread, which
++   writes it under a mutex before the call returns.  */
++/* { dg-do run } */
++/* { dg-additional-options "-ldl" } */
++
++#include <pthread.h>
++#include <unistd.h>
++#include <new>
++#include "tsan_barrier.h"
++
++static pthread_barrier_t barrier;
++
++struct Empty { };
++struct Derived : Empty { int value; };
++
++__attribute__((noipa)) void take (Empty) { }
++__attribute__((noipa)) void pass (const Derived *from) { take (*from); }
++
++Derived shared;
++
++struct Published
++{
++  Published ();
++  Published (const Published &);
++  ~Published ();
++  pthread_mutex_t mutex;
++  unsigned long words[2];
++};
++
++Published *address;
++pthread_mutex_t address_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++Published::Published ()
++{
++  pthread_mutex_init (&mutex, NULL);
++  words[0] = words[1] = 0;
++  pthread_mutex_lock (&address_mutex);
++  address = this;
++  pthread_mutex_unlock (&address_mutex);
++  /* The other thread writes the object here.  */
++  barrier_wait (&barrier);
++  barrier_wait (&barrier);
++}
++
++Published::Published (const Published &) { __builtin_abort (); }
++Published::~Published () { }
++
++__attribute__((noipa)) Published give () { return Published (); }
++
++void *
++writer (void *)
++{
++  shared.value = 42;
++  barrier_wait (&barrier);
++  pthread_mutex_lock (&address_mutex);
++  Published *object = address;
++  pthread_mutex_unlock (&address_mutex);
++  pthread_mutex_lock (&object->mutex);
++  object->words[1] = 43;
++  pthread_mutex_unlock (&object->mutex);
++  barrier_wait (&barrier);
++  return NULL;
++}
++
++alignas (Published) unsigned char storage[sizeof (Published)];
++
++int
++main ()
++{
++  pthread_t thread;
++  barrier_init (&barrier, 2);
++  pthread_create (&thread, NULL, writer, NULL);
++  pass (&shared);
++  Published *object = new (storage) Published (give ());
++  pthread_join (thread, NULL);
++  return object->words[1] == 43 ? 0 : 1;
++}
+diff --git a/gcc/tsan.cc b/gcc/tsan.cc
+index 5132571f105..f49e531fd2c 100644
+--- a/gcc/tsan.cc
++++ b/gcc/tsan.cc
+@@ -707,6 +707,37 @@ instrument_builtin_call (gimple_stmt_iterator *gsi)
+       }
+ }
+ 
++/* Instruments the memory operands of the call at GSI.  An aggregate that a
++   call takes or returns by value is an operand of the call itself, so no
++   assignment holds its read or its write.  A call reads and writes no byte
++   of an operand of an empty type, such as a class whose only member is an
++   empty class.  */
++
++static void
++instrument_call_operands (gimple_stmt_iterator gsi)
++{
++  gimple *stmt = gsi_stmt (gsi);
++
++  for (unsigned i = 0; i < gimple_call_num_args (stmt); ++i)
++    {
++      tree arg = gimple_call_arg (stmt, i);
++      if (!is_gimple_reg (arg)
++	  && !is_gimple_min_invariant (arg)
++	  && !is_empty_type (TREE_TYPE (arg)))
++	instrument_expr (gsi, arg, false);
++    }
++
++  /* The callee constructs a result of an addressable type in place, through
++     a pointer to it, and instruments that write itself.  The constructor can
++     give the address to another thread, so a second write after the call
++     would be a false race with that thread.  */
++  tree lhs = gimple_call_lhs (stmt);
++  if (gimple_store_p (stmt)
++      && !TREE_ADDRESSABLE (TREE_TYPE (lhs))
++      && !is_empty_type (TREE_TYPE (lhs)))
++    instrument_expr (gsi, lhs, true);
++}
++
+ /* Instruments the gimple pointed to by GSI. Return
+    true if func entry/exit should be instrumented.  */
+ 
+@@ -728,6 +759,8 @@ instrument_gimple (gimple_stmt_iterator *gsi)
+       gimple_call_set_tail (as_a <gcall *> (stmt), false);
+       if (gimple_call_builtin_p (stmt, BUILT_IN_NORMAL))
+ 	instrument_builtin_call (gsi);
++      else if (!gimple_call_internal_p (stmt))
++	instrument_call_operands (*gsi);
+       return true;
+     }
+   else if (is_gimple_assign (stmt)

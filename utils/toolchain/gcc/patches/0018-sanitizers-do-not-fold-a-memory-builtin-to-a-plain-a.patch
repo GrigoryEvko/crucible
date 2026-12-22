@@ -1,0 +1,252 @@
+From 2d6a2f4ec823463f128ad04c7f8bfc92c3619bcb Mon Sep 17 00:00:00 2001
+From: Grigory Evko <grigory@evko.io>
+Date: Mon, 21 Dec 2026 19:06:07 +0000
+Subject: [PATCH 18/18] sanitizers: do not fold a memory builtin to a plain
+ access after the instrumentation
+
+A count can become a constant after the pass of a sanitizer, for example
+when a loop unrolls that writes the count into a local array.  A memcpy, a
+memset or a memcmp of such a count then folded to a plain access.  The pass
+had left the call to the interceptor of the runtime, so the access had no
+check at all.  It occurs at -O1 for the address and the thread sanitizer.
+
+Let the two passes provide the property PROP_sanitized, and do not fold these
+builtins to a plain access when a function has it.  The call stays and has
+its check.  A fold before the pass is not affected, because the pass
+instruments its result.
+
+A function has the property only after a sanitizer pass ran on it.  So the
+code of a build with no sanitizer does not change, and neither does the code
+of a function with no_sanitize.
+
+gcc/ChangeLog:
+
+	* tree-pass.h (PROP_sanitized): Define.
+	* gimple-fold.h (fold_after_sanitizer_p): New function.
+	* asan.cc (pass_data_asan): Provide PROP_sanitized.
+	* tsan.cc (pass_data_tsan): Likewise.
+	* gimple-fold.cc (gimple_fold_builtin_memory_op): Keep the call after
+	the pass of a sanitizer.
+	(gimple_fold_builtin_memset): Likewise.
+	* builtins.cc (fold_builtin_memcmp): Likewise.
+	* tree-ssa-forwprop.cc (simplify_builtin_memcmp): Likewise.
+
+gcc/testsuite/ChangeLog:
+
+	* c-c++-common/asan/memcpy-late-count.c: New test.
+	* c-c++-common/tsan/memcpy_late_count_race.c: New test.
+---
+ gcc/asan.cc                                   |  2 +-
+ gcc/builtins.cc                               |  3 +-
+ gcc/gimple-fold.cc                            |  5 ++
+ gcc/gimple-fold.h                             |  9 ++++
+ .../c-c++-common/asan/memcpy-late-count.c     | 29 +++++++++++
+ .../tsan/memcpy_late_count_race.c             | 52 +++++++++++++++++++
+ gcc/tree-pass.h                               |  2 +
+ gcc/tree-ssa-forwprop.cc                      |  3 ++
+ gcc/tsan.cc                                   |  2 +-
+ 9 files changed, 104 insertions(+), 3 deletions(-)
+ create mode 100644 gcc/testsuite/c-c++-common/asan/memcpy-late-count.c
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/memcpy_late_count_race.c
+
+diff --git a/gcc/asan.cc b/gcc/asan.cc
+index d794cf2fbc7..4f691795182 100644
+--- a/gcc/asan.cc
++++ b/gcc/asan.cc
+@@ -4483,7 +4483,7 @@ const pass_data pass_data_asan =
+   OPTGROUP_NONE, /* optinfo_flags */
+   TV_NONE, /* tv_id */
+   ( PROP_ssa | PROP_cfg | PROP_gimple_leh ), /* properties_required */
+-  0, /* properties_provided */
++  PROP_sanitized, /* properties_provided */
+   0, /* properties_destroyed */
+   0, /* todo_flags_start */
+   TODO_update_ssa, /* todo_flags_finish */
+diff --git a/gcc/builtins.cc b/gcc/builtins.cc
+index 1c77ed4c634..fdbdc0c436d 100644
+--- a/gcc/builtins.cc
++++ b/gcc/builtins.cc
+@@ -9455,7 +9455,8 @@ fold_builtin_memcmp (location_t loc, tree arg1, tree arg2, tree len)
+ 
+   /* If len parameter is one, return an expression corresponding to
+      (*(const unsigned char*)arg1 - (const unsigned char*)arg2).  */
+-  if (tree_fits_uhwi_p (len) && tree_to_uhwi (len) == 1)
++  if (tree_fits_uhwi_p (len) && tree_to_uhwi (len) == 1
++      && !fold_after_sanitizer_p ())
+     {
+       tree cst_uchar_node = build_type_variant (unsigned_char_type_node, 1, 0);
+       tree cst_uchar_ptr_node
+diff --git a/gcc/gimple-fold.cc b/gcc/gimple-fold.cc
+index db527611800..671efa4423d 100644
+--- a/gcc/gimple-fold.cc
++++ b/gcc/gimple-fold.cc
+@@ -936,6 +936,8 @@ gimple_fold_builtin_memory_op (gimple_stmt_iterator *gsi,
+     }
+   else if (!gimple_vdef (stmt) && gimple_in_ssa_p (cfun))
+     return false;
++  else if (fold_after_sanitizer_p ())
++    return false;
+   else
+     {
+       /* We cannot (easily) change the type of the copy if it is a storage
+@@ -1464,6 +1466,9 @@ gimple_fold_builtin_memset (gimple_stmt_iterator *gsi, tree c, tree len)
+   if (!gimple_vdef (stmt) && gimple_in_ssa_p (cfun))
+     return false;
+ 
++  if (fold_after_sanitizer_p ())
++    return false;
++
+   if (! tree_fits_uhwi_p (len))
+     return false;
+ 
+diff --git a/gcc/gimple-fold.h b/gcc/gimple-fold.h
+index 4b3d5ea4bbc..188dfd919e7 100644
+--- a/gcc/gimple-fold.h
++++ b/gcc/gimple-fold.h
+@@ -291,4 +291,13 @@ fold_before_rtl_expansion_p ()
+   return (cfun->curr_properties & PROP_last_full_fold) != 0;
+ }
+ 
++/* Returns true if a sanitizer pass instrumented the memory accesses of the
++   function.  A fold of a call to a plain access would have no check then,
++   and the call has one in its interceptor.  */
++inline bool
++fold_after_sanitizer_p ()
++{
++  return cfun && (cfun->curr_properties & PROP_sanitized) != 0;
++}
++
+ #endif  /* GCC_GIMPLE_FOLD_H */
+diff --git a/gcc/testsuite/c-c++-common/asan/memcpy-late-count.c b/gcc/testsuite/c-c++-common/asan/memcpy-late-count.c
+new file mode 100644
+index 00000000000..ec43726c126
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/asan/memcpy-late-count.c
+@@ -0,0 +1,29 @@
++/* The count of a memcpy becomes a constant only when the loop unrolls, after
++   the pass of the sanitizer.  The memcpy stays a call, which has its check, and
++   does not fold to a plain assignment.  */
++/* { dg-do run } */
++/* { dg-additional-options "-O1" } */
++/* { dg-shouldfail "asan" } */
++
++__attribute__((noipa)) void
++copy (char *to, const char *from)
++{
++  __SIZE_TYPE__ counts[4];
++  int index;
++  for (index = 0; index < 4; ++index)
++    counts[index] = (__SIZE_TYPE__) 1 << index;
++  __builtin_memcpy (to, from, counts[3]);
++}
++
++int
++main ()
++{
++  char to[8];
++  char *from = (char *) __builtin_calloc (4, 1);
++  copy (to, from);
++  __builtin_free (from);
++  return 0;
++}
++
++/* { dg-output "ERROR: AddressSanitizer: heap-buffer-overflow.*(\n|\r\n|\r)" } */
++/* { dg-output "READ of size 8.*" } */
+diff --git a/gcc/testsuite/c-c++-common/tsan/memcpy_late_count_race.c b/gcc/testsuite/c-c++-common/tsan/memcpy_late_count_race.c
+new file mode 100644
+index 00000000000..097a67c5605
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/memcpy_late_count_race.c
+@@ -0,0 +1,52 @@
++/* One thread writes a word, and one thread copies it with a memcpy whose count
++   becomes a constant only when the loop unrolls, after the pass of the
++   sanitizer.  */
++/* { dg-set-target-env-var TSAN_OPTIONS "halt_on_error=1" } */
++/* { dg-shouldfail "tsan" } */
++/* { dg-additional-options "-O1 -ldl" } */
++
++#include <pthread.h>
++#include <unistd.h>
++#include "tsan_barrier.h"
++
++static pthread_barrier_t barrier;
++unsigned long long Global;
++unsigned long long Copied;
++
++__attribute__((noipa)) void copy (void *to, const void *from)
++{
++  __SIZE_TYPE__ counts[4];
++  int index;
++  for (index = 0; index < 4; ++index)
++    counts[index] = (__SIZE_TYPE__) 1 << index;
++  __builtin_memcpy (to, from, counts[3]);
++}
++
++void *Thread1 (void *x)
++{
++  barrier_wait (&barrier);
++  usleep (1000);
++  copy (&Copied, &Global);
++  return NULL;
++}
++
++void *Thread2 (void *x)
++{
++  Global = 43;
++  barrier_wait (&barrier);
++  return NULL;
++}
++
++int main ()
++{
++  pthread_t t[2];
++  barrier_init (&barrier, 2);
++  pthread_create (&t[0], NULL, Thread1, NULL);
++  pthread_create (&t[1], NULL, Thread2, NULL);
++  pthread_join (t[0], NULL);
++  pthread_join (t[1], NULL);
++  return 0;
++}
++
++/* { dg-output "WARNING: ThreadSanitizer: data race.*(\n|\r\n|\r)" } */
++/* { dg-output "  Read of size .*(\n|\r\n|\r)" } */
+diff --git a/gcc/tree-pass.h b/gcc/tree-pass.h
+index b3c97658a8f..7a2962022ff 100644
+--- a/gcc/tree-pass.h
++++ b/gcc/tree-pass.h
+@@ -231,6 +231,8 @@ protected:
+ 						   around.  */
+ #define PROP_gimple_lbitint	(1 << 20)       /* lowered large _BitInt */
+ #define PROP_last_full_fold	(1 << 21)	/* Start of last forwprop.  */
++#define PROP_sanitized		(1 << 22)	/* A sanitizer instrumented the
++						   memory accesses.  */
+ 
+ #define PROP_gimple \
+   (PROP_gimple_any | PROP_gimple_lcf | PROP_gimple_leh | PROP_gimple_lomp)
+diff --git a/gcc/tree-ssa-forwprop.cc b/gcc/tree-ssa-forwprop.cc
+index 4213ca781f8..55cdaa6a28b 100644
+--- a/gcc/tree-ssa-forwprop.cc
++++ b/gcc/tree-ssa-forwprop.cc
+@@ -2022,6 +2022,9 @@ simplify_builtin_memcmp (gimple_stmt_iterator *gsi_p, gcall *stmt)
+   if (!res || !use_in_zero_equality (res))
+     return false;
+ 
++  if (fold_after_sanitizer_p ())
++    return false;
++
+   unsigned HOST_WIDE_INT leni;
+ 
+   if (tree_fits_uhwi_p (len)
+diff --git a/gcc/tsan.cc b/gcc/tsan.cc
+index f49e531fd2c..ebed14d9a72 100644
+--- a/gcc/tsan.cc
++++ b/gcc/tsan.cc
+@@ -932,7 +932,7 @@ const pass_data pass_data_tsan =
+   OPTGROUP_NONE, /* optinfo_flags */
+   TV_NONE, /* tv_id */
+   ( PROP_ssa | PROP_cfg ), /* properties_required */
+-  0, /* properties_provided */
++  PROP_sanitized, /* properties_provided */
+   0, /* properties_destroyed */
+   0, /* todo_flags_start */
+   TODO_update_ssa, /* todo_flags_finish */

@@ -1811,14 +1811,14 @@ endif()
 # gives each unit the same key, and the ABI tag of the tracked class turns a
 # mix of two builds into an undefined reference.
 #
-# On x86_64 GCC can expand a copy or a fill into rep movs or rep stos, with
-# no call: the copy of a large struct, and a memcpy or a memset in cold code
-# whose count is not constant.  For a call of memcpy or memset that it
-# expands, GCC emits no check of ThreadSanitizer, and the instruction calls
-# no memory symbol, so it takes no check of the symbols either (MemoryProfile
-# of foundation/os/MemoryForms.h).  The strategy libcall makes each such site
-# a call of the symbol.  The test
-# sanitizer_string_instructions refuses an object with such an instruction.
+# On x86_64 GCC can expand the copy or the clear of a large struct into rep
+# movs or rep stos, with no call.  GCC checks the range first under
+# ThreadSanitizer, but the instruction calls no memory symbol, so it takes no
+# check of the symbols (MemoryProfile of foundation/os/MemoryForms.h).  The
+# strategy libcall makes each such site a call of the symbol.  A memcpy and a
+# memset of the source stay calls in a build with a sanitizer (the patch 0017
+# of utils/toolchain/gcc/patches).  The test sanitizer_string_instructions
+# refuses an object with such an instruction.
 if(_crucible_sanitizers)
   set(_crucible_string_flags "")
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")

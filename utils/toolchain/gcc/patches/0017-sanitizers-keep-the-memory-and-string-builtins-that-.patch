@@ -1,0 +1,338 @@
+From 1188582a8ef7c907e28bbc26ad0d69d0ae27d13a Mon Sep 17 00:00:00 2001
+From: Grigory Evko <grigory@evko.io>
+Date: Mon, 21 Dec 2026 19:01:39 +0000
+Subject: [PATCH 17/18] sanitizers: keep the memory and string builtins that
+ the runtimes intercept as calls
+
+The thread sanitizer instruments memory accesses in GIMPLE, and libtsan
+checks the memory and string functions in its interceptors.  A builtin that
+expands inline after the pass has neither check.  That holds for memcpy and
+memmove of most constant counts, for memset of each constant count, for an
+equality memcmp, and for strcmp and strncmp with a constant text.
+
+Expand each builtin that libtsan intercepts as a call, as expand_builtin
+does for the address sanitizer.  A builtin that folds to a plain assignment
+before the pass keeps its check and is no call.
+
+The list of names is not the list of asan_intercepted_p, because the two
+runtimes intercept different functions.  libtsan defines bcmp, bzero, strnlen
+and strrchr, so a call of them has a check.  It defines no strcat, no strncat
+and no index, so a call of them would cost time and have no check.
+
+forwprop renames a memcmp whose result is only compared with zero to
+memcmp_eq just before the expansion, and the string pass renames a strcmp or
+a strncmp in the same way.  No list of intercepted builtins holds these
+names, so the address sanitizer missed an overflow in memcmp (...) == 0 too.
+Do not rename them under a sanitizer.
+
+The builtins that libtsan does not intercept still have no check, such as
+mempcpy, stpcpy and strcat, unless they fold to one that it does.
+
+One form is still open.  A count can become a constant after the pass of the
+sanitizer, for example when a loop unrolls that writes the count into a local
+array.  A memcpy of such a count can then fold to a plain assignment with no
+check.  It occurs at -O1 for the thread and the address sanitizer.
+
+gcc/ChangeLog:
+
+	* tsan.h (tsan_intercepted_p): New function.
+	* builtins.cc: Include tsan.h.
+	(expand_builtin): Expand a builtin that libtsan intercepts as a call
+	for -fsanitize=thread.
+	* tree-ssa-forwprop.cc: Include stringpool.h, attribs.h and asan.h.
+	(simplify_builtin_memcmp): Keep memcmp under a sanitizer.
+	* tree-ssa-strlen.cc: Include stringpool.h, attribs.h and asan.h.
+	(strlen_pass::handle_builtin_string_cmp): Keep strcmp and strncmp
+	under a sanitizer.
+
+gcc/testsuite/ChangeLog:
+
+	* c-c++-common/asan/memcmp-3.c: New test.
+	* c-c++-common/tsan/memory-builtins.c: New test.
+	* c-c++-common/tsan/memset_race.c: New test.
+	* c-c++-common/tsan/string-builtins.c: New test.
+---
+ gcc/builtins.cc                               |  6 +++
+ gcc/testsuite/c-c++-common/asan/memcmp-3.c    | 22 +++++++++
+ .../c-c++-common/tsan/memory-builtins.c       | 39 +++++++++++++++
+ gcc/testsuite/c-c++-common/tsan/memset_race.c | 47 +++++++++++++++++++
+ .../c-c++-common/tsan/string-builtins.c       | 17 +++++++
+ gcc/tree-ssa-forwprop.cc                      |  8 ++++
+ gcc/tree-ssa-strlen.cc                        | 10 +++-
+ gcc/tsan.h                                    | 34 ++++++++++++++
+ 8 files changed, 182 insertions(+), 1 deletion(-)
+ create mode 100644 gcc/testsuite/c-c++-common/asan/memcmp-3.c
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/memory-builtins.c
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/memset_race.c
+ create mode 100644 gcc/testsuite/c-c++-common/tsan/string-builtins.c
+
+diff --git a/gcc/builtins.cc b/gcc/builtins.cc
+index 3b0db24d4e6..1c77ed4c634 100644
+--- a/gcc/builtins.cc
++++ b/gcc/builtins.cc
+@@ -65,6 +65,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "stringpool.h"
+ #include "attribs.h"
+ #include "asan.h"
++#include "tsan.h"
+ #include "internal-fn.h"
+ #include "case-cfn-macros.h"
+ #include "gimple-iterator.h"
+@@ -7887,6 +7888,11 @@ expand_builtin (tree exp, rtx target, rtx subtarget, machine_mode mode,
+ 		  && asan_intercepted_p (fcode))
+     return expand_call (exp, target, ignore);
+ 
++  /* Likewise for TSan.  An inline expansion has no check, because the
++     instrumentation of the memory accesses is done before it.  */
++  if (sanitize_flags_p (SANITIZE_THREAD) && tsan_intercepted_p (fcode))
++    return expand_call (exp, target, ignore);
++
+   /* When not optimizing, generate calls to library functions for a certain
+      set of builtins.  */
+   if (!optimize
+diff --git a/gcc/testsuite/c-c++-common/asan/memcmp-3.c b/gcc/testsuite/c-c++-common/asan/memcmp-3.c
+new file mode 100644
+index 00000000000..50044f77a17
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/asan/memcmp-3.c
+@@ -0,0 +1,22 @@
++/* A memcmp whose result is only compared with zero keeps its check.  */
++/* { dg-do run } */
++/* { dg-shouldfail "asan" } */
++
++__attribute__((noipa)) int
++is_equal (const void *left, const void *right)
++{
++  return __builtin_memcmp (left, right, 16) == 0;
++}
++
++int
++main ()
++{
++  char *left = (char *) __builtin_calloc (8, 1);
++  char *right = (char *) __builtin_calloc (8, 1);
++  int result = is_equal (left, right);
++  __builtin_free (left);
++  __builtin_free (right);
++  return result ? 0 : 0;
++}
++
++/* { dg-output "ERROR: AddressSanitizer: heap-buffer-overflow.*(\n|\r\n|\r)" } */
+diff --git a/gcc/testsuite/c-c++-common/tsan/memory-builtins.c b/gcc/testsuite/c-c++-common/tsan/memory-builtins.c
+new file mode 100644
+index 00000000000..325f71bcb81
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/memory-builtins.c
+@@ -0,0 +1,39 @@
++/* A memory builtin of a constant count is a call of the library function, which
++   libtsan intercepts, or a fold to plain accesses, which have their checks.
++   Before, each of these calls expanded inline with no check.  */
++/* { dg-do compile { target { x86_64-*-* && lp64 } } } */
++/* { dg-skip-if "a compare folds only with optimization" { *-*-* } { "-O0" } } */
++/* { dg-options "-fsanitize=thread -march=x86-64" } */
++
++#define FORMS(N) \
++  void copy_##N (void *to, const void *from) { __builtin_memcpy (to, from, N); } \
++  void move_##N (void *to, const void *from) { __builtin_memmove (to, from, N); } \
++  void clear_##N (void *to) { __builtin_memset (to, 0, N); } \
++  void fill_##N (void *to, int value) { __builtin_memset (to, value, N); } \
++  int is_equal_##N (const void *left, const void *right) \
++  { return __builtin_memcmp (left, right, N) == 0; } \
++  int order_##N (const void *left, const void *right) \
++  { return __builtin_memcmp (left, right, N); }
++
++FORMS (3)
++FORMS (5)
++FORMS (12)
++FORMS (24)
++FORMS (48)
++FORMS (64)
++FORMS (100)
++FORMS (128)
++FORMS (256)
++FORMS (512)
++
++/* These two never fold, because the pointer names no type.  */
++void clear_1 (void *to) { __builtin_memset (to, 0, 1); }
++void clear_8 (void *to) { __builtin_memset (to, 0, 8); }
++/* A bzero folds to a memset.  */
++void zero_24 (void *to) { __builtin_bzero (to, 24); }
++
++/* { dg-final { scan-assembler-times {call\tmemcpy} 10 } } */
++/* { dg-final { scan-assembler-times {call\tmemmove} 10 } } */
++/* { dg-final { scan-assembler-times {call\tmemset} 23 } } */
++/* { dg-final { scan-assembler-times {call\tmemcmp} 20 } } */
++/* { dg-final { scan-assembler-not {rep (movs|stos)} } } */
+diff --git a/gcc/testsuite/c-c++-common/tsan/memset_race.c b/gcc/testsuite/c-c++-common/tsan/memset_race.c
+new file mode 100644
+index 00000000000..740e15f2a63
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/memset_race.c
+@@ -0,0 +1,47 @@
++/* One thread reads a block, and one thread clears it with a memset of a
++   constant count.  */
++/* { dg-set-target-env-var TSAN_OPTIONS "halt_on_error=1" } */
++/* { dg-shouldfail "tsan" } */
++/* { dg-additional-options "-ldl" } */
++
++#include <pthread.h>
++#include <unistd.h>
++#include "tsan_barrier.h"
++
++static pthread_barrier_t barrier;
++unsigned long Global[3];
++volatile unsigned long Seen;
++
++__attribute__((noipa)) void clear (void *to)
++{
++  __builtin_memset (to, 0, 24);
++}
++
++void *Thread1 (void *x)
++{
++  barrier_wait (&barrier);
++  usleep (1000);
++  clear (Global);
++  return NULL;
++}
++
++void *Thread2 (void *x)
++{
++  Seen = Global[1];
++  barrier_wait (&barrier);
++  return NULL;
++}
++
++int main ()
++{
++  pthread_t t[2];
++  barrier_init (&barrier, 2);
++  pthread_create (&t[0], NULL, Thread1, NULL);
++  pthread_create (&t[1], NULL, Thread2, NULL);
++  pthread_join (t[0], NULL);
++  pthread_join (t[1], NULL);
++  return 0;
++}
++
++/* { dg-output "WARNING: ThreadSanitizer: data race.*(\n|\r\n|\r)" } */
++/* { dg-output "  Write of size .*(\n|\r\n|\r)" } */
+diff --git a/gcc/testsuite/c-c++-common/tsan/string-builtins.c b/gcc/testsuite/c-c++-common/tsan/string-builtins.c
+new file mode 100644
+index 00000000000..fc2d2403fee
+--- /dev/null
++++ b/gcc/testsuite/c-c++-common/tsan/string-builtins.c
+@@ -0,0 +1,17 @@
++/* A string builtin that libtsan intercepts stays a call, also for a constant
++   text.  */
++/* { dg-do compile { target { x86_64-*-* && lp64 } } } */
++/* { dg-skip-if "a text folds only with optimization" { *-*-* } { "-O0" } } */
++/* { dg-options "-fsanitize=thread -march=x86-64" } */
++
++int is_text (const char *from) { return __builtin_strcmp (from, "ab") == 0; }
++int is_start (const char *from) { return __builtin_strncmp (from, "abcd", 3) == 0; }
++/* The two copies of a constant text fold to a memcpy of 7 bytes.  */
++void copy_text (char *to) { __builtin_strcpy (to, "abcdef"); }
++void copy_bounded (char *to) { __builtin_strncpy (to, "abcdef", 7); }
++__SIZE_TYPE__ length (const char *from) { return __builtin_strlen (from); }
++
++/* { dg-final { scan-assembler-times {call\tstrcmp} 1 } } */
++/* { dg-final { scan-assembler-times {call\tstrncmp} 1 } } */
++/* { dg-final { scan-assembler-times {call\tmemcpy} 2 } } */
++/* { dg-final { scan-assembler-times {call\tstrlen} 1 } } */
+diff --git a/gcc/tree-ssa-forwprop.cc b/gcc/tree-ssa-forwprop.cc
+index 01278603b53..4213ca781f8 100644
+--- a/gcc/tree-ssa-forwprop.cc
++++ b/gcc/tree-ssa-forwprop.cc
+@@ -58,6 +58,9 @@ along with GCC; see the file COPYING3.  If not see
+ #include "tree-ssa.h"
+ #include "gimple-range.h"
+ #include "tree-ssa-dce.h"
++#include "stringpool.h"
++#include "attribs.h"
++#include "asan.h"
+ 
+ /* This pass propagates the RHS of assignment statements into use
+    sites of the LHS of the assignment.  It's basically a specialized
+@@ -2070,6 +2073,11 @@ simplify_builtin_memcmp (gimple_stmt_iterator *gsi_p, gcall *stmt)
+     return false;
+   if (!fold_before_rtl_expansion_p ())
+     return false;
++  /* The sanitizers check a memcmp in its interceptor, and memcmp_eq expands
++     inline with no check.  */
++  if (sanitize_flags_p (SANITIZE_ADDRESS | SANITIZE_HWADDRESS
++			| SANITIZE_THREAD))
++    return false;
+   gimple_call_set_fndecl (stmt, builtin_decl_explicit (BUILT_IN_MEMCMP_EQ));
+   update_stmt (stmt);
+   return true;
+diff --git a/gcc/tree-ssa-strlen.cc b/gcc/tree-ssa-strlen.cc
+index d32e04c0115..d3908b463d9 100644
+--- a/gcc/tree-ssa-strlen.cc
++++ b/gcc/tree-ssa-strlen.cc
+@@ -61,6 +61,9 @@ along with GCC; see the file COPYING3.  If not see
+ #include "vr-values.h"
+ #include "gimple-range.h"
+ #include "tree-ssa.h"
++#include "stringpool.h"
++#include "attribs.h"
++#include "asan.h"
+ 
+ /* A vector indexed by SSA_NAME_VERSION.  0 means unknown, positive value
+    is an index into strinfo vector, negative value stands for
+@@ -4478,7 +4481,12 @@ strlen_pass::handle_builtin_string_cmp ()
+   /* The size of the array in which the unknown string is stored.  */
+   HOST_WIDE_INT varsiz = arysiz1 < 0 ? arysiz2 : arysiz1;
+ 
+-  if ((varsiz < 0 || cmpsiz < varsiz) && use_in_zero_equality (lhs))
++  /* The sanitizers check a strcmp in its interceptor, and the _eq call
++     expands inline with no check.  */
++  if ((varsiz < 0 || cmpsiz < varsiz)
++      && !sanitize_flags_p (SANITIZE_ADDRESS | SANITIZE_HWADDRESS
++			    | SANITIZE_THREAD)
++      && use_in_zero_equality (lhs))
+     {
+       /* If the known length is less than the size of the other array
+ 	 and the strcmp result is only used to test equality to zero,
+diff --git a/gcc/tsan.h b/gcc/tsan.h
+index 4fa9763adc4..a3ea7fdaba0 100644
+--- a/gcc/tsan.h
++++ b/gcc/tsan.h
+@@ -23,4 +23,38 @@ along with GCC; see the file COPYING3.  If not see
+ 
+ extern void tsan_finish_file (void);
+ 
++/* Return TRUE if builtin with given FCODE will be intercepted by
++   libtsan.  */
++
++inline bool
++tsan_intercepted_p (enum built_in_function fcode)
++{
++  /* This list should be kept up-to-date with the interceptors of
++     libsanitizer/tsan/tsan_interceptors_posix.cpp and of
++     libsanitizer/sanitizer_common/sanitizer_common_interceptors.inc.  */
++  return fcode == BUILT_IN_BCMP
++	 || fcode == BUILT_IN_BZERO
++	 || fcode == BUILT_IN_MEMCHR
++	 || fcode == BUILT_IN_MEMCMP
++	 || fcode == BUILT_IN_MEMCPY
++	 || fcode == BUILT_IN_MEMMOVE
++	 || fcode == BUILT_IN_MEMSET
++	 || fcode == BUILT_IN_STRCASECMP
++	 || fcode == BUILT_IN_STRCHR
++	 || fcode == BUILT_IN_STRCMP
++	 || fcode == BUILT_IN_STRCPY
++	 || fcode == BUILT_IN_STRCSPN
++	 || fcode == BUILT_IN_STRDUP
++	 || fcode == BUILT_IN_STRLEN
++	 || fcode == BUILT_IN_STRNCASECMP
++	 || fcode == BUILT_IN_STRNCMP
++	 || fcode == BUILT_IN_STRNCPY
++	 || fcode == BUILT_IN_STRNDUP
++	 || fcode == BUILT_IN_STRNLEN
++	 || fcode == BUILT_IN_STRPBRK
++	 || fcode == BUILT_IN_STRRCHR
++	 || fcode == BUILT_IN_STRSPN
++	 || fcode == BUILT_IN_STRSTR;
++}
++
+ #endif /* TREE_TSAN */

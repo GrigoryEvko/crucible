@@ -19,9 +19,11 @@
 // its own form, with no call: at -march=native on a core with fast short rep
 // movsb, code that GCC compiles for size, such as cold code, holds an inline
 // rep movsb or rep stosb.  Such a site runs no body of this file, so a count
-// of the calls of these symbols does not count it.  GCC emits no check of
-// ThreadSanitizer for it, so a build with a sanitizer compiles each such site
-// as a call of the symbol (-mstringop-strategy=libcall of CMakeLists.txt).
+// of the calls of these symbols does not count it.  In a build with a
+// sanitizer each such site is a call of the symbol.  The patch 0017 of
+// utils/toolchain/gcc/patches keeps each memcpy and each memset of the source
+// a call, and -mstringop-strategy=libcall of CMakeLists.txt does it for the
+// copy of a whole struct.
 //
 // memcpy runs the body of memmove, so an overlap of its two ranges gives the
 // bytes of the source at run time.  That is no permission to overlap them:

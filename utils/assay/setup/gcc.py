@@ -117,9 +117,9 @@ BPF_CONFIGURE = ("--program-suffix=-16p", "--enable-languages=c", "--disable-mul
                  "--disable-libquadmath", "--disable-libssp")
 COMPILER = Path("usr") / "bin" / "g++-16p"
 # The install prefix of the patched GCC below the home directory, when the environment names none.  The name holds
-# the count of the patches that change the compiler of the host, as the default of cmake/Toolchain-gcc16.cmake does.
-# The patch 0014 changes only the BPF back end, so the compiler of the host is the same with it and without it.
-HOME_PREFIX = Path(".local") / "gcc16-patched-p13"
+# the count of the patches that the build applies, as the default of cmake/Toolchain-gcc16.cmake does, so a tree of
+# an older patch set keeps its compiler.
+HOME_PREFIX = Path(".local") / "gcc16-patched-p18"
 # The time limit of one step of the build (run), in seconds.  With 8 jobs the build takes approximately 8 minutes,
 # but with one job on a slow host it can take some hours.
 STEP_TIMEOUT_S = 6 * 3600.0
@@ -173,7 +173,7 @@ CROSS_TARGETS = {
          CrossPackage("libbpf-devel-aarch64", True)),
         Path("usr") / "aarch64-redhat-linux" / "sys-root" / "fc44",
         "CRUCIBLE_GCC16_AARCH64_PREFIX",
-        Path(".local") / "gcc16-patched-aarch64-p13-san"),
+        Path(".local") / "gcc16-patched-aarch64-p18-san"),
     "bpf-unknown-none": CrossTarget(
         "bpf-unknown-none",
         (CrossPackage("binutils-bpf", False), CrossPackage("libbpf-devel-bpf", True)),

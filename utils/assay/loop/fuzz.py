@@ -33,7 +33,7 @@ Environment
     CRUCIBLE_BENCH_SLICE         The slice of the reserved partition when the host has more than one
     CRUCIBLE_CXX                 The patched g++ that the compiler wrappers call, and the gcc in the same directory
     CRUCIBLE_GCC16_PREFIX        The prefix of the patched GCC, when CRUCIBLE_CXX is not set.  The default is
-                                 $HOME/.local/gcc16-patched-p13.  cmake/Toolchain-gcc16.cmake reads the two variables
+                                 $HOME/.local/gcc16-patched-p18.  cmake/Toolchain-gcc16.cmake reads the two variables
                                  with the same rules.  The wrappers then call the compiler of the toolchain file
 
     The AFL++ tools are those of the install of the pin aflplusplus for the

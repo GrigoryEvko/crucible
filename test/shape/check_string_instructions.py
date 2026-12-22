@@ -4,16 +4,17 @@ usage: check_string_instructions.py BUILD_DIR SOURCE_ROOT
 
 Claim
     GCC can expand a copy or a fill into rep movs or rep stos, with no call
-    of a memory symbol.  For a copy or a clear of a whole struct, GCC puts a
-    check of the range before it under ThreadSanitizer.  For a call of
-    memcpy or memset that it expands, it puts none: ThreadSanitizer reports
-    no race through such an instruction, and the checks of the memory
-    symbols (MemoryProfile of foundation/os/MemoryForms.h) do not run.  The
-    two forms give the same instruction, so the claim refuses each one.  The
-    flag -mstringop-strategy=libcall of a build with a sanitizer
-    (CMakeLists.txt) makes each such site a call of the symbol.  So each
-    object of the build that compiles with a sanitizer holds no such
-    instruction.
+    of a memory symbol, so the checks of the memory symbols (MemoryProfile of
+    foundation/os/MemoryForms.h) do not run.  For a copy or a clear of a whole
+    struct, GCC puts a check of the range before it under ThreadSanitizer.
+    For a call of memcpy or memset that it expands, it puts none, and
+    ThreadSanitizer reports no race through such an instruction.  The two
+    forms give the same instruction, so the claim refuses each one.  In a
+    build with a sanitizer each such site is a call of the symbol.  The
+    patch 0017 of utils/toolchain/gcc/patches keeps each call a call, and the
+    flag -mstringop-strategy=libcall (CMakeLists.txt) does it for a whole
+    struct.  So each object of the build that compiles with a sanitizer holds
+    no such instruction.
 
 Objects
     The compile database of the build names each object.  The check reads

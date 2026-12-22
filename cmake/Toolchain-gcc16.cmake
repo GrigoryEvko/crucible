@@ -17,16 +17,14 @@
 #   2. CRUCIBLE_GCC16_PREFIX  — install prefix; binaries are expected at
 #                               <prefix>/usr/bin/{gcc-16p,g++-16p,...} and libs
 #                               at <prefix>/usr/lib64.
-#   3. $HOME/.local/gcc16-patched-p13 — the canonical dev-box default, the
-#                               install of the first thirteen patches of
+#   3. $HOME/.local/gcc16-patched-p18 — the canonical dev-box default, the
+#                               install of the eighteen patches of
 #                               utils/toolchain/gcc/patches.  It keeps
 #                               `cmake --preset default` working verbatim with
 #                               no environment setup on the reference machine.
 #                               The name holds the count of the patches that
-#                               change the compiler of the host, so a tree of an
-#                               older patch set keeps its compiler.  The patch
-#                               0014 changes only the BPF back end, which the
-#                               compiler of the host does not hold.
+#                               the build applies, so a tree of an older patch
+#                               set keeps its compiler.
 #
 # Override on another machine:
 #   export CRUCIBLE_GCC16_PREFIX=/opt/gcc16-patched
@@ -66,7 +64,7 @@ else()
   if(DEFINED ENV{CRUCIBLE_GCC16_PREFIX} AND NOT "$ENV{CRUCIBLE_GCC16_PREFIX}" STREQUAL "")
     set(_crucible_prefix "$ENV{CRUCIBLE_GCC16_PREFIX}")
   else()
-    set(_crucible_prefix "$ENV{HOME}/.local/gcc16-patched-p13")
+    set(_crucible_prefix "$ENV{HOME}/.local/gcc16-patched-p18")
   endif()
   set(_crucible_bindir "${_crucible_prefix}/usr/bin")
   set(_crucible_cxx    "${_crucible_bindir}/g++-16p")
