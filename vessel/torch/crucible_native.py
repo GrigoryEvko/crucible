@@ -619,6 +619,8 @@ class ReplayOutcome(enum.IntEnum):
     MUTATES_INPUT = 11
     # An op of the region draws random numbers.
     RANDOM = 12
+    # The sizes of an output of an op depend on values, as for nonzero(), and the forward can read one as a number.
+    DYNAMIC_SHAPE = 13
 
 
 # Each outcome at the index of its value, for the read of an outcome on each
@@ -3059,6 +3061,13 @@ class CrucibleNative:
                         type(model).__name__, type(result).__name__)
             else:
                 unknown_results_in_row[0] = 0
+            if outcome == ReplayOutcome.DYNAMIC_SHAPE:
+                refused[0] = True
+                log.warning(
+                    "the calls of %s run eagerly for the rest of the session, because the sizes of the result of %s "
+                    "depend on the values of its input. The forward can read such a size as a Python number, and a "
+                    "replay would repeat the number of an earlier call (enable_region_replay)",
+                    type(model).__name__, refused_op)
             if outcome in CONTRACT_OUTCOMES:
                 refused[0] = True
                 raise ReplayContractError(

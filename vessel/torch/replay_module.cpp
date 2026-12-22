@@ -19,7 +19,7 @@
 //       __dict__ for each object.  A prepare whose references do not hold
 //       any more gives STALE and builds no plan.
 //       The second item is the name of the refused op of the outcomes
-//       HOST_READ, MUTATES_INPUT and RANDOM.
+//       HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE.
 //   replay(handle, *args) -> Tensor | int
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
@@ -500,7 +500,7 @@ template <class IsItem>
 [[nodiscard]] static bool fails_to_watch(PyObject* dict) { return PyDict_Watch(state.watcher, dict) != 0; }
 
 // The result of a prepare: the outcome, and the name of the refused op for
-// the outcomes HOST_READ, MUTATES_INPUT and RANDOM, else None.
+// the outcomes HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE, else None.
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status) {
     const auto outcome = static_cast<unsigned long>(status.outcome);
     if (status.refused_op.raw() != 0) {

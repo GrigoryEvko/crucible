@@ -36,8 +36,8 @@
 namespace crucible::vessel::replay {
 
 // The handle status and the outcome of one replay entry.  For the outcomes
-// HOST_READ, MUTATES_INPUT and RANDOM of a prepare, refused_op holds the
-// schema hash of the first op that the outcome names, and else 0.
+// HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE of a prepare, refused_op
+// holds the schema hash of the first op that the outcome names, and else 0.
 struct ReplayStatus {
     uint32_t handle_status = 0;
     uint32_t outcome = 0;

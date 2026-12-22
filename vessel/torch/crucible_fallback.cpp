@@ -2311,18 +2311,24 @@ struct OperatorFacts {
     bool has_operator = false;
     // The operator draws random numbers.
     bool draws_random = false;
+    // The sizes of an output depend on the values of the inputs.
+    bool has_dynamic_shape = false;
 };
 
 // The outcome of the facts of one op for the scan of scan_refused_ops:
-// HOST_READ, RANDOM, MUTATES_INPUT or DONE.  An op of depth zero whose
-// inputs do not align with its schema passes, and check_calls refuses it,
-// because the decode of its arguments refuses the same shapes.  No check
-// refuses a nested op later, so a nested op whose inputs do not align with
-// its schema and whose schema writes an argument gives MUTATES_INPUT.  A
-// nested op can write an input that its op of depth zero states no write of,
-// as native_batch_norm writes the running statistics of batch_norm in
-// training mode (writes_statistics).  Linear in the arguments of the schema
-// and the inputs.
+// HOST_READ, RANDOM, MUTATES_INPUT, DYNAMIC_SHAPE or DONE.  A forward can read
+// a size of an output as a Python number, as x.nonzero().size(0) does, and no
+// op tells it.  So an op whose sizes depend on its inputs gives DYNAMIC_SHAPE,
+// also when the forward reads no size.
+//
+// An op of depth zero whose inputs do not align with its schema passes, and
+// check_calls refuses it, because the decode of its arguments refuses the same
+// shapes.  No check refuses a nested op later, so a nested op whose inputs do
+// not align with its schema and whose schema writes an argument gives
+// MUTATES_INPUT.  A nested op can write an input that its op of depth zero
+// states no write of, as native_batch_norm writes the running statistics of
+// batch_norm in training mode (writes_statistics).  Linear in the arguments of
+// the schema and the inputs.
 [[nodiscard]] static uint32_t refusal_of(RecordedOpPod const& pod, OpDepth depth, OperatorFacts facts,
                                          ::fixy::View<ArgumentShape const> shapes) noexcept {
     if (is_host_read(pod.schema_hash)) return CRUCIBLE_REPLAY_HOST_READ;
@@ -2333,17 +2339,17 @@ struct OperatorFacts {
         depth == OpDepth::nested && write == InputWrite::unknown && writes_any_argument(shapes);
     if (write == InputWrite::external || is_unknown_write || writes_statistics(pod, shapes))
         return CRUCIBLE_REPLAY_MUTATES_INPUT;
-    return CRUCIBLE_REPLAY_DONE;
+    return facts.has_dynamic_shape ? CRUCIBLE_REPLAY_DYNAMIC_SHAPE : CRUCIBLE_REPLAY_DONE;
 }
 
 // DONE when a replay can run each op of the region, else the outcome of the
 // first op that it refuses, with the schema hash of that op in refused_op:
 // HOST_READ for a read of a tensor value on the host, RANDOM for an op that
-// draws random numbers, and MUTATES_INPUT for an op that writes an external
-// slot, each at any depth.  refusal_at gives the outcome of one op at its
-// depth (refusal_of).  An op with no operator of the dispatcher passes the
-// scan, and check_calls refuses it after.  Linear in the ops of the region
-// and their arguments.
+// draws random numbers, MUTATES_INPUT for an op that writes an external slot,
+// and DYNAMIC_SHAPE for an op whose output sizes depend on values, each at any
+// depth.  refusal_at gives the outcome of one op at its depth (refusal_of).
+// An op with no operator of the dispatcher passes the scan, and check_calls
+// refuses it after.  Linear in the ops of the region and their arguments.
 template <class RefusalAt>
 [[nodiscard]] static uint32_t scan_refused_ops_with(CopiedRegion const& region, crucible::SchemaHash& refused_op,
                                                     RefusalAt&& refusal_at) {
@@ -2909,6 +2915,15 @@ struct ReplayKernels {
     return false;
 }
 
+// True when the sizes of an output of the operator depend on the values of its
+// inputs: it carries the tag dynamic_output_shape, as aten::nonzero and
+// aten::unique_dim do.  The scan reads the nested ops of an operator with a
+// kernel of CompositeImplicitAutograd, as for the draws (draws_random).
+[[nodiscard]] static bool has_dynamic_shape(c10::OperatorHandle const& handle) {
+    return handle.hasTag(at::Tag::dynamic_output_shape)
+        && !handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd);
+}
+
 // The outcome of one op for the scan of scan_refused_ops (refusal_of), from
 // its operator of the dispatcher.  An op with more arguments than a replay
 // reads gives ARGUMENT_KIND, because no shape tells which input it writes.
@@ -2918,7 +2933,9 @@ struct ReplayKernels {
     const bool has_operator = handle.has_value();
     ArgumentShapes shapes{};
     if (has_operator && !read_shapes(handle->schema(), shapes)) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
-    const OperatorFacts facts{.has_operator = has_operator, .draws_random = has_operator && draws_random(*handle)};
+    const OperatorFacts facts{.has_operator = has_operator,
+                              .draws_random = has_operator && draws_random(*handle),
+                              .has_dynamic_shape = has_operator && has_dynamic_shape(*handle)};
     return refusal_of(pod, depth, facts, shapes.view());
 }
 

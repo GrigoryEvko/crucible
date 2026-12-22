@@ -45,6 +45,10 @@ the prepare that refuses it.  A refused forward runs eagerly.
     number              a Python number that changes after the recording and
                         before the verified forward.  The replay takes the
                         number of the verified forward
+    size of values      a forward that scales by the count of a nonzero, by
+                        the count of a unique, or that selects with a mask.
+                        The sizes depend on values, so the prepare refuses the
+                        op with DYNAMIC_SHAPE
 
 Usage:
     python test_replay_values.py
@@ -261,6 +265,24 @@ def triple_knob(_model: Net) -> None:
     KNOB["scale"] = 3.0
 
 
+def scale_by_count(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Scale by the count of the positive elements, which the forward reads as a size of nonzero."""
+    count = torch.relu(source).nonzero().size(0)
+    return torch.tanh(torch.exp(source) * count) + 1.0
+
+
+def scale_by_unique(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Scale by the count of the distinct elements."""
+    count = torch.unique(torch.relu(source)).size(0)
+    return torch.tanh(torch.exp(source) * count) + 1.0
+
+
+def select_with_mask(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Scale by the count of the elements that a mask selects."""
+    count = source[torch.relu(source) > 0].size(0)
+    return torch.tanh(torch.exp(source) * count) + 1.0
+
+
 def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
     return torch.relu(lin(source)) * 2.0 + 1.0
@@ -398,6 +420,9 @@ CASES = {
     "subclass argument": Case(activate, make_inputs=make_subclass, outcome=ReplayOutcome.BINDING),
     "subclass parameter": Case(activate, change=give_weight_a_subclass, outcome=ReplayOutcome.STALE),
     "number changed after the recording": Case(scale_by_knob, make_inputs=make_zero_warm, change_early=triple_knob),
+    "count of a nonzero": Case(scale_by_count, prepare=ReplayOutcome.DYNAMIC_SHAPE),
+    "count of a unique": Case(scale_by_unique, prepare=ReplayOutcome.DYNAMIC_SHAPE),
+    "count of a mask": Case(select_with_mask, prepare=ReplayOutcome.DYNAMIC_SHAPE),
 }
 
 

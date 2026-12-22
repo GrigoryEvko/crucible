@@ -518,7 +518,12 @@ enum {
     CRUCIBLE_REPLAY_MUTATES_INPUT = 11,
     // An op of the region draws random numbers, so a replay draws them again.
     // The prepare gives the op.
-    CRUCIBLE_REPLAY_RANDOM = 12
+    CRUCIBLE_REPLAY_RANDOM = 12,
+    // The sizes of an output of an op depend on the values of its inputs, as
+    // for aten::nonzero.  The forward can read such a size as a Python number
+    // with no op, and a replay would repeat the number of the followed
+    // forward.  The prepare gives the op.
+    CRUCIBLE_REPLAY_DYNAMIC_SHAPE = 13
 };
 
 // Extended dispatch with scalar arguments and op flags, with its arguments in
