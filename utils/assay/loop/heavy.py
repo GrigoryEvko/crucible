@@ -48,10 +48,14 @@ Pool
       * A different hungry lease of the same class holds less than its fair
         share: the pump pulls each idle token above its own fair share at
         once, and it does not grow above that share.  The fair share of a
-        lease is the size of the pool times the weight of the lease,
-        divided by the sum of the weights of the leases of the class.  A
-        lease has the weight 1, unless its caller gives a larger weight
-        (the weight).
+        lease is the slots that its class can share times the weight of
+        the lease, divided by the sum of the weights of the leases of the
+        class.  A lease has the weight 1, unless its caller gives a larger
+        weight (the weight).  The leases of the gate share each slot of the
+        pool.  The other leases share the slots that they hold, and the
+        slots that the memory budget and the room of the host still give
+        them (shared_slots()).  So many leases on a pool that the memory
+        stops far below its size still get equal parts.
       * Idle tokens for IDLE_TICKS ticks: the pump pulls them, with one
         slot as the minimum, and it frees their slots.  It does not grow
         for HOLDOFF_S seconds after that.
@@ -876,12 +880,12 @@ def budget_jobs(pool: Pool, reserved_gb: float, free_gb: float | None, gb_per_jo
     return max(0, fits)
 
 
-def fair_share(pool: Pool, weight: int, total: int) -> int:
-    """Return the fair share of a lease of `weight` in a class whose weights sum to `total`, at least one slot.
+def fair_share(size: int, weight: int, total: int) -> int:
+    """Return the fair share of a lease of `weight` in a class that shares `size` slots, at least one slot.
 
-    The pool and the weight give the rule.
+    The weights of the class sum to `total`.  The pool and the weight give the rule.
     """
-    return max(1, pool.size * weight // max(1, total))
+    return max(1, size * weight // max(1, total))
 
 
 @dataclass(frozen=True, slots=True)
@@ -889,16 +893,18 @@ class Demand:
     """The other leases of the pool at one time, from their markers (the pool).
 
     `weight` is the sum of the weights of the leases of the class of the reader, with the reader (the weight).  A lease
-    waits when it is hungry and holds less than its cap.  `peers_below_fair` counts the hungry leases of the class of
-    the reader below their fair share: the size of the pool times their weight, divided by `weight`.  `hungry` counts
-    the hungry leases of each class, with no reader (the load).  `hungry_gate` counts the hungry leases of the gate,
-    with no reader (the priority of the gate).
+    waits when it is hungry and holds less than its cap.  `share_size` is the slots that the class of the reader shares
+    (Lease.shared_slots()).  `peers_below_fair` counts the hungry leases of the class of the reader below their fair
+    share: `share_size` times their weight, divided by `weight`.  `hungry` counts the hungry leases of each class, with
+    no reader (the load).  `hungry_gate` counts the hungry leases of the gate, with no reader (the priority of the
+    gate).
     """
 
     weight: int
     waiting_gate: int
     waiting_other: int
     peers_below_fair: int
+    share_size: int
     hungry: int = 0
     hungry_gate: int = 0
 
@@ -1065,20 +1071,40 @@ class Lease:
                 os.close(descriptor)
         return found
 
-    def demand(self) -> Demand:
+    def shared_slots(self, markers: Sequence[Marker], room: int | None) -> int:
+        """Return the slots that the leases of the class of this lease share, at most the size of the pool (the pool).
+
+        The leases of the gate share each slot of the pool.  The other leases share the slots that they hold, and the
+        free slots that the ceiling of the memory and `room`, the room of the host, still give.  A room of None gives
+        no limit.  Complexity: linear in the markers.
+        """
+        if self.is_gate:
+            return self.pool.size
+        held_class = self.held + sum(marker.held for marker in markers if not marker.is_gate)
+        free = self.pool.size - self.held - sum(marker.held for marker in markers)
+        reserved_gb = self.held * self.gb_per_job + sum(marker.reserved_gb for marker in markers)
+        more = budget_jobs(self.pool, reserved_gb, None, self.gb_per_job, max(0, free))
+        if room is not None:
+            more = min(more, max(0, room))
+        return held_class + more
+
+    def demand(self, room: int | None = None) -> Demand:
         """Read the markers of the pool, remove each one with no lock, and give the demand (the pool).
 
         A marker that does not read as numbers counts as a lease of the weight 1 of the class of the reader that does
         not wait.  A lease of the gate waits only below the smaller of its cap and its fair share of the gate leases, so
-        a busy gate lease at its share does not stop the other leases.  Complexity: linear in the markers.
+        a busy gate lease at its share does not stop the other leases.  `room` is the room of the host for the share
+        of a lease that is not of the gate (shared_slots()).  Complexity: linear in the markers.
         """
+        markers = self.markers()
+        share_size = self.shared_slots(markers, room)
         weight = self.weight
         gate_weight = self.weight if self.is_gate else 0
         gate_rows: list[tuple[int, int, int]] = []
         waiting_other = 0
         hungry = 0
         peers: list[tuple[int, int]] = []
-        for marker in self.markers():
+        for marker in markers:
             if not marker.is_read:
                 weight += 1
                 continue
@@ -1092,10 +1118,12 @@ class Lease:
                 if marker.is_hungry:
                     peers.append((marker.held, marker.weight))
         waiting_gate = sum(
-            1 for held, cap, row_weight in gate_rows if held < min(cap, fair_share(self.pool, row_weight, gate_weight))
+            1
+            for held, cap, row_weight in gate_rows
+            if held < min(cap, fair_share(self.pool.size, row_weight, gate_weight))
         )
-        below = sum(1 for held, peer_weight in peers if held < fair_share(self.pool, peer_weight, weight))
-        return Demand(weight, waiting_gate, waiting_other, below, hungry, len(gate_rows))
+        below = sum(1 for held, peer_weight in peers if held < fair_share(share_size, peer_weight, weight))
+        return Demand(weight, waiting_gate, waiting_other, below, share_size, hungry, len(gate_rows))
 
     def set_gb_per_job(self, gb_per_job: float) -> None:
         """Give the lease a new memory of one job, such as a step of tests after a build, and write its marker.
@@ -1158,7 +1186,7 @@ def pulled_count(lease: Lease, demand: Demand, idle: int, idle_ticks: int) -> in
     (Demand.is_waiting_for()).  A lease above its fair share gives the idle tokens above that share while a hungry lease
     of its class holds less.  Else a lease gives its idle tokens after IDLE_TICKS ticks, with one slot as the minimum.
     """
-    fair = fair_share(lease.pool, lease.weight, demand.weight)
+    fair = fair_share(demand.share_size, lease.weight, demand.weight)
     if not lease.is_gate and demand.hungry_gate:
         return min(idle, lease.held - 1)
     if lease.held > lease.cap and demand.is_waiting_for(lease.is_gate):
@@ -1182,11 +1210,26 @@ def grown_count(lease: Lease, demand: Demand, burst: int, room: int | None = Non
         return 0
     limit = lease.cap if demand.is_waiting_for(lease.is_gate) else burst
     if demand.peers_below_fair:
-        limit = min(limit, fair_share(lease.pool, lease.weight, demand.weight))
+        limit = min(limit, fair_share(demand.share_size, lease.weight, demand.weight))
     if room is not None:
         sharers = demand.hungry_gate if lease.is_gate else demand.hungry
         limit = min(limit, lease.held + max(0, math.ceil(room / (sharers + 1))))
     return max(0, min(lease.held, limit - lease.held))
+
+
+def must_give_back(lease: Lease, demand: Demand) -> bool:
+    """Tell if a lease has to give slots back, so the pump waits for the next token that a child gives back (the pool).
+
+    A lease that is not of the gate gives back each slot above one while a lease of the gate is hungry, and each slot
+    above its fair share while a hungry lease of its class holds less.  A lease above its cap gives back the slots above
+    it while a different lease waits that it makes room for.
+    """
+    if lease.held > lease.cap and demand.is_waiting_for(lease.is_gate):
+        return True
+    if lease.is_gate:
+        return False
+    is_above_fair = lease.held > fair_share(demand.share_size, lease.weight, demand.weight)
+    return (demand.hungry_gate > 0 and lease.held > 1) or (is_above_fair and demand.peers_below_fair > 0)
 
 
 def pumped(
@@ -1210,21 +1253,27 @@ def pumped(
     is_draining = False
     average = runnable()
     while not stop.is_set():
-        # A lease that must give slots back waits for the next token that a child gives back, and pulls it before the
-        # child takes it again.  Each other tick waits for the stop event.
+        # A lease that must give slots back waits for the next token that a child gives back, and pulls it at once.  A
+        # look at the other leases takes longer than a child needs to take the token again, so the look comes after
+        # the pull.  Each other tick waits for the stop event.
+        caught = 0
         if is_draining:
-            opened.wait_idle(TICK_S)
+            caught = opened.pull(1) if opened.wait_idle(TICK_S) else 0
         elif stop.wait(TICK_S):
             break
         now = time.monotonic()
         lease.slot_seconds += lease.held * (now - last)
         last = now
-        idle = opened.idle()
-        demand = lease.demand()
         current = runnable()
         if current is not None:
             average = current if average is None else average + RUNNABLE_WEIGHT * (current - average)
         room = room_of(lease.pool, None if current is None or average is None else max(current, average))
+        demand = lease.demand(room)
+        if caught and must_give_back(lease, demand):
+            lease.give(caught)
+        else:
+            opened.put(caught)
+        idle = opened.idle()
         if idle > 0:
             idle_ticks += 1
             pulled = opened.pull(pulled_count(lease, demand, idle, idle_ticks))
@@ -1239,8 +1288,7 @@ def pumped(
             count = grown_count(lease, demand, burst, room) if lease.hungry and now >= hold_until else 0
             opened.put(lease.take_within_budget(count, read) if count > 0 else 0)
         lease.mark()
-        is_yielding = not lease.is_gate and demand.hungry_gate > 0 and lease.held > 1
-        is_draining = is_yielding or (lease.held > lease.cap and demand.is_waiting_for(lease.is_gate))
+        is_draining = must_give_back(lease, demand)
     lease.slot_seconds += lease.held * (time.monotonic() - last)
 
 

@@ -960,6 +960,108 @@ def weight_cases(expect: testing.Expect) -> None:
         )
 
 
+def limited_share_cases(expect: testing.Expect) -> None:
+    """Hold the fair share of a pool that the memory or the load stops far below its size (Lease.shared_slots()).
+
+    Three hungry leases hold 10, 1 and 1 of 64 slots.  In the first part, the ceiling of the memory gives 12 jobs.  In
+    the second part, the pool has no ceiling, and the host has no room.  So the leases share 12 slots, and the fair
+    share is 4.  The large lease then gives back the slots above 4, and a small one grows only to 4.  The leases of the
+    gate share each slot of the pool in the two parts.  The case calls the pump counts on the markers, with no time.
+    """
+    ceiling_gb = heavy.RESERVE_GB + 12 * heavy.GB_PER_JOB + 0.5
+    for part, ceiling, room in (("the memory", ceiling_gb, None), ("the load", None, 0)):
+        for is_gate, share_size in ((False, 12), (True, 64)):
+            with tempfile.TemporaryDirectory(prefix="heavy-limited-") as work_text:
+                pool = heavy.Pool(Path(work_text) / "slots", 64, ceiling)
+                pool.directory.mkdir()
+                large, small, other = (heavy.Lease(pool, 32, is_gate) for _ in range(3))
+                try:
+                    for lease, count in ((large, 10), (small, 1), (other, 1)):
+                        lease.register()
+                        lease.take(count)
+                        lease.mark()
+                    demand = large.demand(room)
+                    pulled = heavy.pulled_count(large, demand, large.held, 0)
+                    is_giving = heavy.must_give_back(large, demand)
+                    small.take(2)
+                    small.mark()
+                    grown = heavy.grown_count(small, small.demand(room), 32)
+                finally:
+                    for lease in (large, small, other):
+                        lease.close()
+            who = "of the gate" if is_gate else "of commands"
+            wanted = (share_size, 0, False, 3) if is_gate else (share_size, 6, True, 1)
+            expect(
+                f"when {part} stops the pool of 64 at 12 slots, three leases {who} share {share_size} slots: the lease "
+                f"of 10 slots gives {pulled} idle tokens, it waits for more: {is_giving}, and a lease of 3 slots grows "
+                f"by {grown}",
+                (demand.share_size, pulled, is_giving, grown) == wanted,
+            )
+
+
+def busy_share_cases(expect: testing.Expect) -> None:
+    """Hold the share of a late lease beside a lease whose job takes each token again at once (must_give_back()).
+
+    The memory gives 8 jobs of a pool of 64 slots.  The first lease has 16 workers, each of which does one short job
+    after the other, as a ninja with a long queue does, so no token stays idle.  It takes the 8 slots.  A second lease
+    of the same kind then starts.  It must get its first slot, and then at least 3 of the 8 slots.  Each step waits for
+    a state of the pool and not for a time, and STATE_LIMIT_S is only the guard against a hang.
+    """
+    jobs = 8
+    finish = threading.Event()
+    shares: dict[str, heavy.Share] = {}
+
+    def do_jobs(share: heavy.Share) -> None:
+        """Take a slot for one short job after the other until the end of the case."""
+        while not finish.is_set():
+            with share.client.held(finish) as is_held:
+                if is_held:
+                    time.sleep(0.02)
+
+    def hold_lease(name: str, root: Path, pool: heavy.Pool) -> None:
+        """Hold one lease with its workers until the end of the case."""
+        with heavy.leased(root, 32, pool, reader([MUCH_MEMORY_GB]), stop=finish) as share:
+            if share is None:
+                return
+            shares[name] = share
+            workers = [threading.Thread(target=do_jobs, args=(share,)) for _ in range(2 * jobs)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+
+    def held_by(name: str) -> int:
+        """Return the slots of a lease at this time, or 0 before it holds one."""
+        return shares[name].lease.held if name in shares else 0
+
+    with tempfile.TemporaryDirectory(prefix="heavy-busy-") as work_text:
+        root = Path(work_text)
+        ceiling_gb = heavy.RESERVE_GB + jobs * heavy.GB_PER_JOB + 0.5
+        pool = heavy.Pool(root / "slots", 64, ceiling_gb)
+        leases = {name: threading.Thread(target=hold_lease, args=(name, root, pool)) for name in ("first", "second")}
+        steps: list[bool] = []
+
+        def run() -> None:
+            """Start the two leases one after the other, wait for the states, and end them."""
+            try:
+                leases["first"].start()
+                steps.append(testing.wait_until(lambda: held_by("first") == jobs, limit_s=STATE_LIMIT_S))
+                leases["second"].start()
+                steps.append(testing.wait_until(lambda: held_by("second") >= jobs // 2 - 1, limit_s=STATE_LIMIT_S))
+            finally:
+                finish.set()
+                for thread in leases.values():
+                    if thread.ident is not None:
+                        thread.join()
+
+        testing.captured(run)
+    expect(
+        f"a lease whose job takes each token again at once gives slots to a late lease, when the memory gives no more "
+        f"than the {jobs} slots that it holds: the steps {steps}",
+        steps == [True, True],
+    )
+
+
 def gate_first_cases(expect: testing.Expect) -> None:
     """Hold the priority of the gate in the pump counts: a different lease that waits does not hold a lease of the gate.
 
@@ -1438,6 +1540,8 @@ def main(argv: list[str]) -> int:
             kill_cases,
             fair_cases,
             weight_cases,
+            limited_share_cases,
+            busy_share_cases,
             gate_first_cases,
             budget_cases,
             priority_cases,
