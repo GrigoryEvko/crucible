@@ -5,13 +5,14 @@
 //     View of the caller, and a push of that View again sends no item two
 //     times.
 //   - A batch receive lends the items in the order of the pushes, also when the
-//     program mixes it with the calls of one item.  One call lends at most the
-//     visit_bound of the ring.
+//     program mixes it with the calls of one item.  One receive lends at most
+//     the visit_bound of the ring, over all its bodies, and no body gets an
+//     empty View.
 //   - An empty channel with a live producer gives NoItem::Empty.  After the end
 //     of the last producer, each receive gives the items that are left, and
 //     then NoItem::Closed.
-//   - Items that wrap come in two calls: one View up to the end of the cells,
-//     and the next call from their start.  The walk starts at each offset.
+//   - Items that wrap come in two receives: one up to the end of the cells, and
+//     the next one from their start.  The walk starts at each offset.
 //   - Two producers meet a full lane while a body runs.  Each one pushes its
 //     rest after the body returned, and no item is lost.
 //   - Two producers push and close while a body runs.  Each item arrives before
@@ -74,14 +75,15 @@ struct Taken {
 };
 
 // One batch receive.  The tag is the tag of Nondet for a merge, and absent for
-// a wire.  The receive gives the count of the items of its one body.
+// a wire.  The receive gives the count of the items of all its bodies, and no
+// body gets an empty View.
 template <class Consumer, class... Tag>
 [[nodiscard]] Taken receive(Consumer& consumer, Tag... tag) noexcept {
     Taken taken{};
-    std::size_t calls = 0;
+    bool has_empty_view = false;
     ::fixy::Result<std::size_t, cc::NoItem> received =
-        consumer.try_receive_batch(tag..., [&taken, &calls](::fixy::View<Item const> items) noexcept {
-            ++calls;
+        consumer.try_receive_batch(tag..., [&taken, &has_empty_view](::fixy::View<Item const> items) noexcept {
+            has_empty_view = has_empty_view || items.size() == 0;
             for (Item const item : items)
                 static_cast<void>(taken.items.append(item).expect("one receive lends at most the bound of a visit"));
         });
@@ -90,7 +92,7 @@ template <class Consumer, class... Tag>
                                                             taken.end = ::fixy::some(end);
                                                             return std::size_t{0};
                                                         });
-    CRUCIBLE_FATAL_INVARIANT(count == taken.items.size() && calls == (count == 0 ? 0 : 1));
+    CRUCIBLE_FATAL_INVARIANT(count == taken.items.size() && !has_empty_view);
     return taken;
 }
 

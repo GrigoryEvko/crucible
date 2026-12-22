@@ -93,13 +93,20 @@
 //
 //     try_receive_batch lends the next items to a body, in their cells and with
 //     no copy.  It gives the count of the items, at least one, or the answer
-//     of try_receive: NoItem::Empty, or NoItem::Closed after the last item.
-//       - One call gives one View to one call of the body: items of one lane of
-//         a merge, at most visit_bound of its SPSC ring, a quarter of the cells
-//         and at most 256.  The View ends at the end of the cells, so items that
-//         wrap come in two calls.
-//       - The producer sees the cells as free only after the body returned.  So
-//         the producer of a full ring waits at most for that one body.
+//     of try_receive: NoItem::Empty, or NoItem::Closed after the last item.  It
+//     is the first choice of a consumer that reads its items and drops them.  A
+//     consumer that must keep the items copies them in its body.
+//       - Each call of the body gets one View of consecutive items, at least
+//         one.  A receive makes one or more calls of the body, in the order of
+//         the items.  The count of the calls and the length of a View follow
+//         the layout of the cells, so a body relies on neither of them.
+//       - A receive lends items of one lane of a merge, and in all at most
+//         visit_bound of its SPSC ring, a quarter of the cells and at most 256.
+//         It can stop at the end of the cells, and the next receive then gives
+//         the rest.
+//       - The producer sees the cells of a View as free only after the body
+//         returned.  So the producer of a full ring waits at most for the
+//         bodies of one receive.
 //       - A producer can push and close while the body runs.  The next calls give
 //         each of those items, and then the end.
 //       - The body keeps no borrow of the View, and it reaches no writer of the
@@ -819,9 +826,10 @@ public:
         return static_cast<Handle&>(*this).receive_();
     }
 
-    // Lends the oldest items to body, in place: their count, at least one,
-    // NoItem::Empty, or NoItem::Closed after the last item (the batches).
-    // Complexity: the cost of body.
+    // Lends the oldest items to body, in place, in one or more calls of body:
+    // their count, at least one, NoItem::Empty, or NoItem::Closed after the
+    // last item (the batches).
+    // Complexity: the cost of body over the items.
     template <class Body>
         requires BatchBody<Body, T>
     [[nodiscard, gnu::hot]] ::foundation::core::Result<std::size_t, NoItem> try_receive_batch(Body&& body) noexcept {
