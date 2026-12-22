@@ -175,6 +175,22 @@ Turnstile
     step holds TURN_FILE, and the next step then waits for that lease.  The
     steps and the leases then take turns, and neither one waits for ever.
 
+Quiet window
+    A bench of many threads needs a host with no other heavy job
+    (quiet_window()).  The scale mode of `loop bench` takes such a window.
+    The window is an exclusive hold of LOCK_FILE with two bounds, so it never
+    stops the work of the host for long:
+      * It waits for its start for at most wait_s seconds.  While a session
+        of the gate runs, it holds nothing, so the gate and each lease go on.
+      * It then passes the turnstile, and no new lease starts.  It waits for
+        the end of the leases that run for at most drain_s seconds.  When a
+        session of the gate starts in that time, the window frees the
+        turnstile and waits for the session again.
+    A window that does not start in its bounds is refused with the reason
+    (WindowRefused), and it holds nothing.  The other heavy jobs wait only for
+    the drain and for the block.  The kernel frees the locks when the process
+    ends, also on a signal.
+
 Command of a step
     `loop heavy` holds a lease of at most -j slots (step_leased()) in its own process, on
     descriptors that the command does not get (the pool).  A process that
@@ -421,6 +437,11 @@ RUNNABLE_PER_CPU = 1
 # load).
 RUNNABLE_WINDOW_S = 2.0
 RUNNABLE_WEIGHT = TICK_S / RUNNABLE_WINDOW_S
+
+# The most time that a quiet window waits for its start, and the most time that it keeps new leases out while the leases
+# that run end, in seconds (the quiet window).
+WINDOW_WAIT_S = 1800.0
+WINDOW_DRAIN_S = 300.0
 
 type Reader = Callable[[], float | None]
 # A function that waits a number of seconds (assay.loop.land).
@@ -1356,6 +1377,100 @@ def leased(
                     pump.join()
         finally:
             lease.close()
+
+
+class WindowRefused(Exception):
+    """The host gave no quiet window in the bounds of the caller, and the text gives the reason (the quiet window)."""
+
+
+@dataclass(frozen=True, slots=True)
+class WindowBounds:
+    """The bounds of a quiet window in seconds: the wait for its start, and the drain of the leases that run."""
+
+    wait_s: float = WINDOW_WAIT_S
+    drain_s: float = WINDOW_DRAIN_S
+
+
+def is_taken(handle: IO[str], mode: int) -> bool:
+    """Take a lock of flock(2) in a mode with no wait, and tell if the lock is held."""
+    try:
+        fcntl.flock(handle, mode | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def is_ready_before(end: float, is_ready: Callable[[], bool], pause: Pause, clock: Callable[[], float]) -> bool:
+    """Ask `is_ready` each WAIT_S seconds until it gives True or the clock passes `end`, and tell which one came."""
+    while not is_ready():
+        if clock() >= end:
+            return False
+        pause(WAIT_S)
+    return True
+
+
+def running_text(pool: Pool) -> str:
+    """Return the count of the live leases of the pool and of their slots as a text (the quiet window)."""
+    found = Lease(pool, 1, False).markers()
+    return f"{len(found)} leases with {sum(marker.held for marker in found)} slots"
+
+
+@contextlib.contextmanager
+def quiet_window(
+    root: Path,
+    bounds: WindowBounds = WindowBounds(),
+    pool: Pool | None = None,
+    pause: Pause = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[None]:
+    """Hold the host with no session of the gate and no lease for the block (the quiet window).
+
+    Args:
+        root: A tree of the repository
+        bounds: The most time of the wait for the start and of the drain
+        pool: The slot pool, for the text of a refusal, or None for the pool of the host
+        pause: The wait between two looks
+        clock: The clock of the bounds, in seconds
+
+    Raises:
+        WindowRefused: If the window does not start in its bounds
+    """
+    chosen = pool if pool is not None else host_pool()
+    lock = lock_path(root)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    end = clock() + bounds.wait_s
+    with (
+        open(lock, "a", encoding="ascii") as handle,
+        open(gate_path(root), "a", encoding="ascii") as gate_handle,
+        open(turn_path(root), "a", encoding="ascii") as turn,
+    ):
+        while True:
+            if not is_ready_before(end, lambda: not is_gate_running(gate_handle), pause, clock):
+                raise WindowRefused(f"a session of the gate ran at the end of the wait of {bounds.wait_s:g} s")
+            if not is_ready_before(end, lambda: is_taken(turn, fcntl.LOCK_EX), pause, clock):
+                raise WindowRefused(f"a different heavy step held the turnstile for the wait of {bounds.wait_s:g} s")
+            try:
+                is_settled = is_ready_before(
+                    clock() + bounds.drain_s,
+                    lambda: is_gate_running(gate_handle) or is_taken(handle, fcntl.LOCK_EX),
+                    pause,
+                    clock,
+                )
+                # The drain also ends for a session of the gate, and then it can hold no lock.  A second take of a lock
+                # that this file holds changes nothing.
+                has_lock = is_settled and is_taken(handle, fcntl.LOCK_EX)
+            finally:
+                fcntl.flock(turn, fcntl.LOCK_UN)
+            if not is_settled:
+                raise WindowRefused(f"{running_text(chosen)} did not end in the drain of {bounds.drain_s:g} s")
+            if has_lock and not is_gate_running(gate_handle):
+                break
+            # The gate goes first, also when its session started at the moment of the lock.
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def step_leased(

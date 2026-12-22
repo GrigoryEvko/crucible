@@ -24,6 +24,10 @@ A signal to `loop heavy` must interrupt its command, and no process of the
 command goes on after it.  Two builds of one build directory must not run at
 the same time, also when SIGKILL ended the `loop heavy` of the first one and
 its command goes on.
+
+The cases of the quiet window run on a planted clock.  A window must hold
+nothing while it waits for a session of the gate, it must keep new leases out
+only for its drain, and each of its two bounds must refuse it.
 """
 
 import contextlib
@@ -446,6 +450,108 @@ def gate_cases(expect: testing.Expect) -> None:
                 )
             worker.join(10.0)
         expect("that step goes on after the session ends", entered.is_set())
+
+
+class PlantedClock:
+    """A clock that only the waits of a window move, so a case of a bound takes no time.
+
+    `at` maps a time of the clock to an action, which runs one time in the wait that passes that time.  `turnstile`
+    keeps, for each wait, whether the turnstile of the heavy steps was free.
+    """
+
+    def __init__(self, root: Path, at: dict[float, Callable[[], None]] | None = None) -> None:
+        """Start at 0 with the actions of the case."""
+        self.now = 0.0
+        self.at = dict(at or {})
+        self.path = heavy.turn_path(root)
+        self.turnstile: list[bool] = []
+
+    def read(self) -> float:
+        """Give the time of the clock."""
+        return self.now
+
+    def pause(self, seconds: float) -> None:
+        """Move the clock, and run each action whose time it passes."""
+        self.turnstile.append(is_free(self.path))
+        self.now += seconds
+        for moment in [moment for moment in self.at if moment <= self.now]:
+            self.at.pop(moment)()
+
+
+def window_cases(expect: testing.Expect) -> None:
+    """Hold the quiet window: it waits for the gate with nothing held, it drains the leases, and it has two bounds."""
+    bounds = heavy.WindowBounds(wait_s=100.0, drain_s=20.0)
+
+    def opened(root: Path, clock: PlantedClock) -> str:
+        """Take a window on a planted clock, and give "held" when its block holds the lock, or the refusal."""
+        pool = heavy.Pool(root / "slots", 4)
+        try:
+            with heavy.quiet_window(root, bounds, pool, clock.pause, clock.read):
+                return "open" if is_free(heavy.lock_path(root)) else "held"
+        except heavy.WindowRefused as refusal:
+            return str(refusal)
+
+    with tempfile.TemporaryDirectory(prefix="heavy-window-") as root_text:
+        root = Path(root_text)
+        clock = PlantedClock(root)
+        found = opened(root, clock)
+        expect(
+            f"on a free host the window starts at once, holds the lock, and frees it after the block: {found!r}",
+            found == "held" and clock.now == 0.0 and is_free(heavy.lock_path(root)) and is_free(heavy.turn_path(root)),
+        )
+
+        with heavy.gate_session(root):
+            clock = PlantedClock(root)
+            found = opened(root, clock)
+        expect(
+            f"a session of the gate that does not end refuses the window at its wait, and each lease can start in that "
+            f"time: {found!r} at {clock.now:g} s",
+            "session of the gate" in found and clock.now == bounds.wait_s and all(clock.turnstile),
+        )
+
+        with open(heavy.lock_path(root), "a", encoding="ascii") as lease:
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            clock = PlantedClock(root)
+            found = opened(root, clock)
+            expect(
+                f"a lease that does not end refuses the window at its drain, no new lease starts in the drain, and the "
+                f"refusal holds nothing: {found!r} at {clock.now:g} s",
+                "did not end in the drain" in found
+                and clock.now == bounds.drain_s
+                and not any(clock.turnstile)
+                and is_free(heavy.turn_path(root)),
+            )
+            clock = PlantedClock(root, {5.0: lambda: fcntl.flock(lease, fcntl.LOCK_UN)})
+            found = opened(root, clock)
+            expect(
+                f"a lease that ends in the drain gives the window its start: {found!r} at {clock.now:g} s",
+                found == "held" and clock.now == 5.0,
+            )
+
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            session = heavy.gate_session(root)
+
+            def end_session() -> None:
+                """End the session and the lease."""
+                session.__exit__(None, None, None)
+                fcntl.flock(lease, fcntl.LOCK_UN)
+
+            clock = PlantedClock(root, {5.0: lambda: session.__enter__(), 50.0: end_session})
+            found = opened(root, clock)
+            waits = clock.turnstile
+            expect(
+                f"a session that starts in the drain gets the turnstile back until its end, and the window starts "
+                f"after it: {found!r} at {clock.now:g} s",
+                found == "held" and clock.now == 50.0 and not any(waits[:20]) and all(waits[20:]),
+            )
+
+        raised = False
+        try:
+            with heavy.quiet_window(root, bounds, heavy.Pool(root / "slots", 4)):
+                raise ValueError("the bench failed")
+        except ValueError:
+            raised = True
+        expect("a block that fails frees the window", raised and is_free(heavy.lock_path(root)))
 
 
 def exit_cases(expect: testing.Expect) -> None:
@@ -1322,6 +1428,7 @@ def main(argv: list[str]) -> int:
             step_cases,
             lock_cases,
             gate_cases,
+            window_cases,
             churn_cases,
             exit_cases,
             stop_cases,
