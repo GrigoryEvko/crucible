@@ -80,6 +80,34 @@
 //     lanes closes when each lane ended: the end of a producer handle ends
 //     its lane (the end of a lane of fixy/concurrent/LaneRing.h).
 //
+// Batches
+//     The ends of a wire and of a merge push and receive many items in one
+//     call, with the proofs of the calls of one item.  The items keep the
+//     order of a row of such calls, so a program can mix the two.
+//
+//     try_push_batch pushes the first items of a View that the free cells
+//     hold, and it drops them from the View of the caller, so the rest goes
+//     into the next call.  A push publishes the head of its ring one time, and
+//     the consumer reads that line.  So a push of whole cache lines of items,
+//     such as 64 items of 8 bytes, moves fewer lines for each item.
+//
+//     try_receive_batch lends the next items to a body, in their cells and with
+//     no copy.  It gives the count of the items, at least one, or the answer
+//     of try_receive: NoItem::Empty, or NoItem::Closed after the last item.
+//       - One call gives one View to one call of the body: items of one lane of
+//         a merge, at most visit_bound of its SPSC ring, a quarter of the cells
+//         and at most 256.  The View ends at the end of the cells, so items that
+//         wrap come in two calls.
+//       - The producer sees the cells as free only after the body returned.  So
+//         the producer of a full ring waits at most for that one body.
+//       - A producer can push and close while the body runs.  The next calls give
+//         each of those items, and then the end.
+//       - The body keeps no borrow of the View, and it reaches no writer of the
+//         ring and no consumer end (SpscRunBody of fixy/concurrent/SpscRing.h
+//         and HoldsNoLinearValue of foundation/Linear.h).  A channel lends no
+//         value that holds an address, such as the word of a Box
+//         (RingLendValue of foundation/core/RingCells.h).  A pop gives it.
+//
 // Lane tokens
 //     A lanes channel holds one linear token for each lane of a stream
 //     (LaneToken).  A token holds the channel and the proof of its lane, so
@@ -178,6 +206,8 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/RingCells.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
@@ -275,16 +305,37 @@ struct no_lane {
 // holds.
 struct no_producer_proof {};
 
+// The batch receive of a form whose roster tells the end of its stream (the
+// batches).  visit lends the next items of the ring to the body of the caller,
+// and it gives their count.  A count of zero says that the ring held no item.
+// The read of the closed state of the roster is an acquire, and it comes after
+// such a visit.  So the visit after it finds each item that the stream still
+// holds, and Closed comes only after the last item.
+template <class Visit>
+[[nodiscard, gnu::always_inline]] inline ::foundation::core::Result<std::size_t, NoItem>
+receive_batch_from_(ProducerRoster const& roster, Visit const& visit) noexcept {
+    std::size_t const count = visit();
+    if (count != 0) [[likely]] {
+        return count;
+    }
+    if (!roster.is_closed()) [[likely]] {
+        return ::foundation::core::err(NoItem::Empty);
+    }
+    std::size_t const last = visit();
+    if (last == 0) return ::foundation::core::err(NoItem::Closed);
+    return last;
+}
+
 // What a form chooses: the ring, the share that a producer handle holds, the
 // pool of the producer side, the lane of a producer handle, the row
 // disciplines, the cache lines of one call of each handle, the texts of the
 // claims, and each body that reads the form: the push, the pop, the receive,
-// the end of a producer, the end of the stream, the drain and the end of a
-// share.  Owner is the channel.  The ring of a wire names it, so only the
-// channel makes the proofs of the two sides of that ring.  The ring of lanes
-// names it, so only the channel reads the end of a lane.  Each body takes the
-// members that it touches and the proofs that the channel mints, so the parts
-// name no friend.
+// the batch push and the batch receive of a wire and of a merge, the end of a
+// producer, the end of the stream, the drain and the end of a share.  Owner is
+// the channel.  The ring of a wire names it, so only the channel makes the
+// proofs of the two sides of that ring.  The ring of lanes names it, so only
+// the channel reads the end of a lane.  Each body takes the members that it
+// touches and the proofs that the channel mints, so the parts name no friend.
 template <ChannelForm Form, RingValue T, std::size_t Capacity, LaneCount Lanes, typename ProducerTag, typename Brand,
           typename Owner>
 struct channel_form_parts;
@@ -352,6 +403,32 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
     receive_after_close(ring_type& ring, consumer_proof const& proof) noexcept {
         return ring.try_pop_proven(proof).ok_or(NoItem::Closed);
+    }
+
+    // The batch push of the one producer of the ring: the first items of rest
+    // that the free cells hold, which it drops from rest (the batches).
+    // Complexity: linear in the pushed items.
+    [[nodiscard, gnu::always_inline]] static std::size_t push_batch(ring_type& ring, producer_proof const& proof,
+                                                                    lane const& /*lane*/,
+                                                                    ::foundation::core::View<T const>& rest) noexcept {
+        std::size_t const count = ring.try_push_batch_proven(proof, rest);
+        rest = rest.suffix_after(count);
+        return count;
+    }
+
+    // The batch receive of the one consumer of the ring (the batches): a visit
+    // in place, and the publish of the tail after the body returned.
+    // Complexity: the cost of body.
+    template <class Body>
+        requires SpscRunBody<Body, T, ring_type>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
+    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, Body&& body) noexcept {
+        return receive_batch_from_(roster, [&ring, &proof, &body] [[gnu::always_inline]] () noexcept -> std::size_t {
+            std::size_t const count =
+                ring.try_visit_deferred_proven(proof, ring_type::visit_bound, static_cast<Body&&>(body));
+            ring.publish_tail_proven(proof);
+            return count;
+        });
     }
 
     // The end of the one producer of the stream, which closes it.
@@ -458,6 +535,30 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     receive_after_close(ring_type& ring, consumer_proof const& proof,
                         ::foundation::effects::cap::Nondet nondet) noexcept {
         return ring.try_pop(proof, nondet).ok_or(NoItem::Closed);
+    }
+
+    // The batch push of one of the producers: the first items of rest that the
+    // free cells of the lane of its lease hold, which it drops from rest (the
+    // batches).  Complexity: linear in the pushed items.
+    [[nodiscard, gnu::always_inline]] static std::size_t push_batch(ring_type& /*ring*/,
+                                                                    producer_proof const& /*proof*/, lane& lease,
+                                                                    ::foundation::core::View<T const>& rest) noexcept {
+        return lease.try_push_batch(rest);
+    }
+
+    // The batch receive of the one consumer (the batches): a visit in place of
+    // one lane.  A visit with no item found each lane empty, and the walk after
+    // the end of the stream reads each lane again.  Complexity: the cost of
+    // body, and linear in the lanes.
+    template <class Body>
+        requires SpscRunBody<Body, T, ring_type>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
+    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, Body&& body,
+                  ::foundation::effects::cap::Nondet nondet) noexcept {
+        return receive_batch_from_(roster,
+                                   [&ring, &proof, &body, nondet] [[gnu::always_inline]] () noexcept -> std::size_t {
+                                       return ring.try_visit(proof, nondet, static_cast<Body&&>(body));
+                                   });
     }
 
     // As receive, and it calls freed with the index of each lane whose tail it
@@ -695,6 +796,13 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
 template <ChannelForm Form, typename T, typename Handle>
 class consumer_pops;
 
+// The body of a batch receive (the batches): the body of a lent run of cells,
+// over a value that a ring lends.  The ring also refuses a body that reaches a
+// writer of the ring (SpscRunBody).  The consumer end is linear, so the gate of
+// a lent run refuses a body that borrows it.
+template <class Body, class T>
+concept BatchBody = ::foundation::core::RingLendValue<T> && ::foundation::core::CellRunBody<Body, T>;
+
 template <typename T, typename Handle>
 class consumer_pops<ChannelForm::wire, T, Handle> {
 public:
@@ -709,6 +817,15 @@ public:
     // ChannelEnd.h).
     [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive() noexcept {
         return static_cast<Handle&>(*this).receive_();
+    }
+
+    // Lends the oldest items to body, in place: their count, at least one,
+    // NoItem::Empty, or NoItem::Closed after the last item (the batches).
+    // Complexity: the cost of body.
+    template <class Body>
+        requires BatchBody<Body, T>
+    [[nodiscard, gnu::hot]] ::foundation::core::Result<std::size_t, NoItem> try_receive_batch(Body&& body) noexcept {
+        return static_cast<Handle&>(*this).receive_batch_(static_cast<Body&&>(body));
     }
 };
 
@@ -747,6 +864,17 @@ public:
     [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
     try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
+    }
+
+    // The batch receive of the wire form, with the tag of Nondet.  The items
+    // are a prefix of the items that a row of single pops would give at the
+    // same time (the order of a receive of fixy/concurrent/MergeRing.h).
+    // Complexity: the cost of body, and linear in the lanes.
+    template <class Body>
+        requires BatchBody<Body, T>
+    [[nodiscard, gnu::hot]] ::foundation::core::Result<std::size_t, NoItem>
+    try_receive_batch(::foundation::effects::cap::Nondet nondet, Body&& body) noexcept {
+        return static_cast<Handle&>(*this).receive_batch_(static_cast<Body&&>(body), nondet);
     }
 };
 
@@ -1730,6 +1858,19 @@ public:
             return parts::push(ring_of_(), PermissionedChannel::prove_producer_(), lane_, item);
         }
 
+        // Pushes the first items of rest that the free cells hold, and drops
+        // them from rest (the batches).  It gives the count of the pushed
+        // items, and 0 when the ring, or the lane of this producer of a merge,
+        // is full.  A push of rest again then sends no item two times.  rest
+        // is a variable of the caller, so a temporary View, whose rest no
+        // caller could read, does not compile.  The items are visible to the
+        // consumer at one publish.  Complexity: linear in the pushed items.
+        [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const>& rest) noexcept
+            requires(Form == ChannelForm::wire || Form == ChannelForm::merge)
+        {
+            return parts::push_batch(ring_of_(), PermissionedChannel::prove_producer_(), lane_, rest);
+        }
+
         // The lane of this producer of the lanes form, or the lane that this
         // producer of a merge claimed.
         [[nodiscard]] constexpr lane_index lane() const noexcept
@@ -1812,6 +1953,17 @@ public:
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem> receive_(PopTag... tag) noexcept {
             ProducerSide& side = side_of_();
             return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), tag...);
+        }
+
+        // The body of the batch receive of a wire and of a merge
+        // (detail::consumer_pops), with the proof of the one consumer.
+        template <class Body, typename... PopTag>
+            requires(Form == ChannelForm::wire || Form == ChannelForm::merge)
+        [[nodiscard, gnu::always_inline]] ::foundation::core::Result<std::size_t, NoItem>
+        receive_batch_(Body&& body, PopTag... tag) noexcept {
+            ProducerSide& side = side_of_();
+            return parts::receive_batch(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(),
+                                        static_cast<Body&&>(body), tag...);
         }
 
         // The ring and the proof of the one consumer, for the doors of the
@@ -2705,6 +2857,14 @@ public:
         return End::try_push(static_cast<row_payload&&>(item));
     }
 
+    // The batch push of an end that gives it (the batches).  It drops the
+    // pushed items from rest.
+    [[nodiscard]] auto try_push_batch(::foundation::core::View<row_payload const>& rest) noexcept
+        requires requires(End& end, ::foundation::core::View<row_payload const>& items) { end.try_push_batch(items); }
+    {
+        return End::try_push_batch(rest);
+    }
+
     // The lane of the producer of a lanes channel, or the lane that the
     // producer of a merge claimed.
     [[nodiscard]] constexpr auto lane() const noexcept
@@ -2815,6 +2975,25 @@ public:
         requires requires(End& end, ::foundation::effects::cap::Nondet tag) { end.try_receive(tag); }
     {
         return End::try_receive(nondet);
+    }
+
+    // The batch receive of an end that gives it (the batches): with no tag for
+    // a wire, and with the tag of Nondet for a merge.  The handle states the
+    // gate of the body too, so a refusal names it.
+    template <class Body>
+        requires detail::BatchBody<Body, row_payload>
+              && requires(End& end, Body&& lent) { end.try_receive_batch(static_cast<Body&&>(lent)); }
+    [[nodiscard]] auto try_receive_batch(Body&& body) noexcept {
+        return End::try_receive_batch(static_cast<Body&&>(body));
+    }
+
+    template <class Body>
+        requires detail::BatchBody<Body, row_payload>
+              && requires(End& end, ::foundation::effects::cap::Nondet tag, Body&& lent) {
+                     end.try_receive_batch(tag, static_cast<Body&&>(lent));
+                 }
+    [[nodiscard]] auto try_receive_batch(::foundation::effects::cap::Nondet nondet, Body&& body) noexcept {
+        return End::try_receive_batch(nondet, static_cast<Body&&>(body));
     }
 };
 

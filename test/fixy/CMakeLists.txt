@@ -6198,6 +6198,33 @@ fixy_neg_compile_test(neg_stage_handle_with_thread_affinity
 # channel, many threaded rounds, and pipelines with no sentinel.
 fixy_test(test_channel_close)
 
+# The batch doors of the ends of a wire and of a merge.  The race runs up to 16
+# producers and the consumer, and a side that waits parks after 2 us.
+fixy_test(test_channel_batches)
+set_tests_properties(test_channel_batches PROPERTIES PROCESSORS 17)
+
+# A batch receive of a merge takes the tag of Nondet, as its pop does, and a
+# batch push keeps its rest in the View of its caller, so it takes no temporary
+# View.
+fixy_neg_compile_test(neg_merge_channel_batch_receive_without_nondet
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::merge, "
+  "neg_merge_channel_batch_receive_without_nondet\\.cpp")
+fixy_neg_compile_test(neg_channel_batch_push_of_a_temporary
+  "cannot bind non-const lvalue reference of type .foundation::core::View<const long unsigned int>&. to an rvalue of type"
+  "neg_channel_batch_push_of_a_temporary\\.cpp")
+# The body of a batch receive reads the cells of the ring in place.  It stores
+# no borrow of them, it reaches no consumer end, and a ring lends no value that
+# holds an address.
+fixy_neg_compile_test(neg_channel_batch_body_stores_its_view
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .StoresNoBorrowOutside<Body>")
+fixy_neg_compile_test(neg_channel_batch_body_reaches_its_consumer
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .HoldsNoLinearValue<")
+fixy_neg_compile_test(neg_channel_batch_of_a_box_word
+  "no matching function for call to .fixy::concurrent::ConsumerHandle<fixy::concurrent::PermissionedChannel<fixy::concurrent::ChannelForm::wire, "
+  "required for the satisfaction of .RingLendValue<")
+
 # The pool form of the channel: shares of a pool on each side, over the MPMC
 # ring.  Each run starts up to eight threads, each on a spin of its own.
 fixy_test(test_pool_channel)
