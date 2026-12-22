@@ -24,6 +24,8 @@
 //                                  records, or the error of the kernel
 //   SpanRegistry                   the reservation of the records of one
 //                                  source, which only that reserve makes
+//   SpanUnitTable                  the records of one source by the address of
+//                                  their spans (the unit table)
 //   SpanSource                     the registry of the records, the node
 //                                  stacks and the counts of one source
 //     source.take(request)         a NodeSpan of the request: a free span of
@@ -31,6 +33,9 @@
 //                                  The end of the NodeSpan puts the span back
 //                                  onto the stack of its class on its node, or
 //                                  unmaps it
+//     source.record_at(first)      the proof of the record of the span that
+//                                  starts at an address, or none
+//     source.has_unit_table()      whether a first span reserved the table
 //     source.counts()              the counts of the takes and the gives
 //     source.held_on(node, class)  the spans on one stack, for a test
 //     source.stack_head(node, class), source.try_take_from(node, class, head)
@@ -121,6 +126,52 @@
 //   and ends the life, which steps the generation.  A give of a record that
 //   is not live ends the process at the resume.
 //
+// Unit table
+//   An owner that keeps only the address and the count of its bytes, such as
+//   an array, gives its block back with no record (heap_release_storage_ of
+//   foundation/core/Heap.h).  The count tells the release that the block is a
+//   span, and the unit table names the record.  A span starts at a whole
+//   count of 2 MiB, so the unit of its first byte belongs to it alone.  The
+//   entry of that unit holds the word of the record.  A give by an address
+//   ends the process when the entry is empty, when the record holds another
+//   first byte, and when the span holds fewer bytes than the release names.
+//
+//   A source reserves its table for reads and writes at its first span, so a
+//   process with no block past 2 MiB pays no address space for it.  Each page
+//   of the table commits at its first write, and one page of 4 KiB covers
+//   2 GiB of address space.  The table is advised MADV_NOHUGEPAGE, so one
+//   entry commits no huge page.  Two threads that map the first spans at the
+//   same time each reserve a table, one swap decides, and the other thread
+//   gives its reservation back.  So no thread waits for another one, and a
+//   fork in the middle leaves no child that waits.  When the kernel gives no
+//   address space for the table, the take gives its mapping back and returns
+//   the error span_table_refused, and a later take asks for the table again.
+//   The door that ends the process at a refused allocation then names the
+//   table and its bytes in its text (src/foundation/os/Heap.cpp).
+//
+//   The entry of a span is written before the span leaves the source for the
+//   first time, and it is empty before the range is unmapped.  A take from a
+//   stack and a give onto a stack write no entry, because the record keeps
+//   its range.  So:
+//     - The thread that releases a block got the block from the thread that
+//       took it, and the write of the entry happens before that.  The read
+//       of the entry thus finds it with no order of its own.  The write
+//       still has release order and the read has acquire order: a release of
+//       an address that its caller does not own then reads a whole record.
+//     - The kernel can give an unmapped range to the next mapping of another
+//       thread at once.  The unmap and the map take the lock of the address
+//       space of the process, so the empty entry comes before the write of the
+//       next span of the range.  The writer reads the old entry with the
+//       same exchange, and an entry that is not empty ends the process.
+//
+//   A child of a fork reads its own copy of the table.  Each span that the
+//   child can own has its entry, because the entry comes before the span
+//   leaves the source.  A thread that the fork left out can leave a mapped
+//   range with an empty entry, or an entry of a span that no owner holds.
+//   The range stays mapped in the child, so no later span takes it.  So the
+//   fork handlers read no entry and write none.  The purge of the chunks
+//   reads none either: a chunk lies in the window, and no span does.
+//
 // Threads
 //   Each thread takes and gives spans of each source.  A stack and the free
 //   records are lock-free, and each count is a tally or an atomic word on
@@ -134,6 +185,7 @@
 
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
+#include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
@@ -407,6 +459,75 @@ struct NodeSpanDoor;
 
 class SpanSource;
 
+// The bits of an address that the kernel gives to a mapping with no hint of
+// an address: 47 on x86-64 and 48 on aarch64.  A host with five levels of page
+// tables, or with addresses of 52 bits, gives a larger address only to a
+// mapping that asks for one, and no door of the base asks.
+#if defined(__aarch64__)
+inline constexpr std::size_t kUserAddressBits = 48;
+#else
+inline constexpr std::size_t kUserAddressBits = 47;
+#endif
+
+// The units of 2 MiB of that address space, and the place of the unit of an
+// address in the unit table.
+inline constexpr std::size_t kAddressUnitShift = 21;
+inline constexpr std::size_t kAddressUnitCount = std::size_t{1} << (kUserAddressBits - kAddressUnitShift);
+using AddressUnit = ::foundation::core::Index<kAddressUnitCount>;
+
+// The bytes of a unit table: 256 MiB on x86-64, and 512 MiB on aarch64.
+inline constexpr std::size_t kSpanUnitTableBytes =
+    kAddressUnitCount * sizeof(::foundation::core::Atomic<std::uint32_t>);
+
+// The table that names the record of a span from its address (the unit
+// table).  Each entry is a word of 4 bytes for one unit of 2 MiB of address
+// space: the index of the record plus one, as the state of a NodeSpan holds
+// it, or zero for no record.  So the pages of the table hold plain words, and
+// only the voucher of the registry tag turns a word back into a Built.  A
+// source holds one table, and only the source reaches it.
+class SpanUnitTable final {
+public:
+    constexpr SpanUnitTable() noexcept = default;
+    SpanUnitTable(SpanUnitTable const&) = delete("a table owns its reservation alone");
+    SpanUnitTable& operator=(SpanUnitTable const&) = delete("a table owns its reservation alone");
+    SpanUnitTable(SpanUnitTable&&) = delete("a table holds an atomic word, which other threads reach at its address");
+    SpanUnitTable& operator=(SpanUnitTable&&) = delete("a table owns one reservation for its life");
+    ~SpanUnitTable() = default;
+
+    // True after the first span of the source.  One acquire load.
+    [[nodiscard]] bool is_reserved() const noexcept { return first_.load_acquire() != 0; }
+
+private:
+    friend class SpanSource;
+
+    // Reserves the table when it has no reservation yet, or gives
+    // span_table_refused when the kernel gives no address space for it.
+    // Complexity: O(1), one acquire load, and the calls of the reserve for the
+    // first span.
+    [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, AllocError> reserve_() noexcept;
+
+    // Names the record in the entry of the unit of the first byte of its
+    // span.  The table is reserved and the entry is empty, or the process
+    // ends.  Complexity: O(1), one exchange.
+    void enter_(AddressWord first, SpanBuilt record) noexcept;
+
+    // Empties the entry of the unit of the first byte of the span of the
+    // record.  The entry names the record, or the process ends.  Complexity:
+    // O(1), one exchange.
+    void clear_(AddressWord first, SpanBuilt record) noexcept;
+
+    // The record of the entry of the unit of the address, or none for an
+    // empty entry, for a source with no span yet, and for an address outside
+    // the units.  Complexity: O(1), two acquire loads.
+    [[nodiscard]] ::foundation::core::Option<SpanBuilt> record_at_(AddressWord address) const noexcept;
+
+    // The address of the first entry, or zero before the reserve.
+    ::foundation::core::Atomic<std::uint64_t> first_{0U};
+    // The reservation, which the thread whose swap set first_ puts here.
+    // Only the end of the table reads it.
+    ::foundation::core::Option<::foundation::os::Reservation> reservation_{};
+};
+
 }  // namespace foundation::alloc
 
 namespace foundation::core::detail::owner {
@@ -495,10 +616,12 @@ private:
 
 // The voucher of the registry tag (the vouchers of foundation/alloc/Records.h).
 // The state of a NodeSpan holds the word of its record, which a NodeSpan took
-// from a Built, and only the door of the source turns the word back into the
-// Built at the end of the span.
+// from a Built, and the door of the source turns the word back into the Built
+// at the end of the span.  An entry of the unit table holds such a word too,
+// which the table took from a Built, and the table turns it back.
 class SpanVoucher final : ::foundation::NoObject<SpanVoucher> {
     friend struct detail::NodeSpanDoor;
+    friend class SpanUnitTable;
 
     [[nodiscard]] static constexpr SpanBuilt built_of_word_(std::uint32_t word) noexcept { return SpanBuilt{word - 1}; }
 };
@@ -546,7 +669,8 @@ public:
     // node, or a fresh mapping.  The bytes of the request are above zero.
     // Bytes past kMaxBlockBytes give layout_too_large with no call, a
     // registry with no free record gives out_of_memory, and a reserve or a
-    // commit that the kernel refuses gives out_of_memory.  Complexity: one
+    // commit that the kernel refuses gives out_of_memory.  A refused reserve
+    // of the unit table gives span_table_refused.  Complexity: one
     // pop of a stack, or the calls of a fresh mapping, and the memset of the
     // bytes of the request for a span from a stack.
     [[nodiscard]] ::foundation::core::Result<NodeSpan, AllocError> take(SpanRequest request) noexcept;
@@ -558,6 +682,17 @@ public:
     // no give took its span back since the proof (the generations of
     // foundation/alloc/Records.h).  Complexity: O(1), one acquire load.
     [[nodiscard]] bool is_live(SpanChecked checked) const noexcept;
+
+    // The proof of the record of the span whose first byte is first, with the
+    // generation of the record at the call, or none when no span of the
+    // source starts there (the unit table).  A span on a stack keeps its
+    // range, so its address still names its record.  Complexity: O(1), three
+    // acquire loads.
+    [[nodiscard]] ::foundation::core::Option<SpanChecked> record_at(AddressWord first) const noexcept;
+
+    // True after the first span of the source, which reserves the unit table.
+    // One acquire load.
+    [[nodiscard]] bool has_unit_table() const noexcept { return units_.is_reserved(); }
 
     // The count of the records of the stack of the class on the node, by a
     // walk of its links.  Only a test calls it, when no other thread takes or
@@ -595,6 +730,13 @@ private:
     // its unmap.  The end of a NodeSpan calls it.
     void give_(SpanBuilt record) noexcept;
 
+    // The same give for the span whose first byte is first and whose request
+    // held bytes, from an owner that keeps no record (the unit table).  An
+    // address that is the first byte of no span, and more bytes than the span
+    // holds, end the process.  Complexity: the two loads of the table, and the
+    // give.
+    void give_at_(AddressWord first, ::foundation::core::ByteCount bytes) noexcept;
+
     // The two arms of a give: the span of the record onto one of its stacks,
     // or the unmap of the span and the record onto the stack of free records.
     void hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept;
@@ -627,7 +769,8 @@ private:
     // of its class on its node, and lowers the demand of that stack by one.
     // The span comes back when its census did not measure its own range or
     // holds a unit of base pages, when its units are no class, when it is
-    // bound to no node with stacks, or when the registry holds no free record.
+    // bound to no node with stacks, when the registry holds no free record, or
+    // when the kernel gives no address space for the unit table.
     [[nodiscard]] ::foundation::core::Option<::foundation::os::BookedSpan>
     feed_(::foundation::os::BookedSpan&& span, ::foundation::os::SpanCensus census) noexcept;
 
@@ -649,6 +792,8 @@ private:
     // records and the counts, each one atomic.
     SpanRegistry registry_;
     RecordTable<SpanRecord, SpanRegistryTag> const records_;
+    // The records by the address of their spans.
+    SpanUnitTable units_{};
     NodeStacks nodes_[kNodeStackCount]{};
     alignas(64)::foundation::core::Atomic<StackHead> free_records_{};
     ::foundation::core::Atomic<std::uint32_t> next_record_{0U};

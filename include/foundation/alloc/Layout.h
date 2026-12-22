@@ -112,7 +112,8 @@
 //   from outside the program gives layout_too_large for a count past the
 //   bound.  A request that the allocator refuses gives out_of_memory.  The
 //   allocator of the base gives window_full when its window has no room for
-//   the layout.
+//   the layout, and span_table_refused when the process has no address space
+//   for the table that names its blocks of more than 2 MiB.
 //
 // Size classes
 //   Classes 1 to 8 hold 16 to 128 bytes in steps of 16.  Above 128 bytes each
@@ -196,6 +197,9 @@ enum class AllocError : std::uint8_t {
     // A count from outside the program has bytes past kMaxBlockBytes, so no
     // layout holds them, on each host.
     layout_too_large,
+    // The process has no address space for the table that names the blocks of
+    // more than 2 MiB (the unit table of foundation/alloc/Spans.h).
+    span_table_refused,
 };
 
 // A type that has a layout: a complete object type.  A reference, a

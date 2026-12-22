@@ -231,6 +231,7 @@ enum class GrowRefusal : std::uint8_t {
     out_of_memory,
     window_full,
     layout_too_large,
+    span_table_refused,
 };
 
 // The GrowRefusal of an AllocError of a growth.  Complexity: O(1).
@@ -242,6 +243,8 @@ enum class GrowRefusal : std::uint8_t {
             return GrowRefusal::window_full;
         case ::foundation::alloc::AllocError::layout_too_large:
             return GrowRefusal::layout_too_large;
+        case ::foundation::alloc::AllocError::span_table_refused:
+            return GrowRefusal::span_table_refused;
         default:
             break;
     }

@@ -120,6 +120,13 @@ static_assert(span_registry_records(core::ByteCount{std::size_t{127}}).raw() == 
 static_assert(span_registry_records(core::ByteCount{kMostSpanRecords * kSpanRecordBytes}).raw() == kMostSpanRecords);
 static_assert(span_registry_records(core::ByteCount{std::size_t{1} << 39}).raw() == kMostSpanRecords);
 
+// The unit table: one entry of 4 bytes for each huge page of the address
+// space that a mapping with no hint can get.
+static_assert(std::size_t{1} << kAddressUnitShift == core::kHugePageBytes.raw());
+static_assert(kAddressUnitCount << kAddressUnitShift == std::size_t{1} << kUserAddressBits);
+static_assert(kSpanUnitTableBytes == 4 * kAddressUnitCount);
+static_assert(!std::is_copy_constructible_v<SpanUnitTable> && !std::is_move_constructible_v<SpanUnitTable>);
+
 // The mint takes only the allocation capability.
 static_assert(CanMintNodeSpan<core::Alloc> && !CanMintNodeSpan<int>);
 

@@ -6,12 +6,15 @@
 #include <foundation/alloc/Spans.h>
 
 #include <foundation/Platform.h>
+#include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/RecordLease.h>
 #include <foundation/alloc/RecordTable.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Convert.h>
+#include <foundation/core/Fatal.h>
+#include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/PageSource.h>
@@ -116,6 +119,83 @@ core::Result<SpanRegistry, os::Errno> reserve_span_registry(core::ElementCount r
 SpanSource::SpanSource(SpanRegistry&& registry) noexcept
     : registry_{std::move(registry)}, records_{registry_.reservation_, place_of_registry(registry_)} {}
 
+namespace {
+
+// The entry of the unit in the table whose first entry lies at the address.
+// The pages of the table read zero before the first write, which is the word
+// of no record.
+[[nodiscard]] core::Atomic<std::uint32_t>& entry_of(std::uint64_t table_first, AddressUnit unit) noexcept {
+    return *__builtin_bit_cast(core::Atomic<std::uint32_t>*,
+                               table_first + std::uint64_t{unit.raw()} * sizeof(core::Atomic<std::uint32_t>));
+}
+
+// The word of the record in an entry: its index plus one.
+[[nodiscard]] std::uint32_t entry_word_of(SpanBuilt record) noexcept { return record.index().raw() + 1; }
+
+[[nodiscard]] core::Option<AddressUnit> unit_of(AddressWord address) noexcept {
+    return AddressUnit::check(static_cast<std::uint64_t>(address) >> kAddressUnitShift);
+}
+
+// The unit of the first byte of a span, which the kernel mapped with no hint
+// of an address, so it lies in the units (kUserAddressBits).
+[[nodiscard]] AddressUnit unit_of_span(AddressWord first) noexcept {
+    return unit_of(first).expect("a mapping with no hint of an address lies in the units of the unit table");
+}
+
+[[nodiscard]] AddressWord word_of(std::uintptr_t address) noexcept { return AddressWord{std::uint64_t{address}}; }
+
+[[noreturn]] CRUCIBLE_COLD void die_no_span(AddressWord first, core::ByteCount bytes) noexcept {
+    core::fatal("foundation: a release of {} bytes gave the address {} to the allocator, and no span starts there.  "
+                "A block of more than 2 MiB is a span, so the address or the count of the release is wrong",
+                bytes.raw(), static_cast<std::uint64_t>(first));
+}
+
+}  // namespace
+
+core::Result<core::Unit, AllocError> SpanUnitTable::reserve_() noexcept {
+    if (is_reserved()) return core::Unit{};
+    core::Result<os::Reservation, os::Errno> reserved =
+        os::reserve_read_write(core::ByteCount{kSpanUnitTableBytes}, os::ReserveAlignment::page);
+    if (reserved.is_err()) [[unlikely]] {
+        // Another thread can have set its table since the first test.
+        if (is_reserved()) return core::Unit{};
+        return core::err(AllocError::span_table_refused);
+    }
+    os::Reservation reservation = std::move(reserved).expect("the test above found a reservation");
+    os::ReservedRange const whole = reservation.whole();
+    // The entries lie far apart, so a huge page would hold zeros.
+    static_cast<void>(reservation.advise_no_huge(whole));
+    // When another thread set its table first, the reservation of this thread
+    // ends with this call.
+    if (first_.cas_acq_rel(0U, reservation.address_of(whole)).is_ok()) {
+        reservation_.fill(std::move(reservation));
+    }
+    return core::Unit{};
+}
+
+void SpanUnitTable::enter_(AddressWord first, SpanBuilt record) noexcept {
+    std::uint64_t const table_first = first_.load_acquire();
+    CRUCIBLE_FATAL_INVARIANT(table_first != 0);
+    std::uint32_t const before = entry_of(table_first, unit_of_span(first)).exchange_acq_rel(entry_word_of(record));
+    CRUCIBLE_FATAL_INVARIANT(before == 0U);
+}
+
+void SpanUnitTable::clear_(AddressWord first, SpanBuilt record) noexcept {
+    std::uint32_t const before = entry_of(first_.load_acquire(), unit_of_span(first)).exchange_acq_rel(0U);
+    CRUCIBLE_FATAL_INVARIANT(before == entry_word_of(record));
+}
+
+core::Option<SpanBuilt> SpanUnitTable::record_at_(AddressWord address) const noexcept {
+    std::uint64_t const table_first = first_.load_acquire();
+    if (table_first == 0) return core::none;
+    core::Option<AddressUnit> const unit = unit_of(address);
+    if (unit.is_none()) return core::none;
+    std::uint32_t const word =
+        entry_of(table_first, core::Option<AddressUnit>{unit}.expect("the test above found a unit")).load_acquire();
+    if (word == 0U) return core::none;
+    return core::Option<SpanBuilt>::some(SpanVoucher::built_of_word_(word));
+}
+
 void SpanSource::push_(core::Atomic<StackHead>& head, SpanBuilt record) noexcept {
     auto pushed = records_.view().at(record);
     StackHead seen = head.load_acquire();
@@ -208,6 +288,13 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
         push_(free_records_, record);
         return core::err(AllocError::out_of_memory);
     }
+    // With no table, no release by an address could find the span, so the take
+    // gives the mapping and the record back (the unit table).
+    core::Result<core::Unit, AllocError> table = units_.reserve_();
+    if (table.is_err()) [[unlikely]] {
+        push_(free_records_, record);
+        return core::err(std::move(table).err().value_or(AllocError::span_table_refused));
+    }
     // No fault of a client in the span compacts, and khugepaged does not
     // collapse the span.  A span with huge pages comes from a booking.
     static_cast<void>(reservation.advise_no_huge(whole));
@@ -217,6 +304,8 @@ core::Result<NodeSpan, AllocError> SpanSource::map_fresh_(SpanRequest request, c
     filled->mapped_bytes_ = mapped_bytes;
     filled->huge_units_ = os::SpanUnitSet{};
     filled->reservation_.fill(std::move(reservation));
+    // The entry comes before the span leaves the source (the unit table).
+    units_.enter_(word_of(filled->first_), record);
     tallies_->fresh_maps.add(1U);
     return span_of_(record, request.bytes, SpanOrigin::fresh);
 }
@@ -255,6 +344,7 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     }
     core::Option<NodeStackIndex> slot = node_stack_of(placement.node());
     if (slot.is_none()) return core::some(std::move(span));
+    if (units_.reserve_().is_err()) return core::some(std::move(span));
     core::Result<SpanBuilt, AllocError> fresh = fresh_record_();
     if (fresh.is_err()) return core::some(std::move(span));
     SpanBuilt const record = std::move(fresh).expect("a fresh record");
@@ -266,6 +356,8 @@ core::Option<os::BookedSpan> SpanSource::feed_(os::BookedSpan&& span, os::SpanCe
     filled->mapped_bytes_ = range.size();
     filled->huge_units_ = first_units(units);
     filled->reservation_.fill(os::BookedSpanDoor::take_reservation_(std::move(span)));
+    // The entry comes before the push, which lends the span to each thread.
+    units_.enter_(word_of(filled->first_), record);
     os::poison_bytes(bytes_at(filled->first_), filled->mapped_bytes_.raw());
     push_(nodes_[node.raw()].huge_heads[huge.raw()], record);
     core::Atomic<std::uint32_t>& demand = nodes_[node.raw()].huge_demand[huge.raw()];
@@ -326,6 +418,24 @@ void SpanSource::give_(SpanBuilt record) noexcept {
         [this, record]() noexcept { unmap_span_(record); });
 }
 
+void SpanSource::give_at_(AddressWord first, core::ByteCount bytes) noexcept {
+    core::Option<SpanBuilt> named = units_.record_at_(first);
+    if (named.is_none()) [[unlikely]] {
+        die_no_span(first, bytes);
+    }
+    SpanBuilt const record = std::move(named).expect("the test above found a record");
+    auto const given = records_.view().at(record);
+    if (word_of(given->first_) != first) [[unlikely]] {
+        die_no_span(first, bytes);
+    }
+    if (bytes > given->mapped_bytes_) [[unlikely]] {
+        core::fatal("foundation: a release of {} bytes gave back a span of {} bytes, so the count of the release is "
+                    "wrong",
+                    bytes.raw(), given->mapped_bytes_.raw());
+    }
+    give_(record);
+}
+
 void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
     auto given = records_.view().at(record);
     os::poison_bytes(bytes_at(given->first_), given->mapped_bytes_.raw());
@@ -342,6 +452,9 @@ void SpanSource::hold_on_stack_(SpanBuilt record, SpanStack stack) noexcept {
 
 void SpanSource::unmap_span_(SpanBuilt record) noexcept {
     auto given = records_.view().at(record);
+    // The entry is empty before the unmap, because the kernel can then give
+    // the range to another thread at once (the unit table).
+    units_.clear_(word_of(given->first_), record);
     {
         // The end of the taken reservation unmaps the span, before the record
         // goes to the stack of free records.
@@ -362,6 +475,14 @@ SpanCounts SpanSource::counts() const noexcept {
 }
 
 bool SpanSource::is_live(SpanChecked checked) const noexcept { return records_.view().check(checked).is_some(); }
+
+core::Option<SpanChecked> SpanSource::record_at(AddressWord first) const noexcept {
+    core::Option<SpanBuilt> named = units_.record_at_(first);
+    if (named.is_none()) return core::none;
+    SpanBuilt const record = std::move(named).expect("the test above found a record");
+    if (word_of(records_.view().at(record)->first_) != first) return core::none;
+    return core::Option<SpanChecked>::some(records_.view().checked(record));
+}
 
 SpanChecked NodeSpan::checked() const noexcept {
     CRUCIBLE_FATAL_INVARIANT(state_.source != nullptr && state_.record != 0);

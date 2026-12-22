@@ -77,6 +77,7 @@ static_assert(minted_text_is_empty());
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::out_of_memory) == GrowRefusal::out_of_memory);
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::window_full) == GrowRefusal::window_full);
 static_assert(grow_refusal_of(::foundation::alloc::AllocError::layout_too_large) == GrowRefusal::layout_too_large);
+static_assert(grow_refusal_of(::foundation::alloc::AllocError::span_table_refused) == GrowRefusal::span_table_refused);
 static_assert(sizeof(GrowRefusal) == 1);
 
 }  // namespace detail::grow_checks

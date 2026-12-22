@@ -24,6 +24,12 @@
 //     /proc/self/smaps).
 //   - The proof of the record of a span ends with the span, also when a later
 //     take gives the record a new life.
+//   - The address of a span names its record from the first take to the
+//     unmap, and only the address of its first byte does.  The first span
+//     reserves the unit table.  A take of a process with no room for the
+//     table gives the error span_table_refused, and it keeps no mapping.
+//   - Eight threads map and unmap spans at the same time, and each fresh span
+//     finds the entry of its unit empty.
 
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
@@ -40,6 +46,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "limited_child.h"
 #include "smaps_record.h"
 
 namespace {
@@ -237,6 +244,118 @@ void sizes_past_the_classes(TestRunnerCtx const& test) {
     pass(test, "  sizes_past_the_classes: PASSED\n");
 }
 
+// The address word of a byte of a span.
+[[nodiscard]] alloc::AddressWord word_at(std::uintptr_t address) noexcept {
+    return alloc::AddressWord{std::uint64_t{address}};
+}
+
+// The proof of the record of the span that starts at the address, against a
+// proof of the test.
+[[nodiscard]] bool names(alloc::SpanSource const& source, std::uintptr_t address,
+                         alloc::SpanChecked const& expected) noexcept {
+    return source.record_at(word_at(address))
+        .match([&expected](alloc::SpanChecked found) noexcept { return found == expected; },
+               []() noexcept { return false; });
+}
+
+// The first span of a source reserves the unit table, and a refused take
+// reserves none.  The address of the first byte of a span names its record.
+// No other byte of the span does, in its first unit and past it, and no
+// address past the units does.  A span on a stack keeps its entry, and the
+// proof there is not the proof of the life that ended.  The end of a span
+// that the give unmaps empties its entry.
+void address_names_its_record(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    CRUCIBLE_TEST_ASSERT(test, source.take(request_of(alloc::kMaxBlockBytes + 1)).is_err());
+    CRUCIBLE_TEST_ASSERT(test, !source.has_unit_table() && source.record_at(word_at(4 * kMiB)).is_none());
+    std::uintptr_t address = 0;
+    {
+        alloc::NodeSpan const span = source.take(request_of(4 * kMiB)).expect("a span of two units");
+        address = span.address();
+        CRUCIBLE_TEST_ASSERT(test, source.has_unit_table() && names(source, address, span.checked()));
+        CRUCIBLE_TEST_ASSERT(test, source.record_at(word_at(address + 1)).is_none());
+        CRUCIBLE_TEST_ASSERT(test, source.record_at(word_at(address + 2 * kMiB)).is_none());
+        CRUCIBLE_TEST_ASSERT(test, source.record_at(word_at(~std::uintptr_t{0})).is_none());
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.record_at(word_at(address)).is_some());
+    {
+        alloc::NodeSpan const again = source.take(request_of(4 * kMiB)).expect("the span from the stack");
+        CRUCIBLE_TEST_ASSERT(test, again.address() == address && names(source, address, again.checked()));
+    }
+    {
+        alloc::SpanRequest const interleaved{core::kHugePageBytes, os::Placement::interleaved(set_of_node_zero())};
+        alloc::NodeSpan const span = source.take(interleaved).expect("an interleaved span");
+        address = span.address();
+        CRUCIBLE_TEST_ASSERT(test, names(source, address, span.checked()));
+    }
+    CRUCIBLE_TEST_ASSERT(test, source.counts().unmaps == 1 && source.record_at(word_at(address)).is_none());
+    pass(test, "  address_names_its_record: PASSED\n");
+}
+
+// Eight threads map and unmap spans of the source of the process at the same
+// time, so the kernel gives the range of one thread to another one.  Each
+// fresh span finds the entry of its unit empty, and each end finds its own
+// record there, or the source ends the process.  The first spans of the
+// process also race for the reservation of the table.
+void threads_map_the_ranges_of_each_other(TestRunnerCtx const& test) {
+    alloc::SpanCounts const before = alloc::process_span_counts();
+    auto const body_of = [] noexcept {
+        return [] noexcept {
+            auto const context = ::foundation::effects::testing::test();
+            bool is_sound = true;
+            for (std::size_t round = 0; round < kThreadRounds; ++round) {
+                alloc::SpanRequest const request{core::kHugePageBytes, os::Placement::interleaved(set_of_node_zero())};
+                alloc::NodeSpan const span =
+                    alloc::mint_node_span(context.alloc, request).expect("an interleaved span");
+                is_sound = is_sound && span.address() % core::kHugePageBytes.raw() == 0;
+            }
+            return is_sound;
+        };
+    };
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values = ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, body_of(), body_of(), body_of(),
+                                                   body_of(), body_of(), body_of(), body_of(), body_of())
+                            .expect("the host starts the threads of the test");
+    bool const is_each_sound = values.at(::fixy::index<0>()) && values.at(::fixy::index<1>())
+                            && values.at(::fixy::index<2>()) && values.at(::fixy::index<3>())
+                            && values.at(::fixy::index<4>()) && values.at(::fixy::index<5>())
+                            && values.at(::fixy::index<6>()) && values.at(::fixy::index<7>());
+    CRUCIBLE_TEST_ASSERT(test, is_each_sound);
+    alloc::SpanCounts const after = alloc::process_span_counts();
+    CRUCIBLE_TEST_ASSERT(test, after.fresh_maps - before.fresh_maps == 8 * kThreadRounds);
+    CRUCIBLE_TEST_ASSERT(test, after.unmaps - before.unmaps == 8 * kThreadRounds);
+    pass(test, "  threads_map_the_ranges_of_each_other: PASSED\n");
+}
+
+// The address space that the child of the next test can still take: room for
+// a span of 16 MiB, and none for the unit table.  The takes of the child
+// would need more than that room if one of them kept its mapping.
+constexpr core::ByteCount kRoomOfOneSpan{64 * kMiB};
+constexpr std::size_t kRefusedTables = 32;
+
+// A take of a process with no address space for the unit table gives the error
+// that names the table, and the process goes on.  Each such take gives its
+// mapping and its record back, so many of them use one record and leave room
+// for the next one.
+void refused_unit_table_gives_an_error(TestRunnerCtx const& test) {
+    alloc::SpanSource source{fresh_registry()};
+    ::fixy::process::ChildReport const report =
+        ::crucible::test::run_under_limit(test, kRoomOfOneSpan, [&test, &source] noexcept {
+            for (std::size_t round = 0; round < kRefusedTables; ++round) {
+                CRUCIBLE_TEST_ASSERT(
+                    test, source.take(request_of(16 * kMiB)).is_err_and([](alloc::AllocError error) noexcept {
+                        return error == alloc::AllocError::span_table_refused;
+                    }));
+            }
+            alloc::SpanCounts const counts = source.counts();
+            CRUCIBLE_TEST_ASSERT(test, counts.built_records == 1 && counts.fresh_maps == 0 && counts.unmaps == 0);
+            CRUCIBLE_TEST_ASSERT(test, !source.has_unit_table());
+        });
+    ::crucible::test::require_clean_exit(test, report);
+    CRUCIBLE_TEST_ASSERT(test, source.take(request_of(16 * kMiB)).is_ok() && source.has_unit_table());
+    pass(test, "  refused_unit_table_gives_an_error: PASSED\n");
+}
+
 // Two spans go onto the stack.  The test reads the head, takes the top span
 // and the one below it, and gives the top span back: the head names the same
 // record again, with another tag.  One step of a take from the head of before
@@ -400,7 +519,10 @@ int main() {
     stacked_span_reads_zero(test);
     one_size_maps_one_time(test);
     sizes_past_the_classes(test);
+    address_names_its_record(test);
+    refused_unit_table_gives_an_error(test);
     tag_refuses_a_stale_head(test);
+    threads_map_the_ranges_of_each_other(test);
     threads_share_one_stack(test);
     stacked_span_is_poisoned(test);
     mint_takes_from_the_process(test);
