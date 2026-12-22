@@ -279,7 +279,7 @@ that the axis does not apply to the row.
 | `OwnedMmap::mint_region(const T1_1&, const foundation::permissions::Permission<T0_0, T0_3>&, foundation::core::ByteCount)` | `include/fixy/os/OwnedMmap.h` | Y | - | Y | Y | ctx | Y | HS14: 6 |
 | `mint_affinity` | `include/fixy/os/Sched.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bounded_sleep` | `include/fixy/os/Time.h` | Y | Y | Y | Y | ctx | Y | HS14: 2 |
-| `mint_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
+| `mint_bpf_map` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 3 |
 | `mint_bpf_program` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bpf_raw_tracepoint_link` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |
 | `mint_bpf_type_info` | `include/fixy/os/Bpf.h` | Y | - | Y | Y | ctx | Y | HS14: 2 |

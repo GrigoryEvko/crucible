@@ -1965,6 +1965,10 @@ witness <fixy/os/Socket.h> deleted | fixy::net::SocketDoor | fixy::net::SocketDo
 witness <fixy/os/Socket.h> deleted | fixy::net::detail::ShutDownKey | fixy::net::detail::ShutDownKey{}
 witness <fixy/os/Time.h> deleted | fixy::time::PtpDeviceDoor | fixy::time::PtpDeviceDoor{}
 witness <fixy/os/PerfEvent.h> deleted | fixy::perf::PerfEventDoor | fixy::perf::PerfEventDoor{}
+# A map of bytes keeps the sizes of its make, and a write compares its runs
+# with them.  A forger gives an open handle the shape of another map, and the
+# kernel then reads past the value of the caller.
+witness <fixy/os/Bpf.h> private | fixy::bpf::UntypedMap | fixy::bpf::UntypedMap{forge::rvalue<fixy::bpf::UntypedMapHandle>(), fixy::bpf::UntypedMapShape{}}
 
 # The five doors of the pipeline.  Each class exists only as the
 # product of its mint, and the mint is what weighs the payload rows

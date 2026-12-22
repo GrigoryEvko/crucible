@@ -2,7 +2,8 @@
 //
 // The header of the bpf door holds the words of <linux/bpf.h> and the parts of
 // union bpf_attr that it fills, with no include of the kernel header.  This
-// file compares each word and each offset with the kernel header.  Then it
+// file compares each word and each offset with the kernel header, and it shows
+// that a write that is not one entry of its map makes no call.  Then it
 // makes the objects of the door: type records, a typed array map, a hash map,
 // a freeze, a program that the verifier accepts and one that it refuses, and a
 // run.  A process with no CAP_BPF in its effective set makes none of them, and
@@ -46,10 +47,17 @@ static_assert(bpf::detail::kNameBytes == BPF_OBJ_NAME_LEN);
 static_assert(bpf::detail::kSleepable == BPF_F_SLEEPABLE);
 static_assert(std::to_underlying(bpf::MapType::hash) == BPF_MAP_TYPE_HASH);
 static_assert(std::to_underlying(bpf::MapType::array) == BPF_MAP_TYPE_ARRAY);
-static_assert(std::to_underlying(bpf::MapType::percpu_hash) == BPF_MAP_TYPE_PERCPU_HASH);
-static_assert(std::to_underlying(bpf::MapType::percpu_array) == BPF_MAP_TYPE_PERCPU_ARRAY);
 static_assert(std::to_underlying(bpf::MapType::stack_trace) == BPF_MAP_TYPE_STACK_TRACE);
 static_assert(std::to_underlying(bpf::MapType::lru_hash) == BPF_MAP_TYPE_LRU_HASH);
+static_assert(std::to_underlying(bpf::UntypedMapType::hash) == BPF_MAP_TYPE_HASH);
+static_assert(std::to_underlying(bpf::UntypedMapType::array) == BPF_MAP_TYPE_ARRAY);
+static_assert(std::to_underlying(bpf::UntypedMapType::percpu_hash) == BPF_MAP_TYPE_PERCPU_HASH);
+static_assert(std::to_underlying(bpf::UntypedMapType::percpu_array) == BPF_MAP_TYPE_PERCPU_ARRAY);
+static_assert(std::to_underlying(bpf::UntypedMapType::stack_trace) == BPF_MAP_TYPE_STACK_TRACE);
+static_assert(std::to_underlying(bpf::UntypedMapType::lru_hash) == BPF_MAP_TYPE_LRU_HASH);
+static_assert(bpf::is_per_cpu(bpf::UntypedMapType::percpu_hash) && bpf::is_per_cpu(bpf::UntypedMapType::percpu_array));
+static_assert(!bpf::is_per_cpu(bpf::UntypedMapType::hash) && !bpf::is_per_cpu(bpf::UntypedMapType::array));
+static_assert(!bpf::is_per_cpu(bpf::UntypedMapType::stack_trace) && !bpf::is_per_cpu(bpf::UntypedMapType::lru_hash));
 static_assert(std::to_underlying(bpf::MapFlags::no_prealloc) == BPF_F_NO_PREALLOC);
 static_assert(std::to_underlying(bpf::MapFlags::read_only_program) == BPF_F_RDONLY_PROG);
 static_assert(std::to_underlying(bpf::MapFlags::mappable) == BPF_F_MMAPABLE);
@@ -170,6 +178,49 @@ void test_type_records() {
     ::fixy::check::pass(kTest, "  test_type_records: PASSED\n");
 }
 
+// The shape of a map of bytes of the type type, with one entry, a key of 4
+// bytes and a value of 16 bytes.
+[[nodiscard]] bpf::UntypedMapShape shape_of_bytes(bpf::UntypedMapType type) noexcept {
+    return bpf::UntypedMapShape{.type = type,
+                                .entries = bpf::EntryCount{1},
+                                .name = "door_bytes",
+                                .key_bytes = core::ByteCount{4},
+                                .value_bytes = core::ByteCount{16}};
+}
+
+// The error of a write of a key of KeyBytes and a value of ValueBytes bytes
+// into map.  A write with no error ends the test.
+template <std::size_t KeyBytes, std::size_t ValueBytes>
+[[nodiscard]] Errno write_error(IoBlockCtx const& ctx, bpf::UntypedMap const& map) noexcept {
+    core::FixedArray<std::byte, KeyBytes> const key{};
+    core::FixedArray<std::byte, ValueBytes> const value{};
+    return bpf::update_bpf_map_bytes(ctx, map, key.view(), value.view()).err().expect("the door refuses the write");
+}
+
+// The kernel reads as many bytes for a write as the map says, and one value for
+// each possible CPU for a per-CPU map.  So the door refuses a write of another
+// size and each write of a per-CPU map, and it makes no call.  The map here is
+// closed.  A write that reaches the descriptor gives ebadf, as the write of the
+// right sizes shows, and the call comes after the descriptor.  So einval proves
+// that no call was made, and the test needs no capability.
+void test_refuses_a_write_of_other_bytes_with_no_call() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    std::size_t per_cpu_types = 0;
+    ::fixy::for_each_enumerator_text<bpf::UntypedMapType>(
+        [&](bpf::UntypedMapType type, core::TextView /*name*/) noexcept {
+            bpf::UntypedMap const closed{shape_of_bytes(type)};
+            CRUCIBLE_TEST_ASSERT(kTest, !closed.is_open() && closed.type() == type);
+            Errno const expected = bpf::is_per_cpu(type) ? Errno::einval : Errno::ebadf;
+            CRUCIBLE_TEST_ASSERT(kTest, (write_error<4, 16>(ctx, closed)) == expected);
+            CRUCIBLE_TEST_ASSERT(kTest, (write_error<4, 8>(ctx, closed)) == Errno::einval);
+            CRUCIBLE_TEST_ASSERT(kTest, (write_error<4, 17>(ctx, closed)) == Errno::einval);
+            CRUCIBLE_TEST_ASSERT(kTest, (write_error<3, 16>(ctx, closed)) == Errno::einval);
+            per_cpu_types += bpf::is_per_cpu(type) ? 1U : 0U;
+        });
+    CRUCIBLE_TEST_ASSERT(kTest, per_cpu_types == 2);
+    ::fixy::check::pass(kTest, "  test_refuses_a_write_of_other_bytes_with_no_call: PASSED\n");
+}
+
 void test_typed_maps() {
     IoBlockCtx const ctx{eff::testing::test()};
     bpf::MapShape const array{.type = bpf::MapType::array, .entries = bpf::EntryCount{4}, .name = "door_array"};
@@ -196,20 +247,24 @@ void test_typed_maps() {
     CRUCIBLE_TEST_ASSERT(
         kTest,
         bpf::update_bpf_map(ctx, hashed.ref(), std::uint64_t{5}, std::uint32_t{9}, bpf::UpdateFlag::only_new).is_err());
-    // A map of bytes takes a write of the sizes of its shape, and the door
-    // refuses another size with no call.
-    bpf::UntypedMapShape const bytes{
-        .shape = {.type = bpf::MapType::array, .entries = bpf::EntryCount{1}, .name = "door_bytes"},
-        .key_bytes = core::ByteCount{4},
-        .value_bytes = core::ByteCount{16}};
-    auto untyped = bpf::mint_untyped_bpf_map(ctx, bytes).expect("the make of the map of bytes").consume();
+    // A map of bytes takes a write of the sizes of its make.  A move takes the
+    // descriptor, and the source stays the closed map of the same sizes.
+    bpf::UntypedMap untyped = bpf::mint_untyped_bpf_map(ctx, shape_of_bytes(bpf::UntypedMapType::array))
+                                  .expect("the make of the map of bytes")
+                                  .consume();
     core::FixedArray<std::byte, 4> const zero{};
     core::FixedArray<std::byte, 16> const value{};
-    core::FixedArray<std::byte, 8> const short_value{};
-    CRUCIBLE_TEST_ASSERT(kTest,
-                         bpf::update_bpf_map_bytes(ctx, untyped.ref(), bytes, zero.view(), value.view()).is_ok());
-    CRUCIBLE_TEST_ASSERT(
-        kTest, bpf::update_bpf_map_bytes(ctx, untyped.ref(), bytes, zero.view(), short_value.view()).is_err());
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, untyped, zero.view(), value.view()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, (write_error<4, 8>(ctx, untyped)) == Errno::einval);
+    bpf::UntypedMap const moved = std::move(untyped);
+    CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map_bytes(ctx, moved, zero.view(), value.view()).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, moved.key_bytes() == core::ByteCount{4} && moved.value_bytes() == core::ByteCount{16});
+    // The door makes a per-CPU map of bytes for the programs of an object, and
+    // it refuses the write of one value into it.
+    bpf::UntypedMap const counters = bpf::mint_untyped_bpf_map(ctx, shape_of_bytes(bpf::UntypedMapType::percpu_array))
+                                         .expect("the make of the per-CPU map")
+                                         .consume();
+    CRUCIBLE_TEST_ASSERT(kTest, counters.is_open() && (write_error<4, 16>(ctx, counters)) == Errno::einval);
     // A name of more than 15 characters is refused with no call.
     bpf::MapShape const long_name{
         .type = bpf::MapType::array, .entries = bpf::EntryCount{1}, .name = "a_name_too_long_"};
@@ -244,6 +299,7 @@ void test_programs() {
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_os_bpf:\n");
+    test_refuses_a_write_of_other_bytes_with_no_call();
     if ((crucible::test::effective_capabilities() & crucible::test::perf_capabilities_detail::kBpf) == 0) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the objects of the bpf door: the process lacks CAP_BPF\n");
         return crucible::test::kSkippedExit;

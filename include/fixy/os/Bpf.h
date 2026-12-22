@@ -16,7 +16,7 @@
 //   lookup_bpf_map, update_bpf_map          the read and the write of one
 //                       entry of a typed map
 //   update_bpf_map_bytes                    the write of one entry of a map
-//                       of bytes, of the sizes of its shape
+//                       of bytes, of the sizes that the map holds
 //   freeze_bpf_map(ctx, map)                the end of each write of the
 //                       process (BPF_MAP_FREEZE)
 //   run_bpf_program(ctx, program, context)  one run of a program by the
@@ -25,6 +25,7 @@
 // Kinds and rights
 //   A map is a Handle of the kind BpfMap<Key, Value>, so a door that reads a
 //   map of one type takes no map of another type, no program and no link.  A
+//   map of bytes is an UntypedMap, which keeps its sizes beside its handle.  A
 //   map holds the rights read (a lookup), write (an update and a freeze) and
 //   map (an mmap of a mappable array).  A program holds attach (an attach and
 //   a run).  A link and the type records hold no right: the end of the link
@@ -87,8 +88,23 @@ template <class T>
 concept MapEntry = !std::is_same_v<T, UntypedEntry> && ::foundation::core::CopyElement<T>
                 && ::foundation::core::BitValid<T> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>;
 
-// The map types of the door: enum bpf_map_type of the kernel.
+// The types of a typed map: the values of enum bpf_map_type of the kernel
+// whose maps hold one value for each key.  A per-CPU map holds one value for
+// each possible CPU, and a lookup writes them all, each in a room of a
+// multiple of 8 bytes.  The room of a typed lookup is one object of the type
+// of the value, so the enumeration has no per-CPU type.  A door that reads a
+// per-CPU map needs a buffer for each possible CPU, with the count that the
+// kernel gives.
 enum class MapType : std::uint32_t {
+    hash = 1,
+    array = 2,
+    stack_trace = 7,
+    lru_hash = 9,
+};
+
+// The types of a map of bytes: the types of a typed map and the per-CPU types,
+// because the programs of an object can hold such a map for themselves.
+enum class UntypedMapType : std::uint32_t {
     hash = 1,
     array = 2,
     percpu_hash = 5,
@@ -96,6 +112,11 @@ enum class MapType : std::uint32_t {
     stack_trace = 7,
     lru_hash = 9,
 };
+
+// True for a map with one value for each possible CPU.
+[[nodiscard]] constexpr bool is_per_cpu(UntypedMapType type) noexcept {
+    return type == UntypedMapType::percpu_hash || type == UntypedMapType::percpu_array;
+}
 
 // The flags of a map: the bits of map_flags of the kernel.
 enum class MapFlags : std::uint32_t {
@@ -373,11 +394,60 @@ struct MapShape final {
     ::foundation::core::Option<MapTypeIds> types{};
 };
 
-// The shape of a map of bytes: the shape and the sizes of a key and of a value.
+// The shape of a map of bytes: the parts of a MapShape with a type that can be
+// per-CPU, and the sizes of a key and of a value.
 struct UntypedMapShape final {
-    MapShape shape{};
+    UntypedMapType type = UntypedMapType::array;
+    EntryCount entries{0};
+    MapFlags flags = MapFlags::none;
+    ObjectName name{};
+    ::foundation::core::Option<MapTypeIds> types{};
     ::foundation::core::ByteCount key_bytes{0};
     ::foundation::core::ByteCount value_bytes{0};
+};
+
+// A map of bytes: its handle, its type, and the sizes of its key and of its
+// value, as its make gave them to the kernel.  The kernel reads as many bytes
+// as the map says, so a write of bytes takes the sizes from the map and from no
+// argument of the caller.  Only mint_untyped_bpf_map makes an open map.
+class UntypedMap final {
+public:
+    // The closed map of shape.  It holds no descriptor and makes no claim, so
+    // the constructor is public, as the one of an empty Handle is.
+    explicit UntypedMap(UntypedMapShape const& shape) noexcept : UntypedMap{UntypedMapHandle{}, shape} {}
+
+    UntypedMap(UntypedMap const&) = delete("a map has one owner: a copy would close its descriptor two times");
+    UntypedMap&
+    operator=(UntypedMap const&) = delete("a map has one owner: a copy would close its descriptor two times");
+
+    // A move takes the descriptor, and the source is the closed map of the
+    // same shape.
+    UntypedMap(UntypedMap&&) noexcept = default;
+    UntypedMap& operator=(UntypedMap&&) noexcept = default;
+    ~UntypedMap() = default;
+
+    [[nodiscard]] bool is_open() const noexcept { return handle_.is_open(); }
+
+    // The borrow of the handle, for a freeze, an mmap and a make of a program.
+    [[nodiscard]] UntypedMapRef<map_rights> ref() const& noexcept { return handle_.ref(); }
+    void ref() const&& = delete("the borrow of a temporary map dangles at the end of the full expression");
+
+    [[nodiscard]] UntypedMapType type() const noexcept { return type_; }
+    [[nodiscard]] ::foundation::core::ByteCount key_bytes() const noexcept { return key_bytes_; }
+    [[nodiscard]] ::foundation::core::ByteCount value_bytes() const noexcept { return value_bytes_; }
+
+private:
+    template <class Kind, ::fixy::os::RightSet Rights>
+    friend struct MakeDoor_;
+
+    // The map of handle, whose make had the shape shape.
+    UntypedMap(UntypedMapHandle handle, UntypedMapShape const& shape) noexcept
+        : handle_{std::move(handle)}, type_{shape.type}, key_bytes_{shape.key_bytes}, value_bytes_{shape.value_bytes} {}
+
+    UntypedMapHandle handle_{};
+    UntypedMapType type_ = UntypedMapType::array;
+    ::foundation::core::ByteCount key_bytes_{0};
+    ::foundation::core::ByteCount value_bytes_{0};
 };
 
 // One instruction of a program, as the kernel reads it: the opcode, the
@@ -450,6 +520,17 @@ struct MakeDoor_ final : ::foundation::NoObject<MakeDoor_<Kind, Rights>> {
                 return mint_linear<::fixy::os::Handle<Kind, Rights>>(std::move(handle));
             });
     }
+
+    // The map of bytes of a make with the shape shape and its attributes.
+    [[nodiscard]] static ::foundation::core::Result<Linear<UntypedMap>, ::foundation::os::Errno>
+    make_untyped(detail::CallKey key, ::foundation::core::View<std::byte const> attributes,
+                 UntypedMapShape const& shape) noexcept
+        requires std::is_same_v<::fixy::os::Handle<Kind, Rights>, UntypedMapHandle>
+    {
+        return make(key, detail::kMapCreate, attributes).map([&shape](Linear<UntypedMapHandle> handle) noexcept {
+            return mint_linear<UntypedMap>(UntypedMap{std::move(handle).consume(), shape});
+        });
+    }
 };
 
 namespace detail {
@@ -466,10 +547,12 @@ descriptor_word_(::fixy::os::HandleRef<Kind, Rights> borrow) noexcept {
                []() noexcept -> Word { return ::foundation::core::err(::foundation::os::Errno::ebadf); });
 }
 
-// The attributes of a map of the sizes key_bytes and value_bytes.  A size past
+// The attributes of a map of the shape shape, a MapShape or an
+// UntypedMapShape, and of the sizes key_bytes and value_bytes.  A size past
 // the word of the kernel gives e2big, and a long name einval.
-[[nodiscard]] inline ::foundation::core::Result<MapCreateAttributes, ::foundation::os::Errno>
-map_attributes_(MapShape const& shape, std::size_t key_bytes, std::size_t value_bytes) noexcept {
+template <class Shape>
+[[nodiscard]] ::foundation::core::Result<MapCreateAttributes, ::foundation::os::Errno>
+map_attributes_(Shape const& shape, std::size_t key_bytes, std::size_t value_bytes) noexcept {
     CRUCIBLE_TRY(key_size, kernel_count_(key_bytes));
     CRUCIBLE_TRY(value_size, kernel_count_(value_bytes));
     if (shape.name.size() > kMostNameCharacters) return ::foundation::core::err(::foundation::os::Errno::einval);
@@ -547,12 +630,12 @@ mint_bpf_map(Ctx const& ctx, MapShape const& shape) noexcept {
 // Makes a map of bytes of the sizes of shape.
 template <eff::IsCtx Ctx>
     requires CtxFitsBpfCall<Ctx>
-[[nodiscard]] inline ::foundation::core::Result<Linear<UntypedMapHandle>, ::foundation::os::Errno>
+[[nodiscard]] inline ::foundation::core::Result<Linear<UntypedMap>, ::foundation::os::Errno>
 mint_untyped_bpf_map(Ctx const& ctx, UntypedMapShape const& shape) noexcept {
-    CRUCIBLE_TRY(attributes, detail::map_attributes_(shape.shape, shape.key_bytes.raw(), shape.value_bytes.raw()));
+    CRUCIBLE_TRY(attributes, detail::map_attributes_(shape, shape.key_bytes.raw(), shape.value_bytes.raw()));
     auto const key = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
-    return MakeDoor_<::fixy::os::kind::BpfMap<UntypedEntry, UntypedEntry>, map_rights>::make(
-        key, detail::kMapCreate, detail::bytes_of_(attributes));
+    return MakeDoor_<::fixy::os::kind::BpfMap<UntypedEntry, UntypedEntry>, map_rights>::make_untyped(
+        key, detail::bytes_of_(attributes), shape);
 }
 
 // Loads a program.  The verifier of the kernel checks each path of it, and a
@@ -688,17 +771,19 @@ update_bpf_map(Ctx const& ctx, MapRef<Key, Value, Rights> map, Key const& key, V
 
 // Writes the bytes value at the bytes key in a map of bytes, such as the first
 // value of a data section of an object.  The kernel reads as many bytes as the
-// sizes of the map, so a run of another size gives einval and no call.
-template <::fixy::os::RightSet Rights, eff::IsCtx Ctx>
-    requires CtxFitsBpfCall<Ctx> && ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::write>
+// sizes of the map, so a run of another size gives einval and no call.  For a
+// per-CPU map it reads one value for each possible CPU, so such a map gives
+// einval and no call too.
+template <eff::IsCtx Ctx>
+    requires CtxFitsBpfCall<Ctx>
 [[nodiscard]] inline ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-update_bpf_map_bytes(Ctx const& ctx, UntypedMapRef<Rights> map, UntypedMapShape const& shape,
-                     ::foundation::core::View<std::byte const> key, ::foundation::core::View<std::byte const> value,
-                     UpdateFlag flag = UpdateFlag::any) noexcept {
-    if (key.size() != shape.key_bytes.raw() || value.size() != shape.value_bytes.raw()) {
+update_bpf_map_bytes(Ctx const& ctx, UntypedMap const& map, ::foundation::core::View<std::byte const> key,
+                     ::foundation::core::View<std::byte const> value, UpdateFlag flag = UpdateFlag::any) noexcept {
+    bool const has_sizes_of_map = key.size() == map.key_bytes().raw() && value.size() == map.value_bytes().raw();
+    if (!has_sizes_of_map || is_per_cpu(map.type())) {
         return ::foundation::core::err(::foundation::os::Errno::einval);
     }
-    return detail::update_element_(ctx, map, key, value, flag);
+    return detail::update_element_(ctx, map.ref(), key, value, flag);
 }
 
 // Ends each write of the process to a map.  The programs of the map keep their

@@ -9360,9 +9360,10 @@ set_property(TEST test_os_bpf APPEND PROPERTY LABELS bpf)
 set_property(TEST test_os_bpf PROPERTY SKIP_RETURN_CODE 77)
 # Each mint of the bpf door needs a context that admits the row of the bpf
 # syscall atom, IO and Block.  A load takes a log of at least kMinimumLogBytes
-# characters, a typed map takes entries whose each bit pattern is a value, an
-# attach takes a borrow with the right attach, and a lookup takes a key of the
-# type of the map.
+# characters, a typed map takes entries whose each bit pattern is a value and
+# a type with one value for each key, an attach takes a borrow with the right
+# attach, a lookup takes a key of the type of the map, and a typed update takes
+# no map of bytes.
 fixy_neg_compile_test(neg_os_bpf_type_info_ctx_lacks_block
   "no matching function for call"
   "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
@@ -9375,6 +9376,9 @@ fixy_neg_compile_test(neg_os_bpf_map_ctx_lacks_io
 fixy_neg_compile_test(neg_os_bpf_map_value_of_a_bool
   "no matching function for call"
   "required for the satisfaction of .MapEntry<Value>. .with Value = bool.")
+fixy_neg_compile_test(neg_os_bpf_typed_map_of_a_per_cpu_type
+  "error: cannot convert"
+  "cannot convert .fixy::bpf::UntypedMapType. to .fixy::bpf::MapType. in initialization")
 fixy_neg_compile_test(neg_os_bpf_untyped_map_ctx_lacks_block
   "no matching function for call"
   "required for the satisfaction of .CtxFitsBpfCall<Ctx>.")
@@ -9396,6 +9400,9 @@ fixy_neg_compile_test(neg_os_bpf_raw_tracepoint_link_without_attach
 fixy_neg_compile_test(neg_os_bpf_lookup_with_a_key_of_another_type
   "no matching function for call"
   "deduced conflicting types for parameter .const Key.")
+fixy_neg_compile_test(neg_os_bpf_update_of_a_map_of_bytes
+  "no matching function for call"
+  "deduced conflicting types for parameter .const Key. ..fixy::bpf::UntypedEntry. and .uint32_t.")
 
 # The perf event mint and the identity reads.  The first fixture is a
 # context without Block, and the second a context without IO: the row of

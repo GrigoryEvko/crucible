@@ -13,10 +13,11 @@ using BlockOnlyCtx = eff::Ctx<eff::Test, eff::Row<eff::Effect::Test, eff::Effect
 
 int main() {
     BlockOnlyCtx ctx{eff::testing::test()};
-    bpf::UntypedMapShape const shape{
-        .shape = {.type = bpf::MapType::array, .entries = bpf::EntryCount{1}, .name = "fixture"},
-        .key_bytes = foundation::core::ByteCount{4},
-        .value_bytes = foundation::core::ByteCount{8}};
+    bpf::UntypedMapShape const shape{.type = bpf::UntypedMapType::array,
+                                     .entries = bpf::EntryCount{1},
+                                     .name = "fixture",
+                                     .key_bytes = foundation::core::ByteCount{4},
+                                     .value_bytes = foundation::core::ByteCount{8}};
     [[maybe_unused]] auto map = bpf::mint_untyped_bpf_map(ctx, shape);
     return 0;
 }
