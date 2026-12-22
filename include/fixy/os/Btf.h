@@ -278,6 +278,23 @@ public:
     // Complexity: linear in the length of the chain.
     [[nodiscard]] ::foundation::core::Option<std::uint64_t> size_of(TypeId id) const noexcept;
 
+    // The two corrections that a load into the kernel needs, because a
+    // compiler leaves the layout of a data section to the loader.  Each one
+    // writes the words of one record in the copy of the read and changes no
+    // kind and no count, so each check of the read stays true.
+
+    // Gives the data section of id the size size and the variables entries.
+    // The kernel takes only variables in the order of their offsets.  False,
+    // with no change, for a type of another kind and for a count of entries
+    // that is not the count of its variables.  Complexity: linear in entries.
+    [[nodiscard]] bool set_section(TypeId id, std::uint32_t size,
+                                   ::foundation::core::View<SectionEntry const> entries) noexcept;
+
+    // Makes the variable of id a global variable of the type type_of_value.
+    // The kernel takes no variable of the linkage extern.  False, with no
+    // change, for a type of another kind.
+    [[nodiscard]] bool set_global_variable(TypeId id, TypeId type_of_value) noexcept;
+
 private:
     // The parts of a read.
     struct Parts {
@@ -301,6 +318,10 @@ private:
     // The type part and the string part of the bytes.
     [[nodiscard]] ::foundation::core::View<std::uint8_t const> types_() const noexcept;
     [[nodiscard]] ::foundation::core::View<std::uint8_t const> strings_() const noexcept;
+
+    // Writes word at offset of the type part.  The offset lies inside a record
+    // that type gave, so the walk of the read bounds it.
+    void set_word_(std::uint32_t offset, std::uint32_t word) noexcept;
 
     ::foundation::core::HeapArray<std::uint8_t> bytes_{};
     ::foundation::core::HeapArray<std::uint32_t> offsets_{};

@@ -418,10 +418,56 @@ void test_compares_layouts() {
     ::fixy::check::pass(kTest, "  test_compares_layouts: PASSED\n");
 }
 
+// The corrections of a load change the words of one record and no other
+// byte, and a correction that does not fit changes no byte.
+void test_corrects_a_section_and_a_variable() {
+    Ids ids{};
+    Blob const blob = full_records(ids).bytes();
+    btf::TypeRecords records = records_of(blob.view());
+    ::fixy::FixedArray<btf::SectionEntry, 1> const entries{
+        btf::SectionEntry{.type = ids.variable, .offset = 64, .size = 48}};
+    CRUCIBLE_TEST_ASSERT(kTest, records.set_section(btf::TypeId{ids.section}, 112, entries.view()));
+    btf::Type const section = type_of(records, ids.section);
+    CRUCIBLE_TEST_ASSERT(kTest, section.kind == btf::Kind::data_section && section.record_count == 1);
+    CRUCIBLE_TEST_ASSERT(kTest, section.size_or_type == 112 && records.has_name(section.name, ".maps"));
+    btf::SectionEntry const entry = records.section_entry(section, 0).expect("the section holds its variable");
+    CRUCIBLE_TEST_ASSERT(kTest, entry.type == ids.variable && entry.offset == 64 && entry.size == 48);
+
+    CRUCIBLE_TEST_ASSERT(kTest, records.set_global_variable(btf::TypeId{ids.variable}, btf::TypeId{ids.integer}));
+    btf::Type const variable = type_of(records, ids.variable);
+    CRUCIBLE_TEST_ASSERT(kTest, variable.size_or_type == ids.integer && records.has_name(variable.name, "counters"));
+    CRUCIBLE_TEST_ASSERT(kTest, records.variable(variable).expect("the variable holds its record").linkage == 1);
+
+    // The words that changed: the size of the section, the offset and the
+    // size of its entry, and the type of the variable.  The low byte of each
+    // holds the whole change, and the linkage was global before.
+    std::size_t changed = 0;
+    for (std::size_t position = 0; position < blob.size(); ++position)
+        changed += *records.bytes().get(position).expect("the records keep their size")
+                        != *blob.view().get(position).expect("the position is inside the records")
+                     ? 1U
+                     : 0U;
+    CRUCIBLE_TEST_ASSERT(kTest, changed == 4);
+
+    // The corrected bytes still follow the format.
+    btf::TypeRecords again = records_of(records.bytes());
+    CRUCIBLE_TEST_ASSERT(kTest, again.count() == records.count());
+
+    // A type of another kind, a count that differs and an id with no type.
+    CRUCIBLE_TEST_ASSERT(kTest, !again.set_section(btf::TypeId{ids.pair}, 1, entries.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, !again.set_section(btf::TypeId{ids.section}, 1, {}));
+    CRUCIBLE_TEST_ASSERT(kTest, !again.set_section(btf::TypeId{0}, 1, entries.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, !again.set_global_variable(btf::TypeId{ids.section}, btf::TypeId{ids.integer}));
+    CRUCIBLE_TEST_ASSERT(kTest, !again.set_global_variable(btf::TypeId{99}, btf::TypeId{ids.integer}));
+    CRUCIBLE_TEST_ASSERT(kTest, type_of(again, ids.section).size_or_type == 112);
+    ::fixy::check::pass(kTest, "  test_corrects_a_section_and_a_variable: PASSED\n");
+}
+
 }  // namespace
 
 int main() {
     test_reads_each_kind();
+    test_corrects_a_section_and_a_variable();
     test_follows_chains_and_sizes();
     test_refuses_each_broken_rule();
     test_compares_layouts();

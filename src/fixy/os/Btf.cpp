@@ -328,6 +328,38 @@ core::Option<std::uint64_t> TypeRecords::size_of(TypeId id) const noexcept {
     return core::none;
 }
 
+void TypeRecords::set_word_(std::uint32_t offset, std::uint32_t word) noexcept {
+    std::size_t const first = std::size_t{header_.header_bytes} + header_.type_offset + offset;
+    auto const image = core::bit_cast<core::FixedArray<std::uint8_t, sizeof(word)>>(word);
+    std::size_t position = first;
+    for (std::uint8_t const byte : image.view())
+        bytes_.set(position++, byte);
+}
+
+bool TypeRecords::set_section(TypeId id, std::uint32_t size, core::View<SectionEntry const> entries) noexcept {
+    CRUCIBLE_LET_ELSE(section, type(id), false);
+    if (section.kind != Kind::data_section || entries.size() != section.record_count) return false;
+    // The size is the last word of the record of the type.
+    set_word_(section.records - std::uint32_t{sizeof(std::uint32_t)}, size);
+    std::uint32_t offset = section.records;
+    for (SectionEntry const& entry : entries) {
+        set_word_(offset, entry.type);
+        set_word_(offset + 4, entry.offset);
+        set_word_(offset + 8, entry.size);
+        offset += std::uint32_t{sizeof(SectionEntry)};
+    }
+    return true;
+}
+
+bool TypeRecords::set_global_variable(TypeId id, TypeId type_of_value) noexcept {
+    constexpr std::uint32_t kGlobalLinkage = 1;
+    CRUCIBLE_LET_ELSE(variable, type(id), false);
+    if (variable.kind != Kind::variable) return false;
+    set_word_(variable.records - std::uint32_t{sizeof(std::uint32_t)}, type_of_value.raw());
+    set_word_(variable.records, kGlobalLinkage);
+    return true;
+}
+
 core::Result<TypeRecords, KernelRecordsError> read_kernel_type_records(core::IO io, core::Block block,
                                                                        core::Alloc alloc) noexcept {
     using Read = core::Result<TypeRecords, KernelRecordsError>;
