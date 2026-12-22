@@ -202,13 +202,37 @@ struct RefillDoor {
         }
         HeapState::Bin const& bin = heap.bins_[size_class.row().raw()];
         if (bin.head.word() < bin.empty_end) return heap.allocate(size_class);
-        return refill(heap, size_class);
+        core::Option<TakeRefusal> refused = core::none;
+        AddressWord const block = refill(heap, size_class, [&refused](TakeRefusal refusal) noexcept {
+            refused = core::some(refusal);
+            return AddressWord{0};
+        });
+        if (refused.is_some()) return core::err(std::move(refused).expect("the test above found the refusal"));
+        return block;
+    }
+
+    // The block of the cold body of an empty bin, in a heap or in the
+    // sentinel, whose thread claims its heap first.  A refusal gives the
+    // result of refused, which is the end of the process or the address 0.
+    template <class Refused>
+    [[nodiscard, gnu::always_inline]] static AddressWord take_or(HeapState& heap, SizeClass size_class,
+                                                                 Refused const& refused) noexcept {
+        if (is_sentinel(heap)) [[unlikely]] {
+            return take(heap, size_class).match([](AddressWord block) noexcept { return block; }, refused);
+        }
+        return refill(heap, size_class, refused);
     }
 
     // The refill of the empty bin of the class of a claimed heap: half a bin
     // of blocks, or fewer when a chunk is refused after the first block.  It
-    // gives the first block, and the bin holds the others.
-    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> refill(HeapState& heap, SizeClass size_class) noexcept {
+    // gives the first block, and the bin holds the others.  A turn with a
+    // partial slab takes the slots with no refusal to look at.  Only the turn
+    // that starts a slab or takes a large run can meet one, and refused gives
+    // the result when the bin is still empty.  Each caller has its own copy of
+    // this body, so a refill makes no call more than its takes of slots.
+    template <class Refused>
+    [[nodiscard, gnu::always_inline]] static AddressWord refill(HeapState& heap, SizeClass size_class,
+                                                                Refused const& refused) noexcept {
         // A child of a fork with no hook repairs before its first drain.
         repair_after_fork_();
         heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
@@ -229,26 +253,31 @@ struct RefillDoor {
         }
         auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
         AddressWord* const first = empty_end - wanted;
+        AddressWord* top = first;
         std::size_t filled = 0;
+        // A class of the large runs has no slab with slots, so each turn of it
+        // is a start.
+        bool const has_slots = !is_large_class(size_class);
         // The check of the rest is the one test of the loop, and its proof
         // goes to the take of the blocks.
         while (true) {
             core::Option<core::NonZeroCount> rest = core::NonZeroCount::check(core::ElementCount{wanted - filled});
             if (rest.is_none()) break;
-            core::Result<core::ElementCount, TakeRefusal> taken =
-                take_blocks(heap, claimed, size_class, first + filled, std::move(rest).expect("the rest is not zero"));
-            if (taken.is_err()) {
-                if (filled == 0) return core::err(std::move(taken).err().expect("the test above found a refusal"));
+            core::NonZeroCount const wanted_now = std::move(rest).expect("the rest is not zero");
+            SlabLink const lowest = has_slots ? heap.partial_.heaps[size_class.row().raw()].min() : SlabLink{};
+            if (!lowest.is_none()) [[likely]] {
+                SlabBuilt const slab = lowest.built().expect("a partial heap that is not empty names a built slab");
+                filled += heap.take_slots_(size_class, slab, first + filled, wanted_now).raw();
+                continue;
+            }
+            core::Result<core::ElementCount, TakeRefusal> started =
+                start_blocks(heap, claimed, size_class, first + filled, wanted_now);
+            if (started.is_err()) [[unlikely]] {
+                if (filled == 0) return refused(std::move(started).err().expect("the test above found a refusal"));
+                top = move_up(first, filled, empty_end);
                 break;
             }
-            filled += std::move(taken).expect("the test above found blocks").raw();
-        }
-        // The stack of the bin ends at its last word, so the blocks of a
-        // short refill move up to it, the last one first.
-        AddressWord* const top = empty_end - filled;
-        if (top != first) {
-            for (std::size_t index = filled; index-- > 0;)
-                top[index] = first[index];
+            filled += std::move(started).expect("the test above found blocks").raw();
         }
         // The bin was empty, so it holds no word of an erased release, and
         // the new head has no mark.
@@ -257,33 +286,42 @@ struct RefillDoor {
     }
 
 private:
+    // The stack of a bin ends at its last word, so the blocks of a short
+    // refill move up to it, the last one first.  The result is the new first
+    // word.  Complexity: O(filled).
+    [[nodiscard, gnu::cold, gnu::noinline]] static AddressWord* move_up(AddressWord const* first, std::size_t filled,
+                                                                        AddressWord* empty_end) noexcept {
+        AddressWord* const top = empty_end - filled;
+        for (std::size_t index = filled; index-- > 0;)
+            top[index] = first[index];
+        return top;
+    }
+
     // The head of a bin whose first word at top goes to the caller.
-    [[nodiscard]] static BinHead head_after(AddressWord const* top) noexcept {
+    [[nodiscard, gnu::always_inline]] static BinHead head_after(AddressWord const* top) noexcept {
         return core::mint_marked_address<BinHeadTag, BinMark>(__builtin_bit_cast(std::uint64_t, top + 1))
             .expect("a word of a bin stack is 8 bytes, so its address has no mark bit");
     }
 
     // At least one block of the class into the words from first, and at most
-    // wanted: one run of a class of the large runs, or the free slots of the
-    // lowest partial slab.
-    [[nodiscard]] static core::Result<core::ElementCount, TakeRefusal>
-    take_blocks(HeapState& heap, ClaimedHeap const& claimed, SizeClass size_class, AddressWord* first,
-                core::NonZeroCount wanted) noexcept {
+    // wanted, for a class with no partial slab: one run of a class of the
+    // large runs, or the slots of a slab that starts here.  Each refusal of a
+    // refill comes from this function.
+    [[nodiscard, gnu::cold, gnu::noinline]] static core::Result<core::ElementCount, TakeRefusal>
+    start_blocks(HeapState& heap, ClaimedHeap const& claimed, SizeClass size_class, AddressWord* first,
+                 core::NonZeroCount wanted) noexcept {
         if (is_large_class(size_class)) {
             CRUCIBLE_TRY(run, take_run(heap, claimed, size_class));
             *first = run;
             return core::ElementCount{std::size_t{1}};
         }
-        SlabLink const lowest = heap.partial_.heaps[size_class.row().raw()].min();
-        CRUCIBLE_TRY(slab, lowest.is_none() ? start_slab(heap, claimed, size_class)
-                                            : core::Result<SlabBuilt, TakeRefusal>{lowest.built().expect(
-                                                  "a partial heap that is not empty names a built slab")});
+        CRUCIBLE_TRY(slab, start_slab(heap, claimed, size_class));
         core::ElementCount const taken = heap.take_slots_(size_class, slab, first, wanted);
-        // A slab that starts here gave its slots 0 to taken - 1 in this order.
-        // The words get the same slots from the first slot of the class on,
-        // and the slots before it come last.
+        // The slab gave its slots 0 to taken - 1 in this order.  The words get
+        // the same slots from the first slot of the class on, and the slots
+        // before it come last.
         std::size_t next = kFirstSlots.slots[size_class.row().raw()];
-        if (lowest.is_none() && next < taken.raw()) {
+        if (next != 0 && next < taken.raw()) {
             std::uint64_t const base = slab_first_byte(heap.window_base_, slab);
             std::uint64_t const bytes = slot_facts_of(size_class).slot_bytes;
             for (std::size_t index = 0; index < taken.raw(); ++index) {
@@ -426,14 +464,12 @@ core::Result<AddressWord, TakeRefusal> take_slot_(SizeClass size_class) noexcept
 }  // namespace detail
 
 AddressWord HeapState::refill_(SizeClass size_class) noexcept {
-    return detail::RefillDoor::take(*this, size_class)
-        .match([](AddressWord block) noexcept { return block; },
-               [](TakeRefusal refusal) noexcept -> AddressWord { die_take_refused(refusal); });
+    return detail::RefillDoor::take_or(*this, size_class,
+                                       [](TakeRefusal refusal) noexcept -> AddressWord { die_take_refused(refusal); });
 }
 
 AddressWord HeapState::try_refill_(SizeClass size_class) noexcept {
-    return detail::RefillDoor::take(*this, size_class)
-        .match([](AddressWord block) noexcept { return block; }, [](TakeRefusal) noexcept { return AddressWord{0}; });
+    return detail::RefillDoor::take_or(*this, size_class, [](TakeRefusal) noexcept { return AddressWord{0}; });
 }
 
 void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after) noexcept {
