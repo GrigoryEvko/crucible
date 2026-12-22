@@ -2,8 +2,9 @@
 // mode, the scope and its epochs, and one kernel that runs with flush to
 // zero and without it on the same thread and gives the bits of each mode.
 //
-// The kernels are calls that the optimizer cannot read, so no product folds
-// at compile time and no product moves across a write of the register.
+// The kernels of the first tests are calls that the optimizer cannot read, so
+// no product folds at compile time.  The order test gives the optimizer the
+// operations on both sides of a scope, and each one keeps the mode of its side.
 
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
@@ -117,6 +118,99 @@ void test_the_rounding_of_each_direction() {
     CRUCIBLE_FATAL_INVARIANT(bits_of(add(1.0F, half_ulp)) == 0x3F800000u);
 }
 
+// The bits of one operation outside a scope and of the same one inside it.
+struct TwoSides {
+    std::uint32_t outside = 0;
+    std::uint32_t inside = 0;
+};
+
+using FlushScope = os::FpScope<core::kFpModeFlushToZero>;
+constexpr core::FpMode kUpward{.rounding = core::RoundingMode::RP};
+
+// The functions of the order test.  A caller does not see into them, so their
+// operands are unknown.  But GCC reads each operation and each scope in them,
+// so it is free to merge and to move the operations as far as the scope lets
+// it.
+[[gnu::noipa, nodiscard]] TwoSides multiply_before_and_inside(float value, float factor) noexcept {
+    float const outside = value * factor;
+    float const inside = os::with_fp_scope<core::kFpModeFlushToZero>(
+        [value, factor](FlushScope const&) noexcept { return value * factor; });
+    return TwoSides{.outside = bits_of(outside), .inside = bits_of(inside)};
+}
+
+[[gnu::noipa, nodiscard]] TwoSides multiply_inside_and_after(float value, float factor) noexcept {
+    float const inside = os::with_fp_scope<core::kFpModeFlushToZero>(
+        [value, factor](FlushScope const&) noexcept { return value * factor; });
+    float const outside = value * factor;
+    return TwoSides{.outside = bits_of(outside), .inside = bits_of(inside)};
+}
+
+[[gnu::noipa, nodiscard]] TwoSides add_before_and_upward(float value, float addend) noexcept {
+    float const outside = value + addend;
+    float const inside =
+        os::with_fp_scope<kUpward>([value, addend](os::FpScope<kUpward> const&) noexcept { return value + addend; });
+    return TwoSides{.outside = bits_of(outside), .inside = bits_of(inside)};
+}
+
+// Only a rare path uses the product, so GCC would like to compute it there,
+// after the end of the scope.
+[[gnu::noipa, nodiscard]] float multiply_for_a_rare_path(float value, float factor, bool is_rare) noexcept {
+    float const inside = os::with_fp_scope<core::kFpModeFlushToZero>(
+        [value, factor](FlushScope const&) noexcept { return value * factor; });
+    if (is_rare) [[unlikely]]
+        return inside;
+    return 0.5F;
+}
+
+// The product does not change in the loop, so GCC would like to compute it
+// one time before the first scope.
+[[gnu::noipa, nodiscard]] std::uint32_t multiply_in_a_loop(float value, float factor, std::uint32_t rounds) noexcept {
+    std::uint32_t seen = 0;
+    for (std::uint32_t round = 0; round < rounds; ++round) {
+        seen |= bits_of(os::with_fp_scope<core::kFpModeFlushToZero>(
+            [value, factor](FlushScope const&) noexcept { return value * factor; }));
+    }
+    return seen;
+}
+
+[[gnu::noipa, nodiscard]] TwoSides multiply_before_and_in_ieee(float value, float factor) noexcept {
+    float const outside = value * factor;
+    float const inside = os::with_fp_scope<core::kFpModeIeee>(
+        [value, factor](os::FpScope<core::kFpModeIeee> const&) noexcept { return value * factor; });
+    return TwoSides{.outside = bits_of(outside), .inside = bits_of(inside)};
+}
+
+// The same product in a scope and in an inner scope of another mode.
+[[gnu::noipa, nodiscard]] TwoSides multiply_in_two_scopes(float value, float factor) noexcept {
+    return os::with_fp_scope<core::kFpModeFlushToZero>([value, factor](FlushScope const&) noexcept {
+        float const outer = value * factor;
+        float const inner = os::with_fp_scope<core::kFpModeIeee>(
+            [value, factor](os::FpScope<core::kFpModeIeee> const&) noexcept { return value * factor; });
+        return TwoSides{.outside = bits_of(outer), .inside = bits_of(inner)};
+    });
+}
+
+// Each operation runs in the mode of its side of a scope, also when GCC can
+// read both sides (the order).
+void test_each_operation_stays_on_its_side() {
+    constexpr float kValue = 1e-30F;
+    constexpr float kFactor = 1e-10F;
+    TwoSides const before = multiply_before_and_inside(kValue, kFactor);
+    CRUCIBLE_FATAL_INVARIANT(before.outside == kSubnormalProductBits && before.inside == 0u);
+    TwoSides const after = multiply_inside_and_after(kValue, kFactor);
+    CRUCIBLE_FATAL_INVARIANT(after.outside == kSubnormalProductBits && after.inside == 0u);
+    TwoSides const upward = add_before_and_upward(1.0F, float_of(0x33800000u));
+    CRUCIBLE_FATAL_INVARIANT(upward.outside == 0x3F800000u && upward.inside == 0x3F800001u);
+    CRUCIBLE_FATAL_INVARIANT(bits_of(multiply_for_a_rare_path(kValue, kFactor, true)) == 0u);
+    CRUCIBLE_FATAL_INVARIANT(multiply_in_a_loop(kValue, kFactor, 4) == 0u);
+    TwoSides const nested = multiply_in_two_scopes(kValue, kFactor);
+    CRUCIBLE_FATAL_INVARIANT(nested.outside == 0u && nested.inside == kSubnormalProductBits);
+    // A caller that flushes, as a program with torch.set_flush_denormal(True).
+    TwoSides const flushed = os::with_fp_scope<core::kFpModeFlushToZero>(
+        [](FlushScope const&) noexcept { return multiply_before_and_in_ieee(kValue, kFactor); });
+    CRUCIBLE_FATAL_INVARIANT(flushed.outside == 0u && flushed.inside == kSubnormalProductBits);
+}
+
 // The epoch of a scope is the innermost epoch of its thread while the scope
 // lives and no inner scope is open.
 void test_the_epoch_of_the_innermost_scope() {
@@ -143,15 +237,23 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[foreign-fp-write]: a write of the FP contro
 
 namespace {
 
-// Sets flush to zero in the register of the calling thread, as an op of a
-// foreign library does, with no scope of the base.
-[[gnu::noipa]] void set_flush_to_zero_from_outside() noexcept {
+// The bits that a foreign write clears in the register of the calling thread,
+// and the bits that it sets after that.  Each setting of both targets lies in
+// the low 32 bits.
+struct ForeignWrite {
+    std::uint32_t cleared = 0;
+    std::uint32_t set = 0;
+};
+
+// Writes the register of the calling thread, as an op of a foreign library
+// does, with no scope of the base.
+[[gnu::noipa]] void write_from_outside(ForeignWrite write) noexcept {
 #if defined(__x86_64__)
-    __builtin_ia32_ldmxcsr(__builtin_ia32_stmxcsr() | (1U << 15));
+    __builtin_ia32_ldmxcsr((__builtin_ia32_stmxcsr() & ~write.cleared) | write.set);
 #else
     std::uint64_t value = 0;
     asm volatile("mrs %0, fpcr" : "=r"(value));
-    value |= std::uint64_t{1} << 24;
+    value = (value & ~std::uint64_t{write.cleared}) | write.set;
     asm volatile("msr fpcr, %0" : : "r"(value) : "memory");
 #endif
 }
@@ -162,13 +264,20 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace {
 
+// The flush of subnormal values, as torch.set_flush_denormal(True) sets it.
+#if defined(__x86_64__)
+constexpr ForeignWrite kSetFlush{.set = std::uint32_t{1} << 15};
+#else
+constexpr ForeignWrite kSetFlush{.set = std::uint32_t{1} << 24};
+#endif
+
 // A foreign write under a scope of the mode of the caller ends with the
 // scope: the register holds the mode of before after the end.
 void test_a_foreign_write_ends_with_the_scope() {
     core::FpMode const before = os::FpControlWord::read().mode();
     CRUCIBLE_FATAL_INVARIANT(before == core::kFpModeIeee);
     os::with_fp_scope<core::kFpModeIeee>([](os::FpScope<core::kFpModeIeee> const&) noexcept {
-        set_flush_to_zero_from_outside();
+        write_from_outside(kSetFlush);
         CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() != core::kFpModeIeee);
     });
     CRUCIBLE_FATAL_INVARIANT(os::FpControlWord::read().mode() == core::kFpModeIeee);
@@ -181,6 +290,7 @@ int main() {
     test_the_kernel_gives_the_bits_of_each_mode();
     test_a_subnormal_input_reads_as_zero();
     test_the_rounding_of_each_direction();
+    test_each_operation_stays_on_its_side();
     test_the_epoch_of_the_innermost_scope();
     test_a_foreign_write_ends_with_the_scope();
     return 0;

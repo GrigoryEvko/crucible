@@ -48,13 +48,38 @@
 //   A write of MXCSR can serialize the FP pipeline, so a scope writes the
 //   register only when the mode of the register differs from its mode.  Its
 //   end reads the register one time, and writes it only when the control
-//   differs from the word of before.  bench/bench_fp_control.cpp measures one
-//   read, and a scope that writes nothing and a scope that writes two times.
+//   differs from the word of before.  A scope also makes two calls (the
+//   order).  bench/bench_fp_control.cpp measures one read, and a scope that
+//   writes nothing and a scope that writes two times.
 //
-// The register is a state of the thread.  GCC does not model it: with no
-// -frounding-math, GCC can move an FP operation across a write.  A caller
-// that must order an operation after a write calls a function that the
-// optimizer cannot see into.
+// Order
+//   The register is a state of the thread that GCC does not model.  An FP
+//   operation on registers has no dependence on a write of the register, also
+//   with -frounding-math.  So GCC can move an operation across a write, and it
+//   can use the result of one operation for an equal one on the other side of
+//   a write.  Two calls that GCC does not see into (noipa) stop both:
+//     - The caller calls with_fp_scope, which holds the two writes and no FP
+//       operation.  So each operation of the caller runs before the first
+//       write or after the second one, in the mode of the caller.
+//     - with_fp_scope calls the body in a function of its own.  So each
+//       operation of the body runs between the two writes, in Mode.
+//   GCC still moves and merges the operations on one side of a call, which all
+//   run in one mode.  The body reads its operands through its captures, and
+//   its result leaves as a value, with no FP operation on the way.  A kernel of
+//   run_kernel (foundation/effects/Ctx.h) runs inside such a body, so it needs
+//   no call of its own.
+//
+//   GCC folds an operation on constants also under -frounding-math when its
+//   result is exact.  The fold gives the result of the nearest rounding with
+//   no flush.  An exact result is the same in each mode, apart from two cases:
+//     - Under a flush, 0x1p-100F * 0x1p-40F folds to the subnormal value
+//       0x1p-140F.  The operation at run time gives zero.
+//     - Under the downward rounding, 1.0F - 1.0F folds to +0.  The operation
+//       at run time gives -0.
+//   A body of kFpModeIeee has neither case.  For another mode, the caller gives
+//   each operand through a parameter or a capture, so the body reads its value
+//   at run time.  A literal in the body folds, and so does a constexpr value
+//   that the body names.
 //
 // This header is in the layer F0_doors of utils/rule-table.txt.  It needs no
 // system header: each access is a builtin or one instruction.
@@ -340,6 +365,15 @@ private:
 #endif
     }
 
+    // The call of the body of a scope, which GCC does not see into from
+    // with_fp_scope (the order).  So each operation of the body stays between
+    // the two writes of the scope.
+    template <class Body>
+    [[gnu::noipa]] static auto run_body_(Body& body, FpScope const& scope) noexcept
+        -> ::foundation::linear::lent_result_t<Body&, FpScope const&> {
+        return ::foundation::linear::call_lent(body, scope);
+    }
+
     template <core::FpMode FriendMode, class Body>
         requires EncodableFpMode<FriendMode> && FpScopeBody<Body, FriendMode>
     friend auto with_fp_scope(Body&& body) noexcept
@@ -356,12 +390,15 @@ private:
 // ends the scope.  The register holds Mode while the body runs.  The body gets
 // the scope through call_lent of foundation/Linear.h, and it gives its result
 // back after the end of the scope.  A nest of calls nests the scopes, so the
-// thread ends them in the reverse order of their start.
+// thread ends them in the reverse order of their start.  The caller does not
+// see into this function, so each operation of the caller stays before or
+// after both writes of the scope (the order).
 template <core::FpMode Mode, class Body>
     requires EncodableFpMode<Mode> && FpScopeBody<Body, Mode>
-auto with_fp_scope(Body&& body) noexcept -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&> {
+[[gnu::noipa]] auto with_fp_scope(Body&& body) noexcept
+    -> ::foundation::linear::lent_result_t<Body&, FpScope<Mode> const&> {
     FpScope<Mode> const scope{};
-    return ::foundation::linear::call_lent(body, scope);
+    return FpScope<Mode>::run_body_(body, scope);
 }
 
 }  // namespace foundation::os
