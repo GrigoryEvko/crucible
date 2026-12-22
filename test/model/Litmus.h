@@ -1,0 +1,97 @@
+#pragma once
+
+// The parts that the small programs of the tests of the model checker share.
+//
+//   Cell             a word whose operations name their order
+//   is_large_run     the choice between the sizes of the gate and the large ones
+//   pick_spin_budget no spin before a sleep, or one that ends only for its cause
+//   expect_success  a search with no failure, and its size
+//   expect_failure   a search that must fail for one reason, and the replay of it
+//   expect_orders    the orders of a source file that some programs do not need
+
+#include "Runtime.h"
+
+#include <fixy/Core.h>
+#include <fixy/os/Args.h>
+#include <foundation/core/AtomicWord.h>
+#include <foundation/os/WaitBudget.h>
+
+#include <cstdint>
+
+namespace crucible::test::model {
+
+struct Cell final {
+    std::uint32_t value = 0;
+
+    template <::foundation::core::detail::WordOrder Order>
+    [[nodiscard]] std::uint32_t load() const noexcept {
+        return ::foundation::core::detail::load_word<Order>(value);
+    }
+    template <::foundation::core::detail::WordOrder Order>
+    void store(std::uint32_t next) noexcept {
+        ::foundation::core::detail::store_word<Order>(value, next);
+    }
+    template <::foundation::core::detail::WordOrder Order>
+    std::uint32_t add(std::uint32_t delta) noexcept {
+        return ::foundation::core::detail::fetch_add_word<Order>(value, delta);
+    }
+};
+
+// True when the first argument of the program is large.  A test then runs its large
+// sizes, which take minutes or hours.  No preset runs them.  The text of the test has
+// the command and its last result with the date.
+[[nodiscard]] inline bool is_large_run() noexcept {
+    return ::fixy::os::args().get(1).value_or(::fixy::CText{""}).view() == ::fixy::TextView{"large"};
+}
+
+// The budget of a spin before a sleep: none, or one whose spin ends only for its cause.  A
+// search with it needs is_counter_still, so no spin ends because of its time.  Such a spin
+// has no execution of its own here: its looks give the thread more knowledge and change
+// nothing, and the thread then goes on as with no budget.
+[[nodiscard]] inline ::foundation::os::WaitBudget pick_spin_budget(Run run) noexcept {
+    using ::foundation::os::SpinCounterTicks;
+    if (run.pick(2) == 0) return ::foundation::os::WaitBudget::zero();
+    return ::foundation::os::WaitBudget::of(SpinCounterTicks{std::uint64_t{1}}, ::foundation::os::kLeastCheckPauses,
+                                            SpinCounterTicks{std::uint64_t{0}});
+}
+
+// No execution of body fails.  Writes the size of the search.
+template <class Body>
+void expect_success(::fixy::TextView name, Body const& body, Limits limits = Limits{}) noexcept {
+    Explored const explored = explore(name, limits, body);
+    ::fixy::report(::fixy::Sink::Out, "  {}: {} executions, {} repeats, {} steps\n", name, explored.executions,
+                   explored.repeats, explored.steps);
+}
+
+// The orders of the source file that body does not need, one at a time, are questions
+// (check_orders of test/model/Runtime.h).  The text of the test gives the reason of each.
+template <class Body>
+void expect_orders(::fixy::TextView file, ::fixy::TextView questions, Body const& body,
+                   Limits limits = Limits{}) noexcept {
+    OrderText const found = check_orders("each program", file, limits, body);
+    if (found.view() == questions) return;
+    ::fixy::report(::fixy::Sink::Err, "the orders of {} with no failure in a weaker form:\n{}", file, found.view());
+    ::fixy::fatal("the orders that a test does not need are different from its text");
+}
+
+// The search of body fails, the reason starts with reason, and the choices give the
+// failure again.
+template <class Body>
+void expect_failure(::fixy::TextView name, ::fixy::TextView reason, Body const& body,
+                    Limits limits = Limits{}) noexcept {
+    Explored const explored = search(limits, body);
+    bool has_reason = false;
+    bool has_replay = false;
+    for (Failure const& failure : explored.failure) {
+        ::fixy::report(::fixy::Sink::Out, "  {}: fails in execution {}: {}\n", name, explored.executions,
+                       failure.reason.view());
+        has_reason = failure.reason.view().prefix_up_to(reason.size()) == reason;
+        for (Failure const& again : replay(limits, failure.choices.view(), body))
+            has_replay = again.reason == failure.reason && again.choices == failure.choices;
+    }
+    if (explored.failure.is_none()) ::fixy::fatal("the search did not find the failure of a program");
+    if (!has_reason) ::fixy::fatal("the search found a failure for a different reason");
+    if (!has_replay) ::fixy::fatal("the choices of a failure did not give the failure again");
+}
+
+}  // namespace crucible::test::model

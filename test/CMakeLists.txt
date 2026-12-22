@@ -6506,6 +6506,7 @@ add_subdirectory(ct)
 add_subdirectory(order_proof)
 add_subdirectory(layer)
 add_subdirectory(shape)
+add_subdirectory(model)
 
 # The fuzz harnesses (opt-in).  test/fuzz/README.md tells how to run them.
 #   ctest -L fuzz_property  the property tests on Philox-derived input
