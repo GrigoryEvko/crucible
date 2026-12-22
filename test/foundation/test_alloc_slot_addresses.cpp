@@ -16,6 +16,11 @@
 // At the end, each block goes back, and the census finds no taken slot.
 //
 // Each sequence prints the most chunks that the heap held.
+//
+// A second case takes one block of each class below 4 KiB from a heap with no
+// block.  Each one starts in a cache line of its page that no smaller class
+// got, and none starts a page (the first slot of
+// foundation/alloc/HeapState.h).
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -49,6 +54,10 @@ constexpr std::size_t kPhaseSteps = 1500;
 constexpr std::size_t kFlushSteps = 400;
 // The keys of the sequences.
 constexpr core::FixedArray<std::uint64_t, 3> kKeys{0x534C4F5431ULL, 0x534C4F5432ULL, 0x534C4F5433ULL};
+
+// A base page and a cache line.
+constexpr std::uint64_t kPageBytes = 4096;
+constexpr std::uint64_t kLineBytes = 64;
 
 using LiveIndex = core::Index<kMostLive>;
 
@@ -197,10 +206,36 @@ template <class Body>
     return is_each_block_right && found.takes > kSteps / 4 && found.most_large_chunks != 0 && found.is_empty_at_the_end;
 }
 
+// The class whose first block shares its cache line of a page with the first
+// block of a smaller class, or with the start of a page, or 0 for none.  The
+// heap holds no block at the start, so each class starts a slab.
+[[nodiscard]] std::uint32_t class_with_a_shared_line(alloc::HeapState& heap) noexcept {
+    heap.flush_bins();
+    if (heap.census().taken_slots().raw() != 0) core::fatal("the heap of the thread holds a block before the test");
+    std::uint64_t taken_lines = 1;
+    for (std::uint32_t value = 1; alloc::slot_bytes(class_of(value)).raw() < kPageBytes; ++value) {
+        auto const first = static_cast<std::uint64_t>(
+            ::foundation::heap::RawHeap::allocate(::foundation::effects::testing::test(), heap, class_of(value)));
+        ::foundation::heap::RawHeap::release(::foundation::effects::testing::test(), heap, class_of(value),
+                                             alloc::AddressWord{first});
+        std::uint64_t const line = std::uint64_t{1} << (first % kPageBytes / kLineBytes);
+        if ((taken_lines & line) != 0) return value;
+        taken_lines |= line;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
+    std::uint32_t const shared = on_other_thread([] noexcept {
+        return class_with_a_shared_line(alloc::claim_thread_heap(::foundation::effects::testing::test().alloc));
+    });
+    if (shared != 0) {
+        ::fixy::report(::fixy::Sink::Err, "  the first block of the class {} shares its line of a page\n", shared);
+    }
+    CRUCIBLE_TEST_ASSERT(test, shared == 0);
     bool is_each_sequence_right = true;
     for (std::uint64_t const key : kKeys) {
         bool const is_right = is_sequence_right(key);

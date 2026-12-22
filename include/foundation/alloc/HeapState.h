@@ -118,6 +118,18 @@
 //   of the typed door forbid each of these releases, and the checked mode
 //   finds each one at the release itself (design 12).
 //
+//   The first refill from a slab with each slot free does not give the slot 0
+//   out first.  Each slab starts a page, so the first blocks of two classes
+//   would both start a page.  A CPU compares only the low 12 bits of a load
+//   with the stores before it, so a load of one block would wait for a store
+//   at the same offset of the other.  So each class starts at a slot of its
+//   own, and the first blocks of the classes to 3,584 bytes start in different
+//   cache lines of their pages (kFirstSlots of
+//   src/foundation/alloc/Refill.cpp).  The refill takes the same slots as
+//   before, and only their order in the bin turns.  A class of 4 KiB or more
+//   gains nothing: each slot of such a class starts a page, or its first
+//   refill holds the slot 0 alone.
+//
 //   A slab with no live block goes to the empty slabs of its kind at once,
 //   so each slab heap holds only the slabs of its state.
 //

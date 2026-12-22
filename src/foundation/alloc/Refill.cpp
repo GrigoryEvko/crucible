@@ -76,6 +76,45 @@ void start_bitmap(SlabMeta& meta, SizeClass size_class) noexcept {
     meta.set_summary(SummaryBits{summary});
 }
 
+// The bytes of a base page, and its cache lines.
+constexpr std::size_t kPageBytes = 4096;
+constexpr std::size_t kLineBytes = 64;
+
+// The slot that the first refill from a slab with each slot free gives out
+// first, at the number of each class with a slab (the first slot of
+// foundation/alloc/HeapState.h).
+struct FirstSlots final {
+    std::uint8_t slots[kLastMediumClass + 1]{};
+};
+
+// Each class takes the lowest slot of its first refill that starts in a line
+// of the page that no class before it took.  The class of 16 bytes comes
+// first, because its refill covers only 16 lines.  The others follow from the
+// largest one down, because a large slot has the fewest places in a page.
+// Complexity: the classes times the slots of a refill, at compile time.
+[[nodiscard]] consteval FirstSlots build_first_slots() noexcept {
+    FirstSlots result{};
+    // The line 0 is the line of each class whose slot is a count of pages.
+    std::uint64_t taken_lines = 1;
+    auto const take_line = [&result, &taken_lines](std::uint32_t value) noexcept {
+        SizeClass const size_class =
+            SizeClass::check(core::narrow<std::uint8_t>(value).expect("a class fits a byte")).expect("a class");
+        std::size_t const bytes = slot_bytes(size_class).raw();
+        for (std::uint32_t slot = 0; slot < bin_capacity(size_class) / 2; ++slot) {
+            std::uint64_t const line = std::uint64_t{1} << (slot * bytes % kPageBytes / kLineBytes);
+            if ((taken_lines & line) != 0) continue;
+            taken_lines |= line;
+            result.slots[value] = core::narrow<std::uint8_t>(slot).expect("a refill takes at most 64 slots");
+            return;
+        }
+    };
+    take_line(1);
+    for (std::uint32_t value = kLastMediumClass; value > 1; --value)
+        take_line(value);
+    return result;
+}
+constexpr FirstSlots kFirstSlots = build_first_slots();
+
 // True when the bitmap of a slab agrees with its free count and its summary
 // word, and holds no set bit past the slots of its class (the census).
 // Complexity: kSlabBitmapWords words.
@@ -239,7 +278,20 @@ private:
         CRUCIBLE_TRY(slab, lowest.is_none() ? start_slab(heap, claimed, size_class)
                                             : core::Result<SlabBuilt, TakeRefusal>{lowest.built().expect(
                                                   "a partial heap that is not empty names a built slab")});
-        return heap.take_slots_(size_class, slab, first, wanted);
+        core::ElementCount const taken = heap.take_slots_(size_class, slab, first, wanted);
+        // A slab that starts here gave its slots 0 to taken - 1 in this order.
+        // The words get the same slots from the first slot of the class on,
+        // and the slots before it come last.
+        std::size_t next = kFirstSlots.slots[size_class.row().raw()];
+        if (lowest.is_none() && next < taken.raw()) {
+            std::uint64_t const base = slab_first_byte(heap.window_base_, slab);
+            std::uint64_t const bytes = slot_facts_of(size_class).slot_bytes;
+            for (std::size_t index = 0; index < taken.raw(); ++index) {
+                first[index] = AddressWord{base + next * bytes};
+                next = next + 1 == taken.raw() ? 0 : next + 1;
+            }
+        }
+        return taken;
     }
 
     // The free units of the chunk of large runs whose unit 0 the link names.
