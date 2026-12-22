@@ -14,6 +14,11 @@
 //                    register, which writes nothing
 //   scope, other     the open and the end of a scope of another mode, which
 //                    writes the register two times
+//   mul              one multiply of a value in memory, with no scope
+//   scope + mul      the multiply in a scope of the mode of the register.  GCC
+//                    does not see into the scope or its body, so the row holds
+//                    the two calls, and the gap to the row mul is the cost of
+//                    a scope around a small body
 //   mul chain        eight dependent multiplies, with no write
 //   scope + chain    the chain in a scope of another mode, so each call
 //                    changes the register two times
@@ -77,6 +82,27 @@ bench::Report chain_alone() {
     });
 }
 
+bench::Report multiply_alone() {
+    double value = 1.0;
+    double factor = 1.0;
+    bench::mark_changed(factor);
+    return bench::run("mul", [&value, &factor] {
+        value *= factor;
+        bench::mark_changed(value);
+    });
+}
+
+bench::Report scope_and_multiply() {
+    double value = 1.0;
+    double factor = 1.0;
+    bench::mark_changed(factor);
+    return bench::run("scope + mul", [&value, &factor] {
+        value = os::with_fp_scope<core::kFpModeIeee>(
+            [&value, &factor](os::FpScope<core::kFpModeIeee> const&) noexcept { return value * factor; });
+        bench::mark_changed(value);
+    });
+}
+
 bench::Report scope_and_chain() {
     double value = 1.0;
     return bench::run("scope + chain", [&value] {
@@ -109,6 +135,8 @@ int main() {
     print_row("read          ", read_register());
     print_row("scope, same   ", scope_same());
     print_row("scope, other  ", scope_other());
+    print_row("mul           ", multiply_alone());
+    print_row("scope + mul   ", scope_and_multiply());
     print_row("mul chain     ", chain_alone());
     print_row("scope + chain ", scope_and_chain());
     return 0;
