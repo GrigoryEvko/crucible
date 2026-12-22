@@ -499,7 +499,9 @@ enum {
     // No plan of the Vigil is the plan of its active region: the caller runs
     // the forward eagerly and prepares a plan again.
     CRUCIBLE_REPLAY_STALE = 7,
-    // Inference mode, the default element type or the autocast of a device
+    // A state of the thread changes the ops that PyTorch runs: a mode of
+    // __torch_function__ or __torch_dispatch__, autocast, a transform of
+    // functorch or a tracer.  Or inference mode or the default element type
     // differs from the state of the prepare of the plan.
     CRUCIBLE_REPLAY_DISPATCH_STATE = 8,
     // Two tensors of the call hold the storage of one external slot, such as

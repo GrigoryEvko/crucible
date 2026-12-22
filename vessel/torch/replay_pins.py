@@ -46,9 +46,10 @@ object of the walk before the forward and after it (Binding, ObjectPin).
 
 What none of them sees
     - A module that code takes from sys.modules or imports by a computed name.
-    - State inside torch, numpy, the standard library or a C extension.  The
-      plan holds the grad mode, inference mode, the default element type and
-      autocast of torch (CRUCIBLE_REPLAY_DISPATCH_STATE).
+    - State inside torch, numpy, the standard library or a C extension.  A
+      replay reads grad mode, the modes, the default element type and the keys
+      that the thread gives the dispatcher, such as autocast and inference
+      mode (CRUCIBLE_REPLAY_DISPATCH_STATE).
     The sampled follow covers these (ReplayFollow).
 
 A change from another thread is a change like each other one: the watchers and
@@ -998,7 +999,12 @@ class ReplayPins:
               for owner, names in self.globals),
             *(Binding(cls.__qualname__ + ".{}", vars(cls), dict(vars(cls)), True) for cls in walk.classes))
         self.cells: tuple[tuple[str, types.CellType, Any], ...] = tuple(walk.cells)
-        self.objects: tuple[ObjectPin, ...] = tuple(walk.objects.values())
+        # Each parameter and each buffer is a pinned object too: a new class
+        # can give it __torch_function__, which a replay does not run.
+        names = {id(tensor): name for _, name, tensor in self.owners}
+        tensors = (ObjectPin(f"the tensor {names[id(tensor)]}", tensor, type(tensor), vars(tensor))
+                   for tensor in self.bound if id(tensor) not in walk.objects)
+        self.objects: tuple[ObjectPin, ...] = (*walk.objects.values(), *tensors)
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and

@@ -86,6 +86,13 @@ CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch)
 CRUCIBLE_API ::fixy::Option<::fixy::Tagged<::fixy::CText, ::fixy::tags::source::Interned>>
 schema_name_of(crucible::SchemaHash schema_hash) noexcept;
 
+// True when a replay can stand for the ops that the calling thread would run:
+// no mode of __torch_function__ or __torch_dispatch__, no autocast, no
+// transform of functorch and no tracer changes them.  A prepare in another
+// state gives DISPATCH_STATE, and so does a replay in another state than the
+// one of its prepare.
+CRUCIBLE_API bool has_plain_dispatch_state() noexcept;
+
 // Drops the plan of handle, and gives the handle status.
 CRUCIBLE_API uint32_t drop_replay(CrucibleHandle handle) noexcept;
 

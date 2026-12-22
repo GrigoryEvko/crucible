@@ -37,6 +37,11 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         an elementwise kernel is refused with ARGUMENT_KIND,
                         because the kernel at the CPU key does not apply the
                         bit.  A linear layer applies the bit of its argument
+    modes               a call under a mode of __torch_function__ or of
+                        __torch_dispatch__, under the default device, with an
+                        argument of a subclass or a parameter that takes the
+                        class of a subclass runs eagerly.  A mode keeps the
+                        plan, so the next call without it replays
 
 Usage:
     python test_replay_values.py
@@ -58,6 +63,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
+from torch.overrides import TorchFunctionMode  # noqa: E402
+from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
 from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome, same_bits  # noqa: E402
 
@@ -237,6 +244,48 @@ def conjugate_inside(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.exp(activation.conj()) + activation
 
 
+def activate(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the layer and torch.relu, which the modes and the subclasses of this file change."""
+    return torch.relu(lin(source)) * 2.0 + 1.0
+
+
+class TanhFunctionMode(TorchFunctionMode):
+    """A mode that runs tanh in place of torch.relu, above the dispatcher."""
+
+    def __torch_function__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Run tanh for torch.relu, and each other function as it is."""
+        return torch.tanh(args[0]) if func is torch.relu else func(*args, **(kwargs or {}))
+
+
+class TanhDispatchMode(TorchDispatchMode):
+    """A mode that runs tanh in place of aten::relu, through a key of the dispatcher."""
+
+    def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Run tanh for aten::relu, and each other operator as it is."""
+        return torch.tanh(args[0]) if func is torch.ops.aten.relu.default else func(*args, **(kwargs or {}))
+
+
+class DoubledTensor(torch.Tensor):
+    """A tensor whose torch.relu gives two times the result."""
+
+    @classmethod
+    def __torch_function__(cls, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Double the result of torch.relu, and give each other function as it is."""
+        result = super().__torch_function__(func, types, args, kwargs or {})
+        return result * 2.0 if func is torch.relu else result
+
+
+class DoubledParameter(nn.Parameter):
+    """A parameter whose linear layer gives two times the result."""
+
+    @classmethod
+    def __torch_function__(cls, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+        """Double the result of a linear layer, and give each other function as it is."""
+        with torch._C.DisableTorchFunctionSubclass():
+            result = func(*args, **(kwargs or {}))
+        return result * 2.0 if func is nn.functional.linear else result
+
+
 def make_random(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return two random inputs."""
     return torch.randn(shape), torch.randn(shape)
@@ -262,6 +311,16 @@ def make_conjugate(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
 def make_complex_zero_warm(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
     """Return a complex warm-up of zeros and a complex input."""
     return torch.zeros(shape, dtype=torch.complex64), torch.randn(shape, dtype=torch.complex64)
+
+
+def make_subclass(shape: tuple[int, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return an input, and another one of the class DoubledTensor."""
+    return torch.randn(shape), torch.randn(shape).as_subclass(DoubledTensor)
+
+
+def give_weight_a_subclass(model: Net) -> None:
+    """Give the weight of the layer the class DoubledParameter."""
+    model.lin.weight.__class__ = DoubledParameter
 
 
 class Case(NamedTuple):
@@ -312,6 +371,11 @@ CASES = {
     "conjugate argument": Case(scale, make_inputs=make_conjugate, outcome=ReplayOutcome.BINDING),
     "conjugate view inside": Case(conjugate_inside, make_inputs=make_complex_zero_warm,
                                   prepare=ReplayOutcome.ARGUMENT_KIND),
+    "function mode": Case(activate, around=TanhFunctionMode, outcome=ReplayOutcome.DISPATCH_STATE),
+    "dispatch mode": Case(activate, around=TanhDispatchMode, outcome=ReplayOutcome.DISPATCH_STATE),
+    "default device": Case(activate, around=lambda: torch.device("cpu"), outcome=ReplayOutcome.DISPATCH_STATE),
+    "subclass argument": Case(activate, make_inputs=make_subclass, outcome=ReplayOutcome.BINDING),
+    "subclass parameter": Case(activate, change=give_weight_a_subclass, outcome=ReplayOutcome.STALE),
 }
 
 

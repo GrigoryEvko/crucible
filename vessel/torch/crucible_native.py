@@ -608,8 +608,8 @@ class ReplayOutcome(enum.IntEnum):
     PHASE = 6
     # No plan of the Vigil is the plan of its active region.
     STALE = 7
-    # Inference mode, the default element type or the autocast of a device
-    # differs from the prepare.
+    # A mode, autocast, a transform or a tracer changes the ops of the thread, or
+    # inference mode or the default element type differs from the prepare.
     DISPATCH_STATE = 8
     # Two tensors of the call hold the storage of one external slot.
     AMBIGUOUS = 9
@@ -2876,6 +2876,14 @@ class CrucibleNative:
         (mark_forward_entry), so the detector starts the period at the entry
         of the forward, and the region of the Vigil starts there too.
 
+        A replay runs no Python and calls each kernel at the CPU key.  So a
+        call runs eagerly when Python or PyTorch would run other code around
+        the ops: under a mode of __torch_function__ or of __torch_dispatch__,
+        such as the default device of torch.set_default_device, under
+        autocast, a transform of functorch or a tracer, and with an argument
+        of a subclass of torch.Tensor (is_plain_call of the replay module).
+        Such a call keeps the plan, so the next plain call replays.
+
         A call of model with tensor arguments only, under no_grad, while the
         Vigil replays a region, goes as follows:
 
@@ -2926,6 +2934,7 @@ class CrucibleNative:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
         module = dispatch.replay_module()
         replay = module.replay
+        is_plain_call = module.is_plain_call
         handle_status_error = module.HandleStatusError
         prior = model.__dict__.get("forward")
         original = model.forward
@@ -2974,7 +2983,9 @@ class CrucibleNative:
             of these names.  A name that the pins do not know gives no plan
             for this call, and the next walk follows it.  So does a recorder
             that finds its place taken, by the trace of another thread or by
-            another tool, and replay_refusals then counts it.
+            another tool, and replay_refusals then counts it.  A parameter or a
+            buffer of a subclass of torch.Tensor runs the forward eagerly with
+            no trace, and replay_refusals counts it too.
 
             Raises:
                 ReplayContractError: If the forward wrote a pinned dict, if it
@@ -2987,6 +2998,9 @@ class CrucibleNative:
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
+            if pins is not None and not is_plain_call(*pins.bound):
+                refusals["subclass"] = refusals.get("subclass", 0) + 1
+                return run_eagerly(*args)
             trace = ForwardTrace()
             asked: frozenset[str] = frozenset()
             if pins is None:
@@ -3125,15 +3139,18 @@ class CrucibleNative:
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
                 return run_eagerly(*args, **kwargs)
             if planned[0] is None:
-                if not all(isinstance(argument, torch.Tensor) for argument in args):
+                if not is_plain_call(*args):
                     return run_eagerly(*args)
                 return verify(*args)
             calls = since_prepare[0]
-            since_prepare[0] = calls + 1
             if follow.is_follow(calls):
-                if not all(isinstance(argument, torch.Tensor) for argument in args):
+                # An eager call is no follow, so the next call is the follow
+                # of this place in the schedule.
+                if not is_plain_call(*args):
                     return run_eagerly(*args)
+                since_prepare[0] = calls + 1
                 return follow_call(*args)
+            since_prepare[0] = calls + 1
             try:
                 result = replay(self._handle, *args)
             except handle_status_error as error:
@@ -3143,7 +3160,7 @@ class CrucibleNative:
                 outcomes[done] += 1
                 return result
             outcomes[REPLAY_OUTCOMES[result]] += 1
-            if not all(isinstance(argument, torch.Tensor) for argument in args):
+            if not is_plain_call(*args):
                 return run_eagerly(*args)
             return verify(*args)
 

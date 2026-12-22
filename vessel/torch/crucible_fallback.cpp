@@ -35,8 +35,8 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
+#include <ATen/PythonTorchFunctionTLS.h>
 #include <ATen/ScalarOps.h>
-#include <ATen/autocast_mode.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/core/ivalue.h>
 #include <ATen/core/stack.h>
@@ -2630,32 +2630,48 @@ static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noe
 // True when grad mode is on for the calling thread.
 [[nodiscard]] static bool is_grad_mode_enabled() noexcept { return c10::GradMode::is_enabled(); }
 
-// The count of the device types that autocast can enable.
-inline constexpr std::size_t kAutocastDevices = std::tuple_size_v<decltype(at::autocast::_AUTOCAST_SUPPORTED_DEVICES)>;
-
-// The state of the dispatcher beside grad mode that changes the ops of a
-// forward: inference mode, the default element type of the process, which a
-// new tensor and a Python number take, and the autocast of each device type
-// that autocast can enable, with its element type, or -1 when it is off.
+// The state of the calling thread beside grad mode that changes what an op of
+// a forward runs.  A replay calls each kernel at the CPU key, so it runs no
+// code that PyTorch puts above that key for the thread.
+//
+// included and excluded are the words of the two key sets of the thread.
+// Inference mode, autocast on a device, a transform of functorch such as vmap,
+// the tracer of TorchScript, functionalization and a mode of
+// __torch_dispatch__ each change one of them, so one compare of two words
+// sees each of these states, also one that this file does not name.
+// function_modes is the count of the modes of __torch_function__ on the stack
+// of the thread, such as the default device of torch.set_default_device.
+// These modes run in Python above the dispatcher and change no key.
+// default_dtype is the element type that a new tensor and a Python number
+// take.
 struct DispatchState {
-    bool is_inference_mode = false;
-    int8_t default_dtype = -1;
-    ::fixy::FixedArray<int16_t, kAutocastDevices> autocast{};
+    uint64_t included = 0;
+    uint64_t excluded = 0;
+    int64_t function_modes = 0;
+    int64_t default_dtype = -1;
+
+    [[nodiscard]] bool operator==(DispatchState const&) const noexcept = default;
 };
 
-// The dispatch state of the calling thread.  Linear in the autocast devices.
+// The dispatch state of the calling thread.  O(1): three reads of the thread
+// and one of the process.
 [[nodiscard]] static DispatchState read_dispatch_state() {
-    DispatchState state{.is_inference_mode = c10::InferenceMode::is_enabled(),
-                        .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype()),
-                        .autocast = {}};
-    for (std::size_t device = 0; device < kAutocastDevices; ++device) {
-        const at::DeviceType type = at::autocast::_AUTOCAST_SUPPORTED_DEVICES[device];
-        const int16_t dtype = at::autocast::is_autocast_enabled(type)
-                                ? int16_t{static_cast<int8_t>(at::autocast::get_autocast_dtype(type))}
-                                : int16_t{-1};
-        state.autocast.set(::fixy::Index<kAutocastDevices>::check(device).expect("a device below the count"), dtype);
-    }
-    return state;
+    const c10::impl::LocalDispatchKeySet keys = c10::impl::tls_local_dispatch_key_set();
+    return DispatchState{.included = keys.included_.raw_repr(),
+                         .excluded = keys.excluded_.raw_repr(),
+                         .function_modes = at::impl::PythonTorchFunctionTLS::stack_len(),
+                         .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype())};
+}
+
+// True when a replay can stand for the ops of the state: no function mode,
+// no included key past the ones of each thread and the key of the session, and
+// no excluded key past the ones of each thread and the autograd keys, which
+// inference mode excludes.
+[[nodiscard]] static bool is_plain_state(DispatchState const& state) noexcept {
+    const c10::DispatchKeySet usual = c10::default_included_set.add(c10::DispatchKey::Crucible);
+    const c10::DispatchKeySet excluded = c10::DispatchKeySet::from_raw_repr(state.excluded);
+    return state.function_modes == 0 && (state.included & ~usual.raw_repr()) == 0
+        && (excluded - c10::autograd_dispatch_keyset) == c10::default_excluded_set;
 }
 
 // The source of a type of a schema argument that is no Optional.
@@ -2967,16 +2983,6 @@ struct ReplayKernels {
     return result.defined() ? CRUCIBLE_REPLAY_DONE : CRUCIBLE_REPLAY_OUTPUT;
 }
 
-// True when two dispatch states are equal.  Linear in the autocast devices.
-[[nodiscard]] static bool is_same_dispatch_state(DispatchState const& left, DispatchState const& right) noexcept {
-    if (left.is_inference_mode != right.is_inference_mode || left.default_dtype != right.default_dtype) return false;
-    for (std::size_t device = 0; device < kAutocastDevices; ++device) {
-        const auto index = ::fixy::Index<kAutocastDevices>::check(device).expect("a device below the count");
-        if (left.autocast.at(index) != right.autocast.at(index)) return false;
-    }
-    return true;
-}
-
 // The plan of the replay of the active region of one Vigil (prepare_replay).
 // Its key is the handle of the Vigil, with its generation, and the content
 // hash of the region.  The dispatch state of the prepare is a part of the key
@@ -3062,8 +3068,12 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 [[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
                                            ReplayPlan& plan, crucible::SchemaHash& refused_op) {
+    // A mode can add its own ops to the region, so the state of the thread
+    // comes before the ops.
+    plan.state = read_dispatch_state();
+    if (!is_plain_state(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     // An op that a replay refuses breaks the contract of the forward, so the
-    // scan comes before each other check.
+    // scan comes before each other check of the region.
     const uint32_t refused = scan_refused_ops(region, refused_op);
     if (refused != CRUCIBLE_REPLAY_DONE) return refused;
     const uint32_t slots = check_region_slots(region);
@@ -3075,7 +3085,6 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     plan.n_bound = block.n_bound();
     plan.n_args = block.n_tensors() - block.n_bound();
     plan.kernels = build_kernels(region, plan.sources, alloc);
-    plan.state = read_dispatch_state();
     return CRUCIBLE_REPLAY_DONE;
 }
 
@@ -3086,7 +3095,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // the ops and the arguments of each.
 [[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, at::Tensor& result) {
     if (args.size() != plan.n_args) return CRUCIBLE_REPLAY_BINDING;
-    if (!is_same_dispatch_state(read_dispatch_state(), plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
+    if (read_dispatch_state() != plan.state) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
     const CallTensors call{.bound = plan.kernels.bound, .args = args};
@@ -3250,6 +3259,8 @@ void drop_all_replays() noexcept {
     for (std::size_t index = 0; index < replay_plans.size(); ++index)
         replay_plans.set(index, ::fixy::Option<ReplayPlan>{::fixy::none});
 }
+
+bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_state()); }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

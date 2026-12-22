@@ -120,6 +120,15 @@ private:
     return ThpVariableRead{Kind::not_variable, nullptr};
 }
 
+// The tensor of an object whose class is torch.Tensor or torch.nn.Parameter
+// itself, or null for each other object.  A subclass can hold
+// __torch_function__, which Python runs in place of each function of torch
+// that takes such an object.  A replay runs no Python, so it takes no object
+// of a subclass.  The caller keeps the object alive while it reads the tensor.
+[[nodiscard]] inline at::Tensor const* plain_tensor_of(PyObject* object) noexcept {
+    return has_class(object, THPVariableClass) || has_class(object, ParameterClass) ? tensor_in(object) : nullptr;
+}
+
 // The tensor of an object whose class is torch.Tensor itself and that holds
 // no attribute of its own, or an undefined tensor for each other object.  A
 // replay wraps its result in a new object of torch.Tensor, so only such an
