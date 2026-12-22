@@ -688,6 +688,17 @@ struct StartEnvironment {
 // thread that a library starts, such as the drain thread of a Vigil, starts
 // inside run_on_core() with that core.
 //
+// loop bench names one more reserved core in the variable
+// CRUCIBLE_BENCH_SETUP_CORE, as "224": the setup core, on which no bench
+// measures.  The load and the free of the BPF programs of the harness make
+// kernel objects, and the kernel frees such an object later and calls back the
+// CPU that made it.  On the bench VM such a call came 8 to 405 ms after the
+// load.  It landed in the first row of a bench, which lost 0.1 to 0.3 ms.  So
+// the measuring thread moves to the setup core for the load and for the free
+// (HeldOnSetupCore), and the callbacks go there.  With no such variable, as in
+// a run by hand, the load stays on the core of the thread, and the harness
+// prints a line that says so.
+//
 // Read the cores with Cores::of_calling_thread() on the main thread before
 // the first Run.  A Run pins its thread to one core for the measurement, and
 // a thread that its body starts takes that one core as its affinity.  A run
@@ -760,6 +771,32 @@ enum class SlotOrder : std::uint8_t {
 // The order of the variable CRUCIBLE_BENCH_CORE_ORDER of the process, or an
 // empty order when the process has no such variable (the cores of a run).
 [[nodiscard]] inline CoreOrder read_core_order() noexcept;
+
+// The setup core of a text of the variable CRUCIBLE_BENCH_SETUP_CORE: one CPU
+// number, or none for each other text.  Complexity: linear in the text.
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> parse_setup_core(::fixy::TextView text) noexcept {
+    return parse_core_order(text).and_then([](CoreOrder order) noexcept -> ::fixy::Option<::fixy::CpuIndex> {
+        if (order.size() != 1) return ::fixy::none;
+        for (::fixy::CpuIndex const named : order) {
+            return ::fixy::some(named);
+        }
+        return ::fixy::none;
+    });
+}
+
+// The setup core of the variable CRUCIBLE_BENCH_SETUP_CORE of the process, or
+// none when the process has no such variable (the cores of a run).  A text that
+// parse_setup_core() refuses ends the process, because loop bench writes each
+// such text.  Complexity: linear in the environment.
+[[nodiscard]] inline ::fixy::Option<::fixy::CpuIndex> read_setup_core() noexcept {
+    const ::fixy::Option<::fixy::TextView> text = detail::start_value("CRUCIBLE_BENCH_SETUP_CORE");
+    for (::fixy::TextView const named : text) {
+        const ::fixy::Option<::fixy::CpuIndex> core = parse_setup_core(named);
+        if (core.is_none()) ::fixy::fatal("CRUCIBLE_BENCH_SETUP_CORE is '{}', and it must hold one CPU number", named);
+        return core;
+    }
+    return ::fixy::none;
+}
 
 // The isolated cores of a run, in the order of its slots.  A Cores holds an
 // AffinityMask of 128 bytes and the CPUs of the slots, 4 KiB, and it is a
@@ -1190,9 +1227,17 @@ pin_calling_thread_to(::fixy::CpuIndex core) noexcept {
 // although the flag of the Option keeps each read on the full arm.
 class CoreHold {
 public:
+    // A hold of no core, which pin() can give one.
+    CoreHold() noexcept = default;
+
     explicit CoreHold(::fixy::CpuIndex core) noexcept : CoreHold{::fixy::Option<::fixy::CpuIndex>::some(core)} {}
 
-    [[gnu::noinline]] explicit CoreHold(::fixy::Option<::fixy::CpuIndex> core) noexcept {
+    explicit CoreHold(::fixy::Option<::fixy::CpuIndex> core) noexcept { pin(core); }
+
+    // Pins the thread to the core, for a hold that has none.  No core changes
+    // nothing.
+    [[gnu::noinline]] void pin(::fixy::Option<::fixy::CpuIndex> core) noexcept {
+        CRUCIBLE_PRE(prior_.is_none());
         for (::fixy::CpuIndex const held : core) {
             const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
             prior_ = ::fixy::some(
@@ -1258,6 +1303,42 @@ template <class Fn>
     CoreHold const hold{cores};
     return static_cast<Fn&&>(fn)();
 }
+
+namespace detail {
+
+// A value that a load makes on the setup core and that ends there too (the
+// cores of a run).  The thread moves to the setup core for the load and for the
+// end of the value, and it gets its affinity back after each.  With no setup
+// core, both stay on the core of the thread.  The holder has no copy and no
+// move, so the value ends one time.
+template <class Held>
+class HeldOnSetupCore final {
+public:
+    template <class Load>
+        requires requires(Load const& load) {
+            { load() } noexcept -> std::same_as<Held>;
+        }
+    [[gnu::noinline]] HeldOnSetupCore(::fixy::Option<::fixy::CpuIndex> setup, Load const& load) noexcept
+        : setup_{setup}, held_{run_on_core(setup, load)} {}
+
+    // The move to the setup core.  held_ ends after this body, and end_hold_,
+    // which stands before it, ends last and gives the thread its affinity back.
+    [[gnu::noinline]] ~HeldOnSetupCore() { end_hold_.pin(setup_); }
+
+    HeldOnSetupCore(HeldOnSetupCore const&) = delete("the value ends one time, on the setup core");
+    HeldOnSetupCore& operator=(HeldOnSetupCore const&) = delete("the value ends one time, on the setup core");
+
+    // The value, for the life of the holder.
+    [[nodiscard]] ::fixy::Ref<Held const> value() const& noexcept { return ::fixy::erase_brand(::fixy::to(held_)); }
+    void value() const&& = delete("a reference into a temporary holder dangles at the end of the full expression");
+
+private:
+    ::fixy::Option<::fixy::CpuIndex> setup_{};
+    CoreHold end_hold_{};
+    Held held_;
+};
+
+}  // namespace detail
 
 // ── Pause check ────────────────────────────────────────────────
 //
@@ -2533,18 +2614,29 @@ namespace detail {
     // Senses is move-only, and the static is built from the returned
     // value.  The probe of each tracepoint reads beneath the sys root of a
     // set of the host roots, which ends with the load.
-    static ::crucible::perf::Senses const slot = [] noexcept {
-        ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
-        ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
-        return ::crucible::perf::Senses::load_subset(startup, roots.ref(),
-                                                     ::crucible::perf::SensesMask{
-                                                         .sense_hub = true,
-                                                         .sched_switch = true,
-                                                         .steal_clock = true,
-                                                     },
-                                                     perf_load_options());
-    }();
-    return ::fixy::erase_brand(::fixy::to(slot));
+    // The load and the end of the static run on the setup core (the cores of a
+    // run).
+    static HeldOnSetupCore<::crucible::perf::Senses> const slot{
+        read_setup_core(), []() noexcept {
+            ::fixy::InitLoadCtx const startup{::foundation::effects::testing::init()};
+            ::foundation::os::RootSet const roots = ::fixy::fs::mint_root_set(startup, ::fixy::fs::RootPlan{});
+            ::crucible::perf::Senses senses = ::crucible::perf::Senses::load_subset(startup, roots.ref(),
+                                                                                    ::crucible::perf::SensesMask{
+                                                                                        .sense_hub = true,
+                                                                                        .sched_switch = true,
+                                                                                        .steal_clock = true,
+                                                                                    },
+                                                                                    perf_load_options());
+            if (read_setup_core().is_none() && senses.coverage().attached_count() > 0) {
+                ::fixy::report(
+                    ::fixy::Sink::Out,
+                    "  BPF load:  on cpu{}, with no setup core (CRUCIBLE_BENCH_SETUP_CORE), so the first row "
+                    "can lose up to 0.3 ms to callbacks of the kernel\n",
+                    printed_cpu(calling_cpu()));
+            }
+            return senses;
+        }};
+    return slot.value();
 }
 
 // The longest off-CPU spikes of the window of a run (Report::sched_offcpu).
@@ -4726,6 +4818,12 @@ private:
     // (production, cloud_vm, dev_quiet or none) names one; else pin_()
     // pins the thread directly.
     [[nodiscard, gnu::noinline]] MeasureOpening open_() const noexcept {
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+        // The first opening of a process loads the senses, before its pin.  So
+        // the warmup stands between the load and the sampled loop, and it warms
+        // the caches of the measuring core after the move back.
+        static_cast<void>(detail::senses_instance());
+#endif
         MeasureOpening opening{};
         // The bench applies a policy at the start of a measurement, which is
         // startup work, so it holds the startup load context.
@@ -5439,6 +5537,9 @@ private:
             ::fixy::report(Sink::Out, " cpu{}", cpu.raw());
         }
         ::fixy::report(Sink::Out, "\n");
+    }
+    for (::fixy::CpuIndex const setup : read_setup_core()) {
+        ::fixy::report(Sink::Out, "  setup:     cpu{} takes the load and the free of the BPF programs\n", setup.raw());
     }
 #endif
 

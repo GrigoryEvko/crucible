@@ -1316,6 +1316,67 @@ void test_pins_of_the_threads_of_a_run() {
     CHECK(free_count == unpinned_count);
 }
 
+// The CPU on which a planted load ran, and the CPU on which its value ended.
+struct SetupPlaces {
+    ::fixy::Option<::fixy::CpuIndex> loaded_on{};
+    ::fixy::Option<::fixy::CpuIndex> ended_on{};
+};
+
+// A value that writes down the CPU on which it ends, as the senses of the
+// harness free their BPF programs on the CPU of their end.
+class PlantedSenses final {
+public:
+    explicit PlantedSenses(SetupPlaces& places) noexcept : places_{::fixy::erase_brand(::fixy::to(places))} {
+        places_->loaded_on = bench::detail::calling_cpu();
+    }
+    ~PlantedSenses() { places_->ended_on = bench::detail::calling_cpu(); }
+    PlantedSenses(PlantedSenses const&) = delete("the planted value ends one time");
+    PlantedSenses& operator=(PlantedSenses const&) = delete("the planted value ends one time");
+
+private:
+    ::fixy::Ref<SetupPlaces> places_;
+};
+
+// The harness loads and frees its BPF programs on the setup core, and the
+// measuring thread is on its own core before and after each of the two, with the
+// affinity that it had.  With no setup core, both stay on the measuring core.
+// The two cores are the first and the last CPU of the affinity of the test.
+void test_setup_core_takes_the_load_and_the_free() {
+    CHECK(bench::parse_setup_core("224") == ::fixy::Option<::fixy::CpuIndex>::some(::fixy::CpuIndex{224}));
+    CHECK(bench::parse_setup_core("").is_none() && bench::parse_setup_core("224,226").is_none());
+    CHECK(bench::parse_setup_core("cpu224").is_none());
+
+    constexpr ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::fixy::AffinityMask allowed = bench::cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
+    const ::fixy::Option<::fixy::CpuIndex> measuring = allowed.first();
+    ::fixy::Option<::fixy::CpuIndex> setup{};
+    for (::fixy::CpuIndex const cpu : allowed) {
+        setup = ::fixy::some(cpu);
+    }
+    CHECK(measuring.is_some() && setup.is_some());
+    const auto places_with = [measuring](::fixy::Option<::fixy::CpuIndex> named) noexcept {
+        SetupPlaces places{};
+        const bool is_kept = bench::run_on_core(measuring, [&places, named, measuring]() noexcept {
+            const auto is_home = [measuring]() noexcept {
+                return bench::detail::calling_cpu() == measuring && affinity_cpu_count() == 1u;
+            };
+            bool is_home_while_held = false;
+            {
+                bench::detail::HeldOnSetupCore<PlantedSenses> const held{
+                    named, [&places]() noexcept { return PlantedSenses{places}; }};
+                is_home_while_held = is_home() && places.ended_on.is_none();
+            }
+            return is_home_while_held && is_home();
+        });
+        CHECK(is_kept);
+        return places;
+    };
+    const SetupPlaces moved = places_with(setup);
+    CHECK(moved.loaded_on == setup && moved.ended_on == setup);
+    const SetupPlaces kept = places_with(::fixy::none);
+    CHECK(kept.loaded_on == measuring && kept.ended_on == measuring);
+}
+
 // The median and the spread of the medians of the windows of a run, on
 // planted medians.  An odd count gives the middle value, and an even count
 // the mean of the two middle values, as percentile_interp does.  The spread
@@ -2459,6 +2520,7 @@ int main() {
     test_measuring_core_of_a_claim();
     test_fan_out_core_of_a_claim();
     test_pins_of_the_threads_of_a_run();
+    test_setup_core_takes_the_load_and_the_free();
     test_pause_between_planted_readings();
     test_pause_of_other_threads_between_planted_readings();
     test_steal_ticks_of_planted_stat();
@@ -2495,9 +2557,9 @@ int main() {
     // The count of the groups that main runs.  The group of the off-CPU top
     // runs only in a build with BPF.
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    constexpr int kNumGroups = 39;
+    constexpr int kNumGroups = 40;
 #else
-    constexpr int kNumGroups = 38;
+    constexpr int kNumGroups = 39;
 #endif
     if (g_failures == 0) {
         ::fixy::check::pass(kTest, "test_bench_harness: PASS ({} groups, 0 failures)\n", kNumGroups);
