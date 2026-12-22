@@ -3045,6 +3045,7 @@ class CrucibleNative:
                     f"pure function of its parameters, buffers and tensor arguments.  Keep each value that it reads "
                     f"in the module, in a class, in a dict, in a tuple of numbers or in an object with a __dict__ "
                     f"(enable_region_replay)")
+            pins.hold_torch_constants(trace)
             outcome, refused_op = dispatch.replay_prepare(self._handle, pins, args, result)
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:

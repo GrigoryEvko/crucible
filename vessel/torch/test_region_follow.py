@@ -34,6 +34,11 @@ covers the rest (ReplayFollow):
                   trace of the forward sees it
     impure call   a forward that calls random.random() or time.time() refuses
                   the same way
+    flag of torch a forward that reads a flag of torch which no part of a plan
+                  holds, such as torch.get_num_threads(), refuses with the
+                  name of the function.  A flag that torch keeps in a global
+                  of Python, such as torch.backends.mha.set_fastpath_enabled,
+                  makes the next call STALE when it changes
     no watcher    a forward that reads a list of its config object, a config
                   object with __slots__, a global list or a module outside of
                   the tree refuses with an error that names the value
@@ -1096,6 +1101,11 @@ CASES = {
     "host read data_ptr": state_refusal("return self.lin(x) if x.data_ptr() else -self.lin(x)", "Tensor.data_ptr"),
     "impure random": state_refusal("return self.lin(x) * random.random()", "random.random"),
     "impure time": state_refusal("return self.lin(x) * time.time()", "time.time"),
+    "flag of the threads": state_refusal("return self.lin(x) * torch.get_num_threads()", "torch.get_num_threads"),
+    "flag behind a function": state_refusal(
+        "return self.lin(x) * (3.0 if torch.are_deterministic_algorithms_enabled() else 2.0)",
+        "torch._C._get_deterministic_algorithms"),
+    "seed of the generator": state_refusal("return self.lin(x) * torch.initial_seed()", "torch.Generator.initial_seed"),
     "list of a config": state_refusal(
         "return self.lin(x) * self.config.sizes[0]", "Net.config.sizes, a value of the type list",
         "class Config:\n    def __init__(self):\n        self.sizes = [2.0]\n\nmodel = Net(Config())"),
@@ -1225,6 +1235,8 @@ CASES = {
         SUBMODULE, "model.scaler.__dict__ = {**vars(model.scaler), 'scale': 3.0}"),
     "default dtype": number_change("(2.0 if torch.get_default_dtype() is torch.float32 else 3.0)",
                                    "torch.set_default_dtype(torch.float64)", outcome="DISPATCH_STATE"),
+    "Python flag of torch": number_change("(2.0 if torch.backends.mha.get_fastpath_enabled() else 3.0)",
+                                          "torch.backends.mha.set_fastpath_enabled(False)"),
     "change from a thread": number_change(
         "self.config.scale", "writer = threading.Thread(target=setattr, args=(model.config, 'scale', 3.0)); "
         "writer.start(); writer.join()", "Holder()"),

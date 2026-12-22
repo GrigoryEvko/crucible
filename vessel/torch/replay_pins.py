@@ -23,10 +23,13 @@ The walk (ReplayPins)
 The trace (ForwardTrace)
     The forward that can build a plan runs under sys.monitoring.  The trace
     keeps each code object that ran, each read of a tensor on the host that
-    runs no op of the dispatcher, and each call that gives another value at
-    each call.  A code object that ran and that the walk did not reach refuses
-    the region, so a gap of the walk is an error and no silent hole.  A value
-    with no watcher refuses the region only when code that ran reads its name.
+    runs no op of the dispatcher, each call that gives another value at each
+    call, and each call to a function of torch that reads a flag.  A code
+    object that ran and that the walk did not reach refuses the region, so a
+    gap of the walk is an error and no silent hole.  A value with no watcher
+    refuses the region only when code that ran reads its name.  A flag that a
+    function of torch keeps in a global of Python gets a watch
+    (ReplayPins.hold_torch_constants).
 
 The recorder (NameRecorder)
     The code of a forward does not hold a name that it computes, such as
@@ -46,7 +49,8 @@ object of the walk before the forward and after it (Binding, ObjectPin).
 
 What none of them sees
     - A module that code takes from sys.modules or imports by a computed name.
-    - State inside torch, numpy, the standard library or a C extension.  A
+    - State inside numpy, the standard library or a C extension, and a flag of
+      torch that the forward reads through a function with an argument.  A
       replay reads grad mode, the modes, the default element type and the keys
       that the thread gives the dispatcher, such as autocast and inference
       mode (CRUCIBLE_REPLAY_DISPATCH_STATE).
@@ -98,6 +102,20 @@ _IMPURE_PACKAGE = "numpy.random"
 _CLOCK_METHODS = frozenset({"now", "today", "utcnow"})
 # The names of the environment of the process.
 _ENVIRONMENT_NAMES = frozenset({"environ", "getenv", "urandom"})
+
+# The functions of torch that take no argument and give a state that a replay
+# holds in another way.  The dispatch state of a plan holds grad mode, the two
+# key sets of the thread, which name inference mode, autocast, the tracer and
+# the dispatch modes, the count of the function modes, and the default element
+# type.  A replay takes no mode and no subclass, so it does not matter if
+# __torch_function__ is off.  The kernels of the CPU take the flag of cuDNN and
+# do not read it.  Each other function of torch with no argument reads a flag
+# that a replay does not compare, such as torch.get_num_threads.
+_HELD_FLAGS = frozenset({"is_grad_enabled", "is_inference_mode_enabled", "is_autocast_enabled",
+                         "is_any_autocast_enabled", "get_default_dtype", "_is_tracing", "_get_tracing_state",
+                         "_len_torch_dispatch_stack", "_len_torch_function_stack", "_peek_should_skip_torch_function",
+                         "_get_cudnn_enabled"})
+_FLAG_MODULES = frozenset({"torch", "torch._C"})
 
 # The entries of the __dict__ of each module of torch, which the pins of the
 # module hold by themselves.
@@ -465,9 +483,13 @@ class ForwardTrace:
             (HOST_READS), or None
         impure_call: The first call of a program to a function that gives
             another value at each call, or None
+        flag_read: The first call to a function of torch that reads a flag
+            which no part of a plan holds (_HELD_FLAGS), or None
+        torch_globals: The globals of each function of torch that ran, by its
+            code object
     """
 
-    __slots__ = ("is_active", "codes", "host_read", "impure_call", "_tool", "_thread")
+    __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "torch_globals", "_tool", "_thread")
 
     def __init__(self) -> None:
         """Make a trace of no forward."""
@@ -475,6 +497,8 @@ class ForwardTrace:
         self.codes: set[types.CodeType] = set()
         self.host_read: str | None = None
         self.impure_call: str | None = None
+        self.flag_read: str | None = None
+        self.torch_globals: dict[types.CodeType, dict[str, Any]] = {}
         self._tool: int | None = None
         self._thread = 0
 
@@ -510,12 +534,17 @@ class ForwardTrace:
         self._tool = None
 
     def _on_start(self, code: types.CodeType, _offset: int) -> None:
-        """Keep the code object of a function that starts."""
-        if threading.get_ident() == self._thread:
-            self.codes.add(code)
+        """Keep the code object of a function that starts, and the globals of a function of torch."""
+        if threading.get_ident() != self._thread or code in self.codes:
+            return
+        self.codes.add(code)
+        # The caller of this function is the frame that starts.
+        namespace = sys._getframe(1).f_globals
+        if is_library_code(code) and str(namespace.get("__name__")).partition(".")[0] == "torch":
+            self.torch_globals[code] = namespace
 
     def _on_call(self, code: types.CodeType, _offset: int, function: Any, first: Any) -> None:
-        """Keep the first host read and the first impure call."""
+        """Keep the first host read, the first impure call and the first read of a flag."""
         if threading.get_ident() != self._thread or not isinstance(function, _CALLABLES):
             return
         name = function.__name__
@@ -530,6 +559,11 @@ class ForwardTrace:
             if isinstance(module, str) and (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
                                             or (module == "datetime" and name in _CLOCK_METHODS)):
                 self.impure_call = f"{module}.{name}"
+        if self.flag_read is None and isinstance(function, types.BuiltinFunctionType) and name not in _HELD_FLAGS:
+            if isinstance(owner, torch.Generator):
+                self.flag_read = f"torch.Generator.{name}"
+            elif first is sys.monitoring.MISSING and function.__module__ in _FLAG_MODULES:
+                self.flag_read = f"{function.__module__}.{name}"
 
 
 class NameRecorder:
@@ -1014,6 +1048,24 @@ class ReplayPins:
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         return self.dicts, self.globals, self.types, self.functions, cells, objects
 
+    def hold_torch_constants(self, trace: ForwardTrace) -> None:
+        """Watch each constant that a function of torch in the trace reads from its globals, such as the flag of
+        torch.backends.mha.set_fastpath_enabled.
+
+        The walk does not follow a function of torch that another one calls.
+        So the trace gives them, and the watch of the globals makes the plan
+        stale when one of these names gets another value.  Linear in the
+        instructions of the functions of torch that ran.
+        """
+        watched = {id(owner): (owner, names) for owner, names in self.globals}
+        for code, namespace in trace.torch_globals.items():
+            constants = {read.name for read in reads_of(code) if read.kind is ReadKind.GLOBAL
+                         and type(namespace.get(read.name, _ABSENT)) in _PLAIN_CONSTANTS}
+            if constants:
+                owner, names = watched.get(id(namespace), (namespace, frozenset()))
+                watched[id(namespace)] = (owner, names | constants)
+        self.globals = tuple(watched.values())
+
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
         return self.names.get(id(owner), "a pinned dict")
@@ -1060,6 +1112,8 @@ class ReplayPins:
             return f"reads the value or the address of a tensor on the host with {trace.host_read}"
         if trace.impure_call is not None:
             return f"calls {trace.impure_call}, which gives another value at each call"
+        if trace.flag_read is not None:
+            return f"calls {trace.flag_read}, which reads a flag of torch that no watch of a replay sees"
         name = self.written()
         if name is not None:
             return f"writes {name}, which a replay does not run"
