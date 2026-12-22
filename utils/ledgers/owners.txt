@@ -415,6 +415,7 @@ test/foundation/test_algebra_core.cpp | detail-use | 23 | (anonymous namespace):
 test/foundation/test_algebra_core.cpp | detail-use | 1 | (anonymous namespace)::lattice_runs_at_run_time(fixy::check::Tally&): foundation::algebra::detail | runs the fixtures of the algebra headers
 test/foundation/test_algebra_core.cpp | detail-use | 3 | namespace-scope: foundation::algebra::detail | runs the fixtures of the algebra headers
 test/foundation/test_alloc_record_lease.cpp | detail-use | 1 | (anonymous namespace)::lease_key(): foundation::alloc::detail | the test starts, parks and resumes the lives of its records, and each use of the key goes through this one helper
+test/foundation/test_alloc_take_refusals.cpp | detail-use | 1 | (anonymous namespace)::fork_hook_rows(): foundation::os::detail | the test reads the count of the rows of the fork hook table, which no public door gives, to show that a refused start of the root registers no second row
 test/foundation/test_computation.cpp | detail-use | 4 | (anonymous namespace)::computation_graded_runs_at_run_time(): foundation::effects::detail | pins the graded capabilities of the computation carrier
 test/foundation/test_computation.cpp | detail-use | 1 | main(): foundation::effects::detail | pins the graded capabilities of the computation carrier
 test/foundation/test_computation.cpp | detail-use | 25 | namespace-scope: foundation::effects::detail | pins the graded capabilities of the computation carrier

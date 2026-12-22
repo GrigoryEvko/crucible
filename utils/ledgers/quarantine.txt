@@ -334,7 +334,7 @@ test/ | opted-out | 60 | ABI[case-calls-entries] | the tests of the C entries of
 test/ | opted-out | 1 | ABI[case-records-caller] | the tests of the C entries of the vessel call the entries of libcrucible_vessel.so with the raw pointers and the counts of a C caller, and the door test gives misaligned and null pointers
 test/ | opted-out | 1 | ABI[case-writes-data] | -
 test/ | opted-out | 3 | ABI[data-ptr-typed] | -
-test/ | opted-out | 8 | ABI[dlsym-finds-entry] | the case fallbacks of test_process_wide_across_libraries finds the two entry points of each test library by their C names with dlsym, as Python finds the entry points of the vessel, so the two declarations have C linkage
+test/ | opted-out | 11 | ABI[dlsym-finds-entry] | the case fallbacks of test_process_wide_across_libraries finds the two entry points of each test library by their C names with dlsym, as Python finds the entry points of the vessel, so the two declarations have C linkage.  dlsym also finds the two entries that mint and end the blocks which cross the libraries, and the entry that counts its calls since the load
 test/ | opted-out | 2 | ABI[dlsym-finds-slot] | test_process_wide_across_libraries finds the thread slot and fork epoch entries of each test library by their C names with dlsym, as it finds the heap entries
 test/ | opted-out | 1 | ABI[ffi-records-read] | -
 test/ | opted-out | 2 | ABI[meta-encode-inverts-decode] | -
@@ -873,6 +873,8 @@ test/foundation/ | c-library-call | 2 | - | -
 test/foundation/ | enum-cast | 26 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/foundation/ | opted-out | 12 | ABI[linker-bounds-section] | -
 test/foundation/ | opted-out | 16 | ABI[linker-wrap-allocator] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
+test/foundation/ | opted-out | 44 | ABI[linker-wrap-heap-door] | two tests count the calls of the allocation door and of the allocator of the C library behind it through the linker wrap, so the wrappers have the raw signatures of the six door functions and of the four C functions
+test/foundation/ | opted-out | 24 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors, with the door of a fresh span among them, and the C signature of the exit hook of a thread
 test/foundation/ | opted-out | 16 | ABI[real-malloc] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
 test/foundation/ | opted-out | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | opted-out | 18 | ORACLE[differential-record-pack] | -
@@ -989,6 +991,8 @@ test/foundation/ | raw-function-pointer | 9 | - | -
 test/foundation/ | region | 1 | ABI[kernel-pages-map] | the entry view_entry.cpp of a fuzz harness of base types takes the input and the seeds of the runner as a std::span and a std::vector in one ABI region, and the test of the cap of a heap image takes a View of a map of 4 GiB of the guarded region door in one ABI region
 test/foundation/ | region | 1 | ABI[linker-bounds-section] | -
 test/foundation/ | region | 1 | ABI[linker-wrap-allocator] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
+test/foundation/ | region | 1 | ABI[linker-wrap-heap-door] | two tests count the calls of the allocation door and of the allocator of the C library behind it through the linker wrap, so the wrappers have the raw signatures of the six door functions and of the four C functions
+test/foundation/ | region | 1 | ABI[linker-wrap-host-requests] | the test of the refused takes refuses the requests of the allocator to the host through the linker wrap, so the wrappers have the mangled names of the page source doors and the C signature of the exit hook of a thread
 test/foundation/ | region | 1 | ABI[real-malloc] | the test of the credit counts the calls of the allocation door through the linker wrap of the allocator of the C library, so the wrappers have the C signatures of that allocator
 test/foundation/ | region | 1 | ORACLE[abort-of-libc] | ORACLE class.  The oracle child calls abort of the C library.  The end of the abort door must match its end: the signal 6 and the core flag of the kernel.  The child door makes each child not dumpable, so the kernel writes no core dump of either child.
 test/foundation/ | region | 1 | ORACLE[differential-record-pack] | -
