@@ -242,6 +242,38 @@ Steal time
     pairs, from the steal time of the two runs of the last pair, and never
     between the two runs of one pair, so A and B of a pair share their cores.
 
+Scale run
+    The form --scale N runs a bench on N CPUs that the host does not reserve,
+    for the rows of more threads than the reserved cores.  Those CPUs have no
+    fence, so the runs hold a quiet window of the host (quiet_window() of
+    assay.loop.heavy).  In the window no session of the gate and no lease of
+    the slot pool runs, and the command also holds the lock of each reserved
+    core, so no other bench measures beside it.
+      1. The command builds each target before the window.
+      2. It waits for a quiet window for at most --wait seconds.  While the
+         gate runs, it holds nothing.
+      3. It keeps new leases out for at most --drain seconds, until the leases
+         that run end.
+      4. It runs each target --runs times, for at most --limit seconds
+         together.  With --rows, it runs the target for each of those rows
+         alone, with the name of the row as the last argument.  Each row then
+         has a record of its own, and the limit costs only the last one.
+    When a bound passes, the command stops with the reason.  The window ends
+    with the command, also when a bench fails or a signal ends it.  So the
+    other heavy jobs of the host wait for at most the drain and the limit.
+    The command prints each line of a program when it comes.
+
+    scale_order() of assay.loop.bench_scale gives the CPUs: one thread on each
+    core before a second one, one L3 group after the other, and the group of
+    cpu0 stays free.  This command runs on that group while a program runs.  A
+    bench reads its CPUs from its affinity (the spread of a run of
+    bench/bench_harness.h), and its arguments give the counts of its rows.  The
+    command prints the steal of the run, its worst CPU and the steal of each
+    row.  The record holds the steal of each CPU.  A row above the bound of the
+    steal carries a mark, and no row drops (the marks of
+    assay.loop.bench_scale).  A run does not count when a foreign process used
+    more than 1 % of one of its CPUs (the foreign time of that module).
+
 Environment
     CRUCIBLE_BENCH_BUILD   The build directory of the bench preset, relative to the tree.  The default is build-bench
     CRUCIBLE_BENCH_PRESET  The preset that configures it.  The default is bench
@@ -253,6 +285,12 @@ Usage
                                                                     build and run each TARGET, or the default set, in
                                                                     rounds until each report has N clean copies
     loop bench --cores N --command -- WORD...                       run one command on a claim of N cores
+    loop bench --scale N [--no-build] [--runs N] [--rows NAME,NAME...] [--wait S] [--drain S] [--limit S] TARGET...
+        [-- ARG...]
+                                                                    run each TARGET on N CPUs that the host does not
+                                                                    reserve, in a quiet window (the scale run)
+    loop bench --scale N [--runs N] [--wait S] [--drain S] [--limit S] --command -- WORD...
+                                                                    run one command in the same way
     loop bench --list                                               print the bench targets of the build directory
     loop bench --compare RUN_A RUN_B                                compare two records, and refuse a run that is not
                                                                     valid (assay.loop.bench_compare)
@@ -292,7 +330,7 @@ from pathlib import Path
 from assay.core import configuration as build_config
 from assay.core import git, proc, x86level
 from assay.core.paths import REPO_ROOT
-from assay.loop import bench_compare, bench_record, caps, heavy
+from assay.loop import bench_compare, bench_record, bench_scale, caps, heavy
 from assay.loop import history as loop_history
 from assay.readers import bench as bench_reader
 from assay.readers import cmake as cmake_reader
@@ -1736,6 +1774,46 @@ def build_steal_tool(build_cmake: str | Path, build_dir: Path) -> None:
         )
 
 
+def cmake_of_build(build_dir: Path, preset: str) -> str:
+    """Return the cmake that configured a build directory.
+
+    Raises:
+        BenchError: If the directory is not configured, or if its cmake does not exist
+    """
+    if not cmake_reader.is_configured(build_dir):
+        raise BenchError(f"{build_dir} not configured — run: cmake --preset {preset}")
+    try:
+        return cmake_pin.configured_program(build_dir, "cmake")
+    except cmake_pin.PinError:
+        raise BenchError(
+            f"{build_dir} names no cmake that exists — configure it again: cmake --preset {preset}"
+        ) from None
+
+
+def built_binary(build_cmake: str, build_dir: Path, target: str, should_build: bool) -> Path:
+    """Build a bench target, or take the program that a build already holds, and return its path.
+
+    Raises:
+        BenchError: If the build fails, or if the program does not exist
+    """
+    binary = build_dir / "bench" / target
+    if should_build:
+        log(f"build {target}")
+        built = proc.run(
+            proc.Command(
+                [build_cmake, "--build", str(build_dir), "--target", target, "-j", str(proc.DEFAULT_JOBS)],
+                timeout_s=proc.BUILD_S,
+                stdout=proc.Output.DISCARD,
+                stderr=proc.Output.INHERIT,
+            )
+        )
+        if built.exit != 0:
+            raise BenchError(f"build failed: {target} (known-drifted bench? try another target)")
+    if not os.access(binary, os.X_OK):
+        raise BenchError(f"missing binary: {binary} (build it first, drop --no-build)")
+    return binary
+
+
 def run(root: Path, request: Request, settings: Settings) -> int:
     """Build and run each bench of the request, through the launcher when it can, or list the bench targets.
 
@@ -1761,14 +1839,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
             program = Path(shutil.which(request.command[0]) or request.command[0])
             record = run_placed(request.command, where, COMMAND_TARGET, program, root, clock=clock)
             return record.exit if record.exit is not None else 1
-    if not cmake_reader.is_configured(build_dir):
-        raise BenchError(f"{build_dir} not configured — run: cmake --preset {settings.preset}")
-    try:
-        build_cmake = cmake_pin.configured_program(build_dir, "cmake")
-    except cmake_pin.PinError:
-        raise BenchError(
-            f"{build_dir} names no cmake that exists — configure it again: cmake --preset {settings.preset}"
-        ) from None
+    build_cmake = cmake_of_build(build_dir, settings.preset)
     if request.should_list:
         log(f"buildable bench targets in {build_dir}:")
         for name in bench_targets(read_model(build_dir)):
@@ -1780,21 +1851,7 @@ def run(root: Path, request: Request, settings: Settings) -> int:
         build_steal_tool(build_cmake, build_dir)
     clock = steal_clock_of((build_dir,))
     for target in request.targets:
-        binary = build_dir / "bench" / target
-        if request.should_build:
-            log(f"build {target}")
-            built = proc.run(
-                proc.Command(
-                    [build_cmake, "--build", str(build_dir), "--target", target, "-j", str(proc.DEFAULT_JOBS)],
-                    timeout_s=proc.BUILD_S,
-                    stdout=proc.Output.DISCARD,
-                    stderr=proc.Output.INHERIT,
-                )
-            )
-            if built.exit != 0:
-                raise BenchError(f"build failed: {target} (known-drifted bench? try another target)")
-        if not os.access(binary, os.X_OK):
-            raise BenchError(f"missing binary: {binary} (build it first, drop --no-build)")
+        binary = built_binary(build_cmake, build_dir, target, request.should_build)
         try:
             refusal = x86level.bench_refusal(build_dir, target)
         except x86level.LevelError as problem:
@@ -1983,6 +2040,21 @@ def announce(where: Placement) -> None:
         )
 
 
+def streamed(command: proc.Command) -> proc.Completed:
+    """Run a command, print each line of its output when it comes, up to the JSON tail, and return its result.
+
+    Raises:
+        proc.ToolFailed: If the command cannot start, or if it runs past its limit
+    """
+    running = proc.start(command)
+    is_tail = False
+    for line in running:
+        is_tail = is_tail or line.rstrip("\n") == bench_reader.MARKER
+        if not is_tail:
+            print(line, end="", flush=True)
+    return running.wait()
+
+
 def run_placed(
     words: tuple[str, ...],
     where: Placement,
@@ -1991,8 +2063,14 @@ def run_placed(
     root: Path = REPO_ROOT,
     records: Path | None = None,
     clock: StealClockTool | None = None,
+    is_scale: bool = False,
+    limit_s: float = proc.BUILD_S,
 ) -> bench_record.RunRecord:
     """Run a program on the cores of a placement, print its text and the steal time, and write the record of the run.
+
+    A scale run (`is_scale`) marks its rows in place of a drop (scale_judgment() of assay.loop.bench_scale), and it
+    prints the steal of each row.  It prints each line of the program when it comes, so a run past its limit still
+    shows its rows, and it reads the foreign time of its CPUs.  `limit_s` is the most time of the program in seconds.
 
     `program` is the file of the program, whose hash goes into the record.  The program gets JSON_VARIABLE of assay.readers.bench, so a bench of the harness prints its reports as a JSON tail.
     The command prints the output of the program before that tail when the program ends.  It judges the run with
@@ -2008,41 +2086,51 @@ def run_placed(
     if clock_before is None:
         wake_cores(where)
     before = read_steals(where.cores)
-    host_before = loop_history.sample_host()
-    started = time.monotonic()
-    completed = proc.run(
-        proc.Command(
-            list(where.command(words)),
-            timeout_s=proc.BUILD_S,
-            env=environment,
-            stdout=proc.Output.CAPTURE,
-            stderr=proc.Output.INHERIT,
-        )
+    command = proc.Command(
+        list(where.command(words)),
+        timeout_s=limit_s,
+        env=environment,
+        stdout=proc.Output.STREAM if is_scale else proc.Output.CAPTURE,
+        stderr=proc.Output.INHERIT,
     )
-    wall_s = time.monotonic() - started
+    with bench_scale.watched_host() if is_scale else contextlib.nullcontext() as foreign:
+        host_before = loop_history.sample_host()
+        started = time.monotonic()
+        completed = streamed(command) if is_scale else proc.run(command)
+        wall_s = time.monotonic() - started
     others_pct = loop_history.others_share(host_before, loop_history.sample_host(), wall_s)
     after = read_steals(where.cores)
     clock_after = clock.read(where.cores) if clock is not None and clock_before is not None else None
     stolen, steal_source = steal_of_run(before, after, clock_before, clock_after)
     text = completed.out
     marker_at = text.rfind(f"{bench_reader.MARKER}\n")
-    print(text if marker_at < 0 else text[:marker_at], end="", flush=True)
+    if not is_scale:
+        print(text if marker_at < 0 else text[:marker_at], end="", flush=True)
     found: tuple[bench_reader.Report, ...] | str | None
     try:
         found = bench_reader.reports(text)
     except bench_reader.BenchError as problem:
         found = str(problem)
-    has_readings = isinstance(found, tuple) and any(report.steal_cores > 0 for report in found)
-    line, is_valid = steal_verdict(where.cores, stolen, steal_source, has_readings)
-    if is_valid:
-        log(line)
+    if foreign is not None:
+        judgment = bench_scale.scale_judgment(
+            completed.exit, found, stolen, others_pct, wall_s, foreign, siblings_of(where.cores)
+        )
+        rows = found if isinstance(found, tuple) else ()
+        log(bench_scale.foreign_line(foreign, where.cores, wall_s))
+        for line in bench_scale.scale_lines(rows, stolen, wall_s, judgment.marks):
+            log(line)
     else:
-        warn(line)
-    note_runs(where, stolen, wall_s)
-    is_fenced = bool(where.cores) and where.reserved.source in ("partition", "isolated")
-    judgment = bench_record.judgment_of(
-        completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced, steal_source
-    )
+        has_readings = isinstance(found, tuple) and any(report.steal_cores > 0 for report in found)
+        line, is_valid = steal_verdict(where.cores, stolen, steal_source, has_readings)
+        if is_valid:
+            log(line)
+        else:
+            warn(line)
+        note_runs(where, stolen, wall_s)
+        is_fenced = bool(where.cores) and where.reserved.source in ("partition", "isolated")
+        judgment = bench_record.judgment_of(
+            completed.exit, found, stolen, others_pct, bool(where.cores), is_fenced, steal_source
+        )
     reasons = judgment.reasons
     moment = time.time()
     record = bench_record.RunRecord(
@@ -2063,6 +2151,7 @@ def run_placed(
         judgment.drops,
         where.order,
         words,
+        judgment.marks,
     )
     try:
         bench_record.written(record, records)
@@ -2073,6 +2162,125 @@ def run_placed(
     verdict = record.verdict()
     (log if verdict == "valid" else warn)(f"the run is recorded as {record.run} ({verdict}{noted})")
     return record
+
+
+def siblings_of(cpus: tuple[int, ...], cpu_root: Path = CPU_ROOT) -> dict[int, tuple[int, ...]]:
+    """Return the CPUs of the core of each CPU, from the topology of the host."""
+    return {
+        cpu: parse_cpu_list(read_text(cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings_list")) for cpu in cpus
+    }
+
+
+def scale_placement(count: int, reserved: Reserved, cpu_root: Path = CPU_ROOT) -> tuple[Placement, frozenset[int]]:
+    """Return the placement of a scale run of `count` threads on the CPUs that the host does not reserve, and the CPUs
+    that stay free for the kernel and for this command (the scale run).
+
+    The CPUs come from the affinity of this process, less the reserved ones.
+
+    Raises:
+        BenchError: If taskset is not on PATH, or if the host has fewer CPUs than threads
+    """
+    taskset = shutil.which("taskset")
+    if taskset is None:
+        raise BenchError("taskset is not on PATH, and a scale run pins its CPUs with it (util-linux)")
+    usable = tuple(sorted(os.sched_getaffinity(0) - set(reserved.cpus)))
+    siblings = siblings_of(usable, cpu_root)
+    caches = {cpu: shared_cache_of(cpu, cpu_root) for cpu in usable}
+    try:
+        order = bench_scale.scale_order(count, usable, caches, siblings)
+    except bench_scale.ScaleError as problem:
+        raise BenchError(str(problem)) from None
+    return placement_on(order, Reserved(usable, "window"), taskset), bench_scale.housekeeping_cpus(caches, siblings)
+
+
+@contextlib.contextmanager
+def quiet_cores(directory: Path, cores: tuple[int, ...], wait_s: float) -> Iterator[None]:
+    """Hold the lock of each reserved core for the block, so no other bench measures beside a scale run (the scale run).
+
+    Raises:
+        BenchError: If a different bench holds a core for more than `wait_s` seconds
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + wait_s
+    held: list[int] = []
+    try:
+        for core in cores:
+            while (descriptor := try_lock(directory, core)) is None:
+                if time.monotonic() >= end:
+                    raise BenchError(f"a different bench held cpu{core} for more than {wait_s:g} s of the window")
+                time.sleep(WAIT_S)
+            held.append(descriptor)
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+
+
+def run_scale(root: Path, request: bench_scale.ScaleRequest, settings: Settings, records: Path | None = None) -> int:
+    """Run each bench of a scale request on most CPUs of the host, in one quiet window (the scale run).
+
+    The builds come before the window, so the other heavy jobs of the host wait only for the drain and the runs.  The
+    record of each run goes into `records`, or into the directory of the records.
+
+    Returns:
+        The exit of the first program that failed, 1 for a run that does not count, and else 0
+
+    Raises:
+        BenchError: If a step cannot go on, or if the window or its limit refuses the runs
+    """
+    build_dir = root / settings.build
+    # The target, the file, the words and the shown name of each program.
+    programs: list[tuple[str, Path, tuple[str, ...], str]] = []
+    if request.is_command:
+        program = Path(shutil.which(request.words[0]) or request.words[0])
+        programs.append((COMMAND_TARGET, program, request.words, COMMAND_TARGET))
+    else:
+        build_cmake = cmake_of_build(build_dir, settings.preset)
+        is_launched = uses_launcher(build_dir)
+        if request.should_build:
+            build_steal_tool(build_cmake, build_dir)
+        rows: list[tuple[str, ...]] = [(name,) for name in request.rows] or [()]
+        for target in request.targets:
+            binary = built_binary(build_cmake, build_dir, target, request.should_build)
+            for row in rows:
+                words = (str(binary), *request.words, *row, *host_profile_words(os.environ))
+                shown = " ".join((target, *row))
+                programs.append((target, binary, tuple(caps.wrapped(words)) if is_launched else words, shown))
+    clock = steal_clock_of((build_dir,))
+    reserved = read_reserved(settings.slice_name)
+    where, kept_free = scale_placement(request.count, reserved)
+    log(
+        f"a scale run on {request.count} CPUs, {where.listed()}: it waits at most {request.bounds.wait_s:g} s for a quiet "
+        f"window, the drain takes at most {request.bounds.drain_s:g} s, and the runs at most {request.limit_s:g} s"
+    )
+    status = 0
+    try:
+        with (
+            heavy.quiet_window(root, request.bounds),
+            quiet_cores(lock_dir_of(root), cores_of(reserved), request.bounds.drain_s),
+            bench_scale.kept_on(kept_free),
+        ):
+            end = time.monotonic() + request.limit_s
+            for target, program, words, shown in programs:
+                for index in range(request.runs):
+                    left_s = end - time.monotonic()
+                    if left_s <= 0:
+                        raise BenchError(
+                            f"the runs took the limit of {request.limit_s:g} s before run {index + 1} of {shown}"
+                        )
+                    log(f"run  {shown}   ({index + 1} of {request.runs})")
+                    record = run_placed(
+                        words, where, target, program, root, records, clock, is_scale=True, limit_s=left_s
+                    )
+                    if status == 0 and not record.is_usable:
+                        status = record.exit or 1
+    except heavy.WindowRefused as refusal:
+        raise BenchError(f"no quiet window for the scale run: {refusal}") from None
+    except proc.TimedOut:
+        raise BenchError(
+            f"the runs took the limit of {request.limit_s:g} s, so the last program was stopped and has no record"
+        ) from None
+    return status
 
 
 def stolen_by_core(names: dict[str, float]) -> dict[int, float]:
@@ -2984,6 +3192,17 @@ def main(argv: list[str]) -> int:
             return 2
         try:
             return run_ab(REPO_ROOT, ab_request, Settings.from_environment())
+        except (BenchError, proc.ToolFailed) as problem:
+            print(f"\033[1;31m✗ {problem}\033[0m", file=sys.stderr)
+            return 1
+    if argv[:1] == ["--scale"]:
+        try:
+            scale_request = bench_scale.parse_scale(argv[1:])
+        except bench_scale.ScaleError as problem:
+            print(f"\033[1;31m✗ {problem}\033[0m", file=sys.stderr)
+            return 2
+        try:
+            return run_scale(REPO_ROOT, scale_request, Settings.from_environment())
         except (BenchError, proc.ToolFailed) as problem:
             print(f"\033[1;31m✗ {problem}\033[0m", file=sys.stderr)
             return 1

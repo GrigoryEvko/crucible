@@ -1391,6 +1391,10 @@ class WindowBounds:
     drain_s: float = WINDOW_DRAIN_S
 
 
+# The bounds of a window whose caller gives none.
+WINDOW_BOUNDS = WindowBounds()
+
+
 def is_taken(handle: IO[str], mode: int) -> bool:
     """Take a lock of flock(2) in a mode with no wait, and tell if the lock is held."""
     try:
@@ -1418,7 +1422,7 @@ def running_text(pool: Pool) -> str:
 @contextlib.contextmanager
 def quiet_window(
     root: Path,
-    bounds: WindowBounds = WindowBounds(),
+    bounds: WindowBounds = WINDOW_BOUNDS,
     pool: Pool | None = None,
     pause: Pause = time.sleep,
     clock: Callable[[], float] = time.monotonic,

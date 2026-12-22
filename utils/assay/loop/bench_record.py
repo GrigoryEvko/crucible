@@ -152,7 +152,8 @@ class RunRecord:
     each note of judgment_of(), such as a busy host outside the fenced cores of the run.  `drops` maps the name of each
     report that judgment_of() drops to the kind of the drop, DROP_STEAL or DROP_PAUSE.  `order` holds the cores of the
     run in the order of the claim, slot 0 first, or nothing for a run of no claim.  `words` holds the program and its
-    arguments, so a record of the target "command" names its command.
+    arguments, so a record of the target "command" names its command.  `marks` maps the name of each marked row of a
+    scale run to its loss (assay.loop.bench_scale), and it is empty for each other run.
     """
 
     run: str
@@ -172,6 +173,7 @@ class RunRecord:
     drops: dict[str, str] = field(default_factory=dict)
     order: tuple[int, ...] = ()
     words: tuple[str, ...] = ()
+    marks: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_usable(self) -> bool:
@@ -180,8 +182,8 @@ class RunRecord:
 
     @property
     def is_valid(self) -> bool:
-        """True when the run has no reason of judgment_of() and drops no report."""
-        return not self.reasons and not self.drops
+        """True when the run has no reason of judgment_of(), drops no report and marks no row."""
+        return not self.reasons and not self.drops and not self.marks
 
     def report_map(self) -> dict[str, dict[str, float | str]]:
         """Return the reports of the run by their names."""
@@ -216,6 +218,8 @@ class RunRecord:
             return f"NOT VALID: {'; '.join(self.reasons)}"
         if self.drops:
             return f"usable, with the reports {', '.join(sorted(self.drops))} dropped"
+        if self.marks:
+            return f"usable, with a mark on {len(self.marks)} of {len(self.reports)} rows"
         if not self.reports and self.target not in PROFILE_WRITERS:
             return "no report of the harness, so no number of this run is of record"
         return "valid"
@@ -256,41 +260,41 @@ def windows_needed(report: Mapping[str, float | str]) -> float:
     return given if given > 0 else min(float(CLEAN_WINDOWS), number_of(report, "window_count"))
 
 
-def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
-    """Return the line of the drop of one report, with the facts of its fields (the judgment)."""
+def loss_text(kind: str, report: Mapping[str, float | str]) -> str:
+    """Return the facts of the loss of one report for a kind of drop, from its fields (the judgment)."""
     if kind == DROP_STEAL and report.get("steal_source") == SOURCE_CLOCK:
         unknown = number_of(report, "clock_unknown_cores")
         known = (
             f"one core lost {number_of(report, 'clock_steal_max_ns') / 1000:.0f} us of steal in its sampled loop by "
             f"the steal clock, against a bound of {WINDOW_BOUND_US} us"
         )
-        return (
-            f"the report {name} is dropped: {known}"
-            if unknown == 0
-            else f"the report {name} is dropped: the steal of {unknown:.0f} cores of its claim is not known, and {known}"
-        )
+        return known if unknown == 0 else f"the steal of {unknown:.0f} cores of its claim is not known, and {known}"
     if kind == DROP_STEAL:
         return (
-            f"the report {name} is dropped: its cores lost {number_of(report, 'steal_ticks'):.0f} ticks of steal of "
+            f"its cores lost {number_of(report, 'steal_ticks'):.0f} ticks of steal of "
             f"{TICK_MS} ms in its sampled loop, on {number_of(report, 'stolen_cores'):.0f} of "
             f"{number_of(report, 'steal_cores'):.0f} cores"
         )
     if kind == DROP_PAUSE:
         return (
-            f"the report {name} is dropped: the measuring thread lost {number_of(report, 'pause_ns') / 1e6:.2f} ms "
+            f"the measuring thread lost {number_of(report, 'pause_ns') / 1e6:.2f} ms "
             f"to a pause, against a bound of {PAUSE_BOUND_MS} ms, and "
             f"{number_of(report, 'spin_paused_threads'):.0f} spinning threads passed the bound of their window, "
             f"with a largest loss of {number_of(report, 'spin_lost_ns') / 1e6:.2f} ms"
         )
     if kind == DROP_WINDOWS:
         return (
-            f"the report {name} is dropped: {number_of(report, 'clean_windows'):.0f} of "
+            f"{number_of(report, 'clean_windows'):.0f} of "
             f"{number_of(report, 'window_count'):.0f} windows of {number_of(report, 'window_ns') / 1e6:.2f} ms were "
             f"clean, fewer than {windows_needed(report):.0f}: a judged thread lost more than {WINDOW_BOUND_US} us in "
-            "each other "
-            "window"
+            "each other window"
         )
-    return f"the report {name} is dropped: {kind}"
+    return kind
+
+
+def drop_line(name: str, kind: str, report: Mapping[str, float | str]) -> str:
+    """Return the line of the drop of one report, with the facts of its fields (the judgment)."""
+    return f"the report {name} is dropped: {loss_text(kind, report)}"
 
 
 def report_drop(report: bench_reader.Report) -> str | None:
@@ -310,14 +314,16 @@ def report_drop(report: bench_reader.Report) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Judgment:
-    """The judgment of one run: each reason why it does not count, each note, and each report that it drops.
+    """The judgment of one run: each reason why it does not count, each note, and each report that it drops or marks.
 
-    `drops` maps the name of each dropped report to the kind of its drop, DROP_STEAL or DROP_PAUSE.
+    `drops` maps the name of each dropped report to the kind of its drop, DROP_STEAL or DROP_PAUSE.  `marks` maps the
+    name of each marked row of a scale run to its loss (scale_judgment() of assay.loop.bench_scale).
     """
 
     reasons: tuple[str, ...]
     notes: tuple[str, ...] = ()
     drops: dict[str, str] = field(default_factory=dict)
+    marks: dict[str, str] = field(default_factory=dict)
 
     def skip_reasons(self, reports: Sequence[bench_reader.Report]) -> tuple[str, ...]:
         """Return each reason of the run, then the line of each drop, for a caller that counts a whole run."""
@@ -499,6 +505,7 @@ def read_record(name: str, directory: Path | None = None) -> RunRecord:
         value["drops"] = dict(value.get("drops", {}))
         value["order"] = tuple(value.get("order", ()))
         value["words"] = tuple(value.get("words", ()))
+        value["marks"] = dict(value.get("marks", {}))
         return RunRecord(**value)
     except (OSError, ValueError, TypeError, KeyError) as problem:
         raise RecordError(f"the record of the run {name} does not read from {path}: {problem}") from None
