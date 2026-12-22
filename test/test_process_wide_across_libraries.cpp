@@ -9,11 +9,14 @@
 // write in one library is not seen in the other.  This test loads two real
 // libraries in the same way, through the loader door of fixy/os/Loader.h, and
 // checks that each process-wide object has one address, that each object for
-// a thread is one object for that thread, and that each write reaches the
-// other library.  Two objects with no marker are the control: each has a copy
-// in each library.  The first case shows that the report of the fallback rows
-// of the kernel floor is one for each process.  The last case is the run-time
-// witness of the rule static-tls.
+// a thread is one object for that thread, that each write reaches the other
+// library, and that a heap block of one library ends in the other.  Two
+// objects with no marker are the control: each has a copy in each library.
+// The program links the same archives as the two libraries, so it is a third
+// party of each case: it shares each marked object with the libraries that it
+// loads, and a heap block crosses between it and a library.  The first case
+// shows that the report of the fallback rows of the kernel floor is one for
+// each process.  The last case is the run-time witness of the rule static-tls.
 
 #include "process_wide_libraries.h"
 
@@ -176,24 +179,33 @@ void test_one_fallback_report_for_the_process(::fixy::TestRunnerCtx const& test)
 
 template <class WriterBrand, class ReaderBrand>
 void test_each_object_has_one_address(fo::Library<WriterBrand> const& writer, fo::Library<ReaderBrand> const& reader) {
-    auto const writer_address = find<decltype(process_wide_object_address)>(writer, "process_wide_object_address");
-    auto const reader_address = find<decltype(process_wide_object_address)>(reader, "process_wide_object_address");
+    auto const writer_key = find<decltype(process_wide_object_key)>(writer, "process_wide_object_key");
+    auto const reader_key = find<decltype(process_wide_object_key)>(reader, "process_wide_object_key");
     unsigned index = 0;
-    while (writer_address(index) != nullptr) {
-        if (writer_address(index) != reader_address(index)) {
+    while (writer_key(index).is_some()) {
+        bool const is_one_in_libraries = writer_key(index) == reader_key(index);
+        if (!is_one_in_libraries) {
             ::fixy::report(::fixy::Sink::Err, "  object {}: the writer and the reader see two addresses\n", index);
         }
-        CRUCIBLE_TEST_ASSERT(kTest, writer_address(index) == reader_address(index));
+        CRUCIBLE_TEST_ASSERT(kTest, is_one_in_libraries);
+        bool const is_one_in_program = pwl::own_object_key(index) == writer_key(index);
+        if (!is_one_in_program) {
+            ::fixy::report(::fixy::Sink::Err, "  object {}: the program and the writer see two addresses\n", index);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, is_one_in_program);
         ++index;
     }
-    CRUCIBLE_TEST_ASSERT(kTest, reader_address(index) == nullptr);
+    CRUCIBLE_TEST_ASSERT(kTest, reader_key(index).is_none());
     CRUCIBLE_TEST_ASSERT(kTest, index > 0);
 
-    auto const writer_control = find<decltype(process_wide_control_address)>(writer, "process_wide_control_address");
-    auto const reader_control = find<decltype(process_wide_control_address)>(reader, "process_wide_control_address");
-    for (unsigned control = 0; writer_control(control) != nullptr; ++control) {
+    auto const writer_control = find<decltype(process_wide_control_key)>(writer, "process_wide_control_key");
+    auto const reader_control = find<decltype(process_wide_control_key)>(reader, "process_wide_control_key");
+    for (unsigned control = 0; writer_control(control).is_some(); ++control) {
         if (writer_control(control) == reader_control(control)) {
             fail_claim("an object with no marker has a copy in each library, so the two libraries are loaded apart");
+        }
+        if (pwl::own_control_key(control) == writer_control(control)) {
+            fail_claim("an object with no marker has a copy in the program, so the program shares only marked objects");
         }
     }
     ::fixy::check::pass(kTest, "  test_each_object_has_one_address: PASSED ({} objects)\n", index);
@@ -206,23 +218,27 @@ void test_each_object_has_one_address(fo::Library<WriterBrand> const& writer, fo
 template <class WriterBrand, class ReaderBrand>
 void test_each_thread_object_is_one_for_the_thread(fo::Library<WriterBrand> const& writer,
                                                    fo::Library<ReaderBrand> const& reader) {
-    auto const writer_address =
-        find<decltype(process_wide_thread_object_address)>(writer, "process_wide_thread_object_address");
-    auto const reader_address =
-        find<decltype(process_wide_thread_object_address)>(reader, "process_wide_thread_object_address");
+    auto const writer_key = find<decltype(process_wide_thread_object_key)>(writer, "process_wide_thread_object_key");
+    auto const reader_key = find<decltype(process_wide_thread_object_key)>(reader, "process_wide_thread_object_key");
     auto const writer_set = find<decltype(process_wide_set_thread_objects)>(writer, "process_wide_set_thread_objects");
     auto const reader_value =
         find<decltype(process_wide_thread_object_value)>(reader, "process_wide_thread_object_value");
 
     writer_set(7);
     unsigned count = 0;
-    while (writer_address(count) != nullptr) {
-        if (writer_address(count) != reader_address(count)) {
+    while (writer_key(count).is_some()) {
+        if (!(writer_key(count) == reader_key(count))) {
             fail_claim("the two libraries see one address for a thread object on the main thread");
+        }
+        if (!(pwl::own_thread_object_key(count) == writer_key(count))) {
+            fail_claim("the program and the libraries see one address for a thread object on the main thread");
         }
         ++count;
     }
     if (count != 3) fail_claim("three thread objects are listed");
+    if (pwl::own_thread_object_value(3) != 7) {
+        fail_claim("the program reads the ThreadLocalRef cell that the writer library wrote on this thread");
+    }
     if (!(reader_value(0) == 7 && reader_value(1) == 7 && reader_value(2) == 1)) {
         fail_claim("the reader reads the values that the writer wrote on the main thread");
     }
@@ -230,12 +246,13 @@ void test_each_thread_object_is_one_for_the_thread(fo::Library<WriterBrand> cons
         fail_claim("the reader library reads the ThreadLocalRef cell that the writer library wrote on this thread");
     }
 
-    ::fixy::AddressKey const main_address = ::fixy::mint_address_key(writer_address(0));
-    bool const is_other_thread_right = on_other_thread([writer_address, reader_address, writer_set, reader_value, count,
-                                                        main_address] noexcept {
-        bool is_right = !(::fixy::mint_address_key(writer_address(0)) == main_address);
+    pwl::ObjectKey const main_key = writer_key(0);
+    bool const is_other_thread_right = on_other_thread([writer_key, reader_key, writer_set, reader_value, count,
+                                                        main_key] noexcept {
+        bool is_right = !(writer_key(0) == main_key);
         for (unsigned index = 0; index < count; ++index) {
-            is_right = is_right && writer_address(index) == reader_address(index);
+            is_right = is_right && writer_key(index) == reader_key(index);
+            is_right = is_right && pwl::own_thread_object_key(index) == writer_key(index);
             is_right = is_right && reader_value(index) == 0;
         }
         is_right = is_right && reader_value(3) == 0;
@@ -253,29 +270,33 @@ void test_each_thread_object_is_one_for_the_thread(fo::Library<WriterBrand> cons
 
 // The cell of the heap of a thread and the root of the allocator of the base
 // (foundation/alloc/Root.h).  The cell is one object for each thread, whatever
-// library reads it, and its start value is the sentinel in each library: on
-// the main thread, which exists before the load of the two libraries, and on
-// a new thread.  After the init of the root in the writer, the reader sees the
-// map of the host window in the sentinel.  After a claim in the writer, the
-// reader sees the same heap id on that thread.
+// party reads it: the program and the two libraries see one cell and one heap
+// on the main thread.  A new thread has a cell of its own, whose start value is
+// the sentinel in each party.  After the init of the root in the writer, the
+// reader sees the map of the host window in the sentinel.  After a claim in the
+// writer, the reader and the program see the same heap id on that thread.
 template <class WriterBrand, class ReaderBrand>
 void test_one_heap_cell_for_the_thread(fo::Library<WriterBrand> const& writer, fo::Library<ReaderBrand> const& reader) {
     auto const writer_cell = find<decltype(process_wide_heap_cell_key)>(writer, "process_wide_heap_cell_key");
     auto const reader_cell = find<decltype(process_wide_heap_cell_key)>(reader, "process_wide_heap_cell_key");
     auto const writer_sentinel = find<decltype(process_wide_heap_is_sentinel)>(writer, "process_wide_heap_is_sentinel");
     auto const reader_sentinel = find<decltype(process_wide_heap_is_sentinel)>(reader, "process_wide_heap_is_sentinel");
-    if (!(writer_cell() == reader_cell())) fail_claim("the two libraries see one heap cell on the main thread");
-    if (!(writer_sentinel() == 1 && reader_sentinel() == 1)) {
-        fail_claim("the heap cell of the main thread names the sentinel in each library before the claim");
+    ::fixy::AddressKey const main_cell = pwl::own_heap_cell_key();
+    if (!(writer_cell() == main_cell && reader_cell() == main_cell)) {
+        fail_claim("the program and the two libraries see one heap cell on the main thread");
     }
-    ::fixy::AddressKey const main_cell = writer_cell();
+    int const is_main_sentinel = pwl::is_own_heap_sentinel() ? 1 : 0;
+    if (!(writer_sentinel() == is_main_sentinel && reader_sentinel() == is_main_sentinel)) {
+        fail_claim("the program and the two libraries read one heap in the cell of the main thread");
+    }
     bool const is_other_thread_right =
         on_other_thread([writer_cell, reader_cell, writer_sentinel, reader_sentinel, main_cell] noexcept {
-            bool const is_one_cell = writer_cell() == reader_cell() && !(writer_cell() == main_cell);
-            return is_one_cell && writer_sentinel() == 1 && reader_sentinel() == 1;
+            ::fixy::AddressKey const own_cell = pwl::own_heap_cell_key();
+            bool const is_one_cell = writer_cell() == own_cell && reader_cell() == own_cell && !(own_cell == main_cell);
+            return is_one_cell && pwl::is_own_heap_sentinel() && writer_sentinel() == 1 && reader_sentinel() == 1;
         });
     if (!is_other_thread_right) {
-        fail_claim("a new thread has a heap cell of its own, one in the two libraries, that names the sentinel");
+        fail_claim("a new thread has a heap cell of its own, one in each party, that names the sentinel");
     }
 
     find<decltype(process_wide_start_alloc_root)>(writer, "process_wide_start_alloc_root")();
@@ -288,6 +309,9 @@ void test_one_heap_cell_for_the_thread(fo::Library<WriterBrand> const& writer, f
     auto const reader_id = find<decltype(process_wide_heap_id)>(reader, "process_wide_heap_id");
     if (!(writer_id() != 0 && writer_id() == reader_id() && reader_sentinel() == 0)) {
         fail_claim("after a claim in the writer, the reader sees the same heap id on the thread");
+    }
+    if (pwl::own_heap_id() != writer_id()) {
+        fail_claim("after a claim in the writer, the program sees the same heap id on the thread");
     }
     ::fixy::check::pass(kTest, "  test_one_heap_cell_for_the_thread: PASSED (heap id {})\n", reader_id());
 }
@@ -311,6 +335,65 @@ void test_one_slot_for_the_thread(fo::Library<WriterBrand> const& writer, fo::Li
     auto const reader_epoch = find<decltype(process_wide_fork_epoch)>(reader, "process_wide_fork_epoch");
     if (writer_epoch() != reader_epoch()) fail_claim("the two libraries read one fork epoch");
     ::fixy::check::pass(kTest, "  test_one_slot_for_the_thread: PASSED (slot {})\n", main_slot);
+}
+
+// The blocks that one party mints end in another one, in each direction, for
+// the boxes in their slots and for a span.  The parties are the program and the
+// two libraries.  Each one links the archive of the base, so each one holds its
+// own code of the allocation door, and the allocator behind the three is one.
+// The slabs of a second allocator would refuse the boxes at their release.
+template <class WriterBrand, class ReaderBrand>
+void test_a_block_crosses_the_libraries(fo::Library<WriterBrand> const& writer,
+                                        fo::Library<ReaderBrand> const& reader) {
+    auto const writer_mint = find<decltype(process_wide_mint_blocks)>(writer, "process_wide_mint_blocks");
+    auto const reader_mint = find<decltype(process_wide_mint_blocks)>(reader, "process_wide_mint_blocks");
+    auto const writer_end = find<decltype(process_wide_end_blocks)>(writer, "process_wide_end_blocks");
+    auto const reader_end = find<decltype(process_wide_end_blocks)>(reader, "process_wide_end_blocks");
+    pwl::CrossingBlocks blocks{};
+    for (std::uint64_t round = 1; round <= 3; ++round) {
+        writer_mint(blocks, round);
+        if (!reader_end(blocks, round)) fail_claim("the reader ends the blocks of the writer with their values");
+        reader_mint(blocks, round);
+        if (!writer_end(blocks, round)) fail_claim("the writer ends the blocks of the reader with their values");
+        writer_mint(blocks, round);
+        if (!pwl::end_blocks(blocks, round)) fail_claim("the program ends the blocks of the writer with their values");
+        pwl::mint_blocks(blocks, round);
+        if (!reader_end(blocks, round)) fail_claim("the reader ends the blocks of the program with their values");
+    }
+    // The blocks of the program end in the reader on another thread, and the
+    // blocks that the reader mints there end in the program.
+    pwl::mint_blocks(blocks, 7);
+    bool const is_other_thread_right = on_other_thread([reader_mint, reader_end, &blocks] noexcept {
+        bool const is_right = reader_end(blocks, 7);
+        reader_mint(blocks, 8);
+        return is_right;
+    });
+    if (!(is_other_thread_right && pwl::end_blocks(blocks, 8))) {
+        fail_claim("the blocks cross between the program and the reader, and between two threads");
+    }
+    ::fixy::check::pass(kTest, "  test_a_block_crosses_the_libraries: PASSED\n");
+}
+
+// The count that the entry process_wide_count_calls of the writer gives in a
+// scope of its own, which closes the library at its end.
+[[nodiscard]] std::uint64_t count_calls_in_a_scope() noexcept {
+    fo::LoaderDiagnostic diagnostic{};
+    return fo::with_library(kTest, PROCESS_WIDE_WRITER_PATH, ::fixy::to(diagnostic),
+                            [](auto const& writer) noexcept {
+                                return find<decltype(process_wide_count_calls)>(writer, "process_wide_count_calls")();
+                            })
+        .expect("the test loads the writer");
+}
+
+// A library that links the base stays loaded after its last close, so the
+// second load finds its state.  The process-wide objects of the program hold
+// addresses of the code of the library, such as its fork hooks, and an unload
+// would leave them there.
+void test_a_closed_library_stays_loaded() {
+    std::uint64_t const first = count_calls_in_a_scope();
+    std::uint64_t const second = count_calls_in_a_scope();
+    if (!(first == 1 && second == 2)) fail_claim("a library that links the base stays loaded after its last close");
+    ::fixy::check::pass(kTest, "  test_a_closed_library_stays_loaded: PASSED\n");
 }
 
 template <class WriterBrand, class ReaderBrand>
@@ -411,10 +494,12 @@ int main() {
     // The children of this case load the two libraries themselves, so it runs
     // before this process loads them.
     if (is_selected(::fixy::TextView{"fallbacks"})) test_one_fallback_report_for_the_process(test);
+    if (is_selected(::fixy::TextView{"closes"})) test_a_closed_library_stays_loaded();
     auto run_cases = [&test, &is_selected](auto const& writer, auto const& reader) noexcept {
         if (is_selected(::fixy::TextView{"addresses"})) test_each_object_has_one_address(writer, reader);
         if (is_selected(::fixy::TextView{"threads"})) test_each_thread_object_is_one_for_the_thread(writer, reader);
         if (is_selected(::fixy::TextView{"heaps"})) test_one_heap_cell_for_the_thread(writer, reader);
+        if (is_selected(::fixy::TextView{"blocks"})) test_a_block_crosses_the_libraries(writer, reader);
         if (is_selected(::fixy::TextView{"slots"})) test_one_slot_for_the_thread(writer, reader);
         if (is_selected(::fixy::TextView{"writes"})) test_the_reader_sees_each_write(writer, reader);
         if (is_selected(::fixy::TextView{"claim"})) test_the_reader_sees_the_claim(test, writer, reader);

@@ -509,7 +509,10 @@ target_compile_definitions(test_static_tls_plant PRIVATE STATIC_TLS_BLOCK_BYTES=
 foreach(_static_tls_library test_static_tls_control test_static_tls_plant)
   target_link_libraries(${_static_tls_library} PRIVATE crucible_dialect)
 endforeach()
-crucible_test(test_process_wide_across_libraries)
+# The program links the archive of the base and the same entry points, so the
+# cases also show that it shares each object with the libraries that it loads
+# (the export of the tag of CRUCIBLE_PROCESS_WIDE in CMakeLists.txt).
+crucible_test(test_process_wide_across_libraries test_process_wide_across_libraries.cpp process_wide_objects.cpp)
 add_dependencies(test_process_wide_across_libraries test_process_wide_writer test_process_wide_reader
   test_static_tls_control test_static_tls_plant)
 target_compile_definitions(test_process_wide_across_libraries PRIVATE

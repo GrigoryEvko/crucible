@@ -141,6 +141,15 @@ foreach(_level IN LISTS ORDER_CONTROL_LEVELS)
   crucible_script_test(NAME order_controls_on_processor_${_level}
     COMMAND $<TARGET_FILE:order_check_controls_on_processor> $<TARGET_FILE:order_controls_${_level}>)
 endforeach()
+# A program and the library that it loads share each process-wide object that
+# the two name, also when the program has a sanitizer and the library has none.
+# So each such object has one size on the two sides.
+foreach(_level IN LISTS ORDER_KERNEL_LEVELS)
+  crucible_script_test(NAME order_shared_objects_${_level}
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DPROGRAM=$<TARGET_FILE:order_check_on_processor>
+            -DLIBRARY=$<TARGET_FILE:order_kernels_${_level}>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_shared_objects.cmake)
+endforeach()
 
 # The model form.  The prover steps some hundred thousand instructions for each
 # kernel, and each step allocates numbers of GMP.  So it holds the code of a

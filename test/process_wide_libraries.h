@@ -5,8 +5,8 @@
 // dlopen and RTLD_LOCAL, as crucible_native.py loads the two vessel
 // libraries.  process_wide_writer.cpp puts a value into each process-wide
 // object, and process_wide_reader.cpp reads it back.  process_wide_objects.cpp
-// is compiled into the two libraries, and it gives the address of each object
-// as the library that asks sees it.
+// is compiled into the two libraries and into the program of the test, and it
+// gives the address of each object as the party that asks sees it.
 
 #include <fixy/Core.h>
 #include <foundation/Platform.h>
@@ -55,6 +55,36 @@ inline constexpr std::uint64_t kRegisteredHash = 0x5A11000000000002ULL;
 inline constexpr std::uint64_t kNamedHash = 0x5A11000000000003ULL;
 inline constexpr char kSchemaName[] = "aten::process_wide_probe";
 
+// Blocks of the allocation door (foundation/core/Heap.h) that one party mints
+// and another one ends: an array of boxes, each in a slot of its own, and an
+// array of more than 2 MiB, which the allocator of the base holds in a span.
+// The boxes are more than a thread keeps free for one size class, so their
+// release goes back through the slabs, which refuse a block of another
+// allocator.
+struct CrossingBlocks {
+    ::fixy::Option<::fixy::HeapArray<::fixy::Box<std::uint64_t>>> boxes{};
+    ::fixy::Option<::fixy::HeapArray<std::uint8_t>> span{};
+};
+inline constexpr std::size_t kCrossingBoxes = 8192;
+inline constexpr std::size_t kCrossingSpanBytes = (std::size_t{2} << 20) + 1;
+
+// The key of the address of an object, or none past the last object.
+using ObjectKey = ::fixy::Option<::fixy::AddressKey>;
+
+// What the party that calls sees, for the program of the test: the keys of the
+// objects, the value of a thread object, the cell and the entry of the heap of
+// the calling thread, and the two calls of the crossing blocks.  Each entry
+// point below with the same subject gives the answer of its library.
+[[nodiscard]] ObjectKey own_object_key(unsigned index) noexcept;
+[[nodiscard]] ObjectKey own_thread_object_key(unsigned index) noexcept;
+[[nodiscard]] ObjectKey own_control_key(unsigned index) noexcept;
+[[nodiscard]] std::uint64_t own_thread_object_value(unsigned index) noexcept;
+[[nodiscard]] ::fixy::AddressKey own_heap_cell_key() noexcept;
+[[nodiscard]] bool is_own_heap_sentinel() noexcept;
+[[nodiscard]] std::uint16_t own_heap_id() noexcept;
+void mint_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept;
+[[nodiscard]] bool end_blocks(CrossingBlocks& blocks, std::uint64_t value) noexcept;
+
 }  // namespace process_wide_libraries
 
 extern "C" {
@@ -74,19 +104,20 @@ extern "C" {
 // process when a different thread holds a claim of the brand.
 [[gnu::visibility("default")]] void process_wide_claim_a_second_brand() noexcept;
 
-// Defined in the two libraries.  Null past the last object.
-[[gnu::visibility("default")]] const void* process_wide_object_address(unsigned index) noexcept;
+// Defined in the two libraries.  None past the last object.
+[[gnu::visibility("default")]] process_wide_libraries::ObjectKey process_wide_object_key(unsigned index) noexcept;
 
 // Defined in the two libraries, for the objects of the calling thread.  The
-// address is null past the last object.  The set writes each object and the
+// key is none past the last object.  The set writes each object and the
 // ThreadLocalRef cell, and the value of index 3 is the value of that cell,
 // which has no address.
-[[gnu::visibility("default")]] const void* process_wide_thread_object_address(unsigned index) noexcept;
+[[gnu::visibility("default")]] process_wide_libraries::ObjectKey
+process_wide_thread_object_key(unsigned index) noexcept;
 [[gnu::visibility("default")]] void process_wide_set_thread_objects(std::uint64_t value) noexcept;
 [[gnu::visibility("default")]] std::uint64_t process_wide_thread_object_value(unsigned index) noexcept;
 
-// Defined in the two libraries: the address of each control, null past the last.
-[[gnu::visibility("default")]] const void* process_wide_control_address(unsigned index) noexcept;
+// Defined in the two libraries: the key of each control, none past the last.
+[[gnu::visibility("default")]] process_wide_libraries::ObjectKey process_wide_control_key(unsigned index) noexcept;
 
 // Defined in the two libraries.  The first writes the report of the fallback
 // rows that the release of the kernel floor lacks, through the one cell of the
@@ -109,6 +140,19 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[dlsym-finds-entry]: dlsym finds each entry po
 [[gnu::visibility("default")]] int process_wide_sentinel_holds_host_map() noexcept;
 [[gnu::visibility("default")]] void process_wide_claim_heap() noexcept;
 [[gnu::visibility("default")]] std::uint16_t process_wide_heap_id() noexcept;
+
+// Defined in the two libraries, for the blocks that cross them.  The first
+// mints the blocks: the value and the position of the box in each box, and the
+// low byte of the value in each byte of the span.  The second ends the blocks,
+// and gives true when each box and the two ends of the span hold these values.
+[[gnu::visibility("default")]] void process_wide_mint_blocks(process_wide_libraries::CrossingBlocks& blocks,
+                                                             std::uint64_t value) noexcept;
+[[gnu::visibility("default")]] bool process_wide_end_blocks(process_wide_libraries::CrossingBlocks& blocks,
+                                                            std::uint64_t value) noexcept;
+
+// Defined in the two libraries: the count of its calls since the load of the
+// library, which a load after an unload starts again at 1.
+[[gnu::visibility("default")]] std::uint64_t process_wide_count_calls() noexcept;
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // Defined in the two libraries, for the dense slot of a thread

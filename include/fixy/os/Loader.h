@@ -13,6 +13,10 @@
 //   void.  A refused load calls no body.  The C library counts the loads of
 //   each library, and it unloads the library at the last close.  The load runs
 //   the constructors of the library, and the last close runs its destructors.
+//   A library that links the base stays loaded to the end of the process, and
+//   its destructors run there, because the process-wide objects of the base
+//   hold addresses of its code (CRUCIBLE_PROCESS_WIDE of
+//   foundation/Platform.h).
 //
 //   find_function<Signature>(ctx, library, name, diagnostic) gives the
 //   function name of the library as a LibraryFunction, and a call of it runs

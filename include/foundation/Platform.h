@@ -190,6 +190,18 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 // dynamic linker binds every copy of a unique symbol to the first copy that
 // it loads, also across RTLD_LOCAL, which is how Python loads the vessel.
 //
+// A program that links the base and loads a library that also links it holds
+// one more copy.  The dynamic linker binds the library to the copy of the
+// program only when the dynamic symbol table of the program names the object,
+// and a linker puts no symbol of a program there by itself.  So the marker puts
+// an ABI tag into the symbol of each marked object, and the link option of
+// foundation (CMakeLists.txt) exports each symbol of a program with that tag.
+// The program and its libraries then share one allocator, and a Box crosses
+// between them.  test/test_process_wide_across_libraries.cpp shows it.
+// A marked object holds addresses of code of the library that wrote it, such
+// as a fork hook, so each library that links foundation stays loaded to the
+// end of the process (the link option nodelete there).
+//
 // Put the marker on an inline variable, or on the inline function that holds
 // the object as a static local.  On a thread_local object, each thread then
 // has one object for the process.  The marker has no effect in a template: an
@@ -218,9 +230,12 @@ struct process_wide final {};
 }  // namespace foundation
 
 #if defined(CRUCIBLE_QUARANTINE_ACTIVE)
-#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default"), quarantine::process_wide]][[= ::foundation::process_wide{}]]
+#define CRUCIBLE_PROCESS_WIDE                                   \
+    [[gnu::visibility("default"), gnu::abi_tag("process_wide"), \
+      quarantine::process_wide]][[= ::foundation::process_wide{}]]
 #else
-#define CRUCIBLE_PROCESS_WIDE [[gnu::visibility("default")]][[= ::foundation::process_wide{}]]
+#define CRUCIBLE_PROCESS_WIDE \
+    [[gnu::visibility("default"), gnu::abi_tag("process_wide")]][[= ::foundation::process_wide{}]]
 #endif
 
 // The one spelling of a thread-local cell of the tree: the initial-exec model

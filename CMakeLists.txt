@@ -505,6 +505,21 @@ target_link_libraries(foundation PUBLIC crucible_dialect)
 # outside test/ that takes the other body.
 include(cmake/HeapDoor.cmake)
 target_link_options(foundation INTERFACE "LINKER:--require-defined=${CRUCIBLE_HEAP_DOOR_SIGN}")
+# One object for the process (CRUCIBLE_PROCESS_WIDE of foundation/Platform.h).
+# A program exports each symbol with the ABI tag of the marker, so a library
+# that the program loads binds to the objects of the program, the root of the
+# allocator among them.  B12 is the length of the tag in a mangled name.
+#
+# Each library that links foundation stays loaded to the end of the process,
+# because the objects hold addresses of its code, such as the fork hooks of
+# foundation/os/Fork.h.  The symbols of the objects are unique symbols, and
+# glibc keeps a library loaded when it binds a unique symbol to the copy of
+# that library.  When the program gives the copy, glibc keeps no library for
+# it, so the last dlclose would unmap the code, and the next fork would call
+# into the unmapped range.  The option nodelete does not depend on the copy.
+target_link_options(foundation INTERFACE
+  "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:--export-dynamic-symbol=*B12process_wide*>"
+  "$<$<OR:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,SHARED_LIBRARY>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>:LINKER:-z,nodelete>")
 
 # The C symbols memcpy, memmove, memset and memcmp of the base
 # (src/foundation/os/Memory.cpp).  Each program and each shared library that
