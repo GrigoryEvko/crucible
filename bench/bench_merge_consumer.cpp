@@ -57,7 +57,12 @@
 //   tails    lane pulls with one empty line and each rule of the tail (TailRule),
 //            with runs of 64 and of 256 items, beside the merge ring
 //   push     the latency of a push with its wait for room, while the reader and
-//            the other writers of tier 1 run
+//            the other writers of tier 1 run.  A sample puts a fenced clock around
+//            one push, and that clock adds time of its own.  In a probe with such
+//            a clock, p50 was 20 ns more with seven writers on one reader than
+//            with one writer.  With no clock between the pushes, the period of a
+//            push was the same with 1, 2, 4 and 7 writers.  So the row compares
+//            two rings at one count of writers, and it gives no scale of a push
 //   groups   one reader in each of two groups of cores with the writers of its
 //            group: each group alone, and the two groups at the same time
 //   cost     the batch pops on the core of slot 0 alone, so no line moves
