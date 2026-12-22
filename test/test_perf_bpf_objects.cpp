@@ -2,13 +2,12 @@
 //
 // cmake/CrucibleBpf.cmake compiles each program that CMakeLists.txt names with
 // crucible_bpf_program, and it embeds the object in an embed unit of
-// crucible_perf.  The test calls the function of each of the 34 embed units
-// and reads the head of its bytes: the ELF magic, the 64-bit class, the
-// little-endian data and the machine EM_BPF.  SenseHub v2 is not in the list,
-// because no configuration of the gate compiles it.  The test loads no
-// program, so it needs no capability.  A BpfObject counts at most its bound of
-// outcomes, and a settle past the bound gets false, with no end of the
-// process.  The probe of a tracepoint finds the id file of an event only
+// crucible_perf.  The test calls the function of each embed unit in the walks
+// of bpf_embedded_objects.h and reads the head of its bytes: the ELF magic,
+// the 64-bit class, the little-endian data and the machine EM_BPF.  The test
+// loads no program, so it needs no capability.  A BpfObject counts at most its
+// bound of outcomes, and a settle past the bound gets false, with no end of
+// the process.  The probe of a tracepoint finds the id file of an event only
 // beneath a root of its set.
 
 #include <crucible/perf/detail/BpfHub.h>
@@ -20,6 +19,9 @@
 #include <fixy/os/Fs.h>
 #include <foundation/effects/Effect.h>
 
+#include "bpf_embedded_objects.h"
+
+#include <cstddef>
 #include <utility>
 
 namespace {
@@ -60,47 +62,18 @@ void expect_bpf_object(::fixy::TextView name, detail::ForeignBytes bytes) noexce
     ::fixy::check::pass(kTest, "  {}: {} bytes\n", name, view.size());
 }
 
-void test_perf_programs() {
-    expect_bpf_object("sense_hub", detail::sense_hub_bpf_object());
-    expect_bpf_object("sched_switch", detail::sched_switch_bpf_object());
-    expect_bpf_object("pmu_sample", detail::pmu_sample_bpf_object());
-    expect_bpf_object("lock_contention", detail::lock_contention_bpf_object());
-    expect_bpf_object("syscall_latency", detail::syscall_latency_bpf_object());
-    expect_bpf_object("sched_tp_btf", detail::sched_tp_btf_bpf_object());
-    expect_bpf_object("syscall_tp_btf", detail::syscall_tp_btf_bpf_object());
-    expect_bpf_object("steal_clock", detail::steal_clock_bpf_object());
-    ::fixy::check::pass(kTest, "  test_perf_programs: PASSED\n");
-}
-
-void test_continuous_monitoring_stubs() {
-    expect_bpf_object("cntp_dp_tc_ingress_classify", detail::cntp_dp_tc_ingress_classify_bpf_object());
-    expect_bpf_object("cntp_dp_tc_egress_classify", detail::cntp_dp_tc_egress_classify_bpf_object());
-    expect_bpf_object("cntp_dp_pacing_budget", detail::cntp_dp_pacing_budget_bpf_object());
-    expect_bpf_object("cntp_dp_queue_backlog", detail::cntp_dp_queue_backlog_bpf_object());
-    expect_bpf_object("cntp_dp_fq_budget", detail::cntp_dp_fq_budget_bpf_object());
-    expect_bpf_object("cntp_xdp_flow_filter", detail::cntp_xdp_flow_filter_bpf_object());
-    expect_bpf_object("cntp_tc_egress_mark", detail::cntp_tc_egress_mark_bpf_object());
-    expect_bpf_object("cntp_sk_msg_credit_gate", detail::cntp_sk_msg_credit_gate_bpf_object());
-    expect_bpf_object("cntp_sock_ops_telemetry", detail::cntp_sock_ops_telemetry_bpf_object());
-    expect_bpf_object("cntp_ecn_ce_mark_sample", detail::cntp_ecn_ce_mark_sample_bpf_object());
-    expect_bpf_object("cntp_wip_fq_pacing_sample", detail::cntp_wip_fq_pacing_sample_bpf_object());
-    expect_bpf_object("cntp_wip_bbr_model_sample", detail::cntp_wip_bbr_model_sample_bpf_object());
-    expect_bpf_object("cntp_wip_ack_clock_sample", detail::cntp_wip_ack_clock_sample_bpf_object());
-    expect_bpf_object("cntp_wip_loss_recovery_sample", detail::cntp_wip_loss_recovery_sample_bpf_object());
-    expect_bpf_object("warden_socket_lifecycle", detail::warden_socket_lifecycle_bpf_object());
-    expect_bpf_object("canopy_gossip_xdp_tx", detail::canopy_gossip_xdp_tx_bpf_object());
-    expect_bpf_object("canopy_peer_liveness_probe", detail::canopy_peer_liveness_probe_bpf_object());
-    expect_bpf_object("canopy_gossip_fanout_sample", detail::canopy_gossip_fanout_sample_bpf_object());
-    expect_bpf_object("topology_xdp_rx_timestamp_probe", detail::topology_xdp_rx_timestamp_probe_bpf_object());
-    expect_bpf_object("topology_napi_pressure_probe", detail::topology_napi_pressure_probe_bpf_object());
-    expect_bpf_object("topology_qdisc_backlog_probe", detail::topology_qdisc_backlog_probe_bpf_object());
-    expect_bpf_object("topology_lldp_rx_sample", detail::topology_lldp_rx_sample_bpf_object());
-    expect_bpf_object("observe_tcp_flow_sample", detail::observe_tcp_flow_sample_bpf_object());
-    expect_bpf_object("observe_packet_loss_sample", detail::observe_packet_loss_sample_bpf_object());
-    expect_bpf_object("observe_ecn_sample", detail::observe_ecn_sample_bpf_object());
-    expect_bpf_object("cog_nic_cog_probe", detail::cog_nic_cog_probe_bpf_object());
-    expect_bpf_object("cog_offload_cap_probe", detail::cog_offload_cap_probe_bpf_object());
-    ::fixy::check::pass(kTest, "  test_continuous_monitoring_stubs: PASSED\n");
+// Each walk of the embedded objects gives each of its objects one time.
+void test_each_embedded_object() {
+    std::size_t objects = 0;
+    auto const visit = [&objects](::fixy::TextView name, detail::ForeignBytes bytes) noexcept {
+        expect_bpf_object(name, bytes);
+        ++objects;
+    };
+    ::crucible::test::for_each_perf_object(visit);
+    CRUCIBLE_TEST_ASSERT(kTest, objects == ::crucible::test::kPerfObjects);
+    ::crucible::test::for_each_stub_object(visit);
+    CRUCIBLE_TEST_ASSERT(kTest, objects == ::crucible::test::kPerfObjects + ::crucible::test::kStubObjects);
+    ::fixy::check::pass(kTest, "  test_each_embedded_object: PASSED\n");
 }
 
 // An object of two link slots counts two outcomes.  A third settle gets false
@@ -156,8 +129,7 @@ void test_tracepoint_probe_reads_beneath_a_root() {
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_perf_bpf_objects:\n");
-    test_perf_programs();
-    test_continuous_monitoring_stubs();
+    test_each_embedded_object();
     test_settle_refuses_an_outcome_past_the_bound();
     test_tracepoint_probe_reads_beneath_a_root();
     ::fixy::check::pass(kTest, "test_perf_bpf_objects: all PASSED\n");

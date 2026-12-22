@@ -41,6 +41,7 @@
 #include <fixy/os/BtfLayout.h>
 #include <foundation/effects/Effect.h>
 
+#include "bpf_embedded_objects.h"
 #include "bpf_object_reader.h"
 
 #include <cstddef>
@@ -145,33 +146,8 @@ void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, MirrorCount
 
 void test_each_stub_object_agrees_with_its_mirrors() {
     MirrorCounts counts{};
-    compare_object("cntp_dp_tc_ingress_classify", perf::cntp_dp_tc_ingress_classify_bpf_object(), counts);
-    compare_object("cntp_dp_tc_egress_classify", perf::cntp_dp_tc_egress_classify_bpf_object(), counts);
-    compare_object("cntp_dp_pacing_budget", perf::cntp_dp_pacing_budget_bpf_object(), counts);
-    compare_object("cntp_dp_queue_backlog", perf::cntp_dp_queue_backlog_bpf_object(), counts);
-    compare_object("cntp_dp_fq_budget", perf::cntp_dp_fq_budget_bpf_object(), counts);
-    compare_object("cntp_xdp_flow_filter", perf::cntp_xdp_flow_filter_bpf_object(), counts);
-    compare_object("cntp_tc_egress_mark", perf::cntp_tc_egress_mark_bpf_object(), counts);
-    compare_object("cntp_sk_msg_credit_gate", perf::cntp_sk_msg_credit_gate_bpf_object(), counts);
-    compare_object("cntp_sock_ops_telemetry", perf::cntp_sock_ops_telemetry_bpf_object(), counts);
-    compare_object("cntp_ecn_ce_mark_sample", perf::cntp_ecn_ce_mark_sample_bpf_object(), counts);
-    compare_object("cntp_wip_fq_pacing_sample", perf::cntp_wip_fq_pacing_sample_bpf_object(), counts);
-    compare_object("cntp_wip_bbr_model_sample", perf::cntp_wip_bbr_model_sample_bpf_object(), counts);
-    compare_object("cntp_wip_ack_clock_sample", perf::cntp_wip_ack_clock_sample_bpf_object(), counts);
-    compare_object("cntp_wip_loss_recovery_sample", perf::cntp_wip_loss_recovery_sample_bpf_object(), counts);
-    compare_object("warden_socket_lifecycle", perf::warden_socket_lifecycle_bpf_object(), counts);
-    compare_object("canopy_gossip_xdp_tx", perf::canopy_gossip_xdp_tx_bpf_object(), counts);
-    compare_object("canopy_peer_liveness_probe", perf::canopy_peer_liveness_probe_bpf_object(), counts);
-    compare_object("canopy_gossip_fanout_sample", perf::canopy_gossip_fanout_sample_bpf_object(), counts);
-    compare_object("topology_xdp_rx_timestamp_probe", perf::topology_xdp_rx_timestamp_probe_bpf_object(), counts);
-    compare_object("topology_napi_pressure_probe", perf::topology_napi_pressure_probe_bpf_object(), counts);
-    compare_object("topology_qdisc_backlog_probe", perf::topology_qdisc_backlog_probe_bpf_object(), counts);
-    compare_object("topology_lldp_rx_sample", perf::topology_lldp_rx_sample_bpf_object(), counts);
-    compare_object("observe_tcp_flow_sample", perf::observe_tcp_flow_sample_bpf_object(), counts);
-    compare_object("observe_packet_loss_sample", perf::observe_packet_loss_sample_bpf_object(), counts);
-    compare_object("observe_ecn_sample", perf::observe_ecn_sample_bpf_object(), counts);
-    compare_object("cog_nic_cog_probe", perf::cog_nic_cog_probe_bpf_object(), counts);
-    compare_object("cog_offload_cap_probe", perf::cog_offload_cap_probe_bpf_object(), counts);
+    ::crucible::test::for_each_stub_object(
+        [&counts](::fixy::TextView name, perf::ForeignBytes bytes) noexcept { compare_object(name, bytes, counts); });
     CRUCIBLE_TEST_ASSERT(kTest, counts.flow_key >= 1);
     CRUCIBLE_TEST_ASSERT(kTest, counts.flow_class >= 1);
     CRUCIBLE_TEST_ASSERT(kTest, counts.event >= 1);
