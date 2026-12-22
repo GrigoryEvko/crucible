@@ -89,6 +89,16 @@ crucible_script_test(NAME memory_store_fences
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_store_fences.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 set_tests_properties(memory_store_fences PROPERTIES SKIP_RETURN_CODE 77)
 
+# The undefined flags of the base libraries.  The manuals leave some flags
+# undefined after some instructions, such as the sign flag after a multiply,
+# so a branch on such a flag can differ between two processors.  The check
+# reads each object of the base libraries at the level of the build, and it
+# refuses a read of such a flag.  The walk works inside one function only
+# (test/shape/check_undefined_flags.py).  The check assembles the control
+# undefined_flags.s in the same run, and it must find each planted read there.
+crucible_script_test(NAME undefined_flags
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_undefined_flags.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
 # The inline string instructions of a build with a sanitizer.  A memcpy or a
 # memset that GCC expands into rep movs or rep stos has no check of
 # ThreadSanitizer and no check of the memory symbols, so no object of such a

@@ -70,7 +70,7 @@ test/foundation/ | width-cut | 527 | - | the tests build bit patterns, all-ones 
 test/fuzz/boundary/ | sign-change | 3 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | sign-change | 4 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/boundary/harnesses/ | width-cut | 9 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/fuzz/property/ | sign-change | 11 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/fuzz/property/ | sign-change | 9 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fuzz/property/ | width-cut | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/layer/checks/crucible/ | sign-change | 1 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/layer/checks/crucible/ | width-cut | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
