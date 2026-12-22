@@ -76,6 +76,7 @@ SUBCOMMANDS = {
     "install": ("assay.setup.install", "install each pinned tool, or print the program of one: setup install [TOOL]..."),
     "check": ("assay.setup.pins", "make sure that each installed tool and the cmake of a build agree with the pins"),
     "gcc": ("assay.setup.gcc", "build the patched GCC from the pinned commit: setup gcc PREFIX [JOBS]"),
+    "sail-x86": ("assay.setup.sail_x86", "build the model of x86-64 for test/order_proof: setup sail-x86 PREFIX [JOBS]"),
     "list": ("assay.setup.listing", "print the pin table of utils/pins.txt"),
 }
 

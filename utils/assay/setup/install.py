@@ -106,6 +106,10 @@ Tools
     sleef        The source of SLEEF (the pin sleef): the vector math library
                  that the reference rows of bench_fp_elementary measure.
                  --print-bin prints the top directory of the source.
+    sail         The release of the Sail compiler with its own z3 and its C
+                 runtime (the pin sail), which `setup sail-x86` runs to
+                 generate the model of x86-64 (assay.setup.sail_x86).
+                 --print-bin prints the bin directory.
     aflplusplus  The AFL++ tools of the nightly fuzz campaigns (the pin
                  aflplusplus), built from their source for the patched GCC
                  (the built tool).  --print-bin prints the bin directory,
@@ -966,6 +970,29 @@ def verify_source(files: tuple[str, ...], directory: Path, pin: pin_table.Pin, t
         raise InstallError(f"{directory} holds no {', '.join(missing)}.", NOT_PINNED)
 
 
+# The Sail compiler.
+
+# The files of the release that `setup sail-x86` reads.
+SAIL_FILES = ("bin/z3", "share/sail/lib/prelude.sail", "share/sail/lib/sail.h", "LICENSE", "THIRD_PARTY_FILES.md")
+
+
+def verify_sail(directory: Path, pin: pin_table.Pin, table: Pins) -> None:
+    """Make sure that a directory holds the files of SAIL_FILES, and that its Sail compiler gives the pinned version.
+
+    The compiler gives `Sail VERSION (BRANCH @ COMMIT)`.
+
+    Raises:
+        InstallError: If a file is missing, or the compiler gives a different version
+    """
+    verify_source(SAIL_FILES, directory, pin, table)
+    program = directory / "bin" / "sail"
+    if not is_executable(program):
+        raise InstallError(f"{program} is missing or not executable.", NOT_PINNED)
+    status, output = run_program([str(program), "--version"])
+    if status != 0 or not output.startswith(f"Sail {pin.version} ("):
+        raise InstallError(f"{program} gives {output.strip()!r}, the pin says Sail {pin.version}.", NOT_PINNED)
+
+
 # The built tool of the fuzz campaigns (the built tool).
 
 # The programs of the AFL++ install that `loop fuzz` runs, and the plugin of the GCC mode.
@@ -1161,6 +1188,9 @@ TOOLS: dict[str, Tool] = {
     "mpmath": Tool(
         "mpmath", "mpmath", "mpmath-", {"": "any"}, verify_mpmath, pip_unpack, functools.partial(pip_stamp, ()),
         functools.partial(pip_stamp_matches, ()), lambda directory: directory / SITE, False),
+    "sail": Tool(
+        "sail", "sail", "sail-", {"linux-x86_64": "x86_64"}, verify_sail, unpack_source, version_stamp,
+        version_stamp_matches, lambda directory: directory / "bin", False),
     "aflplusplus": Tool(
         "aflplusplus", "aflplusplus", "aflplusplus-", {"": "build"}, verify_afl, afl_build, afl_stamp,
         afl_stamp_matches, lambda directory: directory / "bin", False, identity=compiler_identity),

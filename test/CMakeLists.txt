@@ -623,8 +623,10 @@ crucible_script_test(NAME assay_setup_test_pins
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_pins)
 crucible_script_test(NAME assay_setup_test_install
   COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_install)
+crucible_script_test(NAME assay_setup_test_sail_x86
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.setup.test_sail_x86)
 set_tests_properties(cmake_pin_configure_self_test assay_core_test_pins assay_setup_test_pins
-  assay_setup_test_install PROPERTIES LABELS "ci_guard")
+  assay_setup_test_install assay_setup_test_sail_x86 PROPERTIES LABELS "ci_guard")
 set_tests_properties(assay_setup_test_pins PROPERTIES
   ENVIRONMENT "ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_CTEST=${CMAKE_CTEST_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
 

@@ -21,6 +21,9 @@ Rows of the table (the rule tool-pins of utils/registry.txt)
                         git source on GitHub or an archive
       cross-package     the pins of assay.setup.gcc.CROSS_PINS: the row is an
                         archive with a source and a sha256 field
+      model             sail-x86 (assay.setup.sail_x86): when the prefix of the
+                        library of the model exists, its manifest gives the
+                        pins sail-x86, sail and gmp and the bytes of each file
     A row with no holder is an error, and a new pin then gets a check before
     it lands.  Only the row of this host gets the check of its holder.  The
     rows of cmake give one version for each platform.  The check of a build
@@ -370,6 +373,7 @@ class Holder(enum.StrEnum):
     ORACLE_TOOLCHAIN = "oracle-toolchain"
     ORACLE_SOURCE = "oracle-source"
     CROSS_PACKAGE = "cross-package"
+    MODEL = "model"
 
 
 # The pin of the minimum version of Python, which each master holds (assay.core.pins).
@@ -389,7 +393,7 @@ def tool_of(name: str) -> str | None:
 def holder(name: str) -> Holder | None:
     """Return the holder of the rows of a pin name, or None for a pin that no check holds (the rows of the table)."""
     from assay.oracle import sources
-    from assay.setup import gcc, oracle
+    from assay.setup import gcc, oracle, sail_x86
 
     if name == PIN_NAME:
         return Holder.BUILD
@@ -405,6 +409,8 @@ def holder(name: str) -> Holder | None:
         return Holder.ORACLE_SOURCE
     if name in gcc.CROSS_PINS:
         return Holder.CROSS_PACKAGE
+    if name == sail_x86.PIN_NAME:
+        return Holder.MODEL
     return None
 
 
@@ -517,6 +523,20 @@ def cross_package_findings(pin: pin_table.Pin) -> list[check_report.Finding]:
                                             f"--target` unpacks only an archive with a source and a sha256 field")]
 
 
+def model_findings(pin: pin_table.Pin, table: tuple[pin_table.Pin, ...]) -> list[check_report.Finding]:
+    """Check that the library of the model of x86-64 meets its pins, when its prefix exists (assay.setup.sail_x86)."""
+    from assay.setup import sail_x86
+
+    try:
+        pins = sail_x86.read_pins(table)
+        prefix = sail_x86.default_prefix(pins)
+        if prefix.exists():
+            sail_x86.verify(prefix, pins)
+    except sail_x86.ModelError as problem:
+        return [row_error(pin, "model", f"{problem}.  Run `{sail_x86.COMMAND} PREFIX`")]
+    return []
+
+
 def check_table(request: TableCheck) -> list[check_report.Finding]:
     """Hold each row of the pin table to its holder (the rows of the table), and give each error.
 
@@ -561,6 +581,8 @@ def check_table(request: TableCheck) -> list[check_report.Finding]:
             findings += oracle_source_findings(pin)
         elif kind == Holder.CROSS_PACKAGE:
             findings += cross_package_findings(pin)
+        elif kind == Holder.MODEL:
+            findings += model_findings(pin, table)
     if request.build_dir is not None:
         try:
             findings += build_findings(read_pin(table), request.build_dir, request.proc_root, request.pid)

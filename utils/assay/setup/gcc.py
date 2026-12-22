@@ -350,19 +350,27 @@ def has_marker(path: Path, text: str) -> bool:
         return False
 
 
-def prepare_source(source: Path, pin: pin_table.Pin, applied: list[Path], environment: Mapping[str, str]) -> None:
+def prepare_source(source: Path, pin: pin_table.Pin, applied: list[Path], environment: Mapping[str, str],
+                   command: str = "setup gcc") -> None:
     """Make the source tree hold the commit of the pin with each patch, unless its marker says that it holds them.
+
+    Args:
+        source: The directory of the source tree
+        pin: The pin with the repository and the commit
+        applied: The patches, in the sequence of their application
+        environment: The environment of the steps
+        command: The name of the command at the start of each printed line
 
     Raises:
         BuildError: If the download, the extract or a patch fails
     """
     key = source_key(pin, applied)
     if has_marker(source / SOURCE_MARKER, key):
-        check_report.write_line(f"setup gcc: {source} holds {pin.commit} and the patches")
+        check_report.write_line(f"{command}: {source} holds {pin.commit}" + (" and the patches" if applied else ""))
         return
     shutil.rmtree(source, ignore_errors=True)
     source.mkdir(parents=True)
-    check_report.write_line(f"setup gcc: download {pin.source} at {pin.commit}")
+    check_report.write_line(f"{command}: download {pin.source} at {pin.commit}")
     try:
         git.init(source)
         git.run(source, "fetch", "-q", "--depth", "1", pin.source, pin.commit, extra={"LC_ALL": "C"})
@@ -373,7 +381,7 @@ def prepare_source(source: Path, pin: pin_table.Pin, applied: list[Path], enviro
         raise BuildError(f"the download is not commit {pin.commit}")
     extract(source, dict(environment))
     for patch in applied:
-        check_report.write_line(f"setup gcc: apply {patch.name}")
+        check_report.write_line(f"{command}: apply {patch.name}")
         try:
             git.run(source, "apply", str(patch), extra={"LC_ALL": "C"})
         except git.GitError as error:
