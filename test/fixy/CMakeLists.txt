@@ -9047,6 +9047,14 @@ fixy_neg_compile_test(neg_owned_mmap_private_map_of_sealed_memory
   "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "
   "required for the satisfaction of .SealedMapIsShared<Kind, Share>.")
 
+# A BPF map has only shared maps, and its map in memory needs the right map.
+fixy_neg_compile_test(neg_owned_mmap_private_map_of_a_bpf_map
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Private, "
+  "required for the satisfaction of .BpfMapIsShared<Kind, Share>.")
+fixy_neg_compile_test(neg_owned_mmap_bpf_map_without_the_right
+  "no matching function for call to .fixy::OwnedMmap<\\{anonymous\\}::Region, fixy::mmap::prot::ReadOnly, fixy::mmap::share::Shared, "
+  "\\[with Held = fixy::os::RightSet::read; Needed = fixy::os::RightSet::map\\]. evaluated to .false.")
+
 # The PROT_* word of a tag is a row of a closed table, so no class of a
 # caller brings bits of its own, and a specialization of a variable
 # template of protection words names nothing.

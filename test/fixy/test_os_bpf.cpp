@@ -14,17 +14,22 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/os/Bpf.h>
+#include <fixy/os/Mmap.h>
+#include <fixy/os/OwnedMmap.h>
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
+#include <foundation/Linear.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/FlagAdmitted.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/permissions/Permission.h>
 
 #include <linux/bpf.h>
 #include <linux/perf_event.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #include "../perf_capabilities.h"
@@ -498,6 +503,49 @@ void test_programs_with_maps() {
     ::fixy::check::pass(kTest, "  test_programs_with_maps: PASSED\n");
 }
 
+// The tag of the mapping of the array below.
+struct MappedArrayTag final {
+    using permission_row = eff::Row<>;
+};
+
+// An array with the flag mappable maps read-only and shared, and the mapping
+// shows a write of its map.  A range past its end is refused, and so is an array
+// with no such flag.
+void test_maps_an_array_in_memory() {
+    IoBlockCtx const ctx{eff::testing::test()};
+    constexpr std::uint32_t kEntries = 512;
+    constexpr core::ByteCount kPage{4096};
+    static_assert(kEntries * sizeof(std::uint64_t) == kPage.raw());
+    // The kernel rounds the bytes of an array up to whole pages, of 64 KiB at
+    // most.
+    constexpr core::ByteCount kPastTheEnd{std::size_t{1} << 20U};
+    bpf::MapShape const mappable{.type = bpf::MapType::array,
+                                 .entries = bpf::EntryCount{kEntries},
+                                 .flags = bpf::MapFlags::mappable,
+                                 .name = "door_mapped"};
+    bpf::MapShape const plain{.type = bpf::MapType::array, .entries = bpf::EntryCount{kEntries}, .name = "door_plain"};
+    auto const map =
+        bpf::mint_bpf_map<std::uint32_t, std::uint64_t>(ctx, mappable).expect("a mappable array").consume();
+    auto const other = bpf::mint_bpf_map<std::uint32_t, std::uint64_t>(ctx, plain).expect("a plain array").consume();
+
+    auto owner = foundation::permissions::mint_permission_root<MappedArrayTag>();
+    using Brand = std::remove_cvref_t<decltype(owner)>::brand_type;
+    using Mapping = ::fixy::OwnedMmap<MappedArrayTag, ::fixy::mmap::prot::ReadOnly, ::fixy::mmap::share::Shared, Brand>;
+    constexpr ::fixy::fs::FileOffset kStart{0};
+    CRUCIBLE_TEST_ASSERT(kTest, Mapping::mint_region(ctx, owner, map.ref(), kPastTheEnd, kStart).is_err());
+    CRUCIBLE_TEST_ASSERT(kTest, Mapping::mint_region(ctx, owner, other.ref(), kPage, kStart).is_err());
+    {
+        Mapping const mapping =
+            Mapping::mint_region(ctx, owner, map.ref(), kPage, kStart).expect("the map of the array");
+        CRUCIBLE_TEST_ASSERT(kTest, bpf::update_bpf_map(ctx, map.ref(), std::uint32_t{3}, std::uint64_t{77}).is_ok());
+        auto const words = mapping.view_at<std::uint64_t const, 4>(0).expect("the first words");
+        CRUCIBLE_TEST_ASSERT(kTest, words.load_acquire(core::index<3>()) == 77);
+        CRUCIBLE_TEST_ASSERT(kTest, words.load_acquire(core::index<2>()) == 0);
+    }
+    foundation::linear::drop(std::move(owner));
+    ::fixy::check::pass(kTest, "  test_maps_an_array_in_memory: PASSED\n");
+}
+
 // The program of a load of the address of a counter into r1, which adds one to
 // the counter and gives zero.
 using CountingProgram = core::FixedArray<bpf::Instruction, 6>;
@@ -615,6 +663,7 @@ int main() {
     test_typed_maps();
     test_programs();
     test_programs_with_maps();
+    test_maps_an_array_in_memory();
     test_attaches_to_an_event();
     ::fixy::check::pass(kTest, "test_os_bpf: all PASSED\n");
     return 0;

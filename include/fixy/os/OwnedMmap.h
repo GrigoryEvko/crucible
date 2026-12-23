@@ -40,11 +40,12 @@
 //   the Handle of the file, which holds the right map, and also read and
 //   write for a shared map that writes (file_map_rights).  The open mode of
 //   the file gives those rights, so a map of a file that the open cannot
-//   read does not compile.  map_foreign_region maps a descriptor that a C
-//   library opened, such as the map of a BPF object.  It takes the
-//   ForeignDescriptor of the int of the C library and refuses a negative one
-//   with ebadf.  Each call of the product code is inside an opt-out region of
-//   the class ABI (the ABI descriptor of fixy/os/Handle.h).
+//   read does not compile.  A region of a BPF array takes the borrow of its
+//   handle in the same way (fixy/os/Bpf.h).  map_foreign_region maps a
+//   descriptor that a C library opened.  It takes the ForeignDescriptor of the
+//   int of the C library and refuses a negative one with ebadf.  Each call of
+//   the product code is inside an opt-out region of the class ABI (the ABI
+//   descriptor of fixy/os/Handle.h).
 //
 // End of a shared file
 //   A read or a write of a shared map past the end of its file ends the
@@ -503,11 +504,27 @@ template <typename Kind>
 concept FrozenFileKind =
     std::same_as<Kind, ::fixy::os::kind::VerityFile> || std::same_as<Kind, ::fixy::os::kind::ImmutableMemory>;
 
+// A map of the BPF subsystem, of any key and value (fixy/os/Bpf.h).  Only an
+// array of the flag mappable has a map in memory, and its size never changes.
+// The kernel refuses with einval a range that is not inside the array, so no
+// access of the map faults.
+template <typename Kind>
+inline constexpr bool is_bpf_map_kind = false;
+template <typename Key, typename Value>
+inline constexpr bool is_bpf_map_kind<::fixy::os::kind::BpfMap<Key, Value>> = true;
+template <typename Kind>
+concept BpfMapKind = is_bpf_map_kind<Kind>;
+
 // A kind of handle that a map of a file takes: a regular file, sealed memory,
-// or a frozen kind.
+// a frozen kind, or a BPF map.
 template <typename Kind>
 concept MappedFileKind = std::same_as<Kind, ::fixy::os::kind::File>
-                      || std::same_as<Kind, ::fixy::os::kind::SealedMemory> || FrozenFileKind<Kind>;
+                      || std::same_as<Kind, ::fixy::os::kind::SealedMemory> || FrozenFileKind<Kind> || BpfMapKind<Kind>;
+
+// A BPF map has only shared maps: its programs write the same pages, and the
+// kernel refuses a private one.
+template <typename Kind, typename Share>
+concept BpfMapIsShared = !BpfMapKind<Kind> || std::is_same_v<Share, share::Shared>;
 
 // A frozen kind has only frozen maps, which only read, and the share Frozen
 // takes only a frozen kind.  So the share of a map states the fact of its
@@ -547,9 +564,9 @@ concept PrivateForeignMapIsLicensed =
 template <typename Ctx, typename Prot, typename Share, typename Kind, ::fixy::os::RightSet Held, typename... Modifiers>
 concept CtxFitsFileRegionMint =
     CtxFitsRegionMint<Ctx, Prot, Share, Modifiers...> && !std::is_same_v<Share, share::Anonymous>
-    && MappedFileKind<Kind> && SealedMapIsShared<Kind, Share> && SharedFileMapIsLicensed<Kind, Share, Modifiers...>
-    && PrivateFileMapIsLicensed<Kind, Share, Modifiers...> && FrozenMapIsProven<Kind, Prot, Share>
-    && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>
+    && MappedFileKind<Kind> && SealedMapIsShared<Kind, Share> && BpfMapIsShared<Kind, Share>
+    && SharedFileMapIsLicensed<Kind, Share, Modifiers...> && PrivateFileMapIsLicensed<Kind, Share, Modifiers...>
+    && FrozenMapIsProven<Kind, Prot, Share> && ::fixy::os::HoldsRights<Held, file_map_rights<Prot, Share>()>
     && ((!std::same_as<Kind, ::fixy::os::kind::SealedMemory> && !FrozenFileKind<Kind>)
         || ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::fstat, Ctx>);
 

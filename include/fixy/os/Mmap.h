@@ -424,14 +424,15 @@ concept CtxFitsAnonMmapMint = CtxFitsMmapMint<Ctx, Atoms...> && detail::pack_has
 
 // The gate of the map of a file through a handle of the kind Kind with the
 // rights Held: the gate of the pack, no anonymous share, the two rules of the
-// end of a shared file, the rule of the private map of a file, and the rights
-// that file_map_rights of fixy/os/OwnedMmap.h names.  The last clause is the
-// gate of the region door, and the three clauses before it name the rule of a
-// refusal.
+// end of a shared file, the rule of a BPF map, the rule of the private map of a
+// file, and the rights that file_map_rights of fixy/os/OwnedMmap.h names.  The
+// last clause is the gate of the region door, and the clauses before it name the
+// rule of a refusal.
 template <typename Ctx, typename Kind, ::fixy::os::RightSet Held, typename... Atoms>
 concept CtxFitsFileMmapMint =
     CtxFitsMmapMint<Ctx, Atoms...> && !detail::pack_has_anonymous_v<Atoms...> && MappedFileKind<Kind>
     && SealedMapIsShared<Kind, detail::primary_share_of_t<Atoms...>>
+    && BpfMapIsShared<Kind, detail::primary_share_of_t<Atoms...>>
     && SharedFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
     && PrivateFileMapIsLicensed<Kind, detail::primary_share_of_t<Atoms...>, std::remove_cvref_t<Atoms>...>
     && FrozenMapIsProven<Kind, detail::prot_of_t<Atoms...>, detail::primary_share_of_t<Atoms...>>
