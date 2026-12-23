@@ -6827,6 +6827,10 @@ foundation_neg_compile_test(neg_core_bit_set_walk_outside_frame
 foundation_neg_compile_test(neg_core_bit_cursor_copied_out_of_frame
   "use of deleted function .foundation::core::BitCursor<Member, Word>::BitCursor\\(const foundation::core::BitCursor<Member, Word>&\\)"
   "a cursor borrows the words of its set: a copy could outlive the set")
+# A change of the set in the body of its walk would drop or add later keys.
+foundation_neg_compile_test(neg_core_bit_set_keys_clears_the_set
+  "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
+  "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_fixed_array_partial_list
   "no matching function for call to .foundation::core::FixedArray<int, 3>::FixedArray\\(<brace-enclosed initializer list>\\)."
   "ArrayStorage\\(foundation::core::detail::ArrayParameter<T, Positions>\\.\\.\\.\\) requires  N <= foundation::core::detail::max_listed_array_count && \\(is_nothrow_move_constructible_v<T>\\) \\[with T = int; long unsigned int N = 3; long unsigned int \\.\\.\\.Positions = \\{0, 1, 2\\}\\]."

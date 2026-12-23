@@ -411,7 +411,8 @@ struct BitCursorEnd final {};
 // the count of the words and the bits are zero.  Only the walk of a set
 // (BitKeys) builds a cursor, and a cursor borrows the words of its set.  A
 // cursor does not copy and does not move, so it lives only in the frame door
-// with_keys of its set, and each key that it makes is a key of the live set.
+// with_keys of its set.  That door refuses a body that reaches a writer of the
+// set, so each key that a cursor makes is a key of the set.
 // A read or a step at the end ends the process in each build.
 template <class Member, class Word>
 class BitCursor final {
@@ -723,17 +724,24 @@ public:
     // of the set for the time of the call, as in
     // `set.with_keys([&](auto const& keys) noexcept { for (Key key : keys) { ... } })`,
     // and the door gives the result of body, which holds no borrow.  The walk
-    // and its cursors do not copy and do not move, so each key that a cursor
-    // makes is a key of the live set.  Complexity of a full walk:
-    // O(N / W + size()).
+    // and its cursors do not copy and do not move, so no cursor outlives the
+    // set.  A cursor holds the bits of one word and reads each later word from
+    // the set, so a change of the set in body would drop or add later keys.  The
+    // door calls body through the arm door call_arm of
+    // foundation/core/DoorGates.h, so a body that reaches a writer of a set of
+    // this class does not compile.  The walk then gives each key that the set
+    // held at the start of the call, and no other key.  The gate reads the
+    // captures of body, so it does not see a set with static storage.
+    // Complexity of a full walk: O(N / W + size()).
     template <class Body>
         requires ::foundation::linear::LentCall<Body, BitKeys<Key, Word> const&>
               && HoldsNoBorrow<::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>>
               && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
-    constexpr ::foundation::linear::lent_result_t<Body, BitKeys<Key, Word> const&>
-    with_keys(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, BitKeys<Key, Word> const&>) {
+    [[= ::foundation::linear::borrow_match{}]] constexpr ::foundation::linear::lent_result_t<Body,
+                                                                                             BitKeys<Key, Word> const&>
+        with_keys(Body&& body) const& noexcept(::foundation::linear::LentNothrowCall<Body, BitKeys<Key, Word> const&>) {
         BitKeys<Key, Word> const keys{words_.view()};
-        return ::foundation::linear::call_lent(static_cast<Body&&>(body), keys);
+        return ::foundation::core::call_arm(*this, static_cast<Body&&>(body), keys);
     }
     // A body that holds a linear value by value binds to this overload, so
     // the refusal gives its reason (HoldsNoLinearValue of foundation/Linear.h).

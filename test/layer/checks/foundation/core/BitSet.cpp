@@ -197,31 +197,33 @@ template <class Set>
 concept LendsCursorOut =
     requires(Set const& set) { set.with_keys([](auto const & keys) noexcept { return keys.begin(); }); };
 static_assert(!LendsCursorOut<BitSet<64>> && !LendsCursorOut<HeapBitSet<SlotTag>>);
-// The door with_keys of a heap set that takes a body states borrow_match{}, and
-// it calls the body through the arm gate call_arm, so a body that reaches a
-// writer of the set while the walk reads its heap block does not compile.  The
-// check counts the specializations for a body that reads
-// the keys: the door gives one with the mark, and the refusal of a temporary set
-// gives one with no mark.
+// The door with_keys of each set that takes a body states borrow_match{}, and it
+// calls the body through the arm gate call_arm, so a body that reaches a writer
+// of the set while the walk reads its words does not compile.  The check counts
+// the specializations for a body that reads the keys: the door gives one with
+// the mark, and the refusal of a temporary set gives one with no mark.
+template <class Keys>
 struct ReadsKeys {
-    int operator()(BitKeys<BitId<SlotTag>, std::uint64_t> const&) const noexcept { return 0; }
+    int operator()(Keys const&) const noexcept { return 0; }
 };
-consteval int marked_heap_walks() {
+template <class Set, class Keys>
+consteval int marked_walks() {
     int marked = 0;
     auto const count_walk = [&marked](std::meta::info member) {
         if (!::foundation::reflect::has_identifier_named(member, "with_keys")
-            || !std::meta::is_function_template(member) || !std::meta::can_substitute(member, {^^ReadsKeys})) {
+            || !std::meta::is_function_template(member) || !std::meta::can_substitute(member, {^^ReadsKeys<Keys>})) {
             return false;
         }
-        std::meta::info const walk = std::meta::substitute(member, {^^ReadsKeys});
+        std::meta::info const walk = std::meta::substitute(member, {^^ReadsKeys<Keys>});
         marked += ::foundation::reflect::carries_annotation(walk, ^^::foundation::linear::borrow_match) ? 1 : 0;
         return false;
     };
-    static_cast<void>(::foundation::reflect::find_member(^^HeapBitSet<SlotTag>,
-                                                         std::meta::access_context::unprivileged(), count_walk));
+    static_cast<void>(::foundation::reflect::find_member(^^Set, std::meta::access_context::unprivileged(), count_walk));
     return marked;
 }
-static_assert(marked_heap_walks() == 1);
+static_assert(marked_walks<HeapBitSet<SlotTag>, BitKeys<BitId<SlotTag>, std::uint64_t>>() == 1);
+static_assert(marked_walks<BitSet<256>, BitKeys<Index<256>, std::uint64_t>>() == 1);
+static_assert(marked_walks<BitSet<5, ScalarSlot>, BitKeys<ScalarSlot, std::uint8_t>>() == 1);
 
 // The word of a set of at most 64 positions is its storage word, and a set
 // past 64 positions has no word.
