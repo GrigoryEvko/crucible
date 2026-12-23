@@ -32,6 +32,7 @@
 #include <foundation/Platform.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Ref.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -40,7 +41,6 @@
 #include <new>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace fixy {
 
@@ -391,7 +391,7 @@ template <class = void>
     // Secret.h's policy-roster walk uses unchecked() for the same
     // reason.
     constexpr access_context ctx = access_context::unchecked();
-    std::vector<info> seen;
+    ::foundation::reflect::ConstevalList<info> seen;
     bool found = false;
     const auto visit = [&](info held) {
         info type = sv_bare_(held);
@@ -401,14 +401,7 @@ template <class = void>
             return;
         }
         if (!is_class_type(type) && !is_union_type(type)) return;
-        // An index loop over the data, because the constant evaluator
-        // runs a loop through vector iterators about four times slower.
-        const info* const known = seen.data();
-        const std::size_t known_count = seen.size();
-        for (std::size_t index = 0; index < known_count; ++index) {
-            if (known[index] == type) return;
-        }
-        seen.push_back(type);
+        if (!seen.contains(type)) seen.push(type);
     };
     visit(root);
     for (std::size_t next = 0; next < seen.size() && !found; ++next) {

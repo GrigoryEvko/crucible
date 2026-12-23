@@ -12,14 +12,13 @@
 
 #include <fixy/Predicates.h>
 #include <foundation/diag/FailClosed.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ReflectionList.h>
 
-#include <array>
 #include <cstddef>
 #include <meta>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace fixy {
 
@@ -377,7 +376,13 @@ inline constexpr ::foundation::fail_closed::seal sealed{.members = 20};
 // closure can stand on.
 struct step_view {
     bool admits = false;
-    std::vector<std::meta::info> successors;
+    ::foundation::reflect::ConstevalList<std::meta::info> successors{};
+};
+
+// The members of a namespace, in a plain array of their count.
+template <std::size_t Count>
+struct member_row final {
+    std::meta::info items[Count]{};
 };
 
 // The steps from node, read in one walk of the namespace as it stands
@@ -390,21 +395,18 @@ struct step_view {
 // skipped here, and the edge walk below refuses it.  Complexity:
 // O(members of admitted_implications) rule calls.
 //
-// The members are in a std::array of their count.  The function is not a
+// The members are in a plain array of their count.  The function is not a
 // template, so std::define_static_array would be instantiated in each
 // includer, at a cost of about 68 M instructions.
 [[nodiscard]] consteval step_view steps_from(std::meta::info node, std::meta::info conclusion) {
     static constexpr auto members = [] consteval {
-        const std::vector<std::meta::info> found =
-            std::meta::members_of(^^admitted_implications, std::meta::access_context::unchecked());
-        std::array<std::meta::info,
-                   std::meta::members_of(^^admitted_implications, std::meta::access_context::unchecked()).size()>
-            items{};
-        const std::meta::info* const source = found.data();
-        std::meta::info* const target = items.data();
-        for (std::size_t index = 0; index < items.size(); ++index)
-            target[index] = source[index];
-        return items;
+        member_row<std::meta::members_of(^^admitted_implications, std::meta::access_context::unchecked()).size()>
+            found{};
+        std::size_t place = 0;
+        for (std::meta::info const member :
+             std::meta::members_of(^^admitted_implications, std::meta::access_context::unchecked()))
+            found.items[place++] = member;
+        return found;
     }();
     step_view view{};
     const bool node_has_base = has_base_class(node);
@@ -412,12 +414,12 @@ struct step_view {
     // -Wshadow fires on the expansion-statement induction variable.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
-    template for (constexpr std::meta::info m : members) {
+    template for (constexpr std::meta::info m : members.items) {
         if constexpr (::foundation::fail_closed::is_edge(m)) {
             constexpr ::foundation::fail_closed::edge_ends ends = ::foundation::fail_closed::ends_of(m);
             if (ends.from == node) {
                 view.admits = view.admits || ends.to == conclusion;
-                view.successors.push_back(ends.to);
+                view.successors.push(ends.to);
             }
         } else if constexpr (is_narrowing_edge(m)) {
             constexpr ::foundation::fail_closed::edge_ends ends = narrowing_ends_of(m);
@@ -428,7 +430,7 @@ struct step_view {
                 view.admits = view.admits || verdict.admits;
                 const std::meta::info next = verdict.successor;
                 if (next != std::meta::info{} && !has_base_class(next) && [:m:](node, next).admits) {
-                    view.successors.push_back(next);
+                    view.successors.push(next);
                 }
             }
         }
@@ -451,21 +453,18 @@ void implication_cycle_between_two_names_for_one_predicate() noexcept;
 // Complexity: O(V²) comparisons and V walks of the namespace for V
 // reached predicates.
 [[nodiscard]] consteval bool implies_closed(std::meta::info premise, std::meta::info conclusion) {
-    std::vector<std::meta::info> reached{premise};
+    ::foundation::reflect::ConstevalList<std::meta::info> reached;
+    reached.push(premise);
     for (std::size_t cursor = 0; cursor < reached.size(); ++cursor) {
         const std::meta::info node = reached[cursor];
         const step_view view = steps_from(node, conclusion);
         if (view.admits) return true;
-        for (std::size_t step = 0; step < view.successors.size(); ++step) {
-            const std::meta::info next = view.successors[step];
+        for (const std::meta::info next : view.successors) {
             if (next == node) continue;
             if (next == premise) implication_cycle_between_two_names_for_one_predicate();
-            bool is_reached = false;
-            for (std::size_t seen = 0; seen < reached.size(); ++seen)
-                is_reached = is_reached || reached[seen] == next;
-            if (is_reached) continue;
+            if (reached.contains(next)) continue;
             if (reached.size() == closure_node_limit) return false;
-            reached.push_back(next);
+            reached.push(next);
         }
     }
     return false;
@@ -507,13 +506,13 @@ namespace detail::refined_edge_walk {
 // admits a value its target rejects fails here, and so does a
 // reflexive edge, which the relation deliberately never states.
 
-inline constexpr std::array<int, 9> signed_samples{-3, -1, 0, 1, 2, 3, 8, 42, 1024};
-inline constexpr std::array<unsigned, 7> unsigned_samples{0u, 1u, 2u, 3u, 8u, 1024u, 4294967295u};
+inline constexpr int signed_samples[] = {-3, -1, 0, 1, 2, 3, 8, 42, 1024};
+inline constexpr unsigned unsigned_samples[] = {0u, 1u, 2u, 3u, 8u, 1024u, 4294967295u};
 
 // Every value that P admits, Q admits too.
-template <class P, class Q, class Sample>
-[[nodiscard]] consteval bool edge_sound_on(Sample const& samples) noexcept {
-    for (auto const& v : samples) {
+template <class P, class Q, class Sample, std::size_t Count>
+[[nodiscard]] consteval bool edge_sound_on(Sample const (&samples)[Count]) noexcept {
+    for (Sample const& v : samples) {
         if (P{}(v) && !Q{}(v)) return false;
     }
     return true;
@@ -533,7 +532,7 @@ template <class P, class Q>
         return edge_sound_on<P, Q>(signed_samples) && edge_sound_on<P, Q>(unsigned_samples);
     } else {
         int const some_object = 7;
-        std::array<int const*, 2> const pointer_samples{nullptr, &some_object};
+        int const* const pointer_samples[] = {nullptr, &some_object};
         return edge_sound_on<P, Q>(pointer_samples);
     }
 }

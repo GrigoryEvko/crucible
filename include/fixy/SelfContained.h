@@ -55,6 +55,7 @@
 
 #include <foundation/core/Array.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ReflectionList.h>
 
 // <optional> of C++26 gives the range concepts and the range access of
@@ -66,7 +67,6 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace fixy {
 
@@ -98,11 +98,11 @@ inline constexpr bool is_standard_container =
 
 // The type arguments of a class template specialization.  A value
 // argument, such as the capacity of an inplace_vector, is not state.
-[[nodiscard]] consteval std::vector<std::meta::info> type_arguments_of(std::meta::info type) {
-    std::vector<std::meta::info> types;
+[[nodiscard]] consteval ::foundation::reflect::ConstevalList<std::meta::info> type_arguments_of(std::meta::info type) {
+    ::foundation::reflect::ConstevalList<std::meta::info> types;
     if (!std::meta::has_template_arguments(type)) return types;
     for (std::meta::info const argument : std::meta::template_arguments_of(type)) {
-        if (std::meta::is_type(argument)) types.push_back(argument);
+        if (std::meta::is_type(argument)) types.push(argument);
     }
     return types;
 }
@@ -115,7 +115,8 @@ inline constexpr bool is_standard_container =
 // class types on the current path and the ones already read, so a type
 // that contains itself through a container ends its own walk.
 template <typename T>
-[[nodiscard]] consteval auto first_outside_reach(std::vector<std::meta::info>& visiting) -> std::meta::info {
+[[nodiscard]] consteval auto first_outside_reach(::foundation::reflect::ConstevalList<std::meta::info>& visiting)
+    -> std::meta::info {
     // The reflection of the type itself, not of the alias that names it
     // here, so two paths to one type compare equal.
     constexpr std::meta::info self = std::meta::dealias(^^T);
@@ -132,10 +133,8 @@ template <typename T>
         } else if constexpr (std::is_array_v<U>) {
             return first_outside_reach<std::remove_all_extents_t<U>>(visiting);
         } else if constexpr (std::is_class_v<U> || std::is_union_v<U>) {
-            for (std::meta::info const seen : visiting) {
-                if (seen == bare) return std::meta::info{};
-            }
-            visiting.push_back(bare);
+            if (visiting.contains(bare)) return std::meta::info{};
+            visiting.push(bare);
             if constexpr (is_standard_container<U>) {
                 if constexpr (std::ranges::borrowed_range<U> || writes_through_const<U>) {
                     return bare;
@@ -198,7 +197,7 @@ struct nothing_reaches_out {};
 // reflection.
 template <typename T>
 [[nodiscard]] consteval auto way_out_of() -> std::meta::info {
-    std::vector<std::meta::info> visiting;
+    ::foundation::reflect::ConstevalList<std::meta::info> visiting;
     std::meta::info const found = first_outside_reach<T>(visiting);
     return found == std::meta::info{} ? ^^nothing_reaches_out : found;
 }
