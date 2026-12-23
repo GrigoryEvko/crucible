@@ -30,8 +30,10 @@
 //   its origin with the key none and the count zero, and the origin keeps it
 //   (the return).  So a thread that only frees the blocks of another thread
 //   gets its envelopes back, and the envelopes of a process stay bounded by
-//   the posts in flight.  A heap with no spare drains its own inbox before
-//   it takes a fresh envelope of the table.  An envelope lives in
+//   the posts in flight and by the envelopes that wait for a refill (the
+//   waiting envelopes of foundation/alloc/HeapState.h).  A heap with no spare
+//   takes the returned envelopes of its inbox, and then it gives each waiting
+//   envelope home, before it takes a fresh one of the table.  An envelope lives in
 //   the envelope table of the root, so no block of a heap holds one, and a
 //   write after a free cannot change an envelope.
 //
@@ -216,8 +218,9 @@ struct alignas(64) Envelope final {
     // writes, so a lease of the envelope gives its Built back (the envelope
     // table).
     EnvelopeLink self{};
-    // The next spare envelope of the heap of a spare envelope, or none.
-    EnvelopeLink next_spare{};
+    // The next envelope of the list that holds this one, or none: the spare list
+    // of its heap, or the list of its class in the heap of its words.
+    EnvelopeLink next_listed{};
     // The addresses of the freed blocks.
     ::foundation::core::FixedArray<AddressWord, kEnvelopeBlocks.raw()> blocks{};
 };

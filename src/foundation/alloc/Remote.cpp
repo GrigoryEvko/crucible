@@ -1,7 +1,8 @@
 // The cold bodies of the remote free of a heap of the allocator of the base
 // (the remote free of foundation/alloc/HeapState.h): the post of an open
 // envelope, the open of a fresh one, the post of each open envelope of the
-// outbox, and the drain of the inbox.  The take of a fresh envelope and the
+// outbox, the sort of the inbox, and the words of the envelopes that a heap
+// took from it.  The take of a fresh envelope and the
 // address of the heap of an owner are doors of the root in
 // src/foundation/alloc/Root.cpp.  This file holds no variable.
 //
@@ -10,30 +11,37 @@
 //   owner: it writes the count, the key and the origin, and pushes the
 //   envelope with one exchange and one release store
 //   (foundation/core/IntrusiveMpscQueue.h).  Then it opens an envelope of
-//   the new key: a spare envelope of this heap, else a spare that the drain
-//   of its own inbox gives back, else a fresh one of the envelope table, and
-//   writes the block into it.
+//   the new key: a spare envelope of this heap, else a returned one of its
+//   own inbox, else a waiting one after its words went home, else a fresh one
+//   of the envelope table, and writes the block into it.
 //   An envelope of a class of the large runs posts at once, with its one
 //   block of 64 KiB or more.  A full envelope of such blocks would hold up to
 //   122 MiB back from its owner, and the cost of a post is small beside the
 //   use of such a block.
 //
-// Drain
-//   The owner takes each linked envelope of its inbox.  At a refill, the
-//   words of an envelope of the class of the refill go into the empty bin of
-//   that class, from its end down, and the bin gets the erased mark, because
-//   each word is a raw word of an ambient free.  Each other word goes back to
-//   its slab with the checks of each block, so a word that came to the wrong
-//   heap, a word inside a slot and a second release each end the process.
+// Sort
+//   The owner takes each linked envelope of its inbox at a refill and at a
+//   flush, and reads its first line.  The first envelope of the class of the
+//   refill fills the empty bin.  Each other envelope of a waiting class goes to
+//   the front of the list of its class (the waiting envelopes of
+//   foundation/alloc/HeapState.h), and the words of each envelope of a larger
+//   class go home.  The sort stops at a missing link and returns, so it never
+//   waits for a producer.  A refill whose list holds an envelope takes from the
+//   list and leaves the inbox for a later slow path.
+//
+// Words of an envelope
+//   The words that fill the empty bin of a refill go into it from its end down,
+//   and the bin gets the erased mark, because each word is a raw word of an
+//   ambient free.  A word that goes home goes back to its slab with the checks
+//   of each block, so a word that came to the wrong heap, a word inside a slot
+//   and a second release each end the process.
 //   The words of a full envelope lie on eight lines that the core of the
-//   producer wrote.  So the drain asks for each line of words before it reads
+//   producer wrote.  So the owner asks for each line of words before it reads
 //   the first word, and the lines come at the same time and not one by one.
-//   The drain stops at a missing link and returns, so it never waits for a
-//   producer.  An empty envelope becomes a spare of this heap while the heap
-//   holds fewer than kKeptEnvelopes spares.  Else it goes back to the inbox
-//   of its origin with the key none and no word, and the origin keeps it
-//   (the return of foundation/alloc/Envelope.h).  A returned envelope never
-//   goes back again.
+//   An empty envelope becomes a spare of this heap while the heap holds fewer
+//   than kKeptEnvelopes spares.  Else it goes back to the inbox of its origin
+//   with the key none and no word, and the origin keeps it (the return of
+//   foundation/alloc/Envelope.h).  A returned envelope never goes back again.
 
 #include <foundation/alloc/HeapState.h>
 
@@ -86,6 +94,16 @@ constexpr std::size_t kFirstLineWords = (64 - kEnvelopeHeaderBytes) / sizeof(Add
     return __builtin_bit_cast(std::uint64_t, &envelope.blocks);
 }
 
+// The words of an envelope that a heap took, with one prefetch for each line
+// after the first one that holds a word.  The first line came with the key.
+[[nodiscard]] AddressWord* fetch_words_of(Envelope const& envelope, std::size_t count) noexcept {
+    auto* const words = __builtin_bit_cast(AddressWord*, first_word_of(envelope));
+    for (std::size_t index = kFirstLineWords; index < count; index += kLineWords) {
+        core::prefetch<core::PrefetchAccess::read, 3>(words[index]);
+    }
+    return words;
+}
+
 }  // namespace
 
 namespace detail {
@@ -133,19 +151,47 @@ struct RemoteDoor {
         push_to(owner, static_cast<EnvelopeLease&&>(envelope));
     }
 
-    // A spare envelope of the heap, else a spare that a drain of its inbox
-    // gives back, else a fresh one of the envelope table.  Complexity: O(1)
-    // with a spare, else the drain of the inbox.
+    // A spare envelope of the heap, else a returned one of its inbox, else a
+    // waiting one after its words went home, else a fresh one of the envelope
+    // table.  Complexity: O(1) with a spare, else the sort of the inbox and the
+    // give-back of the waiting envelopes.
     [[nodiscard]] static EnvelopeBuilt take_spare(HeapState& heap) noexcept {
-        if (heap.spare_head_.link().is_none()) static_cast<void>(heap.drain_linked_inbox_(core::none));
+        if (heap.spare_head_.link().is_none()) static_cast<void>(heap.sort_linked_inbox_(core::none));
+        if (heap.spare_head_.link().is_none()) heap.give_back_all_waiting_();
         SpareHead const head = heap.spare_head_;
         core::Option<EnvelopeBuilt> top = head.link().built();
         if (top.is_none()) return claim_envelope_();
         EnvelopeBuilt const spare = std::move(top).expect("the test above found a spare");
-        heap.spare_head_ = head.moved_to(envelope_view_().at(spare)->next_spare);
+        heap.spare_head_ = head.moved_to(envelope_view_().at(spare)->next_listed);
         heap.spare_count_ = core::checked_sub(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("a heap counts each spare envelope that it holds");
         return spare;
+    }
+
+    // Takes the first envelope out of a list of waiting envelopes that is not
+    // empty, and gives its lease to the body.  The list was the one name of the
+    // envelope, so the take makes its lease.  Complexity: O(1) and the body.
+    template <class Body>
+    static void take_first(EnvelopeLink& front, Body const& body) noexcept {
+        Envelope& first = *envelope_view_().at(front.built().expect("the caller found an envelope in the list"));
+        front = first.next_listed;
+        EnvelopeLease lease = core::mint_node_lease<Envelope, &Envelope::link>(core::detail::NodeLeaseKey{}, first);
+        body(static_cast<EnvelopeLease&&>(lease));
+    }
+
+    // The words of the first envelope of a list that is not empty.
+    [[nodiscard]] static std::size_t words_of_first(EnvelopeLink front) noexcept {
+        return envelope_view_().at(front.built().expect("the caller found an envelope in the list"))->count.raw();
+    }
+
+    // The class of an envelope with words.  Each one is a host envelope of a
+    // class of the heap with at most kEnvelopeBlocks words, so its class indexes
+    // the tables of the classes and its count stays in its words.  Another key
+    // or count ends the process.
+    [[nodiscard]] static SizeClass checked_class_of(Envelope const& envelope) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key));
+        CRUCIBLE_FATAL_INVARIANT(envelope.count <= kEnvelopeBlocks);
+        return class_of_key(envelope.key).expect("the key of a host envelope names a class");
     }
 
     // Keeps the empty envelope as a spare of the heap.  The list of the spares
@@ -154,14 +200,14 @@ struct RemoteDoor {
         envelope->key = EnvelopeKey{};
         envelope->count = EnvelopeWords{std::uint16_t{0}};
         EnvelopeBuilt const built = envelope->self.built().expect("the table links each envelope to itself");
-        envelope->next_spare = heap.spare_head_.link();
+        envelope->next_listed = heap.spare_head_.link();
         heap.spare_head_ = heap.spare_head_.moved_to(EnvelopeLink{built});
         heap.spare_count_ = core::checked_add(heap.spare_count_, SpareEnvelopes{std::uint32_t{1}})
                                 .expect("the envelope table holds fewer envelopes than a count of 32 bits");
         static_cast<EnvelopeLease&&>(envelope).end("the spare list of the heap names the envelope by its link");
     }
 
-    // Keeps the drained envelope as a spare of the heap while the heap holds
+    // Keeps the emptied envelope as a spare of the heap while the heap holds
     // fewer than kKeptEnvelopes spares, else sends it back to its origin
     // with the key none and no word (the return).  An origin that a repair
     // after a fork sealed takes no return, so the heap keeps the envelope.
@@ -217,10 +263,10 @@ void HeapState::flush_outbox() noexcept {
 }
 
 void HeapState::tick_(core::Option<SizeClass> active) noexcept {
-    // The tick posts first, so the drain can keep the spares that the posts
+    // The tick posts first, so the give-back can keep the spares that the posts
     // need next.
     if (open_envelopes_ != 0) flush_outbox();
-    static_cast<void>(drain_linked_inbox_(core::none));
+    give_back_all_waiting_();
     shrink_idle_bins_();
     active_classes_.clear();
     note_active_(active);
@@ -234,55 +280,69 @@ OutboxFlushed detail::flush_calling_outbox_() noexcept {
     return OutboxFlushed{};
 }
 
-void HeapState::give_back_envelope_(EnvelopeLease lease, core::Option<SizeClass> wanted, std::size_t& filled) noexcept {
+void HeapState::give_back_envelope_(EnvelopeLease lease) noexcept {
     // An envelope that came back from the owner of its words holds none.
     if (lease->key.is_none()) {
         detail::RemoteDoor::keep_spare(*this, static_cast<EnvelopeLease&&>(lease));
         return;
     }
-    Envelope& envelope = *lease;
-    // Each envelope with words is a host envelope of a class of the heap with
-    // at most kEnvelopeBlocks words, so its class indexes the tables of the
-    // classes and its count stays in its words.
-    CRUCIBLE_FATAL_INVARIANT(is_host_key(envelope.key) && envelope.count <= kEnvelopeBlocks);
-    SizeClass const size_class = class_of_key(envelope.key).expect("the key of a host envelope names a class");
-    std::size_t const count = envelope.count.raw();
-    auto* const words =
-        __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
-    // The first line came with the key.  Each other line that holds a word
-    // takes one prefetch.
-    for (std::size_t index = kFirstLineWords; index < count; index += kLineWords) {
-        core::prefetch<core::PrefetchAccess::read, 3>(words[index]);
+    SizeClass const size_class = detail::RemoteDoor::checked_class_of(*lease);
+    std::size_t const count = lease->count.raw();
+    if (count != 0) {
+        give_back_marked_(detail::BlockChecks::each_block, size_class, fetch_words_of(*lease, count),
+                          core::ElementCount{count});
     }
-    std::size_t put = 0;
-    if (wanted == core::Option<SizeClass>::some(size_class)) {
-        // The bin of the class is empty, and its words fill from its end down
-        // to the half of the bin, as a refill does, so the next releases find
-        // room.
-        Bin const& bin = bins_[size_class.row().raw()];
-        std::size_t const room =
-            (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2 - filled;
-        put = count < room ? count : room;
-        for (std::size_t index = 0; index < put; ++index) {
-            std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);
-            *__builtin_bit_cast(AddressWord*, word) = words[count - 1 - index];
-        }
-        filled += put;
+    detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
+}
+
+void HeapState::fill_from_envelope_(EnvelopeLease lease, SizeClass size_class, std::size_t& filled) noexcept {
+    // The bin of the class is empty, and its words fill from its end down to the
+    // half of the bin, as a refill does, so the next releases find room.
+    Bin const& bin = bins_[size_class.row().raw()];
+    std::size_t const room = half_of_(bin) - filled;
+    std::size_t const count = lease->count.raw();
+    AddressWord* const words = fetch_words_of(*lease, count);
+    std::size_t const put = count < room ? count : room;
+    for (std::size_t index = 0; index < put; ++index) {
+        std::uint64_t const word = bin.empty_end - (filled + index + 1) * sizeof(AddressWord);
+        *__builtin_bit_cast(AddressWord*, word) = words[count - 1 - index];
     }
+    filled += put;
     if (count != put) {
         give_back_marked_(detail::BlockChecks::each_block, size_class, words, core::ElementCount{count - put});
     }
     detail::RemoteDoor::keep_or_return(*this, static_cast<EnvelopeLease&&>(lease));
 }
 
-core::ElementCount HeapState::drain_inbox_(core::Option<SizeClass> wanted) noexcept {
+void HeapState::sort_envelope_(EnvelopeLease lease, core::Option<SizeClass> wanted, std::size_t& filled) noexcept {
+    if (!lease->key.is_none()) {
+        SizeClass const size_class = detail::RemoteDoor::checked_class_of(*lease);
+        if (filled == 0) {
+            if (wanted == core::Option<SizeClass>::some(size_class)) {
+                fill_from_envelope_(static_cast<EnvelopeLease&&>(lease), size_class, filled);
+                return;
+            }
+        }
+        if (is_waiting_class(size_class)) {
+            EnvelopeLink& front = waiting_[size_class.row().raw()];
+            EnvelopeBuilt const built = lease->self.built().expect("the table links each envelope to itself");
+            lease->next_listed = front;
+            front = EnvelopeLink{built};
+            static_cast<EnvelopeLease&&>(lease).end("the list of its class names the envelope by its link");
+            return;
+        }
+    }
+    give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
+}
+
+core::ElementCount HeapState::sort_inbox_(core::Option<SizeClass> wanted) noexcept {
     std::size_t filled = 0;
     HeapInboxConsumer consumer{};
     bool is_taken = true;
     while (is_taken) {
         is_taken = inbox_.queue_.take(consumer).match(
             [this, wanted, &filled](EnvelopeLease lease) noexcept {
-                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), wanted, filled);
+                sort_envelope_(static_cast<EnvelopeLease&&>(lease), wanted, filled);
                 return true;
             },
             [](core::MpscMiss /*miss*/) noexcept { return false; });
@@ -290,15 +350,42 @@ core::ElementCount HeapState::drain_inbox_(core::Option<SizeClass> wanted) noexc
     return core::ElementCount{filled};
 }
 
-void HeapState::reset_inbox_after_fork_() noexcept {
+core::ElementCount HeapState::fill_from_waiting_(SizeClass size_class) noexcept {
+    std::size_t const half = half_of_(bins_[size_class.row().raw()]);
     std::size_t filled = 0;
+    EnvelopeLink& front = waiting_[size_class.row().raw()];
+    while (!front.is_none()) {
+        // An envelope that does not fit whole beside the words of another one
+        // waits for the next refill.
+        if (filled != 0) {
+            if (detail::RemoteDoor::words_of_first(front) > half - filled) break;
+        }
+        detail::RemoteDoor::take_first(front, [this, size_class, &filled](EnvelopeLease lease) noexcept {
+            fill_from_envelope_(static_cast<EnvelopeLease&&>(lease), size_class, filled);
+        });
+    }
+    return core::ElementCount{filled};
+}
+
+void HeapState::give_back_all_waiting_() noexcept {
+    static_cast<void>(sort_linked_inbox_(core::none));
+    for (EnvelopeLink& front : waiting_) {
+        while (!front.is_none()) {
+            detail::RemoteDoor::take_first(front, [this](EnvelopeLease lease) noexcept {
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
+            });
+        }
+    }
+}
+
+void HeapState::reset_inbox_after_fork_() noexcept {
     HeapInboxConsumer consumer{};
     core::MpscMiss miss = core::MpscMiss::empty;
     bool is_taken = true;
     while (is_taken) {
         is_taken = inbox_.queue_.take(consumer).match(
-            [this, &filled](EnvelopeLease lease) noexcept {
-                give_back_envelope_(static_cast<EnvelopeLease&&>(lease), core::none, filled);
+            [this](EnvelopeLease lease) noexcept {
+                give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
                 return true;
             },
             [&miss](core::MpscMiss seen) noexcept {
@@ -309,9 +396,8 @@ void HeapState::reset_inbox_after_fork_() noexcept {
     if (miss != core::MpscMiss::link_missing) return;
     // No producer of the child stores the missing link, so the inbox gives
     // its two named ends back and starts empty.
-    inbox_.queue_.abandon_after_fork(consumer, [this, &filled](EnvelopeLease lease) noexcept {
-        give_back_envelope_(static_cast<EnvelopeLease&&>(lease), core::none, filled);
-    });
+    inbox_.queue_.abandon_after_fork(
+        consumer, [this](EnvelopeLease lease) noexcept { give_back_envelope_(static_cast<EnvelopeLease&&>(lease)); });
 }
 
 }  // namespace foundation::alloc

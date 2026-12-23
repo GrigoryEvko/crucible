@@ -133,6 +133,29 @@
 //   A slab with no live block goes to the empty slabs of its kind at once,
 //   so each slab heap holds only the slabs of its state.
 //
+// Waiting envelopes
+//   A refill and a flush take each linked envelope out of the inbox, and they
+//   read only its first line.  The first envelope of the class of the refill
+//   fills the empty bin with no bitmap work.  Each other envelope of a class to
+//   1 KiB goes to the list of its class, and it waits there for a refill of that
+//   class.  So a refill does not pay for the words of another class, whose lines
+//   the core of the producer still holds.  Each other envelope of a larger class
+//   goes home at once: its words would keep more than 61 KiB from the slabs.
+//
+//   The words of a waiting envelope are taken slots of their slabs.  The tick,
+//   the flush of all bins, the end of the thread and a post that finds no spare
+//   envelope give each waiting envelope back to the slabs.  So a block waits
+//   for at most kHeapTickPeriod slow paths of its owner.
+//
+//   The give-back checks each word, and it ends the process at a second
+//   release.  The words that a refill puts into the bin have no check before
+//   the flush of that bin, which checks each block of a bin with the erased
+//   mark.  Two waiting envelopes can hold one block after a second release of a
+//   raw word.  When both reach the bin one after the other, two allocations can
+//   get the block before a flush finds it.  An owner of the base releases its
+//   block one time, because its move and its end leave no second name.  So only
+//   a raw release can make such a pair.
+//
 // Empty chunks
 //   A chunk with no live block stays with the heap of a live thread, whose
 //   next refill takes it.  The end of the thread gives each such chunk to the
@@ -184,7 +207,8 @@
 // Ticks
 //   A heap counts its slow paths: each refill, each flush of a full bin and
 //   each post of the ambient free.  At each kHeapTickPeriod-th one, the tick
-//   posts each open envelope of the outbox and drains the inbox.  So a busy
+//   posts each open envelope of the outbox, and gives each envelope of the inbox
+//   and each waiting envelope back.  So a busy
 //   thread that never parks, such as a pool worker that steals, holds an
 //   envelope of a remote free for at most kHeapTickPeriod slow paths, not
 //   for as long as it stays busy.  The count is a HeapTick, a Stamp of 64
@@ -311,6 +335,15 @@ struct HeapSlotTag final {
 // The clock of the ticks of a heap: the count of its slow paths (the ticks).
 struct HeapTickTag final {};
 using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
+
+// The last class whose envelopes wait for a refill, the class of 1 KiB (the
+// waiting envelopes).
+inline constexpr std::uint8_t kLastWaitingClass = 20;
+
+// True for a class whose envelopes wait for a refill (the waiting envelopes).
+[[nodiscard]] constexpr bool is_waiting_class(SizeClass size_class) noexcept {
+    return size_class.number <= kLastWaitingClass;
+}
 
 // The slow paths of a heap from one tick to the next (the ticks).
 inline constexpr std::uint64_t kHeapTickPeriod = 1024;
@@ -589,6 +622,9 @@ public:
     [[nodiscard]] constexpr ::foundation::core::ElementCount envelope_refills() const noexcept {
         return envelope_refills_;
     }
+    // The blocks of the waiting envelopes, whose slots taken_slots() counts too
+    // (the waiting envelopes).
+    [[nodiscard]] constexpr ::foundation::core::ElementCount waiting_blocks() const noexcept { return waiting_blocks_; }
     // The slots of the outbox with an open envelope, and the slots whose key
     // is not none: the two counts agree in a sound heap (the remote free).
     [[nodiscard]] constexpr ::foundation::core::ElementCount open_envelopes() const noexcept { return open_envelopes_; }
@@ -617,6 +653,7 @@ private:
     ::foundation::core::ElementCount large_chunks_with_wrong_map_{std::size_t{0}};
     ::foundation::core::ElementCount erased_bins_{std::size_t{0}};
     ::foundation::core::ElementCount envelope_refills_{std::size_t{0}};
+    ::foundation::core::ElementCount waiting_blocks_{std::size_t{0}};
     ::foundation::core::ElementCount open_envelopes_{std::size_t{0}};
     ::foundation::core::ElementCount keyed_slots_{std::size_t{0}};
     HeapTick ticks_{};
@@ -817,11 +854,12 @@ private:
         }
     }
 
-    // The tick (Remote.cpp): posts each open envelope of the outbox, drains
-    // the inbox, gives half of each idle bin back to its slabs, and starts a
-    // new period with the active class alone.  It reads no clock and issues
-    // no system call.  Complexity: O(kOutboxSlots), O(n) for n words of the
-    // inbox, and O(m) for m blocks of the idle bins.
+    // The tick (Remote.cpp): posts each open envelope of the outbox, gives each
+    // envelope of the inbox and each waiting envelope back, gives half of each
+    // idle bin back to its slabs, and starts a new period with the active class
+    // alone.  It reads no clock and issues no system call.  Complexity:
+    // O(kOutboxSlots), O(n) for n words of the envelopes, and O(m) for m blocks
+    // of the idle bins.
     [[gnu::cold, gnu::noinline]] void tick_(::foundation::core::Option<SizeClass> active) noexcept;
 
     // Gives the older half of the blocks of each bin whose class had no
@@ -831,21 +869,68 @@ private:
     // the idle bins.
     void shrink_idle_bins_() noexcept;
 
-    // Gives each envelope of the inbox back (Remote.cpp).  An envelope of the
-    // class wanted, when the caller names one, fills the empty bin of the
-    // class first, with the erased
-    // mark, and gives the count of the words that it put there.  Each other
-    // word goes back to its slab with the checks of each block.  An empty
-    // envelope stays as a spare of this heap, or goes back to its origin when
-    // this heap holds kKeptEnvelopes spares (the return).  The drain stops at
-    // a missing link of the inbox and returns.  Complexity: O(n) for n words.
-    [[nodiscard]] ::foundation::core::ElementCount drain_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept;
+    // Takes each linked envelope out of the inbox (Remote.cpp, the waiting
+    // envelopes).  The first envelope of the class wanted, when the caller names
+    // one, fills the empty bin of the class, and the result counts its words
+    // there.  Each other envelope of a waiting class goes to the front of the
+    // list of its class, and the words of each envelope of a larger class go
+    // home.  It stops at a missing link of the inbox and returns.  Complexity:
+    // O(1) for each envelope of a list, and O(n) for n words of the others.
+    [[nodiscard, gnu::noinline]] ::foundation::core::ElementCount
+    sort_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept;
 
-    // Gives one drained envelope back, as the drain does (Remote.cpp): its
-    // words of the class wanted fill the empty bin of the class from FILLED
-    // on, and FILLED counts them.  Complexity: O(n) for n words.
-    void give_back_envelope_(EnvelopeLease lease, ::foundation::core::Option<SizeClass> wanted,
-                             std::size_t& filled) noexcept;
+    // The same when the inbox has a linked envelope, else zero with two loads
+    // and no call.  The flush and a refill with no waiting envelope call it
+    // each time.
+    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
+    sort_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
+        HeapInboxConsumer consumer{};
+        if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
+            return ::foundation::core::ElementCount{std::size_t{0}};
+        }
+        return sort_inbox_(wanted);
+    }
+
+    // Sorts one taken envelope (the sort).  FILLED counts the words in the bin
+    // of the class wanted.
+    void sort_envelope_(EnvelopeLease lease, ::foundation::core::Option<SizeClass> wanted,
+                        std::size_t& filled) noexcept;
+
+    // Puts the words of the taken envelope of the class into the bin of the
+    // class from FILLED on, to half of the bin, and FILLED counts them.  The
+    // other words go home.  Complexity: O(n) for n words.
+    void fill_from_envelope_(EnvelopeLease lease, SizeClass size_class, std::size_t& filled) noexcept;
+
+    // Fills the empty bin of a waiting class from the list of the class, and
+    // gives the count of the words that it put there.  The first envelope gives
+    // at most half a bin, and its other words go home.  Each next one comes only
+    // when it fits whole into the rest of the half.  Complexity: O(n) for n
+    // words.
+    [[nodiscard, gnu::noinline]] ::foundation::core::ElementCount fill_from_waiting_(SizeClass size_class) noexcept;
+
+    // The words that the envelopes give to the empty bin of the class at a
+    // refill: from the list of the class, else from the inbox, else zero with
+    // three loads and no call.  Each branch has one compare, because
+    // -fharden-compares doubles a compound condition.
+    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
+    take_from_envelopes_(SizeClass size_class) noexcept {
+        if (is_waiting_class(size_class)) {
+            if (!waiting_[size_class.row().raw()].is_none()) return fill_from_waiting_(size_class);
+        }
+        return sort_linked_inbox_(::foundation::core::Option<SizeClass>::some(size_class));
+    }
+
+    // Gives the words of a taken envelope back to their slabs with the checks
+    // of each block (Remote.cpp).  The empty envelope stays as a spare of this
+    // heap, or goes back to its origin when this heap holds kKeptEnvelopes
+    // spares (the return).  Complexity: O(n) for n words.
+    void give_back_envelope_(EnvelopeLease lease) noexcept;
+
+    // Gives each envelope of the inbox and each waiting envelope back
+    // (Remote.cpp, the waiting envelopes).  After it, only an envelope behind a
+    // missing link of the inbox still holds words.  It reads no heap but this
+    // one.  Complexity: O(n) for n words.
+    [[gnu::cold, gnu::noinline]] void give_back_all_waiting_() noexcept;
 
     // The inbox after a fork (the repair after a fork of
     // foundation/alloc/Root.h): drains the inbox, and when the drain ends at
@@ -856,18 +941,6 @@ private:
     // stopped one.  Only the repair calls it, on the owner thread of the
     // heap.  Complexity: O(n) for n words of the inbox.
     void reset_inbox_after_fork_() noexcept;
-
-    // The drain of the inbox when it has a linked envelope, else zero with
-    // two loads and no call (the remote free).  The refill and the flush
-    // call it each time.
-    [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
-    drain_linked_inbox_(::foundation::core::Option<SizeClass> wanted) noexcept {
-        HeapInboxConsumer consumer{};
-        if (!inbox_.queue_.has_linked_node(consumer)) [[likely]] {
-            return ::foundation::core::ElementCount{std::size_t{0}};
-        }
-        return drain_inbox_(wanted);
-    }
 
     // One bin (the bins): three addresses of the bin stacks.  head is a
     // BinHead: the address of the next word, with the erased mark in its bit
@@ -944,6 +1017,11 @@ private:
     [[nodiscard]] static detail::BlockChecks checks_of_(Bin const& bin) noexcept {
         return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
                                                           : detail::BlockChecks::each_slab;
+    }
+
+    // Half of the words of the bin: the words of a refill.
+    [[nodiscard]] static std::size_t half_of_(Bin const& bin) noexcept {
+        return (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2;
     }
 
     // Takes the chunk with the lowest address of the chunks with no live block
@@ -1035,8 +1113,12 @@ private:
     // units (the large runs).  Each chunk is in one slab heap as the link of
     // its unit 0, keyed by its address.
     SlabHeapRow<kUnitsPerChunk> large_chunks_ = slab_heap_row<kFirstLargeRunHeap, kUnitsPerChunk>();
+    // The waiting envelopes of each waiting class, at the index of the class:
+    // the link of the first one, and each one links the next through
+    // next_listed.  Index 0 names no class.
+    EnvelopeLink waiting_[kLastWaitingClass + 1]{};
     // The bytes to the end of the last cache line.
-    std::uint8_t tail_spare_[48]{};
+    std::uint8_t tail_spare_[28]{};
 };
 
 namespace detail {

@@ -20,7 +20,7 @@ namespace foundation::alloc {
 static_assert(sizeof(Envelope) == 512 && alignof(Envelope) == 64);
 static_assert(offsetof(Envelope, link) == 0 && offsetof(Envelope, key) == 8 && offsetof(Envelope, count) == 12
               && offsetof(Envelope, origin) == 14);
-static_assert(offsetof(Envelope, self) == 16 && offsetof(Envelope, next_spare) == 20);
+static_assert(offsetof(Envelope, self) == 16 && offsetof(Envelope, next_listed) == 20);
 // An open slot and a spare list name an envelope by a link of 32 bits, and
 // zero is none, so a heap of zero bytes names no envelope.
 static_assert(sizeof(EnvelopeLink) == 4 && sizeof(SpareHead) == 8);

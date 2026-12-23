@@ -12,6 +12,11 @@
 //   - The empty chunks of a live thread.  The tick of a heap gives none back.
 //   - The blocks that other threads freed into an orphan, until a claim
 //     adopts it.  The purge drains no orphan.
+//
+// The words of an envelope of the class of a refill go into the bin with no
+// read of a bitmap.  So the refill finds no second release of such a word.  The
+// flush of the bin finds it when both words are in the bin, or when the slot of
+// the word is free (the waiting envelopes of foundation/alloc/HeapState.h).
 
 #include <foundation/alloc/HeapState.h>
 
@@ -241,12 +246,12 @@ struct RefillDoor {
         // A bin holds at least two addresses, so the half is at least one.
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - BinHead::mark_mask);
-        // The envelopes of the inbox come first: the words of the class fill
-        // the empty bin with no bitmap work, and they are raw words of an
-        // ambient free, so the bin gets the erased mark (the remote free).
-        std::size_t const from_inbox = heap.drain_linked_inbox_(core::Option<SizeClass>::some(size_class)).raw();
-        if (from_inbox != 0) {
-            AddressWord* const top = empty_end - from_inbox;
+        // The waiting envelopes of the class come first: their words fill the
+        // empty bin with no bitmap work, and they are raw words of an ambient
+        // free, so the bin gets the erased mark (the waiting envelopes).
+        std::size_t const from_envelopes = heap.take_from_envelopes_(size_class).raw();
+        if (from_envelopes != 0) {
+            AddressWord* const top = empty_end - from_envelopes;
             bin.head = head_after(top).with_mark(BinMark::erased);
             ++heap.envelope_refills_;
             return *top;
@@ -675,6 +680,17 @@ HeapCensus HeapState::census() const noexcept {
     counts.binned_blocks_ = core::ElementCount{binned};
     counts.erased_bins_ = core::ElementCount{erased_bins};
     counts.envelope_refills_ = core::ElementCount{envelope_refills_};
+    std::size_t waiting = 0;
+    for (EnvelopeLink const& front : waiting_) {
+        EnvelopeLink link = front;
+        while (!link.is_none()) {
+            auto const envelope =
+                detail::envelope_view_().at(link.built().expect("the loop above holds a link of an envelope"));
+            waiting += envelope->count.raw();
+            link = envelope->next_listed;
+        }
+    }
+    counts.waiting_blocks_ = core::ElementCount{waiting};
     counts.open_envelopes_ = core::ElementCount{open_envelopes_};
     counts.ticks_ = ticks_;
     std::size_t keyed = 0;

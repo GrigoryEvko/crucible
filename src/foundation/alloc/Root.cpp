@@ -96,7 +96,7 @@ struct HeapStateDoor {
     // so each block goes to its slab.  Complexity: linear in the envelopes of
     // the inbox, and the give-back.
     static void settle_orphan(HeapState& heap, ChunkSource& source) noexcept {
-        static_cast<void>(heap.drain_linked_inbox_(core::none));
+        heap.give_back_all_waiting_();
         give_empty_chunks(heap, source);
     }
 

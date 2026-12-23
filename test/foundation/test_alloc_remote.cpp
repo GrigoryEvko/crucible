@@ -10,15 +10,20 @@
 //   - A full envelope of the class of a refill fills the empty bin with no
 //     bitmap work: the counter of the census rises by one, and the slots of
 //     the slabs stay taken.
-//   - Three envelopes of one class, two full and one part-full, split
-//     between the bin and the slabs, and the drain loses no word.
+//   - Three envelopes of one class, two full and one part-full, wait for the
+//     refills of their class, which take one after the other with no bitmap
+//     work.  A refill of another class leaves the words of an envelope, and the
+//     tick gives them home.
+//   - The words of an envelope past half a bin go home at the refill, and an
+//     envelope of a class past the last waiting class goes home at the sort.
 //   - A free stays in the outbox of its heap until flush_outbox, and then
 //     the owner holds it.
 //   - A thread that only frees the blocks of an owner gets its empty
 //     envelopes back: over 64 rounds of 1024 blocks, the envelope table
 //     claims no envelope after the eighth round.
 //   - In a child process, a block that another thread frees two times dies
-//     at the drain of the owner.
+//     when the owner gives its envelope home, also when each of two waiting
+//     envelopes holds the block one time.
 //   - In a child process, an address outside the window dies at the ambient
 //     free, before any allocation can give it out.
 //   - flush_thread_outbox posts each open envelope, and on a thread with no
@@ -257,37 +262,126 @@ void envelope_fills_the_bin_with_no_bitmap_work(TestRunnerCtx const& test) {
     pass(test, "  envelope_fills_the_bin_with_no_bitmap_work: PASSED\n");
 }
 
-// Two full envelopes and one of 10 words.
-constexpr std::size_t kSplitBlocks = 2 * std::size_t{alloc::kEnvelopeBlocks.raw()} + 10;
+// The words of a full envelope, and two full envelopes and one of 10 words.
+constexpr std::size_t kFullWords = alloc::kEnvelopeBlocks.raw();
+constexpr std::size_t kPartWords = 10;
+constexpr std::size_t kThreeEnvelopes = 2 * kFullWords + kPartWords;
 
-void drain_splits_envelopes_between_the_bin_and_the_slabs(TestRunnerCtx const& test) {
+// Takes count blocks of the class from the heap, and frees them on a second
+// thread, which posts its envelopes.  True when that thread claimed a heap.
+[[nodiscard]] bool free_from_other_heap(alloc::HeapState& heap, alloc::SizeClass size_class, std::size_t count,
+                                        Blocks& blocks) noexcept {
+    take_blocks(heap, size_class, count, blocks);
+    return on_other_thread([&blocks, size_class, count] noexcept {
+        for (std::size_t position = 0; position < count; ++position) {
+            release_any_raw(alloc::current_heap(), size_class, blocks.words.at(block_at(position)));
+        }
+        alloc::current_heap().flush_outbox();
+        return !alloc::is_sentinel(alloc::current_heap());
+    });
+}
+
+// True for a heap whose census counts the taken slots, the words of the waiting
+// envelopes and the refills from envelopes.
+[[nodiscard]] bool has_counts(alloc::HeapState const& heap, std::size_t taken, std::size_t waiting,
+                              std::size_t refills) noexcept {
+    alloc::HeapCensus const census = heap.census();
+    return census.taken_slots().raw() == taken && census.waiting_blocks().raw() == waiting
+        && census.envelope_refills().raw() == refills;
+}
+
+// The refills of the class take one envelope after the other: the first one of
+// the inbox, then the last one that came to the list, then the other one.  No
+// refill writes a bitmap: the slots of the three envelopes stay taken to the
+// end.
+void waiting_envelopes_fill_the_bin_one_at_a_time(TestRunnerCtx const& test) {
     bool const is_sound = on_other_thread([] noexcept {
         core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
-        [[maybe_unused]] auto [is_split, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+        [[maybe_unused]] auto [is_whole, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::SizeClass const size_class = class_of(kEnvelopeClass);
-            take_blocks(heap, size_class, kSplitBlocks, blocks);
-            bool const is_freed = on_other_thread([&blocks, size_class] noexcept {
-                for (std::size_t position = 0; position < kSplitBlocks; ++position) {
-                    release_any_raw(alloc::current_heap(), size_class, blocks.words.at(block_at(position)));
+            bool is_right = free_from_other_heap(heap, size_class, kThreeEnvelopes, blocks);
+            std::size_t const refills = heap.census().envelope_refills().raw();
+            std::size_t waiting = kThreeEnvelopes;
+            for (std::size_t position = 0; position < kThreeEnvelopes; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, size_class));
+                std::size_t taken_envelopes = 1;
+                waiting = kFullWords + kPartWords;
+                if (position >= kFullWords) {
+                    ++taken_envelopes;
+                    waiting -= kPartWords;
                 }
-                alloc::current_heap().flush_outbox();
-                return !alloc::is_sentinel(alloc::current_heap());
-            });
-            alloc::AddressWord const first = allocate_raw(heap, size_class);
-            alloc::HeapCensus const census = heap.census();
-            // Half of the bin from the envelopes, and each other word back to
-            // its slab: the taken slots are the words of the bin and the one
-            // block out of it.
-            std::size_t const half = alloc::bin_capacity(size_class) / 2;
-            bool const is_split_right = census.taken_slots().raw() == half && census.binned_blocks().raw() == half - 1;
-            release_raw(heap, size_class, first);
-            return is_freed && is_split_right && holds_each_block(heap);
+                if (position >= kFullWords + kPartWords) {
+                    ++taken_envelopes;
+                    waiting -= kFullWords;
+                }
+                is_right = is_right && has_counts(heap, kThreeEnvelopes, waiting, refills + taken_envelopes);
+            }
+            for (std::size_t position = 0; position < kThreeEnvelopes; ++position) {
+                release_raw(heap, size_class, blocks.words.at(block_at(position)));
+            }
+            return is_right && waiting == 0 && holds_each_block(heap);
         });
-        return is_split;
+        return is_whole;
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
-    pass(test, "  drain_splits_envelopes_between_the_bin_and_the_slabs: PASSED\n");
+    pass(test, "  waiting_envelopes_fill_the_bin_one_at_a_time: PASSED\n");
+}
+
+// A refill of another class puts the envelope into the list of its class and
+// reads no word of it: its slots stay taken.  Then a refill of the class takes
+// the envelope.
+void refill_of_another_class_leaves_the_words(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_left, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const size_class = class_of(kEnvelopeClass);
+            alloc::SizeClass const other = class_of(kEnvelopeClass + 1);
+            std::size_t const refill = alloc::bin_capacity(other) / 2;
+            bool const is_freed = free_from_other_heap(heap, size_class, kFullWords, blocks);
+            std::size_t const refills = heap.census().envelope_refills().raw();
+            alloc::AddressWord const beside = allocate_raw(heap, other);
+            bool const is_waiting = has_counts(heap, kFullWords + refill, kFullWords, refills);
+            alloc::AddressWord const block = allocate_raw(heap, size_class);
+            bool const is_taken = has_counts(heap, kFullWords + refill, 0, refills + 1);
+            release_raw(heap, other, beside);
+            release_raw(heap, size_class, block);
+            return is_freed && is_waiting && is_taken && holds_each_block(heap);
+        });
+        return is_left;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  refill_of_another_class_leaves_the_words: PASSED\n");
+}
+
+// The last waiting class, whose half bin holds fewer words than an envelope,
+// gives the other words home at its refill.  An envelope of the next class goes
+// home at the first sort.
+void words_past_half_a_bin_go_home(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_home, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            alloc::SizeClass const last = class_of(alloc::kLastWaitingClass);
+            std::size_t const half = alloc::bin_capacity(last) / 2;
+            bool is_right = half < kFullWords && free_from_other_heap(heap, last, kFullWords, blocks);
+            std::size_t const refills = heap.census().envelope_refills().raw();
+            alloc::AddressWord const block = allocate_raw(heap, last);
+            is_right = is_right && has_counts(heap, half, 0, refills + 1);
+            release_raw(heap, last, block);
+            heap.flush_bins();
+            alloc::SizeClass const larger = class_of(alloc::kLastWaitingClass + 1U);
+            is_right = is_right && free_from_other_heap(heap, larger, kFullWords, blocks);
+            alloc::AddressWord const beside = allocate_raw(heap, last);
+            is_right = is_right && has_counts(heap, half, 0, refills + 1);
+            release_raw(heap, last, beside);
+            return is_right && holds_each_block(heap);
+        });
+        return is_home;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  words_past_half_a_bin_go_home: PASSED\n");
 }
 
 // The steps of the test of the outbox, which the two threads take in turn.
@@ -427,6 +521,30 @@ void second_remote_free_dies_at_the_drain(TestRunnerCtx const& test) {
     pass(test, "  second_remote_free_dies_at_the_drain: PASSED\n");
 }
 
+void second_remote_free_dies_when_its_envelope_goes_home(TestRunnerCtx const& test) {
+    expect_dies(
+        test,
+        [] noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            alloc::AddressWord const block = allocate_raw(heap, class_of(2));
+            static_cast<void>(allocate_raw(heap, class_of(2)));
+            heap.flush_bins();
+            // Each of the two threads posts an envelope of its own with the
+            // block, and the refill of another class puts both into the list.
+            for (std::uint32_t thread = 0; thread < 2; ++thread) {
+                static_cast<void>(on_other_thread([block] noexcept {
+                    release_any_raw(alloc::current_heap(), class_of(2), block);
+                    alloc::current_heap().flush_outbox();
+                    return true;
+                }));
+            }
+            static_cast<void>(allocate_raw(heap, class_of(3)));
+            if (heap.census().waiting_blocks().raw() == 2) heap.flush_bins();
+        },
+        "a double free");
+    pass(test, "  second_remote_free_dies_when_its_envelope_goes_home: PASSED\n");
+}
+
 // The context of a thread that may park on a futex.
 using ParkCtx = ::foundation::effects::Ctx<
     ::foundation::effects::Bg,
@@ -561,6 +679,32 @@ void tick_posts_the_open_envelopes(TestRunnerCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
     pass(test, "  tick_posts_the_open_envelopes: PASSED\n");
+}
+
+// An envelope waits for a refill of its class until the tick, which gives its
+// words home.  The steps refill another class and never this one.
+void tick_gives_the_waiting_envelopes_home(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_given, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& own = alloc::claim_thread_heap(grant_alloc());
+            TickSteps steps{};
+            step_until_phase(own, blocks, steps, 1);
+            while (steps.held != 0) {
+                step_once(own, blocks, steps);
+            }
+            bool const is_freed = free_from_other_heap(own, class_of(kEnvelopeClass), kFullWords, blocks);
+            step_until_phase(own, blocks, steps, alloc::kHeapTickPeriod - 1);
+            bool const was_waiting = own.census().waiting_blocks().raw() == kFullWords;
+            step_until_phase(own, blocks, steps, 0);
+            bool const is_home = own.census().waiting_blocks().raw() == 0;
+            end_steps(own, blocks, steps);
+            return is_freed && was_waiting && is_home && holds_each_block(own);
+        });
+        return is_given;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  tick_gives_the_waiting_envelopes_home: PASSED\n");
 }
 
 // The class of the bin that turns idle in the test of the idle bins.
@@ -864,13 +1008,17 @@ int main() {
     sixty_three_threads_free_into_one_heap(test);
     first_free_of_a_foreign_block_claims_a_heap(test);
     envelope_fills_the_bin_with_no_bitmap_work(test);
-    drain_splits_envelopes_between_the_bin_and_the_slabs(test);
+    waiting_envelopes_fill_the_bin_one_at_a_time(test);
+    refill_of_another_class_leaves_the_words(test);
+    words_past_half_a_bin_go_home(test);
     flush_outbox_posts_each_open_envelope(test);
     one_way_frees_reuse_their_envelopes(test);
     second_remote_free_dies_at_the_drain(test);
+    second_remote_free_dies_when_its_envelope_goes_home(test);
     foreign_address_dies_at_the_ambient_free(test);
     flush_thread_outbox_posts_each_open_envelope(test);
     tick_posts_the_open_envelopes(test);
+    tick_gives_the_waiting_envelopes_home(test);
     tick_halves_an_idle_bin(test);
     parks_post_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");

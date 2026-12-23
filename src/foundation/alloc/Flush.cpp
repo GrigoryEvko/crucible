@@ -137,9 +137,9 @@ void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseK
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
     count_slow_path_(core::Option<SizeClass>::some(size_class));
-    // The envelopes of the inbox go back to their slabs first (the remote
-    // free).  The drain wants no class, so no word goes to a bin.
-    static_cast<void>(drain_linked_inbox_(core::none));
+    // The envelopes of the inbox go to the lists of their classes, so the inbox
+    // stays short for the next refill (the waiting envelopes).
+    static_cast<void>(sort_linked_inbox_(core::none));
     Bin& bin = bins_[size_class.row().raw()];
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
@@ -193,7 +193,7 @@ void HeapState::shrink_idle_bins_() noexcept {
 
 void HeapState::flush_bins() noexcept {
     if (is_sentinel(*this)) return;
-    static_cast<void>(drain_linked_inbox_(core::none));
+    give_back_all_waiting_();
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
         SizeClass const size_class = SizeClass::of_key(key);
         Bin& bin = bins_[size_class.row().raw()];

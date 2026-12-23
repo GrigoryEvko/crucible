@@ -12,17 +12,17 @@
 
 namespace foundation::alloc {
 
-// A heap state is 80 cache lines: the map word at offset 0 and the own entry
+// A heap state is 81 cache lines: the map word at offset 0 and the own entry
 // at offset 8, the shape of the free test of the design probe, then the
 // facts of the window, the bins with their erased marks in bit 0 of head,
 // the partial slab heaps to the end of line 32, the outbox of 64 slots at
 // offset 2048, the inbox with its stub envelope, the spare envelopes, the
 // counts of the census and of the open envelopes, the fields of the life of
 // a heap, the count of the ticks, the empty slab heaps, the slab heaps of the
-// large runs, and the spare bytes to the end of line 80.  NamedBytes names
-// each byte from offset 0 to the end, and has_probe_shape gives the places of
-// the design probe.
-static_assert(sizeof(HeapState) == 5120 && alignof(HeapState) == 64);
+// large runs, the lists of the waiting envelopes, and the spare bytes to the
+// end of line 81.  NamedBytes names each byte from offset 0 to the end, and
+// has_probe_shape gives the places of the design probe.
+static_assert(sizeof(HeapState) == 5184 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
 
 // The ids of the slab heaps of a heap differ: the row of the partial heaps,
