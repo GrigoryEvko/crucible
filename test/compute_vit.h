@@ -1,15 +1,20 @@
 #pragma once
 
-// The shared part of test_compute_vit: the dimensions, the hashes and slots
-// of the fifteen ops, the weights, and the steps that each other source file
-// of the test holds.  The plan, the replay loop and main are in
-// test_compute_vit.cpp.
+// The shared part of test_compute_vit: the context of the test, the
+// dimensions, the hashes and slots of the fifteen ops, the weights, and the
+// steps that each other source file of the test holds.  The plan, the replay
+// loop and main are in test_compute_vit.cpp.
 
 #include <crucible/CrucibleContext.h>
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <foundation/AlignedBytes.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace test_compute_vit {
 

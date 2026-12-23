@@ -8,8 +8,9 @@
 // The pipeline under test is the whole of it: two recorded
 // iterations, a detected boundary, then a thousand compiled ones.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds the whole run:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the Vigil one time.
+// Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   resnet.h                      the shared part
 //   this file                     the run up to the memory plan, and main
@@ -27,17 +28,13 @@
 #include <cstdint>
 #include <cstdio>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
 using namespace crucible;
 using namespace test_resnet;
 
 using test::flush_and_wait_region_published;
+
+#include "test_resnet_model.cpp"
+#include "test_resnet_replay.cpp"
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_resnet: ResNet-50 (He et al. 2015)\n");

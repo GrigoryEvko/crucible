@@ -11,8 +11,11 @@
 // V are all alive at once during SDPA, and the slots freed after attention
 // have to be reused for the FFN activations.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds the whole run:
+// The test is several source files that compile as two units, because one unit
+// of them all compiles for too long.  This file includes the file of the
+// reference pass by name, and test_compute_vit_attention_and_head.cpp includes
+// the two files of its name.  Each file also parses alone (crucible_test of
+// test/CMakeLists.txt):
 //
 //   compute_vit.h                 the shared part
 //   this file                     the plan, the replay loop, the checks
@@ -37,12 +40,9 @@
 #include <fixy/check/Check.h>
 #include <fixy/check/Fixture.h>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
+// The file stands before the using-directives of this file, because it
+// includes a header of the base that no line above includes.
+#include "test_compute_vit_reference.cpp"
 
 using namespace crucible;
 using namespace test_compute_vit;

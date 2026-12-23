@@ -2,8 +2,9 @@
 // embedding, one transformer layer and a classification head, forward and
 // backward.  test_vit_ops.cpp gives the op table.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds the whole run:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the Vigil one time.
+// Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   vit.h                         the shared part
 //   this file                     the run up to the memory plan, and main
@@ -21,9 +22,6 @@
 #include <cstdint>
 
 namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // Reports the region and its memory plan, and gives the bytes of its pool.
 [[nodiscard]] uint64_t report_region(crucible::RegionNode const& region) noexcept {
@@ -55,6 +53,9 @@ using namespace crucible;
 using namespace test_vit;
 
 using test::flush_and_wait_region_published;
+
+#include "test_vit_ops.cpp"
+#include "test_vit_replay.cpp"
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "═══ ViT Training Simulation ═══\n\n");

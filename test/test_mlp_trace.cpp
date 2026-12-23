@@ -8,8 +8,9 @@
 // the point is the transition from recording every op to replaying them
 // out of the pool with nothing allocated per op.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds the whole run:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the Vigil one time.
+// Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   mlp_trace.h                   the shared part and the op table
 //   this file                     the run up to the memory plan, and main
@@ -27,9 +28,6 @@
 #include <cstdint>
 
 namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The values of the plan that the summary reports.
 struct PlanSummary {
@@ -71,6 +69,9 @@ using namespace crucible;
 using namespace test_mlp_trace;
 
 using test::flush_and_wait_region_published;
+
+#include "test_mlp_trace_ops.cpp"
+#include "test_mlp_trace_replay.cpp"
 
 int main() {
     ::fixy::report(::fixy::Sink::Out, "═══ Crucible MLP Training Simulation ═══\n\n");

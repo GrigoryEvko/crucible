@@ -1,13 +1,19 @@
 #pragma once
 
-// The shared part of test_resnet: the network builder, the builder of each
-// op packet, and the steps of the run that drive the compiled replay.  The
-// run up to the memory plan, and main, are in test_resnet.cpp.
+// The shared part of test_resnet: the context of the test, the network
+// builder, the builder of each op packet, and the steps of the run that drive
+// the compiled replay.  The run up to the memory plan, and main, are in
+// test_resnet.cpp, which includes the other files of the test by name.
 
 #include <crucible/Vigil.h>
+#include <fixy/Ctx.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
 #include <vector>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace test_resnet {
 

@@ -580,13 +580,15 @@ crucible_test(test_contract_message)
 # includes each of them by name.  One unit then compiles the Vigil one time.
 crucible_test(test_vigil_dispatch)
 # The run of each model test is in several source files: the op packets,
-# the compiled replay, and the run up to the memory plan with main.
-crucible_test(test_mlp_trace test_mlp_trace.cpp test_mlp_trace_ops.cpp test_mlp_trace_replay.cpp)
-crucible_test(test_resnet test_resnet.cpp test_resnet_model.cpp test_resnet_replay.cpp)
-crucible_test(test_vit test_vit.cpp test_vit_ops.cpp test_vit_replay.cpp)
+# the compiled replay, and the run up to the memory plan with main.  The file
+# with main includes the others by name.
+crucible_test(test_mlp_trace)
+crucible_test(test_resnet)
+crucible_test(test_vit)
 crucible_test(test_compute)
-crucible_test(test_compute_vit test_compute_vit.cpp test_compute_vit_reference.cpp test_compute_vit_attention.cpp
-  test_compute_vit_head.cpp)
+# Each of the two units includes files of the test by name.  One unit of them
+# all compiles for too long.
+crucible_test(test_compute_vit test_compute_vit.cpp test_compute_vit_attention_and_head.cpp)
 # test_end_to_end.cpp includes the other files of the test by name.
 crucible_test(test_end_to_end)
 crucible_test(test_philox)

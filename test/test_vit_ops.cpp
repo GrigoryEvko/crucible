@@ -18,13 +18,6 @@
 #include <bit>
 #include <cstdint>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
 using namespace crucible;
 
 namespace test_vit {

@@ -12,9 +12,6 @@
 
 namespace {
 
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
 // The position of a draw in the Philox stream of a block.
 using Draw = ::fixy::Id<struct DrawTag, std::uint64_t>;
 

@@ -13,13 +13,6 @@
 #include <cstdint>
 #include <cstring>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
 using namespace crucible;
 
 namespace test_mlp_trace {
