@@ -97,11 +97,12 @@ Steps over a wire
 
 Verdict
     send_on_a_local_handle must have at least one steady loop, and no refusal
-    in it.  send_through_a_pin must have at least one steady loop, and no
-    refusal and no read of the slot of the thread in it, so the check cannot
-    pass on a function that it does not read.  send_in_caller_memory must
-    have at least one refusal:
-    the control shows that the check sees a handle in memory.
+    in it.  Its hot part must read the slot of the thread at least one time:
+    this shows that the check knows the slot.  send_through_a_pin must have at
+    least one steady loop, and no refusal and no read of the slot of the thread
+    in it, so the check cannot pass on a function that it does not read.
+    send_in_caller_memory must have at least one refusal: the control shows that
+    the check sees a handle in memory.
     send_once_outside_a_loop must have no add of one, and send_once_in_a_loop
     must have at least one: the control shows that the check sees the count.
     No steady loop holds a compare of an address of a handle, and
@@ -153,8 +154,9 @@ DROPPED_PREFIXES = ("-fplugin", "-fsanitize", "-fno-sanitize", "-DCRUCIBLE_QUARA
 # The words of a unit of a library, and the word of a unit of a program that takes their place.
 LIBRARY_WORDS = ("-fPIC", "-fpic")
 PROGRAM_WORD = "-fPIE"
-# The thread-local slot that the holder check of a step reads (fixy/session/Watch.h).
-HOLDER_SLOT = "tls_holder_stamp"
+# The thread-local slot that the holder check of a step reads (fixy/session/Watch.h).  The mark of a
+# process-wide object gives the name its ABI tag (foundation/Platform.h).
+HOLDER_SLOT = "::tls_holder_stamp[abi:process_wide]"
 STEADY_LEVELS = ("-O2", "-O3")
 # The moves that write their last operand and read no memory.  A different
 # instruction with an operand in memory reads it, such as a compare or an add.
@@ -233,6 +235,13 @@ def reads_holder_slot(instruction) -> bool:
         isinstance(operand, objdump.Memory) and operand.segment == "fs" for operand in instruction.operands
     )
     return is_thread_local and (instruction.name or "").endswith(HOLDER_SLOT)
+
+
+def reads_of_holder_slot(code) -> int:
+    """Return the count of the reads of the slot of the thread in the hot part of a function."""
+    from assay.guard.engines.elf import codegen_shapes as shapes
+
+    return sum(reads_holder_slot(instruction) for instruction in shapes.flow_of(code).parts[0])
 
 
 def refusals_of(instruction, callee: str | None, admits_holder_slot: bool) -> list[str]:
@@ -429,6 +438,8 @@ def verdict(codes: Mapping[str, object]) -> list[str]:
                      for item in loop_address_compares(codes[name])]
     if not hot_address_compares(codes[GUARD_CONTROL]):
         problems.append(f"{GUARD_CONTROL} compares no address of a handle, so the check does not see the guard")
+    if reads_of_holder_slot(codes[LOCAL_FORM]) == 0:
+        problems.append(f"{LOCAL_FORM} reads no {HOLDER_SLOT}, so the check does not know the slot of the thread")
     one_check = holder_compares(codes[LOCAL_FORM])
     in_memory = holder_compares(codes[CALLER_MEMORY_FORM])
     if one_check == 0:
