@@ -287,7 +287,7 @@ template <class Entries, class Holds>
 }
 
 // The place that names no plan, for has_plan.
-inline constexpr std::size_t kNoPlace = static_cast<std::size_t>(-1);
+inline constexpr std::size_t kNoPlace = SIZE_MAX;
 
 // True when is_match holds for the tuple of a pinned state of plans, other than
 // the one at the place skip.  A slot with no plan has no tuple.  The walk stops

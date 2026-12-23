@@ -358,7 +358,7 @@ inline constexpr std::size_t kMaxSlotText = 7;
     uint64_t word = uint64_t{text.size()} << 56;
     uint32_t shift = 0;
     for (const char character : text) {
-        word |= uint64_t{static_cast<uint8_t>(character)} << shift;
+        word |= uint64_t{::fixy::bit_cast<uint8_t>(character)} << shift;
         shift += 8;
     }
     return ::fixy::bit_cast<int64_t>(word);
@@ -392,7 +392,7 @@ constexpr void push_opaque_pair(Scalars& scalars, OpaqueKind kind, uint64_t firs
     uint64_t fold = opaque_seed(kind);
     for (const uint64_t word : ::fixy::FixedArray<uint64_t, 2>{first, second}) {
         for (uint32_t shift = 0; shift < 64; shift += 8)
-            fold = fnv1a_step(fold, static_cast<uint8_t>(word >> shift));
+            fold = fnv1a_step(fold, ::fixy::wrapping_narrow<uint8_t>(word >> shift));
     }
     push_opaque(scalars, fold);
 }
