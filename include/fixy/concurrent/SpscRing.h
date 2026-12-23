@@ -129,6 +129,15 @@
 //   the core then holds few lines, and few misses on the lines of the producer
 //   overlap.
 //
+// Choice of the capacity
+//   A ring whose cells take as many bytes as the first cache of a core, or more,
+//   costs more for each item of a visit and of a batch.  On an EPYC 9754 the first
+//   cache has 32 KB.  With items of 8 and of 16 bytes, a ring of 32 or 64 KB takes
+//   1.8 to 2.6 times as long for an item as a ring of 16 KB, and a ring of 8 KB
+//   takes as long as one of 16 KB.  Single pops do not follow this: they take 0.64
+//   to 0.83 of the time in the larger rings.  So give a ring that serves visits or
+//   batches the smallest capacity that holds a burst of its producer.
+//
 // Empty lines
 //   One empty line lies after the published head and one after the published
 //   tail.  The line after the head is necessary: without it, single pops against
