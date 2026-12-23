@@ -37,8 +37,11 @@ from crucible_native import (CALLS_BETWEEN_VERIFIES, CALLS_TO_REASON, EAGER_REAS
 WIDTH = 8
 SEED = 11
 # The calls of a case: some iterations that give the first region, and enough
-# calls in a row after them for a reason that can pass.
-CALLS = 6 * CALLS_TO_REASON
+# calls in a row after them for a reason that can pass.  With two sizes in turns
+# not each call finds a region.  The region of a forward can come one forward
+# later (note_exit of BackgroundThread.h), and then only each sixth call runs on
+# the region of the other size.
+CALLS = 8 * CALLS_TO_REASON
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(SEED + call)) for call in range(CALLS)]
 SIZED = [torch.ones(1 + call % 2, WIDTH) for call in range(CALLS)]
 
