@@ -1,0 +1,33 @@
+// The cold body of crucible/VigilRecorder.h: the opaque op of a nest.
+//
+// This unit holds no other body.  The dispatch library of the vessel needs the
+// opaque op, and it takes each member of the archive that holds a symbol it
+// needs.  The bodies of src/Vigil.cpp start the background pipeline, so a body
+// beside them would bring a second copy of the pipeline into that library.
+
+#include <crucible/VigilRecorder.h>
+
+#include <crucible/Vigil.h>
+#include <fixy/Core.h>
+
+namespace crucible {
+
+void VigilRecorder::give_opaque_op(OpDepth depth) noexcept {
+    const EntryMarks marks = vigil_->take_entry_marks(mint_producer_context());
+    const uint64_t place = (uint64_t{::fixy::bit_cast<uint8_t>(marks)} << 16) | uint64_t{depth.raw()};
+    const ShapeHash shape_hash{::foundation::reflect::combine_ids(kOpaqueOpSchema.raw(), place)};
+    const TraceRing::SealedEntry entry{::fixy::build_sealed, [shape_hash]() noexcept {
+                                           TraceRing::Entry built{};
+                                           built.schema_hash = kOpaqueOpSchema;
+                                           built.shape_hash = shape_hash;
+                                           return built;
+                                       }};
+    // This code builds each field of the entry, and the trust ladder
+    // admits it: a schema hash other than zero, and no tensor or scalar.
+    const ValidatedOp op =
+        mint_validated_op(validate_entry(mint_ffi_entry(entry)).expect("the trust ladder admits the opaque op"))
+            .expect("an entry with no tensor takes no record");
+    (void)vigil_->dispatch_op(op, ScopeHash{}, CallsiteHash{}, depth);
+}
+
+}  // namespace crucible

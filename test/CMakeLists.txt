@@ -5144,7 +5144,7 @@ crucible_neg_compile_test(neg_op_nest_built_outside_door
   "crucible::OpNest::OpNest\\(crucible::OpRecordStack&\\)")
 crucible_neg_compile_test(neg_vigil_op_nest_built_outside_door
   "is private within this context"
-  "crucible::VigilOpNest::VigilOpNest\\(crucible::Vigil&, const crucible::VigilFgCtx&\\)")
+  "crucible::VigilOpNest::VigilOpNest\\(crucible::VigilRecorder&, const crucible::VigilFgCtx&\\)")
 
 # The door run_in_row(ctx) of a Stopped handle of a BackgroundThread requires
 # CtxAdmits<Ctx, Row<Bg, Alloc, IO, Block>>.  Each fixture hands in a context

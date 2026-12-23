@@ -18,8 +18,12 @@
 
 namespace crucible {
 
+VigilRecorder::VigilRecorder(Vigil& vigil) noexcept
+    : vigil_{::fixy::erase_brand(::fixy::to(vigil))}, producer_claim_{Vigil::make_producer_claim_()} {}
+
 Vigil::Vigil(Config cfg, ::fixy::InitLoadCtx const& startup, ::fixy::Option<WatchdogStart> watchdog) noexcept
-    : cfg_(std::move(cfg)),
+    : VigilRecorder{*this},
+      cfg_(std::move(cfg)),
       ring_{::fixy::concurrent::mint_held_spsc_split<TraceRing, VigilRingSides>(
           startup.cap().alloc, startup.cap().alloc, TraceRing::make_park_seed(startup))},
       meta_log_{::fixy::concurrent::mint_held_spsc_split<MetaLog, VigilLogSides>(

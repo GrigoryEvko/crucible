@@ -113,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 92;
+constexpr std::size_t kRosterRows = 93;
 
 using enum BorrowForm;
 
@@ -200,6 +200,9 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "copies the record out.  Its holders hold keys of its table of leases.  Its replay state, region "
               "cache, table of leases, transaction log, loads, background thread and config have rows of their "
               "own."},
+    RosterRow{"crucible::VigilRecorder", forms_of(stage_handle),
+              "vigil_ names the Vigil whose base the recorder is.  A Vigil has no copy and no move, so the recorder "
+              "ends with its target."},
     RosterRow{"crucible::Vigil::CipherRoot", forms_of(stage_handle),
               "roots borrows the root set of the owner of the Vigil, which outlives the Vigil: the end of a set "
               "while a borrow of it lives ends the process."},
@@ -255,7 +258,7 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
     RosterRow{"crucible::OpNest", forms_of(frame_value),
               "A nest of the record stack that a door makes as a local.  It cannot copy or move."},
     RosterRow{"crucible::VigilOpNest", forms_of(frame_value),
-              "The nest of the Vigil that Vigil::with_op_nest makes as a local.  It cannot copy or move."},
+              "The nest of the Vigil that VigilRecorder::with_op_nest makes as a local.  It cannot copy or move."},
     RosterRow{"crucible::CompiledScope", forms_of(frame_value),
               "The scope of the compiled mode of one context for one body.  It does not copy or move, and the "
               "result of the body holds no borrow."},
