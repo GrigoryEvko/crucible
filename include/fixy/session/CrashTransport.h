@@ -157,12 +157,12 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Record.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Values.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -281,17 +281,15 @@ public:
     // reporter and the crash of the endpoint write the state, their
     // preconditions keep the cause inside CrashCause, and the count is 56
     // bits wide, so the decode is total over what can be read.
-    [[nodiscard]] std::optional<CrashWitness> witness() const noexcept {
+    [[nodiscard]] ::fixy::Option<CrashWitness> witness() const noexcept {
         const std::uint64_t state = state_.load_acquire();
-        if (state == alive_state) return std::nullopt;
-        return CrashWitness{static_cast<CrashCause>(state >> count_bits),
-                            static_cast<MessageCount>(state & count_mask)};
+        if (state == alive_state) return ::fixy::none;
+        return ::fixy::some(
+            CrashWitness{static_cast<CrashCause>(state >> count_bits), static_cast<MessageCount>(state & count_mask)});
     }
 
-    [[nodiscard]] std::optional<CrashCause> crash_cause() const noexcept {
-        const std::optional<CrashWitness> report = witness();
-        if (!report) return std::nullopt;
-        return report->cause;
+    [[nodiscard]] ::fixy::Option<CrashCause> crash_cause() const noexcept {
+        return witness().map([](CrashWitness report) noexcept { return report.cause; });
     }
 };
 
@@ -363,7 +361,7 @@ class [[nodiscard]] CrashReporter {
     friend CrashReporter mint_crash_reporter(CrashCellCore& cell) noexcept;
 
 public:
-    CrashReporter(CrashReporter&& other) noexcept : cell_{std::exchange(other.cell_, nullptr)} {}
+    CrashReporter(CrashReporter&& other) noexcept : cell_{::foundation::core::exchange(other.cell_, nullptr)} {}
     CrashReporter(const CrashReporter&) = delete("a cell has one reporter, so a report has one author");
     CrashReporter& operator=(const CrashReporter&) = delete("a cell has one reporter, so a report has one author");
     CrashReporter& operator=(CrashReporter&&) = delete("a reporter names one cell for its whole life");
@@ -375,7 +373,7 @@ public:
     bool report(CrashCause cause) && noexcept {
         CRUCIBLE_PRE(cell_ != nullptr);
         CRUCIBLE_PRE(static_cast<std::uint8_t>(cause) <= crash_cause_top_value);
-        CrashCellCore* const cell = std::exchange(cell_, nullptr);
+        CrashCellCore* const cell = ::foundation::core::exchange(cell_, nullptr);
         return cell->publish_(cause);
     }
 
@@ -410,7 +408,7 @@ public:
     constexpr CrashWriter() noexcept
         requires std::is_same_v<Receiver, NoThirdRole>
     = default;
-    CrashWriter(CrashWriter&& other) noexcept : cell_{std::exchange(other.cell_, nullptr)} {}
+    CrashWriter(CrashWriter&& other) noexcept : cell_{::foundation::core::exchange(other.cell_, nullptr)} {}
     CrashWriter(const CrashWriter&) = delete("one session counts into a cell, so the cell has one writer");
     CrashWriter& operator=(const CrashWriter&) = delete("one session counts into a cell, so the cell has one writer");
     CrashWriter& operator=(CrashWriter&&) = delete("a writer names one cell for its whole life");
@@ -652,9 +650,52 @@ struct message_counts {
 // True when the peer has crashed and every message that its report counts
 // has arrived.  The queue from the peer is then empty, which is the side
 // condition of rule r-rcv-⊙, and a message past this point was never sent.
-[[nodiscard]] inline bool queue_is_drained(const std::optional<CrashWitness>& witness,
-                                           std::uint64_t received) noexcept {
-    return witness.has_value() && received >= std::to_underlying(witness->messages_sent);
+[[nodiscard]] inline bool queue_is_drained(const CrashCellCore& cell, std::uint64_t received) noexcept {
+    return cell.witness().is_some_and([received](const CrashWitness& report) noexcept {
+        return received >= std::to_underlying(report.messages_sent);
+    });
+}
+
+// Reads a payload one time, with the look at the peer that the wait for it
+// needs (await_payload).  The result holds no value when the wait goes on.
+// Payload is what `read` gives.  A token in it has the brand of the root of
+// the caller, and as a template parameter the type states where it comes from.
+template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
+          typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+[[nodiscard]] constexpr Payload read_payload_once(Read& read, Resource& resource, const CrashCellCore& cell,
+                                                  std::uint64_t received) {
+    if constexpr (!std::is_same_v<Sender, Peer>) {
+        return ::foundation::linear::call_lent(read, resource);
+    } else if constexpr (std::is_same_v<Position, between_messages>) {
+        if (queue_is_drained(cell, received)) [[unlikely]]
+            abort_on_reliable_peer_crash();
+        return ::foundation::linear::call_lent(read, resource);
+    } else {
+        auto payload = ::foundation::linear::call_lent(read, resource);
+        if (payload.is_some()) return payload;
+        if (!cell.has_crashed()) return payload;
+        auto last_payload = ::foundation::linear::call_lent(read, resource);
+        if (last_payload.is_none()) abort_on_split_message();
+        return last_payload;
+    }
+}
+
+// Reads again until the payload comes.  It runs only after the first read
+// found nothing, so it is outlined and cold, as wait_for_arrival of
+// fixy/session/Transport.h is.  The mark stays for a receiver that waits at
+// each step, because a round trip takes 239 ticks with it and 278 without it.
+template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
+          typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+[[nodiscard]] [[gnu::cold, gnu::noinline]] Payload wait_for_payload(Read& read, Resource& resource,
+                                                                    const CrashCellCore& cell, std::uint64_t received,
+                                                                    watch::endpoint_id endpoint) {
+    watch::wait_scope wait{endpoint};
+    for (;;) {
+        Payload payload = ::fixy::session::detail::crash_transport::read_payload_once<Position, Peer, Sender>(
+            read, resource, cell, received);
+        if (payload.is_some()) return payload;
+        wait.poll();
+    }
 }
 
 // Waits for a payload that `read` returns, and watches the peer between
@@ -681,31 +722,59 @@ struct message_counts {
 // endpoint of the session, so the watch sees the wait and checks it
 // against the priority order.  A read that finds its payload at once
 // never touches the watch.
-template <typename Position, typename Peer, typename Sender, typename Read, typename Resource>
-[[nodiscard]] constexpr auto await_payload(Read& read, Resource& resource, const CrashCellCore& cell,
-                                           std::uint64_t received, watch::endpoint_id endpoint) {
-    constexpr bool is_new_message = std::is_same_v<Position, between_messages>;
-    std::optional<watch::wait_scope> wait;
+template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
+          typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
+[[nodiscard]] constexpr Payload await_payload(Read& read, Resource& resource, const CrashCellCore& cell,
+                                              std::uint64_t received, watch::endpoint_id endpoint) {
+    Payload payload = ::fixy::session::detail::crash_transport::read_payload_once<Position, Peer, Sender>(
+        read, resource, cell, received);
+    if (payload.is_some()) [[likely]]
+        return payload;
+    return ::fixy::session::detail::crash_transport::wait_for_payload<Position, Peer, Sender>(read, resource, cell,
+                                                                                              received, endpoint);
+}
+
+// Waits for the word of an Offer, or for the end of the messages of its peer.
+// The result holds the word, and no value when the peer has crashed and each
+// message that its report counts has arrived.  An Offer of a reliable third
+// role reads no report, so its wait ends only with a word (IsFromPeer is
+// false).
+//
+// Each try reads the report before it polls.  A word that arrives while the
+// count of the report is not reached was queued before the crash, and it wins.
+// Once the count is reached, the queue is empty, and a word that the transport
+// still reports was never sent.  This wait runs only after the first try found
+// nothing, so it is outlined and cold.  It keeps the mark, as wait_for_payload
+// does: a tighter poll can take the line from the writer more often.
+template <bool IsFromPeer, typename Poll, typename Resource>
+[[nodiscard]] [[gnu::cold, gnu::noinline]] ::fixy::Option<LabelWord>
+wait_for_word(Poll& poll, Resource& resource, const CrashCellCore& cell, std::uint64_t received,
+              watch::endpoint_id endpoint) {
+    watch::wait_scope wait{endpoint};
     for (;;) {
-        if constexpr (!std::is_same_v<Sender, Peer>) {
-            auto payload = ::foundation::linear::call_lent(read, resource);
-            if (payload.is_some()) return payload;
-        } else if constexpr (is_new_message) {
-            if (queue_is_drained(cell.witness(), received)) abort_on_reliable_peer_crash();
-            auto payload = ::foundation::linear::call_lent(read, resource);
-            if (payload.is_some()) return payload;
-        } else {
-            auto payload = ::foundation::linear::call_lent(read, resource);
-            if (payload.is_some()) return payload;
-            if (cell.has_crashed()) {
-                auto last_payload = ::foundation::linear::call_lent(read, resource);
-                if (last_payload.is_some()) return last_payload;
-                abort_on_split_message();
-            }
+        if constexpr (IsFromPeer) {
+            if (queue_is_drained(cell, received)) return ::fixy::none;
         }
-        if (!wait) wait.emplace(endpoint);
-        wait->poll();
+        ::fixy::Option<LabelWord> word = ::foundation::linear::call_lent(poll, resource);
+        if (word.is_some()) return word;
+        wait.poll();
     }
+}
+
+// The word of an Offer, as wait_for_word gives it.  The first try stands in
+// the caller, and a word that waits in the queue costs no call.
+template <bool IsFromPeer, typename Poll, typename Resource>
+[[nodiscard]] constexpr ::fixy::Option<LabelWord> await_word(Poll& poll, Resource& resource, const CrashCellCore& cell,
+                                                             std::uint64_t received, watch::endpoint_id endpoint) {
+    if constexpr (IsFromPeer) {
+        if (queue_is_drained(cell, received)) [[unlikely]]
+            return ::fixy::none;
+    }
+    ::fixy::Option<LabelWord> word = ::foundation::linear::call_lent(poll, resource);
+    if (word.is_some()) [[likely]]
+        return word;
+    return ::fixy::session::detail::crash_transport::wait_for_word<IsFromPeer>(poll, resource, cell, received,
+                                                                               endpoint);
 }
 
 [[noreturn]] [[gnu::cold, gnu::noinline]] inline void abort_on_crash_label(std::size_t word,
@@ -926,7 +995,7 @@ class CrashSessionDoor final : ::foundation::NoObject<CrashSessionDoor> {
     // a move emptied names no cell and stops the process.
     template <typename Sender, typename Receiver>
     [[nodiscard]] static CrashCellCore& take_cell_(CrashWriter<Sender, Receiver>& writer) noexcept {
-        CrashCellCore* const cell = std::exchange(writer.cell_, nullptr);
+        CrashCellCore* const cell = ::foundation::core::exchange(writer.cell_, nullptr);
         if (cell == nullptr) [[unlikely]]
             detail::crash_transport::abort_on_moved_writer();
         return *cell;
@@ -1122,15 +1191,21 @@ public:
         using Sender = typename detail::crash_transport::payload_sender<Position, Peer>::type;
         // The read of the inner recv waits for the payload and gives it by its
         // result: await_payload gives a full Option, so the first read ends
-        // the reception.  The read takes no linear value of this frame.
+        // the reception.  The read takes no linear value of this frame.  A read
+        // of another shape already failed the assertion above, and the build
+        // gives no second error for it.
         auto const& cell = *watched.frame_.peer_cell;
         auto const received = watched.counts_.received;
         auto const endpoint = watched.inner_.watch_endpoint();
         auto [value, next] = std::move(watched.inner_)
                                  .recv([&read, &cell, received, endpoint](Resource& resource) noexcept(
                                            std::is_nothrow_move_constructible_v<T>) -> ::fixy::Option<T> {
-                                     return detail::crash_transport::await_payload<Position, Peer, Sender>(
-                                         read, resource, cell, received, endpoint);
+                                     if constexpr (PollRead<Read, Resource, T>) {
+                                         return detail::crash_transport::await_payload<Position, Peer, Sender>(
+                                             read, resource, cell, received, endpoint);
+                                     } else {
+                                         return ::fixy::none;
+                                     }
                                  });
         // A bare reception is a new message.  The payload of a label is part
         // of the label's message, which the branch counted.
@@ -1266,31 +1341,15 @@ public:
         // the crash of the peer.
         constexpr bool is_from_peer = std::is_same_v<OfferSender, Peer>;
 
-        auto& resource = watched.inner_.resource();
+        // The wait ends before the handler runs, so the watch never shows this
+        // thread waiting while the handler steps the branch.  A read of another
+        // shape already failed the assertion above.  The read stays out of the
+        // body, so the build gives one error.
         ::fixy::Option<LabelWord> word{};
-        {
-            // The wait ends before the handler runs, so the watch never shows
-            // this thread waiting while the handler steps the branch.
-            std::optional<watch::wait_scope> wait;
-            for (;;) {
-                // Read the report before the poll.  A word that arrives while
-                // the count of the report is not reached was queued before the
-                // crash, and it wins.  Once the count is reached, the queue is
-                // empty, and a word that the transport still reports was never
-                // sent.
-                if constexpr (is_from_peer) {
-                    const std::optional<CrashWitness> witness = watched.frame_.peer_cell->witness();
-                    if (detail::crash_transport::queue_is_drained(witness, watched.counts_.received)) break;
-                }
-                // A read of another shape already failed the assertion above.
-                // The read stays out of the body, so the build gives one error.
-                if constexpr (PollRead<Poll, typename Handle::resource_type, LabelWord>) {
-                    word = ::foundation::linear::call_lent(poll, resource);
-                }
-                if (word.is_some()) break;
-                if (!wait) wait.emplace(watched.inner_.watch_endpoint());
-                wait->poll();
-            }
+        if constexpr (PollRead<Poll, typename Handle::resource_type, LabelWord>) {
+            word = detail::crash_transport::await_word<is_from_peer>(
+                poll, watched.inner_.resource(), *watched.frame_.peer_cell, watched.counts_.received,
+                watched.inner_.watch_endpoint());
         }
         if (word.is_some()) {
             // A word of the peer is one more message received.  The crash

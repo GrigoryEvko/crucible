@@ -70,8 +70,9 @@ void crash_endpoint(s::CrashCellCore& cell, Mailbox& inbox, s::CrashCause cause)
 }
 
 bool report_counts(const s::CrashCellCore& cell, std::uint64_t count) {
-    const std::optional<s::CrashWitness> witness = cell.witness();
-    return witness && std::to_underlying(witness->messages_sent) == count;
+    return cell.witness().is_some_and([count](const s::CrashWitness& witness) noexcept {
+        return std::to_underlying(witness.messages_sent) == count;
+    });
 }
 
 void p_sends(CellOfP& cell_p, const CellOfQ& cell_q, Mailbox& in, Mailbox& out, int first, int count) {

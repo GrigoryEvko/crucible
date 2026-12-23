@@ -208,6 +208,13 @@ struct no_stop {
 // holds the value, and no value when `stop` reported.  With no_stop the wait
 // has no test of `stop`, and it gives the value itself.  The expect stands
 // right after the test of the same Option, so the compiler folds its check.
+//
+// The wait keeps the cold mark also for a receiver that waits at each step.
+// With no mark the polls of the loop stand closer together.  In a ping-pong of
+// two threads that wait at each step, a round trip through wait_for_payload of
+// fixy/session/CrashTransport.h then takes 278 ticks in place of 239.  The
+// probable cause is that a tighter poll takes the line from the writer more
+// often.
 template <typename T, typename Transport, typename Stop, typename Resource>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
@@ -235,7 +242,8 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
 // wait_for_arrival retries a read.  It tests `stop` before each try.  The
 // result holds the value when `stop` reported, and no value when the
 // transport took it.  With no_stop the wait has no test of `stop` and
-// no result.
+// no result.  It keeps the cold mark, as wait_for_arrival does: a tighter poll
+// can take the line from the writer more often.
 template <typename Transport, typename Stop, typename Resource, typename T>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, watch::endpoint_id endpoint) noexcept(
@@ -271,7 +279,9 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
 // stands in view of the expect of the next try.  The compiler then folds the
 // check of the expect.  A cold function inlines a shared member only so.
 // `back` is returned at one return only, so it is no return slot that the
-// stop test can reach, and the compiler keeps its fill in view.
+// stop test can reach, and the compiler keeps its fill in view.  The wait keeps
+// the cold mark, as wait_for_arrival does: a tighter poll can take the line
+// from the writer more often.
 template <typename Transport, typename Stop, typename Resource, typename T>
 [[gnu::cold, gnu::noinline, gnu::flatten]] auto wait_for_room_moved(
     Transport& transport, Stop& stop, Resource& resource, T value,

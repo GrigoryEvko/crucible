@@ -135,8 +135,9 @@ void endpoint_reports_its_own_count() {
     }
     if (p.messages_sent() != 3) finish(Outcome::Silent);
     (void)std::move(p).crash(s::CrashCause::ErrorReturn);
-    const std::optional<s::CrashWitness> witness = cell_p.witness();
-    if (!witness || std::to_underlying(witness->messages_sent) != 3) finish(Outcome::Silent);
+    if (!cell_p.witness().is_some_and(
+            [](const s::CrashWitness& witness) noexcept { return std::to_underlying(witness.messages_sent) == 3; }))
+        finish(Outcome::Silent);
     auto q = s::mint_crash_session<ProtoQ, Q, P>(bg_ctx(), Port{&to_q, &to_p}, cell_p, s::mint_crash_writer(cell_q));
     int received = 0;
     bool detected = false;

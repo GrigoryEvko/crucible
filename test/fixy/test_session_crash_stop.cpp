@@ -425,8 +425,8 @@ int run_sender_crashes_after_send() {
     (void)std::move(p_wait).crash(s::CrashCause::Abort);
     // The label and its payload are one message, and the session of p
     // wrote the count that the report of its crash carries.
-    const std::optional<s::CrashWitness> p_witness = cell_p.witness();
-    if (!p_witness || std::to_underlying(p_witness->messages_sent) != 1)
+    if (!cell_p.witness().is_some_and(
+            [](const s::CrashWitness& witness) noexcept { return std::to_underlying(witness.messages_sent) == 1; }))
         ::fixy::fatal("the report did not carry the count that the session of p wrote");
 
     bool took_message = false;
@@ -580,12 +580,15 @@ int run_stream_across_threads() {
 // session sent nothing, so its report carries the count zero.
 int run_cell() {
     CellOfP cell;
-    if (cell.has_crashed() || cell.crash_cause() || cell.witness()) return fail("a fresh cell reports a crash");
+    if (cell.has_crashed() || cell.crash_cause().is_some() || cell.witness().is_some())
+        return fail("a fresh cell reports a crash");
     if (!s::mint_crash_reporter(cell).report(s::CrashCause::ErrorReturn)) return fail("the first report was refused");
-    const std::optional<s::CrashWitness> witness = cell.witness();
-    if (!witness || witness->cause != s::CrashCause::ErrorReturn || std::to_underlying(witness->messages_sent) != 0)
+    if (!cell.witness().is_some_and([](const s::CrashWitness& witness) noexcept {
+            return witness.cause == s::CrashCause::ErrorReturn && std::to_underlying(witness.messages_sent) == 0;
+        }))
         return fail("the report did not keep its cause and the count of the session");
-    if (cell.crash_cause() != s::CrashCause::ErrorReturn) return fail("the cause did not match the report");
+    if (cell.crash_cause() != ::fixy::some(s::CrashCause::ErrorReturn))
+        return fail("the cause did not match the report");
     return 0;
 }
 
