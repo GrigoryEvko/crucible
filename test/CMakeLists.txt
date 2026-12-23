@@ -12,8 +12,9 @@
 #
 # The root CMakeLists.txt declares CRUCIBLE_SANITIZE, CRUCIBLE_TSAN and
 # CRUCIBLE_UBSAN_STRICT, and it puts ASan, ThreadSanitizer or the strict
-# UBSan set on every target through crucible_dialect.  The factories below
-# add UBSan to the test executables of the default preset, and nothing more.
+# UBSan set on every target through crucible_dialect.  It also puts UBSan on
+# the static libraries of the default preset.  The factories below add UBSan
+# to the test executables of that preset, and nothing more.
 #
 # AxMemSafe:  ASan detects buffer overflow, use-after-free,
 #             double-free, stack-use-after-scope, heap-use-after-free
@@ -59,7 +60,8 @@
 # base owners).
 #
 # -fsanitize=undefined,bounds-strict, on the test executables of the default
-# preset (the factories below).  The set undefined of GCC holds these checks:
+# preset (the factories below) and on its static libraries (the root
+# CMakeLists.txt).  The set undefined of GCC holds these checks:
 #   alignment                  a use of an address below the alignment of
 #                              its type
 #   bool, enum                 a load of a value that the type does not hold
@@ -81,7 +83,8 @@
 #   unreachable                a call that reaches __builtin_unreachable
 #   vla-bound                  a bound of a variable length array that is
 #                              not positive
-#   vptr                       a use of an object through a wrong dynamic type
+#   vptr                       a use of an object through a wrong dynamic type.
+#                              A unit with no RTTI has no such check
 #
 # The preset ubsan-strict puts the set undefined, bounds-strict and these
 # two checks, which the set undefined of GCC does not hold, on every target:

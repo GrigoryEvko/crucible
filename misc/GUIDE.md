@@ -2354,7 +2354,7 @@ These tests ARE the design guarantee. If they red, the guarantee is broken — s
 | `checkpoint_format_stability` — `test_serialize` and `test_serialize_release_gate`, label `determinism`; no `TrainingCheckpoint` type exists, so the DAG wire format is the checkpoint format | DetSafe + LeakSafe | Every PR |
 | SPSC rings under ThreadSanitizer — the `tsan` preset runs the full suite. The ring and channel tests that start threads are `test_trace_ring`, `test_trace_ring_pop_batch`, `test_meta_log`, `test_concurrent_rings` and `test_concurrent_channels` | ThreadSafe + BorrowSafe | Every PR (tsan preset) |
 | Arena lifetime under ASan — the `default` preset puts ASan on every target of the Debug build. The arena tests are `test_core_bump_arena`, and in a build with AddressSanitizer `test_core_bump_arena_poison` and `test_core_bump_arena_poison_new_block` | MemSafe + LeakSafe | Every PR (default preset) |
-| Numeric checks under UBSan — the `default` preset puts UBSan on each test executable. The `ubsan-strict` preset puts the full UBSan set on every target, with signed overflow undefined. The numeric tests are `test_core_scalar_arith`, `test_saturate`, `test_saturated`, `test_checked` and, with `CRUCIBLE_FUZZ=ON`, `prop_checked_arith` and `prop_saturate_math_invariants` | TypeSafe + InitSafe | Every PR (default and ubsan-strict presets) |
+| Numeric checks under UBSan — the `default` preset puts UBSan on each test executable and on each static library. The `ubsan-strict` preset puts the full UBSan set on every target, with signed overflow undefined. The numeric tests are `test_core_scalar_arith`, `test_saturate`, `test_saturated`, `test_checked` and, with `CRUCIBLE_FUZZ=ON`, `prop_checked_arith` and `prop_saturate_math_invariants` | TypeSafe + InitSafe | Every PR (default and ubsan-strict presets) |
 | Repeat until failure — the `stress` test preset runs the `default` suite with `repeat until-fail:50`. No CI job runs it. `loop nightly` runs each test of a program of the build again through the evidence runner of repetition, to the target of the class `stress-passes` (`utils/assay/loop/evidence/targets.py`, `utils/assay/loop/entry.py`) | ThreadSafe (race detector) | Each run of `loop nightly` and `loop release` |
 
 If `bit_exact_replay_invariant` reddens — STOP. Hidden state was introduced. Never merge.
@@ -2398,7 +2398,7 @@ TEST(Axiom_TypeSafe, OpIndexSlotIdNotInterchangeable) {
 ### Sanitizer preset matrix
 
 ```bash
-# ASan on every target, UBSan on the tests (the analyzer preset is separate): MemSafe, NullSafe, TypeSafe, InitSafe
+# ASan on every target, UBSan on the tests and the static libraries (the analyzer preset is separate): MemSafe, NullSafe, TypeSafe, InitSafe
 cmake --preset default && cmake --build --preset default && ctest --preset default
 
 # TSan: ThreadSafe, BorrowSafe

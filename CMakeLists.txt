@@ -1059,10 +1059,11 @@ endif()
 # ── Sanitizer and verify builds (test presets only) ────────────────
 #
 # CRUCIBLE_SANITIZE (the default preset) puts ASan on every target of a
-# Debug build, and UBSan on the test executables.  CRUCIBLE_TSAN (the tsan
-# preset) puts ThreadSanitizer on every target of a Debug build.  A shared
-# library built under ASan or ThreadSanitizer loads only after the runtime,
-# so the Python vessel loads the libraries of the release preset.
+# Debug build, and UBSan on the test executables and the static libraries.
+# CRUCIBLE_TSAN (the tsan preset) puts ThreadSanitizer on every target of a
+# Debug build.  A shared library built under ASan or ThreadSanitizer loads
+# only after the runtime, so the Python vessel loads the libraries of the
+# release preset.
 #
 # CRUCIBLE_UBSAN_STRICT removes -fno-strict-overflow and puts the full
 # UBSan set on every target.  -fno-strict-overflow defines signed overflow
@@ -1075,7 +1076,7 @@ endif()
 # `enforce`.  The preset also removes NDEBUG.  The build shows how the
 # optimizer changes a checked program.
 option(CRUCIBLE_SANITIZE
-  "Put ASan on every target and UBSan on the tests in a Debug build" ON)
+  "Put ASan on every target and UBSan on the tests and the static libraries in a Debug build" ON)
 option(CRUCIBLE_TSAN
   "Put ThreadSanitizer on every target in a Debug build (not with CRUCIBLE_SANITIZE)" OFF)
 option(CRUCIBLE_UBSAN_STRICT
@@ -1813,19 +1814,24 @@ endif()
 # instrumented hides its overflows from ASan and its races from
 # ThreadSanitizer.
 #
-# The default preset puts UBSan on the test executables only (the
-# crucible_test factory).  UBSan tests the dynamic type of each polymorphic
-# object, so an instrumented library defines the typeinfo of library classes
-# such as std::_Sp_counted_base, and the no-throw gate refuses a defined
-# typeinfo.  The strict preset puts the full UBSan set on the libraries, and
-# that one preset disables the gate (test/CMakeLists.txt).  The -fsanitize=undefined
+# The default preset puts UBSan on the test executables (the crucible_test
+# factory) and on the static libraries.  A body in a source file of a library
+# then takes the same checks as a body in a header, which a test compiles.
+# The units compile with no RTTI, so UBSan has no check of a dynamic type, and
+# an instrumented library defines no typeinfo.  A link of such a library needs
+# the runtime of UBSan, so each link of the preset takes the flags.  The strict
+# preset puts the full UBSan set on every target.  The -fsanitize=undefined
 # set of GCC does not include float-cast-overflow, float-divide-by-zero and
-# bounds-strict, and the strict preset names them.
+# bounds-strict, and the strict preset names them.  test/shape/CMakeLists.txt
+# gives CRUCIBLE_LIBRARY_CHECKS to the probe of the core families, which takes
+# the flags of the foundation library.
 set(_crucible_sanitizers "")
 set(_crucible_pointer_pair_flags "")
+set(CRUCIBLE_LIBRARY_CHECKS "")
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE)
   set(_crucible_sanitizers address)
   set(_crucible_pointer_pair_flags ${CRUCIBLE_POINTER_PAIR_FLAGS})
+  set(CRUCIBLE_LIBRARY_CHECKS -fsanitize=undefined,bounds-strict)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_TSAN)
   set(_crucible_sanitizers thread)
 elseif(CRUCIBLE_UBSAN_STRICT)
@@ -1867,6 +1873,11 @@ if(_crucible_sanitizers)
     -fno-omit-frame-pointer)
   target_link_options(crucible_dialect INTERFACE
     -fsanitize=${_crucible_sanitizers})
+endif()
+if(CRUCIBLE_LIBRARY_CHECKS)
+  target_compile_options(crucible_dialect INTERFACE
+    "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,STATIC_LIBRARY>:${CRUCIBLE_LIBRARY_CHECKS}>")
+  target_link_options(crucible_dialect INTERFACE ${CRUCIBLE_LIBRARY_CHECKS})
 endif()
 # The allocator behind the allocation door of foundation: the allocator of the
 # base, or the one of the sanitizer in a build with AddressSanitizer or

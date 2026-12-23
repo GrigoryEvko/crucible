@@ -9,8 +9,9 @@
 # compile budgets then see the unit.
 #
 # The object takes the flags of the foundation library in each build: it
-# links crucible_dialect, and the root CMakeLists.txt makes each library of
-# the tree position-independent.
+# links crucible_dialect, it takes the checks that the root CMakeLists.txt
+# gives only to a static library (CRUCIBLE_LIBRARY_CHECKS), and that file
+# makes each library of the tree position-independent.
 # Each preset then compiles the two functions of a pair with its own level,
 # sanitizer, hardening flags and contract semantic, and the rule compares the
 # pair with the flags of that build.  The rule replaces the target words of
@@ -29,6 +30,7 @@ endif()
 add_library(core_shape_probes OBJECT core_shapes.cpp)
 target_include_directories(core_shape_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(core_shape_probes PRIVATE crucible_dialect)
+target_compile_options(core_shape_probes PRIVATE ${CRUCIBLE_LIBRARY_CHECKS})
 
 # The probes of the checks that read the code of the optimizer.  Each build
 # compiles them, so the quarantine plugin, the warnings and the compile budgets
