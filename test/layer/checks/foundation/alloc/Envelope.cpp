@@ -34,6 +34,25 @@ static_assert(sizeof(EnvelopeWords) == sizeof(std::uint16_t) && std::is_triviall
 static_assert(offsetof(Envelope, blocks) == kEnvelopeHeaderBytes);
 static_assert(kEnvelopeHeaderBytes + kEnvelopeBlocks.raw() * sizeof(AddressWord) == sizeof(Envelope));
 
+// The words of an envelope of each class name at most kEnvelopeSlotBytes of
+// slots, or one slot, and one more word would pass that count or the words of an
+// envelope.  Each class to 1 KiB fills an envelope, and each class above 32 KiB
+// posts each block at once.
+static_assert([] consteval {
+    for (std::uint8_t value = 1; value <= kSizeClassCount; ++value) {
+        SizeClass const size_class = SizeClass::check(value).expect("a check names a class of 1 to 64");
+        std::size_t const slot = slot_bytes(size_class).raw();
+        std::size_t const words = envelope_words_of(size_class).raw();
+        std::size_t const fitting = kEnvelopeSlotBytes / slot;
+        if (words == 0 || words > kEnvelopeBlocks.raw()) return false;
+        if (words != 1 && words > fitting) return false;
+        if (words != kEnvelopeBlocks.raw() && words < fitting) return false;
+        if ((slot <= 1024) != (words == kEnvelopeBlocks.raw())) return false;
+        if ((slot > 32768) != (words == 1)) return false;
+    }
+    return true;
+}());
+
 // An envelope lives at its place in one queue or one outbox.
 static_assert(!std::is_copy_constructible_v<Envelope> && !std::is_copy_assignable_v<Envelope>);
 static_assert(std::is_trivially_destructible_v<Envelope>);

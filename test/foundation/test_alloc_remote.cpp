@@ -16,6 +16,8 @@
 //     tick gives them home.
 //   - The words of an envelope past half a bin go home at the refill, and an
 //     envelope of a class past the last waiting class goes home at the sort.
+//   - The words of an envelope depend on its class, and a full envelope posts
+//     with no flush.  A class above 32 KiB posts each block at once.
 //   - A free stays in the outbox of its heap until flush_outbox, and then
 //     the owner holds it.
 //   - A thread that only frees the blocks of an owner gets its empty
@@ -373,14 +375,15 @@ void words_past_half_a_bin_go_home(TestRunnerCtx const& test) {
             alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
             alloc::SizeClass const last = class_of(alloc::kLastWaitingClass);
             std::size_t const half = alloc::bin_capacity(last) / 2;
-            bool is_right = half < kFullWords && free_from_other_heap(heap, last, kFullWords, blocks);
+            std::size_t const full_words = alloc::envelope_words_of(last).raw();
+            bool is_right = half < full_words && free_from_other_heap(heap, last, full_words, blocks);
             std::size_t const refills = heap.census().envelope_refills().raw();
             alloc::AddressWord const block = allocate_raw(heap, last);
             is_right = is_right && has_counts(heap, half, 0, refills + kEnvelopeRefill);
             release_raw(heap, last, block);
             heap.flush_bins();
             alloc::SizeClass const larger = class_of(alloc::kLastWaitingClass + 1U);
-            is_right = is_right && free_from_other_heap(heap, larger, kFullWords, blocks);
+            is_right = is_right && free_from_other_heap(heap, larger, alloc::envelope_words_of(larger).raw(), blocks);
             alloc::AddressWord const beside = allocate_raw(heap, last);
             is_right = is_right && has_counts(heap, half, 0, refills + kEnvelopeRefill);
             release_raw(heap, last, beside);
@@ -390,6 +393,46 @@ void words_past_half_a_bin_go_home(TestRunnerCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, is_sound);
     pass(test, "  words_past_half_a_bin_go_home: PASSED\n");
+}
+
+// The frees of one class post an envelope each time that its words are full: the
+// next free opens a fresh one.  So the owner sees each full envelope with no
+// flush of the outbox, and the last words stay with the freeing heap.  A class
+// above 32 KiB keeps none.
+void full_envelopes_of_a_class_post_with_no_flush(TestRunnerCtx const& test) {
+    bool const is_sound = on_other_thread([] noexcept {
+        core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+        [[maybe_unused]] auto [is_posted, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            bool is_right = true;
+            constexpr core::FixedArray<std::uint32_t, 9> kFreedClasses{5U, 12U, 13U, 16U, 20U, 24U, 32U, 33U, 52U};
+            for (std::uint32_t const value : kFreedClasses) {
+                alloc::SizeClass const size_class = class_of(value);
+                std::size_t const words = alloc::envelope_words_of(size_class).raw();
+                std::size_t const frees = 2 * words;
+                take_blocks(heap, size_class, frees, blocks);
+                std::size_t kept = kBlocks;
+                auto freeing = [&heap, &blocks, &kept, size_class, frees] noexcept {
+                    for (std::size_t position = 0; position < frees; ++position) {
+                        release_any_raw(alloc::current_heap(), size_class, blocks.words.at(block_at(position)));
+                    }
+                    heap.flush_bins();
+                    kept = heap.census().taken_slots().raw();
+                };
+                ::fixy::thread::run_joined_raw_probe(
+                    ::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                    TestRunnerCtx{::foundation::effects::testing::test()},
+                    "the owner waits in the join, so the freeing thread reads and changes its heap alone",
+                    ::fixy::thread::ThreadOptions{}, std::move(freeing))
+                    .expect("the thread door starts the freeing thread");
+                is_right = is_right && kept == (words == 1 ? 0 : words) && holds_each_block(heap);
+            }
+            return is_right;
+        });
+        return is_posted;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound);
+    pass(test, "  full_envelopes_of_a_class_post_with_no_flush: PASSED\n");
 }
 
 // The steps of the test of the outbox, which the two threads take in turn.
@@ -1041,6 +1084,7 @@ int main() {
     }
     refill_of_another_class_leaves_the_words(test);
     words_past_half_a_bin_go_home(test);
+    full_envelopes_of_a_class_post_with_no_flush(test);
     flush_outbox_posts_each_open_envelope(test);
     one_way_frees_reuse_their_envelopes(test);
     second_remote_free_dies_at_the_drain(test);

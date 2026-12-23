@@ -141,7 +141,7 @@
 //   1 KiB goes to the list of its class, and it waits there for a refill of that
 //   class.  So a refill does not pay for the words of another class, whose lines
 //   the core of the producer still holds.  Each other envelope of a larger class
-//   goes home at once: its words would keep more than 61 KiB from the slabs.
+//   goes home at once: its words would keep up to 64 KiB from the slabs.
 //
 //   The words of a waiting envelope are taken slots of their slabs.  The tick,
 //   the flush of all bins, the end of the thread and a post that finds no spare
@@ -847,7 +847,7 @@ private:
     // The cold post of the ambient free (Remote.cpp): claims a heap for the
     // sentinel, else posts the open envelope of the slot of (owner, class),
     // opens an envelope of the key and writes the block into it.  An envelope
-    // of a class of the large runs posts at once.
+    // of a class with one word (envelope_words_of) posts at once.
     [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
 
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one

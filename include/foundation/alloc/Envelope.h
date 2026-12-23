@@ -3,6 +3,8 @@
 // The envelope of the remote free of the allocator of the base, and the slot
 // of the outbox that fills it (design 7.2).
 //
+//   envelope_words_of  the words that an envelope of a class takes before its
+//                      post
 //   Envelope           512 bytes of metadata: the link of the inbox of the
 //                      owner, the key, the count, the link of the envelope
 //                      to itself and to the next spare, and 61 addresses of
@@ -37,6 +39,14 @@
 //   the envelope table of the root, so no block of a heap holds one, and a
 //   write after a free cannot change an envelope.
 //
+//   An envelope of a class above 1 KiB takes fewer words, so that they name at
+//   most 64 KiB of slots (envelope_words_of).  A class above 32 KiB posts each
+//   block at once.  An open envelope keeps its blocks from their owner until its
+//   post.  So the 64 open envelopes of one thread keep at most 4 MiB, and with 61
+//   words of each class they would keep up to 976 MiB.  The bound does not cover
+//   an envelope that a thread posted: it waits in the inbox or in a list of its
+//   owner, and the budget limits the bytes of each one and not their count.
+//
 //   The words of an envelope are raw words of the erased release, so the
 //   owner gives them back with the checks of each block.  The top bit of the
 //   key is the kind bit of the device design (kind 1: 31 pairs of an address
@@ -69,6 +79,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Records.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/PowerOfTwo.h>
@@ -103,6 +114,23 @@ using SpareEnvelopes = ::foundation::core::CountOf<SpareEnvelopeTag, std::uint32
 inline constexpr EnvelopeWords kEnvelopeBlocks{std::uint16_t{61}};
 inline constexpr OutboxSlots kOutboxSlots{std::uint32_t{64}};
 inline constexpr SpareEnvelopes kKeptEnvelopes{std::uint32_t{16}};
+
+// The bytes of the slots that the words of one envelope name at most, for a class
+// whose slot is no larger (the envelope).  This one line chooses between memory
+// and tail, because fewer words mean more posts.  With 16 KiB, larson at 192
+// threads holds 25 MiB less of 248 MiB at its peak.  The p99.9 of one op then
+// rises by 8 to 18 percent at 2 to 8 threads (bench_alloc_scaling).
+inline constexpr std::size_t kEnvelopeSlotBytes = std::size_t{64} << 10;
+
+// The words that an envelope of the class takes before its post: the slots of
+// kEnvelopeSlotBytes, at least one and at most kEnvelopeBlocks.  Complexity:
+// O(1), one division.
+[[nodiscard]] constexpr EnvelopeWords envelope_words_of(SizeClass size_class) noexcept {
+    std::size_t const words = kEnvelopeSlotBytes / slot_bytes(size_class).raw();
+    if (words == 0) return EnvelopeWords{std::uint16_t{1}};
+    if (words >= kEnvelopeBlocks.raw()) return kEnvelopeBlocks;
+    return EnvelopeWords{::foundation::core::wrapping_narrow<std::uint16_t>(words)};
+}
 
 // The fields of the word of a key: the class in the bits 0 to 7, the owner
 // entry in the bits 8 to 23, seven bits that no key sets, and the kind bit

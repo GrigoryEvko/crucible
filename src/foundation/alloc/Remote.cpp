@@ -14,10 +14,9 @@
 //   the new key: a spare envelope of this heap, else a returned one of its
 //   own inbox, else a waiting one after its words went home, else a fresh one
 //   of the envelope table, and writes the block into it.
-//   An envelope of a class of the large runs posts at once, with its one
-//   block of 64 KiB or more.  A full envelope of such blocks would hold up to
-//   122 MiB back from its owner, and the cost of a post is small beside the
-//   use of such a block.
+//   An envelope of a class whose words are one block (envelope_words_of of
+//   foundation/alloc/Envelope.h) posts at once: a class above 32 KiB.  The cost
+//   of a post is small beside the use of such a block.
 //
 // Sort
 //   The owner takes each linked envelope of its inbox at a refill and at a
@@ -246,11 +245,12 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     opened.blocks.set(core::index<0>(), block);
     std::uint64_t const first = first_word_of(opened);
     slot.cursor = first + sizeof(AddressWord);
-    slot.end = first + std::uint64_t{kEnvelopeBlocks.raw()} * sizeof(AddressWord);
+    EnvelopeWords const words = envelope_words_of(size_class);
+    slot.end = first + std::uint64_t{words.raw()} * sizeof(AddressWord);
     slot.key = envelope_key_of(owner, size_class);
     slot.envelope = EnvelopeLink{fresh};
     ++open_envelopes_;
-    if (is_large_class(size_class)) detail::RemoteDoor::post_slot(*this, slot);
+    if (words == EnvelopeWords{std::uint16_t{1}}) detail::RemoteDoor::post_slot(*this, slot);
 }
 
 void HeapState::flush_outbox() noexcept {
