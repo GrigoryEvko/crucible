@@ -28,12 +28,12 @@
 // header's own checks, not gates, and the walk skips them.
 
 #include <foundation/contracts/Armed.h>
+#include <foundation/reflect/ConstevalList.h>
 
 #include <cstddef>
 #include <meta>
 #include <span>
 #include <string_view>
-#include <vector>
 
 namespace foundation::contracts {
 
@@ -52,8 +52,9 @@ namespace foundation::contracts {
 
 namespace detail {
 
-consteval void collect_predicates(std::meta::info scope, std::vector<std::meta::info>& found) {
-    for (const std::meta::info member : std::meta::members_of(scope, std::meta::access_context::unchecked())) {
+consteval void collect_predicates(std::meta::info scope, ::foundation::reflect::ConstevalList<std::meta::info>& found) {
+    for (const std::meta::info member :
+         ::foundation::reflect::read_members(scope, std::meta::access_context::unchecked())) {
         if (std::meta::is_namespace(member) && !std::meta::is_namespace_alias(member)) {
             if (std::meta::has_identifier(member)
                 && std::meta::identifier_of(member).find("self_test") != std::string_view::npos) {
@@ -62,7 +63,7 @@ consteval void collect_predicates(std::meta::info scope, std::vector<std::meta::
             collect_predicates(member, found);
         } else if (std::meta::is_class_template(member) && std::meta::has_identifier(member)
                    && names_a_predicate(std::meta::identifier_of(member))) {
-            found.push_back(member);
+            found.push(member);
         }
     }
 }
@@ -71,8 +72,9 @@ consteval void collect_predicates(std::meta::info scope, std::vector<std::meta::
 
 // Every predicate the walk finds under the given namespaces.
 // Complexity: linear in the number of declarations under them.
-[[nodiscard]] consteval std::vector<std::meta::info> predicate_roster(std::span<const std::meta::info> scopes) {
-    std::vector<std::meta::info> found;
+[[nodiscard]] consteval ::foundation::reflect::ConstevalList<std::meta::info>
+predicate_roster(std::span<const std::meta::info> scopes) {
+    ::foundation::reflect::ConstevalList<std::meta::info> found;
     for (const std::meta::info scope : scopes)
         detail::collect_predicates(scope, found);
     return found;
@@ -112,7 +114,7 @@ struct ArmedRosterVerdict {
 [[nodiscard]] consteval ArmedRosterVerdict armed_roster_verdict(std::span<const std::meta::info> scopes,
                                                                 std::span<const std::meta::info> ledger) {
     ArmedRosterVerdict verdict;
-    const std::vector<std::meta::info> roster = predicate_roster(scopes);
+    const ::foundation::reflect::ConstevalList<std::meta::info> roster = predicate_roster(scopes);
     verdict.walked = roster.size();
     for (const std::meta::info predicate : roster) {
         bool is_ledgered = false;
