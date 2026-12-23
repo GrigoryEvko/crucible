@@ -29,7 +29,8 @@ namespace cc = ::fixy::concurrent;
 using model::expect_failure;
 using model::expect_orders;
 using model::expect_success;
-using enum ::foundation::core::detail::WordOrder;
+using WordOrder = ::foundation::core::detail::WordOrder;
+using enum WordOrder;
 
 constexpr std::size_t kCells = 2;
 constexpr std::uint32_t kItems = 5;
@@ -241,7 +242,7 @@ void run_deferred_visits(model::Run run) noexcept {
 
 // A second consumer takes the role after the first one ended, and opens its position
 // from the ring.  The flag gives the order that the ring asks of its caller.
-template <::foundation::core::detail::WordOrder Store, ::foundation::core::detail::WordOrder Load>
+template <WordOrder Store, WordOrder Load>
 void run_next_consumer(model::Run run) noexcept {
     Lane lane{};
     model::Cell has_ended{};
@@ -262,7 +263,7 @@ void run_next_consumer(model::Run run) noexcept {
 // A second producer takes the role after the first one filled the ring and ended.  It
 // opens its position from the ring, and its first push can use a cell that the open saw
 // as free.
-template <::foundation::core::detail::WordOrder Store, ::foundation::core::detail::WordOrder Load>
+template <WordOrder Store, WordOrder Load>
 void run_next_producer(model::Run run) noexcept {
     Lane lane{};
     model::Cell has_ended{};
