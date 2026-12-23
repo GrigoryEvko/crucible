@@ -235,6 +235,13 @@ constexpr void for_each_sample_count(Body const& body) noexcept {
 template <class Element, std::size_t Run = 0>
 extern Element sample_object;
 
+// The starts of the runs after the first one, at the sample objects.
+template <class Facts, std::size_t... Others>
+[[nodiscard]] constexpr typename Facts::other_starts sample_starts(std::index_sequence<Others...> /*others*/) noexcept {
+    return typename Facts::other_starts{
+        std::addressof(sample_object<typename Facts::template run<Others + 1>, Others + 1>)...};
+}
+
 // A block of the count, whose first element and whose other runs start at the sample
 // objects.
 template <class Facts>
@@ -243,12 +250,8 @@ template <class Facts>
     if constexpr (door::ConstantStorage<Facts>) {
         return door::HeldBlock<Facts>{std::addressof(sample_object<Element>)};
     } else if constexpr (door::SharedStorage<Facts>) {
-        return [count]<std::size_t... Others>(std::index_sequence<Others...> /*others*/) noexcept {
-            using Starts = typename Facts::other_starts;
-            return door::HeldBlock<Facts>{
-                std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count},
-                Starts{std::addressof(sample_object<typename Facts::template run<Others + 1>, Others + 1>)...}};
-        }(std::make_index_sequence<Facts::run_count - 1>{});
+        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count},
+                                      sample_starts<Facts>(std::make_index_sequence<Facts::run_count - 1>{})};
     } else {
         return door::HeldBlock<Facts>{std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count}};
     }
