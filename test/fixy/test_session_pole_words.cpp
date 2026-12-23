@@ -1,7 +1,8 @@
 // The steps over a pole of a channel whose table moves the label words of
 // the channel.  The test plants a pole table, in a probe region that the
-// plugin rules admit, for a log of words: its write takes a value or a
-// LabelWord, and its read_word gives a LabelWord.  A Select with a label, a
+// plugin rules admit, for a log of words: its write takes a value, its
+// write_word takes a LabelWord and the position after it, and its read_word
+// gives a LabelWord.  A Select with a label, a
 // keyed send, a keyed receive and a branch then take the context of the
 // step, and the table moves each word, so no caller writes a transport.
 
@@ -52,6 +53,14 @@ struct WordLog {
 
 // The slots of the one log of the test.
 inline ::fixy::FixedList<std::uint64_t, 8> g_slots{};
+// For each word that the producer wrote, whether a send of a value follows.
+inline ::fixy::FixedList<bool, 8> g_values_follow{};
+
+// The position is a send of a number.
+template <class Position>
+inline constexpr bool stands_at_a_value_v = false;
+template <class After>
+inline constexpr bool stands_at_a_value_v<s::Send<int, After>> = true;
 
 [[nodiscard]] inline ::fixy::Option<std::uint64_t> take_slot() noexcept { return g_slots.remove(::fixy::index<0>()); }
 
@@ -85,9 +94,13 @@ struct word_log_protocols {
             [](std::uint64_t slot) noexcept { return pole_words_test::g_slots.append(slot).is_ok(); },
             []() noexcept { return false; });
     }
-    template <::foundation::effects::IsCtx Ctx>
-    [[nodiscard]] static constexpr bool write(Ctx const& /*ctx*/, Pole& /*pole*/,
-                                              ::fixy::session::LabelWord& word) noexcept {
+    // The log takes a slot for each word, and it notes whether the sender
+    // stands at a send of a value after the word.
+    template <class Next, ::foundation::effects::IsCtx Ctx>
+    [[nodiscard]] static constexpr bool write_word(Ctx const& /*ctx*/, Pole& /*pole*/,
+                                                   ::fixy::session::LabelWord word) noexcept {
+        static_cast<void>(pole_words_test::g_values_follow.append(pole_words_test::stands_at_a_value_v<Next>)
+                              .expect("the test sends fewer than eight words"));
         return pole_words_test::g_slots.append(std::to_underlying(word)).is_ok();
     }
     // The write of the marker of a token: it takes the token by move and
@@ -100,8 +113,8 @@ struct word_log_protocols {
         ::foundation::linear::drop(std::move(token));
         return ::fixy::none;
     }
-    template <::foundation::effects::IsCtx Ctx>
-    [[nodiscard]] static constexpr ::fixy::Option<int> read(Ctx const& /*ctx*/, Pole& /*pole*/) noexcept {
+    template <std::same_as<int> T, ::foundation::effects::IsCtx Ctx>
+    [[nodiscard]] static constexpr ::fixy::Option<T> read(Ctx const& /*ctx*/, Pole& /*pole*/) noexcept {
         return pole_words_test::take_slot().match([](std::uint64_t slot) noexcept { return ::fixy::narrow<int>(slot); },
                                                   []() noexcept { return ::fixy::Option<int>{}; });
     }
@@ -166,6 +179,16 @@ void pole_moves_each_word(::fixy::TestRunnerCtx const& test) {
     });
     CRUCIBLE_TEST_ASSERT(test, received == 57);
     CRUCIBLE_TEST_ASSERT(test, g_slots.size() == 0);
+
+    // The table learns the position after each word: a send of a value after the position
+    // of the branch and after the label, and the end after the word of the other branch.
+    auto ending = s::SessionMintDoor::open_pole<s::DefaultAbandonmentPolicy>(ctx, WordLog::ProducerEnd{});
+    std::move(ending).select<1>(ctx).detach(s::detach_reason::TestInstrumentation{});
+    ::fixy::FixedList<bool, 8> follows{};
+    for (bool const each : {true, true, false})
+        static_cast<void>(follows.append(each).expect("the list holds eight words"));
+    CRUCIBLE_TEST_ASSERT(test, g_values_follow == follows);
+    CRUCIBLE_TEST_ASSERT(test, take_slot() == ::fixy::some(std::uint64_t{1}));
 }
 
 }  // namespace

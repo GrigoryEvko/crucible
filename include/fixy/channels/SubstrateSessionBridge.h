@@ -145,12 +145,11 @@ struct bridged_pole_protocols {
         return pole.try_push(value);
     }
 
-    template <::foundation::effects::IsCtx Ctx>
+    template <std::same_as<value_type> T, ::foundation::effects::IsCtx Ctx>
         requires(direction == Direction::Consumer)
              && (!::fixy::concurrent::is_merge_consumer_handle_v<Pole>
                  || ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>)
-    [[nodiscard]] static constexpr ::fixy::Option<value_type> read([[maybe_unused]] Ctx const& ctx,
-                                                                   Pole& pole) noexcept {
+    [[nodiscard]] static constexpr ::fixy::Option<T> read([[maybe_unused]] Ctx const& ctx, Pole& pole) noexcept {
         if constexpr (::fixy::concurrent::is_merge_consumer_handle_v<Pole>) {
             return pole.try_pop(
                 ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));

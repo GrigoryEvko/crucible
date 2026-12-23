@@ -889,8 +889,9 @@ public:
                   && (!PoleReadsIn<resource_type, std::remove_cvref_t<Arg>, typename protocol::message_type>)
     void recv(Arg&&) && = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel receives through the read that the pole table "
-        "of its channel names (fixy/session/Admission.h).  Call recv(ctx) with a context that the read of the table "
-        "admits.  A transport of the caller would move the values of one channel in two ways.");
+        "of its channel names (fixy/session/Admission.h), its member read<T>(ctx, pole).  Call recv(ctx) with a "
+        "context that the read of the table admits.  A transport of the caller would move the values of one channel "
+        "in two ways.");
 
     // A keyed message is its label word and then the value of its payload.
     // This send writes the word, and the value step that follows is a plain

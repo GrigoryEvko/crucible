@@ -48,9 +48,9 @@ struct token_protocols {
     using self_protocol =
         ::fixy::session::Loop<::fixy::session::Recv<Token, ::fixy::session::Send<Token, ::fixy::session::Continue>>>;
     using peer_protocol = ::fixy::session::dual_of_t<self_protocol>;
-    template <::foundation::effects::IsCtx Ctx>
-    [[nodiscard]] static constexpr ::foundation::core::Option<Token> read(Ctx const& /*ctx*/, Pole& /*pole*/) noexcept {
-        return ::foundation::core::Option<Token>{};
+    template <std::same_as<Token> T, ::foundation::effects::IsCtx Ctx>
+    [[nodiscard]] static constexpr ::foundation::core::Option<T> read(Ctx const& /*ctx*/, Pole& /*pole*/) noexcept {
+        return ::foundation::core::Option<T>{};
     }
 };
 inline constexpr ::fixy::session::pole_table token_table{.table = ^^token_protocols};

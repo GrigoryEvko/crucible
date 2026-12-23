@@ -635,9 +635,9 @@ struct swmr_pole_protocols {
         return true;
     }
 
-    template <::foundation::effects::IsCtx Ctx>
+    template <std::same_as<value_type> T, ::foundation::effects::IsCtx Ctx>
         requires(!is_writer) && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>
-    [[nodiscard]] static constexpr ::fixy::Option<value_type> read(Ctx const& ctx, Pole& pole) noexcept {
+    [[nodiscard]] static constexpr ::fixy::Option<T> read(Ctx const& ctx, Pole& pole) noexcept {
         return pole.try_load(::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Nondet>(ctx));
     }
 };

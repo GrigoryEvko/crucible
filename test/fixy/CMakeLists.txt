@@ -6533,16 +6533,16 @@ fixy_neg_compile_test(neg_sess_factory_pole_recv_with_a_caller_transport
   "Pole_Owns_Its_Transport. a session over a pole of a channel receives through the read that the pole table")
 fixy_neg_compile_test(neg_sess_pole_select_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>::select\\(Transport\\) &&"
-  "Pole_Owns_Its_Transport. a select over a pole of a channel writes its label word through the write")
+  "Pole_Owns_Its_Transport. a select over a pole of a channel writes its label word through the member write_word<Next>")
 fixy_neg_compile_test(neg_sess_factory_pole_select_with_a_caller_transport
   "use of deleted function .static void fixy::session::HandleFactory::select\\(fixy::session::SessionHandle<fixy::session::Select<Branches \\.\\.\\.>, Resource, LoopCtx, Policy, PS>&&, Transport\\)"
-  "Pole_Owns_Its_Transport. a select over a pole of a channel writes its label word through the write")
+  "Pole_Owns_Its_Transport. a select over a pole of a channel writes its label word through the member write_word<Next>")
 fixy_neg_compile_test(neg_sess_pole_keyed_send_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>::send\\(Arg&&\\) &&"
-  "Pole_Owns_Its_Transport. a step over a pole of a channel writes a label word through the write")
+  "Pole_Owns_Its_Transport. a step over a pole of a channel writes a label word through the member write_word<Next>")
 fixy_neg_compile_test(neg_sess_factory_pole_keyed_send_with_a_caller_transport
   "use of deleted function .static void fixy::session::HandleFactory::send\\(fixy::session::SessionHandle<fixy::session::Send<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&\\)"
-  "Pole_Owns_Its_Transport. a step over a pole of a channel writes a label word through the write")
+  "Pole_Owns_Its_Transport. a step over a pole of a channel writes a label word through the member write_word<Next>")
 fixy_neg_compile_test(neg_sess_pole_keyed_recv_with_a_caller_transport
   "use of deleted function .void fixy::session::SessionHandle<fixy::session::Recv<T, R>, Resource, LoopCtx, Policy, PS>::recv\\(Arg&&\\) &&"
   "Pole_Owns_Its_Transport. a step over a pole of a channel reads a label word through the member read_word")

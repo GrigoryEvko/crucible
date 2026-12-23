@@ -1035,13 +1035,13 @@ concept SendsTokenToPole =
     (!is_keyed_step_v<Send<T, R>>) && (slot_form_v<T> == SlotForm::Token) && PoleWritesByMoveIn<Resource, Ctx, T>;
 
 template <typename T, typename R, typename Resource, typename Ctx>
-concept SendsLabelWordToPole = is_keyed_step_v<Send<T, R>> && PoleWritesIn<Resource, Ctx, LabelWord>;
+concept SendsLabelWordToPole = is_keyed_step_v<Send<T, R>> && PoleWritesWordIn<Resource, Ctx>;
 
 template <typename T, typename R, typename Resource, typename Ctx>
 concept ReceivesLabelWordFromPole = is_keyed_step_v<Recv<T, R>> && PoleReadsWordIn<Resource, Ctx>;
 
 template <typename Resource, typename Ctx>
-concept SelectsOnPole = PoleWritesIn<Resource, Ctx, LabelWord>;
+concept SelectsOnPole = PoleWritesWordIn<Resource, Ctx>;
 
 template <typename Resource, typename Ctx>
 concept BranchesOnPole = PoleReadsWordIn<Resource, Ctx>;
@@ -1074,21 +1074,22 @@ concept BranchesOn =
 
 namespace detail {
 
-// Writes the word of a step: through the write of the pole table when the
-// source is a context in which that table writes a word, else through the
-// source as a transport.  A local choice over a pole gives no_label_t,
-// which takes the second arm.  The write of a table holds the context only
-// for this call.
-template <typename Resource, typename Source>
+// Writes the word of a step: through the member write_word of the pole table
+// when the source is a context in which that table writes a word, else
+// through the source as a transport.  Next is the handle after the word, and
+// the table reads its protocol.  A local choice over a pole gives
+// no_label_t, which takes the second arm.  The write of a table holds the
+// context only for this call.
+template <typename Next, typename Resource, typename Source>
 constexpr void
 write_word_through(Source& source, Resource& resource, LabelWord word,
-                   watch::endpoint_id endpoint) noexcept(PoleWritesIn<Resource, Source, LabelWord>
+                   watch::endpoint_id endpoint) noexcept(PoleWritesWordIn<Resource, Source>
                                                          || write_is_nothrow<Source, Resource, LabelWord>()) {
     // The calls are qualified, so argument-dependent lookup finds no
     // overload of a different file.
-    if constexpr (PoleWritesIn<Resource, Source, LabelWord>) {
+    if constexpr (PoleWritesWordIn<Resource, Source>) {
         auto table_write = [&source](Resource& pole, LabelWord& held) noexcept -> bool {
-            return pole_table_t<Resource>::write(source, pole, held);
+            return pole_table_t<Resource>::template write_word<typename Next::protocol>(source, pole, held);
         };
         ::fixy::session::detail::write_through<LabelWord>(table_write, resource, std::move(word), endpoint);
     } else {
@@ -1123,21 +1124,22 @@ read_word_through(Source& source, Resource& resource,
 
 // The refusals of a step over a pole of a channel whose table does not move
 // the word or the token of the step.
-#define CRUCIBLE_POLE_WORD_WRITE_REFUSAL                                                                              \
-    "[Pole_Owns_Its_Transport] a step over a pole of a channel writes a label word through the write of the pole "    \
-    "table of its channel (fixy/session/Admission.h), in the context of the step, and this table writes no "          \
-    "fixy::session::LabelWord in that context.  The step needs a table that writes the word.  A write of the caller " \
-    "would move the words of one channel in two ways."
+#define CRUCIBLE_POLE_WORD_WRITE_REFUSAL                                                                             \
+    "[Pole_Owns_Its_Transport] a step over a pole of a channel writes a label word through the member "              \
+    "write_word<Next>(ctx, pole, word) of the pole table of its channel (fixy/session/Admission.h), in the context " \
+    "of the step, and this table has no such member for that context.  Next is the protocol after the word.  A "     \
+    "write of the caller would move the words of one channel in two ways."
 #define CRUCIBLE_POLE_WORD_READ_REFUSAL                                                                              \
     "[Pole_Owns_Its_Transport] a step over a pole of a channel reads a label word through the member read_word of "  \
     "the pole table of its channel (fixy/session/Admission.h), in the context of the step, and this table reads no " \
     "fixy::session::LabelWord in that context.  The step needs a table that reads the word.  A read of the caller "  \
     "would move the words of one channel in two ways."
-#define CRUCIBLE_POLE_SELECT_REFUSAL                                                                               \
-    "[Pole_Owns_Its_Transport] a select over a pole of a channel writes its label word through the write of the "  \
-    "pole table of its channel (fixy/session/Admission.h), in the context of the step, and a write of the caller " \
-    "would move the words of one channel in two ways.  Call select<I>(ctx) on a pole whose table writes a "        \
-    "fixy::session::LabelWord, or select<I>(no_label) on a pole that states the Local network."
+#define CRUCIBLE_POLE_SELECT_REFUSAL                                                                          \
+    "[Pole_Owns_Its_Transport] a select over a pole of a channel writes its label word through the member "   \
+    "write_word<Next>(ctx, pole, word) of the pole table of its channel (fixy/session/Admission.h), in the "  \
+    "context of the step, and a write of the caller would move the words of one channel in two ways.  Call "  \
+    "select<I>(ctx) on a pole whose table has that member, or select<I>(no_label) on a pole that states the " \
+    "Local network."
 #define CRUCIBLE_POLE_TOKEN_SEND_REFUSAL                                                                             \
     "[Pole_Owns_Its_Transport] a token send over a pole of a channel writes the marker of the token through the "    \
     "write of the pole table of its channel (fixy/session/Admission.h), in the context of the step, and this table " \
@@ -1381,7 +1383,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
                                                   && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>)) {
         if constexpr (ChannelPole<Resource>) {
             auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
-                return pole_table_t<Resource>::read(source, pole);
+                return pole_table_t<Resource>::template read<T>(source, pole);
             };
             return detail::read_through<T>(table_read, resource, endpoint);
         } else {
@@ -1401,7 +1403,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
                 && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>))) {
         if constexpr (ChannelPole<Resource>) {
             auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
-                return pole_table_t<Resource>::read(source, pole);
+                return pole_table_t<Resource>::template read<T>(source, pole);
             };
             return detail::read_unless<T>(table_read, stop, resource, endpoint);
         } else {
@@ -1835,7 +1837,10 @@ public:
         // its rule.  A call in the body would make this step an immediate
         // function, and the compiler would print no reason.
         constexpr LabelWord step_word = detail::step_wire_word_of(^^Send<T, R>);
-        detail::write_word_through<Resource>(transport, core.live_resource_(), step_word, core.session_().endpoint);
+        using Next = decltype(step_<keyed_landing_t<Send<T, R>>, Resource, LoopCtx, Policy, PS>(
+            std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{}));
+        detail::write_word_through<Next, Resource>(transport, core.live_resource_(), step_word,
+                                                   core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return step_<keyed_landing_t<Send<T, R>>, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource),
@@ -1845,7 +1850,7 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Arg>
         requires is_keyed_step_v<Send<T, R>> && ChannelPole<Resource>
-                  && (!PoleWritesIn<Resource, std::remove_cvref_t<Arg>, LabelWord>)
+                  && (!PoleWritesWordIn<Resource, std::remove_cvref_t<Arg>>)
     static void send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&&,
                      Arg&&) = delete(CRUCIBLE_POLE_WORD_WRITE_REFUSAL);
 
@@ -1966,9 +1971,9 @@ public:
                  && ChannelPole<Resource> && (!PoleReadsIn<Resource, std::remove_cvref_t<Arg>, T>)
     static void recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&&, Arg&&, Stop...) = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel receives through the read that the pole table "
-        "of its channel names (fixy/session/Admission.h).  Call recv(handle, ctx) or recv(handle, ctx, stop) with a "
-        "context that the read of the table admits.  A transport of the caller would move the values of one channel "
-        "in two ways.");
+        "of its channel names (fixy/session/Admission.h), its member read<T>(ctx, pole).  Call recv(handle, ctx) or "
+        "recv(handle, ctx, stop) with a context that the read of the table admits.  A transport of the caller would "
+        "move the values of one channel in two ways.");
 
     // Reads the label word of a keyed message.  It returns the handle at
     // the value step, or past the message when its payload is void.  A
@@ -2098,8 +2103,10 @@ public:
         auto& core = core_(handle);
         // The word comes from the registry and not from branch_wire_word_v,
         // so a specialization of the public spelling never reaches the wire.
-        detail::write_word_through<Resource>(transport, core.live_resource_(), detail::branch_wire_word_of<Choice, I>(),
-                                             core.session_().endpoint);
+        using Next = decltype(enter_<Choice, I, Resource, LoopCtx, Policy, PS>(
+            std::declval<Resource>(), std::declval<HoldSlots<PS>>(), detail::step_origin{}));
+        detail::write_word_through<Next, Resource>(transport, core.live_resource_(),
+                                                   detail::branch_wire_word_of<Choice, I>(), core.session_().endpoint);
         const detail::step_origin origin = core.step_origin_();
         auto [resource, slots] = std::move(handle).release_parts_();
         return enter_<Choice, I, Resource, LoopCtx, Policy, PS>(std::forward<Resource>(resource), std::move(slots),
@@ -2730,7 +2737,7 @@ public:
     }
 
     template <typename Arg>
-        requires is_keyed && ChannelPole<Resource> && (!PoleWritesIn<Resource, std::remove_cvref_t<Arg>, LabelWord>)
+        requires is_keyed && ChannelPole<Resource> && (!PoleWritesWordIn<Resource, std::remove_cvref_t<Arg>>)
     void send(Arg&&) && = delete(CRUCIBLE_POLE_WORD_WRITE_REFUSAL);
 
     template <typename Transport>
@@ -2819,8 +2826,9 @@ public:
         requires(!is_keyed) && ChannelPole<Resource> && (!PoleReadsIn<Resource, std::remove_cvref_t<Arg>, T>)
     void recv(Arg&&) && = delete(
         "[Pole_Owns_Its_Transport] a session over a pole of a channel receives through the read that the pole table "
-        "of its channel names (fixy/session/Admission.h).  Call recv(ctx) with a context that the read of the table "
-        "admits.  A transport of the caller would move the values of one channel in two ways.");
+        "of its channel names (fixy/session/Admission.h), its member read<T>(ctx, pole).  Call recv(ctx) with a "
+        "context that the read of the table admits.  A transport of the caller would move the values of one channel "
+        "in two ways.");
 
     // Reads the label word of the message through Transport, a read of a
     // LabelWord.  It returns the handle at the value step, or past

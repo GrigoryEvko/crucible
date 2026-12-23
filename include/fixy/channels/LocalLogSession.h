@@ -181,12 +181,11 @@ struct log_pole_protocols {
         return pole.try_append_one_pure(ctx, value);
     }
 
-    template <::foundation::effects::IsCtx Ctx>
+    template <std::same_as<value_type> T, ::foundation::effects::IsCtx Ctx>
         requires(!is_producer) && requires(Pole& pole) {
             { pole.try_drain_one() } -> std::same_as<::foundation::core::Option<value_type>>;
         }
-    [[nodiscard]] static constexpr ::foundation::core::Option<value_type> read(Ctx const& /*ctx*/,
-                                                                               Pole& pole) noexcept {
+    [[nodiscard]] static constexpr ::foundation::core::Option<T> read(Ctx const& /*ctx*/, Pole& pole) noexcept {
         return pole.try_drain_one();
     }
 };

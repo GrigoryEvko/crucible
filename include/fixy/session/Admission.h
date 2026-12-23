@@ -1131,14 +1131,21 @@ concept ChannelSidesAgree =
 // of the two sides of these two protocols in its one member.
 //
 // The specialization also names the transport of the pole: a static write,
-// bool(Ctx const&, Pole&, T&), for a pole that sends, and a static read,
-// fixy::Option<T>(Ctx const&, Pole&), for a pole that receives.  Each is
-// noexcept and tries one time, and the handle waits through the watch and
-// tries again.  A step of a session over the pole takes the context of the
-// step and calls the write or the read of the table, so no caller writes the
-// transport of a pole, and each session over the pole moves its values in
-// one way.  A write or a read that needs a property of the context asks it
-// in its own constraint.
+// bool(Ctx const&, Pole&, T&), for a pole that sends, and a static read<T>,
+// fixy::Option<T>(Ctx const&, Pole&), for a pole that receives.  The step
+// names the type T of the read, so one pole can receive values of more than
+// one type.  Each is noexcept and tries one time, and the handle waits
+// through the watch and tries again.  A step of a session over the pole
+// takes the context of the step and calls the write or the read of the
+// table, so no caller writes the transport of a pole, and each session over
+// the pole moves its values in one way.  A write or a read that needs a
+// property of the context asks it in its own constraint.
+//
+// A table that moves label words has two more members: a static
+// write_word<Next>, bool(Ctx const&, Pole&, LabelWord), and a static
+// read_word, fixy::Option<LabelWord>(Ctx const&, Pole&).  Next is the
+// position of the sender after the word.  So a table can keep a word until
+// the value of the next step, and send the two as one message.
 //
 // The registration stands in the file of its template, which is the header
 // of the channel or of the bridge of the channel.  The door reads the
@@ -1221,14 +1228,21 @@ template <typename Pole, typename Ctx, typename T>
 concept PoleReadsIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                    && ::foundation::core::FrameGates<Ctx> && requires(Ctx const& ctx, Pole& pole) {
                           {
-                              pole_table_t<Pole>::read(ctx, pole)
+                              pole_table_t<Pole>::template read<T>(ctx, pole)
                           } noexcept -> std::same_as<::foundation::core::Option<T>>;
                       };
 
-// The table of the pole reads a label word in the context Ctx.  A read takes
-// no value, so it cannot overload on the type that it gives, and the read of
-// a word is the member read_word.  The write of a word is an overload of
-// write that takes a LabelWord (PoleWritesIn with T = LabelWord).
+// The table of the pole writes a label word in the context Ctx.  The table
+// takes each position after the word, and End stands for all of them here.
+template <typename Pole, typename Ctx>
+concept PoleWritesWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
+                        && requires(Ctx const& ctx, Pole& pole, LabelWord word) {
+                               {
+                                   pole_table_t<Pole>::template write_word<End>(ctx, pole, word)
+                               } noexcept -> std::same_as<bool>;
+                           };
+
+// The table of the pole reads a label word in the context Ctx.
 template <typename Pole, typename Ctx>
 concept PoleReadsWordIn = ChannelPole<Pole> && HasPoleTable<Pole> && ::foundation::effects::IsCtx<Ctx>
                        && ::foundation::core::FrameGates<Ctx> && requires(Ctx const& ctx, Pole& pole) {
