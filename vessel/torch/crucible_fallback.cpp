@@ -2763,6 +2763,38 @@ template <class HasWarmBytes, class Refuse, class Prove, class Run>
     return run();
 }
 
+// The outcome of the checks of a prepare in order: that of the first check that
+// refuses, and no later check runs, or DONE.  Linear in the checks.
+template <class... Checks>
+[[nodiscard]] static uint32_t run_checks(Checks&&... checks) {
+    uint32_t outcome = CRUCIBLE_REPLAY_DONE;
+    static_cast<void>(((outcome = checks(), outcome == CRUCIBLE_REPLAY_DONE) && ...));
+    return outcome;
+}
+
+// The answer of body(value) for the value in the slot at index, or absent for
+// an empty slot and for an index past the slots.  The value leaves its slot for
+// the body and comes back after it, so an error of PyTorch in the body drops
+// the value.
+template <class Value, class Answer, class Body>
+[[nodiscard]] static Answer with_taken_value(::fixy::HeapArray<::fixy::Option<Value>>& slots, std::size_t index,
+                                             Answer absent, Body&& body) {
+    if (index >= slots.size()) return absent;
+    CRUCIBLE_LET_ELSE(value, slots.exchange(index, ::fixy::Option<Value>{::fixy::none}), absent);
+    const Answer answer = body(value);
+    slots.set(index, ::fixy::Option<Value>::some(std::move(value)));
+    return answer;
+}
+
+// The key of the plan of a replay: the handle of the Vigil, with its
+// generation, and the content hash of the region.
+struct PlanKey {
+    CrucibleHandle handle = 0;
+    uint64_t content_hash = 0;
+
+    [[nodiscard]] constexpr bool operator==(PlanKey const&) const noexcept = default;
+};
+
 // The handle status of a replay entry: that of body(vigil), under the GIL, on
 // the thread that holds the Vigil of the handle, or the status of the refusal.
 template <class Body>
@@ -3271,9 +3303,8 @@ struct ReplayKernels {
 }
 
 // The plan of the replay of the active region of one Vigil (prepare_replay).
-// Its key is the handle of the Vigil, with its generation, and the content
-// hash of the region.  The dispatch state of the prepare is a part of the key
-// too: a call under another state gives DISPATCH_STATE.
+// The dispatch state of the prepare is a part of its key too: a call under
+// another state gives DISPATCH_STATE.
 //
 // The binding reads the live tensors that the wrapper passes on each call,
 // never an address cached in the plan.  The storage of each bound source is
@@ -3295,8 +3326,7 @@ struct ReplayKernels {
 // replay draws nothing.  The caller of a follow measures that
 // (ReplayStatus::can_draw).
 struct ReplayPlan {
-    CrucibleHandle handle = 0;
-    uint64_t content_hash = 0;
+    PlanKey key{};
     DispatchState state{};
     uint32_t n_bound = 0;
     uint32_t n_args = 0;
@@ -3375,18 +3405,19 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     if (!is_plain_state(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     // An op that a replay refuses breaks the contract of the forward, so the
     // scan comes before each other check of the region.
-    const uint32_t refused = scan_refused_ops(region, draws, status.can_draw, status.refused_op);
-    if (refused != CRUCIBLE_REPLAY_DONE) return refused;
-    const uint32_t slots = check_region_slots(region, status.refused_op);
-    if (slots != CRUCIBLE_REPLAY_DONE) return slots;
-    const uint32_t calls = check_calls(region, status.refused_op);
-    if (calls != CRUCIBLE_REPLAY_DONE) return calls;
-    const uint32_t sources = bind_sources(region, block, vigil, fg, alloc, plan.sources);
-    if (sources != CRUCIBLE_REPLAY_DONE) return sources;
-    plan.n_bound = block.n_bound();
-    plan.n_args = block.n_tensors() - block.n_bound();
-    plan.kernels = build_kernels(region, plan.sources, alloc);
-    return CRUCIBLE_REPLAY_DONE;
+    return run_checks(
+        [&region, draws, &status] { return scan_refused_ops(region, draws, status.can_draw, status.refused_op); },
+        [&region, &status] { return check_region_slots(region, status.refused_op); },
+        [&region, &status] { return check_calls(region, status.refused_op); },
+        [&region, &block, &vigil, &fg, alloc, &plan] {
+            return bind_sources(region, block, vigil, fg, alloc, plan.sources);
+        },
+        [&region, &block, alloc, &plan]() -> uint32_t {
+            plan.n_bound = block.n_bound();
+            plan.n_args = block.n_tensors() - block.n_bound();
+            plan.kernels = build_kernels(region, plan.sources, alloc);
+            return CRUCIBLE_REPLAY_DONE;
+        });
 }
 
 // True when two arguments of a call are one tensor.  A forward can branch on
@@ -3450,50 +3481,41 @@ static void drop_plan(CrucibleHandle handle) noexcept {
         [&plan, &result] { return run_kernels(plan.kernels, plan.sources.result_value, result); });
 }
 
-// The prepare of the plan of the replayed region for the tensors of the call,
-// into the plan slot of the handle.  The plan keeps a reference of each
-// bound tensor.  A refusal leaves the slot with no plan.  prepare_plan gives the
-// parts of status.
-[[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                            CrucibleHandle handle, CallTensors const& block, uint64_t content_hash,
-                                            ForwardDraws draws, ReplayStatus& status) {
+// The prepare of the plan of the replayed region, whose content hash is in key,
+// for the tensors of the call, into the plan slot of the handle of key.  The
+// plan keeps a reference of each bound tensor.  A refusal leaves the slot with
+// no plan.  prepare_plan gives the parts of status.
+[[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, PlanKey key,
+                                            CallTensors const& block, ForwardDraws draws, ReplayStatus& status) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
         replay_plans = ::fixy::mint_heap_array_with<::fixy::Option<ReplayPlan>>(
             alloc, ::fixy::HeapCount<::fixy::Option<ReplayPlan>>::constant<crucible::vessel::kVigilSlots>(),
             [](std::size_t /*slot*/) noexcept { return ::fixy::Option<ReplayPlan>{::fixy::none}; });
-    drop_plan(handle);
+    drop_plan(key.handle);
     CRUCIBLE_LET_ELSE(region, copy_replayed_region(vigil, fg, alloc), uint32_t{CRUCIBLE_REPLAY_NO_REGION});
-    ReplayPlan plan{.handle = handle,
-                    .content_hash = content_hash,
-                    .state = {},
-                    .n_bound = 0,
-                    .n_args = 0,
-                    .sources = {},
-                    .kernels = {},
-                    .warm_inputs = {}};
+    ReplayPlan plan{
+        .key = key, .state = {}, .n_bound = 0, .n_args = 0, .sources = {}, .kernels = {}, .warm_inputs = {}};
     const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, draws, plan, status);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
     plan.warm_inputs = copy_inputs(block.args);
-    replay_plans.set(plan_index_of(handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
+    replay_plans.set(plan_index_of(key.handle), ::fixy::Option<ReplayPlan>::some(std::move(plan)));
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// One forward through the plan of the handle, when content_hash is the key of
-// the plan (published_hash_of), else STALE.  The plan leaves its slot for the
-// run, so an error of PyTorch drops it, and the next call is STALE.
-[[nodiscard]] static uint32_t replay_entry(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
-                                           uint64_t content_hash, at::Tensor& result) {
-    const std::size_t index = plan_index_of(handle);
-    if (index >= replay_plans.size()) return CRUCIBLE_REPLAY_STALE;
-    CRUCIBLE_LET_ELSE(plan, replay_plans.exchange(index, ::fixy::Option<ReplayPlan>{::fixy::none}),
-                      uint32_t{CRUCIBLE_REPLAY_STALE});
-    const bool is_current = plan.handle == handle && plan.content_hash == content_hash;
-    const uint32_t outcome = is_current ? run_plan(plan, args, use, result) : uint32_t{CRUCIBLE_REPLAY_STALE};
-    replay_plans.set(index, ::fixy::Option<ReplayPlan>::some(std::move(plan)));
-    return outcome;
+// One forward through the plan in the slot of the handle of key, whose content
+// hash published_hash_of gives, or STALE for a plan of another key and for a
+// slot with no plan.  After an error of PyTorch, the next call is STALE
+// (with_taken_value).
+[[nodiscard]] static uint32_t replay_entry(PlanKey key, std::span<at::Tensor const> args, ReplayUse use,
+                                           at::Tensor& result) {
+    return with_taken_value(replay_plans, plan_index_of(key.handle), uint32_t{CRUCIBLE_REPLAY_STALE},
+                            [key, args, use, &result](ReplayPlan& plan) {
+                                return plan.key == key ? run_plan(plan, args, use, result)
+                                                       : uint32_t{CRUCIBLE_REPLAY_STALE};
+                            });
 }
 
 // The content hash of the region that the Vigil replays, whose slots it binds.
@@ -3567,8 +3589,8 @@ ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> b
         handle, replayed_hash_of,
         [handle, bound, args, &returned, draws, &prepared](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
                                                            uint64_t content_hash) -> uint32_t {
-            return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args, .returned = returned},
-                                 content_hash, draws, prepared);
+            return prepare_entry(vigil, fg, PlanKey{.handle = handle, .content_hash = content_hash},
+                                 CallTensors{.bound = bound, .args = args, .returned = returned}, draws, prepared);
         });
     return ReplayStatus{.handle_status = status.handle_status,
                         .outcome = status.outcome,
@@ -3581,7 +3603,8 @@ ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args,
     return enter_replay(handle, published_hash_of,
                         [handle, args, use, &result](crucible::Vigil& /*vigil*/, crucible::VigilFgCtx const& /*fg*/,
                                                      uint64_t content_hash) -> uint32_t {
-                            return replay_entry(handle, args, use, content_hash, result);
+                            return replay_entry(PlanKey{.handle = handle, .content_hash = content_hash}, args, use,
+                                                result);
                         });
 }
 

@@ -564,14 +564,11 @@ template <class IsItem>
 // op (RefusedOp), and whether an op of the plan can draw.  The name is None for
 // an outcome that names no op, and for an op that no schema table names.
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status) {
-    const auto outcome = static_cast<unsigned long>(status.outcome);
     PyObject* const can_draw = status.can_draw ? Py_True : Py_False;
-    if (status.refused_op.schema_hash.raw() != 0) {
-        for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op.schema_hash))
-            return Py_BuildValue("(ksIO)", outcome, ::foundation::core::foreign_c_str(name.value()),
-                                 status.refused_op.index, can_draw);
-    }
-    return Py_BuildValue("(kOIO)", outcome, Py_None, status.refused_op.index, can_draw);
+    for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op.schema_hash))
+        return Py_BuildValue("(IsIO)", status.outcome, ::foundation::core::foreign_c_str(name.value()),
+                             status.refused_op.index, can_draw);
+    return Py_BuildValue("(IOIO)", status.outcome, Py_None, status.refused_op.index, can_draw);
 }
 
 // True when item is a pair of a dict and a frozenset: one entry of the
