@@ -559,21 +559,21 @@ class SlotCursor final {
 
     // Moves to the next slot that holds a value, or to the end.  Complexity:
     // linear in the free slots that it passes.
-    constexpr void skip_free_slots_() noexcept {
+    CRUCIBLE_INLINE constexpr void skip_free_slots_() noexcept {
         while (at_ != used_ && !SlotGeneration<Generation>::of_own_word(generations_[at_]).is_live()) {
             ++at_;
         }
     }
 
 public:
-    [[nodiscard]] constexpr Yield operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Yield operator*() const noexcept {
         if (at_ == used_) [[unlikely]] {
             detail::report_slot_cursor_at_end_();
         }
         return values_[at_];
     }
 
-    constexpr SlotCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr SlotCursor& operator++() noexcept {
         if (at_ == used_) [[unlikely]] {
             detail::report_slot_cursor_at_end_();
         }

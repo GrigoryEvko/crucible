@@ -159,6 +159,16 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 #define CRUCIBLE_SIMD_TARGET target_scalar
 #endif
 
+// The marks of the place of a function
+//   CRUCIBLE_INLINE puts a door of a hot operation into its caller.  A door
+//   with no mark has no stated place.  GCC stops at a limit: a function past
+//   2,700 instructions grows to two times its size at most, and each inline
+//   function with no mark that would pass this limit stays a call.  So the
+//   same door is some instructions in a small caller and a call in a large
+//   one.  A hot door of the base thus carries the mark, and its cold part
+//   stands in a function with CRUCIBLE_COLD.
+//   A door has no mark when its body is large next to a call: a door that
+//   allocates a run, or the end of an owner that holds a large object.
 #define CRUCIBLE_INLINE [[gnu::always_inline]] inline
 #define CRUCIBLE_HOT [[gnu::hot, gnu::always_inline]] inline
 #define CRUCIBLE_COLD [[gnu::cold, gnu::noinline]]

@@ -439,7 +439,7 @@ class BitCursor final {
 
     // Moves to the first word with a bit, or to the end.  Complexity: linear
     // in the words that hold no bit.
-    constexpr void skip_empty_words_() noexcept {
+    CRUCIBLE_INLINE constexpr void skip_empty_words_() noexcept {
         while (bits_ == 0 && ++word_ < word_count_) {
             bits_ = words_[word_];
         }
@@ -454,7 +454,7 @@ public:
                                                "the set");
     ~BitCursor() = default;
 
-    [[nodiscard]] constexpr Member operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Member operator*() const noexcept {
         if (bits_ == 0) [[unlikely]] {
             detail::report_bit_cursor_at_end_();
         }
@@ -479,7 +479,7 @@ public:
         }
     }
 
-    constexpr BitCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr BitCursor& operator++() noexcept {
         if (bits_ == 0) [[unlikely]] {
             detail::report_bit_cursor_at_end_();
         }

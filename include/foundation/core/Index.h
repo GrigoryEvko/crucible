@@ -261,18 +261,18 @@ public:
     // The cursor at the end of a loop.
     constexpr IndexCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr Index<Count> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Index<Count> operator*() const noexcept {
         return Index<Count>{places_.template at_for_read<read_at_end_>()};
     }
 
-    constexpr IndexCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr IndexCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
 
     // True when the cursor is at the end of its range, where no index is.
     // A holder of a cursor asks it, with no End of the range.
-    [[nodiscard]] constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
 
     // The index at the cursor, and a step of the cursor past it, or no value
     // at the end of the range.  A holder that keeps a cursor between two
@@ -303,7 +303,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(IndexCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(IndexCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };

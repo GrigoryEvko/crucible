@@ -187,11 +187,11 @@ public:
     // The cursor at the end of a loop.
     constexpr BrandedIndexCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr BrandedIndex<Brand> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr BrandedIndex<Brand> operator*() const noexcept {
         return BrandedIndexRange<Brand>::index_at_(places_.template at_for_read<read_at_end_>());
     }
 
-    constexpr BrandedIndexCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr BrandedIndexCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
@@ -225,7 +225,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(BrandedIndexCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(BrandedIndexCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };
@@ -286,12 +287,13 @@ public:
     // The cursor at the end of a loop.
     constexpr BrandedEnumerateCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr Record<BrandedIndex<Brand>, Ref<Element, Brand>> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Record<BrandedIndex<Brand>, Ref<Element, Brand>>
+    operator*() const noexcept {
         std::size_t const at = places_.template at_for_read<read_at_end_>();
         return {BrandedIndex<Brand>{at}, BrandedRefDoor::lend_<Brand>(first_[at])};
     }
 
-    constexpr BrandedEnumerateCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr BrandedEnumerateCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
@@ -326,7 +328,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(BrandedEnumerateCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(BrandedEnumerateCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };

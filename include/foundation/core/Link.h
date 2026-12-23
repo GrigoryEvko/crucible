@@ -86,7 +86,7 @@ public:
 
     // The Ref of the pass.  A cursor at the end refers to no object, and a
     // read of it ends the process.
-    [[nodiscard]] constexpr Ref<T, Brand> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Ref<T, Brand> operator*() const noexcept {
         return Option<Ref<T, Brand>>{at_}.expect("a cursor at the end of a Link refers to no object");
     }
 

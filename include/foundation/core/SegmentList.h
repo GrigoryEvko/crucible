@@ -468,7 +468,7 @@ class SegmentCursor final {
 
     // Takes the run of at most left elements from the offset in the segment
     // of the cursor.
-    constexpr void enter_run_(std::size_t offset, std::size_t left) noexcept {
+    CRUCIBLE_INLINE constexpr void enter_run_(std::size_t offset, std::size_t left) noexcept {
         std::size_t const room = detail::segment_slots_<T>(segment_) - offset;
         std::size_t const run = left < room ? left : room;
         at_ = State::segment_first_(*state_, segment_) + offset;
@@ -477,14 +477,14 @@ class SegmentCursor final {
     }
 
 public:
-    [[nodiscard]] constexpr T const& operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr T const& operator*() const noexcept {
         if (at_ == run_end_) [[unlikely]] {
             detail::report_segment_cursor_at_end_();
         }
         return *at_;
     }
 
-    constexpr SegmentCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr SegmentCursor& operator++() noexcept {
         if (at_ == run_end_) [[unlikely]] {
             detail::report_segment_cursor_at_end_();
         }
@@ -521,14 +521,14 @@ class SegmentRunCursor final {
         : state_{__builtin_addressof(state)}, count_{count}, segments_{segments} {}
 
 public:
-    [[nodiscard]] constexpr View<T const> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr View<T const> operator*() const noexcept {
         if (segments_.count == 0) [[unlikely]] {
             detail::report_segment_cursor_at_end_();
         }
         return SegmentList<T>::run_view_(*state_, count_, segments_.first);
     }
 
-    constexpr SegmentRunCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr SegmentRunCursor& operator++() noexcept {
         if (segments_.count == 0) [[unlikely]] {
             detail::report_segment_cursor_at_end_();
         }

@@ -2573,7 +2573,7 @@ class OptionCursor {
 public:
     // A loop reads the cursor only after a compare with the end, so the
     // optimizer removes this check there.
-    [[nodiscard]] constexpr Element& operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Element& operator*() const noexcept {
         if (at_ == nullptr) [[unlikely]] {
             fatal("a read through the end cursor of an Option");
         }

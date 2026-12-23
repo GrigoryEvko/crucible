@@ -35,8 +35,15 @@
 //   of the cursor and no base class, so the walk of a borrow reads the
 //   position as a part of the cursor, and no cursor names a friend of a
 //   different header.
+//
+// Place of the doors of a cursor
+//   The read, the step and the end test of each cursor carry CRUCIBLE_INLINE
+//   (foundation/Platform.h).  A loop folds its three end tests into one only
+//   when they stand in the loop.  A step out of line would be a call for each
+//   element, and it would keep the cursor in memory.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Platform.h>
 #include <foundation/core/Fatal.h>
 
 #include <cstddef>
@@ -128,7 +135,7 @@ public:
     // The test of each kind is one expression, and the two checks below
     // write it again in place of a call: a constant evaluation counts each
     // call, and a loop of a table at compile time pays it for each step.
-    [[nodiscard]] constexpr bool is_at_end() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_at_end() const noexcept {
         if constexpr (Test == CursorEndTest::at_count) {
             return at_ >= Count;
         } else if constexpr (Test == CursorEndTest::equal) {
@@ -141,7 +148,7 @@ public:
     // The position of the cursor, for a read.  A read at the end ends the
     // process with the text Text.
     template <auto const& Text>
-    [[nodiscard]] constexpr Position at_for_read() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Position at_for_read() const noexcept {
         if constexpr (Test == CursorEndTest::at_count) {
             if (at_ >= Count) [[unlikely]] {
                 ::foundation::core::fatal(Text);
@@ -164,7 +171,7 @@ public:
     // so no caller writes the position past the check.
     template <auto const& Text, std::ptrdiff_t Delta = 1>
         requires(Delta != 0)
-    constexpr void step() noexcept {
+    CRUCIBLE_INLINE constexpr void step() noexcept {
         if constexpr (Test == CursorEndTest::at_count) {
             if (at_ >= Count) [[unlikely]] {
                 ::foundation::core::fatal(Text);
@@ -264,11 +271,11 @@ public:
     // The cursor at the end of a loop.
     constexpr ViewCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr Element& operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Element& operator*() const noexcept {
         return *places_.template at_for_read<read_at_end_>();
     }
 
-    constexpr ViewCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr ViewCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
@@ -276,7 +283,7 @@ public:
     // True when the cursor is at the end of its run, where no element is.
     // The test reads the end of the cursor, so a holder of a cursor needs no
     // End of the run.
-    [[nodiscard]] constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
+    [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_at_end() const noexcept { return places_.is_at_end(); }
 
     // The count of the elements from the cursor to the end of its run.  A
     // cursor never leaves its run, so the count is never negative.  The count
@@ -291,7 +298,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(ViewCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(ViewCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };

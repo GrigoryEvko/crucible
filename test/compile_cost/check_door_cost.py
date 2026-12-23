@@ -139,13 +139,15 @@ MARGIN = 1.10
 # 0.0384 G for HolderWriter and 0.0439 G for HolderSummer.  The compile of one unit gives a count that differs
 # by some percent from run to run, and one run in a loaded suite read 0.0409 G for HolderWriter.  The owner
 # decision of 2026-11-15 lets a correct change raise its limit.
+# HolderSummer has a higher measure at each optimized level.  The steps of a cursor stand in the loop, so GCC sees
+# the known count of the elements and unrolls the loop.
 MEASURED_CALLS = {
     "tsan": {"HolderWriter": 0.0384, "HolderSummer": 0.0439},
-    "optimized native": {"HolderWriter": 0.0374, "HolderSummer": 0.0456},
-    "optimized x86-64-v4": {"HolderWriter": 0.0374, "HolderSummer": 0.0457},
-    "optimized x86-64-v3": {"HolderWriter": 0.0383, "HolderSummer": 0.0465},
-    "optimized x86-64-v2": {"HolderWriter": 0.0419, "HolderSummer": 0.0500},
-    "optimized x86-64": {"HolderWriter": 0.0418, "HolderSummer": 0.0500},
+    "optimized native": {"HolderWriter": 0.0374, "HolderSummer": 0.0504},
+    "optimized x86-64-v4": {"HolderWriter": 0.0374, "HolderSummer": 0.0505},
+    "optimized x86-64-v3": {"HolderWriter": 0.0383, "HolderSummer": 0.0513},
+    "optimized x86-64-v2": {"HolderWriter": 0.0419, "HolderSummer": 0.0544},
+    "optimized x86-64": {"HolderWriter": 0.0418, "HolderSummer": 0.0545},
 }
 ABSOLUTE_CEILINGS = {kind: {door: MARGIN * value for door, value in doors.items()}
                      for kind, doors in MEASURED_CALLS.items()}

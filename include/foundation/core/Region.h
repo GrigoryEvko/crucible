@@ -2731,11 +2731,11 @@ public:
     // The cursor at the end of a loop.
     constexpr ReverseCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr Element& operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Element& operator*() const noexcept {
         return *(places_.template at_for_read<read_at_end_>() - 1);
     }
 
-    constexpr ReverseCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr ReverseCursor& operator++() noexcept {
         places_.template step<step_at_end_, -1>();
         return *this;
     }
@@ -2746,7 +2746,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(ReverseCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(ReverseCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };
@@ -2840,11 +2841,11 @@ public:
     // The cursor at the end of a loop.
     constexpr WindowCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr View<Element, Width> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr View<Element, Width> operator*() const noexcept {
         return View<Element, Width>{places_.template at_for_read<read_at_end_>()};
     }
 
-    constexpr WindowCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr WindowCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
@@ -2855,7 +2856,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(WindowCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(WindowCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };
@@ -2963,11 +2965,11 @@ public:
     // The cursor at the end of a loop.
     constexpr ChunkCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr View<Element, Width> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr View<Element, Width> operator*() const noexcept {
         return View<Element, Width>{places_.template at_for_read<read_at_end_>()};
     }
 
-    constexpr ChunkCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr ChunkCursor& operator++() noexcept {
         places_.template step<step_at_end_, static_cast<std::ptrdiff_t>(Width)>();
         return *this;
     }
@@ -2978,7 +2980,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(ChunkCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(ChunkCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };
@@ -3106,13 +3109,13 @@ public:
     // its end, so no read reaches the first element.
     constexpr EnumerateCursor(End end) noexcept : places_{end} {}
 
-    [[nodiscard]] constexpr Record<Index<Count>, Ref<Element, Brand>> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr Record<Index<Count>, Ref<Element, Brand>> operator*() const noexcept {
         std::size_t const at = places_.template at_for_read<read_at_end_>();
         return {Index<Count>::check(at).expect("the position of an enumerate cursor lies below its count"),
                 RegionRefDoor::lend_<Brand>(first_[at])};
     }
 
-    constexpr EnumerateCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr EnumerateCursor& operator++() noexcept {
         places_.template step<step_at_end_>();
         return *this;
     }
@@ -3123,7 +3126,8 @@ public:
 
     // True when the cursor is at the end of its loop.  The compare reads no
     // part of the End.
-    [[nodiscard]] friend constexpr bool operator==(EnumerateCursor const& cursor, End const& /*end*/) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(EnumerateCursor const& cursor,
+                                                                   End const& /*end*/) noexcept {
         return cursor.places_.is_at_end();
     }
 };

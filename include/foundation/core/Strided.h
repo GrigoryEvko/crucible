@@ -1991,14 +1991,14 @@ class StridedIndexCursor {
         : at_{StridedCoordinates<Rank>::of_rank(sizes.rank())}, sizes_{sizes}, remaining_{remaining} {}
 
 public:
-    [[nodiscard]] constexpr StridedIndex<Rank, Brand> operator*() const noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE constexpr StridedIndex<Rank, Brand> operator*() const noexcept {
         if (remaining_ == 0) [[unlikely]] {
             fatal("a read through the end cursor of a loop over the indexes of a strided view");
         }
         return StridedIndex<Rank, Brand>{at_};
     }
 
-    constexpr StridedIndexCursor& operator++() noexcept {
+    CRUCIBLE_INLINE constexpr StridedIndexCursor& operator++() noexcept {
         if (remaining_ == 0) [[unlikely]] {
             fatal("a step past the end cursor of a loop over the indexes of a strided view");
         }

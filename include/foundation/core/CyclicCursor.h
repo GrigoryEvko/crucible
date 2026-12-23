@@ -67,7 +67,7 @@ public:
 
     // A step to the next element, or from the last element back to the
     // first.  The one compare is the test of the wrap.
-    constexpr CycleStep step() noexcept {
+    CRUCIBLE_INLINE constexpr CycleStep step() noexcept {
         ++at_;
         if (at_ == end_) [[unlikely]] {
             at_ = first_;

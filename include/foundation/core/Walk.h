@@ -316,16 +316,17 @@ public:
         constexpr Cursor(decltype(at_) at, MapStage const* stage) noexcept : at_{at}, stage_{stage} {}
 
     public:
-        [[nodiscard]] constexpr element_reference operator*() const noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE constexpr element_reference operator*() const noexcept {
             return ::foundation::linear::call_lent(stage_->fn_, *at_);
         }
 
-        constexpr Cursor& operator++() noexcept {
+        CRUCIBLE_INLINE constexpr Cursor& operator++() noexcept {
             ++at_;
             return *this;
         }
 
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& left,
+                                                                       Cursor const& right) noexcept {
             return left.at_ == right.at_;
         }
     };
@@ -386,7 +387,7 @@ public:
         decltype(std::declval<Inner const&>().end_()) end_;
         FilterStage const* stage_ = nullptr;
 
-        constexpr void skip_refused_() noexcept {
+        CRUCIBLE_INLINE constexpr void skip_refused_() noexcept {
             while (!(at_ == end_)
                    && !::foundation::linear::call_lent(stage_->keep_, static_cast<walk_value_t<Inner> const&>(*at_))) {
                 ++at_;
@@ -401,15 +402,16 @@ public:
         }
 
     public:
-        [[nodiscard]] constexpr element_reference operator*() const noexcept { return *at_; }
+        [[nodiscard]] CRUCIBLE_INLINE constexpr element_reference operator*() const noexcept { return *at_; }
 
-        constexpr Cursor& operator++() noexcept {
+        CRUCIBLE_INLINE constexpr Cursor& operator++() noexcept {
             ++at_;
             skip_refused_();
             return *this;
         }
 
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& left,
+                                                                       Cursor const& right) noexcept {
             return left.at_ == right.at_;
         }
     };
@@ -480,7 +482,7 @@ public:
         decltype(std::declval<Inner const&>().end_()) end_;
         std::size_t left_ = 0;
 
-        [[nodiscard]] constexpr bool is_done_() const noexcept { return left_ == 0 || at_ == end_; }
+        [[nodiscard]] CRUCIBLE_INLINE constexpr bool is_done_() const noexcept { return left_ == 0 || at_ == end_; }
 
         friend class LimitStage;
 
@@ -488,14 +490,14 @@ public:
             : at_{at}, end_{end}, left_{left} {}
 
     public:
-        [[nodiscard]] constexpr element_reference operator*() const noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE constexpr element_reference operator*() const noexcept {
             if (left_ == 0) [[unlikely]] {
                 fatal("a read through the end cursor of a limit of a walk");
             }
             return *at_;
         }
 
-        constexpr Cursor& operator++() noexcept {
+        CRUCIBLE_INLINE constexpr Cursor& operator++() noexcept {
             if (left_ == 0) [[unlikely]] {
                 fatal("a step past the end cursor of a limit of a walk");
             }
@@ -504,7 +506,8 @@ public:
             return *this;
         }
 
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& left,
+                                                                       Cursor const& right) noexcept {
             bool const is_left_done = left.is_done_();
             if (is_left_done || right.is_done_()) return is_left_done == right.is_done_();
             return left.at_ == right.at_;
@@ -669,11 +672,11 @@ public:
         // The cursor at the end of a loop.
         constexpr Cursor(End end) noexcept : places_{end} {}
 
-        [[nodiscard]] constexpr element_reference operator*() const noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE constexpr element_reference operator*() const noexcept {
             return stage_->pair_(places_.template at_for_read<read_at_end_>());
         }
 
-        constexpr Cursor& operator++() noexcept {
+        CRUCIBLE_INLINE constexpr Cursor& operator++() noexcept {
             places_.template step<step_at_end_>();
             return *this;
         }
@@ -705,13 +708,15 @@ public:
             "take_next steps the cursor, so a const cursor or a temporary one keeps no step: give the cursor "
             "that the holder keeps");
 
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& left,
+                                                                       Cursor const& right) noexcept {
             return left.places_ == right.places_;
         }
 
         // True when the cursor is at the end of its loop.  The compare reads
         // no part of the End.
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& cursor, End const& /*end*/) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& cursor,
+                                                                       End const& /*end*/) noexcept {
             return cursor.places_.is_at_end();
         }
     };
@@ -831,12 +836,12 @@ public:
         constexpr Cursor(Option<Link> at, Step step) noexcept
             : at_{static_cast<Option<Link>&&>(at)}, step_{static_cast<Step&&>(step)} {}
 
-        [[nodiscard]] constexpr element_reference operator*() const noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE constexpr element_reference operator*() const noexcept {
             return at_.match([](Link const& link) noexcept { return link; },
                              []() noexcept -> Link { fatal("a read through the end cursor of a chain walk"); });
         }
 
-        constexpr Cursor& operator++() noexcept {
+        CRUCIBLE_INLINE constexpr Cursor& operator++() noexcept {
             Option<Link> next =
                 at_.match([&step = step_](Link link) noexcept { return ::foundation::linear::call_lent(step, link); },
                           []() noexcept -> Option<Link> { fatal("a step past the end cursor of a chain walk"); });
@@ -845,7 +850,8 @@ public:
             return *this;
         }
 
-        [[nodiscard]] friend constexpr bool operator==(Cursor const& left, Cursor const& right) noexcept {
+        [[nodiscard]] CRUCIBLE_INLINE friend constexpr bool operator==(Cursor const& left,
+                                                                       Cursor const& right) noexcept {
             bool const is_left_end = left.at_.is_none();
             if (is_left_end || right.at_.is_none()) return is_left_end == right.at_.is_none();
             return left.steps_ == right.steps_;
