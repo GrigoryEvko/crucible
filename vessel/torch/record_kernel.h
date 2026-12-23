@@ -547,9 +547,10 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     meta.set_flags(flags);
 
-    // An inference tensor (torch.inference_mode) tracks no version, so its
-    // meta keeps the version zero.  No guard, hash or replay reads the version
-    // (TensorMeta::version).
+    // A tensor with no version counter, such as an inference tensor
+    // (torch.inference_mode), gives the version zero.  No guard, hash or replay
+    // reads the version (TensorMeta::version): a replay reads the live bytes of
+    // each storage, so it sees a write with no version.
     meta.version = version_of(tensor);
     return is_each_enumeration_named;
 }

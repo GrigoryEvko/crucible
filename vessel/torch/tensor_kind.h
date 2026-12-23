@@ -29,7 +29,9 @@
 //                                  materializes a copy-on-write storage
 //     storage, storage().nbytes    throws when the storage refuses access, and
 //                                  for a symbolic size of the storage
-//     current_version              throws for an inference tensor
+//     current_version              throws for a tensor with no version counter:
+//                                  an inference tensor, and one that got the
+//                                  data of a normal tensor
 //
 //   classify_tensor reads only flags, and no accessor that can throw or call
 //   Python.  A tensor of a supported kind holds no custom policy, so each read
@@ -300,11 +302,16 @@ public:
         return storage_().nbytes();
     }
 
-    // The version of the tensor.  An inference tensor tracks no version, so it
-    // gives 0, as PyTorch keeps no version for it.
+    // The version of the tensor, or 0 for a tensor with no version counter.  Only
+    // the counter tells that.  An inference tensor has none, and it keeps none
+    // when the program gives it the data of a normal tensor (tensor.data = other),
+    // although it then has the dispatch keys of a normal tensor.
+    //
+    // So 0 does not tell that the tensor had no write.  No guard, no hash and no
+    // replay reads a version (fill_zeroed_meta of record_kernel.h).
     [[nodiscard]] uint32_t version() const noexcept {
-        if (is_inference_) return 0;
-        return impl_().version_counter().current_version();
+        c10::VariableVersion const& counter = impl_().version_counter();
+        return counter.enabled() ? counter.current_version() : 0;
     }
 
     // The autograd metadata and the node of the gradient, or null.
@@ -335,8 +342,8 @@ public:
     }
 
 private:
-    SupportedTensor(at::Tensor const& tensor, TensorKind kind, bool is_inference) noexcept
-        : tensor_{::fixy::erase_brand(::fixy::to(tensor))}, kind_{kind}, is_inference_{is_inference} {}
+    SupportedTensor(at::Tensor const& tensor, TensorKind kind) noexcept
+        : tensor_{::fixy::erase_brand(::fixy::to(tensor))}, kind_{kind} {}
 
     [[nodiscard]] c10::TensorImpl const& impl_() const noexcept { return *tensor_->unsafeGetTensorImpl(); }
     [[nodiscard]] c10::StorageImpl const& storage_() const noexcept {
@@ -350,7 +357,6 @@ private:
 
     ::fixy::Ref<at::Tensor const> tensor_;
     TensorKind kind_ = TensorKind::Undefined;
-    bool is_inference_ = false;
 };
 
 // The proof that the record path can read tensor, or the kind of a refused
@@ -363,12 +369,11 @@ private:
 // always inline.
 [[nodiscard]] CRUCIBLE_INLINE auto mint_supported_tensor(at::Tensor const& tensor) noexcept {
     using Minted = ::fixy::Result<SupportedTensor, TensorKind>;
-    if (!tensor.defined()) return Minted{SupportedTensor{tensor, TensorKind::Undefined, false}};
-    c10::TensorImpl const& impl = *tensor.unsafeGetTensorImpl();
-    const TensorKind kind = classify_tensor(impl);
+    if (!tensor.defined()) return Minted{SupportedTensor{tensor, TensorKind::Undefined}};
+    const TensorKind kind = classify_tensor(*tensor.unsafeGetTensorImpl());
     if (!is_supported_kind(kind)) [[unlikely]]
         return Minted{::fixy::err(kind)};
-    return Minted{SupportedTensor{tensor, kind, !impl.key_set().has_any(kInferenceAbsentKeys)}};
+    return Minted{SupportedTensor{tensor, kind}};
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

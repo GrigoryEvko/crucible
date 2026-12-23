@@ -5899,7 +5899,7 @@ crucible_neg_compile_test(neg_vessel_storage_generation_with_no_gil
 # compiles them.
 if(TARGET crucible_torch_headers)
   crucible_neg_compile_test(neg_vessel_supported_tensor_direct_construction
-      ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind, bool\\). is private within this context"
+      ".crucible::vessel::SupportedTensor::SupportedTensor\\(const at::Tensor&, crucible::vessel::TensorKind\\). is private within this context"
       "vessel/torch/tensor_kind.h:[0-9]+:[0-9]+: note: declared private here")
   crucible_neg_compile_test(neg_vessel_supported_tensor_from_raw_tensor
       "invalid initialization of reference of type .const crucible::vessel::SupportedTensor&. from expression of type .const at::Tensor."

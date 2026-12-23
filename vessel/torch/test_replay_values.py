@@ -42,6 +42,10 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         argument of a subclass or a parameter that takes the
                         class of a subclass runs eagerly.  A mode keeps the
                         plan, so the next call without it replays
+    write               a write in place into a parameter between two calls.  A
+                        replay reads the live bytes, so it sees the write also
+                        for a parameter that tracks no version: one of
+                        inference mode, and one that got new data outside of it
     number              a Python number that changes after the recording and
                         before the verified forward.  The replay takes the
                         number of the verified forward
@@ -458,6 +462,35 @@ def give_weight_a_subclass(model: Net) -> None:
     model.lin.weight.__class__ = DoubledParameter
 
 
+def read_bias(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Read the bias of the layer two times, with no view of it."""
+    return torch.tanh(source * lin.bias) + lin.bias
+
+
+def make_in_inference(compute: Compute) -> Net:
+    """Make the module in inference mode, so its parameters track no version."""
+    with torch.inference_mode():
+        return Net(compute)
+
+
+def make_moved(compute: Compute) -> Net:
+    """Make the module in inference mode, and give its parameters new data outside of it, as Module.to does.
+
+    Each parameter then has the dispatch keys of a normal tensor and no version counter.
+    """
+    model = make_in_inference(compute)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.data = parameter.clone()
+    return model
+
+
+def triple_bias(model: Net) -> None:
+    """Write into the bias of the layer in place."""
+    with torch.inference_mode(model.lin.bias.is_inference()):
+        model.lin.bias.data.mul_(3.0)
+
+
 def use_both_results(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Read the two results of one op, of which the second one is read last."""
     values, order = torch.sort(torch.exp(source), dim=1)
@@ -663,6 +696,7 @@ class Case(NamedTuple):
         change_early: What the case does to the model between the recording
             and the verified forward
         call: How the judged call reaches the model
+        make_model: Makes the module of the function of the forward
     """
 
     compute: Compute
@@ -674,6 +708,7 @@ class Case(NamedTuple):
     change: Callable[[Net], None] | None = None
     change_early: Callable[[Net], None] | None = None
     call: Callable[[Net, tuple[torch.Tensor, ...]], Any] = call_model
+    make_model: Callable[[Compute], Net] = Net
 
 
 CASES = {
@@ -707,6 +742,9 @@ CASES = {
     "default device": Case(activate, around=lambda: torch.device("cpu"), outcome=ReplayOutcome.DISPATCH_STATE),
     "subclass argument": Case(activate, make_inputs=make_subclass, outcome=ReplayOutcome.BINDING),
     "subclass parameter": Case(activate, change=give_weight_a_subclass, outcome=ReplayOutcome.STALE),
+    "write into a parameter": Case(read_bias, change=triple_bias),
+    "write into a parameter of inference mode": Case(read_bias, change=triple_bias, make_model=make_in_inference),
+    "write into a moved parameter": Case(read_bias, change=triple_bias, make_model=make_moved),
     "number changed after the recording": Case(scale_by_knob, make_inputs=make_zero_warm, change_early=triple_knob),
     "count of a nonzero": Case(scale_by_count, prepare=ReplayOutcome.DYNAMIC_SHAPE),
     "count of a unique": Case(scale_by_unique, prepare=ReplayOutcome.DYNAMIC_SHAPE),
@@ -799,7 +837,7 @@ def judge_case(case: Case) -> list[str]:
         torch.relu(torch.ones(2))
     torch.vmap(torch.neg)(torch.ones(2, 2))
     torch.manual_seed(SEED)
-    model = Net(case.compute).eval()
+    model = case.make_model(case.compute).eval()
     warm, live = (inputs if isinstance(inputs, tuple) else (inputs,) for inputs in case.make_inputs(case.shape))
     KEPT.clear()
     if case.compute is return_kept_tensor:

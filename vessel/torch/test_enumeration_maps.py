@@ -19,6 +19,9 @@ one op and reads the records after the call.  The checks:
                 tensor as something it is not
     fields      a view, a negative view and a tensor of an autograd graph get
                 the sizes, the strides, the offset and the flags of PyTorch
+    versions    the version is the count of the version counter of the tensor,
+                and 0 for a tensor with no counter, whatever its dispatch
+                keys tell
     numbers     a position with no address keeps the record that the caller
                 wrote, so the mode fills the record of a Python number
 
@@ -168,6 +171,32 @@ def check_fields(lib: Session) -> list[str]:
     return problems
 
 
+def check_versions(lib: Session) -> list[str]:
+    """Return one line for each tensor whose record does not hold the count of its writes.
+
+    The version counter of a tensor and its dispatch keys can disagree after tensor.data = other: the keys come from the
+    other tensor, and the counter stays.
+    """
+    with torch.inference_mode():
+        untracked, moved, source = torch.zeros(3), torch.zeros(3), torch.zeros(3)
+    moved.data = torch.ones(3)
+    written, given = torch.zeros(3), torch.zeros(3)
+    written.add_(1.0).add_(1.0)
+    given.add_(1.0)
+    given.data = source
+    cases = {
+        "a tensor with two writes": (written, 2),
+        "a tensor of inference mode": (untracked, 0),
+        "a tensor of inference mode with the data of a normal one": (moved, 0),
+        "a normal tensor with one write and the data of inference mode": (given, 1),
+    }
+    if moved.is_inference() or not given.is_inference():
+        return ["tensor.data = other does not move the dispatch keys, so the check shows nothing"]
+    records = records_of(lib, [tensor for tensor, _ in cases.values()])
+    return [f"{name} gets the version {meta.version}, not {version}"
+            for (name, (_, version)), meta in zip(cases.items(), records, strict=True) if meta.version != version]
+
+
 def check_numbers(lib: Session) -> list[str]:
     """Return one line when the fill writes a record that has no address."""
     tensor_meta, number_meta = records_of(lib, [torch.ones(2), None])
@@ -182,7 +211,8 @@ def main() -> int:
     """Run each check and report."""
     lib = Session()
     try:
-        problems = check_named(lib) + check_refused(lib) + check_fields(lib) + check_numbers(lib)
+        problems = (check_named(lib) + check_refused(lib) + check_fields(lib) + check_versions(lib)
+                    + check_numbers(lib))
     finally:
         lib.close()
     for line in problems:

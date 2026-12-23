@@ -11,7 +11,7 @@
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[holds-tensor-pytorch]: the fixture holds a tensor of PyTorch")
 int main() {
     const at::Tensor tensor{};
-    const crucible::vessel::SupportedTensor claimed{tensor, crucible::vessel::TensorKind::Dense, false};
+    const crucible::vessel::SupportedTensor claimed{tensor, crucible::vessel::TensorKind::Dense};
     return claimed.is_defined() ? 0 : 1;
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

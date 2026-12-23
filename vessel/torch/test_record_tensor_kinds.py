@@ -11,9 +11,12 @@ kind (crucible_dispatch_tensor_refusal_entry).
 
 The zoo, one child process for each kind, so an abort ends only the child:
 
-    supported  dense, inference, a conjugate and a negative view, a tensor of
-               no element and an expanded tensor.  The record refuses none of
-               their tensors, and the dense and the inference session replay
+    supported  dense, inference, an inference tensor that got the data of a
+               normal tensor, a conjugate and a negative view, a tensor of no
+               element and an expanded tensor.  The record refuses none of
+               their tensors, and the first three sessions replay.  The third
+               tensor has the keys of a normal tensor and no version counter,
+               so a read of its version raises an error of c10
     refused    nested, jagged, fake with and without a shape environment, a
                view of a symbolic fake tensor, meta, sparse COO and CSR,
                quantized, MKLDNN, functional, a subclass with
@@ -153,6 +156,10 @@ CASES: dict[str, Case] = {
     "dense": Case(MLP, "    with torch.no_grad():\n        return model(inputs)", None, must_replay=True, iterations=64),
     "inference": Case(MLP, "    with torch.inference_mode():\n        return model(inputs).clone()", None,
                       must_replay=True, iterations=64),
+    "moved_inference": Case(
+        "with torch.inference_mode():\n    weight = torch.randn(4)\nweight.data = torch.randn(4)\nvalues = torch.randn(4)",
+        "    with torch.no_grad():\n        return torch.tanh(values * weight) + weight", None, must_replay=True,
+        iterations=64),
     "conjugate": Case("values = torch.randn(4, dtype=torch.cfloat)",
                       "    return (values.conj() * 2.0).resolve_conj()", None),
     "negative": Case("values = torch.randn(4)", "    return (torch._neg_view(values) * 2.0).resolve_neg()", None),
