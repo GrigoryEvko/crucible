@@ -66,6 +66,13 @@ the prepare that refuses it.  A refused forward runs eagerly.
                         rounding and with none, positions that the forward
                         makes on a device, and a clamp with one of its two
                         optional tensors
+    lists of tensors    a cat, a stack, a split and a chunk, a write into an
+                        element of a list that an op gave, and a write at an
+                        index whose list starts with None
+    many tensors        an op with 14 tensors, an op with eight results, the op
+                        of an encoder layer, and an op that fills a record.  An
+                        op with more tensors has some with no record, so the
+                        prepare refuses it with ARGUMENT_KIND
     attention           an attention with a dropout of 0 has the tag of a random
                         op and draws nothing, so it replays, also with a mask
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
@@ -491,6 +498,66 @@ def clamp_above(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.clamp(source * 2.0, None, high) + torch.clamp(source, high, None)
 
 
+def join(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join two tensors along a dimension, one of them two times, and stack the join with its double."""
+    joined = torch.cat([lin(source), source, source], dim=1)
+    return torch.stack([joined, joined * 2.0])
+
+
+def split_heads(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Split a tensor into three pieces of two sizes, and read them in another order."""
+    first, second, third = lin(source).split([2, 2, WIDTH - 4], dim=1)
+    return torch.cat([third, first * 2.0, second.tanh()], dim=1)
+
+
+def write_into_chunk(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write into one of two chunks, which are views of the tensor that the forward returns."""
+    whole = lin(source) * 1.0
+    left, _right = whole.chunk(2, dim=1)
+    left.mul_(3.0)
+    return whole + 1.0
+
+
+def put_at_places(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Write columns of a tensor at an index, whose list of optional tensors starts with None."""
+    whole = lin(source) * 1.0
+    whole[:, torch.arange(0, WIDTH, 2)] = source[:, : WIDTH // 2]
+    return whole * 2.0
+
+
+def join_columns(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Split a tensor into its columns, and join them in the reverse order with 12 other tensors."""
+    columns = lin(source).unbind(dim=1)
+    parts = [source * float(factor) for factor in range(12)]
+    return torch.cat([torch.stack(columns[::-1], dim=1), *parts], dim=1)
+
+
+def join_to_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join 31 tensors, which fill each place of a record with the result."""
+    whole = lin(source)
+    return torch.cat([whole] * 16 + [source] * 15, dim=1)
+
+
+def join_past_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Join 32 tensors, so the result has no record."""
+    whole = lin(source)
+    return torch.cat([whole] * 16 + [source] * 16, dim=1)
+
+
+def split_past_the_limit(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Split a tensor into 40 pieces, of which the last nine have no record, and read the first one."""
+    pieces = lin(source).repeat(1, 5).split(1, dim=1)
+    return pieces[0] * 2.0
+
+
+def encode(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run the one op of an encoder layer of a transformer, which has 13 tensors and an absent mask."""
+    weight, bias = lin.weight, lin.bias
+    return torch._transformer_encoder_layer_fwd(
+        source.unsqueeze(0), WIDTH, 2, torch.cat([weight] * 3), torch.cat([bias] * 3), weight, bias, True, False,
+        1e-5, bias, bias, bias, bias, weight, bias, weight, bias).squeeze(0)
+
+
 def attend(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run an attention with a dropout of 0, whose op has the tag of a random op."""
     heads = lin(source).view(1, 2, -1, WIDTH)
@@ -660,6 +727,15 @@ CASES = {
     "text and an absent text": Case(divide_down),
     "device and element type": Case(add_positions),
     "absent optional tensor": Case(clamp_above, make_inputs=make_zero_warm),
+    "list of tensors": Case(join),
+    "list as a result": Case(split_heads),
+    "write into an element of a list": Case(write_into_chunk),
+    "list that starts with None": Case(put_at_places),
+    "many tensors": Case(join_columns),
+    "most tensors of a record": Case(join_to_the_limit),
+    "result with no record": Case(join_past_the_limit, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "pieces with no record": Case(split_past_the_limit, prepare=ReplayOutcome.ARGUMENT_KIND),
+    "encoder layer": Case(encode, (8, WIDTH)),
     "attention": Case(attend, (8, WIDTH)),
     "attention, zeros": Case(attend, (8, WIDTH), make_zero_warm),
     "causal attention": Case(attend_causally, (8, WIDTH)),

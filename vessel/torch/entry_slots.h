@@ -328,6 +328,10 @@ inline constexpr uint32_t kNoElement = UINT32_MAX;
     return ::fixy::bit_cast<int64_t>((place << 32) | uint64_t{position});
 }
 
+// True for the value of the slot of an absent element of a list, among the
+// values of the tag NONE.
+[[nodiscard]] constexpr bool is_element_slot(int64_t value) noexcept { return value >= (int64_t{1} << 32); }
+
 // The bit that marks an opaque slot.
 inline constexpr uint64_t kOpaqueMark = uint64_t{1} << 63;
 
