@@ -132,60 +132,12 @@ rule artifact-symbols
 @build/libcrucible_level.so | libc-ratchet | 1 | __errno_location | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_level.so | libc-ratchet | 1 | fork | a door call of the base that the level library links, such as fork, waitpid and abort: the process needs it beside glibc, and the archive of the base holds its door
 @build/libcrucible_perf.a | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_link__destroy | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_map__fd | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_map__initial_value | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_map__name | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_map_lookup_elem | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_map_update_elem | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__close | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__find_map_by_name | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__find_program_by_name | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__load | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__next_map | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__next_program | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_object__open_mem | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_prog_test_run_opts | -
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__attach | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__attach_perf_event | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__autoload | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__fd | -
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__section_name | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | bpf_program__set_autoload | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | libbpf_get_error | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | host-ratchet | 1 | libbpf_set_print | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | libc-ratchet | 1 | __vfprintf_chk | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | libc-ratchet | 1 | stderr | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
-@build/libcrucible_perf.a | libc-ratchet | 1 | strlen | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_perf.a | ratchet | 1 | _ZSt9terminatev | a class of symbols that the rule did not read before: the imports of each static library of the root, with the provider of each import
 @build/libcrucible_vessel.so | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_link__destroy | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_map__fd | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_map__initial_value | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_map__name | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_map_lookup_elem | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_map_update_elem | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__close | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__find_map_by_name | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__find_program_by_name | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__load | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__next_map | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__next_program | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_object__open_mem | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_prog_test_run_opts | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__attach | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__attach_perf_event | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__autoload | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__fd | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__section_name | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | bpf_program__set_autoload | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | libbpf_get_error | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
-@build/libcrucible_vessel.so | host-ratchet | 1 | libbpf_set_print | a call of libbpf of the perf senses that the vessel links: our own BPF loader replaces it
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __cxa_finalize | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __cxa_thread_atexit_impl | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __errno_location | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | __register_atfork | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | __vfprintf_chk | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | _exit | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | aligned_alloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | calloc | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
@@ -209,8 +161,6 @@ rule artifact-symbols
 @build/libcrucible_vessel.so | libc-ratchet | 1 | raise | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | read | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | sigaction | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | stderr | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
-@build/libcrucible_vessel.so | libc-ratchet | 1 | strlen | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | libc-ratchet | 1 | wait4 | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: in a build with ThreadSanitizer, the route of wait4 of the child door, which takes the place of waitpid, whose row falls in the same change (the owner decision of 2026-12-21)
 @build/libcrucible_vessel.so | libc-ratchet | 1 | write | a call of the C library in the vessel library, such as strnlen and the door calls of the base that it links: the doors of the base replace each call outside a door
 @build/libcrucible_vessel.so | ratchet | 1 | _ZSt9terminatev | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++

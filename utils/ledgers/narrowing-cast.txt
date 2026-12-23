@@ -15,7 +15,6 @@ include/crucible/forge/recipes/ | width-cut | 1 | - | the product headers pack h
 include/crucible/observe/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/observe/ | sign-change | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/observe/ | width-cut | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
-include/crucible/perf/detail/ | width-cut | 1 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | float-to-integer | 2 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | sign-change | 5 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter
 include/crucible/topology/ | width-cut | 15 | - | the product headers pack hashes, ranks, indexes and counts into narrower fields after a bound check, and keep the low bits of a hash or a counter

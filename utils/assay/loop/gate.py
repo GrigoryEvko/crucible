@@ -2985,11 +2985,12 @@ class Step:
     def concurrently[Item, Result](self, items: Sequence[Item], work: Callable[[Item], Result]) -> list[Result]:
         """Run the work of each item in a thread of its own, and return the results in the sequence of the items.
 
-        An exception of a thread sets the stop event immediately.  After each thread ended, the first exception that is
-        not Stopped goes to the caller, and Stopped goes only when each exception is Stopped.  A Stopped of a thread that
-        a different error stopped then does not hide that error (the stop).  The pool has at most proc.DEFAULT_JOBS
-        threads.  Each caller gives fewer items.  Then each item gets a thread of its own, and no item waits for a
-        different item.  Complexity: one thread for each item.
+        An exception of a thread sets the stop event immediately, and so does an interrupt of the caller, also while
+        the threads start.  After each thread ended, the first exception that is not Stopped goes to the caller, and
+        Stopped goes only when each exception is Stopped.  A Stopped of a thread that a different error stopped then
+        does not hide that error (the stop).  The pool has at most proc.DEFAULT_JOBS threads.  Each caller gives fewer
+        items.  Then each item gets a thread of its own, and no item waits for a different item.  Complexity: one
+        thread for each item.
         """
         from concurrent.futures import ThreadPoolExecutor, wait
 
@@ -3004,8 +3005,10 @@ class Step:
         if not items:
             return []
         with ThreadPoolExecutor(max_workers=min(proc.DEFAULT_JOBS, len(items))) as pool:
-            futures = [pool.submit(guarded, item) for item in items]
+            # The exit of the pool waits for each thread.  An interrupt can come while the threads start, so the start
+            # stands in the block that sets the stop event too.
             try:
+                futures = [pool.submit(guarded, item) for item in items]
                 wait(futures)
             except BaseException:
                 self.stop.set()

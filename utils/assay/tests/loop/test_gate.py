@@ -42,7 +42,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -2990,6 +2990,27 @@ def masked_error_cases(expect: testing.Expect) -> None:
         outcomes = [gate.Outcome("default", ("default: a problem",), (), 1.0, False)]
         step.require_problem(outcomes)
         expect("a stop with a problem of a configuration is no error", True)
+        interrupted = gate.Step(planted, gate.Candidate("a" * 40, "b" * 40, ()), {})
+
+        class InterruptedItems(list[int]):
+            """The items of a call whose caller gets an interrupt after the start of the first thread."""
+
+            def __iter__(self) -> Iterator[int]:
+                """Give the first item, and then raise the interrupt."""
+                yield self[0]
+                raise KeyboardInterrupt
+
+        stops: list[bool] = []
+        try:
+            interrupted.concurrently(InterruptedItems([0, 1]), lambda _: stops.append(interrupted.stop.wait(5.0)))
+            raised = ""
+        except KeyboardInterrupt:
+            raised = "KeyboardInterrupt"
+        expect(
+            f"an interrupt while the threads start stops the thread that runs, and it goes to the caller: {raised!r}, "
+            f"the stop event of the thread {stops}",
+            raised == "KeyboardInterrupt" and stops == [True],
+        )
 
         def stopped_wait() -> str:
             """Hold the one slot of the pool, and wait for a lease of the step with its stop event set."""
