@@ -1,0 +1,44 @@
+// The compile-time checks of fixy/concurrent/TurnWire.h.
+
+#include <fixy/concurrent/TurnWire.h>
+
+#include <foundation/Transfer.h>
+#include <foundation/core/Array.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace fixy::concurrent::turn_wire_checks {
+
+struct Owner final {};
+
+using Wire = TurnWire<std::uint64_t, std::uint32_t, Owner>;
+using LargeAnswers = TurnWire<std::uint64_t, ::foundation::core::FixedArray<std::uint64_t, 16>, Owner>;
+
+// The size: 17 places of 128 bytes for each direction of small items, and one place of two
+// lines for an item with no look place.
+static_assert(sizeof(Wire) == 2 * 17 * 128 && alignof(Wire) == 128);
+static_assert(sizeof(LargeAnswers) == 17 * 128 + 256);
+
+// At most one message is under way in each direction.
+static_assert(Wire::channel_capacity == 1);
+
+// A side has one position.  It moves with its holder, no thread shares it, and it has no
+// door that gives what the side learned.
+template <class Position>
+inline constexpr bool is_one_position =
+    !std::is_copy_constructible_v<Position> && std::is_nothrow_move_constructible_v<Position>
+    && !std::is_copy_assignable_v<Position> && !std::is_move_assignable_v<Position>
+    && !std::is_default_constructible_v<Position> && !::foundation::transfer::Shareable<Position>;
+static_assert(is_one_position<Wire::AskerPosition> && is_one_position<Wire::AnswererPosition>);
+static_assert(!std::is_same_v<Wire::AskerPosition, Wire::AnswererPosition>);
+
+// The two proofs are two types, so no side sends or hears for the other one.
+static_assert(!std::is_same_v<Wire::asker_proof, Wire::answerer_proof>);
+static_assert(!std::is_default_constructible_v<Wire::asker_proof>);
+
+// The two threads hold one wire, so it does not move.
+static_assert(!std::is_copy_constructible_v<Wire> && !std::is_move_constructible_v<Wire>);
+
+}  // namespace fixy::concurrent::turn_wire_checks

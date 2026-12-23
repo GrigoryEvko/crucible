@@ -5705,6 +5705,10 @@ set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 # Each ring with each kind of item of test/foundation/ring_items.h, on one thread.
 fixy_test(test_ring_items)
 
+# The wire of turns runs two threads, each on a spin of its own.
+fixy_test(test_turn_wire)
+set_tests_properties(test_turn_wire PROPERTIES PROCESSORS 2)
+
 # The MPMC ring runs up to ten threads at a time, each on a spin of its own.
 fixy_test(test_concurrent_mpmc_ring)
 set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)
@@ -5863,6 +5867,13 @@ fixy_neg_compile_test(neg_spsc_ring_pop_without_consumer_proof
 # The position of a side of an SPSC ring lives with the holder of the side.  A
 # side has one position, and a consumer that defers the publish of its tail keeps
 # its position beside the ring.
+# The sides of a wire of turns: one position and one proof for each.
+fixy_neg_compile_test(neg_turn_wire_position_copied
+  "use of deleted function .fixy::concurrent::TurnWire<Question, Answer, Owner>::Position<Heard, Role>::Position\\(const "
+  "a wire of turns has one side of each role, and a copy of its position is a second")
+fixy_neg_compile_test(neg_turn_wire_answer_with_the_proof_of_the_asker
+  "cannot convert .foundation::SoleWriterProof<.anonymous.::Owner, fixy::concurrent::TurnAskerRole>. to .const fixy::concurrent::TurnWire<int, int, .anonymous.::Owner>::answerer_proof&"
+  "initializing argument 1 of")
 fixy_neg_compile_test(neg_spsc_ring_position_copied
   "use of deleted function .fixy::concurrent::SpscRing<T, Capacity, Owner>::ProducerPosition::ProducerPosition\\(const "
   "a ring has one producer, and a copy of its position is a second")

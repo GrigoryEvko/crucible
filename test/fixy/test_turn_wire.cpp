@@ -1,0 +1,195 @@
+// Tests of fixy/concurrent/TurnWire.h.
+//
+// One thread first runs both sides, with each kind of item of ring_items.h: a side hears
+// each message one time and in its order, a receive that comes too early gives no value,
+// and it changes nothing for the next one.
+//
+// Then two threads run a dialog whose answers come at times that differ much.  Each side
+// computes its next number from the number that it heard, so one lost, old or damaged
+// message changes the last number.  The dialog runs with no known work, with the right work
+// and with a wrong one.  A side then learns other times in each case, and the last number
+// must be the same.
+//
+// The last tests show that a send or a receive out of turn ends the process.
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/TurnWire.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/WorkChain.h>
+#include <foundation/effects/Ctx.h>
+
+#include "../foundation/philox_stream.h"
+#include "../foundation/ring_items.h"
+
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace cc = ::fixy::concurrent;
+using ::foundation::core::WorkSteps;
+
+constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
+
+// The owner of each wire of the test.  It makes the proof of each side, and each case runs a
+// side on one thread.
+struct WireOwner final {
+    template <class Wire>
+    [[nodiscard]] static typename Wire::asker_proof asker() noexcept {
+        return typename Wire::asker_proof{};
+    }
+    template <class Wire>
+    [[nodiscard]] static typename Wire::answerer_proof answerer() noexcept {
+        return typename Wire::answerer_proof{};
+    }
+};
+
+template <class Kind>
+void test_a_kind_on_one_thread() {
+    using Item = typename Kind::Item;
+    using Wire = cc::TurnWire<Item, Item, WireOwner>;
+    Wire wire{};
+    typename Wire::AskerPosition asker = wire.open_asker(WireOwner::asker<Wire>());
+    typename Wire::AnswererPosition answerer = wire.open_answerer(WireOwner::answerer<Wire>());
+    // More messages than the first poll phase has, so the looks hear the later ones.
+    for (std::uint64_t number = 0; number < 40; ++number) {
+        std::uint64_t const early_calls = number % 3;
+        for (std::uint64_t call = 0; call < early_calls; ++call)
+            CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<Wire>(), answerer).is_none());
+        wire.ask_proven(WireOwner::asker<Wire>(), asker, Kind::make(number));
+        CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<Wire>(), answerer)
+                                        == ::fixy::Option<Item>::some(Kind::make(number)));
+        for (std::uint64_t call = 0; call < early_calls; ++call)
+            CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_answer_proven(WireOwner::asker<Wire>(), asker).is_none());
+        wire.answer_proven(WireOwner::answerer<Wire>(), answerer, Kind::make(number + 1000));
+        CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_answer_proven(WireOwner::asker<Wire>(), asker)
+                                        == ::fixy::Option<Item>::some(Kind::make(number + 1000)));
+    }
+}
+
+using NumberWire = cc::TurnWire<std::uint64_t, std::uint64_t, WireOwner>;
+
+constexpr std::uint32_t kTrips = 4000;
+
+// The next number of a side from the number that it heard.
+[[nodiscard]] constexpr std::uint64_t next_number(std::uint64_t heard) noexcept {
+    return heard * 6364136223846793005U + 1442695040888963407U;
+}
+
+// The work of a side for a number, as a count of pauses.  Most answers come at once, some
+// after a steady time, and a few very late, so a side looks, polls and calls again.
+[[nodiscard]] constexpr std::uint32_t pauses_for(std::uint64_t number) noexcept {
+    std::uint64_t const kind = number >> 60;
+    if (kind == 0) return 3000;
+    if (kind < 4) return static_cast<std::uint32_t>(number >> 52 & 0xFF);
+    return static_cast<std::uint32_t>(number >> 40 & 7);
+}
+void work_for(std::uint64_t number) noexcept {
+    for (std::uint32_t left = pauses_for(number); left != 0; --left)
+        CRUCIBLE_SPIN_PAUSE;
+}
+
+// What a side says about the work of the other side.
+enum class Known : std::uint8_t {
+    nothing,
+    a_near_count,
+    a_wrong_count,
+};
+[[nodiscard]] WorkSteps known_work(Known known, std::uint64_t number, crucible::test::PhiloxStream& stream) noexcept {
+    if (known == Known::a_near_count) return WorkSteps{std::uint64_t{pauses_for(number)} * 20};
+    if (known == Known::a_wrong_count) return WorkSteps{std::uint64_t{stream.next_word() % 5000}};
+    return ::foundation::core::kNoWork;
+}
+
+// The last number of the asker after kTrips trips from first.
+[[nodiscard]] std::uint64_t run_dialog(std::uint64_t first, Known known) {
+    ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
+    NumberWire wire{};
+    std::uint64_t last = 0;
+    auto asker = [&wire, &last, first, known](auto const& /*bg*/) noexcept {
+        NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
+        crucible::test::PhiloxStream stream{first};
+        std::uint64_t number = first;
+        for (std::uint32_t trip = 0; trip < kTrips; ++trip) {
+            wire.ask_proven(WireOwner::asker<NumberWire>(), own, number);
+            WorkSteps const work = known_work(known, number, stream);
+            ::fixy::Option<std::uint64_t> answer = ::fixy::none;
+            while ((answer = wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), own, work)).is_none())
+                CRUCIBLE_SPIN_PAUSE;
+            std::uint64_t const heard = std::move(answer).value_or(0);
+            work_for(heard);
+            number = next_number(heard);
+        }
+        last = number;
+    };
+    auto answerer = [&wire, first, known](auto const& /*bg*/) noexcept {
+        NumberWire::AnswererPosition own = wire.open_answerer(WireOwner::answerer<NumberWire>());
+        crucible::test::PhiloxStream stream{~first};
+        std::uint64_t number = 0;
+        for (std::uint32_t trip = 0; trip < kTrips; ++trip) {
+            WorkSteps const work = known_work(known, number, stream);
+            ::fixy::Option<std::uint64_t> question = ::fixy::none;
+            while ((question = wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), own, work)).is_none())
+                CRUCIBLE_SPIN_PAUSE;
+            std::uint64_t const heard = std::move(question).value_or(0);
+            work_for(heard);
+            number = next_number(heard);
+            wire.answer_proven(WireOwner::answerer<NumberWire>(), own, number);
+        }
+    };
+    ::fixy::thread::run_joined_raw_probe(ctx, kTest, "the bare wire is the state under test",
+                                         ::fixy::thread::ThreadOptions{}, std::move(asker), std::move(answerer))
+        .expect("the thread door starts the two sides of a dialog");
+    return last;
+}
+
+void test_the_values_of_a_dialog() {
+    for (std::uint64_t first = 1; first < 4; ++first) {
+        std::uint64_t expected = first;
+        for (std::uint32_t message = 0; message < 2 * kTrips; ++message)
+            expected = next_number(expected);
+        CRUCIBLE_TEST_ASSERT(kTest, run_dialog(first, Known::nothing) == expected);
+        CRUCIBLE_TEST_ASSERT(kTest, run_dialog(first, Known::a_near_count) == expected);
+        CRUCIBLE_TEST_ASSERT(kTest, run_dialog(first, Known::a_wrong_count) == expected);
+    }
+}
+
+void test_a_step_out_of_turn_ends_the_process() {
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            NumberWire wire{};
+            NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
+            wire.ask_proven(WireOwner::asker<NumberWire>(), own, 1);
+            wire.ask_proven(WireOwner::asker<NumberWire>(), own, 2);
+        },
+        ::fixy::TextView{"own.sent_ == own.heard_"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            NumberWire wire{};
+            NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
+            static_cast<void>(wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), own));
+        },
+        ::fixy::TextView{"own.sent_ == own.heard_.next()"});
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            NumberWire wire{};
+            NumberWire::AnswererPosition own = wire.open_answerer(WireOwner::answerer<NumberWire>());
+            wire.answer_proven(WireOwner::answerer<NumberWire>(), own, 1);
+        },
+        ::fixy::TextView{"own.sent_.next() == own.heard_"});
+}
+
+}  // namespace
+
+int main() {
+    foundation_test::for_each_ring_item([]<class Kind>() { test_a_kind_on_one_thread<Kind>(); });
+    test_the_values_of_a_dialog();
+    test_a_step_out_of_turn_ends_the_process();
+    return 0;
+}

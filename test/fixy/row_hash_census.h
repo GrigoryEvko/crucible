@@ -57,6 +57,7 @@
 #include <fixy/concurrent/SpscRing.h>
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageShape.h>
+#include <fixy/concurrent/TurnWire.h>
 #include <fixy/os/Topology.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkingSet.h>
@@ -937,6 +938,7 @@ inline constexpr CarrierWitness kCarriers[] = {
     {^^::fixy::concurrent::MpscRing, ^^::fixy::concurrent::MpscRing<int, 8, void>},
     {^^::fixy::concurrent::MpmcRing, ^^::fixy::concurrent::MpmcRing<int, 8>},
     {^^::fixy::concurrent::SpscRing, ^^::fixy::concurrent::SpscRing<int, 8, ::fixy::row_discipline::spsc_ring>},
+    {^^::fixy::concurrent::TurnWire, ^^::fixy::concurrent::TurnWire<int, int, ::fixy::row_discipline::turn_wire>},
     {^^::fixy::concurrent::LaneRing, ^^::fixy::concurrent::LaneRing<int, 8, ::fixy::concurrent::LaneCount{2}, void>},
     {^^::fixy::concurrent::MergeRing,
      ^^::fixy::concurrent::MergeRing<int, ::fixy::concurrent::LaneCells{8}, ::fixy::concurrent::LaneCount{2}, void>},

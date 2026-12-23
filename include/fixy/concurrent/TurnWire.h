@@ -1,0 +1,414 @@
+#pragma once
+
+// A wire between two threads that speak in turn: the asker sends, the answerer reads it and
+// sends its answer, and so on.  At most one message is under way, so the wire has no count
+// of items, no tail and no full state.
+//
+//   wire.open_asker(proof), wire.open_answerer(proof)    the position of each side
+//   wire.ask_proven(proof, own, item)                    the send of the asker
+//   wire.answer_proven(proof, own, item)                 the send of the answerer
+//   wire.try_hear_answer_proven(proof, own, known)       the receive of the asker
+//   wire.try_hear_question_proven(proof, own, known)     the receive of the answerer
+//
+// Looks at chosen times
+//   A side that polls one line takes that line away from the sender with each poll, and
+//   the store of the message then waits for one trip more.  A message of this wire lies in
+//   a poll place and in some look places (foundation/core/TurnLines.h).  The receive asks
+//   for one look place after the other, a small distance apart, and waits for no result.  A
+//   look that comes too early costs only its own place.  So the message arrives after one
+//   trip of a line, and not after two.
+//
+// Time with no clock
+//   A look starts at the end of a chain of multiplies (foundation/core/WorkChain.h).  The
+//   chain starts when the core knows the item that this side sent last.  The start of the
+//   looks and their distance are counts of multiplies that the side learns (ArrivalGuess).
+//   After a hit of the first look the looks start earlier, and after a hit of a late look
+//   they start later.  A hit makes the distance a little smaller, and a miss makes it larger.
+//
+// Poll phase
+//   When the distance passes its limit, the answers come at times that differ too much for
+//   the looks.  The side then polls the poll place for some messages.  Each step of that
+//   poll waits for a chain of kPollDistance multiplies, so the count of the steps gives the
+//   arrival.  The limit is a part of the least arrival of all poll phases.  So a side needs
+//   no fact of the host: no length of a pause and no length of a trip.  Each failed try of
+//   the looks makes the next poll phase twice as long, up to kLongestPhase messages.  So a
+//   wire whose answers never come at a steady time costs what a poll costs.
+//
+// Known work
+//   A side can know how much work its question costs the other side, such as from a cost
+//   function in the type of the handler.  It gives that count of multiplies with the
+//   receive, and it then learns only the time of the trip.  A wrong count costs time.  It
+//   never changes a value.
+//
+// Waits
+//   A receive looks for a bounded time, at most kMostPolls steps of the poll, and gives no
+//   value when no message came.  Each later call for the same message reads the poll place
+//   one time.  So the caller waits as it waits on each other channel: with the spin budget
+//   and the park of its wait engine.
+//
+// Same values on each run
+//   What a side learned decides only when it looks.  It lives in the position of the side,
+//   no other thread reads it, and no door gives it to a caller.  So the items and their
+//   order are the same on each run.
+//
+// Positions
+//   The position of a side lives in the end that holds the side, as in
+//   fixy/concurrent/SpscRing.h.  A wire serves one dialog: each side opens one time, before
+//   the first message.  The position knows whose turn it is, and a send or a receive out of
+//   turn ends the process.  A session proves the turns at compile time
+//   (fixy/session/Turns.h).
+//
+// Size
+//   For items of at most 56 bytes, each direction has 17 places of 128 bytes.  So a wire
+//   takes 4352 bytes of addresses and 34 lines, 2176 bytes, of the first cache of each side.
+//   The two directions take different halves of their places, so these lines spread over
+//   all sets of that cache.  A send makes nine stores of the item and nine of its turn.
+
+#include <fixy/concurrent/RingValue.h>
+
+#include <foundation/Pinned.h>
+#include <foundation/Platform.h>
+#include <foundation/SoleWriterProof.h>
+#include <foundation/Transfer.h>
+#include <foundation/contracts/Pre.h>
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Index.h>
+#include <foundation/core/Region.h>
+#include <foundation/core/TurnLines.h>
+#include <foundation/core/WorkChain.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+// The claim that the wire makes and that no lattice grades (fixy/concurrent/SpscRing.h).
+namespace fixy::row_discipline {
+struct turn_wire;
+}  // namespace fixy::row_discipline
+
+namespace fixy::concurrent {
+
+// The roles of the two sides of a wire of turns.
+struct TurnAskerRole final {};
+struct TurnAnswererRole final {};
+
+namespace detail {
+
+using ::foundation::core::WorkSteps;
+
+// The multiplies of one step of the poll of a poll phase.
+inline constexpr WorkSteps kPollDistance{std::uint64_t{8}};
+
+// When a side looks for the next message (time with no clock).  The times are counts of
+// multiplies from the last send of the side, in parts of 1 / kOne.  LookCount is the count
+// of the look places of a message.  Each function is O(1).
+template <std::size_t LookCount>
+class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
+    static constexpr std::int64_t kOne = 256;
+    static constexpr std::int64_t kLeastDistance = 8 * kOne;
+    static constexpr std::int64_t kFarthestArrival = 4000 * kOne;
+    static constexpr std::int32_t kFirstPhase = 16;
+    static constexpr std::int32_t kLongestPhase = 4096;
+    static constexpr std::int64_t kLooks = static_cast<std::int64_t>(LookCount);
+
+    std::int64_t start_ = 0;
+    std::int64_t distance_ = 0;
+    // The mean arrival of the poll phase, and the least arrival of all of them.
+    std::int64_t mean_ = 0;
+    std::int64_t least_ = kFarthestArrival;
+    std::int32_t polls_left_ = kFirstPhase;
+    std::int32_t phase_ = kFirstPhase;
+
+    [[nodiscard]] static constexpr std::int64_t larger_(std::int64_t left, std::int64_t right) noexcept {
+        return left < right ? right : left;
+    }
+    [[nodiscard]] static constexpr std::int64_t smaller_(std::int64_t left, std::int64_t right) noexcept {
+        return left < right ? left : right;
+    }
+    [[nodiscard]] static constexpr std::int64_t scaled_(WorkSteps steps) noexcept {
+        std::uint64_t const most = static_cast<std::uint64_t>(kFarthestArrival / kOne) * 1024;
+        return static_cast<std::int64_t>(steps.raw() < most ? steps.raw() : most) * kOne;
+    }
+
+public:
+    constexpr ArrivalGuess() noexcept = default;
+
+    // True in a poll phase.
+    [[nodiscard]] constexpr bool is_polling() const noexcept { return polls_left_ > 0; }
+
+    // The multiplies from the last send to the first look, and from look to look.
+    [[nodiscard]] constexpr WorkSteps start_after(WorkSteps known) const noexcept {
+        return WorkSteps{static_cast<std::uint64_t>(larger_(start_ + scaled_(known), 0) / kOne)};
+    }
+    [[nodiscard]] constexpr WorkSteps distance() const noexcept {
+        return WorkSteps{static_cast<std::uint64_t>(distance_ / kOne)};
+    }
+
+    // A message of a poll phase came at the step of the poll.
+    constexpr void note_poll(std::uint64_t step, WorkSteps known) noexcept {
+        std::int64_t const seen = smaller_(scaled_(WorkSteps{step * kPollDistance.raw()}), kFarthestArrival);
+        std::int64_t const arrival = seen - scaled_(known);
+        least_ = smaller_(least_, arrival);
+        mean_ += (arrival - mean_) / (polls_left_ > kFirstPhase - 4 ? 2 : 8);
+        if (--polls_left_ == 0) {
+            distance_ = kLeastDistance * 3 / 2;
+            start_ = mean_ - distance_ * kLooks / 2;
+        }
+    }
+
+    // The look at found the message.
+    constexpr void note_hit(std::size_t at) noexcept {
+        if (at == 0) start_ -= distance_ / 32;
+        if (at > 1) start_ += distance_ / 64;
+        distance_ = larger_(kLeastDistance, distance_ - distance_ / 128);
+    }
+
+    // No look found the message, and it came soon after them.
+    constexpr void note_miss() noexcept {
+        start_ += distance_ * 6 / 64;
+        distance_ += distance_ / 8;
+        if (distance_ <= larger_(2 * kLeastDistance, least_ / 4)) return;
+        phase_ = phase_ < kLongestPhase ? phase_ * 2 : kLongestPhase;
+        polls_left_ = phase_;
+        mean_ = start_ + distance_ * kLooks / 2;
+    }
+};
+
+// The words of an item in one word, which the core knows when it knows each of them.  It
+// starts a chain, so its value has no meaning.  Complexity: linear in the bytes of T.
+template <class T>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t fold_words_(T const& item) noexcept {
+    if constexpr (std::is_empty_v<T>) {
+        static_cast<void>(item);
+        return 0;
+    } else {
+        auto const* const bytes =
+            static_cast<unsigned char const*>(static_cast<void const*>(__builtin_addressof(item)));
+        constexpr std::size_t whole = sizeof(T) / 8 * 8;
+        std::uint64_t folded = 0;
+#pragma GCC unroll 16
+        for (std::size_t at = 0; at < whole; at += 8)
+            folded ^= ::foundation::core::detail::load_copy_word_<8>(bytes + at);
+        if constexpr ((sizeof(T) & 4) != 0) folded ^= ::foundation::core::detail::load_copy_word_<4>(bytes + whole);
+        if constexpr ((sizeof(T) & 2) != 0)
+            folded ^= ::foundation::core::detail::load_copy_word_<2>(bytes + whole + (sizeof(T) & 4));
+        if constexpr ((sizeof(T) & 1) != 0)
+            folded ^= ::foundation::core::detail::load_copy_word_<1>(bytes + sizeof(T) - 1);
+        return folded;
+    }
+}
+
+}  // namespace detail
+
+// Question is the item of the asker, and Answer the item of the answerer.  Owner is a class,
+// the one maker of the proofs of the two sides.
+template <RingValue Question, RingValue Answer, class Owner>
+    requires std::is_class_v<Owner>
+class TurnWire : public ::foundation::Pinned<TurnWire<Question, Answer, Owner>> {
+public:
+    using question_type = Question;
+    using answer_type = Answer;
+    using owner_type = Owner;
+    using row_discipline = ::fixy::row_discipline::turn_wire;
+    using asker_proof = ::foundation::SoleWriterProof<Owner, TurnAskerRole>;
+    using answerer_proof = ::foundation::SoleWriterProof<Owner, TurnAnswererRole>;
+    // The most messages under way in each direction.
+    static constexpr std::size_t channel_capacity = 1;
+
+    // The steps of the poll of one receive, at most (the waits).
+    static constexpr std::uint64_t kMostPolls = 400;
+
+private:
+    // The test of a look comes after the start of this many later looks, so the tests hold
+    // back no look.
+    static constexpr std::size_t kLooksBefore = 3;
+    // The calls after a missed look at which the message still counts as one that the looks
+    // nearly met.  A later message comes from a side that lost its core.
+    static constexpr std::uint32_t kNearTries = 100;
+
+    // The two directions take different halves of their places, so one dialog spreads over all
+    // sets of the first cache.
+    using QuestionLines = ::foundation::core::TurnLines<Question, ::foundation::core::TurnHalf::first>;
+    using AnswerLines = ::foundation::core::TurnLines<Answer, ::foundation::core::TurnHalf::second>;
+    using TurnCount = ::foundation::core::TurnCount;
+    using WorkChain = ::foundation::core::WorkChain;
+
+    QuestionLines questions_{};
+    AnswerLines answers_{};
+
+    // The position of the side that hears the messages of Heard.
+    template <class Heard, class Role>
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] Position final {
+        using Guess = detail::ArrivalGuess<Heard::has_looks ? Heard::look_count : 1>;
+
+        TurnCount sent_{};
+        TurnCount heard_{};
+        // The words of the last item that this side sent.  The chain of the next looks starts
+        // with them.
+        std::uint64_t last_words_ = 0;
+        Guess guess_{};
+        // The calls of the receive for the message that this side waits for.
+        std::uint32_t tries_ = 0;
+
+        Position() noexcept = default;
+        friend class TurnWire;
+
+    public:
+        Position(Position const&) = delete("a wire of turns has one side of each role, and a copy of its position is a "
+                                           "second");
+        Position& operator=(Position const&) = delete("a wire of turns has one side of each role, and a copy of its "
+                                                      "position is a second");
+        Position(Position&&) noexcept = default;
+        Position& operator=(Position&&) = delete("a position belongs to one wire for its life");
+        ~Position() = default;
+    };
+
+public:
+    using AskerPosition = Position<AnswerLines, TurnAskerRole>;
+    using AnswererPosition = Position<QuestionLines, TurnAnswererRole>;
+
+    TurnWire() noexcept = default;
+
+    // The position of a side before the first message (the positions).
+    [[nodiscard]] AskerPosition open_asker(asker_proof const& /*proof*/) const noexcept { return AskerPosition{}; }
+    [[nodiscard]] AnswererPosition open_answerer(answerer_proof const& /*proof*/) const noexcept {
+        return AnswererPosition{};
+    }
+
+    // The question of the asker.  It has heard the answer to each question before.
+    CRUCIBLE_HOT void ask_proven(asker_proof const& /*proof*/, AskerPosition& own, Question const& item) noexcept {
+        CRUCIBLE_PRE(own.sent_ == own.heard_);
+        send_(questions_, own, item);
+    }
+    // The answer of the answerer to the question that it heard last.
+    CRUCIBLE_HOT void answer_proven(answerer_proof const& /*proof*/, AnswererPosition& own,
+                                    Answer const& item) noexcept {
+        CRUCIBLE_PRE(own.sent_.next() == own.heard_);
+        send_(answers_, own, item);
+    }
+
+    // The answer to the last question, or no value when none came in the time of one call
+    // (the waits).  known is the work of the answerer for that question (the known work).
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<Answer>
+    try_hear_answer_proven(asker_proof const& /*proof*/, AskerPosition& own,
+                           ::foundation::core::WorkSteps known = ::foundation::core::kNoWork) const noexcept {
+        CRUCIBLE_PRE(own.sent_ == own.heard_.next());
+        return hear_(answers_, own, known);
+    }
+    // The next question, or no value when none came in the time of one call.
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<Question>
+    try_hear_question_proven(answerer_proof const& /*proof*/, AnswererPosition& own,
+                             ::foundation::core::WorkSteps known = ::foundation::core::kNoWork) const noexcept {
+        CRUCIBLE_PRE(own.sent_ == own.heard_);
+        return hear_(questions_, own, known);
+    }
+
+private:
+    // Writes the next message of a side, and asks for the lines of the message after it.
+    template <class Lines, class Side>
+    [[gnu::always_inline]] static void send_(Lines& lines, Side& own, typename Lines::value_type const& item) noexcept {
+        TurnCount const turn = own.sent_.next();
+        own.sent_ = turn;
+        own.last_words_ = detail::fold_words_(item);
+        lines.publish(turn, item);
+        lines.own_ahead(turn.next());
+    }
+
+    // One call of a receive.  The first call for a message runs its looks or a row of polls,
+    // and each later one reads the poll place one time.
+    template <class Lines, class Side>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
+    hear_(Lines const& lines, Side& own, ::foundation::core::WorkSteps known) noexcept {
+        if (own.tries_ != 0) [[unlikely]]
+            return hear_late_(lines, own, known);
+        TurnCount const turn = own.heard_.next();
+        ::foundation::core::Option<typename Lines::value_type> item = ::foundation::core::none;
+        if constexpr (Lines::has_looks) {
+            if (!own.guess_.is_polling()) [[likely]] {
+                item = look_(lines, own, turn, known);
+            } else {
+                item = poll_by_chain_(lines, own, turn, known);
+            }
+        } else {
+            item = poll_by_chain_(lines, own, turn, known);
+        }
+        if (item.is_some()) [[likely]] {
+            own.heard_ = turn;
+        } else {
+            own.tries_ = 1;
+        }
+        return item;
+    }
+
+    // The looks at one message, each at its time (the looks at chosen times).
+    template <class Lines, class Side>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
+    look_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
+        using LookIndex = typename Lines::LookIndex;
+        constexpr std::size_t looks = Lines::look_count;
+        ::foundation::core::WorkSteps const distance = own.guess_.distance();
+        WorkChain chain = WorkChain::after(own.last_words_);
+        chain.wait(own.guess_.start_after(known));
+        // The chain at the time of each look.  The test of a look waits for the same end, so it
+        // starts no look of its own.
+        WorkChain ends[looks]{};
+#pragma GCC unroll 16
+        for (std::size_t step = 0; step < looks + kLooksBefore; ++step) {
+            if (step < looks) {
+                ends[step] = chain;
+                lines.ask(turn, chain.hold(LookIndex::mask(step)));
+                chain.wait(distance);
+            }
+            if (step >= kLooksBefore) {
+                std::size_t const at = step - kLooksBefore;
+                auto item = lines.look(turn, ends[at].hold(LookIndex::mask(at)));
+                if (item.is_some()) {
+                    own.guess_.note_hit(at);
+                    return item;
+                }
+            }
+        }
+        return ::foundation::core::none;
+    }
+
+    // A row of polls whose steps have a known length (the poll phase).
+    template <class Lines, class Side>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
+    poll_by_chain_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
+        WorkChain chain = WorkChain::after(own.last_words_);
+        for (std::uint64_t step = 0; step < kMostPolls; ++step) {
+            auto item = lines.poll_after(turn, chain);
+            if (item.is_some()) {
+                if constexpr (Lines::has_looks) own.guess_.note_poll(step, known);
+                return item;
+            }
+            chain.wait(detail::kPollDistance);
+        }
+        return ::foundation::core::none;
+    }
+
+    // A later call for a message that the first call did not find.
+    template <class Lines, class Side>
+    [[nodiscard]] static ::foundation::core::Option<typename Lines::value_type>
+    hear_late_(Lines const& lines, Side& own, ::foundation::core::WorkSteps known) noexcept {
+        TurnCount const turn = own.heard_.next();
+        auto item = lines.poll(turn);
+        if (item.is_none()) {
+            if (own.tries_ < kNearTries) ++own.tries_;
+            return item;
+        }
+        if constexpr (Lines::has_looks) {
+            if (own.guess_.is_polling()) {
+                own.guess_.note_poll(kMostPolls, known);
+            } else if (own.tries_ < kNearTries) {
+                own.guess_.note_miss();
+            }
+        }
+        own.heard_ = turn;
+        own.tries_ = 0;
+        return item;
+    }
+};
+
+}  // namespace fixy::concurrent
