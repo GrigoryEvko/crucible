@@ -3016,6 +3016,12 @@ foundation_neg_compile_test(neg_core_text_view_no_terminating_zero
 foundation_neg_compile_test(neg_core_text_view_list_with_a_zero_before_its_end
   "in .constexpr. expansion of .*foundation::core::TextView::TextView<4>\\(.*\\)."
   "call to non-.constexpr. function .void foundation::core::detail::text_literal_holds_a_zero_byte_before_its_end\\(\\).")
+foundation_neg_compile_test(neg_consteval_text_kept_past_its_evaluation
+  "ConstevalText<5>\\(.kept.\\)\\)?. is not a constant expression because it refers to a result of .operator new"
+  "allocated here")
+foundation_neg_compile_test(neg_core_build_message_address_at_run_time
+  "call to consteval function .*foundation::core::BuildMessage::data\\(\\). is not a constant expression"
+  "const foundation::core::BuildMessage\\*\\)this. is not a constant expression")
 foundation_neg_compile_test(neg_core_text_view_from_pointer
   "no matching function for call to .foundation::core::TextView::TextView\\(<brace-enclosed initializer list>\\)."
   "mismatched types .const char \\[Length\\]. and .const char\\*.")

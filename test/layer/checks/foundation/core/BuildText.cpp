@@ -1,0 +1,38 @@
+// The compile-time checks of foundation/core/BuildText.h.
+
+#include <foundation/core/BuildText.h>
+
+#include <type_traits>
+
+namespace foundation::core {
+
+namespace detail::build_text_checks {
+
+struct Named {};
+
+// A text of a constant evaluation takes the characters of a TextView, and its
+// static text has a zero after the last character.  An empty text gives an
+// empty view.
+[[nodiscard]] consteval TextView build_static_text(TextView part) {
+    ::foundation::reflect::ConstevalText text{"of "};
+    append_text(text, part);
+    append_text(text, TextView{});
+    append_text(text, ".");
+    return mint_static_text(text);
+}
+inline constexpr TextView kBuilt = build_static_text(identifier_text(^^Named));
+static_assert(kBuilt == TextView{"of Named."});
+static_assert(text_first_(kBuilt)[kBuilt.size()] == '\0');
+static_assert(mint_static_text(::foundation::reflect::ConstevalText{}) == TextView{});
+
+// The message of a static_assert has the characters and the count of its text.
+// A TextView converts to a message only where the code names it.
+inline constexpr BuildMessage kMessage{kBuilt};
+static_assert(kMessage.size() == kBuilt.size() && kMessage.data() == text_first_(kBuilt));
+static_assert(BuildMessage{}.size() == 0);
+static_assert(kBuilt.size() != 0, kMessage);
+static_assert(!std::is_convertible_v<TextView, BuildMessage>);
+
+}  // namespace detail::build_text_checks
+
+}  // namespace foundation::core

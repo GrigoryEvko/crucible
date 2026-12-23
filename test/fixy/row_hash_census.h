@@ -1856,6 +1856,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::DomainReport,
      "the text of the report of a domain proof, the message of a static_assert: never a value in a kernel "
      "signature"},
+    {^^::foundation::core::BuildMessage,
+     "a text of the build as the message of a static_assert: its reads are consteval, so it is never a value in a "
+     "kernel signature"},
     {^^::foundation::core::Philox4x32,
      "the counter-based generator: a holder of static functions and constants, never a value in a kernel signature"},
     {^^::foundation::core::SurfaceVerdict,

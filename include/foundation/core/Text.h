@@ -69,6 +69,9 @@
 //   at compile time, the enumerator of E whose identifier is name, or no
 //   value.  has_enumerator_named<E>(name) asks only if E declares it, with
 //   no Option over E, for a foreign enum.
+//
+//   foundation/core/BuildText.h makes a TextView of a text that a constant
+//   evaluation builds, and gives a TextView to a static_assert as its message.
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
