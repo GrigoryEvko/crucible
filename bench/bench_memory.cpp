@@ -77,6 +77,38 @@
 //   the arithmetic of the floor on fixed ladders, at each point of a ladder
 //   and at two clocks, and prints each floor of the test.
 //
+// Distance of the blocks
+//   The target block starts 72 MiB after the source block, in one range of
+//   address space.  The bench prints the distance, because it can change a time
+//   up to three times on Zen.
+//
+//   The first cache of Zen finds a line through its set and a hash of its
+//   address.  A line of the source and a line of the target with the same set and
+//   the same hash push each other out.  The hash joins two address bits in each
+//   of eight pairs: 12 and 27, 13 and 26, 14 and 25, 15 and 20, 16 and 21, 17 and
+//   22, 18 and 23, 19 and 24.  A copy of 1 KiB measures each pair on Zen 4c.  A
+//   distance of 128 MiB changes bit 27, so each page has the hash of its
+//   neighbor, and a copy is slow from 8 KiB on.  64 MiB changes bit 26, and a copy
+//   is slow from 16 KiB on.  256 MiB changes no bit of the hash, and each copy
+//   that fits the first cache is slow.
+//
+//   The number 72 has two reasons:
+//   - The target block starts behind the whole source block, which holds the
+//     largest count of 64 MiB and its rooms.
+//   - The lowest set bit of 72 MiB is bit 23.  The lowest set bit of a distance
+//     always changes, for each start of the blocks.  Only bit 18 can change the
+//     hash back, so a line of the source and a line of the target with one hash lie
+//     at least 256 KiB apart in their blocks.  A copy that fits the first cache has
+//     no such two lines.
+//   Another core can have another hash, and 72 MiB can be a slow distance there.
+//   A reader of a record of such a core starts from the printed distance.
+//
+// Rows at a slow distance
+//   A copy of 8 KiB at 128 MiB and a copy of 16 KiB at 64 MiB show how much each
+//   door loses at a slow distance of Zen.  They run with the rows of the copy.
+//   Each door of such a row gives one report, such as "slow distance copy 8192 B
+//   +128 MiB glibc".  The rows have no verdict.
+//
 // Check
 //   Before the rows, each door of each function runs one time at each count
 //   up to 1 MiB and each pair of offsets.  The bench compares the bytes of
@@ -171,7 +203,6 @@
 #include <fixy/concurrent/ParallelismRule.h>
 #include <fixy/os/Args.h>
 #include <fixy/os/HostProfile.h>
-#include <foundation/AlignedBytes.h>
 #include <foundation/Quarantine.h>
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Region.h>
@@ -347,19 +378,6 @@ struct Spot {
     return Spot{target, source, size};
 }
 
-// The alignment of a block.  Each block starts a page, so each row has the
-// same offset in its page in each run, and the cost of a load that crosses a
-// page does not change from run to run.
-inline constexpr std::size_t kPageBytes = 4096;
-using Block = ::foundation::AlignedBytes<kPageBytes>;
-
-// The two blocks of the rows.  The target block holds the room of a move up,
-// whose target starts half its count after its source.
-struct Blocks {
-    Block source;
-    Block target;
-};
-
 // The source byte at a position.  The four shifts mix the bits of the
 // position up to bit 26, so a move by any count of the rows finds other bytes
 // at most positions of its window.
@@ -372,30 +390,110 @@ struct Blocks {
     return pattern_at(position + kTargetSalt);
 }
 
-[[nodiscard]] Block allocate_block(std::size_t bytes) noexcept {
-    ::fixy::BlockBytes<kPageBytes> const count =
-        ::fixy::BlockBytes<kPageBytes>::check(bytes).expect("a block of the bench is a count of bytes");
-    return ::foundation::mint_aligned_bytes(eff::testing::test().alloc, count).fill(std::uint8_t{0});
+void write_byte(::fixy::View<std::uint8_t> block, std::size_t position, std::uint8_t value) noexcept {
+    *block.get(position).expect("the position is in the block") = value;
 }
 
-void write_byte(Block& block, std::size_t position, std::uint8_t value) noexcept {
-    *block.view().get(position).expect("the position is in the block") = value;
+[[nodiscard]] std::uint8_t byte_at(::fixy::View<std::uint8_t> block, std::size_t position) noexcept {
+    return *block.get(position).expect("the position is in the block");
 }
 
-[[nodiscard]] std::uint8_t byte_at(Block const& block, std::size_t position) noexcept {
-    return *block.view().get(position).expect("the position is in the block");
-}
+// The pages of the two blocks of a row.
+enum class PageSize : std::uint8_t {
+    Small,
+    Huge,
+};
+inline constexpr std::size_t kPageSizeCount = 2;
+inline constexpr ::fixy::FixedArray<PageSize, kPageSizeCount> kPageSizes{PageSize::Small, PageSize::Huge};
 
-// The blocks of the rows up to the count largest, the source with its
-// pattern.  Complexity: linear in largest.
+// The start of the target block after the start of the source block (the
+// distance of the blocks in the head comment).
+inline constexpr std::size_t kBlockDistance = std::size_t{72} << 20;
+// The unit of the bytes of a block: a whole count of pages on each host.
+inline constexpr std::size_t kBlockUnitBytes = std::size_t{64} << 10;
+
+// The two blocks of the rows in one range of address space, so their distance
+// is the same in each run.  Each block starts a page, so each row also has the
+// same offset in its page in each run.
+class Blocks final {
+public:
+    // The blocks with at least the bytes of each one, the source with its
+    // pattern and the target with zeros.  Huge pages take the advice for them
+    // before the first write.  Complexity: linear in the bytes.
+    [[nodiscard]] static Blocks reserve(std::size_t source_bytes, std::size_t target_bytes, PageSize pages) noexcept {
+        std::size_t const source_held = whole_units_of(source_bytes);
+        std::size_t const target_held = whole_units_of(target_bytes);
+        CRUCIBLE_PRE(source_held <= kBlockDistance);
+        ::foundation::os::Reservation reservation =
+            ::foundation::os::reserve(::foundation::core::ByteCount{kBlockDistance + target_held},
+                                      ::foundation::os::ReserveAlignment::huge_page)
+                .expect("the host gives a reservation of the blocks");
+        if (pages == PageSize::Huge) bench::do_not_optimize(reservation.advise_huge(reservation.whole()));
+        ::foundation::os::CommittedRange const source = commit_part(reservation, 0, source_held);
+        ::foundation::os::CommittedRange const target = commit_part(reservation, kBlockDistance, target_held);
+        std::size_t position = 0;
+        for (std::uint8_t& byte : reservation.bytes_of(source)) {
+            byte = pattern_at(position);
+            ++position;
+        }
+        ::foundation::core::fill(reservation.bytes_of(target), std::uint8_t{0});
+        return Blocks{std::move(reservation), source, target};
+    }
+
+    [[nodiscard]] ::fixy::View<std::uint8_t> source() & noexcept { return reservation_.bytes_of(source_); }
+    [[nodiscard]] ::fixy::View<std::uint8_t> target() & noexcept { return reservation_.bytes_of(target_); }
+
+    // The bytes from the first byte of the source block to the first byte of
+    // the target block, from their addresses.
+    [[nodiscard]] std::size_t distance() const noexcept {
+        return reservation_.address_of(target_.reserved()) - reservation_.address_of(source_.reserved());
+    }
+
+private:
+    Blocks(::foundation::os::Reservation reservation, ::foundation::os::CommittedRange const& source,
+           ::foundation::os::CommittedRange const& target) noexcept
+        : reservation_{std::move(reservation)}, source_{source}, target_{target} {}
+
+    [[nodiscard]] static constexpr std::size_t whole_units_of(std::size_t bytes) noexcept {
+        return (bytes + kBlockUnitBytes - 1) / kBlockUnitBytes * kBlockUnitBytes;
+    }
+
+    [[nodiscard]] static ::foundation::os::CommittedRange commit_part(::foundation::os::Reservation& reservation,
+                                                                      std::size_t start, std::size_t bytes) noexcept {
+        ::foundation::os::RangeStart const from =
+            ::foundation::core::side_as<::foundation::os::side::RangeStart>(::foundation::core::ByteCount{start});
+        ::foundation::os::ReservedRange const part = reservation.range(from, ::foundation::core::ByteCount{bytes})
+                                                         .expect("a block is a whole count of pages in the range");
+        return reservation.commit(part).expect("the host commits the pages of a block");
+    }
+
+    ::foundation::os::Reservation reservation_;
+    ::foundation::os::CommittedRange source_;
+    ::foundation::os::CommittedRange target_;
+};
+
+// The blocks of the rows up to the count largest.  The target block holds the
+// room of a move up, whose target starts half its count after its source.
 [[nodiscard]] Blocks allocate_blocks(std::size_t largest) noexcept {
     std::size_t const rooms = 2 * kRoomBytes + kPairRoomBytes;
-    Blocks blocks{allocate_block(rooms + largest), allocate_block(rooms + largest + largest / 2)};
-    std::size_t const size = blocks.source.view().size();
-    for (std::size_t position = 0; position < size; ++position) {
-        write_byte(blocks.source, position, pattern_at(position));
-    }
-    return blocks;
+    return Blocks::reserve(rooms + largest, rooms + largest + largest / 2, PageSize::Small);
+}
+
+// A copy whose two ranges have a slow distance on Zen (the rows at a slow
+// distance).  The source starts 8 MiB into its block, so the target lies in the
+// target block at each distance from 64 MiB on.
+struct SlowCopy {
+    std::size_t size = 0;
+    std::size_t distance = 0;
+};
+inline constexpr std::size_t kSlowCopyCount = 2;
+inline constexpr ::fixy::FixedArray<SlowCopy, kSlowCopyCount> kSlowCopies{
+    SlowCopy{std::size_t{8} << 10, std::size_t{128} << 20}, SlowCopy{std::size_t{16} << 10, std::size_t{64} << 20}};
+inline constexpr std::size_t kSlowSource = std::size_t{8} << 20;
+
+[[nodiscard]] constexpr Spot spot_of(SlowCopy copy) noexcept {
+    std::size_t const source = kSlowSource + kRoomBytes;
+    return Spot{source + copy.distance - kBlockDistance, source, copy.size};
 }
 
 // The count of samples, of warmup calls and of calls in a batch of a row,
@@ -436,14 +534,6 @@ enum class Warmth : std::uint8_t {
 inline constexpr std::size_t kWarmthCount = 2;
 inline constexpr ::fixy::FixedArray<Warmth, kWarmthCount> kWarmths{Warmth::Warm, Warmth::Cold};
 
-// The pages of the blocks of a page copy.
-enum class PageSize : std::uint8_t {
-    Small,
-    Huge,
-};
-inline constexpr std::size_t kPageSizeCount = 2;
-inline constexpr ::fixy::FixedArray<PageSize, kPageSizeCount> kPageSizes{PageSize::Small, PageSize::Huge};
-
 // The doors of a page copy.
 enum class PageDoor : std::uint8_t {
     Direct,
@@ -468,53 +558,18 @@ inline constexpr ::fixy::FixedArray<PageDoor, kPageDoorCount> kPageDoors{PageDoo
     return ::fixy::TextView{"loop"};
 }
 
-// The bytes of a block of the page copies: address space from the page source,
-// at a multiple of 2 MiB, with the advice for huge pages before the first write
-// or with none.
-class PageBlock final {
-public:
-    [[nodiscard]] static PageBlock reserve(std::size_t bytes, PageSize pages) noexcept {
-        ::foundation::os::Reservation reservation =
-            ::foundation::os::reserve(::foundation::core::ByteCount{bytes},
-                                      ::foundation::os::ReserveAlignment::huge_page)
-                .expect("the host gives a reservation of a block");
-        if (pages == PageSize::Huge) bench::do_not_optimize(reservation.advise_huge(reservation.whole()));
-        ::foundation::os::CommittedRange const range =
-            reservation.commit(reservation.whole()).expect("the host commits the pages of a block");
-        ::foundation::core::fill(reservation.bytes_of(range), std::uint8_t{0});
-        return PageBlock{std::move(reservation), range};
-    }
-
-    [[nodiscard]] ::fixy::View<std::uint8_t> view() & noexcept { return reservation_.bytes_of(range_); }
-
-private:
-    PageBlock(::foundation::os::Reservation reservation, ::foundation::os::CommittedRange const& range) noexcept
-        : reservation_{std::move(reservation)}, range_{range} {}
-
-    ::foundation::os::Reservation reservation_;
-    ::foundation::os::CommittedRange range_;
-};
-
 // The blocks of the page copies.  The source holds one huge page, because a
 // smaller block has no place for one, and it uses the first 128 KiB of it: a
 // frame, and the largest copy after its last page.  The target holds the ring,
 // and a huge page for the largest distance and the largest copy.
 struct PageBlocks {
-    PageBlock source;
-    PageBlock target;
+    Blocks held;
     PageSize pages = PageSize::Small;
     std::size_t ring = 0;
 };
 
 [[nodiscard]] PageBlocks allocate_page_blocks(PageSize pages, std::size_t ring) noexcept {
-    PageBlocks blocks{PageBlock::reserve(kHugePageBytes, pages), PageBlock::reserve(ring + kHugePageBytes, pages),
-                      pages, ring};
-    std::size_t position = 0;
-    for (std::uint8_t& byte : blocks.source.view()) {
-        byte = pattern_at(position);
-        ++position;
-    }
-    return blocks;
+    return PageBlocks{Blocks::reserve(kHugePageBytes, ring + kHugePageBytes, pages), pages, ring};
 }
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[memory-symbol-rows]: the rows of the base call the hidden memcpy, memmove, memset and memcmp of the program through raw addresses of the blocks, as a caller of a C library does")
@@ -552,11 +607,13 @@ struct Place {
 
 template <Kind kind>
 [[nodiscard]] Place place_of(Blocks& blocks, Spot spot) noexcept {
-    CRUCIBLE_PRE(spot.target + spot.size <= blocks.target.view().size());
-    CRUCIBLE_PRE(spot.source + spot.size <= (is_move(kind) ? blocks.target : blocks.source).view().size());
-    std::uint8_t* const target = ::foundation::core::foreign_first(blocks.target.view());
-    std::uint8_t const* const source = is_move(kind) ? target : ::foundation::core::foreign_first(blocks.source.view());
-    return Place{target + spot.target, source + spot.source, spot.size};
+    std::size_t const target_held = blocks.target().size();
+    std::size_t const source_held = is_move(kind) ? target_held : blocks.source().size();
+    CRUCIBLE_PRE(spot.target + spot.size <= target_held);
+    CRUCIBLE_PRE(spot.source + spot.size <= source_held);
+    return Place{::foundation::core::foreign_first(blocks.target()) + spot.target,
+                 ::foundation::core::foreign_first(is_move(kind) ? blocks.target() : blocks.source()) + spot.source,
+                 spot.size};
 }
 
 // The four calls of the hidden symbols of the program.
@@ -639,14 +696,11 @@ template <class Calls, Kind kind>
     return run.measure([place]() noexcept { static_cast<void>(call_once<Calls, kind>(place)); });
 }
 
-// The report of one door of one row, with the name of the door in its row (the
-// reports).
+// The report of one door of one row under its name (the reports).
 template <Kind kind>
-[[nodiscard]] bench::Report measure_door(Door door, Blocks& blocks, Spot spot, OffsetPair pair) {
+[[nodiscard]] bench::Report measure_door(Door door, Blocks& blocks, Spot spot, bench::RunName const& name) {
     Place const place = place_of<kind>(blocks, spot);
     Sampling const sampling = sampling_of(spot.size);
-    bench::RunName const name =
-        bench::format_name("{} {} B ({},{}) {}", name_of(kind), spot.size, pair.target, pair.source, name_of(door));
     if (door == Door::Direct) return measure_place<DirectCalls, kind>(name, place, sampling);
     if (door == Door::Ours) return measure_place<OursCalls, kind>(name, place, sampling);
     return measure_place<GlibcCalls, kind>(name, place, sampling);
@@ -733,10 +787,10 @@ void run_page_door_once(PageDoor door, Place const place) noexcept {
 
 // The place of a page copy at the start of the ring.
 [[nodiscard]] Place page_place_of(PageBlocks& blocks, std::size_t size, std::size_t distance) noexcept {
-    std::size_t const held = blocks.target.view().size();
+    std::size_t const held = blocks.held.target().size();
     CRUCIBLE_PRE(distance + size <= held && size <= kFrameBytes);
-    return Place{::foundation::core::foreign_first(blocks.target.view()) + distance,
-                 ::foundation::core::foreign_first(blocks.source.view()), size};
+    return Place{::foundation::core::foreign_first(blocks.held.target()) + distance,
+                 ::foundation::core::foreign_first(blocks.held.source()), size};
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
@@ -777,7 +831,7 @@ struct Window {
 void check_compare(Blocks& blocks, Door door, Spot spot) noexcept {
     for (std::size_t const position : ::fixy::FixedArray<std::size_t, 2>{0, spot.size - 1}) {
         for (std::size_t index = 0; index < spot.size; ++index) {
-            write_byte(blocks.target, spot.target + index, pattern_at(spot.source + index));
+            write_byte(blocks.target(), spot.target + index, pattern_at(spot.source + index));
         }
         int const equal = run_door_once<Kind::Compare>(door, blocks, spot);
         if (equal != 0) {
@@ -786,7 +840,7 @@ void check_compare(Blocks& blocks, Door door, Spot spot) noexcept {
         }
         std::uint8_t const left = pattern_at(spot.source + position);
         std::uint8_t const right = ::fixy::wrapping_narrow<std::uint8_t>(left + 0x80U);
-        write_byte(blocks.target, spot.target + position, right);
+        write_byte(blocks.target(), spot.target + position, right);
         int const expected = left < right ? -1 : 1;
         int const order = run_door_once<Kind::Compare>(door, blocks, spot);
         if (sign_of(order) != expected) {
@@ -802,14 +856,14 @@ template <Kind kind>
 void check_spot(Blocks& blocks, Door door, Spot spot) noexcept {
     Window const window = window_of(kind, spot);
     for (std::size_t position = window.first; position < window.end; ++position) {
-        write_byte(blocks.target, position, target_pattern_at(position));
+        write_byte(blocks.target(), position, target_pattern_at(position));
     }
     if constexpr (kind == Kind::Compare) {
         check_compare(blocks, door, spot);
     } else {
         static_cast<void>(run_door_once<kind>(door, blocks, spot));
         for (std::size_t position = window.first; position < window.end; ++position) {
-            std::uint8_t const written = byte_at(blocks.target, position);
+            std::uint8_t const written = byte_at(blocks.target(), position);
             std::uint8_t const expected = expected_at(kind, spot, position);
             if (written != expected) {
                 ::fixy::fatal("bench_memory: the {} {} of {} bytes from offset {} to offset {} wrote {} at {}, and "
@@ -853,14 +907,14 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
             std::size_t const end = distance + size + kGuardBytes;
             for (PageDoor const door : kPageDoors) {
                 std::size_t position = 0;
-                for (std::uint8_t& byte : blocks.target.view().window(0, end).expect("the target holds each row")) {
+                for (std::uint8_t& byte : blocks.held.target().window(0, end).expect("the target holds each row")) {
                     byte = target_pattern_at(position);
                     ++position;
                 }
                 run_page_door_once(door, page_place_of(blocks, size, distance));
                 position = 0;
                 for (std::uint8_t const byte :
-                     blocks.target.view().window(0, end).expect("the target holds each row")) {
+                     blocks.held.target().window(0, end).expect("the target holds each row")) {
                     bool const is_copied = position >= distance && position < distance + size;
                     std::uint8_t const expected =
                         is_copied ? pattern_at(position - distance) : target_pattern_at(position);
@@ -1295,7 +1349,8 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
 
 // The reports of each door of each row and of each page copy (the reports).
 inline constexpr std::size_t kPageCopyCount = kPageSizeCount * kPageCopySizeCount * kDistanceCount * kWarmthCount;
-using RowReports = ::fixy::FixedList<bench::Report, kRowCount * kDoorCount + kPageCopyCount * kPageDoorCount>;
+using RowReports =
+    ::fixy::FixedList<bench::Report, (kRowCount + kSlowCopyCount) * kDoorCount + kPageCopyCount * kPageDoorCount>;
 
 // Moves the report of the middle round of each door of a row into the list.
 void keep_reports(RowReports& reports, RowRounds& rounds) noexcept {
@@ -1317,14 +1372,16 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& 
             Spot const spot = spot_of(kind, size, pair);
             if constexpr (kind == Kind::Compare) {
                 for (std::size_t index = 0; index < spot.size; ++index) {
-                    write_byte(blocks.target, spot.target + index, pattern_at(spot.source + index));
+                    write_byte(blocks.target(), spot.target + index, pattern_at(spot.source + index));
                 }
             }
             RowRounds rounds{};
             for (std::size_t round = 0; round < kRounds; ++round) {
                 for (std::size_t step = 0; step < kDoorCount; ++step) {
                     Door const door = kDoors.at(door_at((round + step) % kDoorCount));
-                    record(rounds_of(rounds, door), round, measure_door<kind>(door, blocks, spot, pair));
+                    bench::RunName const name = bench::format_name("{} {} B ({},{}) {}", name_of(kind), size,
+                                                                   pair.target, pair.source, name_of(door));
+                    record(rounds_of(rounds, door), round, measure_door<kind>(door, blocks, spot, name));
                 }
             }
             judge_row(kind, spot, pair, clock, rounds, judge, tallies);
@@ -1336,6 +1393,40 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& 
 // The bytes that one call copies in one ns.
 [[nodiscard]] double bytes_per_ns(std::size_t size, DoorSummary const& summary) noexcept {
     return static_cast<double>(size) / summary.p50;
+}
+
+// The rows at a slow distance, after the check of each door.  They need the
+// blocks of the largest count.
+void run_slow_copies(Blocks& blocks, RowReports& reports) {
+    for (SlowCopy const copy : kSlowCopies) {
+        Spot const spot = spot_of(copy);
+        for (Door const door : kDoors)
+            check_spot<Kind::Copy>(blocks, door, spot);
+        bench::RunName const row =
+            bench::format_name("slow distance copy {} B +{} MiB", copy.size, copy.distance / (std::size_t{1} << 20));
+        RowRounds rounds{};
+        for (std::size_t round = 0; round < kRounds; ++round) {
+            for (std::size_t step = 0; step < kDoorCount; ++step) {
+                Door const door = kDoors.at(door_at((round + step) % kDoorCount));
+                bench::RunName const name = bench::format_name("{} {}", row.view(), name_of(door));
+                record(rounds_of(rounds, door), round, measure_door<Kind::Copy>(door, blocks, spot, name));
+            }
+        }
+        bench::print("{}", row.view());
+        for (Door const door : kDoors) {
+            DoorSummary const summary = summary_of(rounds_of(rounds, door));
+            bench::print("  {} p50={} ns spread={} {} B/ns", name_of(door), ::fixy::Fixed<2>{summary.p50},
+                         ::fixy::Fixed<2>{summary.spread}, ::fixy::Fixed<1>{bytes_per_ns(copy.size, summary)});
+        }
+        bench::print("\n");
+        keep_reports(reports, rounds);
+    }
+}
+
+// The line of the distance of the two blocks of some rows.
+void print_distance(::fixy::TextView rows, Blocks const& blocks) noexcept {
+    bench::print("bench_memory: the target block of the {} starts {} B after its source block\n", rows,
+                 blocks.distance());
 }
 
 // The rounds of the doors of a page copy.
@@ -1385,6 +1476,7 @@ void run_page_copy(PageBlocks& blocks, std::size_t size, std::size_t distance, W
 void run_page_copies(RowReports& reports) {
     for (PageSize const pages : kPageSizes) {
         PageBlocks blocks = allocate_page_blocks(pages, kRingBytes);
+        print_distance(::fixy::TextView{"page copies"}, blocks.held);
         check_page_copies(blocks);
         for (std::size_t const size : kPageCopySizes) {
             for (std::size_t const distance : kDistances) {
@@ -1698,6 +1790,7 @@ int main() {
 
     std::size_t const checked = is_check ? kTestLargest : kCheckLargest;
     Blocks blocks = allocate_blocks(is_check ? kTestLargest : kLargest);
+    print_distance(::fixy::TextView{"rows"}, blocks);
     check_doors(blocks, checked);
     bench::print("bench_memory: each door of each function gives the bytes of its definition up to {} bytes\n",
                  checked);
@@ -1716,6 +1809,7 @@ int main() {
     Tallies tallies{};
     ::fixy::Box<RowReports> reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
     if (selection.rows == Rows::Each) run_page_copies(*reports);
+    if (is_selected(selection, Kind::Copy)) run_slow_copies(blocks, *reports);
     if (is_selected(selection, Kind::Copy)) run_rows<Kind::Copy>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies, *reports);
