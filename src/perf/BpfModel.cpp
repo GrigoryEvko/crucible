@@ -247,13 +247,14 @@ enum class MapAttribute : std::uint8_t {
     return found;
 }
 
-// The type that the member member points to.  A definition gives a type as a
-// member of the type pointer to it (__type of bpf_helpers.h).
+// The type that the member member points to, or no value for a type that the
+// records do not have.  A definition gives a type as a member of the type
+// pointer to it (__type of bpf_helpers.h).
 [[nodiscard]] ::fixy::Option<btf::TypeId> pointed_type(btf::TypeRecords const& types,
                                                        btf::Member const& member) noexcept {
     CRUCIBLE_LET_ELSE(pointer, types.type(btf::TypeId{member.type}), ::fixy::none);
     if (pointer.kind != btf::Kind::pointer) return ::fixy::none;
-    return ::fixy::some(btf::TypeId{pointer.size_or_type});
+    return types.type(btf::TypeId{pointer.size_or_type}).map([](btf::Type type) noexcept { return type.id; });
 }
 
 // The number of the member member.  A definition gives a number as the count

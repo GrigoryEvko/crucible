@@ -351,6 +351,16 @@ void test_refuses_maps() {
     expect_refusal(sched_switch().set_word(type_member + kMemberTypeAt, integer.raw()),
                    ModelRefusal::map_attribute_broken, "type");
 
+    // The type of a key that the records do not have: the one after the last, and
+    // the largest number, which no Option of an id can hold.
+    btf::Type const key_pointer =
+        types.type(btf::TypeId{find_attribute(types, "key").member.type}).expect("the member has its type");
+    std::size_t const pointed_at = whole.type_place(key_pointer.records) - sizeof(std::uint32_t);
+    for (std::uint32_t const missing :
+         ::fixy::FixedArray<std::uint32_t, 2>{types.count() + 1, ::fixy::max_of<std::uint32_t>}) {
+        expect_refusal(sched_switch().set_word(pointed_at, missing), ModelRefusal::map_attribute_broken, "key");
+    }
+
     // A map whose type is no struct.  The type of a variable is the word before
     // its linkage.
     AlteredObject const maps = lock_contention();
