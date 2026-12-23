@@ -1,8 +1,9 @@
 // The region cache, alone and behind a Vigil that switches between two
 // cached variants of one op stream.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds every test:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the Vigil one time.
+// Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   region_cache.h                the shared part
 //   this file                     the helpers, the tests of the cache
@@ -24,13 +25,6 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
-
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
 
 using namespace crucible;
 
@@ -280,6 +274,10 @@ void test_find_alternate_tracks_live_plan() {
 }  // namespace
 
 }  // namespace test_region_cache
+
+#include "test_region_cache_migration.cpp"
+#include "test_region_cache_repeated.cpp"
+#include "test_region_cache_switch.cpp"
 
 int main() {
     using namespace test_region_cache;

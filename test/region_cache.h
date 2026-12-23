@@ -1,16 +1,20 @@
 #pragma once
 
-// The shared part of test_region_cache: the two variants of the synthetic
-// op stream, the helpers that feed them to a Vigil, and the tests of each
-// group.  The helpers, the tests of the cache alone and main are in
-// test_region_cache.cpp.  Each other source file of the test holds one group
-// of tests.
+// The shared part of test_region_cache: the context of the test, the two
+// variants of the synthetic op stream, the helpers that feed them to a Vigil,
+// and the tests of each group.  The helpers, the tests of the cache alone and
+// main are in test_region_cache.cpp.  Each other source file of the test holds
+// one group of tests, and test_region_cache.cpp includes it by name.
 
 #include <crucible/Vigil.h>
 #include <fixy/Ctx.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace test_region_cache {
 
