@@ -31,9 +31,6 @@
 
 namespace {
 
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
 using Bytes = ::fixy::Quantity<::fixy::unit::Byte, size_t>;
 
 // The plans of an epoch that builds two and three graphs.

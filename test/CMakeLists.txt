@@ -861,8 +861,10 @@ crucible_test(test_computation_cache_invalidation)
 crucible_test(test_federation_protocol)
 crucible_test(test_federation_session)
 crucible_test(test_cipher_record_event)
+# The first file includes the files of the drain loop and of the publish stage
+# by name.  The files of the metadata log and of the sweep are units of their
+# own, because one unit of them all compiles for too long.
 crucible_test(test_background_thread_run_in_row test_background_thread_run_in_row.cpp
-  test_background_thread_run_in_row_drain.cpp test_background_thread_run_in_row_publish.cpp
   test_background_thread_run_in_row_meta.cpp test_background_thread_run_in_row_sweep.cpp)
 crucible_test(test_computation_cache_federation)
 

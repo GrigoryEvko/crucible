@@ -23,13 +23,6 @@
 #include <cstdint>
 #include <utility>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
 using crucible::BackgroundThread;
 using crucible::BuiltRegion;
 using crucible::ConstRegionLink;

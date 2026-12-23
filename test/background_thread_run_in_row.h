@@ -1,13 +1,18 @@
 #pragma once
 
-// The shared part of test_background_thread_run_in_row: the background load
-// context of the tests, and the tests of each group.  The checks of the row,
-// the bounded queue and main are in test_background_thread_run_in_row.cpp.
-// Each other source file of the test holds one group of tests.
+// The shared part of test_background_thread_run_in_row: the context of the
+// test, the background load context of the tests, and the tests of each group.
+// The checks of the row, the bounded queue and main are in
+// test_background_thread_run_in_row.cpp.  Each other source file of the test
+// holds one group of tests.
 
 #include <crucible/BackgroundThread.h>
 #include <fixy/Ctx.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace test_background_thread_run_in_row {
 

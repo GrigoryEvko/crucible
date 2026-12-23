@@ -8,8 +8,11 @@
 // This file holds the accepting side.  The rejecting side needs a compile to
 // fail, so it lives with the negative fixtures.
 //
-// The test is several source files of one executable, so that no
-// translation unit holds every test:
+// The test is several source files that compile as three units, because one
+// unit of them all compiles for too long.  This file includes the files of the
+// drain loop and of the publish stage by name.  The files of the metadata log
+// and of the sweep are units of their own.  Each file also parses alone
+// (crucible_test of test/CMakeLists.txt):
 //
 //   background_thread_run_in_row.h      the shared part
 //   this file                           the checks of the row, the bounded
@@ -39,13 +42,6 @@
 #include <cstdio>
 #include <type_traits>
 #include <utility>
-
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
 
 using crucible::BackgroundThread;
 namespace eff = ::foundation::effects;
@@ -398,6 +394,9 @@ void test_moved_push_leaves_no_push_in_its_source() {
 }  // namespace
 
 }  // namespace test_background_thread_run_in_row
+
+#include "test_background_thread_run_in_row_drain.cpp"
+#include "test_background_thread_run_in_row_publish.cpp"
 
 int main() {
     using namespace test_background_thread_run_in_row;
