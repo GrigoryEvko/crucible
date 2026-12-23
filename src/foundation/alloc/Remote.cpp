@@ -367,15 +367,17 @@ core::ElementCount HeapState::fill_from_waiting_(SizeClass size_class) noexcept 
     return core::ElementCount{filled};
 }
 
+void HeapState::give_back_list_(EnvelopeLink& front) noexcept {
+    while (!front.is_none()) {
+        detail::RemoteDoor::take_first(
+            front, [this](EnvelopeLease lease) noexcept { give_back_envelope_(static_cast<EnvelopeLease&&>(lease)); });
+    }
+}
+
 void HeapState::give_back_all_waiting_() noexcept {
     static_cast<void>(sort_linked_inbox_(core::none));
-    for (EnvelopeLink& front : waiting_) {
-        while (!front.is_none()) {
-            detail::RemoteDoor::take_first(front, [this](EnvelopeLease lease) noexcept {
-                give_back_envelope_(static_cast<EnvelopeLease&&>(lease));
-            });
-        }
-    }
+    for (EnvelopeLink& front : waiting_)
+        give_back_list_(front);
 }
 
 void HeapState::reset_inbox_after_fork_() noexcept {

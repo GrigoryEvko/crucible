@@ -14,9 +14,23 @@
 //     adopts it.  The purge drains no orphan.
 //
 // The words of an envelope of the class of a refill go into the bin with no
-// read of a bitmap.  So the refill finds no second release of such a word.  The
-// flush of the bin finds it when both words are in the bin, or when the slot of
-// the word is free (the waiting envelopes of foundation/alloc/HeapState.h).
+// read of a bitmap (the waiting envelopes of foundation/alloc/HeapState.h).  So
+// the refill finds no second release of such a word.  The flush of the bin
+// finds it when both words are in the bin, or when the slot of the word is
+// free.
+//
+// A build with ASan or TSan gives the words home before the refill takes
+// blocks, and finds the second release there.  So such a build does not run the
+// direct way.  Two tests of test/foundation/test_alloc_remote.cpp hold it in
+// the builds with no ASan and no TSan, such as release-v3 and ubsan-strict:
+//   - envelope_fills_the_bin_with_no_bitmap_work
+//   - waiting_envelopes_fill_the_bin_one_at_a_time
+// The sort takes each envelope out of the inbox with the same code in each
+// build, and the direct way reads only words that the heap owns after it.  So
+// TSan sees each access that two threads share.
+//
+// Neither build finds a second release whose envelope comes after the heap gave
+// the block out again.  It looks like the release of the new owner.
 
 #include <foundation/alloc/HeapState.h>
 

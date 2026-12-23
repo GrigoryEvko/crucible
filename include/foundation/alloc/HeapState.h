@@ -156,6 +156,13 @@
 //   block one time, because its move and its end leave no second name.  So only
 //   a raw release can make such a pair.
 //
+//   In a build with ASan or TSan, each word passes the bitmap on its way into
+//   the bin (kWordsPassTheBitmap).  A refill gives each waiting envelope of its
+//   class home first, and then it takes its blocks from the slabs.  So the
+//   second word of such a pair ends the process at the refill.  No build finds
+//   a second release whose envelope comes after the heap gave the block out
+//   again: it looks like the release of the new owner.
+//
 // Empty chunks
 //   A chunk with no live block stays with the heap of a live thread, whose
 //   next refill takes it.  The end of the thread gives each such chunk to the
@@ -344,6 +351,15 @@ inline constexpr std::uint8_t kLastWaitingClass = 20;
 [[nodiscard]] constexpr bool is_waiting_class(SizeClass size_class) noexcept {
     return size_class.number <= kLastWaitingClass;
 }
+
+// True in a build whose refill gives the envelopes of its class home before it
+// takes blocks (the waiting envelopes): a build with ASan or TSan.  It costs a
+// give-back and a take for each word, so no other build does it.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+inline constexpr bool kWordsPassTheBitmap = true;
+#else
+inline constexpr bool kWordsPassTheBitmap = false;
+#endif
 
 // The slow paths of a heap from one tick to the next (the ticks).
 inline constexpr std::uint64_t kHeapTickPeriod = 1024;
@@ -911,13 +927,20 @@ private:
     // The words that the envelopes give to the empty bin of the class at a
     // refill: from the list of the class, else from the inbox, else zero with
     // three loads and no call.  Each branch has one compare, because
-    // -fharden-compares doubles a compound condition.
+    // -fharden-compares doubles a compound condition.  With kWordsPassTheBitmap,
+    // the words go home, and the result is zero.
     [[nodiscard, gnu::always_inline]] ::foundation::core::ElementCount
     take_from_envelopes_(SizeClass size_class) noexcept {
-        if (is_waiting_class(size_class)) {
-            if (!waiting_[size_class.row().raw()].is_none()) return fill_from_waiting_(size_class);
+        if constexpr (kWordsPassTheBitmap) {
+            static_cast<void>(sort_linked_inbox_(::foundation::core::none));
+            if (is_waiting_class(size_class)) give_back_list_(waiting_[size_class.row().raw()]);
+            return ::foundation::core::ElementCount{std::size_t{0}};
+        } else {
+            if (is_waiting_class(size_class)) {
+                if (!waiting_[size_class.row().raw()].is_none()) return fill_from_waiting_(size_class);
+            }
+            return sort_linked_inbox_(::foundation::core::Option<SizeClass>::some(size_class));
         }
-        return sort_linked_inbox_(::foundation::core::Option<SizeClass>::some(size_class));
     }
 
     // Gives the words of a taken envelope back to their slabs with the checks
@@ -925,6 +948,10 @@ private:
     // heap, or goes back to its origin when this heap holds kKeptEnvelopes
     // spares (the return).  Complexity: O(n) for n words.
     void give_back_envelope_(EnvelopeLease lease) noexcept;
+
+    // Gives each envelope of the list of a waiting class back, and leaves the
+    // list empty.  Complexity: O(n) for n words.
+    void give_back_list_(EnvelopeLink& front) noexcept;
 
     // Gives each envelope of the inbox and each waiting envelope back
     // (Remote.cpp, the waiting envelopes).  After it, only an envelope behind a
