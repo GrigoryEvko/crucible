@@ -1055,11 +1055,17 @@ class ReplayFollow:
     replay_module.cpp names the known gaps.  The follow then drops the plan,
     and no replay result returns until `first` follows of a new plan pass.
 
-    The cost: a follow costs one eager forward, one replay and one compare,
-    about two times a replay.  The mean of a call then grows by about 2 /
-    every of a replay: 1.6 % at the preset every of 128.  The REPLAY arm of
-    mlp_infer in bench_e2e measured 0.8 % at 256, 3.2 % at 64 and 13 % at 16,
+    The cost: a follow costs one replay, one eager forward with its record and
+    one compare.  The REPLAY arm of mlp_infer in bench_e2e measured 0.8 % more
+    for the mean of a call at an every of 256, 3.2 % at 64 and 13 % at 16,
     against no follow.  The p50 of a call does not change.
+
+    The tail: at the preset every of 128, 0.8 % of the calls are follows, and
+    they are the slowest calls of a loop.  In an evaluation loop with a small
+    model, a follow took 4 to 5 times the p50 of a call.  So the p99 stands
+    right beside the follows, and the p99.9 is the time of one.  A larger every
+    makes them rarer and the window longer.  Give the schedule at the opt-in:
+    ctx.enable_region_replay(model, ReplayFollow(every=1024)).
 
     Attributes:
         first: The follows after each build of a plan, at least 1
@@ -3253,7 +3259,9 @@ class CrucibleNative:
         - a sampled follow (follow) compares an eager forward with a replay
           of the same call.  A change that the pins miss gives a wrong result
           for at most follow.every - 1 calls (ReplayFollow), and the follow
-          that finds it logs an error, because it is a defect of the pins
+          that finds it logs an error, because it is a defect of the pins.
+          These calls are the slowest ones of a loop, with 4 to 5 times the
+          p50 for a small model.  ReplayFollow tells how to change their count
 
         No module replays without this call.
 
