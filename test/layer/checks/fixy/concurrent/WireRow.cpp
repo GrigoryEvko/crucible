@@ -38,8 +38,8 @@ template <std::size_t Count>
 [[nodiscard]] consteval bool has_uneven_steps() {
     using Row = WireRow<Wire, Count>;
     auto const place_after = [](std::size_t number) {
-        return static_cast<std::ptrdiff_t>(
-            Row::place_of(::foundation::core::Index<Count>::check(number % Count).expect("a number of the row")).raw());
+        auto const wire = ::foundation::core::Index<Count>::check(number % Count).expect("a number of the row");
+        return ::foundation::core::narrow<std::ptrdiff_t>(Row::place_of(wire).raw()).expect("a place in the row");
     };
     for (std::size_t number = 0; number < Count; ++number) {
         std::ptrdiff_t const first = place_after(number + 1) - place_after(number);

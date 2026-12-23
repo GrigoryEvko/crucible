@@ -8,6 +8,7 @@
 // Expected diagnostic: the default constructor of a wire is deleted, with its reason.
 
 #include <fixy/concurrent/TurnWire.h>
+#include <foundation/core/Array.h>
 
 namespace {
 
@@ -16,12 +17,12 @@ using Wire = fixy::concurrent::TurnWire<int, int, Owner>;
 
 // The dialogs of a leader with each of its workers.
 struct Leader final {
-    Wire wires[4]{};
+    foundation::core::FixedArray<Wire, 4> wires{};
 };
 
 }  // namespace
 
 int main() {
     Leader leader{};
-    return leader.wires[0].channel_capacity == 1 ? 0 : 1;
+    return leader.wires.size() == 4 ? 0 : 1;
 }

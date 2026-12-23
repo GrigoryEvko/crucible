@@ -37,9 +37,9 @@
 
 #include <foundation/Pinned.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Index.h>
 
-#include <bit>
 #include <cstddef>
 #include <type_traits>
 #include <utility>
@@ -53,7 +53,8 @@ namespace detail {
 // place below that power one time, and it leaves out each place past the row.  Complexity:
 // linear in the count.
 [[nodiscard]] consteval std::size_t uneven_place_of_(std::size_t number, std::size_t count) noexcept {
-    std::size_t const room = std::bit_ceil(count);
+    std::size_t const room =
+        ::foundation::core::bit_ceil(count).expect("a row has fewer wires than half of all numbers");
     std::size_t place = 0;
     for (std::size_t step = 0; step < room; ++step) {
         place = (place + step) % room;

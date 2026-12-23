@@ -5876,7 +5876,8 @@ fixy_neg_compile_test(neg_turn_wire_answer_with_the_proof_of_the_asker
   "initializing argument 1 of")
 fixy_neg_compile_test(neg_turn_wires_in_a_plain_array
   "use of deleted function .fixy::concurrent::TurnWire<Question, Answer, Owner>::TurnWire\\(\\)"
-  "the wires of one thread stand in a WireRow of fixy/concurrent/WireRow.h")
+  "the wires of one thread stand in a WireRow of fixy/concurrent/WireRow.h"
+  "ArrayStorage\\(\\) .with T = fixy::concurrent::TurnWire<int, int, .*is protected within this context")
 fixy_neg_compile_test(neg_spsc_ring_position_copied
   "use of deleted function .fixy::concurrent::SpscRing<T, Capacity, Owner>::ProducerPosition::ProducerPosition\\(const "
   "a ring has one producer, and a copy of its position is a second")
