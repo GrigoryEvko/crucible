@@ -161,10 +161,13 @@ namespace detail {
 // never passes the count.  Thus each check is the compare of the position
 // with the end, the same compare as the test of the loop, and the optimizer
 // removes the two checks in a loop that compares the cursor with the End of
-// its range first.
+// its range first.  The test is the order at_or_after.  It proves the position
+// below the count, so the optimizer also removes the fact that at() of a view
+// states, and a loop over the columns of a table is the loop of raw pointers.
+// The test equal leaves that fact in the loop as a branch.
 template <::foundation::brand::IsBrand Brand>
 class BrandedIndexCursor {
-    using Places = CursorPlaces<BrandedIndexCursor, std::size_t>;
+    using Places = CursorPlaces<BrandedIndexCursor, std::size_t, CursorEndTest::at_or_after>;
 
 public:
     // The End of a loop over the indexes: it gives no read and no step.
@@ -257,11 +260,11 @@ public:
 // indexes.  The position is a full word, so it is also the offset of the
 // element, and the index of each step comes from it after its compare.  As
 // for BrandedIndexCursor, the position never passes the count, so each check
-// is the compare of the position with the end.  A cursor at the End of a loop
-// holds no first element, and it reads none.
+// is the compare of the position with the end by order.  A cursor at the End of
+// a loop holds no first element, and it reads none.
 template <class Element, ::foundation::brand::IsBrand Brand>
 class BrandedEnumerateCursor {
-    using Places = CursorPlaces<BrandedEnumerateCursor, std::size_t>;
+    using Places = CursorPlaces<BrandedEnumerateCursor, std::size_t, CursorEndTest::at_or_after>;
 
 public:
     // The End of an enumerate loop: it gives no read and no step.
