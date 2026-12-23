@@ -55,6 +55,18 @@ struct VdsoRecord {
 // them, and it then replaces a plant.
 CRUCIBLE_PROCESS_WIDE inline constinit VdsoRecord vdso_at_load_{};
 
+// The writer of the outcomes of foundation/os/Vdso.h.  The class is defined only
+// in this file, so only this file writes an outcome.  No object of the class
+// exists.
+class VdsoMissWriter final : ::foundation::NoObject<VdsoMissWriter> {
+public:
+    static void write_clock_gettime_(VdsoOutcome outcome) noexcept {
+        vdso_misses_at_load_.clock_gettime_.store_release(outcome);
+    }
+
+    static void write_getcpu_(VdsoOutcome outcome) noexcept { vdso_misses_at_load_.getcpu_.store_release(outcome); }
+};
+
 }  // namespace detail
 
 namespace {
@@ -216,13 +228,6 @@ struct GnuHashHeader {
     return false;
 }
 
-// The addresses of the functions of the vDSO that the door calls, or zero for
-// a function that the hook did not find.
-struct VdsoAddresses {
-    std::uintptr_t clock_gettime = 0;
-    std::uintptr_t getcpu = 0;
-};
-
 #if defined(__x86_64__)
 constexpr core::TextView kClockFunction{"__vdso_clock_gettime"};
 constexpr core::TextView kClockVersion{"LINUX_2.6"};
@@ -237,32 +242,38 @@ constexpr core::TextView kCpuVersion{""};
 constexpr bool kHasCpuFunction = false;
 #endif
 
-// The address of the function NAME of the version VERSION in the vDSO at
-// BASE, or zero.
-[[nodiscard]] std::uintptr_t address_of_function(std::uintptr_t base, core::View<std::uint8_t const> image,
-                                                 core::TextView name, core::TextView version) noexcept {
-    return find_vdso_function(image, elf::kHostMachine, name, version)
-        .match([base](std::size_t offset) noexcept { return base + offset; },
-               [] noexcept { return std::uintptr_t{0}; });
-}
-
 // The getcpu of the vDSO, as the C ABI of the kernel gives it.  The kernel
 // maps the image at the address of AT_SYSINFO_EHDR, and the door calls each
 // function through its address.
 using CpuFunction = long (*)(unsigned* cpu, unsigned* node, void* unused) noexcept;
 
-// The addresses of the functions of the vDSO of the process.  Complexity:
-// linear in the dynamic symbols of the vDSO, once.
-[[nodiscard]] VdsoAddresses find_vdso_addresses() noexcept {
-    VdsoAddresses found{};
-    CRUCIBLE_LET_ELSE(base, read_auxiliary(AuxiliaryEntry::vdso_image), found);
+// The lookup of a function in the vDSO of the process: its address or zero, and
+// the outcome that the hook keeps.
+struct VdsoLookup {
+    std::uintptr_t address = 0;
+    detail::VdsoOutcome outcome{};
+};
+
+// The lookup of the function NAME of the version VERSION in the vDSO of the
+// process.  Complexity: as find_vdso_function.
+[[nodiscard]] VdsoLookup look_up_in_vdso(core::TextView name, core::TextView version) noexcept {
+    constexpr VdsoLookup kNoImage{.address = 0, .outcome = {.reason = VdsoMiss::no_image, .is_miss = true}};
+    CRUCIBLE_LET_ELSE(base, read_auxiliary(AuxiliaryEntry::vdso_image), kNoImage);
     auto const* const first = __builtin_bit_cast(std::uint8_t const*, base);
     core::View<std::uint8_t const> const head = core::mint_foreign_view(first, core::ElementCount{kHeadBytes});
-    CRUCIBLE_LET_ELSE(extent, read_vdso_extent(head, elf::kHostMachine), found);
+    CRUCIBLE_LET_ELSE(extent, read_vdso_extent(head, elf::kHostMachine), kNoImage);
     core::View<std::uint8_t const> const image = core::mint_foreign_view(first, core::ElementCount{extent});
-    found.clock_gettime = address_of_function(base, image, kClockFunction, kClockVersion);
-    if (kHasCpuFunction) found.getcpu = address_of_function(base, image, kCpuFunction, kCpuVersion);
-    return found;
+    return find_vdso_function(image, elf::kHostMachine, name, version)
+        .match([base](std::size_t offset) noexcept { return VdsoLookup{.address = base + offset, .outcome = {}}; },
+               [](VdsoMiss miss) noexcept {
+                   return VdsoLookup{.address = 0, .outcome = {.reason = miss, .is_miss = true}};
+               });
+}
+
+// Whether FOUND replaces KEPT, the address in the record of the process: a lookup
+// that found the function, or the first miss.
+[[nodiscard]] bool is_better_than(VdsoLookup const& found, std::uintptr_t kept) noexcept {
+    return found.address != 0 || kept == 0;
 }
 
 // The read of the vDSO, at the start step vdso_functions of
@@ -274,11 +285,23 @@ using CpuFunction = long (*)(unsigned* cpu, unsigned* node, void* unused) noexce
 // vDSO in a process that has one: the kernel refuses /proc/self/auxv to a process
 // that is not dumpable.  The kernel does not move the vDSO, so a miss does not
 // replace an address that an earlier hook found.
+//
+// The hook keeps the reason of a miss for the report of the init door.  An
+// architecture whose vDSO never has a getcpu has no miss of it.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::vdso_functions))]] void
 read_vdso_at_start() noexcept {
-    VdsoAddresses const found = find_vdso_addresses();
-    if (found.getcpu != 0) detail::vdso_at_load_.getcpu.store_release(found.getcpu);
-    if (found.clock_gettime != 0) detail::vdso_at_load_.clock_gettime.store_release(found.clock_gettime);
+    if (kHasCpuFunction) {
+        VdsoLookup const cpu = look_up_in_vdso(kCpuFunction, kCpuVersion);
+        if (is_better_than(cpu, detail::vdso_at_load_.getcpu.load_acquire())) {
+            detail::VdsoMissWriter::write_getcpu_(cpu.outcome);
+            detail::vdso_at_load_.getcpu.store_release(cpu.address);
+        }
+    }
+    VdsoLookup const clock = look_up_in_vdso(kClockFunction, kClockVersion);
+    if (is_better_than(clock, detail::vdso_at_load_.clock_gettime.load_acquire())) {
+        detail::VdsoMissWriter::write_clock_gettime_(clock.outcome);
+        detail::vdso_at_load_.clock_gettime.store_release(clock.address);
+    }
 }
 
 }  // namespace
@@ -337,18 +360,22 @@ core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head, 
     return core::Option<std::size_t>::some(extent);
 }
 
-core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, elf::Machine machine,
-                                             core::TextView name, core::TextView version) noexcept {
-    CRUCIBLE_LET_ELSE(checked, ElfImage::read(image, elf::FileType::shared_object, machine), core::none);
-    CRUCIBLE_LET_ELSE(tables, read_tables(checked), core::none);
+core::Result<std::size_t, VdsoMiss> find_vdso_function(core::View<std::uint8_t const> image, elf::Machine machine,
+                                                       core::TextView name, core::TextView version) noexcept {
+    CRUCIBLE_LET_ELSE(checked, ElfImage::read(image, elf::FileType::shared_object, machine),
+                      core::err(VdsoMiss::no_image));
+    CRUCIBLE_LET_ELSE(tables, read_tables(checked), core::err(VdsoMiss::no_tables));
     bool const has_tables =
         tables.strings != 0 && tables.symbols != 0 && tables.versions != 0 && tables.version_definitions != 0;
-    if (!has_tables || (tables.symbol_bytes != 0 && tables.symbol_bytes != sizeof(elf::Symbol))) return core::none;
-    CRUCIBLE_LET_ELSE(strings, image.window(tables.strings, tables.string_bytes), core::none);
-    CRUCIBLE_LET_ELSE(symbol_count, count_symbols(checked, tables), core::none);
+    if (!has_tables || (tables.symbol_bytes != 0 && tables.symbol_bytes != sizeof(elf::Symbol))) {
+        return core::err(VdsoMiss::no_tables);
+    }
+    CRUCIBLE_LET_ELSE(strings, image.window(tables.strings, tables.string_bytes), core::err(VdsoMiss::no_tables));
+    CRUCIBLE_LET_ELSE(symbol_count, count_symbols(checked, tables), core::err(VdsoMiss::no_tables));
+    VdsoMiss miss = VdsoMiss::no_symbol;
     for (std::size_t index = 0; index < symbol_count; ++index) {
         CRUCIBLE_LET_ELSE(symbol, checked.record_at<elf::Symbol>(tables.symbols + index * sizeof(elf::Symbol)),
-                          core::none);
+                          core::err(VdsoMiss::no_tables));
         bool const is_function = elf::has_kind(symbol, elf::SymbolKind::function)
                               && (elf::has_binding(symbol, elf::SymbolBinding::global)
                                   || elf::has_binding(symbol, elf::SymbolBinding::weak))
@@ -356,13 +383,16 @@ core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> imag
         if (!is_function || !has_name_at(strings, symbol.name, name)) continue;
         CRUCIBLE_LET_ELSE(version_word,
                           checked.record_at<std::uint16_t>(tables.versions + index * sizeof(std::uint16_t)),
-                          core::none);
+                          core::err(VdsoMiss::no_tables));
         auto const version_index = core::wrapping_narrow<std::uint16_t>(version_word & kVersionIndexBits);
-        if (!has_version_name(checked, strings, tables, version_index, version)) continue;
-        CRUCIBLE_LET_ELSE(offset, offset_of(checked, symbol.value), core::none);
-        return core::Option<std::size_t>::some(offset);
+        if (!has_version_name(checked, strings, tables, version_index, version)) {
+            miss = VdsoMiss::no_version;
+            continue;
+        }
+        CRUCIBLE_LET_ELSE(offset, offset_of(checked, symbol.value), core::err(VdsoMiss::no_tables));
+        return std::size_t{offset};
     }
-    return core::none;
+    return core::err(miss);
 }
 
 core::Result<CpuPlace, Errno> read_cpu_by_system_call() noexcept {

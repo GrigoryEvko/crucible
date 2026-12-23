@@ -16,6 +16,7 @@
 #include <foundation/os/KernelFloor.h>
 #include <foundation/os/NullPage.h>
 #include <foundation/os/PathText.h>
+#include <foundation/os/Vdso.h>
 
 #include <foundation/Platform.h>
 #include <foundation/core/Algorithms.h>
@@ -381,6 +382,46 @@ void test_keeps_the_running_release() {
     CRUCIBLE_FATAL_INVARIANT(count_lines(report) == count_fallback_rows(running));
 }
 
+// The report names each function that the vDSO does not give, with a different
+// text for each reason, and it keeps the text before the line.  The whole report
+// of a release that lacks no word holds one line for each miss of this process,
+// so it is empty on a host whose vDSO gives each function.
+void test_reports_each_miss_of_the_vdso() {
+    using os::VdsoCall;
+    using os::VdsoMiss;
+    core::FixedText<os::kernel_fallback_text_capacity> text{};
+    CRUCIBLE_FATAL_INVARIANT(os::append_vdso_miss(VdsoCall::clock_gettime, VdsoMiss::no_tables, text).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(text.view()
+                             == core::TextView{"foundation: the vDSO gives no clock_gettime: the image lacks a symbol "
+                                               "table that the base can read, or a table is damaged. Each read of a "
+                                               "clock makes a system call.\n"});
+    CRUCIBLE_FATAL_INVARIANT(os::append_vdso_miss(VdsoCall::getcpu, VdsoMiss::no_image, text).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(count_lines(text.view()) == 2);
+    CRUCIBLE_FATAL_INVARIANT(core::find(text.view(), "gives no getcpu: the process has no vDSO image").is_some());
+    CRUCIBLE_FATAL_INVARIANT(core::find(text.view(), "Each read of the current CPU makes a system call.").is_some());
+    CRUCIBLE_FATAL_INVARIANT(os::append_vdso_miss(VdsoCall::clock_gettime, VdsoMiss::no_version, text).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(core::find(text.view(), "only under a different version. ").is_some());
+    CRUCIBLE_FATAL_INVARIANT(os::append_vdso_miss(VdsoCall::clock_gettime, VdsoMiss::no_symbol, text).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(core::find(text.view(), "the image names no such function. ").is_some());
+    CRUCIBLE_FATAL_INVARIANT(count_lines(text.view()) == 4);
+
+    std::size_t const clock_misses = os::read_vdso_miss(VdsoCall::clock_gettime).is_some() ? 1 : 0;
+    std::size_t const cpu_misses = os::read_vdso_miss(VdsoCall::getcpu).is_some() ? 1 : 0;
+    core::TextView const whole = os::format_start_report(os::KernelVersion{999, 0, 0}, text).expect("two lines fit");
+    CRUCIBLE_FATAL_INVARIANT(count_lines(whole) == clock_misses + cpu_misses);
+}
+
+// A line that does not fit leaves the text as it was.
+void test_keeps_a_text_with_no_room() {
+    core::FixedText<os::kernel_fallback_text_capacity> text{};
+    while (text.size() + 100 < os::kernel_fallback_text_capacity) {
+        CRUCIBLE_FATAL_INVARIANT(text.append("0123456789").is_ok());
+    }
+    std::size_t const before = text.size();
+    CRUCIBLE_FATAL_INVARIANT(os::append_vdso_miss(os::VdsoCall::clock_gettime, os::VdsoMiss::no_symbol, text).is_err());
+    CRUCIBLE_FATAL_INVARIANT(text.size() == before);
+}
+
 // A proof of a flag comes from the mint only where the release admits the
 // row of the flag.  The release of a test is a fake floor: a release that
 // lacks the row gives no proof, and the door that takes the proof is then
@@ -435,6 +476,8 @@ int main() {
     test_refuses_a_flag_of_each_call();
     test_reports_each_fallback_row_of_a_release();
     test_keeps_the_running_release();
+    test_reports_each_miss_of_the_vdso();
+    test_keeps_a_text_with_no_room();
     test_mints_a_proof_only_for_an_admitted_flag();
     test_judges_each_lowest_map_address();
     return 0;

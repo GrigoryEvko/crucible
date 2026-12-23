@@ -687,7 +687,8 @@ namespace host {
 // outside the process entry points that utils/ledgers/owners.txt admits.
 //
 // The door also writes the report of the fallback rows of the kernel floor
-// that the running kernel lacks, one time in the process
+// that the running kernel lacks, and of the functions that the vDSO does not
+// give, one time in the process
 // (report_kernel_fallbacks_once of foundation/os/KernelFloor.h).  The report
 // is a write to standard error, an effect of IO, which the init context
 // holds.  A later call of the door, in any library of the process, writes

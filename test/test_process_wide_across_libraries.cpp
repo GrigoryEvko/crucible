@@ -135,21 +135,21 @@ void open_init_door_in(fo::Library<Brand> const& library) noexcept {
     find<decltype(process_wide_open_init_door)>(library, "process_wide_open_init_door")();
 }
 
-// The report of the fallback rows of the kernel floor is one for each
-// process, and the load of a library writes none of it.  A process spends the
-// cell of the report one time, so each part runs in a child of its own, and
-// the child loads the two libraries after the fork.  The release of the floor
-// lacks each fallback row above it, so its text is the witness of a report.
-// The release of this host can lack no row, and its text is then empty.
+// The report of the fallback rows of the kernel floor, and of the functions that
+// the vDSO does not give, is one for each process, and the load of a library
+// writes none of it.  A process spends the cell of the report one time, so each
+// part runs in a child of its own, and the child loads the two libraries after
+// the fork.  The release of the floor lacks each fallback row above it, so its
+// text is the witness of a report.  The release of this host can lack no row, and
+// its text is then empty when the vDSO gives each function.
 void test_one_fallback_report_for_the_process(::fixy::TestRunnerCtx const& test) {
     namespace os = ::foundation::os;
     ::fixy::FixedText<os::kernel_fallback_text_capacity> floor_text{};
-    static_cast<void>(
-        os::format_kernel_fallbacks(os::minimum_kernel(), floor_text).expect("the rows of the floor fit"));
+    static_cast<void>(os::format_start_report(os::minimum_kernel(), floor_text).expect("the report of the floor fits"));
     if (floor_text.size() == 0) fail_claim("the release of the floor lacks a fallback row");
     ::fixy::FixedText<os::kernel_fallback_text_capacity> running_text{};
     static_cast<void>(
-        os::format_kernel_fallbacks(os::running_kernel(), running_text).expect("the rows of this host fit"));
+        os::format_start_report(os::running_kernel(), running_text).expect("the report of this host fits"));
 
     ::fixy::process::ChildReport const loaded = run_with_libraries(test, [](auto const&, auto const&) noexcept {});
     if (!(loaded.is_exit_with(0) && loaded.output().size() == 0)) {

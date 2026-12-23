@@ -99,12 +99,13 @@ struct KernelVersion {
 // each door that picks its arm with it.
 [[nodiscard]] KernelVersion running_kernel() noexcept;
 
-// Writes to standard error the text of format_kernel_fallbacks of
+// Writes to standard error the text of format_start_report of
 // foundation/os/KernelFallbacks.h for the release running, one time in the
-// process.  One cell of the process holds the fact of the report, so only
-// the first call writes, in the program or in any of its shared libraries,
-// and each later call writes nothing.  The first call also spends the report
-// when the release lacks no word.  The init door calls it with
+// process: each fallback row that the release lacks, and each function that the
+// vDSO of the process does not give.  One cell of the process holds the fact of
+// the report, so only the first call writes, in the program or in any of its
+// shared libraries, and each later call writes nothing.  The first call also
+// spends the report when there is nothing to state.  The init door calls it with
 // running_kernel(), and a test calls it with a release that lacks rows.
 void report_kernel_fallbacks_once(KernelVersion running) noexcept;
 

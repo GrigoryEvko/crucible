@@ -385,6 +385,14 @@ namespace {
     return os::find_vdso_function(image, elf::kHostMachine, name, version).value_or(kImageBytes);
 }
 
+// Whether the lookup of NAME of VERSION in IMAGE gives the reason EXPECTED.
+[[nodiscard]] bool misses_with(core::View<std::uint8_t const> image, core::TextView name, core::TextView version,
+                               os::VdsoMiss expected) noexcept {
+    return os::find_vdso_function(image, elf::kHostMachine, name, version)
+        .match([](std::size_t) noexcept { return false; },
+               [expected](os::VdsoMiss miss) noexcept { return miss == expected; });
+}
+
 // The parse finds each global or weak function of its version, and no other
 // symbol, from the hash table TABLE.
 void expect_each_function(HashTable table) {
@@ -393,42 +401,44 @@ void expect_each_function(HashTable table) {
     CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::kHostMachine).value_or(0) == kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kFirstFunctionOffset);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kSecondFunctionOffset);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_TWO") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "object", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "missing", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "local", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "firs", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "absent", "V_ONE") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "first", "V_TWO", os::VdsoMiss::no_version));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "object", "V_ONE", os::VdsoMiss::no_symbol));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "missing", "V_ONE", os::VdsoMiss::no_symbol));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "local", "V_ONE", os::VdsoMiss::no_symbol));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "firs", "V_ONE", os::VdsoMiss::no_symbol));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "absent", "V_ONE", os::VdsoMiss::no_symbol));
 }
 
 // Each of the two hash tables gives the same functions, and an image that names
-// neither gives none.
+// neither has no table for the lookup.
 void test_reads_a_built_image() {
     expect_each_function(HashTable::system_v);
     expect_each_function(HashTable::gnu);
     BuiltImage const image = build_image(Defect::none, HashTable::absent);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(image, kImageBytes), "first", "V_ONE") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(view_of(image, kImageBytes), "first", "V_ONE", os::VdsoMiss::no_tables));
 }
 
-// An image with the defect DEFECT in its ELF header gives no extent and no
-// function.
+// An image with the defect DEFECT in its ELF header gives no extent, and it is
+// no image for the lookup.
 void expect_refused_header(Defect defect) {
     BuiltImage const image = build_image(defect, HashTable::system_v);
     core::View<std::uint8_t const> const bytes = view_of(image, kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::kHostMachine).is_none());
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "first", "V_ONE", os::VdsoMiss::no_image));
 }
 
-// An image with the defect DEFECT in its GNU hash table gives no function.
+// An image with the defect DEFECT in its GNU hash table has no table for the
+// lookup.
 void expect_refused_gnu_table(Defect defect) {
     BuiltImage const image = build_image(defect, HashTable::gnu);
     core::View<std::uint8_t const> const bytes = view_of(image, kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "first", "V_ONE", os::VdsoMiss::no_tables));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "second", "V_TWO", os::VdsoMiss::no_tables));
 }
 
 // An image of another class, byte order or machine, a damaged GNU hash table, a cut
-// image and a version index past the definitions give no function.
+// image and a version index past the definitions give no function, each with its
+// reason.
 void test_refuses_a_broken_image() {
     expect_refused_header(Defect::bad_magic);
     expect_refused_header(Defect::thirty_two_bits);
@@ -438,11 +448,12 @@ void test_refuses_a_broken_image() {
     expect_refused_gnu_table(Defect::buckets_past_the_image);
     expect_refused_gnu_table(Defect::chain_with_no_end);
     BuiltImage const whole = build_image(Defect::none, HashTable::system_v);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(whole, kDynamicOffset + 40), "first", "V_ONE") == kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(whole, kStringOffset), "first", "V_ONE") == kImageBytes);
+    core::View<std::uint8_t const> const cut_dynamic = view_of(whole, kDynamicOffset + 40);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(cut_dynamic, "first", "V_ONE", os::VdsoMiss::no_tables));
+    CRUCIBLE_FATAL_INVARIANT(misses_with(view_of(whole, kStringOffset), "first", "V_ONE", os::VdsoMiss::no_tables));
     BuiltImage const unversioned = build_image(Defect::version_past_the_definitions, HashTable::system_v);
     core::View<std::uint8_t const> const bytes = view_of(unversioned, kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(misses_with(bytes, "first", "V_ONE", os::VdsoMiss::no_version));
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kSecondFunctionOffset);
 }
 
@@ -455,7 +466,7 @@ void read_each_damage(core::View<std::uint8_t const> whole, elf::Machine machine
     std::size_t absent = 0;
     auto const read = [&found, &absent, machine, name, version](core::View<std::uint8_t const> bytes) noexcept {
         static_cast<void>(os::read_vdso_extent(bytes, machine));
-        bool const has_function = os::find_vdso_function(bytes, machine, name, version).is_some();
+        bool const has_function = os::find_vdso_function(bytes, machine, name, version).is_ok();
         ++(has_function ? found : absent);
     };
     auto const alloc = ::foundation::effects::testing::test().alloc;
@@ -535,24 +546,43 @@ void test_parses_the_vdso_of_the_process() {
     auto const find = [](core::View<std::uint8_t const> bytes, core::TextView name, core::TextView version) noexcept {
         return os::find_vdso_function(bytes, elf::kHostMachine, name, version);
     };
-    CRUCIBLE_FATAL_INVARIANT(find(image, kClockName, kClockVersion).is_some());
-    CRUCIBLE_FATAL_INVARIANT(find(image, kClockName, "LINUX_9.9").is_none());
+    CRUCIBLE_FATAL_INVARIANT(find(image, kClockName, kClockVersion).is_ok());
+    CRUCIBLE_FATAL_INVARIANT(misses_with(image, kClockName, "LINUX_9.9", os::VdsoMiss::no_version));
 #if defined(__x86_64__)
-    CRUCIBLE_FATAL_INVARIANT(find(image, "__vdso_getcpu", "LINUX_2.6").is_some());
+    CRUCIBLE_FATAL_INVARIANT(find(image, "__vdso_getcpu", "LINUX_2.6").is_ok());
 #endif
     core::HeapArray<std::uint8_t> const gnu_only = copy_with_no_system_v_table(image);
-    core::Option<std::size_t> const from_gnu = find(gnu_only.view(), kClockName, kClockVersion);
-    if (from_gnu.is_none()) {
+    std::size_t const from_gnu = find(gnu_only.view(), kClockName, kClockVersion).value_or(0);
+    if (from_gnu == 0) {
+        CRUCIBLE_FATAL_INVARIANT(misses_with(gnu_only.view(), kClockName, kClockVersion, os::VdsoMiss::no_tables));
         core::report(core::Sink::Out, "[skipped] the vDSO of the process has no GNU hash table\n");
         return;
     }
-    CRUCIBLE_FATAL_INVARIANT(from_gnu == find(image, kClockName, kClockVersion));
+    CRUCIBLE_FATAL_INVARIANT(from_gnu == find(image, kClockName, kClockVersion).value_or(0));
 }
 
 // The clock id of CLOCK_MONOTONIC, and a clock id that the kernel does not
 // know.
 constexpr std::int32_t kClockMonotonic = 1;
 constexpr std::int32_t kUnknownClock = 99;
+
+// The start-up hook keeps the reason of each function that it did not find.  The
+// vDSO of the process gives a clock exactly when the clock has no reason, and a
+// process with no vDSO has the reason of no image.  The vDSO of aarch64 never has
+// a getcpu, so its getcpu has no reason.
+void test_keeps_the_reason_of_a_miss() {
+    bool const has_vdso = os::read_auxiliary(os::AuxiliaryEntry::vdso_image).is_some();
+    core::Option<os::VdsoMiss> const clock = os::read_vdso_miss(os::VdsoCall::clock_gettime);
+    core::Option<os::VdsoMiss> const cpu = os::read_vdso_miss(os::VdsoCall::getcpu);
+    CRUCIBLE_FATAL_INVARIANT(clock.is_none() == os::read_vdso_clock(kClockMonotonic).is_some());
+    CRUCIBLE_FATAL_INVARIANT(clock.is_none() == has_vdso);
+    CRUCIBLE_FATAL_INVARIANT(has_vdso || clock == core::Option<os::VdsoMiss>::some(os::VdsoMiss::no_image));
+#if defined(__x86_64__)
+    CRUCIBLE_FATAL_INVARIANT(cpu == clock);
+#else
+    CRUCIBLE_FATAL_INVARIANT(cpu.is_none());
+#endif
+}
 
 // The nanoseconds since the boot of a reading of CLOCK_MONOTONIC.
 [[nodiscard]] std::uint64_t nanoseconds_of(os::KernelTimespec const& reading) noexcept {
@@ -719,6 +749,7 @@ int main() {
     test_reads_damaged_images();
     test_reads_the_tables_of_an_aarch64_kernel();
     test_parses_the_vdso_of_the_process();
+    test_keeps_the_reason_of_a_miss();
     test_reads_the_clock_of_the_vdso();
     test_reads_the_kernel_clock();
     test_reads_beside_a_plant();

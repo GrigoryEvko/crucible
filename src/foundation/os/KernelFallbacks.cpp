@@ -2,7 +2,10 @@
 // (foundation/os/KernelFallbacks.h), and the report of the text one time in
 // the process (report_kernel_fallbacks_once of foundation/os/KernelFloor.h).
 // The rows come from flag_floor of foundation/os/KernelFloor.h, and the report
-// writes through the sink write of the Report family.
+// writes through the sink write of the Report family.  The misses of the vDSO
+// come from the cells of foundation/os/Vdso.h, which this file reads inline.  So
+// a target that compiles this file without src/foundation/os/Vdso.cpp links, and
+// it reports no miss.
 
 #include <foundation/os/KernelFallbacks.h>
 
@@ -58,6 +61,34 @@ constexpr std::size_t kRowTextBound = kLineCapacity;
     return core::mint_foreign_text(literal, core::ElementCount{size}).characters();
 }
 
+// The reason MISS as the end of a sentence.
+[[nodiscard]] constexpr core::TextView text_of_miss(VdsoMiss miss) noexcept {
+    switch (miss) {
+        case VdsoMiss::no_image:
+            return "the process has no vDSO image that the base can read";
+        case VdsoMiss::no_tables:
+            return "the image lacks a symbol table that the base can read, or a table is damaged";
+        case VdsoMiss::no_version:
+            return "the image gives the function only under a different version";
+        case VdsoMiss::no_symbol:
+            return "the image names no such function";
+        default:
+            ::foundation::core::unreachable();
+    }
+}
+
+// What the door does without FUNCTION.
+[[nodiscard]] constexpr core::TextView text_of_cost(VdsoCall function) noexcept {
+    switch (function) {
+        case VdsoCall::clock_gettime:
+            return "Each read of a clock makes a system call.";
+        case VdsoCall::getcpu:
+            return "Each read of the current CPU makes a system call.";
+        default:
+            ::foundation::core::unreachable();
+    }
+}
+
 }  // namespace
 
 core::Result<core::TextView, core::Full<char>>
@@ -83,6 +114,28 @@ format_kernel_fallbacks(KernelVersion running, core::FixedText<kernel_fallback_t
     return out.view();
 }
 
+core::Result<core::Unit, core::Full<char>>
+append_vdso_miss(VdsoCall function, VdsoMiss miss, core::FixedText<kernel_fallback_text_capacity>& out) noexcept {
+    core::FixedText<kLineCapacity> line{};
+    CRUCIBLE_TRY(whole, core::format(line, "foundation: the vDSO gives no {}: {}. {}\n", core::enum_name_text(function),
+                                     text_of_miss(miss), text_of_cost(function)));
+    return out.append(whole);
+}
+
+core::Result<core::TextView, core::Full<char>>
+format_start_report(KernelVersion running, core::FixedText<kernel_fallback_text_capacity>& out) noexcept {
+    bool is_full = format_kernel_fallbacks(running, out).is_err();
+    ::foundation::reflect::for_each_enumerator_value<VdsoCall>([&](VdsoCall function) noexcept {
+        read_vdso_miss(function).match(
+            [&](VdsoMiss miss) noexcept { is_full = is_full || append_vdso_miss(function, miss, out).is_err(); },
+            [] noexcept {});
+    });
+    if (is_full) {
+        return core::err(core::Full<char>{});
+    }
+    return out.view();
+}
+
 void report_kernel_fallbacks_once(KernelVersion running) noexcept {
     // The first exchange in the process finds the report pending.  Each later
     // call, in this library or in another, finds it written.
@@ -93,7 +146,7 @@ void report_kernel_fallbacks_once(KernelVersion running) noexcept {
     core::FixedText<kernel_fallback_text_capacity> text{};
     // A text that does not fit keeps its first lines, and the report writes
     // them.
-    static_cast<void>(format_kernel_fallbacks(running, text));
+    static_cast<void>(format_start_report(running, text));
     if (text.size() == 0) {
         return;
     }

@@ -12,9 +12,12 @@
 //   aarch64  __kernel_clock_gettime, of the version LINUX_2.6.39.  The vDSO of
 //            aarch64 has no getcpu
 // A process with no vDSO, an image that the hook cannot read and a function
-// that the image does not give leave the address empty.  The process has one
-// record (CRUCIBLE_PROCESS_WIDE of foundation/Platform.h), so a plant reaches
-// each library that links the door.
+// that the image does not give leave the address empty.  Each call then makes a
+// system call, which costs much more time than the function of the vDSO.  So the
+// hook keeps the reason (read_vdso_miss), and the init door reports it one time
+// (foundation/os/KernelFallbacks.h).  The process has one record
+// (CRUCIBLE_PROCESS_WIDE of foundation/Platform.h), so a plant reaches each
+// library that links the door.
 //
 // read_vdso_clock reads a clock through the vDSO, or gives no value when the
 // vDSO gives no clock_gettime.  The clock door of fixy/os/MonotonicClock.h
@@ -34,10 +37,11 @@
 //   bounds against the View, so an image that breaks a rule gives no value and
 //   reads no byte outside the View.  The count of the symbols comes from the
 //   table of DT_HASH, or from the table of DT_GNU_HASH when the image names only
-//   that one, as the vDSO of an aarch64 kernel does.  A function matches when its dynamic symbol has the name, is a global or a
-//   weak function with a section, and its version definition has the
-//   version name.  The kernel gives the symbols of the vDSO such versions,
-//   and the check keeps the door from a function of another ABI.
+//   that one, as the vDSO of an aarch64 kernel does.  A function matches when
+//   its dynamic symbol has the name, is a global or a weak function with a
+//   section, and its version definition has the version name.  The kernel gives
+//   the symbols of the vDSO such versions, and the check keeps the door from a
+//   function of another ABI.
 //
 // The planted clock
 //   A working clock never fails, and it gives no reading that a stamp cannot
@@ -52,6 +56,8 @@
 // This header is in the layer F0_doors of utils/rule-table.txt.  The door
 // file is src/foundation/os/Vdso.cpp, which includes no system header.
 
+#include <foundation/Platform.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
@@ -100,12 +106,75 @@ struct CpuPlace {
 [[nodiscard]] core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head,
                                                          elf::Machine machine) noexcept;
 
+// The reason why a vDSO gives no function.
+enum class VdsoMiss : std::uint8_t {
+    // The process has no vDSO, or its bytes hold no ELF image of the machine
+    // with a loaded segment.
+    no_image,
+    // The image names no table that the lookup reads, or a table is damaged and
+    // names a place outside the image.
+    no_tables,
+    // A function of the image has the name, and none of them has the version.
+    no_version,
+    // No global or weak function of the image has the name.
+    no_symbol,
+};
+
 // The offset in IMAGE, a shared object of MACHINE, of the global or weak
-// function NAME of the version VERSION, as a loaded segment maps it, or no value
-// when the image gives no such function.  Complexity: linear in the hash table,
-// in the dynamic symbols and in the version definitions.
-[[nodiscard]] core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, elf::Machine machine,
-                                                           core::TextView name, core::TextView version) noexcept;
+// function NAME of the version VERSION, as a loaded segment maps it, or the
+// reason why the image gives no such function.  Complexity: linear in the hash
+// table, in the dynamic symbols and in the version definitions.
+[[nodiscard]] core::Result<std::size_t, VdsoMiss> find_vdso_function(core::View<std::uint8_t const> image,
+                                                                     elf::Machine machine, core::TextView name,
+                                                                     core::TextView version) noexcept;
+
+// A function of the vDSO that the door calls.
+enum class VdsoCall : std::uint8_t {
+    clock_gettime,
+    getcpu,
+};
+
+namespace detail {
+
+// The outcome of the lookup of one function, in the bits of one atomic.  The
+// reason counts only when is_miss is true.
+struct VdsoOutcome {
+    VdsoMiss reason = VdsoMiss::no_image;
+    bool is_miss = false;
+};
+
+// The outcome of each lookup of the start-up hook in the vDSO of the process.
+// Only VdsoMissWriter writes an outcome, and src/foundation/os/Vdso.cpp defines
+// that class, so each other file only reads.
+class VdsoMisses final {
+    friend class VdsoMissWriter;
+
+    core::Atomic<VdsoOutcome> clock_gettime_{VdsoOutcome{}};
+    core::Atomic<VdsoOutcome> getcpu_{VdsoOutcome{}};
+
+public:
+    [[nodiscard]] core::Option<VdsoMiss> read(VdsoCall function) const noexcept {
+        VdsoOutcome const outcome =
+            function == VdsoCall::clock_gettime ? clock_gettime_.load_acquire() : getcpu_.load_acquire();
+        return outcome.is_miss ? core::Option<VdsoMiss>::some(outcome.reason) : core::none;
+    }
+};
+
+// The one object of the process (CRUCIBLE_PROCESS_WIDE of
+// foundation/Platform.h).  It stands in the header, so the report of
+// foundation/os/KernelFallbacks.h reads it in a program that does not link the
+// hook.
+CRUCIBLE_PROCESS_WIDE inline constinit VdsoMisses vdso_misses_at_load_{};
+
+}  // namespace detail
+
+// The reason why the vDSO of the process gives no FUNCTION, so that each call of
+// the door makes a system call.  No value when the vDSO gives the function, when
+// the vDSO of the architecture never has it, such as the getcpu of aarch64, and
+// in a program that does not link the hook.  A plant of a test changes no reason.
+[[nodiscard]] inline core::Option<VdsoMiss> read_vdso_miss(VdsoCall function) noexcept {
+    return detail::vdso_misses_at_load_.read(function);
+}
 
 // The door of a test to a planted clock.  Its one definition is in
 // fixy/os/ClockPlant.h, which the home row of utils/rule-table.txt names.  It
