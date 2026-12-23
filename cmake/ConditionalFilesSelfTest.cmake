@@ -6,7 +6,10 @@
 # only the builds of that project run.  An edit that adds a conditional to a
 # file must configure the project again in the next build, and the file must
 # then be in the result.  An edit that adds no conditional must configure
-# nothing, and a build with no edit must do no work.
+# nothing, and a build with no edit must do no work.  The project finds its
+# files with a glob, as test/layer/CMakeLists.txt does.  A file that comes,
+# that goes or that gets a different name must configure the project again, and
+# the build must go on.  A move to a different commit does all three.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake")
 
@@ -45,7 +48,8 @@ file(WRITE "${WORK}/project/CMakeLists.txt"
   "cmake_minimum_required(VERSION 3.25)\n"
   "project(conditional_files_probe NONE)\n"
   "include(\"${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake\")\n"
-  "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected plain.h arm.h)\n"
+  "file(GLOB headers CONFIGURE_DEPENDS RELATIVE \"\${CMAKE_CURRENT_SOURCE_DIR}\" \"\${CMAKE_CURRENT_SOURCE_DIR}/*.h\")\n"
+  "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected \${headers})\n"
   "file(APPEND \"\${CMAKE_CURRENT_BINARY_DIR}/configures.txt\" \"\${selected}\\n\")\n")
 
 # Build the scratch project, and record a failure when the build fails, when it
@@ -85,9 +89,25 @@ else()
   file(WRITE "${WORK}/project/plain.h" "#pragma once\nint a;\n")
   expect_build("an edit with no conditional" "arm.h\n")
   file(WRITE "${WORK}/project/plain.h" "#pragma once\n#ifdef NDEBUG\nint a;\n#endif\n")
-  expect_build("an edit that adds a conditional" "arm.h\nplain.h;arm.h\n")
+  set(configures "arm.h\narm.h;plain.h\n")
+  expect_build("an edit that adds a conditional" "${configures}")
   file(WRITE "${WORK}/project/arm.h" "int b;\n")
-  expect_build("an edit that removes the conditional" "arm.h\nplain.h;arm.h\nplain.h\n")
+  string(APPEND configures "plain.h\n")
+  expect_build("an edit that removes the conditional" "${configures}")
+  file(WRITE "${WORK}/project/new_arm.h" "#if 1\n#endif\n")
+  string(APPEND configures "new_arm.h;plain.h\n")
+  expect_build("a new file with a conditional" "${configures}")
+  file(REMOVE "${WORK}/project/arm.h")
+  string(APPEND configures "new_arm.h;plain.h\n")
+  expect_build("a file with no conditional that goes" "${configures}")
+  file(RENAME "${WORK}/project/new_arm.h" "${WORK}/project/other_arm.h")
+  string(APPEND configures "other_arm.h;plain.h\n")
+  expect_build("a file with a conditional that gets a different name" "${configures}")
+  file(REMOVE "${WORK}/project/other_arm.h")
+  string(APPEND configures "plain.h\n")
+  expect_build("a file with a conditional that goes" "${configures}")
+  file(WRITE "${WORK}/project/plain.h" "#pragma once\n#ifdef NDEBUG\nint c;\n#endif\n")
+  expect_build("an edit that changes no result" "${configures}")
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

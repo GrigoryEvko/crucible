@@ -19,8 +19,15 @@
 # header, or that removes the last one, configures the build again with the new
 # result.  An edit that changes no result configures nothing.
 #
+# The command names the files in a dependency file and not as its inputs.  A
+# file can go away, for example in a move to a different commit.  Ninja stops
+# with an error when an input of a command is not there.  A file of a
+# dependency file that is not there makes the command run again, and the
+# command skips it.  The caller finds its files with a glob of
+# CONFIGURE_DEPENDS, which then configures the build with the new list.
+#
 # The command runs this file as a script:
-#   cmake -DROOT=<directory> -DFILES=<file> -DRESULT=<file> -P cmake/ConditionalFiles.cmake
+#   cmake -DROOT=<directory> -DFILES=<file> -DRESULT=<file> -DDEPFILE=<file> -P cmake/ConditionalFiles.cmake
 # FILES holds one path relative to ROOT on each line.
 #
 # cmake/ConditionalFilesSelfTest.cmake is the test of this file.
@@ -28,10 +35,14 @@
 set(CRUCIBLE_CONDITIONAL_FILES_SCRIPT "${CMAKE_CURRENT_LIST_FILE}")
 
 # Set OUT_VAR to the paths of ARGN whose file under ROOT has a conditional, in
-# the order of ARGN.  Complexity: linear in the bytes of the files.
+# the order of ARGN.  A file that is not there has none.  Complexity: linear in
+# the bytes of the files.
 function(crucible_select_conditional_files root out_var)
   set(selected "")
   foreach(path IN LISTS ARGN)
+    if(NOT EXISTS "${root}/${path}")
+      continue()
+    endif()
     file(READ "${root}/${path}" text)
     if(text MATCHES "(^|\n)[ \t]*(#|%:)[ \t]*if")
       list(APPEND selected "${path}")
@@ -53,6 +64,22 @@ function(crucible_write_conditional_files root result out_var)
   set(${out_var} "${selected}" PARENT_SCOPE)
 endfunction()
 
+# Write the dependency file DEPFILE of RESULT: each file of ARGN under ROOT that
+# is there, and FILES, the list of the files.  Complexity: linear in the files.
+function(crucible_write_conditional_depfile root files result depfile)
+  set(text "${result}:\n${files}")
+  foreach(path IN LISTS ARGN)
+    if(EXISTS "${root}/${path}")
+      string(APPEND text "\n${root}/${path}")
+    endif()
+  endforeach()
+  string(REPLACE "$" "$$" text "${text}")
+  string(REPLACE "#" "\\#" text "${text}")
+  string(REPLACE " " "\\ " text "${text}")
+  string(REPLACE "\n" " \\\n " text "${text}")
+  file(WRITE "${depfile}" "${text}\n")
+endfunction()
+
 # Set OUT_VAR to the paths of ARGN whose file under ROOT has a conditional, and
 # configure the build again when an edit changes that result.  TARGET names the
 # target that holds the command, and the current binary directory gets the
@@ -61,18 +88,17 @@ function(crucible_conditional_files target root out_var)
   set(files "${CMAKE_CURRENT_BINARY_DIR}/${target}.files.txt")
   set(result "${CMAKE_CURRENT_BINARY_DIR}/${target}.txt")
   set(text "")
-  set(inputs "")
   foreach(path IN LISTS ARGN)
     string(APPEND text "${path}\n")
-    list(APPEND inputs "${root}/${path}")
   endforeach()
   file(CONFIGURE OUTPUT "${files}" CONTENT "${text}" @ONLY)
   crucible_write_conditional_files("${root}" "${result}" selected ${ARGN})
   add_custom_command(
     OUTPUT "${result}"
-    COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" "-DFILES=${files}" "-DRESULT=${result}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" "-DFILES=${files}" "-DRESULT=${result}" "-DDEPFILE=${result}.d"
             -P "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
-    DEPENDS ${inputs} "${files}" "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
+    DEPENDS "${files}" "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
+    DEPFILE "${result}.d"
     COMMENT "Read which files of ${target} have a preprocessor conditional"
     VERBATIM)
   add_custom_target(${target} DEPENDS "${result}")
@@ -81,11 +107,13 @@ function(crucible_conditional_files target root out_var)
 endfunction()
 
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
-  foreach(name ROOT FILES RESULT)
+  foreach(name ROOT FILES RESULT DEPFILE)
     if(NOT DEFINED ${name})
-      message(FATAL_ERROR "ConditionalFiles.cmake: give -DROOT=<directory>, -DFILES=<file> and -DRESULT=<file>")
+      message(FATAL_ERROR "ConditionalFiles.cmake: give -DROOT=<directory>, -DFILES=<file>, -DRESULT=<file> and "
+        "-DDEPFILE=<file>")
     endif()
   endforeach()
   file(STRINGS "${FILES}" paths ENCODING UTF-8)
   crucible_write_conditional_files("${ROOT}" "${RESULT}" selected ${paths})
+  crucible_write_conditional_depfile("${ROOT}" "${FILES}" "${RESULT}" "${DEPFILE}" ${paths})
 endif()
