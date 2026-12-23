@@ -172,6 +172,7 @@ Outside the base, each line that you write or change holds only base types. Do n
 | A text for a person | `report`, `format`, `Fmt` |
 
 - Read a `Result` or an `Option` with `match`, with one arm for each case.
+- One thread makes and ends many small objects inside one call: open a scope with `mint_heap_scope` of `fixy/HeapScope.h`, and give `scope.place()` to `mint_box`. The header names the door for each other object.
 - If the base has no type for your need, add the type to the base. Do not use a std type in its place.
 - An opt-out region is only for these reasons: a foreign ABI, a header that a C compiler reads, a probe of raw behavior, a test against the standard library, or a raw measurement in a bench. Open it with `CRUCIBLE_I_KNOW_WHAT_IM_DOING("CLASS[tag]: reason")`. The tag is lowercase words joined by hyphens, at most 32 bytes, and unique in its directory.
 
