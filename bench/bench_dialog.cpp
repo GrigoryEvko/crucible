@@ -143,7 +143,7 @@ struct PollWire {
 // The two sides of a dialog of one form.  Each side lives in the frame of its thread.
 template <Form Kind>
 struct Home final {
-    Wire wire{};
+    Wire wire{cc::single_wire};
 };
 template <>
 struct Home<Form::Poll> final {

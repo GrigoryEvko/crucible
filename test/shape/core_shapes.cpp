@@ -71,6 +71,19 @@
 #include <optional>
 #include <utility>
 
+namespace dialog_probe {
+
+// The one maker of the proofs of the wire of the probes of a dialog.  It stands in a named
+// namespace, so the function that a receive calls has a symbol of its own.
+struct DialogOwner final {
+    template <class Proof>
+    [[nodiscard]] static Proof prove() noexcept {
+        return Proof{};
+    }
+};
+
+}  // namespace dialog_probe
+
 namespace {
 
 // A value of two words.  The cell of an Atomic holds it as one 64-bit integer.
@@ -390,17 +403,17 @@ using DialogLines = foundation::core::TurnLines<std::uint64_t>;
     return lines.poll(turn);
 }
 
-// The one maker of the proofs of the wire of the probe.
-struct DialogOwner final {
-    template <class Proof>
-    [[nodiscard]] static Proof prove() noexcept {
-        return Proof{};
-    }
-};
+using dialog_probe::DialogOwner;
 using DialogWire = fixy::concurrent::TurnWire<std::uint64_t, std::uint64_t, DialogOwner>;
 
 [[gnu::used]] void dialog_send(DialogWire& wire, DialogWire::AskerPosition& own, std::uint64_t item) noexcept {
     wire.ask_proven(DialogOwner::prove<DialogWire::asker_proof>(), own, item);
+}
+
+// The looks of a receive stand in one function for all sites, so this probe holds the part
+// that each site has: the check of the turn, and the call.
+[[gnu::used]] bool dialog_hear(DialogWire const& wire, DialogWire::AskerPosition& own) noexcept {
+    return wire.try_hear_answer_proven(DialogOwner::prove<DialogWire::asker_proof>(), own).is_some();
 }
 
 // ── Region ──────────────────────────────────────────────────────────────────
@@ -3873,6 +3886,22 @@ struct RawAsker final {
     own.last_words = item;
     publish_raw(lines, turn, item);
     own_ahead_raw(lines, (turn + 1) & 3);
+}
+
+// The receive of the asker by hand: the check that one question is under way, and the call of
+// the looks at the lines of the answers.  The lines of the questions have 2176 bytes.
+[[nodiscard]] RawFound look_for_message_raw(RawTurnLines const& lines, RawAsker& own, std::uint64_t known) noexcept;
+
+[[gnu::used]] bool dialog_hear_raw(std::byte const& wire, RawAsker& own) noexcept {
+    contract_assert(own.sent == ((own.heard + 1) & 3));
+    return look_for_message_raw(*reinterpret_cast<RawTurnLines const*>(&wire + sizeof(RawTurnLines)), own, 0).is_there
+        != 0;
+}
+
+[[gnu::noinline]] RawFound look_for_message_raw(RawTurnLines const& lines, RawAsker& own,
+                                                std::uint64_t known) noexcept {
+    own.last_words = known;
+    return load_place_raw(lines.polled, own.heard);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

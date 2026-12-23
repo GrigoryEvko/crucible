@@ -38,7 +38,10 @@ static_assert(!std::is_same_v<Wire::AskerPosition, Wire::AnswererPosition>);
 static_assert(!std::is_same_v<Wire::asker_proof, Wire::answerer_proof>);
 static_assert(!std::is_default_constructible_v<Wire::asker_proof>);
 
-// The two threads hold one wire, so it does not move.
+// The two threads hold one wire, so it does not move.  An array gives no single_wire, so no
+// array of wires has a default value.
 static_assert(!std::is_copy_constructible_v<Wire> && !std::is_move_constructible_v<Wire>);
+static_assert(!std::is_default_constructible_v<Wire> && !std::is_default_constructible_v<Wire[4]>
+              && std::is_nothrow_constructible_v<Wire, SingleWire> && !std::is_convertible_v<SingleWire, Wire>);
 
 }  // namespace fixy::concurrent::turn_wire_checks

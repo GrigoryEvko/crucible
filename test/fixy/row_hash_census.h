@@ -2585,6 +2585,9 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::concurrent::WireRow,
      "a block of wires that one thread goes through: an owner that holds each wire in place, whose own row folds the "
      "claims, and it is never a value in a kernel signature"},
+    {^^::fixy::concurrent::SingleWire,
+     "the argument of the constructor of a wire of turns: an empty tag that an array does not give, and it is never a "
+     "value in a kernel signature"},
     {^^::fixy::concurrent::TurnAskerRole,
      "the role of the proof of the asker of a wire of turns: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::TurnAnswererRole,

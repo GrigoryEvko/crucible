@@ -64,11 +64,20 @@
 //   The two directions take different halves of their places, so these lines spread over
 //   all sets of that cache.  A send makes nine stores of the item and nine of its turn.
 //
+// Place of the code
+//   A send stands in its caller, with 57 instructions for an item of 8 bytes.  A receive is
+//   a test of the turn and a call.  In place, its looks take 399 instructions at each site,
+//   and 16 sites would fill most of the first instruction cache.  A side that hears nearly
+//   always waits for a line, so the call hides in that wait.  The call costs about 1 ns for
+//   each receive when no side works at all.  With 0 to 39 multiplies of work on each side, a
+//   trip with the call takes 2 to 4 % less time.
+//
 // Many wires
 //   A thread that goes through many wires in a loop takes them from a WireRow
 //   (fixy/concurrent/WireRow.h).  In a plain array the constant step from wire to wire
 //   starts the prefetcher of the core, and its requests hold back the stores of a message.
-//   A cache of 512 lines holds 15 wires.
+//   A cache of 512 lines holds 15 wires.  So a wire has no default constructor, and no
+//   array of wires compiles.  A program builds one wire alone from single_wire.
 
 #include <fixy/concurrent/RingValue.h>
 
@@ -99,6 +108,10 @@ namespace fixy::concurrent {
 // The roles of the two sides of a wire of turns.
 struct TurnAskerRole final {};
 struct TurnAnswererRole final {};
+
+// The argument of the constructor of a wire (the many wires).  An array gives none.
+struct SingleWire final {};
+inline constexpr SingleWire single_wire{};
 
 namespace detail {
 
@@ -276,7 +289,10 @@ public:
     using AskerPosition = Position<AnswerLines, TurnAskerRole>;
     using AnswererPosition = Position<QuestionLines, TurnAnswererRole>;
 
-    TurnWire() noexcept = default;
+    TurnWire() = delete("the wires of one thread stand in a WireRow of fixy/concurrent/WireRow.h: the constant step of "
+                        "an array starts the prefetcher of the core, and a trip on 16 wires then takes 290 ns in "
+                        "place of 170.  Build one wire alone with TurnWire{fixy::concurrent::single_wire}");
+    explicit TurnWire(SingleWire) noexcept {}
 
     // The position of a side before the first message (the positions).
     [[nodiscard]] AskerPosition open_asker(asker_proof const& /*proof*/) const noexcept { return AskerPosition{}; }
@@ -324,9 +340,10 @@ private:
     }
 
     // One call of a receive.  The first call for a message runs its looks or a row of polls,
-    // and each later one reads the poll place one time.
+    // and each later one reads the poll place one time.  It is a call for each pair of a lines
+    // type and a side, and not a part of its caller (the place of the code).
     template <class Lines, class Side>
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
+    [[nodiscard, gnu::hot, gnu::noinline]] static ::foundation::core::Option<typename Lines::value_type>
     hear_(Lines const& lines, Side& own, ::foundation::core::WorkSteps known) noexcept {
         if (own.tries_ != 0) [[unlikely]]
             return hear_late_(lines, own, known);
@@ -398,7 +415,7 @@ private:
 
     // A later call for a message that the first call did not find.
     template <class Lines, class Side>
-    [[nodiscard]] static ::foundation::core::Option<typename Lines::value_type>
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
     hear_late_(Lines const& lines, Side& own, ::foundation::core::WorkSteps known) noexcept {
         TurnCount const turn = own.heard_.next();
         auto item = lines.poll(turn);

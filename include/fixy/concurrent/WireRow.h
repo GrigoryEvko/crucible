@@ -24,8 +24,16 @@
 //   TurnWire.h).  A cache of 512 lines holds 15 such wires.  More wires go through the second
 //   cache, and a trip becomes a little longer with each one.
 //
+// Plain arrays
+//   A TurnWire has no default constructor, so an array of wires does not compile, and its
+//   refusal names this row.  The type does not see an array of a class that holds a wire,
+//   such as one record for each worker.  Such an array has a constant step too, so the wires
+//   go into a row beside it.
+//
 // The wires do not move, so a borrow of one lives as long as the row.  Each side of a wire
 // has its own proof, so the row gives no right to send.
+
+#include <fixy/concurrent/TurnWire.h>
 
 #include <foundation/Pinned.h>
 #include <foundation/core/Array.h>
@@ -65,9 +73,10 @@ template <std::size_t Count, std::size_t... Numbers>
 
 }  // namespace detail
 
-// Wire is a class that does not move, such as a TurnWire.
+// Wire is a class that does not move and that a program builds from single_wire, such as a
+// TurnWire.
 template <class Wire, std::size_t Count>
-    requires(Count > 0) && std::is_default_constructible_v<Wire>
+    requires(Count > 0) && std::is_constructible_v<Wire, SingleWire>
 class WireRow final : public ::foundation::Pinned<WireRow<Wire, Count>> {
 public:
     using wire_type = Wire;
@@ -77,10 +86,15 @@ private:
     static constexpr ::foundation::core::FixedArray<index_type, Count> kPlaces =
         detail::uneven_places_<Count>(std::make_index_sequence<Count>{});
 
-    Wire wires_[Count]{};
+    Wire wires_[Count];
+
+    [[nodiscard]] static Wire build_wire_(std::size_t /*number*/) noexcept { return Wire{single_wire}; }
+
+    template <std::size_t... Numbers>
+    explicit WireRow(std::index_sequence<Numbers...>) noexcept : wires_{build_wire_(Numbers)...} {}
 
 public:
-    WireRow() noexcept = default;
+    WireRow() noexcept : WireRow{std::make_index_sequence<Count>{}} {}
 
     [[nodiscard]] static constexpr ::foundation::core::IndexRange<Count> indices() noexcept { return {}; }
 

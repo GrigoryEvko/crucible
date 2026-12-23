@@ -52,7 +52,7 @@ template <class Kind>
 void test_a_kind_on_one_thread() {
     using Item = typename Kind::Item;
     using Wire = cc::TurnWire<Item, Item, WireOwner>;
-    Wire wire{};
+    Wire wire{cc::single_wire};
     typename Wire::AskerPosition asker = wire.open_asker(WireOwner::asker<Wire>());
     typename Wire::AnswererPosition answerer = wire.open_answerer(WireOwner::answerer<Wire>());
     // More messages than the first poll phase has, so the looks hear the later ones.
@@ -108,7 +108,7 @@ enum class Known : std::uint8_t {
 // The last number of the asker after kTrips trips from first.
 [[nodiscard]] std::uint64_t run_dialog(std::uint64_t first, Known known) {
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
-    NumberWire wire{};
+    NumberWire wire{cc::single_wire};
     std::uint64_t last = 0;
     auto asker = [&wire, &last, first, known](auto const& /*bg*/) noexcept {
         NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
@@ -202,7 +202,7 @@ void test_a_step_out_of_turn_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            NumberWire wire{};
+            NumberWire wire{cc::single_wire};
             NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
             wire.ask_proven(WireOwner::asker<NumberWire>(), own, 1);
             wire.ask_proven(WireOwner::asker<NumberWire>(), own, 2);
@@ -211,7 +211,7 @@ void test_a_step_out_of_turn_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            NumberWire wire{};
+            NumberWire wire{cc::single_wire};
             NumberWire::AskerPosition own = wire.open_asker(WireOwner::asker<NumberWire>());
             static_cast<void>(wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), own));
         },
@@ -219,7 +219,7 @@ void test_a_step_out_of_turn_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
         [] noexcept {
-            NumberWire wire{};
+            NumberWire wire{cc::single_wire};
             NumberWire::AnswererPosition own = wire.open_answerer(WireOwner::answerer<NumberWire>());
             wire.answer_proven(WireOwner::answerer<NumberWire>(), own, 1);
         },

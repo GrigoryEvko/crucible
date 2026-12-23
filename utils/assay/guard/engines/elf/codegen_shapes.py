@@ -485,6 +485,16 @@ class Probe:
         return bool(self.checks or self.branches or self.calls)
 
 
+# The function that holds the looks of a receive of a dialog, for the asker of the probe dialog_hear.
+DIALOG_LOOKS = (
+    "foundation::core::Option<foundation::core::TurnLines<unsigned long, (foundation::core::TurnHalf)1>::value_type> "
+    "fixy::concurrent::TurnWire<unsigned long, unsigned long, dialog_probe::DialogOwner>::"
+    "hear_<foundation::core::TurnLines<unsigned long, (foundation::core::TurnHalf)1>, "
+    "fixy::concurrent::TurnWire<unsigned long, unsigned long, dialog_probe::DialogOwner>::"
+    "Position<foundation::core::TurnLines<unsigned long, (foundation::core::TurnHalf)1>, "
+    "fixy::concurrent::TurnAskerRole> >"
+)
+
 # The declarations.  A probe with no declaration claims that its family operation adds no instruction to its raw
 # code.  The claim of a probe with a declaration tells its cost.  When the family side of such a pair is longer, each
 # run gives a plain line with the counts of the pair (the costs).
@@ -578,6 +588,12 @@ PROBES: tuple[Probe, ...] = (
         "dialog_send",
         "the send of a side of a dialog is its publish, the request for the lines of the next message and the step of "
         "its own count, with the check of the turn of the side.  The proof of the side costs no instruction",
+    ),
+    Probe(
+        "dialog_hear",
+        "a site of a receive of a dialog is the check of the turn of the side and one call.  In place, the looks take "
+        "399 instructions at each site.  A side that hears waits for a line, so the call hides in that wait",
+        calls=(DIALOG_LOOKS,),
     ),
     Probe(
         "word_option_load",
