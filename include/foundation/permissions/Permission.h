@@ -80,7 +80,6 @@
 #include <initializer_list>
 #include <meta>
 #include <new>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -209,7 +208,7 @@ namespace detail {
 
 // The type that a member alias of the tag names, read through its
 // aliases, or a null reflection when the tag declares no such alias.
-[[nodiscard]] consteval std::meta::info member_alias_of(std::meta::info tag, std::string_view name) {
+[[nodiscard]] consteval std::meta::info member_alias_of(std::meta::info tag, char const* name) {
     const std::meta::info member = ::foundation::reflect::member_named(tag, name);
     if (member == std::meta::info{} || !std::meta::is_type_alias(member)) return {};
     return std::meta::dealias(member);

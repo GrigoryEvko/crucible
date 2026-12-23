@@ -20,7 +20,7 @@
 //
 // A function that is not a template gets the parameter
 // `template <class Anchor = void>`, and its text gets the type
-// anchored_t<^^Anchor, std::string>.  Do this only for a function whose
+// anchored_t<^^Anchor, ConstevalText>.  Do this only for a function whose
 // result no check reads, because a translation unit can specialize a
 // function template.  A call from a function that is not a template
 // instantiates the template where that function stands, so each caller must

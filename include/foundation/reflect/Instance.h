@@ -25,7 +25,6 @@
 #include <foundation/reflect/Members.h>
 
 #include <meta>
-#include <string_view>
 
 namespace foundation::reflect {
 
@@ -47,8 +46,10 @@ concept IsInstanceOfAny = (IsInstanceOf<T, Templates> || ...);
 // A type that is not a class has no member.  The query reads the
 // declarations of the class, so no specialization can add or hide a
 // member.  A member of the class hides a member of a base with the same
-// name.  Complexity: linear in the members of the class and its bases.
-[[nodiscard]] consteval std::meta::info member_named(std::meta::info type, std::string_view name) {
+// name.  The name is a string literal.  The function is not a template, so no
+// translation unit can specialize the answer.  Complexity: linear in the
+// members of the class and its bases.
+[[nodiscard]] consteval std::meta::info member_named(std::meta::info type, char const* name) {
     const std::meta::info bare = std::meta::dealias(std::meta::remove_cvref(type));
     if (!std::meta::is_class_type(bare)) return {};
     const std::meta::access_context outside = std::meta::access_context::unprivileged();

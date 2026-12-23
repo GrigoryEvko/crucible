@@ -25,17 +25,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string_view>
 #include <type_traits>
 
 namespace foundation::reflect {
 
 // One expected enumerator: the identifier as it is written, and the value
-// the format pins it to.  The value has the underlying type of E, so a
-// value that E cannot hold is a narrowing error in the table itself.
+// the format pins it to.  The identifier is a string literal.  The value has
+// the underlying type of E, so a value that E cannot hold is a narrowing error
+// in the table itself.
 template <ScopedEnum E>
 struct enum_pin {
-    std::string_view name;
+    char const* name;
     std::underlying_type_t<E> value;
 };
 
@@ -62,7 +62,7 @@ template <ScopedEnum E, std::size_t N>
 
     for (std::size_t i = 0; i < N; ++i) {
         for (std::size_t j = i + 1; j < N; ++j) {
-            if (expected[i].name == expected[j].name) return false;
+            if (is_same_literal(expected[i].name, expected[j].name)) return false;
         }
     }
 
@@ -73,11 +73,10 @@ template <ScopedEnum E, std::size_t N>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto en : enumerators) {
-        constexpr std::string_view name = std::meta::identifier_of(en);
         constexpr auto value = static_cast<Underlying>([:en:]);
         bool matched = false;
         for (const enum_pin<E>& pin : expected) {
-            if (pin.name == name) {
+            if (is_named(en, pin.name)) {
                 matched = pin.value == value;
                 break;
             }

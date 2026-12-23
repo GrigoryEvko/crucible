@@ -38,14 +38,12 @@
 
 #include <foundation/reflect/Mix.h>
 #include <foundation/reflect/ReflectionList.h>
-#include <foundation/reflect/Refusal.h>
+#include <foundation/reflect/RefusalParts.h>
 #include <foundation/reflect/StableNumber.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 
 namespace foundation::reflect {
 
@@ -63,11 +61,11 @@ struct numbered_entry {
 // The family of a numbered id: the name that a refusal gives, the roster of
 // the family, a constant array of entries that gives the number of each
 // class or class template that it lists, and the bound of the numbers that
-// an annotation declares.  The roster keeps its numbers at or above the
-// bound, so a type of a caller never takes the number of a row.  A bound of
-// zero states no bound.
+// an annotation declares.  The name is a string literal.  The roster keeps
+// its numbers at or above the bound, so a type of a caller never takes the
+// number of a row.  A bound of zero states no bound.
 struct numbered_family {
-    std::string_view name{};
+    char const* name = "";
     numbered_entry const* roster = nullptr;
     std::size_t roster_size = 0;
     std::uint64_t annotation_bound = 0;
@@ -133,19 +131,14 @@ inline constexpr std::uint64_t value_word_v = static_cast<std::uint64_t>(Value);
 template <auto const& Object, std::meta::info Member>
 inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object.[:Member:]);
 
-// The text of a refusal of an entity: a type, or a function when the entity
-// is one.
-[[nodiscard]] consteval std::string refusal(std::meta::info entity, numbered_family family, std::string_view reason) {
-    std::string text{std::meta::is_function(entity)
-                         ? "foundation::reflect::diagnostic [Identity_Not_Numbered]: the function "
-                         : "foundation::reflect::diagnostic [Identity_Not_Numbered]: the type "};
-    text += std::meta::display_string_of(entity);
-    text += " of the family ";
-    text += family.name;
-    text += " ";
-    text += reason;
-    text += ".  Give it a stable_number of foundation/reflect/StableNumber.h, so its id survives a rename.";
-    return text;
+// Refuses an entity: a type, or a function when the entity is one.  The reason
+// is a string literal.
+[[noreturn]] consteval void refuse_entity(std::meta::info entity, numbered_family family, char const* reason) {
+    refuse_with_parts({"foundation::reflect::diagnostic [Identity_Not_Numbered]: the ",
+                       std::meta::is_function(entity) ? "function " : "type ", entity, " of the family ", family.name,
+                       " ", reason,
+                       ".  Give it a stable_number of foundation/reflect/StableNumber.h, so its id survives a rename."},
+                      entity);
 }
 
 // The number of a class, an enumeration or the template of a specialization:
@@ -158,14 +151,13 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
     }
     if (declared.count != 0) return declared.value;
     declared = declared_stable_number_of(type);
-    if (declared.count == 0) refuse_at_compile_time(refusal(type, family, "declares no number"), type);
+    if (declared.count == 0) refuse_entity(type, family, "declares no number");
     if (!is_valid_stable_number(declared)) {
-        refuse_at_compile_time(refusal(type, family, "declares a number of 2^63 or more, or two numbers"), type);
+        refuse_entity(type, family, "declares a number of 2^63 or more, or two numbers");
     }
     if (family.annotation_bound != 0 && declared.value >= family.annotation_bound) {
-        refuse_at_compile_time(
-            refusal(type, family, "declares a number in the block of the roster of the family, at or above its bound"),
-            type);
+        refuse_entity(type, family,
+                      "declares a number in the block of the roster of the family, at or above its bound");
     }
     return declared.value;
 }
@@ -180,7 +172,7 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
                            std::meta::extract<std::uint64_t>(std::meta::substitute(^^value_word_v, {argument})));
     }
     if (!std::meta::is_class_type(type)) {
-        refuse_at_compile_time(refusal(type, family, "is the type of a value argument that has no numbered id"), type);
+        refuse_entity(type, family, "is the type of a value argument that has no numbered id");
     }
     std::uint64_t id = combine_ids(value_tag, id_of(type, family));
     const std::meta::info object = std::meta::object_of(argument);
@@ -212,7 +204,7 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
     }
     if (const std::uint64_t code = fundamental_code(type); code != 0) return combine_ids(fundamental_tag, code);
     if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) {
-        refuse_at_compile_time(refusal(type, family, "is of a kind that has no numbered id"), type);
+        refuse_entity(type, family, "is of a kind that has no numbered id");
     }
     if (!std::meta::has_template_arguments(type)) return combine_ids(class_tag, declared_number(type, family));
     std::uint64_t id = combine_ids(specialization_tag, declared_number(type, family));
@@ -229,16 +221,13 @@ inline constexpr std::uint64_t member_word_v = static_cast<std::uint64_t>(Object
 [[nodiscard]] consteval std::uint64_t declared_function_number(std::meta::info function, numbered_family family) {
     const declared_stable_number declared = declared_stable_number_of(function);
     const bool is_in_the_block = family.annotation_bound != 0 && declared.value >= family.annotation_bound;
-    if (declared.count == 0) refuse_at_compile_time(refusal(function, family, "declares no number"), function);
+    if (declared.count == 0) refuse_entity(function, family, "declares no number");
     if (!is_valid_stable_number(declared)) {
-        refuse_at_compile_time(refusal(function, family, "declares a number of 2^63 or more, or two numbers"),
-                               function);
+        refuse_entity(function, family, "declares a number of 2^63 or more, or two numbers");
     }
     if (is_in_the_block) {
-        refuse_at_compile_time(
-            refusal(function, family,
-                    "declares a number in the block of the roster of the family, at or above its bound"),
-            function);
+        refuse_entity(function, family,
+                      "declares a number in the block of the roster of the family, at or above its bound");
     }
     return declared.value;
 }
@@ -259,7 +248,7 @@ consteval void put_value_words(std::meta::info argument, numbered_family family,
         return;
     }
     if (!std::meta::is_class_type(type)) {
-        refuse_at_compile_time(refusal(type, family, "is the type of a value argument that has no numbered id"), type);
+        refuse_entity(type, family, "is the type of a value argument that has no numbered id");
     }
     put_words(type, family, emit);
     const std::meta::info object = std::meta::object_of(argument);
@@ -297,7 +286,7 @@ consteval void put_words(std::meta::info type, numbered_family family, Emit& emi
         emit(fundamental_tag);
         emit(code);
     } else if (!std::meta::is_class_type(type) && !std::meta::is_enum_type(type)) {
-        refuse_at_compile_time(refusal(type, family, "is of a kind that has no numbered id"), type);
+        refuse_entity(type, family, "is of a kind that has no numbered id");
     } else if (!std::meta::has_template_arguments(type)) {
         emit(class_tag);
         emit(declared_number(type, family));
