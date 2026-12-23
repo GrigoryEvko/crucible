@@ -444,7 +444,7 @@ def judge_threads() -> list[str]:
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    """Run the named cases, or each case, and return 0 when no case has a problem and each name is a case."""
     torch.set_num_threads(1)
     judges: dict[str, Callable[[], list[str]]] = {name: lambda write=write: judge_write(write)
                                                   for name, write in WRITES.items()}
@@ -453,7 +453,9 @@ def main(names: list[str]) -> int:
         "unrecorded body": judge_unrecorded, "refused model": judge_refused, "training": judge_training,
         "teacher": judge_teacher, "attached model": judge_attached, "threads": judge_threads}
     chosen = {name: judge for name, judge in judges.items() if not names or name in names}
-    has_problem = False
+    has_problem = not chosen.keys() >= set(names)
+    if has_problem:
+        print(f"  FAIL: no case has the name {sorted(set(names) - chosen.keys())}", flush=True)
     for name, judge in chosen.items():
         for problem in dict.fromkeys(judge()):
             has_problem = True

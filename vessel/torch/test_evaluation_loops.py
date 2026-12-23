@@ -338,13 +338,15 @@ def judge_teacher() -> list[str]:
 
 
 def main(names: list[str]) -> int:
-    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    """Run the named cases, or each case, and return 0 when no case has a problem and each name is a case."""
     torch.set_num_threads(1)
     judges: dict[str, Callable[[], list[str]]] = {name: lambda case=case: judge_loop(case) for name, case in CASES.items()}
     judges |= {"wrapped model in a wrapped model": judge_wrapped_parts, "training": judge_training,
                "teacher": judge_teacher}
     chosen = {name: judge for name, judge in judges.items() if not names or name in names}
-    has_problem = False
+    has_problem = not chosen.keys() >= set(names)
+    if has_problem:
+        print(f"  FAIL: no case has the name {sorted(set(names) - chosen.keys())}", flush=True)
     for name, judge in chosen.items():
         for problem in dict.fromkeys(judge()):
             has_problem = True
