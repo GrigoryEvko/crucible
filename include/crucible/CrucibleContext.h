@@ -1097,8 +1097,8 @@ private:
     // mode follows it on that line.  The count of iterations and the list of
     // the external reads with its cursor share the next one, so the replay of
     // an op that reads no external touches no other line of this object.  The
-    // pool follows, and its three columns share the third line with the region
-    // of the guard.  The table and the lease of the guard are read only at a
+    // pool follows, and its three columns and the address of its first byte stand
+    // on the third line.  The table and the lease of the guard are read only at a
     // change of the region, and the count of divergences is cold.  The check
     // file of this header pins the size.
     ReplayEngine engine_;  // 56 bytes, offset 0
@@ -1128,9 +1128,9 @@ private:
     // The guard holds its lease there, and only the doors of activation, of a
     // switch and of a deactivation read the table.
     ::fixy::Ref<HeldRegions> table_;  // offset 96
-    // The three columns of the pool take bytes 40 to 87 of it, so they take
-    // bytes 144 to 191 of this object: one cache line.
-    PoolAllocator pool_;  // 96 bytes, offset 104
+    // The three columns of the pool take bytes 32 to 79 of it, so they take
+    // bytes 136 to 183 of this object: a part of one cache line.
+    PoolAllocator pool_;  // 88 bytes, offset 104
     // Guard of an activation
     //   region_ is the region that the context replays, and guard_ is the
     //   holder of its lease in the table, or none of the two while the context
@@ -1144,14 +1144,14 @@ private:
     //   the engine to the region of the lease.  Only an activation, a switch
     //   and the list of the external reads read the region, so it stands after
     //   the pool, past the line of the columns.
-    ConstRegionLink region_{};  // offset 200
-    HeldRegions::Holder guard_{};  // 16 bytes, offset 208
+    ConstRegionLink region_{};  // offset 192
+    HeldRegions::Holder guard_{};  // 16 bytes, offset 200
     // The count of divergences, with the type of the count of iterations.
-    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
+    ::fixy::WideMonotonic<1> diverged_count_ = ::fixy::mint_wide_monotonic<1>();  // offset 216
     // The count of the activations and switches whose pool the host refused
     // (refuse_storage_), with the type of the count of iterations.  It is
     // cold, as the count of divergences is.
-    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 232
+    ::fixy::WideMonotonic<1> storage_refusals_ = ::fixy::mint_wide_monotonic<1>();  // offset 224
     // The allocation capability that the constructor received.  The pool of
     // each activated region allocates only through it.  The tag is empty, so
     // it adds no storage.  It has no initializer, because the one
@@ -1358,20 +1358,24 @@ public:
     // result of body, or Unit for a body that gives void.  The views come
     // from the frame door with_mut_windows of the bytes of the pool
     // (foundation/AlignedBytes.h), so each lives for the call of body alone.
-    // The block of the pool moves into the frame and comes back after body, so
-    // body reads the inputs through input_view, whose Views stay valid, and
-    // the pool lends no block to a second call: with_output_views in body
-    // gives OutsidePool for an output that holds an element.  The pool is lent
-    // for the time of body, so a deactivation, an activation or a switch of
-    // region through a second name of the context ends the process
-    // (PoolAllocator, the lent pool).
+    // The pair of the pool lends its storage in place (with_storage_mut of
+    // foundation/core/Paired.h), so body reads the inputs through input_view, whose
+    // Views stay valid.
+    //
+    // body opens no second frame of the outputs.  The gates of the frame doors
+    // refuse a capture of this scope, and the quarantine plugin refuses a scope and
+    // a context that an object of static or thread storage reaches.  The pool is
+    // also lent for the time of body, so a deactivation, an activation or a switch
+    // of region through a second name of the context ends the process (PoolAllocator,
+    // the lent pool).
+    //
     // The window of each output comes from the plan of the active region.
     // An external output gives ExternalOutput, an output with no slot
     // NoSlot, more outputs than max_block_windows TooManyOutputs, and a
     // window that the frame door refuses the refusal of the same name: the
     // windows of the outputs of one op must not overlap.  Complexity:
-    // O(outputs) for the windows, O(outputs^2) for the check of overlap, and
-    // the cost of body.
+    // O(outputs) for outputs in a rising order of their offsets, O(outputs^2) for
+    // each other order, and the cost of body.
     template <class T, class Body>
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && ::fixy::BitValid<T>
     [[nodiscard]] auto with_output_views(Body&& body) & {
@@ -1379,25 +1383,10 @@ public:
         auto lend_windows = [&context, &body](CrucibleContext::OutputWindows windows) noexcept {
             PoolAllocator& pool = context.pool_;
             [[maybe_unused]] auto const lend = pool.lends_.lend();
-            // The pair of the pool gives its block for the time of the call and
-            // keeps the columns.  The block of either alignment moves into the
-            // frame door, and the arm gives it back after body.  A pool with no
-            // block lends its windows as a block of no byte, through the door of
-            // an Option of a block.
-            auto written = pool.slots_.with_owner_out([&windows, &body](PoolBlock held) noexcept {
-                auto const lend_block = [&windows, &body](auto block) noexcept {
-                    auto [answer, given] =
-                        ::foundation::with_mut_windows<T>(std::move(block), windows, static_cast<Body&&>(body));
-                    return ::fixy::Record{std::move(answer), PoolBlock{std::move(given)}};
-                };
-                auto const lend_no_block = [&windows, &body]() noexcept {
-                    using NoBlock = ::fixy::Option<::foundation::AlignedBytes<PoolAllocator::ALIGNMENT>>;
-                    auto [answer, given] =
-                        ::foundation::with_mut_windows<T>(NoBlock{::fixy::none}, windows, static_cast<Body&&>(body));
-                    return ::fixy::Record{std::move(answer), PoolBlock{}};
-                };
-                CRUCIBLE_LET_ELSE(bytes, held.take_bytes(), lend_no_block());
-                return std::move(bytes).match(lend_block, lend_block);
+            // A pool with no block lends no byte, so each window that holds an
+            // element ends past it.
+            auto written = pool.slots_.with_storage_mut([&windows, &body](auto bytes) noexcept {
+                return ::foundation::with_mut_windows<T>(std::move(bytes), windows, static_cast<Body&&>(body));
             });
             return std::move(written).map_err([](::foundation::WindowRefusal refusal) noexcept {
                 return CrucibleContext::output_refusal_of_(refusal);

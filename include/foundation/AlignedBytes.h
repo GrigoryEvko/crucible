@@ -485,18 +485,23 @@ public:
     // The least alignment of the first byte of each block of the type.
     [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
 
-    // The bytes of the block for a read, or no byte for no block.  A door writes
-    // them through frame_run_ alone.  Complexity: O(1).
+    // The View of the bytes, or of no byte for no block, as for an AlignedBytes: a
+    // holder that is not const writes through it.  Complexity: O(1).
+    [[nodiscard]] core::View<std::uint8_t> view() & noexcept {
+        return core::View<std::uint8_t>{run_key_(), state_.storage, state_.bytes};
+    }
     [[nodiscard]] core::View<std::uint8_t const> view() const& noexcept {
         return core::View<std::uint8_t const>{run_key_(), state_.storage, state_.bytes};
     }
+    void
+    view() && = delete("a view of a temporary AnyAlignedBytes points into a block that the full expression gives back");
     void view() const&& =
         delete("a view of a temporary AnyAlignedBytes points into a block that the full expression gives back");
 
     // The run of the bytes for a frame door of the base, as for an AlignedBytes.
     [[nodiscard]] friend core::View<std::uint8_t> frame_run_(core::detail::FrameKey const& /*key*/,
                                                              AnyAlignedBytes& block) noexcept {
-        return core::View<std::uint8_t>{run_key_(), block.state_.storage, block.state_.bytes};
+        return block.view();
     }
 };
 

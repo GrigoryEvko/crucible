@@ -5472,16 +5472,12 @@ crucible_neg_compile_test(neg_crucible_context_of_static_storage
   "g_context, an object of static or thread storage duration that reaches the arena")
 
 # A body of with_output_views opens no second frame of the outputs: the frame
-# door of the windows refuses a capture of the scope.  The refusal reaches the
-# arms of the match of the block of either alignment, which then build and
-# match no block, and the frame of the pair of the pool, which gets no block back.
+# door of the pair of the pool refuses a capture of the scope, and the step of the
+# windows of the outputs then has no answer to give.
 crucible_neg_compile_test(neg_crucible_context_nested_output_views
-  "no matching function for call to .with_mut_windows<float>\\("
-  "no matching function for call to .crucible::PoolBlock::PoolBlock\\("
-  "no matching function for call to .foundation::core::Paired<crucible::PoolBlock, crucible::PoolSlots>::with_owner_out\\("
+  "no matching function for call to .foundation::core::Paired<foundation::AnyAlignedBytes<256>, crucible::PoolSlots>::with_storage_mut\\("
   "no matching function for call to .foundation::core::Result<foundation::core::FixedList<foundation::ByteWindow, 8>, crucible::OutputRefusal>::and_then\\("
-  "no matching function for call to .foundation::core::OneOf<foundation::AlignedBytes<2097152, foundation::core::Alloc>, foundation::AlignedBytes<256, foundation::core::Alloc> >::"
-  "StoresNoBorrowOutside")
+  "required for the satisfaction of .StoresNoBorrowOutside<Body>.")
 
 # A caller registers the address of an external slot only through the door
 # that reads the plan of the active region, and it reads the result.
