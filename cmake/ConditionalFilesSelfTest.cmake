@@ -13,6 +13,7 @@
 # commit does all three.  This must hold for a header, which no command of the
 # build names, and for a source, which is an input of its compile.  A move can
 # also go to a commit with no scan and no module, and the build must go on.
+# A second configure with no change must write no file and no link again.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake")
 
@@ -89,14 +90,54 @@ function(expect_build label expected)
   endif()
 endfunction()
 
-execute_process(
-  COMMAND "${CMAKE_COMMAND}" -S "${WORK}/project" -B "${WORK}/build" -G Ninja "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}"
-  RESULT_VARIABLE code
-  OUTPUT_VARIABLE output
-  ERROR_VARIABLE output)
-if(NOT code EQUAL 0)
+# Set OUT_VAR to the inode and the modification time of each file that the
+# module makes in the build directory.  Ninja compares the modification time.
+# The line of the link gives the link and not its target.
+function(read_made_files out_var)
+  execute_process(
+    COMMAND stat -c "%n %i %y" probe.root probe.cmake probe.files.txt probe.txt
+    WORKING_DIRECTORY "${WORK}/build"
+    RESULT_VARIABLE code
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE output)
+  if(NOT code EQUAL 0)
+    message(FATAL_ERROR "ConditionalFilesSelfTest: the state of the made files cannot be read:\n${output}")
+  endif()
+  set(${out_var} "${output}" PARENT_SCOPE)
+endfunction()
+
+# Configure the scratch project, and set OUT_VAR to the output when that fails.
+function(configure_project out_var)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -S "${WORK}/project" -B "${WORK}/build" -G Ninja "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}"
+    RESULT_VARIABLE code
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE output)
+  if(code EQUAL 0)
+    set(output "")
+  endif()
+  set(${out_var} "${output}" PARENT_SCOPE)
+endfunction()
+
+configure_project(output)
+if(NOT output STREQUAL "")
   string(APPEND failures "\n  the configure of the scratch project fails:\n${output}")
 else()
+  # A second configure with no change writes none of the files again.
+  read_made_files(made)
+  configure_project(output)
+  read_made_files(made_again)
+  if(NOT output STREQUAL "" OR NOT made STREQUAL made_again)
+    string(APPEND failures "\n  a second configure with no change: ${output}\n${made}became\n${made_again}")
+  endif()
+  # A link to a different root gets the right root again.
+  file(CREATE_LINK "${WORK}" "${WORK}/build/probe.root" SYMBOLIC)
+  configure_project(output)
+  file(READ_SYMLINK "${WORK}/build/probe.root" root)
+  if(NOT output STREQUAL "" OR NOT root STREQUAL "${WORK}/project")
+    string(APPEND failures "\n  a link to a different root: ${output}\nthe link names ${root}")
+  endif()
+  file(WRITE "${WORK}/build/configures.txt" "arm.h\n")
   expect_build("the first build" "arm.h\n")
   file(WRITE "${WORK}/project/plain.h" "#pragma once\nint a;\n")
   expect_build("an edit with no conditional" "arm.h\n")
