@@ -490,12 +490,11 @@ public:
         return own.cached_head_.get() > own.own_tail_.get() || items_after_head_load_(own) != 0;
     }
 
-    // The batch push of the one producer that the proof names.  The bulk
-    // copies go through the run doors of the cells
-    // (foundation/core/RingCells.h), which copy with memcpy rather than a
-    // std::simd store loop.  The compiler lowers a bounded contiguous memcpy
-    // to the widest store the target ISA offers, so the explicit vector form
-    // buys nothing and adds a header dependency.  The push reads the tail
+    // The batch push of the one producer that the proof names.  The copies go
+    // through the run doors of the cells (foundation/core/RingCells.h): word by word
+    // in line for at most two lines of items, and with memcpy for more.  The compiler
+    // lowers a memcpy to the widest store that the target ISA offers, so an explicit
+    // vector form buys nothing and adds a header dependency.  The push reads the tail
     // again only when the cached tail leaves less room than the batch asks,
     // so it takes the same count as a read of the tail at that point (the
     // caches).  The batch is visible to the consumer at the one release

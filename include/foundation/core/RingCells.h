@@ -22,7 +22,11 @@
 // step.  Each access is one door of this header, so a model check of the
 // family can record each access of a cell and report two accesses that no
 // edge of the protocol orders.  In each build of the product a door is the
-// plain load, the plain store or the memcpy of the access.
+// plain load, the plain store or the copy of the access.
+//
+// A store of a run of at most two lines copies word by word in line (copy_short of
+// foundation/core/MemoryRuns.h).  A call of memcpy costs a push of some items more
+// than its stores, and it forces the position of the push out of its registers.
 //
 // A run holds at most Capacity items, because a run of more items would
 // write a cell two times.  The run doors end the process for a longer run,
@@ -47,6 +51,7 @@
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 
@@ -120,6 +125,10 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
                   "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named member "
                   "of the element");
 
+    // The most items of a run that a store copies in line: two lines of items, and
+    // no such run for a value of more than two lines.
+    static constexpr std::size_t short_run_ = 128 / sizeof(T) < Capacity ? 128 / sizeof(T) : Capacity;
+
     // The count of the cells from first to the end of the cells.
     [[nodiscard]] static constexpr std::size_t room_to_end_(Index<Capacity> first) noexcept {
         return Capacity - first.raw();
@@ -144,6 +153,13 @@ public:
         std::size_t const head = room < count ? room : count;
         std::size_t const tail = count - head;
         T const* const source = first_of_(detail::BaseLayerRead{}, items);
+        if constexpr (short_run_ != 0) {
+            if (tail == 0 && head <= short_run_) {
+                ::foundation::os::copy_short<short_run_, ::foundation::os::RunRelation::apart>(&cells_[first.raw()],
+                                                                                               source, head);
+                return;
+            }
+        }
         __builtin_memcpy(&cells_[first.raw()], source, head * sizeof(T));
         if (tail > 0) [[unlikely]] {
             __builtin_memcpy(&cells_[0], source + head, tail * sizeof(T));
