@@ -93,9 +93,16 @@
 //     gets no context.  A body reaches no context that can take a gate
 //     (ReachesNoGateContext), so the next gate in a body reads the held
 //     context and its level.  What stays open: a body that names a context
-//     of static storage duration, such as the context of a test file, takes
-//     a gate with no level.  Code that ships has no such context, because
-//     the rule owners refuses a door of a context outside the entry points.
+//     of static storage duration, such as the context of a test file, or that
+//     mints a context of its own, takes a gate with no level.  A second take
+//     of the gate that the thread holds then never ends, because no door
+//     compares the holder with the caller: the compare would add about a
+//     third to an uncontended pair.  foundation/Locked.h has that compare.
+//     Code that ships mints a context that can take a gate only through
+//     foundation::effects::host::InitOwner and BackgroundOwner.  The rule
+//     owners refuses a use of the two doors outside the entry points that
+//     utils/ledgers/owners.txt admits.  None of these entry points runs in
+//     the body of a gate, and a body of a gate calls none of them.
 
 #include <fixy/os/Futex.h>
 #include <fixy/os/SpinBudget.h>
