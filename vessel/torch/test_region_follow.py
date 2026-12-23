@@ -182,6 +182,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # A caller starts this file by its path, so the vessel directory is not always
@@ -190,6 +191,9 @@ VESSEL_DIRECTORY = Path(__file__).resolve().parent
 
 # The most seconds of a child.
 CHILD_SECONDS = 600
+# The children that run at one time, each with one thread for its ops.  The
+# test has this count as its PROCESSORS in test/CMakeLists.txt.
+CHILDREN_AT_ONCE = 8
 
 PRELUDE = """
 import sys
@@ -1717,10 +1721,11 @@ def run_child(code: str) -> subprocess.CompletedProcess[str] | None:
 
 
 def main() -> int:
-    """Run each case and report."""
+    """Run each case and report, in the order of the cases."""
     problems: list[str] = []
-    for name, (code, markers) in CASES.items():
-        child = run_child(code)
+    with ThreadPoolExecutor(CHILDREN_AT_ONCE) as runners:
+        children = list(runners.map(run_child, (code for code, _ in CASES.values())))
+    for (name, (_, markers)), child in zip(CASES.items(), children, strict=True):
         if child is None:
             problems.append(f"{name}: the child did not end in {CHILD_SECONDS} s")
             continue

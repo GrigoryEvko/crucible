@@ -6194,6 +6194,8 @@ if(NOT "${TORCH_DIR}" STREQUAL "")
       set_tests_properties(vessel_${_vessel_stem} PROPERTIES DISABLED TRUE)
     endif()
   endforeach()
+  # The count is CHILDREN_AT_ONCE of the test, which runs each case in a child.
+  set_tests_properties(vessel_test_region_follow PROPERTIES PROCESSORS 8)
   if(_vessel_blocker)
     message(STATUS "vessel tests: ${_vessel_blocker}, so each vessel test is registered as disabled")
   endif()
