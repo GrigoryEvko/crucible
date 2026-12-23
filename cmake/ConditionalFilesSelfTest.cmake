@@ -7,9 +7,11 @@
 # file must configure the project again in the next build, and the file must
 # then be in the result.  An edit that adds no conditional must configure
 # nothing, and a build with no edit must do no work.  The project finds its
-# files with a glob, as test/layer/CMakeLists.txt does.  A file that comes,
-# that goes or that gets a different name must configure the project again, and
-# the build must go on.  A move to a different commit does all three.
+# files with a glob, as test/layer/CMakeLists.txt does, and it compiles each
+# source.  A file that comes, that goes or that gets a different name must
+# configure the project again, and the build must go on.  A move to a different
+# commit does all three.  This must hold for a header, which no command of the
+# build names, and for a source, which is an input of its compile.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake")
 
@@ -49,7 +51,14 @@ file(WRITE "${WORK}/project/CMakeLists.txt"
   "project(conditional_files_probe NONE)\n"
   "include(\"${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake\")\n"
   "file(GLOB headers CONFIGURE_DEPENDS RELATIVE \"\${CMAKE_CURRENT_SOURCE_DIR}\" \"\${CMAKE_CURRENT_SOURCE_DIR}/*.h\")\n"
-  "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected \${headers})\n"
+  "file(GLOB sources CONFIGURE_DEPENDS RELATIVE \"\${CMAKE_CURRENT_SOURCE_DIR}\" \"\${CMAKE_CURRENT_SOURCE_DIR}/*.cpp\")\n"
+  "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected \${headers} \${sources})\n"
+  "foreach(source IN LISTS sources)\n"
+  "  add_custom_command(OUTPUT \"\${source}.o\" COMMAND \"\${CMAKE_COMMAND}\" -E touch \"\${source}.o\"\n"
+  "    DEPENDS \"\${CMAKE_CURRENT_SOURCE_DIR}/\${source}\" VERBATIM)\n"
+  "  list(APPEND objects \"\${source}.o\")\n"
+  "endforeach()\n"
+  "add_custom_target(objects ALL DEPENDS \${objects})\n"
   "file(APPEND \"\${CMAKE_CURRENT_BINARY_DIR}/configures.txt\" \"\${selected}\\n\")\n")
 
 # Build the scratch project, and record a failure when the build fails, when it
@@ -108,6 +117,22 @@ else()
   expect_build("a file with a conditional that goes" "${configures}")
   file(WRITE "${WORK}/project/plain.h" "#pragma once\n#ifdef NDEBUG\nint c;\n#endif\n")
   expect_build("an edit that changes no result" "${configures}")
+  # A source is also an input of its compile, so the graph of the build names it.
+  file(WRITE "${WORK}/project/unit.cpp" "#if 1\n#endif\n")
+  string(APPEND configures "plain.h;unit.cpp\n")
+  expect_build("a new source with a conditional" "${configures}")
+  file(RENAME "${WORK}/project/unit.cpp" "${WORK}/project/other_unit.cpp")
+  string(APPEND configures "plain.h;other_unit.cpp\n")
+  expect_build("a source that gets a different name" "${configures}")
+  file(WRITE "${WORK}/project/other_unit.cpp" "int unit;\n")
+  string(APPEND configures "plain.h\n")
+  expect_build("an edit that removes the conditional of a source" "${configures}")
+  file(WRITE "${WORK}/project/other_unit.cpp" "#if 1\n#endif\n")
+  string(APPEND configures "plain.h;other_unit.cpp\n")
+  expect_build("an edit that adds a conditional to a source" "${configures}")
+  file(REMOVE "${WORK}/project/other_unit.cpp")
+  string(APPEND configures "plain.h\n")
+  expect_build("a source that goes" "${configures}")
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

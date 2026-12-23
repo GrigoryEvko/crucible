@@ -21,10 +21,14 @@
 #
 # The command names the files in a dependency file and not as its inputs.  A
 # file can go away, for example in a move to a different commit.  Ninja stops
-# with an error when an input of a command is not there.  A file of a
-# dependency file that is not there makes the command run again, and the
-# command skips it.  The caller finds its files with a glob of
+# with an error when an input of a command is not there.  A file that only a
+# dependency file names makes the command run again when it is not there, and
+# the command skips it.  The caller finds its files with a glob of
 # CONFIGURE_DEPENDS, which then configures the build with the new list.
+# A source is also an input of its compile, and Ninja then stops with the same
+# error.  So the dependency file names each file through TARGET.root, a link to
+# ROOT in the build directory.  No command has such a path as an input.  Ninja
+# follows the link, so it sees each edit of the file.
 #
 # The command runs this file as a script:
 #   cmake -DROOT=<directory> -DFILES=<file> -DRESULT=<file> -DDEPFILE=<file> -P cmake/ConditionalFiles.cmake
@@ -64,13 +68,14 @@ function(crucible_write_conditional_files root result out_var)
   set(${out_var} "${selected}" PARENT_SCOPE)
 endfunction()
 
-# Write the dependency file DEPFILE of RESULT: each file of ARGN under ROOT that
-# is there, and FILES, the list of the files.  Complexity: linear in the files.
-function(crucible_write_conditional_depfile root files result depfile)
-  set(text "${result}:\n${files}")
+# Write the dependency file DEPFILE of RESULT: each file of ARGN that is there,
+# by its path through LINK, the link to the root of the files.  Complexity:
+# linear in the files.
+function(crucible_write_conditional_depfile link result depfile)
+  set(text "${result}:")
   foreach(path IN LISTS ARGN)
-    if(EXISTS "${root}/${path}")
-      string(APPEND text "\n${root}/${path}")
+    if(EXISTS "${link}/${path}")
+      string(APPEND text "\n${link}/${path}")
     endif()
   endforeach()
   string(REPLACE "$" "$$" text "${text}")
@@ -83,10 +88,12 @@ endfunction()
 # Set OUT_VAR to the paths of ARGN whose file under ROOT has a conditional, and
 # configure the build again when an edit changes that result.  TARGET names the
 # target that holds the command, and the current binary directory gets the
-# files TARGET.files.txt and TARGET.txt.
+# files TARGET.files.txt and TARGET.txt and the link TARGET.root.
 function(crucible_conditional_files target root out_var)
   set(files "${CMAKE_CURRENT_BINARY_DIR}/${target}.files.txt")
   set(result "${CMAKE_CURRENT_BINARY_DIR}/${target}.txt")
+  set(link "${CMAKE_CURRENT_BINARY_DIR}/${target}.root")
+  file(CREATE_LINK "${root}" "${link}" SYMBOLIC)
   set(text "")
   foreach(path IN LISTS ARGN)
     string(APPEND text "${path}\n")
@@ -95,7 +102,7 @@ function(crucible_conditional_files target root out_var)
   crucible_write_conditional_files("${root}" "${result}" selected ${ARGN})
   add_custom_command(
     OUTPUT "${result}"
-    COMMAND "${CMAKE_COMMAND}" "-DROOT=${root}" "-DFILES=${files}" "-DRESULT=${result}" "-DDEPFILE=${result}.d"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${link}" "-DFILES=${files}" "-DRESULT=${result}" "-DDEPFILE=${result}.d"
             -P "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
     DEPENDS "${files}" "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
     DEPFILE "${result}.d"
@@ -115,5 +122,5 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
   endforeach()
   file(STRINGS "${FILES}" paths ENCODING UTF-8)
   crucible_write_conditional_files("${ROOT}" "${RESULT}" selected ${paths})
-  crucible_write_conditional_depfile("${ROOT}" "${FILES}" "${RESULT}" "${DEPFILE}" ${paths})
+  crucible_write_conditional_depfile("${ROOT}" "${RESULT}" "${DEPFILE}" ${paths})
 endif()
