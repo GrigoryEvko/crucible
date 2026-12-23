@@ -1188,6 +1188,13 @@ PROBES: tuple[Probe, ...] = (
         ),
     ),
     Probe(
+        "local_box_round_trip",
+        "a mint of a LocalBox from a source of 64 bytes, a read and the end of the box are the raw pop from the bin of "
+        "the place, one copy into the storage, the load and the raw push into the bin of the thread.  The end reads no "
+        "owner entry and tests no window.  A miss of a bin calls the refill or the flush of the heap",
+        calls=("foundation::alloc::HeapFront::refill_", "foundation::alloc::HeapFront::flush_"),
+    ),
+    Probe(
         "heap_scope_pairs",
         "a loop of pairs in the body of a heap scope is the loop of the fast paths of the heap state of the thread, "
         "with no instruction of the scope or the brand: the scope reads the cell one time and calls the cold claim "

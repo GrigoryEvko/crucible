@@ -1403,6 +1403,15 @@ struct CopiedPayload final {
     return box->words.at(fixy::index<7>());
 }
 
+// The same round trip in the place of an open scope.  The take reads the bin of the
+// place, and the end pushes the block with no test of the window and no read of the
+// owner entry.
+[[gnu::used]] std::uint64_t local_box_round_trip(foundation::heap::HeapPlace<ShapeRunBrand> const& place,
+                                                 CopiedPayload const& source) noexcept {
+    foundation::heap::LocalBox<CopiedPayload, ShapeRunBrand> const box = fixy::mint_box<CopiedPayload>(place, source);
+    return box->words.at(fixy::index<7>());
+}
+
 // A loop of pairs in the body of a scope of the heap of the thread: the read
 // of the cell, one compare with the sentinel and its branch to the cold
 // claim, then the two fast paths for each pair, with the heap in a register,
@@ -3454,6 +3463,43 @@ struct RawCopied final {
     std::memcpy(object, &source, sizeof(RawCopied));
     std::uint64_t const word = object->words[7];
     push_block<4, sizeof(RawCopied), alignof(RawCopied)>(block);
+    return word;
+}
+
+// The refill and the flush of a bin at a front, with the arguments that the heap gives
+// them.
+[[nodiscard, gnu::noipa, gnu::cold]] std::uint64_t refill_front(RawFront& front, std::uint8_t size_class) noexcept {
+    return front.bins[size_class].head;
+}
+[[gnu::noipa, gnu::cold]] void flush_front(RawFront& front, std::uint8_t size_class, std::uint64_t block,
+                                           std::uint8_t kind) noexcept {
+    front.bins[size_class].head = block + kind;
+}
+
+// The raw round trip in a scope: the pop from the bin at the front that the caller
+// holds, and the push into the bin at the front of the thread, with one compare each.
+[[gnu::used]] std::uint64_t local_box_round_trip_raw(RawFront* const& place, RawCopied const& source) noexcept {
+    RawBinStack& from = place->bins[4];
+    std::uint64_t const taken = from.head;
+    std::uint64_t block = 0;
+    if (taken >= from.empty_end) [[unlikely]] {
+        block = refill_front(*place, 4);
+    } else {
+        from.head = taken + 8;
+        block = *__builtin_bit_cast(std::uint64_t*, taken & ~std::uint64_t{1});
+    }
+    auto* const object = __builtin_bit_cast(RawCopied*, block);
+    *object = source;
+    std::uint64_t const word = object->words[7];
+    RawFront& own = *__builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_);
+    RawBinStack& into = own.bins[4];
+    std::uint64_t const head = into.head;
+    if (head <= into.full_limit) [[unlikely]] {
+        flush_front(own, 4, block, 0);
+        return word;
+    }
+    into.head = head - 8;
+    *__builtin_bit_cast(std::uint64_t*, (head & ~std::uint64_t{1}) - 8) = block;
     return word;
 }
 
