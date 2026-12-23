@@ -8,7 +8,7 @@
 // predicates, and only a gate that weakens a refinement includes it.
 
 #include <foundation/Platform.h>
-#include <foundation/reflect/Refusal.h>
+#include <foundation/reflect/RefusalParts.h>
 
 #include <bit>
 #include <concepts>
@@ -237,11 +237,11 @@ using predicate_t = std::remove_cv_t<decltype(Pred)>;
 consteval void require_at_home(std::meta::info declaration, std::meta::info home) {
     const char* const declared_in = std::meta::source_location_of(declaration).file_name();
     if (__builtin_strcmp(declared_in, std::meta::source_location_of(home).file_name()) == 0) return;
-    ::foundation::reflect::refuse_at_compile_time(
-        std::string{"fixy::refined: a predicate is specialized outside the file of its class, while the mint and the "
-                    "implication relation read only its name.  Declare a predicate of your own, and specialize no "
-                    "predicate.  The specialized declaration is "}
-            + std::meta::display_string_of(declaration) + " in " + declared_in,
+    ::foundation::reflect::refuse_with_parts(
+        {"fixy::refined: a predicate is specialized outside the file of its class, while the mint and the "
+         "implication relation read only its name.  Declare a predicate of your own, and specialize no "
+         "predicate.  The specialized declaration is ",
+         declaration, " in ", declared_in},
         declaration);
 }
 
