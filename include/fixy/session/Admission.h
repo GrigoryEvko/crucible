@@ -992,8 +992,7 @@ template <typename Ctx, typename Choice, std::size_t I, typename LoopCtx, typena
 concept RecoverAdmitted =
     ::foundation::reflect::IsInstanceOf<Choice, ^^Offer> && (I < Choice::branch_count)
     && !::fixy::session::transition::wire_word_of(protocol_registry, ^^Choice, I).is_wired && perm_set_is_empty(^^PS)
-    && RewindableTo<std::tuple_element_t<I, typename Choice::branches_tuple>, LoopCtx, LoopCtx>
-    && CtxAdmitsProtocolRow<Ctx, std::tuple_element_t<I, typename Choice::branches_tuple>>;
+    && RewindableTo<branch_at_t<Choice, I>, LoopCtx, LoopCtx> && CtxAdmitsProtocolRow<Ctx, branch_at_t<Choice, I>>;
 
 [[nodiscard]] consteval bool recover_admits(std::meta::info ctx, std::meta::info choice, std::size_t index,
                                             std::meta::info loop_ctx, std::meta::info perm_set) {

@@ -85,7 +85,8 @@ using OfferS = s::Offer<s::Sender<Alice>, s::Recv<Msg, s::End>>;
 using SelectS = s::Select<s::Sender<Alice>, s::Send<Msg, s::End>>;
 static_assert(std::is_same_v<s::dual_of_t<OfferS>, SelectS> && std::is_same_v<s::dual_of_t<SelectS>, OfferS>);
 static_assert(s::is_dual_v<OfferS, SelectS> && s::is_dual_v<SelectS, OfferS>);
-static_assert(SelectS::branch_count == 1 && std::is_same_v<SelectS::branches_tuple, std::tuple<s::Send<Msg, s::End>>>,
+static_assert(SelectS::branch_count == 1 && std::is_same_v<s::branch_at_t<SelectS, 0>, s::Send<Msg, s::End>>
+                  && std::is_same_v<SelectS::branches, ::foundation::reflect::Pack<s::Send<Msg, s::End>>>,
               "the note is not a branch");
 static_assert(!s::is_dual_v<OfferS, s::Select<s::Send<Msg, s::End>>>
                   && !s::is_dual_v<s::Select<s::Send<Msg, s::End>>, OfferS>,

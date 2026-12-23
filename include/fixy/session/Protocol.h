@@ -57,11 +57,11 @@
 #include <foundation/core/BuildText.h>
 #include <foundation/core/Text.h>
 #include <foundation/reflect/ConstevalText.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -87,7 +87,7 @@ struct Recv {
 template <typename... Branches>
 struct Select {
     static constexpr std::size_t branch_count = sizeof...(Branches);
-    using branches_tuple = std::tuple<Branches...>;
+    using branches = ::foundation::reflect::Pack<Branches...>;
 };
 
 // Names the role that signals a choice, as the first template argument
@@ -115,25 +115,30 @@ struct AnonymousPeer {};
 template <typename... Branches>
 struct Offer {
     static constexpr std::size_t branch_count = sizeof...(Branches);
-    using branches_tuple = std::tuple<Branches...>;
+    using branches = ::foundation::reflect::Pack<Branches...>;
     using sender = AnonymousPeer;
 };
 
-// `branch_count` and `branches_tuple` count the real branches only.
+// `branch_count` and `branches` count the real branches only.
 template <typename Role, typename... Branches>
 struct Offer<Sender<Role>, Branches...> {
     static constexpr std::size_t branch_count = sizeof...(Branches);
-    using branches_tuple = std::tuple<Branches...>;
+    using branches = ::foundation::reflect::Pack<Branches...>;
     using sender = Role;
 };
 
-// A Select with a note.  `branch_count` and `branches_tuple` count the
-// real branches only.
+// A Select with a note.  `branch_count` and `branches` count the real
+// branches only.
 template <typename Role, typename... Branches>
 struct Select<Sender<Role>, Branches...> {
     static constexpr std::size_t branch_count = sizeof...(Branches);
-    using branches_tuple = std::tuple<Branches...>;
+    using branches = ::foundation::reflect::Pack<Branches...>;
 };
+
+// The branch at a place of a Select or an Offer.  A note is no branch, so it
+// takes no place.
+template <typename Choice, std::size_t Place>
+using branch_at_t = ::foundation::reflect::pack_at_t<Place, typename Choice::branches>;
 
 template <typename OfferType>
 using offer_sender = std::type_identity<typename OfferType::sender>;
@@ -471,7 +476,7 @@ inline constexpr ::foundation::core::TextView specialized_prefix =
 // protocol and retired_number of a wrapper that retires a label number (a
 // Retired), which also derives from the protocol that it wraps, name and protocol of
 // a named state, which also derives from its protocol, and branch_count,
-// branches_tuple and the sender of an input choice (an Offer) of a choice.
+// branches and the sender of an input choice (an Offer) of a choice.
 // A terminal and a back node with no name hold no member.  The
 // children are each node that a handle can step to: the next step, each
 // branch of a choice (the crash branches among them), the body of a loop,
@@ -525,7 +530,8 @@ consteval void session_node_members(std::meta::info type, ::fixy::session::trans
         tr::push(result.bases, view.next);
     } else if (kind == tr::shape_kind::choice) {
         tr::push(result.claims, member_claim{"branch_count", std::meta::reflect_constant(view.branches.size())});
-        tr::push(result.claims, member_claim{"branches_tuple", std::meta::substitute(^^std::tuple, view.branches)});
+        tr::push(result.claims,
+                 member_claim{"branches", std::meta::substitute(^^::foundation::reflect::Pack, view.branches)});
         if (view.entry.direction == tr::polarity::input) {
             const std::meta::info sender = view.note_role == std::meta::info{} ? ^^AnonymousPeer : view.note_role;
             tr::push(result.claims, member_claim{"sender", sender});

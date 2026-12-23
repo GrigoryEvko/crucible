@@ -2923,7 +2923,7 @@ public:
 
     // Read from the protocol, as the Offer handle does, so that a note in
     // the pack, such as a Sender, never counts as a branch.
-    using branches = typename protocol::branches_tuple;
+    using branches = typename protocol::branches;
 
     static constexpr std::size_t branch_count = protocol::branch_count;
 
@@ -3052,7 +3052,7 @@ public:
     // branch.  Deriving both the count and the branch list from
     // `protocol` leaves exactly one place that decides what a branch
     // is, and that place is the combinator that owns the annotation.
-    using branches = typename protocol::branches_tuple;
+    using branches = typename protocol::branches;
 
     static constexpr std::size_t branch_count = protocol::branch_count;
 
@@ -3254,7 +3254,7 @@ template <typename Choice, std::size_t I, typename Resource, typename LoopCtx, A
 constexpr auto
 HandleFactory::enter_(Resource r, HoldSlots<PS> slots,
                       detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>) {
-    using Branch = std::tuple_element_t<I, typename Choice::branches_tuple>;
+    using Branch = branch_at_t<Choice, I>;
     if constexpr (is_keyed_choice_v<Choice> && detail::wire_words_v<Choice>[I].is_wired) {
         using Message = typename Branch::message_type;
         if constexpr (is_select_v<Choice>) {

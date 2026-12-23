@@ -163,7 +163,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -1135,7 +1134,7 @@ public:
                                                Transport transport) {
         ::foundation::linear::lend_kept(transport);
         using P = typename Handle::protocol;
-        using Branch = std::tuple_element_t<I, typename P::branches_tuple>;
+        using Branch = branch_at_t<P, I>;
         // The label of a keyed branch goes to the role that the branch names,
         // and a positional label goes to the channel peer.
         using Receiver = typename decltype([] {
@@ -1292,7 +1291,7 @@ private:
                 using Head = typename decltype(branch_handle)::protocol;
                 constexpr bool is_inside_message = [] {
                     if constexpr (is_keyed_choice_v<P>) {
-                        return keyed_step_has_value_v<std::tuple_element_t<I, typename P::branches_tuple>>;
+                        return keyed_step_has_value_v<branch_at_t<P, I>>;
                     } else if constexpr (is_recv_v<Head>) {
                         return !is_crash_payload_v<typename Head::message_type>;
                     } else {

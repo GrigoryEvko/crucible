@@ -247,21 +247,6 @@ concept DecodesImage = recording::HasLeafImage<T> || ::foundation::core::Decodab
     return std::meta::has_template_arguments(bare) && std::meta::template_of(bare) == ^^SessionHandle;
 }
 
-// The box of one type, which a deduction gives back.
-template <typename T>
-struct type_box {
-    using type = T;
-};
-
-// The branch at place I of a list of branches, by the pack index of its
-// arguments.  Only the type of a call is read.
-template <std::size_t I, template <typename...> class List, typename... Branches>
-consteval type_box<Branches... [I]> branch_box_(List<Branches...> const* /*list*/) noexcept { return {}; }
-
-// The branch at place I of a choice.
-template <typename Choice, std::size_t I>
-using branch_t = typename decltype(branch_box_<I>(static_cast<typename Choice::branches_tuple const*>(nullptr)))::type;
-
 }  // namespace detail::replay
 
 // What a replay drives: a plain handle over a ReplayCursor.  A crash-watched
@@ -465,7 +450,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
                                                              DeliveryFate::Delivered,
                                                              detail::recording::label_word_for_select<Choice, I>()));
         if (checked.is_some()) return checked;
-        return check_checkpoint_<detail::replay::branch_t<Choice, I>>(cursor, CheckpointRole::Active);
+        return check_checkpoint_<branch_at_t<Choice, I>>(cursor, CheckpointRole::Active);
     }
 
     // The check of the checkpoint event of a branch that opens one, and no
@@ -486,8 +471,7 @@ class ReplayDoor final : ::foundation::NoObject<ReplayDoor> {
         Checked checked{::foundation::core::none};
         static_cast<void>(
             ((taken == Is
-              && (checked = check_checkpoint_<detail::replay::branch_t<Choice, Is>>(cursor, CheckpointRole::Passive),
-                  true))
+              && (checked = check_checkpoint_<branch_at_t<Choice, Is>>(cursor, CheckpointRole::Passive), true))
              || ...));
         return checked;
     }

@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -624,7 +623,7 @@ namespace detail {
 
 template <typename Choice, std::size_t I>
 consteval auto branch_landing_of() {
-    using Branch = std::tuple_element_t<I, typename Choice::branches_tuple>;
+    using Branch = branch_at_t<Choice, I>;
     if constexpr (is_keyed_choice_v<Choice> && wire_words_v<Choice>[I].is_wired) {
         return std::type_identity<keyed_landing_t<Branch>>{};
     } else {

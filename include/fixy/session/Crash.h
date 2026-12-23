@@ -123,11 +123,11 @@
 
 #include <foundation/contracts/Armed.h>
 #include <foundation/reflect/ConstevalList.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::session {
@@ -743,7 +743,7 @@ template <>
 struct foundation::contracts::armed_cell<::fixy::session::is_reliable_set> {
     using accepts = witnesses<::fixy::session::ReliableSet<>,
                               ::fixy::session::ReliableSet<::fixy::session::detail::crash::armed_witness::Alice>>;
-    using refuses = witnesses<int, std::tuple<::fixy::session::detail::crash::armed_witness::Alice>>;
+    using refuses = witnesses<int, ::foundation::reflect::Pack<::fixy::session::detail::crash::armed_witness::Alice>>;
 };
 
 template <>

@@ -86,6 +86,7 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Record.h>
+#include <foundation/core/Values.h>
 #include <foundation/permissions/PermSet.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
@@ -101,7 +102,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -1619,7 +1619,7 @@ public:
     PermHold& operator=(PermHold&&) = delete("a transition returns the next hold. Bind it to a new name");
 
     constexpr PermHold(PermHold&& other) noexcept
-        : slots_{std::move(other.slots_)}, live_{std::exchange(other.live_, false)} {}
+        : slots_{std::move(other.slots_)}, live_{::foundation::core::exchange(other.live_, false)} {}
 
     constexpr ~PermHold() {
         if (live_ && perm_set_has_open_loan_v<Set>) detail::hold_open_loan_abort_();

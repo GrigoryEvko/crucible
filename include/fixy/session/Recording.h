@@ -69,7 +69,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -520,7 +519,7 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
         using Wire = detail::recording::wire_protocol_t<Inner>;
         record_(recorder, SessionEvent::select(recorder.self_, recorder.peer_, BranchIndex{std::uint8_t{I}}, fate,
                                                detail::recording::label_word_for_select<Wire, I>()));
-        using Branch = std::tuple_element_t<I, typename Inner::protocol::branches_tuple>;
+        using Branch = branch_at_t<typename Inner::protocol, I>;
         for (SessionEvent const& event : detail::recording::checkpoint_event<Hashing, Branch>(
                  recorder.self_, recorder.peer_, CheckpointRole::Active))
             record_(recorder, event);
@@ -545,9 +544,9 @@ class RecordingDoor final : ::foundation::NoObject<RecordingDoor> {
             held.writer.record_now(event);
     }
 
-    template <typename Hashing, typename Branches, std::size_t... Is>
+    template <typename Hashing, typename Choice, std::size_t... Is>
     static void record_passive_checkpoint_(seat& held, std::size_t taken, std::index_sequence<Is...>) {
-        (record_passive_branch_<Hashing, std::tuple_element_t<Is, Branches>, Is>(held, taken), ...);
+        (record_passive_branch_<Hashing, branch_at_t<Choice, Is>, Is>(held, taken), ...);
     }
 
 public:
@@ -737,8 +736,7 @@ public:
         ::foundation::linear::lend_kept(reader);
         using P = typename Inner::protocol;
         using Wire = detail::recording::wire_protocol_t<Inner>;
-        using Branches = typename P::branches_tuple;
-        constexpr std::size_t count = std::tuple_size_v<Branches>;
+        constexpr std::size_t count = P::branch_count;
         static_assert(count <= detail::recording::recordable_branch_limit,
                       "fixy::session::diagnostic [Recording_Branch_Lane_Too_Small]: the event records the branch "
                       "index in one byte, and this Offer has more than 256 branches.");
@@ -770,7 +768,7 @@ public:
                 }
                 held.writer.record_now(
                     SessionEvent::offer(held.self, held.peer, BranchIndex{static_cast<std::uint8_t>(taken)}, label));
-                record_passive_checkpoint_<Hashing, Branches>(held, taken, std::make_index_sequence<count>{});
+                record_passive_checkpoint_<Hashing, P>(held, taken, std::make_index_sequence<count>{});
                 return ::foundation::linear::call_once(
                     std::move(handler),
                     Recorded<Next, Hashing>{std::move(next), std::move(held.writer), held.self, held.peer});
