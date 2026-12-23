@@ -54,14 +54,13 @@
 #include <fixy/session/Registry.h>
 #include <fixy/session/Wire.h>
 #include <foundation/algebra/lattices/VendorLattice.h>
-#include <foundation/reflect/Anchor.h>
-#include <foundation/reflect/Refusal.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
+#include <foundation/reflect/ConstevalText.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <tuple>
 #include <vector>
 #include <type_traits>
@@ -412,39 +411,24 @@ namespace detail {
 
 inline constexpr std::meta::info protocol_registry = ^^::fixy::session::combinators;
 
-inline constexpr std::string_view unregistered_prefix =
+inline constexpr ::foundation::core::TextView unregistered_prefix =
     "fixy::session::diagnostic [Protocol_Unregistered_Combinator]: ";
-inline constexpr std::string_view incoherent_prefix = "fixy::session::diagnostic [Protocol_Incoherent_Registration]: ";
-
-// The message of a refusal, as a string that the exception can take.  A
-// message function gives a view of a static string, and GCC does not
-// compare the address of such a string with a null pointer in a constant
-// evaluation.  The string constructor of the exception makes that
-// comparison, so the copy is built one character at a time, and no step
-// compares that address.
-[[nodiscard]] consteval std::string refusal_text(std::string_view message) {
-    std::string text;
-    for (const char character : message) {
-        text.push_back(character);
-    }
-    return text;
-}
-
-inline constexpr std::string_view named_cycle_prefix = "fixy::session::diagnostic [Protocol_Named_State_Cycle]: ";
+inline constexpr ::foundation::core::TextView incoherent_prefix =
+    "fixy::session::diagnostic [Protocol_Incoherent_Registration]: ";
 
 // The refusal of a protocol with a named state that reaches itself.  The
 // walks of this layer follow the protocol of each name, so a cycle of names
 // would not end, and each entry check states this refusal first.  A
 // protocol with no named state costs one fold.  The text is built only for
-// a refused protocol, and it is no static string.
+// a refused protocol.
 consteval void require_acyclic_names(std::meta::info protocol) {
     const std::meta::info cycle = ::fixy::session::transition::first_named_cycle(protocol_registry, protocol);
     if (cycle == std::meta::info{}) return;
-    std::string text = refusal_text(named_cycle_prefix);
-    text += "the named state ";
-    text += std::meta::display_string_of(cycle);
-    text += " reaches itself through the protocols of the names.  A cycle of names is a recursion, and a recursion "
-            "is a Loop with its Continue inside the protocol of one name.";
+    ::foundation::reflect::ConstevalText text{
+        "fixy::session::diagnostic [Protocol_Named_State_Cycle]: the named state "};
+    text.append_display_string(cycle);
+    text.append(" reaches itself through the protocols of the names.  A cycle of names is a recursion, and a "
+                "recursion is a Loop with its Continue inside the protocol of one name.");
     ::foundation::reflect::refuse_at_compile_time(text, cycle);
 }
 
@@ -458,13 +442,12 @@ consteval void require_registered_head(std::meta::info protocol) {
     namespace tr = ::fixy::session::transition;
     require_acyclic_names(protocol);
     if (!tr::is_registered(protocol_registry, protocol)) {
-        ::foundation::reflect::refuse_at_compile_time(
-            refusal_text(tr::unregistered_message(unregistered_prefix, protocol)), protocol);
+        ::foundation::reflect::refuse_at_compile_time(tr::unregistered_message(unregistered_prefix, protocol),
+                                                      protocol);
     }
     const auto checked = tr::check_combinator(protocol_registry, tr::shape_of(protocol));
     if (checked.reason != tr::incoherence::none) {
-        ::foundation::reflect::refuse_at_compile_time(refusal_text(tr::incoherent_message(incoherent_prefix, checked)),
-                                                      protocol);
+        ::foundation::reflect::refuse_at_compile_time(tr::incoherent_message(incoherent_prefix, checked), protocol);
     }
 }
 
@@ -477,7 +460,8 @@ consteval void require_registered_head(std::meta::info protocol) {
 // members is pinned by test/fixy/test_session_node_members.cpp, which
 // walks the members of each registered combinator.
 
-inline constexpr std::string_view specialized_prefix = "fixy::session::diagnostic [Protocol_Specialized_Combinator]: ";
+inline constexpr ::foundation::core::TextView specialized_prefix =
+    "fixy::session::diagnostic [Protocol_Specialized_Combinator]: ";
 
 // The node reader of this layer.  It claims each member that a reader
 // reads, by the kind of the registration of the node: message_type and
@@ -595,8 +579,8 @@ consteval bool require_agreeing_members(std::meta::info protocol) {
     }
     const std::meta::info disagreeing = tr::first_disagreeing_node(&session_node_members, protocol);
     if (disagreeing != std::meta::info{}) {
-        ::foundation::reflect::refuse_at_compile_time(
-            refusal_text(tr::disagreeing_message(specialized_prefix, disagreeing)), disagreeing);
+        ::foundation::reflect::refuse_at_compile_time(tr::disagreeing_message(specialized_prefix, disagreeing),
+                                                      disagreeing);
     }
     return true;
 }
@@ -663,8 +647,8 @@ consteval bool require_registered_spine(std::meta::info protocol) {
     if (!std::meta::extract<bool>(std::meta::substitute(^^SpineRegisteredBelow, {std::meta::dealias(protocol)}))) {
         const std::meta::info missing = tr::first_unregistered(protocol_registry, protocol);
         if (missing != std::meta::info{}) {
-            ::foundation::reflect::refuse_at_compile_time(
-                refusal_text(tr::unregistered_message(unregistered_prefix, missing)), missing);
+            ::foundation::reflect::refuse_at_compile_time(tr::unregistered_message(unregistered_prefix, missing),
+                                                          missing);
         }
     }
     require_registered_head(protocol);
@@ -1404,36 +1388,31 @@ concept is_well_formed_v = detail::well_formed_of(^^P, ^^void);
 
 namespace detail {
 
-// Appends each character of a piece to a text that a constant evaluation
-// builds.  Complexity: linear in the piece.
-template <class Text>
-consteval void append_piece(Text& text, ::foundation::core::TextView piece) {
-    for (char const character : piece)
-        text += character;
-}
-
-// The text of a refusal of the protocol P: "fixy::session::diagnostic
-// [CODE]: the WHAT NODE VERDICT: RULE.", with "(none)" for a null node.
+// The message of a refusal of the protocol P: "fixy::session::diagnostic
+// [CODE]: the WHAT NODE VERDICT: RULE.", with "(none)" for a null node.  Each
+// assertion with this message stands in the arm of its failure, because the
+// compiler evaluates the message of an assertion that holds too.
 // Complexity: linear in the length of the text.
 template <typename P>
-consteval std::string_view node_fault_message(::foundation::core::TextView code, ::foundation::core::TextView what,
-                                              std::meta::info node, ::foundation::core::TextView verdict,
-                                              ::foundation::core::TextView rule) {
-    ::foundation::reflect::anchored_t<^^P, std::string> text = "fixy::session::diagnostic [";
-    append_piece(text, code);
-    append_piece(text, "]: the ");
-    append_piece(text, what);
-    append_piece(text, " ");
-    if (node == std::meta::info{})
-        append_piece(text, "(none)");
-    else
-        text += std::meta::display_string_of(node);
-    append_piece(text, " ");
-    append_piece(text, verdict);
-    append_piece(text, ": ");
-    append_piece(text, rule);
-    append_piece(text, ".");
-    return std::define_static_string(text);
+consteval ::foundation::core::BuildMessage
+node_fault_message(::foundation::core::TextView code, ::foundation::core::TextView what, std::meta::info node,
+                   ::foundation::core::TextView verdict, ::foundation::core::TextView rule) {
+    ::foundation::reflect::ConstevalText text{"fixy::session::diagnostic ["};
+    ::foundation::core::append_text(text, code);
+    text.append("]: the ");
+    ::foundation::core::append_text(text, what);
+    text.append(' ');
+    if (node == std::meta::info{}) {
+        text.append("(none)");
+    } else {
+        text.append_display_string(node);
+    }
+    text.append(' ');
+    ::foundation::core::append_text(text, verdict);
+    text.append(": ");
+    ::foundation::core::append_text(text, rule);
+    text.append('.');
+    return ::foundation::core::build_message<P>(text);
 }
 
 }  // namespace detail
@@ -1446,10 +1425,12 @@ consteval void ensure_choices_well_formed() noexcept {
     detail::require_registered_head(^^P);
     constexpr ::fixy::session::transition::choice_verdict verdict =
         ::fixy::session::transition::first_faulty_choice(detail::protocol_registry, ^^P);
-    static_assert(verdict.fault == ::fixy::session::transition::choice_fault::none,
-                  detail::node_fault_message<P>("Protocol_Choice_Ill_Formed", "choice", verdict.choice,
-                                                "is not well-formed",
-                                                ::fixy::session::transition::choice_fault_name(verdict.fault)));
+    constexpr bool is_well_formed = verdict.fault == ::fixy::session::transition::choice_fault::none;
+    if constexpr (!is_well_formed) {
+        static_assert(is_well_formed, detail::node_fault_message<P>(
+                                          "Protocol_Choice_Ill_Formed", "choice", verdict.choice, "is not well-formed",
+                                          ::fixy::session::transition::choice_fault_name(verdict.fault)));
+    }
 }
 
 // Names the first node of P that breaks a rule of recursion of the section
@@ -1462,10 +1443,13 @@ consteval void ensure_recursion_well_formed() noexcept {
     detail::require_registered_head(^^P);
     constexpr ::fixy::session::transition::recursion_verdict verdict =
         ::fixy::session::transition::first_recursion_fault(detail::protocol_registry, ^^P);
-    static_assert(verdict.fault == ::fixy::session::transition::recursion_fault::none,
-                  detail::node_fault_message<P>(::fixy::session::transition::recursion_fault_code(verdict.fault),
-                                                "node", verdict.node_type, "breaks a rule of recursion",
-                                                ::fixy::session::transition::recursion_fault_text(verdict.fault)));
+    constexpr bool is_well_formed = verdict.fault == ::fixy::session::transition::recursion_fault::none;
+    if constexpr (!is_well_formed) {
+        static_assert(is_well_formed,
+                      detail::node_fault_message<P>(::fixy::session::transition::recursion_fault_code(verdict.fault),
+                                                    "node", verdict.node_type, "breaks a rule of recursion",
+                                                    ::fixy::session::transition::recursion_fault_text(verdict.fault)));
+    }
 }
 
 // Names the first node of P that breaks a rule of the section on versions of
@@ -1480,10 +1464,13 @@ consteval void ensure_versions_well_formed() noexcept {
     detail::require_registered_head(^^P);
     constexpr ::fixy::session::transition::version_verdict verdict =
         ::fixy::session::transition::first_version_fault(detail::protocol_registry, ^^P);
-    static_assert(verdict.fault == ::fixy::session::transition::version_fault::none,
-                  detail::node_fault_message<P>(::fixy::session::transition::version_fault_code(verdict.fault), "node",
-                                                verdict.node_type, "breaks a rule of versions",
-                                                ::fixy::session::transition::version_fault_text(verdict.fault)));
+    constexpr bool is_well_formed = verdict.fault == ::fixy::session::transition::version_fault::none;
+    if constexpr (!is_well_formed) {
+        static_assert(is_well_formed,
+                      detail::node_fault_message<P>(::fixy::session::transition::version_fault_code(verdict.fault),
+                                                    "node", verdict.node_type, "breaks a rule of versions",
+                                                    ::fixy::session::transition::version_fault_text(verdict.fault)));
+    }
 }
 
 // A query reads the families of the registry where it stands, and the

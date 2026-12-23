@@ -11,7 +11,6 @@
 
 #include <atomic>
 #include <cstdio>
-#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -135,10 +134,10 @@ using Head = decltype(s::mint_session<DispatchProto, s::DefaultAbandonmentPolicy
 }
 
 [[nodiscard]] int names_the_protocol() {
-    constexpr std::string_view name = Channel::protocol_name();
-    if (name.find("Loop") == std::string_view::npos) return 1;
-    if (name.find("Select") == std::string_view::npos) return 2;
-    if (name.find("Send") == std::string_view::npos) return 3;
+    constexpr ::fixy::TextView name = Channel::protocol_name();
+    if (::fixy::find(name, "Loop").is_none()) return 1;
+    if (::fixy::find(name, "Select").is_none()) return 2;
+    if (::fixy::find(name, "Send").is_none()) return 3;
     return 0;
 }
 

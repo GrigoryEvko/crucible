@@ -100,14 +100,13 @@
 #include <fixy/session/Registry.h>
 #include <fixy/session/Wire.h>
 #include <foundation/contracts/Armed.h>
-#include <foundation/reflect/Anchor.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -309,32 +308,32 @@ consteval bag_verdict bag_verdict_of(std::meta::info protocol) {
     return bag_verdict_of(walked);
 }
 
-consteval std::string hop_text(const hop& message) {
-    std::string text{std::meta::display_string_of(message.label)};
-    text += "(";
-    text += std::meta::display_string_of(message.payload);
-    text += ") from ";
-    text += std::meta::display_string_of(message.from);
-    text += " to ";
-    text += std::meta::display_string_of(message.to);
-    return text;
+// Puts "LABEL(PAYLOAD) from FROM to TO" after the last character of the text.
+consteval void append_hop(::foundation::reflect::ConstevalText& text, const hop& message) {
+    text.append_display_string(message.label);
+    text.append('(');
+    text.append_display_string(message.payload);
+    text.append(") from ");
+    text.append_display_string(message.from);
+    text.append(" to ");
+    text.append_display_string(message.to);
 }
 
 template <typename G>
-consteval std::string_view repeated_word_message() {
+consteval ::foundation::core::BuildMessage repeated_word_message() {
     run walked{};
     run_of(^^G, walked);
     const bag_verdict verdict = bag_verdict_of(walked);
-    ::foundation::reflect::anchored_t<^^G, std::string> text =
+    ::foundation::reflect::ConstevalText text{
         "fixy::session::diagnostic [Network_Bag_Repeated_Word]: on a bag the wire word of a message is its label "
-        "alone, so a receive cannot tell two messages with one label apart.  The message ";
-    text += hop_text(walked.hops.items[verdict.first]);
-    text += " and the message ";
-    text += hop_text(walked.hops.items[verdict.second]);
-    text += " go to one receiver with one word, and no receive of the first happens before the send of the second.  "
-            "The receive of the first can take the second.  Give the two messages different labels, let the receiver "
-            "answer the first before the second is sent, or bind to a per-pair FIFO carrier.";
-    return std::define_static_string(text);
+        "alone, so a receive cannot tell two messages with one label apart.  The message "};
+    append_hop(text, walked.hops.items[verdict.first]);
+    text.append(" and the message ");
+    append_hop(text, walked.hops.items[verdict.second]);
+    text.append(" go to one receiver with one word, and no receive of the first happens before the send of the "
+                "second.  The receive of the first can take the second.  Give the two messages different labels, let "
+                "the receiver answer the first before the second is sent, or bind to a per-pair FIFO carrier.");
+    return ::foundation::core::build_message<G>(text);
 }
 
 // True when no receiver of the list has two different senders.  The

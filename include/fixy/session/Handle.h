@@ -236,12 +236,12 @@ public:
 // `Derived` may be void, which is the SessionHandleBase default, so
 // callers guard the call.
 template <typename Derived>
-consteval std::string_view wrapper_class_name() noexcept {
+consteval ::foundation::core::TextView wrapper_class_name() noexcept {
     constexpr auto info = ^^Derived;
     if constexpr (std::meta::has_template_arguments(info)) {
-        return std::meta::identifier_of(std::meta::template_of(info));
+        return ::foundation::core::identifier_text(std::meta::template_of(info));
     } else {
-        return std::meta::identifier_of(info);
+        return ::foundation::core::identifier_text(info);
     }
 }
 
@@ -251,7 +251,7 @@ consteval std::string_view wrapper_class_name() noexcept {
 // their own arm, because specializing per combinator from those headers
 // would make the include graph circular.
 template <typename Proto>
-consteval std::string_view next_method_hint() noexcept {
+consteval ::foundation::core::TextView next_method_hint() noexcept {
     if constexpr (is_send_v<Proto>) {
         return "send(value, transport_callable)";
     } else if constexpr (is_recv_v<Proto>) {
@@ -661,7 +661,9 @@ public:
 
     // Returns a view into the program's constant data, safe to store
     // for the program's lifetime.
-    [[nodiscard]] static constexpr std::string_view protocol_name() noexcept { return type_display_name_v<Proto>; }
+    [[nodiscard]] static constexpr ::foundation::core::TextView protocol_name() noexcept {
+        return type_display_text_v<Proto>;
+    }
 
     [[nodiscard]] static constexpr bool is_terminal() noexcept { return is_terminal_state_v<Proto>; }
 
@@ -696,15 +698,14 @@ public:
     // is a static text of the base, for a report through fatal.
     [[nodiscard]] static consteval ::foundation::core::TextView wrapper_name() noexcept {
         if constexpr (!std::is_void_v<Derived>) {
-            return ::foundation::core::mint_static_text(
-                std::define_static_string(detail::wrapper_class_name<Derived>()));
+            return detail::wrapper_class_name<Derived>();
         } else {
             return ::foundation::core::TextView{"SessionHandle"};
         }
     }
 
     [[nodiscard]] static consteval ::foundation::core::TextView next_method_hint() noexcept {
-        return ::foundation::core::mint_static_text(std::define_static_string(detail::next_method_hint<Proto>()));
+        return detail::next_method_hint<Proto>();
     }
 
     [[nodiscard]] static consteval ::foundation::core::TextView full_handle_type_name() noexcept {

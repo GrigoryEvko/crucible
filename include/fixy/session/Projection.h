@@ -125,6 +125,7 @@
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Subtype.h>
 #include <foundation/contracts/Armed.h>
+#include <foundation/core/BuildText.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
@@ -774,11 +775,13 @@ consteval auto project_under() {
         std::meta::extract<bool>(std::meta::substitute(^^g::detail::GlobalMembersAgreeBelow, {^^G}))
             ? std::meta::info{}
             : ::fixy::session::transition::first_disagreeing_node(&g::detail::global_node_members, ^^G);
-    static_assert(disagreeing == std::meta::info{},
-                  ::fixy::session::transition::disagreeing_message(
-                      "fixy::session::diagnostic [Projection_Specialized_Global_Node]: ",
-                      disagreeing == std::meta::info{} ? ^^G : disagreeing));
+    // The assertion stands in the arm of its failure, because the compiler
+    // evaluates the message of an assertion that holds too, and the text holds
+    // the printed name of a node.
     if constexpr (disagreeing != std::meta::info{}) {
+        static_assert(disagreeing == std::meta::info{},
+                      ::foundation::core::build_message<G>(::fixy::session::transition::disagreeing_message(
+                          "fixy::session::diagnostic [Projection_Specialized_Global_Node]: ", disagreeing)));
         return std::type_identity<void>{};
     } else if constexpr (g::role_in_v<R, g::crashed_roles_t<G>>) {
         return std::type_identity<NotProjectable<projection_failure::ProjectionOntoCrashedRole>>{};

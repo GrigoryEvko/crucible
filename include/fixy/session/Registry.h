@@ -214,13 +214,13 @@
 // section on payload rules below states each.
 
 #include <foundation/Platform.h>
+#include <foundation/core/Text.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
 #include <new>
 #include <span>
-#include <string_view>
 #include <type_traits>
 #include <vector>  // also std::allocator, which <memory> declares too, and <memory> is a heavy header
 
@@ -634,7 +634,7 @@ struct family_reading {
     return result;
 }
 
-[[nodiscard]] consteval std::string_view seal_fault_name(seal_fault fault) {
+[[nodiscard]] consteval ::foundation::core::TextView seal_fault_name(seal_fault fault) {
     switch (fault) {
         case seal_fault::none:
             return "none";
@@ -1027,7 +1027,7 @@ inline constexpr coherence_verdict coherence_v = detail::check_combinator_now(Re
     return {};
 }
 
-[[nodiscard]] consteval std::string_view incoherence_name(incoherence reason) {
+[[nodiscard]] consteval ::foundation::core::TextView incoherence_name(incoherence reason) {
     switch (reason) {
         case incoherence::none:
             return "coherent";

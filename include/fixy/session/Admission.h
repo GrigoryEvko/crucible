@@ -26,6 +26,7 @@
 #include <foundation/permissions/PermSet.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -35,8 +36,6 @@
 #include <cstdint>
 #include <meta>
 #include <span>
-#include <string>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -936,14 +935,15 @@ using protocol_payload_row_t = ::fixy::concurrent::payload_row_under_t<Proto, se
 
 namespace detail {
 
-[[nodiscard]] consteval std::string_view delivered_region_without_row_text(std::meta::info region) {
-    std::string text{"fixy::session::diagnostic [Delivered_Region_Without_Row]: a receive of the protocol delivers a "
-                     "permission of the region "};
-    text += std::meta::display_string_of(region);
-    text += ", and its tag declares no permission row.  No program can mint a token for that tag, and the gate "
-            "cannot name the effects that a touch of the region incurs.  Declare the row of the tag, as "
-            "foundation/permissions/Permission.h states.";
-    return std::define_static_string(text);
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText delivered_region_without_row_text(std::meta::info region) {
+    ::foundation::reflect::ConstevalText text{
+        "fixy::session::diagnostic [Delivered_Region_Without_Row]: a receive of the protocol delivers a "
+        "permission of the region "};
+    text.append_display_string(region);
+    text.append(", and its tag declares no permission row.  No program can mint a token for that tag, and the gate "
+                "cannot name the effects that a touch of the region incurs.  Declare the row of the tag, as "
+                "foundation/permissions/Permission.h states.");
+    return text;
 }
 
 // The union of the permission rows of the regions of the set.  A region
@@ -955,8 +955,7 @@ namespace detail {
     std::meta::info row = ^^::foundation::effects::Row<>;
     for (const std::meta::info region : std::meta::template_arguments_of(std::meta::dealias(set))) {
         if (!::foundation::permissions::has_permission_row(region)) {
-            ::foundation::reflect::refuse_at_compile_time(refusal_text(delivered_region_without_row_text(region)),
-                                                          region);
+            ::foundation::reflect::refuse_at_compile_time(delivered_region_without_row_text(region), region);
         }
         row = ::foundation::effects::row_union_of(
             row, std::meta::substitute(^^::foundation::permissions::permission_row_t, {region}));

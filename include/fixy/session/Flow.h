@@ -81,6 +81,7 @@
 #include <foundation/Platform.h>
 #include <foundation/contracts/Armed.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/BuildText.h>
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
@@ -89,6 +90,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
 #include <foundation/permissions/SharedPermission.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Refusal.h>
 #include <fixy/session/Classification.h>
 #include <fixy/session/Fold.h>
@@ -862,7 +864,7 @@ using delivery_facts_cached = delivery_facts_cell<delivery_facts(^^Proto)>;
     return std::meta::extract<DeliveryFacts>(std::meta::template_arguments_of(cell)[0]);
 }
 
-[[nodiscard]] consteval std::string_view delivery_refusal_text(DeliveryVerdict verdict) {
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText delivery_refusal_text(DeliveryVerdict verdict) {
     if (verdict.payload.refusal != PayloadRefusal::None) return payload_refusal_text(verdict.payload);
     if (verdict.unregistered_node == std::meta::info{}) return {};
     return ::fixy::session::transition::unregistered_message(unregistered_prefix, verdict.unregistered_node);
@@ -873,7 +875,7 @@ using delivery_facts_cached = delivery_facts_cell<delivery_facts(^^Proto)>;
 template <class Proto>
 struct delivery_gate {
     static constexpr DeliveryVerdict verdict = delivery_facts_of(^^Proto).verdict;
-    static_assert(!delivery_is_refused(verdict), delivery_refusal_text(verdict));
+    static_assert(!delivery_is_refused(verdict), ::foundation::core::build_message(delivery_refusal_text(verdict)));
     static constexpr bool holds = true;
 };
 

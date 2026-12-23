@@ -76,7 +76,6 @@
 #include <concepts>
 #include <cstdint>
 #include <meta>
-#include <string_view>
 #include <type_traits>
 
 namespace fixy::session {
@@ -181,10 +180,13 @@ public:
     // about the policy, not about the build mode.
     static constexpr bool checks_abandonment = true;
 
-    static constexpr std::string_view name() noexcept {
+    static constexpr ::foundation::core::TextView name() noexcept {
         constexpr bool is_pinned = Check == HolderCheck::AtThePin;
-        return std::string_view{Action == AbandonAction::Cancel ? (is_pinned ? "PinnedCancel" : "Cancel")
-                                                                : (is_pinned ? "Pinned" : "Enforced")};
+        if constexpr (Action == AbandonAction::Cancel) {
+            return is_pinned ? ::foundation::core::TextView{"PinnedCancel"} : ::foundation::core::TextView{"Cancel"};
+        } else {
+            return is_pinned ? ::foundation::core::TextView{"Pinned"} : ::foundation::core::TextView{"Enforced"};
+        }
     }
 
     constexpr policy_record() noexcept = default;
@@ -373,7 +375,7 @@ public:
     static constexpr AbandonAction action = AbandonAction::Ignore;
     static constexpr bool checks_abandonment = false;
 
-    static constexpr std::string_view name() noexcept { return "Off"; }
+    static constexpr ::foundation::core::TextView name() noexcept { return "Off"; }
 
     constexpr Off() noexcept = default;
     // The signatures match Enforced, so a handle constructor forwards a
@@ -402,7 +404,7 @@ template <typename P>
 concept AbandonmentPolicy = requires(P policy, P other, HandleSite site, watch::session_ref session) {
     { P::checks_abandonment } -> std::convertible_to<bool>;
     { P::action } -> std::convertible_to<AbandonAction>;
-    { P::name() } noexcept -> std::same_as<std::string_view>;
+    { P::name() } noexcept -> std::same_as<::foundation::core::TextView>;
     P{};
     P{site};
     P{site, session};
@@ -427,17 +429,11 @@ inline constexpr bool default_policy_checks_abandonment = DefaultAbandonmentPoli
 // The tree's one spelling of a type's name.  Every diagnostic that
 // prints a protocol, and the concept's own name check below, read this,
 // so a handle cannot report one spelling while a diagnostic prints
-// another.  display_string_of is the same primitive foundation/reflect/
-// Hash.h uses for stable_name, and it returns a view into the program's
-// constant data.
+// another.  display_string_of, which display_text reads, is the same
+// primitive foundation/reflect/Hash.h uses for stable_name.  The text lives
+// in the constant data of the program.
 template <typename T>
-inline constexpr std::string_view type_display_name_v = std::meta::display_string_of(^^T);
-
-// The same name as a text of the base, for a report through fatal.  The
-// name lives in the constant data of the program, as the view above.
-template <typename T>
-inline constexpr ::foundation::core::TextView type_display_text_v =
-    ::foundation::core::mint_static_text(type_display_name_v<T>.data(), type_display_name_v<T>.size());
+inline constexpr ::foundation::core::TextView type_display_text_v = ::foundation::core::display_text(^^T);
 
 // ── The Stepping wrapper contract ────────────────────────────────────
 //
@@ -462,13 +458,13 @@ concept SteppingGraded = requires {
 
     requires(H::modality == ModalityKind::Stepping);
 
-    { H::protocol_name() } noexcept -> std::same_as<std::string_view>;
+    { H::protocol_name() } noexcept -> std::same_as<::foundation::core::TextView>;
     { H::is_terminal() } noexcept -> std::same_as<bool>;
 
     // The cheat closure.  A handle that renders its protocol any other
     // way fails here rather than shipping a diagnostic that names the
     // wrong protocol.
-    requires(H::protocol_name() == type_display_name_v<typename H::protocol_type>);
+    requires(H::protocol_name() == type_display_text_v<typename H::protocol_type>);
 
     // The handle's own answer must agree with the protocol trait.  A
     // handle that reported itself terminal while sitting at a Send

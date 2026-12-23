@@ -12,6 +12,7 @@
 // its dual disagrees on plainness.
 #include <fixy/session/Fold.h>
 #include <fixy/session/Registry.h>
+#include <foundation/core/BuildText.h>
 
 namespace tr = ::fixy::session::transition;
 
@@ -28,9 +29,10 @@ inline constexpr tr::combinator unmark{.shape = ^^Unmark, .kind = tr::shape_kind
 }  // namespace registry
 }  // namespace neg_transition_plainness_differs_on_the_shape_types
 
-static_assert(
-    tr::check_registry(^^neg_transition_plainness_differs_on_the_shape_types::registry).reason == tr::incoherence::none,
-    tr::incoherent_message("layer [Incoherent_Registration]: ",
-                           tr::check_registry(^^neg_transition_plainness_differs_on_the_shape_types::registry)));
+static_assert(tr::check_registry(^^neg_transition_plainness_differs_on_the_shape_types::registry).reason
+                  == tr::incoherence::none,
+              ::foundation::core::build_message<void>(tr::incoherent_message(
+                  "layer [Incoherent_Registration]: ",
+                  tr::check_registry(^^neg_transition_plainness_differs_on_the_shape_types::registry))));
 
 int main() { return 0; }

@@ -57,7 +57,7 @@ consteval bool every_member_claimed(t::node_reader read, std::meta::info type) {
         if (!is_readable_member(member)) continue;
         bool is_claimed = false;
         for (std::size_t place = 0; place < view.claims.top; ++place)
-            is_claimed = is_claimed || view.claims.items[place].name == std::meta::identifier_of(member);
+            is_claimed = is_claimed || ::foundation::reflect::is_named(member, view.claims.items[place].name);
         if (!is_claimed) return false;
     }
     return true;

@@ -132,8 +132,8 @@ static_assert(!AtSend::is_terminal());
 
 // The name forwarder cannot lie: SteppingGraded compares it against the
 // tree's one spelling of the protocol's name.
-static_assert(AtSend::protocol_name() == s::type_display_name_v<s::Send<Ping, s::End>>);
-static_assert(AtSend::protocol_name().find("Send") != std::string_view::npos);
+static_assert(AtSend::protocol_name() == s::type_display_text_v<s::Send<Ping, s::End>>);
+static_assert(::fixy::find(AtSend::protocol_name(), "Send").is_some());
 
 // Linearity.  Two handles at one protocol position would each believe
 // they owe the next step.

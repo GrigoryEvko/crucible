@@ -207,17 +207,16 @@
 #include <fixy/session/Registry.h>
 #include <foundation/algebra/lattices/ToleranceLattice.h>
 #include <foundation/contracts/Armed.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
 #include <foundation/diag/FailClosed.h>
-#include <foundation/reflect/Anchor.h>
-#include <foundation/reflect/Refusal.h>
+#include <foundation/reflect/ConstevalText.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <type_traits>
 
 namespace fixy::session {
@@ -399,8 +398,10 @@ inline constexpr bool is_payload_subsort_v =
 
 namespace detail::subtype {
 
-inline constexpr std::string_view unregistered_prefix = "fixy::session::diagnostic [Subtype_Unregistered_Combinator]: ";
-inline constexpr std::string_view incoherent_prefix = "fixy::session::diagnostic [Subtype_Incoherent_Registration]: ";
+inline constexpr ::foundation::core::TextView unregistered_prefix =
+    "fixy::session::diagnostic [Subtype_Unregistered_Combinator]: ";
+inline constexpr ::foundation::core::TextView incoherent_prefix =
+    "fixy::session::diagnostic [Subtype_Incoherent_Registration]: ";
 
 // True when each node of the spine of the protocol is registered and
 // coherent.  The two concepts of fixy/session/Protocol.h keep the answer
@@ -435,13 +436,11 @@ consteval void require_registered_spine(std::meta::info protocol) {
     namespace tr = ::fixy::session::transition;
     const std::meta::info missing = tr::first_unregistered(protocol_registry, protocol);
     if (missing != std::meta::info{}) {
-        ::foundation::reflect::refuse_at_compile_time(
-            ::fixy::session::detail::refusal_text(tr::unregistered_message(unregistered_prefix, missing)), missing);
+        ::foundation::reflect::refuse_at_compile_time(tr::unregistered_message(unregistered_prefix, missing), missing);
     }
     const auto incoherent = tr::first_incoherent(protocol_registry, protocol);
     if (incoherent.reason != tr::incoherence::none) {
-        ::foundation::reflect::refuse_at_compile_time(
-            ::fixy::session::detail::refusal_text(tr::incoherent_message(incoherent_prefix, incoherent)), protocol);
+        ::foundation::reflect::refuse_at_compile_time(tr::incoherent_message(incoherent_prefix, incoherent), protocol);
     }
 }
 
@@ -500,7 +499,7 @@ struct SubtypeRejection {
     static constexpr ::fixy::session::transition::mismatch reason = Reason;
     using lhs = Lhs;
     using rhs = Rhs;
-    static constexpr std::string_view description = ::fixy::session::transition::mismatch_name(Reason);
+    static constexpr ::foundation::core::TextView description = ::fixy::session::transition::mismatch_name(Reason);
 };
 
 namespace detail::subtype {
@@ -517,7 +516,7 @@ struct reason_of {
         SubtypeRejection<found.reason, typename[:or_void(found.sub):], typename[:or_void(found.super):]>>;
 };
 
-[[nodiscard]] consteval std::string_view mismatch_token(::fixy::session::transition::mismatch reason) {
+[[nodiscard]] consteval ::foundation::core::TextView mismatch_token(::fixy::session::transition::mismatch reason) {
     using ::fixy::session::transition::mismatch;
     switch (reason) {
         case mismatch::none:
@@ -558,22 +557,32 @@ struct reason_of {
     return "Subtype_Unknown";
 }
 
-// The text of a refusal: the class of the failure, then the failed pair.
+// The display string of a member of the failed pair, or "(none)" for a pair
+// that lacks it.
+consteval void append_failed_type(::foundation::reflect::ConstevalText& text, std::meta::info type) {
+    if (type == std::meta::info{}) {
+        text.append("(none)");
+    } else {
+        text.append_display_string(type);
+    }
+}
+
+// The message of a refusal: the class of the failure, then the failed pair.
 template <typename Sub, typename Super>
-consteval std::string_view refusal_message(std::string_view site) {
+consteval ::foundation::core::BuildMessage refusal_message(::foundation::core::TextView site) {
     const ::fixy::session::transition::verdict found = subtype_verdict_v<Sub, Super>;
-    ::foundation::reflect::anchored_t<^^Sub, std::string> text = "fixy::session::diagnostic [";
-    text += mismatch_token(found.reason);
-    text += "]: ";
-    text += site;
-    text += ": the subtype does not refine the supertype, because ";
-    text += ::fixy::session::transition::mismatch_name(found.reason);
-    text += ".  The failed pair is ";
-    text += found.sub == std::meta::info{} ? std::string_view{"(none)"} : std::meta::display_string_of(found.sub);
-    text += " against ";
-    text += found.super == std::meta::info{} ? std::string_view{"(none)"} : std::meta::display_string_of(found.super);
-    text += ".";
-    return std::define_static_string(text);
+    ::foundation::reflect::ConstevalText text{"fixy::session::diagnostic ["};
+    ::foundation::core::append_text(text, mismatch_token(found.reason));
+    text.append("]: ");
+    ::foundation::core::append_text(text, site);
+    text.append(": the subtype does not refine the supertype, because ");
+    ::foundation::core::append_text(text, ::fixy::session::transition::mismatch_name(found.reason));
+    text.append(".  The failed pair is ");
+    append_failed_type(text, found.sub);
+    text.append(" against ");
+    append_failed_type(text, found.super);
+    text.append('.');
+    return ::foundation::core::build_message<Sub>(text);
 }
 
 }  // namespace detail::subtype

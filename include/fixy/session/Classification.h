@@ -148,12 +148,14 @@
 // The crash attack campaign pins each of these on its ledger.
 
 #include <foundation/Platform.h>
+#include <foundation/core/BuildText.h>
 #include <foundation/core/Ref.h>
+#include <foundation/core/Text.h>
 #include <foundation/permissions/PermSet.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
 #include <foundation/permissions/SharedPermission.h>
-#include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/TypeComponents.h>
 #include <fixy/session/Classified.h>
@@ -168,8 +170,6 @@
 #include <meta>
 #include <optional>
 #include <span>
-#include <string>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -488,8 +488,8 @@ void a_payload_rule_names_an_argument_that_the_payload_lacks() noexcept;
 [[nodiscard]] consteval bool has_protocol_member(std::meta::info type) {
     for (const std::meta::info member : std::meta::members_of(type, std::meta::access_context::unchecked())) {
         if (!std::meta::is_type(member) || !std::meta::has_identifier(member)) continue;
-        const std::string_view name = std::meta::identifier_of(member);
-        if (name == "protocol" || name == "protocol_type") return true;
+        if (::foundation::reflect::is_named(member, "protocol")) return true;
+        if (::foundation::reflect::is_named(member, "protocol_type")) return true;
     }
     return false;
 }
@@ -1176,7 +1176,7 @@ struct PayloadVerdict {
     std::meta::info refused_type{};
 };
 
-[[nodiscard]] consteval std::string_view payload_refusal_reason(PayloadRefusal why) noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView payload_refusal_reason(PayloadRefusal why) noexcept {
     switch (why) {
         case PayloadRefusal::None:
             return "";
@@ -1233,14 +1233,15 @@ struct PayloadVerdict {
     return "";
 }
 
-[[nodiscard]] consteval std::string_view payload_refusal_text(PayloadVerdict verdict) {
-    if (verdict.refusal == PayloadRefusal::None) return {};
-    std::string text{"fixy::session::diagnostic [Payload_Refused]: the payload cannot travel on a session channel, "
-                     "because "};
-    text += payload_refusal_reason(verdict.refusal);
-    text += ".  The refused type: ";
-    text += std::meta::display_string_of(verdict.refused_type);
-    return std::define_static_string(text);
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText payload_refusal_text(PayloadVerdict verdict) {
+    ::foundation::reflect::ConstevalText text;
+    if (verdict.refusal == PayloadRefusal::None) return text;
+    text.append("fixy::session::diagnostic [Payload_Refused]: the payload cannot travel on a session channel, "
+                "because ");
+    ::foundation::core::append_text(text, payload_refusal_reason(verdict.refusal));
+    text.append(".  The refused type: ");
+    text.append_display_string(verdict.refused_type);
+    return text;
 }
 
 // ── The gates ───────────────────────────────────────────────────────
@@ -1257,7 +1258,8 @@ template <class P>
 struct payload_readable_gate {
     static constexpr PayloadFacts facts = payload_facts_of(^^P);
     static_assert(facts.refusal != PayloadRefusal::IncompleteType,
-                  payload_refusal_text(PayloadVerdict{facts.refusal, facts.refused_type}));
+                  ::foundation::core::build_message(payload_refusal_text(PayloadVerdict{facts.refusal,
+                                                                                        facts.refused_type})));
     static constexpr bool holds = true;
 };
 
@@ -1268,7 +1270,8 @@ struct payload_admitted_gate {
     static constexpr PayloadFacts facts = payload_facts_of(^^P);
     static_assert(payload_readable_gate<P>::holds);
     static_assert(facts.refusal == PayloadRefusal::None,
-                  payload_refusal_text(PayloadVerdict{facts.refusal, facts.refused_type}));
+                  ::foundation::core::build_message(payload_refusal_text(PayloadVerdict{facts.refusal,
+                                                                                        facts.refused_type})));
     static constexpr bool holds = true;
 };
 
@@ -1285,16 +1288,16 @@ struct payload_admitted_gate {
         && std::meta::template_arguments_of(facts.receiver_gains).empty() && !facts.carries_share;
 }
 
-// The function is a template only so that its text can depend on Anchor
-// (foundation/reflect/Anchor.h).  No check reads the text.
-template <class Anchor = void>
-[[nodiscard]] consteval std::string_view unreadable_component_text(std::meta::info type) {
-    ::foundation::reflect::anchored_t<^^Anchor, std::string> text{
-        "fixy::session::diagnostic [Payload_Delegation_Unreadable]: the payload reaches "};
-    text += std::meta::display_string_of(type);
-    text += ", which has no definition here, so the delegation query cannot read whether it holds a session "
-            "endpoint.  Define it before the query, or send a payload that does not reach it.";
-    return std::define_static_string(text);
+// The text of a refusal for the component that has no definition, or an empty
+// text when there is none.  No check reads the text.
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText unreadable_component_text(std::meta::info type) {
+    ::foundation::reflect::ConstevalText text;
+    if (type == std::meta::info{}) return text;
+    text.append("fixy::session::diagnostic [Payload_Delegation_Unreadable]: the payload reaches ");
+    text.append_display_string(type);
+    text.append(", which has no definition here, so the delegation query cannot read whether it holds a session "
+                "endpoint.  Define it before the query, or send a payload that does not reach it.");
+    return text;
 }
 
 // A class that the delegation query cannot read is a compile error and
@@ -1304,8 +1307,8 @@ template <class Anchor = void>
 template <class P>
 struct delegation_readable_gate {
     static constexpr PayloadFacts facts = payload_facts_of(^^P);
-    static_assert(facts.is_carrier_readable,
-                  unreadable_component_text<::foundation::reflect::anchored_t<^^P, void>>(facts.carrier_type));
+    static_assert(facts.is_carrier_readable, ::foundation::core::build_message(unreadable_component_text(
+                                                 facts.is_carrier_readable ? std::meta::info{} : facts.carrier_type)));
     static constexpr bool holds = true;
 };
 

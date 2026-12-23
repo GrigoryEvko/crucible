@@ -33,10 +33,10 @@
 
 #include <foundation/Lifetime.h>
 #include <foundation/Pinned.h>
+#include <foundation/core/Text.h>
 
 #include <concepts>
 #include <meta>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -158,7 +158,9 @@ public:
                                                                                          static_cast<Body&&>(body)));
     }
 
-    [[nodiscard]] static constexpr std::string_view protocol_name() noexcept { return type_display_name_v<Proto>; }
+    [[nodiscard]] static constexpr ::foundation::core::TextView protocol_name() noexcept {
+        return type_display_text_v<Proto>;
+    }
 
     // The bridge cannot be moved, and machine() lends the machine only as
     // const, so this is the only way the state leaves it.  No view lives

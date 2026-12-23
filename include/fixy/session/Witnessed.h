@@ -82,6 +82,7 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Instance.h>
@@ -304,8 +305,8 @@ public:
     // Names the obligation in a diagnostic.  It is consteval because
     // the string it returns lives in the program's constant data only
     // when it is produced there.
-    [[nodiscard]] static consteval std::string_view witness_name() noexcept {
-        return std::meta::display_string_of(^^Witness);
+    [[nodiscard]] static consteval ::foundation::core::TextView witness_name() noexcept {
+        return ::foundation::core::display_text(^^Witness);
     }
 
     // The one way in.  It is a friend rather than a member so that the

@@ -34,11 +34,11 @@
 #include <foundation/Pinned.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 
 #include <concepts>
 #include <cstdint>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -126,8 +126,8 @@ public:
 
     // The name comes from display_string_of.  It is for matching at run
     // time, not for identity at compile time.
-    [[nodiscard]] static constexpr std::string_view protocol_name() noexcept {
-        return ::fixy::session::type_display_name_v<Proto>;
+    [[nodiscard]] static constexpr ::foundation::core::TextView protocol_name() noexcept {
+        return ::fixy::session::type_display_text_v<Proto>;
     }
 };
 

@@ -171,8 +171,10 @@
 #include <fixy/session/LabelWord.h>
 #include <fixy/session/Registry.h>
 
+#include <foundation/core/BuildText.h>
 #include <foundation/core/Text.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/Refusal.h>
 #include <foundation/reflect/StableNumber.h>
@@ -180,7 +182,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
 #include <type_traits>
 
 namespace fixy::session::transition {
@@ -457,8 +458,9 @@ inline constexpr std::meta::info named_protocol_v =
 // names the children of the node that a reader of the layer can step to,
 // and first_disagreeing_node walks them.
 
+// The name of the member is a string literal.
 struct member_claim {
-    std::string_view name{};
+    char const* name = "";
     std::meta::info value{};
 };
 
@@ -492,7 +494,7 @@ enum class claim_reading : std::uint8_t {
                                                  const member_claim& claim) {
     for (std::size_t place = 0; place < count; ++place) {
         const std::meta::info member = members[place];
-        if (!std::meta::has_identifier(member) || std::meta::identifier_of(member) != claim.name) continue;
+        if (!std::meta::has_identifier(member) || !::foundation::reflect::is_named(member, claim.name)) continue;
         const bool is_claimed_value =
             std::meta::is_type(claim.value)
                 ? std::meta::is_type_alias(member) && std::meta::dealias(member) == std::meta::dealias(claim.value)
@@ -647,14 +649,16 @@ struct definition_place {
 }
 
 // The message of a node whose members disagree with its arguments.
-[[nodiscard]] consteval std::string_view disagreeing_message(std::string_view prefix, std::meta::info type) {
-    std::string text{prefix};
-    text += "the node ";
-    text += std::meta::display_string_of(type);
-    text += " has a nested member or a base that its template arguments do not give.  An explicit "
-            "specialization of a combinator must keep each member that a reader reads, or a handle would "
-            "step to a protocol that the fold never checked.";
-    return std::define_static_string(text);
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText disagreeing_message(::foundation::core::TextView prefix,
+                                                                                 std::meta::info type) {
+    ::foundation::reflect::ConstevalText text;
+    ::foundation::core::append_text(text, prefix);
+    text.append("the node ");
+    text.append_display_string(type);
+    text.append(" has a nested member or a base that its template arguments do not give.  An explicit "
+                "specialization of a combinator must keep each member that a reader reads, or a handle would "
+                "step to a protocol that the fold never checked.");
+    return text;
 }
 
 // The type under every registered wrapper and every named state at the head
@@ -713,27 +717,36 @@ struct definition_place {
     return {};
 }
 
-// The text of a refusal for one type.  A static assertion in a layer
-// passes it as its message, so the build names the type it refused.
-[[nodiscard]] consteval std::string_view unregistered_message(std::string_view prefix, std::meta::info type) {
-    std::string text{prefix};
-    text += "the combinator ";
-    text += std::meta::display_string_of(type);
-    text += " has no registration in the transition registry, or its template arguments do not match the "
-            "layout of its kind.  Register it next to its declaration.  A combinator the fold does not know "
-            "is refused, never passed.";
-    return std::define_static_string(text);
+// The text of a refusal for one type.  The refusal door of
+// foundation/reflect/ConstevalText.h takes it, and a static assertion in a
+// layer passes it through build_message of foundation/core/BuildText.h, so
+// the build names the type it refused.
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText unregistered_message(::foundation::core::TextView prefix,
+                                                                                  std::meta::info type) {
+    ::foundation::reflect::ConstevalText text;
+    ::foundation::core::append_text(text, prefix);
+    text.append("the combinator ");
+    text.append_display_string(type);
+    text.append(" has no registration in the transition registry, or its template arguments do not match the "
+                "layout of its kind.  Register it next to its declaration.  A combinator the fold does not know "
+                "is refused, never passed.");
+    return text;
 }
 
-[[nodiscard]] consteval std::string_view incoherent_message(std::string_view prefix, coherence_verdict verdict) {
-    std::string text{prefix};
-    text += "the registration of ";
-    text += verdict.shape == std::meta::info{} ? std::string_view{"a combinator"}
-                                               : std::meta::display_string_of(verdict.shape);
-    text += " is incoherent: ";
-    text += incoherence_name(verdict.reason);
-    text += ".";
-    return std::define_static_string(text);
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText incoherent_message(::foundation::core::TextView prefix,
+                                                                                coherence_verdict verdict) {
+    ::foundation::reflect::ConstevalText text;
+    ::foundation::core::append_text(text, prefix);
+    text.append("the registration of ");
+    if (verdict.shape == std::meta::info{}) {
+        text.append("a combinator");
+    } else {
+        text.append_display_string(verdict.shape);
+    }
+    text.append(" is incoherent: ");
+    ::foundation::core::append_text(text, incoherence_name(verdict.reason));
+    text.append('.');
+    return text;
 }
 
 // ── The fold ──────────────────────────────────────────────────────────

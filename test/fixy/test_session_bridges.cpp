@@ -24,7 +24,6 @@
 #include <foundation/effects/Effect.h>
 
 #include <cstdio>
-#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -208,7 +207,7 @@ constexpr auto report_seven = [](auto head) noexcept {
         return 1;
     }
 
-    if (Bridge::protocol_name().find("Loop") == std::string_view::npos) {
+    if (::fixy::find(Bridge::protocol_name(), "Loop").is_none()) {
         std::fprintf(stderr, "protocol_name did not render the protocol\n");
         return 1;
     }

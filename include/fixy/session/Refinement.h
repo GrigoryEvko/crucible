@@ -14,6 +14,7 @@
 
 #include <fixy/session/Wire.h>
 #include <foundation/core/Arithmetic.h>
+#include <foundation/core/Text.h>
 #include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
@@ -635,7 +636,7 @@ struct verdict {
     std::meta::info super{};
 };
 
-[[nodiscard]] consteval std::string_view mismatch_name(mismatch reason) {
+[[nodiscard]] consteval ::foundation::core::TextView mismatch_name(mismatch reason) {
     switch (reason) {
         case mismatch::none:
             return "none";
