@@ -17,8 +17,11 @@
 //
 // Rows
 //   The functions are a copy, a move to a higher address and a move to a
-//   lower address with an overlap of half the count, a fill, and a compare
-//   of two equal ranges, which reads each byte.  The counts are each edge of
+//   lower address with an overlap of half the count, a fill, a compare of two
+//   equal ranges, which reads each byte, and the equality of the same two
+//   ranges.  The compare gives an order, as memcmp does.  The equality gives
+//   no order: it is equal_run of foundation/core/MemoryRuns.h, and __memcmpeq
+//   is the door of glibc beside it.  The counts are each edge of
 //   a class of foundation/core/MemoryForms.h, the edge less 1 and plus 1, then
 //   each power of two up to 64 MiB.  Each count runs at five pairs of offsets
 //   from a line of 64 bytes, the target first: (0, 0), (1, 0), (0, 3),
@@ -109,6 +112,23 @@
 //   Each door of such a row gives one report, such as "slow distance copy 8192 B
 //   +128 MiB glibc".  The rows have no verdict.
 //
+// Other rows of the compare and of the equality
+//   Typed data starts at a multiple of 4, 8 or 16 bytes, so the distance of its two
+//   ranges in a line is a multiple of 4.  The five pairs of offsets have no such
+//   distance but 0.  The rows "typed compare 4096 B (8,0) glibc" have the offsets
+//   (4, 0), (8, 0), (16, 0) and (32, 0) at some counts from 512 bytes to 64 KiB.
+//
+//   A compare of two equal ranges reads each byte.  The rows "compare to byte 512
+//   of 4096 B (8,0) glibc" have one byte that differs at an eighth of the count,
+//   at its half or at its last byte, so they show how fast a form finds it.  Their
+//   rate counts the bytes up to that byte.
+//
+//   The equality has the same rows, such as "typed equal 4096 B (8,0) glibc" and
+//   "equal to byte 512 of 4096 B (8,0) glibc".  A form that is fast for two equal
+//   ranges can be slow for two that differ early, and only these rows show it.
+//   Both kinds of rows run with the rows of their function, and they have no
+//   verdict.
+//
 // Check
 //   Before the rows, each door of each function runs one time at each count
 //   up to 1 MiB and each pair of offsets.  The bench compares the bytes of
@@ -143,8 +163,8 @@
 //
 // Selection
 //   `bench_memory KIND` runs the check and the rows of one kind: copy,
-//   move-up, move-down, fill or compare.  `bench_memory page-copy` runs the
-//   page copies.  With no argument, the bench runs the rows of each kind and the
+//   move-up, move-down, fill, compare or equal.  `bench_memory page-copy` runs
+//   the page copies.  With no argument, the bench runs the rows of each kind and the
 //   page copies.
 //
 // Level of glibc
@@ -205,6 +225,7 @@
 #include <fixy/os/HostProfile.h>
 #include <foundation/Quarantine.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/PageSource.h>
@@ -226,10 +247,11 @@ enum class Kind : std::uint8_t {
     MoveDown,
     Fill,
     Compare,
+    Equal,
 };
-inline constexpr std::size_t kKindCount = 5;
-inline constexpr ::fixy::FixedArray<Kind, kKindCount> kKinds{Kind::Copy, Kind::MoveUp, Kind::MoveDown, Kind::Fill,
-                                                             Kind::Compare};
+inline constexpr std::size_t kKindCount = 6;
+inline constexpr ::fixy::FixedArray<Kind, kKindCount> kKinds{Kind::Copy, Kind::MoveUp,  Kind::MoveDown,
+                                                             Kind::Fill, Kind::Compare, Kind::Equal};
 
 // The doors of a row (the doors of the head comment).
 enum class Door : std::uint8_t {
@@ -345,12 +367,16 @@ using TallyIndex = ::fixy::Index<kKindCount * kClassCount>;
 
 [[nodiscard]] constexpr bool is_move(Kind kind) noexcept { return kind == Kind::MoveUp || kind == Kind::MoveDown; }
 
+// True for a function that reads two ranges and writes no byte.
+[[nodiscard]] constexpr bool is_read_only(Kind kind) noexcept { return kind == Kind::Compare || kind == Kind::Equal; }
+
 [[nodiscard]] constexpr ::fixy::TextView name_of(Kind kind) noexcept {
     if (kind == Kind::Copy) return ::fixy::TextView{"copy"};
     if (kind == Kind::MoveUp) return ::fixy::TextView{"move up"};
     if (kind == Kind::MoveDown) return ::fixy::TextView{"move down"};
     if (kind == Kind::Fill) return ::fixy::TextView{"fill"};
-    return ::fixy::TextView{"compare"};
+    if (kind == Kind::Compare) return ::fixy::TextView{"compare"};
+    return ::fixy::TextView{"equal"};
 }
 
 [[nodiscard]] constexpr ::fixy::TextView name_of(Door door) noexcept {
@@ -496,6 +522,29 @@ inline constexpr std::size_t kSlowSource = std::size_t{8} << 20;
     return Spot{source + copy.distance - kBlockDistance, source, copy.size};
 }
 
+// The compares of typed data: the distance of the two ranges in a line is a
+// multiple of 4 (the rows of the compare in the head comment).
+inline constexpr std::size_t kTypedPairCount = 4;
+inline constexpr ::fixy::FixedArray<OffsetPair, kTypedPairCount> kTypedPairs{OffsetPair{4, 0}, OffsetPair{8, 0},
+                                                                             OffsetPair{16, 0}, OffsetPair{32, 0}};
+inline constexpr std::size_t kTypedSizeCount = 6;
+inline constexpr ::fixy::FixedArray<std::size_t, kTypedSizeCount> kTypedSizes{
+    512, 1024, 2048, 4096, std::size_t{16} << 10, std::size_t{64} << 10};
+inline constexpr std::size_t kTypedCompareCount = kTypedPairCount * kTypedSizeCount;
+
+// The compares with one byte that differs: at an eighth of the count, at its half
+// and at its last byte.
+inline constexpr std::size_t kDifferencePairCount = 2;
+inline constexpr ::fixy::FixedArray<OffsetPair, kDifferencePairCount> kDifferencePairs{OffsetPair{0, 0},
+                                                                                       OffsetPair{8, 0}};
+inline constexpr std::size_t kDifferenceSizeCount = 4;
+inline constexpr ::fixy::FixedArray<std::size_t, kDifferenceSizeCount> kDifferenceSizes{256, 1024, 4096,
+                                                                                        std::size_t{16} << 10};
+inline constexpr std::size_t kDifferencePlaceCount = 3;
+inline constexpr std::size_t kEarlyShare = 8;
+inline constexpr std::size_t kFirstDifferenceCount =
+    kDifferencePairCount * kDifferenceSizeCount * kDifferencePlaceCount;
+
 // The count of samples, of warmup calls and of calls in a batch of a row,
 // where a batch of 0 lets the harness pick it.  A long call fills a sample
 // alone, and the harness then needs no pilot of the batch.
@@ -577,14 +626,16 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("MEASURE[memory-symbol-rows]: the rows of the base
 }  // namespace
 
 extern "C" {
-void* bench_memory_ours_copy(void* to, void const* from, std::size_t size) noexcept;
-void* bench_memory_ours_move(void* to, void const* from, std::size_t size) noexcept;
-void* bench_memory_ours_fill(void* to, int value, std::size_t size) noexcept;
+void bench_memory_ours_copy(void* to, void const* from, std::size_t size) noexcept;
+void bench_memory_ours_move(void* to, void const* from, std::size_t size) noexcept;
+void bench_memory_ours_fill(void* to, int value, std::size_t size) noexcept;
 int bench_memory_ours_compare(void const* left, void const* right, std::size_t size) noexcept;
-void* bench_memory_glibc_copy(void* to, void const* from, std::size_t size) noexcept;
-void* bench_memory_glibc_move(void* to, void const* from, std::size_t size) noexcept;
-void* bench_memory_glibc_fill(void* to, int value, std::size_t size) noexcept;
+::foundation::os::RunEquality bench_memory_ours_equal(void const* left, void const* right, std::size_t size) noexcept;
+void bench_memory_glibc_copy(void* to, void const* from, std::size_t size) noexcept;
+void bench_memory_glibc_move(void* to, void const* from, std::size_t size) noexcept;
+void bench_memory_glibc_fill(void* to, int value, std::size_t size) noexcept;
 int bench_memory_glibc_compare(void const* left, void const* right, std::size_t size) noexcept;
+int bench_memory_glibc_equal(void const* left, void const* right, std::size_t size) noexcept;
 // The four symbols of the base under names that are no builtins, so the
 // compiler cannot expand a call into its own form, such as a rep movsb in
 // code that it compiles for size.  Each binds to the hidden symbol of the
@@ -616,72 +667,94 @@ template <Kind kind>
                  spot.size};
 }
 
-// The four calls of the hidden symbols of the program.
+// The four calls of the hidden symbols of the program, and the equality of two runs.
+// The body of each equality gives bits that are 0 for two equal ranges, and the program
+// makes the one compare with 0 for each door, so the three doors pay the same for it.
+// Each call takes its addresses from the place and its count from size.
 struct DirectCalls {
-    [[gnu::always_inline]] static void* copy(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_symbol_copy(to, from, size);
+    [[gnu::always_inline]] static void copy(Place const& place, std::size_t size) noexcept {
+        static_cast<void>(bench_memory_symbol_copy(place.to, place.from, size));
     }
-    [[gnu::always_inline]] static void* move(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_symbol_move(to, from, size);
+    [[gnu::always_inline]] static void move(Place const& place, std::size_t size) noexcept {
+        static_cast<void>(bench_memory_symbol_move(place.to, place.from, size));
     }
-    [[gnu::always_inline]] static void* fill(void* to, int value, std::size_t size) noexcept {
-        return bench_memory_symbol_fill(to, value, size);
+    [[gnu::always_inline]] static void fill(Place const& place, std::size_t size) noexcept {
+        static_cast<void>(bench_memory_symbol_fill(place.to, int{kFillByte}, size));
     }
-    [[gnu::always_inline]] static int compare(void const* left, void const* right, std::size_t size) noexcept {
-        return bench_memory_symbol_compare(left, right, size);
+    [[gnu::always_inline]] static int compare(Place const& place, std::size_t size) noexcept {
+        return bench_memory_symbol_compare(place.from, place.to, size);
+    }
+    [[gnu::always_inline]] static bool equal(Place const& place, std::size_t size) noexcept {
+        return ::foundation::os::equal_run<std::uint8_t>(place.from, place.to, size);
     }
 };
 
 struct OursCalls {
-    [[gnu::always_inline]] static void* copy(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_ours_copy(to, from, size);
+    [[gnu::always_inline]] static void copy(Place const& place, std::size_t size) noexcept {
+        bench_memory_ours_copy(place.to, place.from, size);
     }
-    [[gnu::always_inline]] static void* move(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_ours_move(to, from, size);
+    [[gnu::always_inline]] static void move(Place const& place, std::size_t size) noexcept {
+        bench_memory_ours_move(place.to, place.from, size);
     }
-    [[gnu::always_inline]] static void* fill(void* to, int value, std::size_t size) noexcept {
-        return bench_memory_ours_fill(to, value, size);
+    [[gnu::always_inline]] static void fill(Place const& place, std::size_t size) noexcept {
+        bench_memory_ours_fill(place.to, int{kFillByte}, size);
     }
-    [[gnu::always_inline]] static int compare(void const* left, void const* right, std::size_t size) noexcept {
-        return bench_memory_ours_compare(left, right, size);
+    [[gnu::always_inline]] static int compare(Place const& place, std::size_t size) noexcept {
+        return bench_memory_ours_compare(place.from, place.to, size);
+    }
+    [[gnu::always_inline]] static bool equal(Place const& place, std::size_t size) noexcept {
+        return bench_memory_ours_equal(place.from, place.to, size).is_equal();
     }
 };
 
 struct GlibcCalls {
-    [[gnu::always_inline]] static void* copy(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_glibc_copy(to, from, size);
+    [[gnu::always_inline]] static void copy(Place const& place, std::size_t size) noexcept {
+        bench_memory_glibc_copy(place.to, place.from, size);
     }
-    [[gnu::always_inline]] static void* move(void* to, void const* from, std::size_t size) noexcept {
-        return bench_memory_glibc_move(to, from, size);
+    [[gnu::always_inline]] static void move(Place const& place, std::size_t size) noexcept {
+        bench_memory_glibc_move(place.to, place.from, size);
     }
-    [[gnu::always_inline]] static void* fill(void* to, int value, std::size_t size) noexcept {
-        return bench_memory_glibc_fill(to, value, size);
+    [[gnu::always_inline]] static void fill(Place const& place, std::size_t size) noexcept {
+        bench_memory_glibc_fill(place.to, int{kFillByte}, size);
     }
-    [[gnu::always_inline]] static int compare(void const* left, void const* right, std::size_t size) noexcept {
-        return bench_memory_glibc_compare(left, right, size);
+    [[gnu::always_inline]] static int compare(Place const& place, std::size_t size) noexcept {
+        return bench_memory_glibc_compare(place.from, place.to, size);
+    }
+    [[gnu::always_inline]] static bool equal(Place const& place, std::size_t size) noexcept {
+        return bench_memory_glibc_equal(place.from, place.to, size) == 0;
     }
 };
 
 // One call of the function of kind through Calls.  The count passes through
 // a barrier at each call, so the compiler can neither expand the call nor
-// merge two calls of one loop.  A compare gives its order, and each other
-// function gives 0.
+// merge two calls of one loop.  A compare gives its order.  An equality gives
+// 0 for two equal ranges and 1 for two that differ, and each other function
+// gives 0.  A copy, a fill and a move give no value that a sink can hold, so a
+// memory barrier with no instruction stands after each.  It keeps the step of
+// the timed loop behind the call, as the sink of a compare does.
 template <class Calls, Kind kind>
 [[gnu::always_inline]] inline int call_once(Place const& place) noexcept {
     std::size_t size = place.size;
     bench::do_not_optimize(size);
     if constexpr (kind == Kind::Copy) {
-        bench::do_not_optimize(Calls::copy(place.to, place.from, size));
+        Calls::copy(place, size);
+        bench::clobber_memory();
         return 0;
     } else if constexpr (kind == Kind::Fill) {
-        bench::do_not_optimize(Calls::fill(place.to, int{kFillByte}, size));
+        Calls::fill(place, size);
+        bench::clobber_memory();
         return 0;
     } else if constexpr (kind == Kind::Compare) {
-        int const order = Calls::compare(place.from, place.to, size);
+        int const order = Calls::compare(place, size);
         bench::do_not_optimize(order);
         return order;
+    } else if constexpr (kind == Kind::Equal) {
+        bool const is_same = Calls::equal(place, size);
+        bench::do_not_optimize(is_same);
+        return is_same ? 0 : 1;
     } else {
-        bench::do_not_optimize(Calls::move(place.to, place.from, size));
+        Calls::move(place, size);
+        bench::clobber_memory();
         return 0;
     }
 }
@@ -825,14 +898,19 @@ struct Window {
     return 0;
 }
 
+// Writes the bytes of the source range of a spot into its target range.
+void write_equal_ranges(Blocks& blocks, Spot spot) noexcept {
+    for (std::size_t index = 0; index < spot.size; ++index) {
+        write_byte(blocks.target(), spot.target + index, pattern_at(spot.source + index));
+    }
+}
+
 // The check of a compare: two equal ranges give 0, then a range that differs
 // at its first and at its last byte gives the sign of the left byte less the
 // right byte.
 void check_compare(Blocks& blocks, Door door, Spot spot) noexcept {
     for (std::size_t const position : ::fixy::FixedArray<std::size_t, 2>{0, spot.size - 1}) {
-        for (std::size_t index = 0; index < spot.size; ++index) {
-            write_byte(blocks.target(), spot.target + index, pattern_at(spot.source + index));
-        }
+        write_equal_ranges(blocks, spot);
         int const equal = run_door_once<Kind::Compare>(door, blocks, spot);
         if (equal != 0) {
             ::fixy::fatal("bench_memory: the {} compare of two equal ranges of {} bytes gave {}", name_of(door),
@@ -850,6 +928,24 @@ void check_compare(Blocks& blocks, Door door, Spot spot) noexcept {
     }
 }
 
+// The check of an equality: two equal ranges are equal, and a range that differs at
+// its first, at its middle or at its last byte is not.
+void check_equal(Blocks& blocks, Door door, Spot spot) noexcept {
+    for (std::size_t const position : ::fixy::FixedArray<std::size_t, 3>{0, spot.size / 2, spot.size - 1}) {
+        write_equal_ranges(blocks, spot);
+        if (run_door_once<Kind::Equal>(door, blocks, spot) != 0) {
+            ::fixy::fatal("bench_memory: the {} equality of two equal ranges of {} bytes found a difference",
+                          name_of(door), spot.size);
+        }
+        std::uint8_t const left = pattern_at(spot.source + position);
+        write_byte(blocks.target(), spot.target + position, ::fixy::wrapping_narrow<std::uint8_t>(left + 0x80U));
+        if (run_door_once<Kind::Equal>(door, blocks, spot) == 0) {
+            ::fixy::fatal("bench_memory: the {} equality of {} bytes that differ at byte {} found no difference",
+                          name_of(door), spot.size, position);
+        }
+    }
+}
+
 // One call of one door at one spot, and the compare of each byte of its
 // window with the definition.  Complexity: linear in the count.
 template <Kind kind>
@@ -860,6 +956,8 @@ void check_spot(Blocks& blocks, Door door, Spot spot) noexcept {
     }
     if constexpr (kind == Kind::Compare) {
         check_compare(blocks, door, spot);
+    } else if constexpr (kind == Kind::Equal) {
+        check_equal(blocks, door, spot);
     } else {
         static_cast<void>(run_door_once<kind>(door, blocks, spot));
         for (std::size_t position = window.first; position < window.end; ++position) {
@@ -896,6 +994,7 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
     check_kind<Kind::MoveDown>(blocks, largest);
     check_kind<Kind::Fill>(blocks, largest);
     check_kind<Kind::Compare>(blocks, largest);
+    check_kind<Kind::Equal>(blocks, largest);
 }
 
 // One call of each door of each page copy, and the compare of each byte of the
@@ -1027,7 +1126,7 @@ struct Floors {
 
 [[nodiscard]] constexpr double floor_of(Kind kind, Floors floors) noexcept {
     if (kind == Kind::Fill) return floors.write;
-    if (kind == Kind::Compare) return floors.read;
+    if (is_read_only(kind)) return floors.read;
     return floors.copy;
 }
 
@@ -1153,7 +1252,7 @@ struct CallFloor {
     ::fixy::topology::MegabytesPerSecond rate = reads.rate_of_set(set, clock);
     if (kind == Kind::Fill) {
         rate = faster_of(ladder_of(facts, LadderKind::Fill), ladder_of(facts, LadderKind::FillPastCaches), set, clock);
-    } else if (kind != Kind::Compare) {
+    } else if (!is_read_only(kind)) {
         rate = faster_of(ladder_of(facts, LadderKind::Copy), ladder_of(facts, LadderKind::CopyPastCaches), set, clock);
     }
     bool const is_load = kind != Kind::Fill;
@@ -1349,8 +1448,11 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
 
 // The reports of each door of each row and of each page copy (the reports).
 inline constexpr std::size_t kPageCopyCount = kPageSizeCount * kPageCopySizeCount * kDistanceCount * kWarmthCount;
+inline constexpr std::size_t kReadOnlyKindCount = 2;
+inline constexpr std::size_t kSideRowCount =
+    kSlowCopyCount + kReadOnlyKindCount * (kTypedCompareCount + kFirstDifferenceCount);
 using RowReports =
-    ::fixy::FixedList<bench::Report, (kRowCount + kSlowCopyCount) * kDoorCount + kPageCopyCount * kPageDoorCount>;
+    ::fixy::FixedList<bench::Report, (kRowCount + kSideRowCount) * kDoorCount + kPageCopyCount * kPageDoorCount>;
 
 // Moves the report of the middle round of each door of a row into the list.
 void keep_reports(RowReports& reports, RowRounds& rounds) noexcept {
@@ -1362,19 +1464,15 @@ void keep_reports(RowReports& reports, RowRounds& rounds) noexcept {
 }
 
 // The rows of one function: each count, each pair of offsets, five rounds
-// of each door.  A compare row first writes the bytes of its source range
-// into its target range.
+// of each door.  A row of a compare or of an equality first writes the bytes
+// of its source range into its target range.
 template <Kind kind>
 void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& reports) {
     for (std::size_t const size : kSizes) {
         ::fixy::topology::Megahertz const clock = clock_now();
         for (OffsetPair const pair : kPairs) {
             Spot const spot = spot_of(kind, size, pair);
-            if constexpr (kind == Kind::Compare) {
-                for (std::size_t index = 0; index < spot.size; ++index) {
-                    write_byte(blocks.target(), spot.target + index, pattern_at(spot.source + index));
-                }
-            }
+            if constexpr (is_read_only(kind)) write_equal_ranges(blocks, spot);
             RowRounds rounds{};
             for (std::size_t round = 0; round < kRounds; ++round) {
                 for (std::size_t step = 0; step < kDoorCount; ++step) {
@@ -1395,6 +1493,28 @@ void run_rows(Blocks& blocks, Judge const& judge, Tallies& tallies, RowReports& 
     return static_cast<double>(size) / summary.p50;
 }
 
+// A row with no verdict: five rounds of each door at the spot, the line of the
+// row, and its reports.  The rate counts the bytes that a call reads or writes.
+template <Kind kind>
+void run_side_row(Blocks& blocks, Spot spot, std::size_t bytes, bench::RunName const& row, RowReports& reports) {
+    RowRounds rounds{};
+    for (std::size_t round = 0; round < kRounds; ++round) {
+        for (std::size_t step = 0; step < kDoorCount; ++step) {
+            Door const door = kDoors.at(door_at((round + step) % kDoorCount));
+            bench::RunName const name = bench::format_name("{} {}", row.view(), name_of(door));
+            record(rounds_of(rounds, door), round, measure_door<kind>(door, blocks, spot, name));
+        }
+    }
+    bench::print("{}", row.view());
+    for (Door const door : kDoors) {
+        DoorSummary const summary = summary_of(rounds_of(rounds, door));
+        bench::print("  {} p50={} ns spread={} {} B/ns", name_of(door), ::fixy::Fixed<2>{summary.p50},
+                     ::fixy::Fixed<2>{summary.spread}, ::fixy::Fixed<1>{bytes_per_ns(bytes, summary)});
+    }
+    bench::print("\n");
+    keep_reports(reports, rounds);
+}
+
 // The rows at a slow distance, after the check of each door.  They need the
 // blocks of the largest count.
 void run_slow_copies(Blocks& blocks, RowReports& reports) {
@@ -1404,22 +1524,40 @@ void run_slow_copies(Blocks& blocks, RowReports& reports) {
             check_spot<Kind::Copy>(blocks, door, spot);
         bench::RunName const row =
             bench::format_name("slow distance copy {} B +{} MiB", copy.size, copy.distance / (std::size_t{1} << 20));
-        RowRounds rounds{};
-        for (std::size_t round = 0; round < kRounds; ++round) {
-            for (std::size_t step = 0; step < kDoorCount; ++step) {
-                Door const door = kDoors.at(door_at((round + step) % kDoorCount));
-                bench::RunName const name = bench::format_name("{} {}", row.view(), name_of(door));
-                record(rounds_of(rounds, door), round, measure_door<Kind::Copy>(door, blocks, spot, name));
+        run_side_row<Kind::Copy>(blocks, spot, copy.size, row, reports);
+    }
+}
+
+// The rows of a compare or of an equality of two equal ranges of typed data.
+template <Kind kind>
+void run_typed_ranges(Blocks& blocks, RowReports& reports) {
+    for (std::size_t const size : kTypedSizes) {
+        for (OffsetPair const pair : kTypedPairs) {
+            Spot const spot = spot_of(kind, size, pair);
+            write_equal_ranges(blocks, spot);
+            bench::RunName const row =
+                bench::format_name("typed {} {} B ({},{})", name_of(kind), size, pair.target, pair.source);
+            run_side_row<kind>(blocks, spot, size, row, reports);
+        }
+    }
+}
+
+// The rows of a compare or of an equality of two ranges that differ in one byte.
+template <Kind kind>
+void run_first_differences(Blocks& blocks, RowReports& reports) {
+    for (std::size_t const size : kDifferenceSizes) {
+        for (OffsetPair const pair : kDifferencePairs) {
+            Spot const spot = spot_of(kind, size, pair);
+            for (std::size_t const at :
+                 ::fixy::FixedArray<std::size_t, kDifferencePlaceCount>{size / kEarlyShare, size / 2, size - 1}) {
+                write_equal_ranges(blocks, spot);
+                std::uint8_t const left = pattern_at(spot.source + at);
+                write_byte(blocks.target(), spot.target + at, ::fixy::wrapping_narrow<std::uint8_t>(left + 0x80U));
+                bench::RunName const row = bench::format_name("{} to byte {} of {} B ({},{})", name_of(kind), at, size,
+                                                              pair.target, pair.source);
+                run_side_row<kind>(blocks, spot, at + 1, row, reports);
             }
         }
-        bench::print("{}", row.view());
-        for (Door const door : kDoors) {
-            DoorSummary const summary = summary_of(rounds_of(rounds, door));
-            bench::print("  {} p50={} ns spread={} {} B/ns", name_of(door), ::fixy::Fixed<2>{summary.p50},
-                         ::fixy::Fixed<2>{summary.spread}, ::fixy::Fixed<1>{bytes_per_ns(copy.size, summary)});
-        }
-        bench::print("\n");
-        keep_reports(reports, rounds);
     }
 }
 
@@ -1527,8 +1665,7 @@ void print_tallies(Tallies const& tallies) noexcept {
     if (kind == Kind::Copy) return ::fixy::TextView{"copy"};
     if (kind == Kind::MoveUp) return ::fixy::TextView{"move-up"};
     if (kind == Kind::MoveDown) return ::fixy::TextView{"move-down"};
-    if (kind == Kind::Fill) return ::fixy::TextView{"fill"};
-    return ::fixy::TextView{"compare"};
+    return name_of(kind);
 }
 
 // The rows of a run.
@@ -1552,8 +1689,9 @@ struct Selection {
     for (Kind const kind : kKinds) {
         if (argument == argument_of(kind)) return Selection{.rows = Rows::OneKind, .kind = ::fixy::some(kind)};
     }
-    ::fixy::fatal("bench_memory: the argument is check, copy, move-up, move-down, fill, compare or page-copy, or none "
-                  "for each kind and the page copies");
+    ::fixy::fatal(
+        "bench_memory: the argument is check, copy, move-up, move-down, fill, compare, equal or page-copy, or "
+        "none for each kind and the page copies");
 }
 
 [[nodiscard]] Selection read_selection() noexcept {
@@ -1814,7 +1952,16 @@ int main() {
     if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::Fill)) run_rows<Kind::Fill>(blocks, judge, tallies, *reports);
-    if (is_selected(selection, Kind::Compare)) run_rows<Kind::Compare>(blocks, judge, tallies, *reports);
+    if (is_selected(selection, Kind::Compare)) {
+        run_typed_ranges<Kind::Compare>(blocks, *reports);
+        run_first_differences<Kind::Compare>(blocks, *reports);
+        run_rows<Kind::Compare>(blocks, judge, tallies, *reports);
+    }
+    if (is_selected(selection, Kind::Equal)) {
+        run_typed_ranges<Kind::Equal>(blocks, *reports);
+        run_first_differences<Kind::Equal>(blocks, *reports);
+        run_rows<Kind::Equal>(blocks, judge, tallies, *reports);
+    }
     print_tallies(tallies);
     bench::emit_reports_json((*reports).view(), bench::env_json());
     return 0;

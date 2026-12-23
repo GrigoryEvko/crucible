@@ -53,12 +53,18 @@ bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_one_t
 bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_three_to_advancing_dst(): memcpy | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_copy(void*, const void*, std::size_t): __builtin_memcpy | the row measures the raw call as a reference
+bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_fill(void*, int, std::size_t): __builtin_memset | the row measures the raw call as a reference
+bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_fill(void*, int, std::size_t): memset | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_move(void*, const void*, std::size_t): __builtin_memmove | the row measures the raw call as a reference
+bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_move(void*, const void*, std::size_t): memmove | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_copy(void*, const void*, std::size_t): __builtin_memcpy | the row measures the raw call as a reference
+bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_fill(void*, int, std::size_t): __builtin_memset | the row measures the raw call as a reference
+bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_fill(void*, int, std::size_t): memset | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_move(void*, const void*, std::size_t): __builtin_memmove | the row measures the raw call as a reference
+bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_move(void*, const void*, std::size_t): memmove | the row measures the raw call as a reference
 include/crucible/BackgroundThread.h | door-use | 1 | crucible::BackgroundThread::Stopped::run_in_row_beside(const T1_0&, const fixy::thread::ThreadOptions&, T1_1) &: foundation::effects::host::BackgroundOwner | the body of run_in_row_beside is the entry of a pipeline thread, as the entry of start_ is: it takes the background context of that thread from the door
 include/fixy/Atom.h | unchecked-use | admit | fixy::atom::detail::atom_refusal_of_(std::meta::info): std::meta::access_context::unchecked | walks the atom namespaces and an owner's members to derive the atom roster
 include/fixy/Atom.h | unchecked-use | admit | fixy::atom::detail::every_atom_in_is_rostered_(): std::meta::access_context::unchecked | walks the atom namespaces and an owner's members to derive the atom roster
