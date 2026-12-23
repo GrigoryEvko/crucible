@@ -112,6 +112,26 @@ function(crucible_test name)
 
   add_executable(${name} ${CRUCIBLE_TEST_SOURCES})
   target_link_libraries(${name} PRIVATE crucible)
+
+  # A source of a test can include the other files of the test by name.  One
+  # unit then holds them all, and it compiles the headers and the bodies of
+  # the product one time (misc/GUIDE.md section XV, rule 6).  In such a unit,
+  # an include of an earlier file can hide a missing include of a later one.
+  # A parse build links nothing, so it also gives each such file a unit of its
+  # own, and a missing include is an error there.
+  if(CRUCIBLE_SYNTAX_ONLY)
+    foreach(source IN LISTS CRUCIBLE_TEST_SOURCES)
+      file(STRINGS "${source}" part_includes REGEX "^#include \"[^/\"]+\\.cpp\"$")
+      if(part_includes)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+      endif()
+      foreach(part_include IN LISTS part_includes)
+        string(REGEX REPLACE "^#include \"(.+)\"$" "\\1" part "${part_include}")
+        target_sources(${name} PRIVATE "${part}")
+      endforeach()
+    endforeach()
+  endif()
+
   # Test binaries keep each check in Release too.  CMake's Release
   # defaults inject -DNDEBUG, which turns off each check that NDEBUG
   # controls, such as the assert of a standard header.  The test TU
