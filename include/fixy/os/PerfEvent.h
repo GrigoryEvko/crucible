@@ -124,6 +124,7 @@ inline constexpr std::uint32_t kTypeHardware = 0;  // PERF_TYPE_HARDWARE
 inline constexpr std::uint32_t kTypeSoftware = 1;  // PERF_TYPE_SOFTWARE
 inline constexpr std::uint32_t kTypeTracepoint = 2;  // PERF_TYPE_TRACEPOINT
 inline constexpr std::uint32_t kTypeHardwareCache = 3;  // PERF_TYPE_HW_CACHE
+inline constexpr std::uint32_t kTypeRaw = 4;  // PERF_TYPE_RAW
 inline constexpr std::uint64_t kCacheOperationRead = 0;  // PERF_COUNT_HW_CACHE_OP_READ
 inline constexpr std::uint64_t kCacheResultMiss = 1;  // PERF_COUNT_HW_CACHE_RESULT_MISS
 inline constexpr std::uint32_t kAttributesSize = 64;  // PERF_ATTR_SIZE_VER0
@@ -209,6 +210,13 @@ read_count_(::fixy::GrantKey<::fixy::atom::syscall::SyscallId::read> key,
     return Event{.type = PmuType{detail::kTypeHardwareCache},
                  .config = EventConfig{std::uint64_t{std::to_underlying(cache)} | (detail::kCacheOperationRead << 8U)
                                        | (detail::kCacheResultMiss << 16U)}};
+}
+
+// An event of the processor by its code in the manual of the vendor, for an
+// event that the kernel does not name.  One code is a different event on a
+// processor of another vendor, so the caller reads the vendor first.
+[[nodiscard]] constexpr Event processor_event(EventConfig code) noexcept {
+    return Event{.type = PmuType{detail::kTypeRaw}, .config = code};
 }
 
 // The row comes from the syscall atom, so the gate and the catalog in

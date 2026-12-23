@@ -55,6 +55,7 @@ static_assert(perf::detail::kTypeHardware == PERF_TYPE_HARDWARE);
 static_assert(perf::detail::kTypeSoftware == PERF_TYPE_SOFTWARE);
 static_assert(perf::detail::kTypeTracepoint == PERF_TYPE_TRACEPOINT);
 static_assert(perf::detail::kTypeHardwareCache == PERF_TYPE_HW_CACHE);
+static_assert(perf::detail::kTypeRaw == PERF_TYPE_RAW);
 static_assert(perf::detail::kCacheOperationRead == PERF_COUNT_HW_CACHE_OP_READ);
 static_assert(perf::detail::kCacheResultMiss == PERF_COUNT_HW_CACHE_RESULT_MISS);
 static_assert(perf::detail::kAttributesSize == PERF_ATTR_SIZE_VER0);
@@ -132,6 +133,7 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
                                      with_children)) {
         return 5;
     }
+    if (!attributes_match_the_kernel(perf::processor_event(perf::EventConfig{0xCA}), Period{0}, alone)) return 6;
     return 0;
 }
 
