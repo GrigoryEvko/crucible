@@ -360,6 +360,21 @@ add_custom_command(TARGET bench_alloc_fast_paths POST_BUILD
   COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DBINARY=$<TARGET_FILE:bench_alloc_fast_paths>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
   VERBATIM)
+# One object on the heap from its source to its end: a Box of the base against
+# malloc, memcpy and free of mimalloc, jemalloc and the C library, with the same
+# copy in the frame as the floor.
+crucible_bench(bench_alloc_objects)
+foreach(_reference mimalloc jemalloc)
+  if(TARGET ${_reference}_reference)
+    string(TOUPPER "${_reference}" _reference_upper)
+    target_link_libraries(bench_alloc_objects PRIVATE ${_reference}_reference)
+    target_compile_definitions(bench_alloc_objects PRIVATE CRUCIBLE_BENCH_${_reference_upper}=1)
+  endif()
+endforeach()
+add_custom_command(TARGET bench_alloc_objects POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DBINARY=$<TARGET_FILE:bench_alloc_objects>"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_interposition.cmake"
+  VERBATIM)
 # The free of a block on another thread: an owner allocates a window of
 # blocks, and a second thread frees them, in turns, against mimalloc and
 # jemalloc.  Two cores: the owner and the freeing thread run on one core each.
