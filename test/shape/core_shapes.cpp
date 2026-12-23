@@ -3336,14 +3336,15 @@ struct RawFront final {
     RawBinStack bins[65]{};
 };
 
-// The raw door out of line: a take that gives its storage and never null, and a
-// release with the words of the layout.
-[[nodiscard, gnu::noipa, gnu::malloc, gnu::returns_nonnull]] void* take_block(std::size_t /*bytes*/,
-                                                                              std::size_t /*alignment*/) noexcept {
+// The raw door out of line, for a miss of the bin: a take that gives its storage and
+// never null, and a release with the words of the layout.  Both are cold, as the two
+// functions of the storage door after a miss are.
+[[nodiscard, gnu::noipa, gnu::cold, gnu::malloc, gnu::returns_nonnull]] void*
+take_block(std::size_t /*bytes*/, std::size_t /*alignment*/) noexcept {
     alignas(64) static unsigned char storage[64];
     return storage;
 }
-[[gnu::noipa]] void end_block(void* /*block*/, std::size_t /*bytes*/, std::size_t /*alignment*/) noexcept {}
+[[gnu::noipa, gnu::cold]] void end_block(void* /*block*/, std::size_t /*bytes*/, std::size_t /*alignment*/) noexcept {}
 
 // The raw pop of the bin of the class at the front of the thread, and the raw door
 // for an empty bin.

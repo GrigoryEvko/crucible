@@ -1119,16 +1119,16 @@ PROBES: tuple[Probe, ...] = (
         "box_option_move",
         "the move assignment of an Option of a Box is the raw move of an address: the address of the source, the "
         "null address in the source, the old address of the target and the new address in the target, the test of "
-        "the old address and the raw push of its block, with a call of the release door in place of the raw door.  "
-        "The Option adds no tag and no lend count",
-        calls=("foundation::core::detail::heap_release_",),
+        "the old address and the raw push of its block, with a call of the cold give after a miss of the bin in place "
+        "of the raw door.  The Option adds no tag and no lend count",
+        calls=("foundation::core::detail::StorageDoor::give_after_miss_",),
     ),
     Probe(
         "box_option_end",
         "the end of an Option of a Box that the caller gives is the raw take of an address, the null address in the "
-        "source, the test of the address and the raw push of its block, with a call of the release door in place of the "
-        "raw door",
-        calls=("foundation::core::detail::heap_release_",),
+        "source, the test of the address and the raw push of its block, with a call of the cold give after a miss of "
+        "the bin in place of the raw door",
+        calls=("foundation::core::detail::StorageDoor::give_after_miss_",),
     ),
     Probe(
         "box_read",
@@ -1158,16 +1158,16 @@ PROBES: tuple[Probe, ...] = (
     Probe(
         "constant_block_take",
         "the take of a constant layout in the unit of its owner is the raw pop of the bin of the class at the front "
-        "that the cell of the thread names, with one compare and one branch to the call of the raw door.  The class is "
-        "a constant, so the unit computes none",
-        calls=("foundation::core::detail::heap_take_words_",),
+        "that the cell of the thread names, with one compare and one branch to the call of the cold take after a miss.  "
+        "The class is a constant, so the unit computes none",
+        calls=("foundation::core::detail::StorageDoor::take_after_miss_",),
     ),
     Probe(
         "constant_block_release",
         "the give of the state of an owner with a constant layout is the raw test that the state holds a block, the "
         "raw test of the window, the raw test of the owner of the chunk and the raw push into the bin of the class, "
-        "and each other case calls the raw door",
-        calls=("foundation::core::detail::heap_release_",),
+        "and each other case calls the cold give after a miss",
+        calls=("foundation::core::detail::StorageDoor::give_after_miss_",),
     ),
     Probe(
         "arena_make",
@@ -1180,8 +1180,12 @@ PROBES: tuple[Probe, ...] = (
         "box_round_trip",
         "a mint of a Box from a source of 64 bytes, a read and the end of the Box are the raw pop, one copy into the "
         "storage, the load and the raw push.  The mint builds the object in its storage, so the frame holds no "
-        "temporary, no fill comes before the copy, and no test of null follows the take",
-        calls=("foundation::core::detail::heap_take_words_", "foundation::core::detail::heap_release_"),
+        "temporary, no fill comes before the copy, and no test of null follows the take.  A miss of the bin calls the "
+        "cold take or the cold give",
+        calls=(
+            "foundation::core::detail::StorageDoor::take_after_miss_",
+            "foundation::core::detail::StorageDoor::give_after_miss_",
+        ),
     ),
     Probe(
         "heap_scope_pairs",

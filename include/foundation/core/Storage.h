@@ -512,6 +512,18 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
         return HeapTake{storage};
     }
 
+    // The raw doors after a miss of the bin.  They are cold, so the call of each site
+    // stands in the cold part of its caller, and the hot part holds the pop and the
+    // push alone.  The raw doors themselves are not cold: a layout with no class of a
+    // bin calls them each time.
+    [[nodiscard]] CRUCIBLE_COLD static void* take_after_miss_(Bytes bytes, Alignment alignment) noexcept {
+        return heap_take_words_(bytes, alignment);
+    }
+    [[= ::foundation::core::free_door{}]]
+        CRUCIBLE_COLD static void give_after_miss_(void* storage, RawDoorWords::Given given) noexcept {
+        heap_release_(storage, given);
+    }
+
     // The storage of a layout of the class: the pop of the bin of the calling thread,
     // or the raw door when the bin is empty.  No block has the address 0.
     [[nodiscard]] CRUCIBLE_INLINE static void* take_by_pop_(::foundation::alloc::Layout layout,
@@ -519,7 +531,9 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
         using Door = ::foundation::alloc::detail::ConstantBlockDoor;
         ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
         if (!Door::holds_block(front, size_class)) [[unlikely]] {
-            return take_by_call_(layout);
+            void* const refilled = take_after_miss_(bytes_of_(layout), alignment_of_(layout));
+            [[assume(refilled != nullptr)]];
+            return refilled;
         }
         void* const storage = __builtin_bit_cast(void*, Door::pop(front, size_class));
         [[assume(storage != nullptr)]];
@@ -536,7 +550,7 @@ class StorageDoor final : ::foundation::NoObject<StorageDoor> {
         ::foundation::alloc::AddressWord const word =
             ::foundation::alloc::strip_tag(__builtin_bit_cast(::foundation::alloc::AddressWord, storage));
         if (!Door::takes(front, size_class, word)) [[unlikely]] {
-            give_by_call_(storage, layout);
+            give_after_miss_(storage, RawDoorWords::Given{layout});
             return;
         }
         Door::push(front, size_class, word);
