@@ -131,7 +131,8 @@ enum class HolderCheck : std::uint8_t {
 // whether it was consumed.  The destructor reads both, and so does the
 // liveness check of every operation.  Enforced and Cancel differ only in the
 // action, and the tracked and the pinned policies differ only in the holder
-// check.
+// check.  Each member on the path of a step stands in place in its caller
+// ("Place of the code" of fixy/session/Handle.h).
 template <AbandonAction Action, HolderCheck Check>
 class policy_record {
     static_assert(Action != AbandonAction::Ignore,
@@ -160,7 +161,7 @@ class policy_record {
     // holds yet, from a channel mint, names none, and so does a thread
     // that has not touched the watch: the first move or step on a thread
     // then makes that thread the holder.  A pinned record has no check here.
-    constexpr void track_holder_() noexcept {
+    [[gnu::always_inline]] constexpr void track_holder_() noexcept {
         if constexpr (Check == HolderCheck::EachStep) {
             if !consteval {
                 if (!watch::names_a_record(endpoint_)) return;
@@ -190,12 +191,12 @@ public:
     }
 
     constexpr policy_record() noexcept = default;
-    constexpr explicit policy_record(HandleSite site) noexcept : site_{site} {}
+    [[gnu::always_inline]] constexpr explicit policy_record(HandleSite site) noexcept : site_{site} {}
     // A step builds the next handle on the thread that runs the step.
     // That thread is the holder from now on, although it can differ from
     // the holder that the reference names when it reached the handle
     // through a pointer.
-    constexpr policy_record(HandleSite site, watch::session_ref session) noexcept
+    [[gnu::always_inline]] constexpr policy_record(HandleSite site, watch::session_ref session) noexcept
         : site_{site}, holder_{session.holder}, endpoint_{session.endpoint} {
         track_holder_();
     }
@@ -211,13 +212,15 @@ public:
 
     /// Marks the handle consumed.  The record goes with the protocol
     /// position, so this policy lets go of it.
-    constexpr void mark() noexcept {
+    [[gnu::always_inline]] constexpr void mark() noexcept {
         flag_ = true;
         endpoint_ = watch::endpoint_id::none;
     }
-    [[nodiscard]] constexpr bool was_marked() const noexcept { return flag_; }
-    [[nodiscard]] constexpr HandleSite construction_site() const noexcept { return site_; }
-    [[nodiscard]] constexpr watch::session_ref session() const noexcept { return {endpoint_, holder_}; }
+    [[nodiscard, gnu::always_inline]] constexpr bool was_marked() const noexcept { return flag_; }
+    [[nodiscard, gnu::always_inline]] constexpr HandleSite construction_site() const noexcept { return site_; }
+    [[nodiscard, gnu::always_inline]] constexpr watch::session_ref session() const noexcept {
+        return {endpoint_, holder_};
+    }
 
     // A self-move must not change the tracker.  Without the guard,
     // `h = std::move(h)` copies flag_ onto itself and then sets it, and
@@ -237,7 +240,7 @@ public:
     // that steps a handle in the memory of its caller (send_in_caller_memory
     // of test/shape/session_send.cpp).  With the copy before the check, that
     // loop holds the two checks.
-    constexpr void move_from(policy_record& other) noexcept {
+    [[gnu::always_inline]] constexpr void move_from(policy_record& other) noexcept {
         if (this == &other) [[unlikely]]
             return;
         flag_ = other.flag_;

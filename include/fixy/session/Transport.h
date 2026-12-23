@@ -331,8 +331,9 @@ write_unless(Transport& transport, Stop& stop, Resource& resource, T&& value,
 // caller gives the value by move, and a write of a copyable payload reads it
 // through a reference.
 template <typename T, typename Transport, typename Resource>
-constexpr void write_through(Transport& transport, Resource& resource, T&& value,
-                             watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()) {
+[[gnu::always_inline]] constexpr void
+write_through(Transport& transport, Resource& resource, T&& value,
+              watch::endpoint_id endpoint) noexcept(write_is_nothrow<Transport, Resource, T>()) {
     if constexpr (TryWrite<Transport, Resource, T> && ::foundation::linear::LinearValue<T>) {
         // The call is qualified, so argument-dependent lookup finds no
         // overload of a different file, and a gate that reads this body
@@ -360,7 +361,7 @@ constexpr void write_through(Transport& transport, Resource& resource, T&& value
 // stands right after the test of the same Option, so the compiler folds its
 // check.
 template <typename T, typename Transport, typename Resource>
-[[nodiscard]] constexpr T
+[[nodiscard, gnu::always_inline]] constexpr T
 read_through(Transport& transport, Resource& resource,
              watch::endpoint_id endpoint) noexcept(read_is_nothrow<Transport, Resource, T>()) {
     if constexpr (PollRead<Transport, Resource, T>) {

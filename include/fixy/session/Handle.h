@@ -59,6 +59,17 @@
 // the step, and they call the write and the read of the pole table of the
 // channel (fixy/session/Admission.h).
 //
+// ── Place of the code ───────────────────────────────────────────────
+//
+// Each member on the path of a step has the mark always_inline.  A wait and
+// a report are cold functions out of line.  Without the marks, a caller with
+// 16 round trips of a dialog reaches the growth limit of GCC.  GCC then takes
+// small members, and after them whole steps, out of line, and the handle
+// stands in memory between two steps.  A round trip took 162 instructions and
+// two calls of the handle there.  With the marks it takes 134 and no call of
+// the handle, and 103 of them are the dialog wire
+// (fixy/concurrent/TurnWire.h).
+//
 // ── The word of a choice ────────────────────────────────────────────
 //
 // select<I>() gives the Transport the wire word of branch I, and branch()
@@ -589,12 +600,14 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<Policy::checks_abandonm
 protected:
     // Call before returning from a consumer method.  After it, the
     // destructor check sees the tracker marked and skips the abort.
-    constexpr void mark_consumed_() noexcept { tracker_.mark(); }
+    [[gnu::always_inline]] constexpr void mark_consumed_() noexcept { tracker_.mark(); }
 
-    constexpr bool is_consumed_() const noexcept { return tracker_.was_marked(); }
+    [[gnu::always_inline]] constexpr bool is_consumed_() const noexcept { return tracker_.was_marked(); }
 
     // The session's record in fixy/session/Watch.h, or none.
-    [[nodiscard]] constexpr watch::session_ref session_() const noexcept { return tracker_.session(); }
+    [[nodiscard, gnu::always_inline]] constexpr watch::session_ref session_() const noexcept {
+        return tracker_.session();
+    }
 
     // The site of the handle, which the turn of a pin keeps.
     [[nodiscard]] constexpr HandleSite construction_site_() const noexcept { return tracker_.construction_site(); }
@@ -615,7 +628,7 @@ protected:
 
     // The precondition of every operation: the handle is live.  Under
     // check::Off the tracker has no state, and the check folds away.
-    constexpr void require_live_() const noexcept {
+    [[gnu::always_inline]] constexpr void require_live_() const noexcept {
         if constexpr (Policy::checks_abandonment) {
             if (tracker_.was_marked()) [[unlikely]] {
                 detail::report_use_after_consume(wrapper_name(), type_display_text_v<Proto>,
@@ -627,7 +640,7 @@ protected:
     // True when the handle is live at a position that still owes a
     // message.  Under check::Off it is always false, because the policy
     // does not know.
-    [[nodiscard]] constexpr bool owes_protocol_() const noexcept {
+    [[nodiscard, gnu::always_inline]] constexpr bool owes_protocol_() const noexcept {
         if constexpr (Policy::checks_abandonment) {
             return !tracker_.was_marked() && !is_terminal_state_v<Proto>;
         } else {
@@ -640,7 +653,7 @@ protected:
     // drops the protocol that the target held.  Under check::Cancel the
     // derived class sends the cancellation first and marks the handle, so
     // this finds nothing to report.
-    constexpr void act_on_dropped_protocol_() noexcept {
+    [[gnu::always_inline]] constexpr void act_on_dropped_protocol_() noexcept {
         if constexpr (Policy::checks_abandonment) {
             if (owes_protocol_()) [[unlikely]] {
                 detail::report_dropped_protocol(wrapper_name(), full_handle_type_name(), type_display_text_v<Proto>,
@@ -672,11 +685,11 @@ public:
     // A derived class gives the site of the mint of its caller
     // (MintSite::handle_site), so the site names the place of the call of
     // the mint and no line of the framework.
-    [[nodiscard]] constexpr explicit SessionHandleBase(HandleSite site) noexcept : tracker_{site} {}
+    [[nodiscard, gnu::always_inline]] constexpr explicit SessionHandleBase(HandleSite site) noexcept : tracker_{site} {}
 
     // The handle family passes the record that fixy/session/Watch.h keeps
     // for the session.  A decorator passes none.
-    [[nodiscard]] constexpr SessionHandleBase(HandleSite site, watch::session_ref session) noexcept
+    [[nodiscard, gnu::always_inline]] constexpr SessionHandleBase(HandleSite site, watch::session_ref session) noexcept
         : tracker_{site, session} {}
 
     // A handle is linear, and a handle on the heap can outlive every path
@@ -757,11 +770,11 @@ public:
     // cannot see.  A step builds the next handle by move construction, and a
     // caller assigns it to a different object, so the compiler folds the
     // compare in each steady loop of a send (test/shape/session_send.cpp).
-    [[nodiscard]] constexpr SessionHandleBase(SessionHandleBase&& other) noexcept {
+    [[nodiscard, gnu::always_inline]] constexpr SessionHandleBase(SessionHandleBase&& other) noexcept {
         tracker_.move_from(other.tracker_);
     }
 
-    constexpr SessionHandleBase& operator=(SessionHandleBase&& other) noexcept {
+    [[gnu::always_inline]] constexpr SessionHandleBase& operator=(SessionHandleBase&& other) noexcept {
         if (this == &other) [[unlikely]]
             return *this;
         act_on_dropped_protocol_();
@@ -772,7 +785,7 @@ public:
     // Under check::Off the whole body is discarded, so the destructor is
     // trivial in effect: no branch, no format strings in .rodata, no
     // reference to std::abort.
-    ~SessionHandleBase() { act_on_dropped_protocol_(); }
+    [[gnu::always_inline]] ~SessionHandleBase() { act_on_dropped_protocol_(); }
 };
 
 // ── Passkeys ─────────────────────────────────────────────────────────
@@ -1081,14 +1094,14 @@ namespace detail {
 // no_label_t, which takes the second arm.  The write of a table holds the
 // context only for this call.
 template <typename Next, typename Resource, typename Source>
-constexpr void
+[[gnu::always_inline]] constexpr void
 write_word_through(Source& source, Resource& resource, LabelWord word,
                    watch::endpoint_id endpoint) noexcept(PoleWritesWordIn<Resource, Source>
                                                          || write_is_nothrow<Source, Resource, LabelWord>()) {
     // The calls are qualified, so argument-dependent lookup finds no
     // overload of a different file.
     if constexpr (PoleWritesWordIn<Resource, Source>) {
-        auto table_write = [&source](Resource& pole, LabelWord& held) noexcept -> bool {
+        auto table_write = [&source] [[gnu::always_inline]] (Resource & pole, LabelWord & held) noexcept -> bool {
             return pole_table_t<Resource>::template write_word<typename Next::protocol>(source, pole, held);
         };
         ::fixy::session::detail::write_through<LabelWord>(table_write, resource, std::move(word), endpoint);
@@ -1106,12 +1119,12 @@ concept ReadsPoleWordWith = sizeof...(Args) == 1 && (PoleReadsWordIn<Resource, s
 // when the source is a context in which that table reads a word, else
 // through the source as a transport.
 template <typename Resource, typename Source>
-[[nodiscard]] constexpr LabelWord
+[[nodiscard, gnu::always_inline]] constexpr LabelWord
 read_word_through(Source& source, Resource& resource,
                   watch::endpoint_id endpoint) noexcept(PoleReadsWordIn<Resource, Source>
                                                         || read_is_nothrow<Source, Resource, LabelWord>()) {
     if constexpr (PoleReadsWordIn<Resource, Source>) {
-        auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<LabelWord> {
+        auto table_read = [&source] [[gnu::always_inline]] (Resource & pole) noexcept -> ::fixy::Option<LabelWord> {
             return pole_table_t<Resource>::read_word(source, pole);
         };
         return ::fixy::session::detail::read_through<LabelWord>(table_read, resource, endpoint);
@@ -1197,8 +1210,10 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // gives the record and the site.
     template <typename Proto, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS = ::foundation::permissions::EmptyPermSet>
-    [[nodiscard]] static constexpr auto make_(Resource r, HoldSlots<PS> slots, detail::step_origin origin) noexcept(
-        std::is_nothrow_move_constructible_v<Resource>) -> SessionHandle<Proto, Resource, LoopCtx, Policy, PS>;
+    [[nodiscard, gnu::always_inline]] static constexpr auto
+    make_(Resource r, HoldSlots<PS> slots,
+          detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
+        -> SessionHandle<Proto, Resource, LoopCtx, Policy, PS>;
 
     // Turns the pinned handle that the body of a pin gives back to the
     // tracked policy of the same action (pin).  A handle at End keeps the mark
@@ -1234,7 +1249,8 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // it to the first handle, and each step gives the origin of the handle
     // that it consumes (detail::step_origin).
     template <typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
-    [[nodiscard]] static constexpr auto step_(Resource r, HoldSlots<PS> slots, detail::step_origin origin) noexcept;
+    [[nodiscard, gnu::always_inline]] static constexpr auto step_(Resource r, HoldSlots<PS> slots,
+                                                                  detail::step_origin origin) noexcept;
 
     // Builds the handle that a choice enters for branch I.
     template <typename Choice, std::size_t I, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
@@ -1322,7 +1338,7 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // transport through one reference in each form.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Transport, typename Stop>
-    [[nodiscard]] static constexpr auto
+    [[nodiscard, gnu::always_inline]] static constexpr auto
     send_value_(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, detail::sent_value_t<T> value,
                 Transport transport,
                 [[maybe_unused]] Stop stop) noexcept(detail::write_is_nothrow<Transport, Resource, T>()
@@ -1376,13 +1392,13 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // the read moves it in, as a parameter by value does, so a function
     // decays to a pointer to it.
     template <typename T, typename Resource, typename Source>
-    [[nodiscard]] static constexpr T read_value_(
+    [[nodiscard, gnu::always_inline]] static constexpr T read_value_(
         Resource& resource, Source&& source,
         watch::endpoint_id endpoint) noexcept(ChannelPole<Resource>
                                               || (detail::read_is_nothrow<std::decay_t<Source>, Resource, T>()
                                                   && std::is_nothrow_constructible_v<std::decay_t<Source>, Source>)) {
         if constexpr (ChannelPole<Resource>) {
-            auto table_read = [&source](Resource& pole) noexcept -> ::fixy::Option<T> {
+            auto table_read = [&source] [[gnu::always_inline]] (Resource & pole) noexcept -> ::fixy::Option<T> {
                 return pole_table_t<Resource>::template read<T>(source, pole);
             };
             return detail::read_through<T>(table_read, resource, endpoint);
@@ -1417,10 +1433,10 @@ class HandleFactory final : ::foundation::NoObject<HandleFactory> {
     // the slots, and the Record holds the value of the marker.  A bare
     // Permission goes into the slots, and the result is the handle alone.
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS>
-    [[nodiscard]] static constexpr auto land_value_(Resource resource, HoldSlots<PS> held_slots,
-                                                    detail::step_origin origin,
-                                                    T value) noexcept(std::is_nothrow_move_constructible_v<Resource>
-                                                                      && std::is_nothrow_move_constructible_v<T>) {
+    [[nodiscard, gnu::always_inline]] static constexpr auto
+    land_value_(Resource resource, HoldSlots<PS> held_slots, detail::step_origin origin,
+                T value) noexcept(std::is_nothrow_move_constructible_v<Resource>
+                                  && std::is_nothrow_move_constructible_v<T>) {
         using Next = detail::perm_set_after_recv_t<PS, T>;
         if constexpr (slot_form_v<T> == SlotForm::Token) {
             HoldSlots<Next> slots =
@@ -1751,13 +1767,15 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Ctx>
         requires SendsValueToPole<T, R, Resource, Ctx>
-    [[nodiscard]] static constexpr auto
+    [[nodiscard, gnu::always_inline]] static constexpr auto
     send(SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>&& handle, Ctx const& ctx,
          detail::sent_value_t<T> value) noexcept(std::is_nothrow_move_constructible_v<Resource>
                                                  && std::is_nothrow_move_constructible_v<T>) {
         return send_value_<T, R, Resource, LoopCtx, Policy, PS>(
             std::move(handle), std::move(value),
-            [&ctx](Resource& pole, T& sent) noexcept -> bool { return pole_table_t<Resource>::write(ctx, pole, sent); },
+            [&ctx] [[gnu::always_inline]] (Resource & pole, T & sent) noexcept -> bool {
+                return pole_table_t<Resource>::write(ctx, pole, sent);
+            },
             detail::no_stop{});
     }
 
@@ -1870,7 +1888,7 @@ public:
     template <typename T, typename R, typename Resource, typename LoopCtx, AbandonmentPolicy Policy, typename PS,
               typename Source>
         requires ReceivesValueFrom<T, R, Resource, Source>
-    [[nodiscard]] static constexpr auto
+    [[nodiscard, gnu::always_inline]] static constexpr auto
     recv(SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>&& handle,
          Source&& source) noexcept(std::is_nothrow_move_constructible_v<Resource>
                                    && std::is_nothrow_move_constructible_v<T>
@@ -2088,7 +2106,7 @@ public:
     template <std::size_t I, typename... Branches, typename Resource, typename LoopCtx, AbandonmentPolicy Policy,
               typename PS, typename Transport>
         requires SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
-    [[nodiscard]] static constexpr auto
+    [[nodiscard, gnu::always_inline]] static constexpr auto
     select(SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy, PS>&& handle,
            Transport transport) noexcept((SelectsOnPole<Resource, Transport>
                                           || detail::write_is_nothrow<Transport, Resource, LabelWord>())
@@ -2305,7 +2323,7 @@ private:
     // the handle is linear, and its policy knows whether it is live.
     [[no_unique_address]] HoldSlots<PS> slots_;
 
-    constexpr void cancel_if_owed_() noexcept {
+    [[gnu::always_inline]] constexpr void cancel_if_owed_() noexcept {
         if constexpr (Policy::action == AbandonAction::Cancel) {
             if (this->owes_protocol_()) [[unlikely]] {
                 cancel_resource<Resource>(resource_);
@@ -2329,13 +2347,13 @@ protected:
     // token out of the slots.  A consumer reads the record, the endpoint and
     // the count of the core first, because the mark clears the endpoint.
     // Then it calls this door one time.
-    [[nodiscard]] constexpr released_parts
+    [[nodiscard, gnu::always_inline]] constexpr released_parts
     release_parts_() && noexcept(std::is_nothrow_move_constructible_v<Resource>) {
         this->mark_consumed_();
         return released_parts{std::forward<Resource>(resource_), std::move(slots_)};
     }
 
-    [[nodiscard]] constexpr Resource& live_resource_() noexcept {
+    [[nodiscard, gnu::always_inline]] constexpr Resource& live_resource_() noexcept {
         this->require_live_();
         return resource_;
     }
@@ -2347,7 +2365,9 @@ protected:
     // from the record of the session in the watch
     // (detail::report_dropped_protocol).  A Continue adds one to the count
     // (HandleFactory::step_).
-    [[nodiscard]] constexpr step_origin step_origin_() const noexcept { return {this->session_(), {}, tally_.value()}; }
+    [[nodiscard, gnu::always_inline]] constexpr step_origin step_origin_() const noexcept {
+        return {this->session_(), {}, tally_.value()};
+    }
 
     // What a turn of a pin gives to the handle that it builds: the record,
     // the site and the count of this handle (HandleFactory::pin).  A turn is
@@ -2365,14 +2385,16 @@ public:
     // The constructor takes the handle key, which only the handle factory
     // makes.  The handle over this core passes the key on, so a core is
     // built only when the factory builds its handle.
-    constexpr handle_core(HandleKey const&, Resource r, HoldSlots<PS> slots,
-                          step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
+    [[gnu::always_inline]] constexpr handle_core(
+        HandleKey const&, Resource r, HoldSlots<PS> slots,
+        step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : base_type{origin.site, origin.session},
           tally_{origin},
           resource_{std::forward<Resource>(r)},
           slots_{std::move(slots)} {}
 
-    constexpr handle_core(handle_core&& other) noexcept(std::is_nothrow_move_constructible_v<Resource>)
+    [[gnu::always_inline]] constexpr handle_core(handle_core&& other) noexcept(
+        std::is_nothrow_move_constructible_v<Resource>)
         : base_type{std::move(other)},
           tally_{other.tally_},
           resource_{std::forward<Resource>(other.resource_)},
@@ -2399,7 +2421,7 @@ public:
     // the peer, and the Resource would be moved into itself.  The guard is
     // the run-time backstop of an alias through two names, as the guard of
     // SessionHandleBase is.
-    constexpr handle_core& operator=(handle_core&& other) noexcept
+    [[gnu::always_inline]] constexpr handle_core& operator=(handle_core&& other) noexcept
         requires(!std::is_reference_v<Resource> && std::is_nothrow_move_assignable_v<Resource>
                  && std::is_nothrow_move_assignable_v<HoldSlots<PS>>)
     {
@@ -2413,7 +2435,7 @@ public:
         return *this;
     }
 
-    ~handle_core() { cancel_if_owed_(); }
+    [[gnu::always_inline]] ~handle_core() { cancel_if_owed_(); }
 
     // The named detach door of a handle (foundation/Linear.h).  It marks the
     // handle consumed without advancing the protocol, with a typed reason,
@@ -2554,7 +2576,10 @@ SessionHandle<End, Resource, LoopCtx, Policy, PS> : public detail::handle_core<E
     [[no_unique_address]] detail::end_mark<Policy::checks_abandonment> mark_{};
 
 public:
-    constexpr explicit SessionHandle(
+    [[gnu::always_inline]] constexpr SessionHandle(SessionHandle&&) = default;
+    [[gnu::always_inline]] constexpr SessionHandle& operator=(SessionHandle&&) = default;
+    [[gnu::always_inline]] ~SessionHandle() = default;
+    [[gnu::always_inline]] constexpr explicit SessionHandle(
         HandleKey const& key, Resource r, HoldSlots<PS> slots,
         detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : core_type{key, std::forward<Resource>(r), std::move(slots), origin} {}
@@ -2595,7 +2620,10 @@ class [[nodiscard]] SessionHandle<Send<T, R>, Resource, LoopCtx, Policy, PS>
     using core_type = detail::handle_core<Send<T, R>, Resource, LoopCtx, Policy, PS>;
 
 public:
-    constexpr explicit SessionHandle(
+    [[gnu::always_inline]] constexpr SessionHandle(SessionHandle&&) = default;
+    [[gnu::always_inline]] constexpr SessionHandle& operator=(SessionHandle&&) = default;
+    [[gnu::always_inline]] ~SessionHandle() = default;
+    [[gnu::always_inline]] constexpr explicit SessionHandle(
         HandleKey const& key, Resource r, HoldSlots<PS> slots,
         detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : core_type{key, std::forward<Resource>(r), std::move(slots), origin} {}
@@ -2623,9 +2651,11 @@ public:
     // pole of a channel takes no Transport: its table names the write.
     template <typename Transport>
         requires SendsValueThrough<T, R, Resource, Transport>
-    [[nodiscard]] constexpr auto send(detail::sent_value_t<T> value, Transport transport) && noexcept(
-        detail::write_is_nothrow<Transport, Resource, T>()
-        && std::is_nothrow_move_constructible_v<Resource> && std::is_nothrow_move_constructible_v<T>) {
+    [[nodiscard, gnu::always_inline]] constexpr auto
+    send(detail::sent_value_t<T> value,
+         Transport transport) && noexcept(detail::write_is_nothrow<Transport, Resource, T>()
+                                          && std::is_nothrow_move_constructible_v<Resource>
+                                          && std::is_nothrow_move_constructible_v<T>) {
         ::foundation::linear::lend_kept(transport);
         return HandleFactory::send(std::move(*this), std::move(value), std::move(transport));
     }
@@ -2662,9 +2692,9 @@ public:
     // step.  The write takes a reference to the context for the step only.
     template <typename Ctx>
         requires SendsValueToPole<T, R, Resource, Ctx>
-    [[nodiscard]] constexpr auto send(Ctx const& ctx,
-                                      T value) && noexcept(std::is_nothrow_move_constructible_v<Resource>
-                                                           && std::is_nothrow_move_constructible_v<T>) {
+    [[nodiscard, gnu::always_inline]] constexpr auto
+    send(Ctx const& ctx, T value) && noexcept(std::is_nothrow_move_constructible_v<Resource>
+                                              && std::is_nothrow_move_constructible_v<T>) {
         return HandleFactory::send(std::move(*this), ctx, std::move(value));
     }
 
@@ -2730,7 +2760,7 @@ public:
     // word.
     template <typename Transport>
         requires SendsLabelWordOn<T, R, Resource, Transport>
-    [[nodiscard]] constexpr auto send(Transport transport) && noexcept(
+    [[nodiscard, gnu::always_inline]] constexpr auto send(Transport transport) && noexcept(
         (ChannelPole<Resource> || detail::write_is_nothrow<Transport, Resource, LabelWord>())
         && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::send(std::move(*this), std::move(transport));
@@ -2769,7 +2799,10 @@ class [[nodiscard]] SessionHandle<Recv<T, R>, Resource, LoopCtx, Policy, PS>
     using core_type = detail::handle_core<Recv<T, R>, Resource, LoopCtx, Policy, PS>;
 
 public:
-    constexpr explicit SessionHandle(
+    [[gnu::always_inline]] constexpr SessionHandle(SessionHandle&&) = default;
+    [[gnu::always_inline]] constexpr SessionHandle& operator=(SessionHandle&&) = default;
+    [[gnu::always_inline]] ~SessionHandle() = default;
+    [[gnu::always_inline]] constexpr explicit SessionHandle(
         HandleKey const& key, Resource r, HoldSlots<PS> slots,
         detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : core_type{key, std::forward<Resource>(r), std::move(slots), origin} {}
@@ -2792,7 +2825,7 @@ public:
     // the two forms, so the Record of each receive of a value has one source.
     template <typename Source>
         requires ReceivesValueFrom<T, R, Resource, Source>
-    [[nodiscard]] constexpr auto recv(Source&& source) && noexcept(
+    [[nodiscard, gnu::always_inline]] constexpr auto recv(Source&& source) && noexcept(
         std::is_nothrow_move_constructible_v<Resource> && std::is_nothrow_move_constructible_v<T>
         && (ChannelPole<Resource>
             || (detail::read_is_nothrow<std::remove_cvref_t<Source>, Resource, T>()
@@ -2839,7 +2872,7 @@ public:
     // context of the step, when its table reads the word.
     template <typename Transport>
         requires ReceivesLabelWordOn<T, R, Resource, Transport>
-    [[nodiscard]] constexpr auto recv(Transport transport) && {
+    [[nodiscard, gnu::always_inline]] constexpr auto recv(Transport transport) && {
         ::foundation::linear::lend_kept(transport);
         return HandleFactory::recv(std::move(*this), std::move(transport));
     }
@@ -2870,7 +2903,10 @@ class [[nodiscard]] SessionHandle<Select<Branches...>, Resource, LoopCtx, Policy
     using core_type = detail::handle_core<Select<Branches...>, Resource, LoopCtx, Policy, PS>;
 
 public:
-    constexpr explicit SessionHandle(
+    [[gnu::always_inline]] constexpr SessionHandle(SessionHandle&&) = default;
+    [[gnu::always_inline]] constexpr SessionHandle& operator=(SessionHandle&&) = default;
+    [[gnu::always_inline]] ~SessionHandle() = default;
+    [[gnu::always_inline]] constexpr explicit SessionHandle(
         HandleKey const& key, Resource r, HoldSlots<PS> slots,
         detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : core_type{key, std::forward<Resource>(r), std::move(slots), origin} {}
@@ -2910,7 +2946,7 @@ public:
     // when its table writes the word.
     template <std::size_t I, typename Transport>
         requires(I < Select<Branches...>::branch_count) && SelectsOn<Select<Branches...>, Resource, LoopCtx, Transport>
-    [[nodiscard]] constexpr auto select(Transport transport) && noexcept(
+    [[nodiscard, gnu::always_inline]] constexpr auto select(Transport transport) && noexcept(
         (SelectsOnPole<Resource, Transport> || detail::write_is_nothrow<Transport, Resource, LabelWord>())
         && std::is_nothrow_move_constructible_v<Resource>) {
         return HandleFactory::template select<I>(std::move(*this), std::move(transport));
@@ -2986,7 +3022,10 @@ class [[nodiscard]] SessionHandle<Offer<Branches...>, Resource, LoopCtx, Policy,
     using core_type = detail::handle_core<Offer<Branches...>, Resource, LoopCtx, Policy, PS>;
 
 public:
-    constexpr explicit SessionHandle(
+    [[gnu::always_inline]] constexpr SessionHandle(SessionHandle&&) = default;
+    [[gnu::always_inline]] constexpr SessionHandle& operator=(SessionHandle&&) = default;
+    [[gnu::always_inline]] ~SessionHandle() = default;
+    [[gnu::always_inline]] constexpr explicit SessionHandle(
         HandleKey const& key, Resource r, HoldSlots<PS> slots,
         detail::step_origin origin) noexcept(std::is_nothrow_move_constructible_v<Resource>)
         : core_type{key, std::forward<Resource>(r), std::move(slots), origin} {}
