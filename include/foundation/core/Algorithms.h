@@ -42,6 +42,7 @@
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Equatable.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/Side.h>
@@ -60,6 +61,9 @@ namespace detail {
 // order compares a run of such elements with one memcmp.
 template <class T>
 concept BytewiseOrderedElement = std::same_as<T, unsigned char> || std::same_as<T, std::byte>;
+
+// The largest constant count of bytes for which equal takes a memcmp in line.
+inline constexpr std::size_t kInlineEqualBytes = 256;
 
 // A predicate of a scan: it takes an element as a const reference, gives a
 // bool, does not throw, and holds no linear value by value.  The door calls
@@ -127,8 +131,10 @@ template <class IsBelow>
 // equal of the Protocol family (foundation/core/Equatable.h).  A float
 // compares by its bits.  An element whose equal is the compare of its bytes
 // (CompareElement of foundation/core/CopyElement.h), such as an integer, a
-// float or an id, takes one memcmp, which is the compare of the raw form.
-// Complexity: O(n).
+// float or an id, compares its bytes as the raw form.  A short count that GCC
+// knows takes the units of a memcmp in line.  Each other count is one call of the
+// equality of the memory floor, which searches no first difference
+// (equate_bytes_out_ of foundation/core/MemoryCalls.h).  Complexity: O(n).
 template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     requires std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && Equatable<std::remove_const_t<T>>
 [[nodiscard]] constexpr bool equal(View<T, LeftExtent> left, View<U, RightExtent> right) noexcept {
@@ -140,7 +146,14 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     Element const* const second = first_of_(detail::BaseLayerRead{}, right);
     if constexpr (CompareElement<Element>) {
         if !consteval {
-            return __builtin_memcmp(first, second, count * sizeof(Element)) == 0;
+            std::size_t const size = count * sizeof(Element);
+            if (__builtin_constant_p(size) && size <= detail::kInlineEqualBytes) {
+                return __builtin_memcmp(first, second, size) == 0;
+            }
+            return ::foundation::os::detail::equate_bytes_out_(
+                       static_cast<unsigned char const*>(static_cast<void const*>(first)),
+                       static_cast<unsigned char const*>(static_cast<void const*>(second)), size)
+                .is_equal();
         }
     }
     for (std::size_t index = 0; index < count; ++index) {
