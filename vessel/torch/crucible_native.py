@@ -721,6 +721,109 @@ FOLLOW_DIVERGENCES_TO_EAGER = 3
 # one at each call, and each verify of it would cost a traced forward.
 UNKNOWN_RESULTS_TO_EAGER = 3
 
+# The calls in a row before the log names a reason that can pass, such as a
+# region that is new, and the calls before it names a session with no region.
+# The background thread builds a region some time after the ops of it repeat.
+CALLS_TO_REASON = 16
+CALLS_TO_NO_REGION = 1024
+
+
+class EagerReason(NamedTuple):
+    """Why a call runs eagerly: a sentence with no period, and the calls in a row of it before the log names it."""
+
+    text: str
+    after: int = 1
+
+
+# The reasons of EagerReasons.  A name in uppercase letters is an outcome of a
+# prepare or of a replay (ReplayOutcome) that names no op.
+EAGER_REASONS: dict[str, EagerReason] = {
+    "keyword argument": EagerReason("a call passes a keyword argument, and a replay takes only tensors by position"),
+    "grad mode": EagerReason("grad mode is on, and a replay keeps no autograd graph. A call under torch.no_grad() can "
+                             "replay"),
+    "autocast": EagerReason("autocast is on"),
+    "function mode": EagerReason("a mode of the functions of torch is on, such as a default device"),
+    "dispatch state": EagerReason("a mode of the dispatcher, a transform such as vmap, a tracer or another default "
+                                  "element type is on"),
+    "argument": EagerReason("an argument is no tensor, and a replay takes only tensors"),
+    "tensor class": EagerReason("a tensor argument has a subclass of torch.Tensor as its class, or it holds an "
+                                "attribute"),
+    "subclass": EagerReason("a parameter or a buffer has a subclass of torch.Tensor as its class"),
+    "known argument": EagerReason("an argument is a tensor that the forward knows, such as a buffer of the model, and "
+                                  "the forward can compare the two"),
+    "hooks": EagerReason("a hook runs on the model or on one of its modules, and a replay runs no hook"),
+    "recorder": EagerReason("another trace of Python code runs, such as a debugger or a coverage tool, and the forward "
+                            "computes a name for getattr", CALLS_TO_REASON),
+    "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
+    "no region": EagerReason("the session still has no compiled region. A region needs calls that run the same ops, "
+                             "with the same ops between two calls", CALLS_TO_NO_REGION),
+    "other ops": EagerReason("one call is not one iteration of the recorded region. The program runs ops between two "
+                             "calls, such as a loss, an argmax or a new random input, or the calls have different "
+                             "sizes, or the forward is one op. The ops between two calls can run under unrecorded() of "
+                             "the session", CALLS_TO_REASON),
+    "NO_REGION": EagerReason("the compiled region has no memory plan", CALLS_TO_REASON),
+    "BINDING": EagerReason("a tensor of the call has other sizes, another storage or another view than the recorded "
+                           "one, or the forward reads a tensor that is no parameter, no buffer and no argument",
+                           CALLS_TO_REASON),
+    "PHASE": EagerReason("the recorded region does not start where the forward starts", CALLS_TO_REASON),
+    "STALE": EagerReason("the state that the forward reads changes between the calls, such as an attribute of a "
+                         "module, a hook or a global, or the session records a new region", CALLS_TO_REASON),
+    "DISPATCH_STATE": EagerReason("inference mode or the default element type changes between the calls",
+                                  CALLS_TO_REASON),
+    "AMBIGUOUS": EagerReason("two tensors of the call share one storage", CALLS_TO_REASON),
+}
+
+
+class EagerReasons:
+    """The reasons why the calls of one model run eagerly: a count of each, and one warning for each.
+
+    A model with no replay gives the right results, so only the log can show
+    that it runs with no gain.  Each reason writes one warning for a session.
+
+    Attributes:
+        counts: The calls that each reason sent to the eager forward, for each name of EAGER_REASONS
+    """
+
+    def __init__(self, model_name: str, counts: dict[str, int]) -> None:
+        """Count the reasons of the model with the class name model_name in counts."""
+        self.counts = counts
+        self._model_name = model_name
+        self._in_row: dict[str, int] = {}
+        self._told: set[str] = set()
+
+    def note(self, name: str) -> None:
+        """Count a call that runs eagerly for the reason with this name of EAGER_REASONS, and write its warning one
+        time.
+
+        Raises:
+            KeyError: If EAGER_REASONS has no such name
+        """
+        reason = EAGER_REASONS[name]
+        self.counts[name] = self.counts.get(name, 0) + 1
+        in_row = self._in_row.get(name, 0) + 1
+        self._in_row[name] = in_row
+        if in_row >= reason.after and name not in self._told:
+            self._told.add(name)
+            log.warning("calls of %s get no replay and run eagerly: %s (enable_region_replay)", self._model_name,
+                        reason.text)
+
+    def note_answered(self) -> None:
+        """Start each count of calls in a row again, after a plan that answered calls."""
+        self._in_row.clear()
+
+
+def reason_of_mode() -> str:
+    """The name of the reason why the ops of the thread are not plain, for EagerReasons.note."""
+    if torch.is_autocast_enabled("cpu"):
+        return "autocast"
+    return "function mode" if torch._C._len_torch_function_stack() > 0 else "dispatch state"
+
+
+def reason_of_arguments(args: tuple[Any, ...]) -> str:
+    """The name of the reason why an argument is not plain, for EagerReasons.note.  Linear in the arguments."""
+    are_tensors = all(issubclass(type(argument), torch.Tensor) for argument in args)
+    return "tensor class" if are_tensors else "argument"
+
 
 class SessionForward:
     """The forward that a session puts into the __dict__ of a model, over the forward that the model had.
@@ -2792,10 +2895,9 @@ class CrucibleNative:
         self._is_verifying = False
         # The counts of the replays of the session, over each wrapped model:
         # each outcome of the replays and of the prepares, and the calls that
-        # each check of the wrap sent to the eager path before a prepare.  Then
-        # the reason why the last refused model runs eagerly for the rest of
-        # the session, or None, and the cell of the pins of the last wrapped
-        # model.
+        # each reason of EAGER_REASONS sent to the eager path.  Then the reason
+        # why the last refused model runs eagerly for the rest of the session,
+        # or None, and the cell of the pins of the last wrapped model.
         self.replay_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.prepare_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.replay_refusals: dict[str, int] = {}
@@ -3122,6 +3224,11 @@ class CrucibleNative:
         The end of the session gives model its forward back and drops the
         plan.
 
+        Each reason why a call runs eagerly writes one warning to the log for
+        a session, and replay_refusals counts its calls (EAGER_REASONS).  A
+        reason that can pass, such as a region that is new, writes it after
+        some calls in a row.
+
         A session can wrap more than one model, with one call for each.  It
         holds one plan, so the plan of one model ends the plan of each other
         one, and models that take turns replay little.  A copy of model runs
@@ -3155,7 +3262,7 @@ class CrucibleNative:
         original = entry.original
         outcomes = self.replay_outcomes
         prepares = self.prepare_outcomes
-        refusals = self.replay_refusals
+        reasons = EagerReasons(type(model).__name__, self.replay_refusals)
         done = ReplayOutcome.DONE
         self.replay_refusal = None
         # True once a refusal makes this model run eagerly for the rest of the
@@ -3183,6 +3290,12 @@ class CrucibleNative:
             if self._handle != 0:
                 dispatch.mark_forward_entry(self._handle)
             return original(*args, **kwargs)
+
+        def run_unplain(*args: Any) -> Any:
+            """Run a call eagerly whose thread or whose arguments are not plain (is_plain_call), and note the reason."""
+            if not is_refused[0]:
+                reasons.note(reason_of_arguments(args) if is_plain_call() else reason_of_mode())
+            return run_eagerly(*args)
 
         def has_generator_state(state: torch.Tensor) -> bool:
             """True when the default generator of the CPU is in a state of read_generator."""
@@ -3244,11 +3357,11 @@ class CrucibleNative:
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
-                refusals["subclass"] = refusals.get("subclass", 0) + 1
+                reasons.note("subclass")
                 return run_eagerly(*args)
             is_known_argument = pins is not None and pins.holds_any(args)
             if is_known_argument and has_traced_known[0]:
-                refusals["known argument"] = refusals.get("known argument", 0) + 1
+                reasons.note("known argument")
                 return run_eagerly(*args)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
             asked: frozenset[str] = frozenset()
@@ -3258,7 +3371,7 @@ class CrucibleNative:
             else:
                 recorder = NameRecorder(pins.reached) if pins.computes_names else None
                 if recorder is not None and not recorder.install():
-                    refusals["recorder"] = refusals.get("recorder", 0) + 1
+                    reasons.note("recorder")
                     return run_eagerly(*args)
                 generator_before = read_generator()
                 self._is_verifying = True
@@ -3282,12 +3395,17 @@ class CrucibleNative:
                     refuse(Refusal(f"the forward wrote {pins.owner_name(owner)}[{key!r}], which a replay does not run",
                                    place_of_name(trace.program_codes(), str(key), is_write=True)))
                     return result
-            if pins is None or not is_one_iteration(before, vessel.status(self._handle)):
+            if pins is None:
+                reasons.note("no region")
+                return result
+            if not is_one_iteration(before, vessel.status(self._handle)):
+                reasons.note("other ops")
                 return result
             if ReplayPins.has_foreign_hooks(model, session_hooks):
-                refusals["hooks"] = refusals.get("hooks", 0) + 1
+                reasons.note("hooks")
                 return result
             if not asked <= pins.known:
+                reasons.note("getattr")
                 return result
             refusal = pins.refusal_of(trace, asked)
             if refusal is not None:
@@ -3295,7 +3413,7 @@ class CrucibleNative:
                 return result
             if is_known_argument:
                 has_traced_known[0] = True
-                refusals["known argument"] = refusals.get("known argument", 0) + 1
+                reasons.note("known argument")
                 return result
             pins.hold_torch_names(trace)
             prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)
@@ -3315,6 +3433,8 @@ class CrucibleNative:
                 name = prepared.refused_op or "an op with a tensor that the record cannot describe"
                 refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})",
                                trace.place_of_op(prepared.op_index)))
+            elif outcome.name in EAGER_REASONS:
+                reasons.note(outcome.name)
             if outcome == done:
                 if not is_announced[0]:
                     is_announced[0] = True
@@ -3350,10 +3470,18 @@ class CrucibleNative:
             parameter and no buffer, so the second run starts from the same
             state.  An eager forward with no error shows a defect of the
             replay, and the log says so.
+
+            A plan that ends before it answered a call gives no gain.  The
+            first follows run the eager forward too, so they answer no call.
             """
             outcomes[outcome] += 1
             error = dispatch.last_error_text() if outcome == ReplayOutcome.KERNEL_ERROR else None
-            result = verify(*args) if is_plain_call(*args) else run_eagerly(*args)
+            is_plain = is_plain_call(*args)
+            if since_prepare[0] > follow.first + 1:
+                reasons.note_answered()
+            elif is_plain and outcome.name in EAGER_REASONS:
+                reasons.note(outcome.name)
+            result = verify(*args) if is_plain else run_unplain(*args)
             if error is not None:
                 log.error("a replay of %s raised an error that the eager forward does not raise: %s. That is a defect of "
                           "Crucible: report it with the code of the forward", type(model).__name__, error)
@@ -3441,17 +3569,17 @@ class CrucibleNative:
         def forward(*args: Any, **kwargs: Any) -> Any:
             """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly."""
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
+                if self._handle != 0 and not is_refused[0]:
+                    reasons.note("keyword argument" if kwargs else "grad mode")
                 return run_eagerly(*args, **kwargs)
             if planned[0] is None:
-                if not is_plain_call(*args):
-                    return run_eagerly(*args)
-                return verify(*args)
+                return verify(*args) if is_plain_call(*args) else run_unplain(*args)
             calls = since_prepare[0]
             if follow.is_follow(calls):
                 # An eager call is no follow, so the next call is the follow
                 # of this place in the schedule.
                 if not is_plain_call(*args):
-                    return run_eagerly(*args)
+                    return run_unplain(*args)
                 since_prepare[0] = calls + 1
                 return follow_call(False, *args)
             since_prepare[0] = calls + 1

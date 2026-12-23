@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""A model whose calls get no replay says why in the log, one time for each reason.
+
+A call with no replay runs the eager forward, so its result is right and only
+the log can show that the replay gives no gain (EagerReasons of
+crucible_native.py).  Each case runs a loop that some program could hold.
+
+    said       the log holds the warning of the reason of the case, one time,
+               and replay_refusals counts its calls
+    silent     a loop whose calls replay writes no such warning, and neither
+               does a loop that writes the state of its model from time to time
+    advice     the ops between two calls run under unrecorded(), as the warning
+               of the reason "other ops" says, and the calls replay
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import torch
+from torch import nn
+from torch.nn import functional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, ReplayOutcome
+
+WIDTH = 8
+SEED = 11
+# The calls of a case: some iterations that give the first region, and enough
+# calls in a row after them for a reason that can pass.
+CALLS = 6 * CALLS_TO_REASON
+INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(SEED + call)) for call in range(CALLS)]
+SIZED = [torch.ones(1 + call % 7, WIDTH) for call in range(CALLS)]
+
+# The call with this index on a model, in a session.
+Body = Callable[[CrucibleNative, nn.Module, int], Any]
+
+
+class Net(nn.Module):
+    """Two linear layers, with a buffer that a caller can pass as an argument."""
+
+    def __init__(self) -> None:
+        """Make the layers and the buffer."""
+        super().__init__()
+        self.first = nn.Linear(WIDTH, WIDTH)
+        self.last = nn.Linear(WIDTH, WIDTH)
+        self.register_buffer("known", torch.ones(4, WIDTH))
+        self.turn = 0
+
+    def forward(self, source: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+        """Run the two layers with a relu between them."""
+        return self.last(functional.relu(self.first(source))) * scale
+
+
+class MarkedTensor(torch.Tensor):
+    """A subclass of torch.Tensor with no code of its own."""
+
+
+def call_plain(_ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+    """Call the model on one tensor."""
+    return model(INPUTS[call])
+
+
+def call_with_grad(_ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+    """Call the model with grad mode on."""
+    with torch.enable_grad():
+        return model(INPUTS[call])
+
+
+def call_under(make_mode: Callable[[], contextlib.AbstractContextManager[Any]]) -> Body:
+    """Return a call of the model under a mode."""
+
+    def run(_ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+        """Call the model under the mode."""
+        with make_mode():
+            return model(INPUTS[call])
+
+    return run
+
+
+def call_with_argmax(_ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+    """Call the model, and take the argmax of its result in the session."""
+    return model(INPUTS[call]).argmax(-1)
+
+
+def call_with_unrecorded_argmax(ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+    """Call the model, and take the argmax of its result with no record."""
+    result = model(INPUTS[call])
+    with ctx.unrecorded():
+        return result.argmax(-1)
+
+
+def call_after_write(every: int) -> Body:
+    """Return a call of the model that writes an attribute of it before each call whose index every divides."""
+
+    def run(_ctx: CrucibleNative, model: nn.Module, call: int) -> torch.Tensor:
+        """Write the attribute when the turn comes, and call the model."""
+        if call % every == 0:
+            model.turn = call
+        return model(INPUTS[call])
+
+    return run
+
+
+def add_hook(model: nn.Module) -> None:
+    """Give the first layer a hook that changes nothing."""
+    model.first.register_forward_hook(lambda *_: None)
+
+
+def give_subclass(model: nn.Module) -> None:
+    """Make the buffer an object of a subclass of torch.Tensor."""
+    model.known = model.known.as_subclass(MarkedTensor)
+
+
+class Case(NamedTuple):
+    """One loop: the reason that the log must name, or None, the call of the loop, and a change of the model."""
+
+    reason: str | None
+    body: Body
+    change: Callable[[nn.Module], None] = lambda _: None
+
+
+CASES: dict[str, Case] = {
+    "plain call": Case(None, call_plain),
+    "keyword argument": Case("keyword argument", lambda _ctx, model, call: model(source=INPUTS[call])),
+    "grad mode": Case("grad mode", call_with_grad),
+    "autocast": Case("autocast", call_under(lambda: torch.autocast("cpu", torch.bfloat16))),
+    "default device": Case("function mode", call_under(lambda: torch.device("cpu"))),
+    "number as an argument": Case("argument", lambda _ctx, model, call: model(INPUTS[call], 2.0)),
+    "subclass as an argument": Case(
+        "tensor class", lambda _ctx, model, call: model(INPUTS[call].as_subclass(MarkedTensor))),
+    "subclass as a buffer": Case("subclass", call_plain, give_subclass),
+    "buffer as an argument": Case("known argument", lambda _ctx, model, _call: model(model.known)),
+    "hook of a layer": Case("hooks", call_plain, add_hook),
+    "argmax after the call": Case("other ops", call_with_argmax),
+    "random input": Case("other ops", lambda _ctx, model, _call: model(torch.randn(4, WIDTH))),
+    "argmax with no record": Case(None, call_with_unrecorded_argmax),
+    "sizes that change": Case("other ops", lambda _ctx, model, call: model(SIZED[call])),
+    "write before each call": Case("STALE", call_after_write(1)),
+    "write from time to time": Case(None, call_after_write(CALLS // 4)),
+}
+
+
+class Lines(logging.Handler):
+    """A handler that keeps the text of each record."""
+
+    def __init__(self) -> None:
+        """Start with no line."""
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Keep the text of the record."""
+        self.lines.append(record.getMessage())
+
+
+def judge_case(case: Case) -> list[str]:
+    """Run the loop of a case in a session, and return one line for each problem.  Linear in the calls."""
+    torch.manual_seed(SEED)
+    model = Net().eval()
+    case.change(model)
+    handler = Lines()
+    logger = logging.getLogger("crucible_native")
+    logger.addHandler(handler)
+    try:
+        with CrucibleNative() as ctx, torch.no_grad():
+            ctx.enable_region_replay(model)
+            for call in range(CALLS):
+                case.body(ctx, model, call)
+                ctx.flush()
+            counts = dict(ctx.replay_refusals)
+            replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+    finally:
+        logger.removeHandler(handler)
+    said = {name: sum(reason.text in line for line in handler.lines) for name, reason in EAGER_REASONS.items()}
+    problems = [f"the log names the reason {name} {count} times" for name, count in said.items() if count > 1]
+    if case.reason is None:
+        problems += [f"the log names the reason {name}" for name, count in said.items() if count]
+        if replays == 0:
+            problems.append("no call replays")
+        return problems
+    if said[case.reason] != 1:
+        problems.append(f"the log names the reason {case.reason} {said[case.reason]} times, not one time")
+    if counts.get(case.reason, 0) < EAGER_REASONS[case.reason].after:
+        problems.append(f"replay_refusals counts {counts}")
+    return problems
+
+
+def main() -> int:
+    """Run each case, and return 0 when no case has a problem."""
+    torch.set_num_threads(1)
+    has_problem = False
+    for name, case in CASES.items():
+        for problem in judge_case(case):
+            has_problem = True
+            print(f"  FAIL: {name}: {problem}", flush=True)
+    if not has_problem:
+        print(f"test_eager_reasons: each of the {len(CASES)} cases passed", flush=True)
+    return int(has_problem)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
