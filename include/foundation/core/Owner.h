@@ -102,6 +102,13 @@
 // state away calls take_state_, which copies in the same way.  The shape
 // probe owner_take_and_end of test/shape/core_shapes.cpp holds this code.
 //
+// The temporary state of a mint can have the same wait.  GCC joins the zero fields of
+// an aggregate into one clear of some bytes, and it then keeps the aggregate in
+// memory.  The state of an empty SlotMap has three zero counts in a row, so its copy
+// has two such loads.  An owner with such a state gives the core the code that builds
+// the state (BuildsStateInPlace), and the core builds it in its field, with no
+// temporary and no copy.
+//
 // The build from a state, the moves, the end, take_state_ and reset_ are
 // always inline, and so is each constructor of an owner that takes its
 // storage, such as the constructor of an UnwrittenBytes.  GCC stops
@@ -287,6 +294,13 @@ concept RunsElementCode = !detail::releases_no_code_(^^State, nullptr);
 template <class Owner>
 concept OwnerOfTheBase = std::is_class_v<Owner> && ::foundation::reflect::is_class_of_the_base_(^^Owner);
 
+// The code that builds the state of a new owner in the field of its core: a call with no
+// argument and no throw that gives the state by value (the copy of a state).
+template <class Build, class State>
+concept BuildsStateInPlace = requires(Build const& build) {
+    { build() } noexcept -> std::same_as<State>;
+};
+
 template <OwnerState State, class Owner>
     requires OwnerOfTheBase<Owner>
 class OwnerCore;
@@ -342,6 +356,11 @@ class OwnerCore {
     // The build from a state is always inline, as the moves are.  A build out
     // of line takes the state by its address, so the fields go through memory.
     CRUCIBLE_INLINE constexpr explicit OwnerCore(State const& state) noexcept : state_{state} {}
+
+    // The build of a state in the field itself (the copy of a state): the result of
+    // the call is a prvalue, so no temporary holds the state.
+    template <BuildsStateInPlace<State> Build>
+    CRUCIBLE_INLINE constexpr explicit OwnerCore(Build const& build) noexcept : state_(build()) {}
 
     // The state moves through a local (the copy of a state).
     CRUCIBLE_INLINE constexpr OwnerCore(OwnerCore&& other) noexcept {

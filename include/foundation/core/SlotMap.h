@@ -708,8 +708,11 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     using State = detail::owner::SlotMapState<T, Generation, Place>;
     using Core = OwnerCore<State, SlotMap>;
 
-    // The slots of a mint.  Only the mints call it.
-    [[nodiscard]] constexpr explicit SlotMap(State const& state) noexcept : Core{state} {}
+    // The empty slots of the block of a mint, with a fresh identity.  The core builds the
+    // state in its field (the copy of a state of foundation/core/Owner.h).  Only the
+    // mints call it.
+    [[nodiscard]] CRUCIBLE_INLINE explicit SlotMap(detail::HeldBlock<typename State::facts> const& block) noexcept
+        : Core{[&block] noexcept { return State::of_block_(block, SlotMapIdentity::take_next()); }} {}
 
     // The empty map of slots slots: one allocation of the values, the stack
     // of the free indexes and the generations.  No slot holds a value, and no
@@ -728,7 +731,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         detail::HeldBlock<Facts> const block = detail::take_storage_<Facts>(
             allocation, Facts::count::check(slots).expect("the slots of a SlotMap are a layout"));
         detail::poison_slots_(block.first, slots);
-        return SlotMap{State::of_block_(block, SlotMapIdentity::take_next())};
+        return SlotMap{block};
     }
 
     template <class OtherT, class OtherTag, class OtherGeneration, class... Refused, ::foundation::brand::IsBrand Fresh,
