@@ -5702,8 +5702,13 @@ fixy_neg_compile_test(neg_session_declassify_unadmitted_policy
 fixy_test(test_concurrent_rings)
 set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 
-# Each ring with each kind of item of test/foundation/ring_items.h, on one thread.
-fixy_test(test_ring_items)
+# Each ring with each kind of item of test/foundation/ring_items.h, on one thread.  Each ring
+# has a unit of its own, so an edit of one ring compiles one of them.
+fixy_test(test_ring_items_spsc)
+fixy_test(test_ring_items_mpsc)
+fixy_test(test_ring_items_mpmc)
+fixy_test(test_ring_items_lane)
+fixy_test(test_ring_items_merge)
 
 # The wire of turns runs two threads, each on a spin of its own.
 fixy_test(test_turn_wire)
