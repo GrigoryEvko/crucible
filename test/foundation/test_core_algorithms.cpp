@@ -151,6 +151,36 @@ void test_text_search() {
                          ::foundation::core::equal(path.window(1, 3).expect("the window fits"), TextView{"sys"}));
 }
 
+// A text begins with its first characters and ends with its last ones, for
+// each count.  A prefix or a suffix with one other character gives false for
+// each place of that character, and so does a text that is shorter than its
+// prefix or its suffix.
+void test_prefix_and_suffix_of_each_count() {
+    using ::foundation::core::ends_with;
+    using ::foundation::core::FixedText;
+    using ::foundation::core::starts_with;
+    TextView const path{"/sys/devices/system/node/node3/cpu17/topology/thread_siblings_list"};
+    for (std::size_t count = 0; count <= path.size(); ++count) {
+        TextView const prefix = path.prefix_up_to(count);
+        TextView const suffix = path.suffix_after(path.size() - count);
+        CRUCIBLE_TEST_ASSERT(kTest, starts_with(path, prefix) && ends_with(path, suffix));
+        bool const is_whole = count == path.size();
+        CRUCIBLE_TEST_ASSERT(kTest, starts_with(prefix, path) == is_whole && ends_with(suffix, path) == is_whole);
+        for (std::size_t position = 0; position < count; ++position) {
+            FixedText<80> other_prefix;
+            CRUCIBLE_TEST_ASSERT(kTest, other_prefix.append(prefix.prefix_up_to(position)).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, other_prefix.append('#').is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, other_prefix.append(prefix.suffix_after(position + 1)).is_ok());
+            FixedText<80> other_suffix;
+            CRUCIBLE_TEST_ASSERT(kTest, other_suffix.append(suffix.prefix_up_to(position)).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, other_suffix.append('#').is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, other_suffix.append(suffix.suffix_after(position + 1)).is_ok());
+            CRUCIBLE_TEST_ASSERT(kTest, !starts_with(path, other_prefix.view()));
+            CRUCIBLE_TEST_ASSERT(kTest, !ends_with(path, other_suffix.view()));
+        }
+    }
+}
+
 // is_window_of reads the addresses of two texts: a part lies inside a whole
 // when it starts at or after the whole and ends at or before its end.
 void test_is_window_of() {
@@ -322,6 +352,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_find_lower_bound_by_key();
     test_bytes_of_a_record();
     test_text_search();
+    test_prefix_and_suffix_of_each_count();
     test_is_window_of();
     test_text_operations_agree_with_std(plan);
     test_is_window_of_agrees_with_offsets(plan);

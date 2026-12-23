@@ -3,10 +3,13 @@
 usage: check_text_equal.py BUILD_DIR SOURCE_ROOT
 
 Probe
-    test/shape/text_equal.cpp holds three kinds of functions.
+    test/shape/text_equal.cpp holds four kinds of functions.
     is_prefix_of_letters<Count> compares a text with a text of Count
     characters that GCC knows.  find_option compares one text with ten names.
     is_same_text compares two texts whose counts only the run knows.
+    is_after_known_prefix, is_before_known_suffix, is_after_prefix and
+    is_before_suffix ask for a prefix or a suffix (starts_with and ends_with of
+    foundation/core/Algorithms.h).
 
 Compile
     The probe compiles with its own command of the compile database of the
@@ -21,6 +24,8 @@ Verdict
     compare with a known text of 33 characters hold one call each, of
     EQUALITY, and at most RUN_LIMIT instructions.  The call of the known text
     of 33 characters is the control: it shows that the check sees a call.
+    A known prefix and a known suffix keep the limits of a known text, and the
+    two others hold one call and at most PART_LIMIT instructions.
     A loop over the characters in the caller passes no limit: GCC unrolls it
     or makes a vector loop of it, with 76 instructions and more at 20
     characters.  Exit 0 when each probe holds.  Exit 1 when one does not hold,
@@ -39,6 +44,8 @@ PROBE_UNIT = "test/shape/text_equal.cpp"
 KNOWN_FORM = "crucible::shape::is_prefix_of_letters<"
 OPTIONS_FORM = "crucible::shape::find_option"
 RUN_FORM = "crucible::shape::is_same_text"
+KNOWN_PART_FORMS = ("crucible::shape::is_after_known_prefix", "crucible::shape::is_before_known_suffix")
+PART_FORMS = ("crucible::shape::is_after_prefix", "crucible::shape::is_before_suffix")
 EQUALITY = "foundation::os::detail::equate_bytes_out_"
 # The counts of the known texts of the probe, and the largest one that stands in line (kInlineTextBytes of
 # foundation/core/Text.h).
@@ -49,6 +56,7 @@ INLINE_COUNT = 32
 KNOWN_LIMIT = 25
 OPTIONS_LIMIT = 110
 RUN_LIMIT = 20
+PART_LIMIT = 23
 
 
 def shape_of(codes: dict, part: str) -> tuple[int, list[str]] | None:
@@ -86,6 +94,10 @@ def verdict(codes: dict) -> list[str]:
         problems += problems_of(codes, f"{KNOWN_FORM}{count}ul>", limit, calls)
     problems += problems_of(codes, OPTIONS_FORM, OPTIONS_LIMIT, 0)
     problems += problems_of(codes, RUN_FORM, RUN_LIMIT, 1)
+    for part in KNOWN_PART_FORMS:
+        problems += problems_of(codes, part, KNOWN_LIMIT, 0)
+    for part in PART_FORMS:
+        problems += problems_of(codes, part, PART_LIMIT, 1)
     return problems
 
 
@@ -116,11 +128,14 @@ def main(arguments: list[str]) -> int:
     known = [shape_of(codes, f"{KNOWN_FORM}{count}ul>") for count in KNOWN_COUNTS]
     counts = ", ".join(str(shape[0]) for shape in known if shape is not None)
     options_shape, run_shape = shape_of(codes, OPTIONS_FORM), shape_of(codes, RUN_FORM)
+    parts = [shape_of(codes, part) for part in (*KNOWN_PART_FORMS, *PART_FORMS)]
+    part_counts = ", ".join(str(shape[0]) for shape in parts if shape is not None)
     print(
         f"check_text_equal: the compares with a known text of {', '.join(map(str, KNOWN_COUNTS))} characters hold "
         f"{counts} instructions, and only the last one holds a call.  {OPTIONS_FORM} holds "
         f"{options_shape[0] if options_shape else 0} instructions and no call, and {RUN_FORM} holds "
-        f"{run_shape[0] if run_shape else 0} with one call."
+        f"{run_shape[0] if run_shape else 0} with one call.  A known prefix, a known suffix, a prefix and a suffix hold "
+        f"{part_counts} instructions, and only the last two hold a call."
     )
     return 0
 

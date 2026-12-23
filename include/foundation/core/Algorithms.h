@@ -264,30 +264,21 @@ template <class T, std::size_t Extent, class Predicate>
 void find_if(View<T, Extent> view, Predicate predicate) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // True when text begins with the characters of prefix.  An empty prefix
-// gives true.  Complexity: O(m) for a prefix of m characters.
-[[nodiscard]] constexpr bool starts_with(TextView text, TextView prefix) noexcept {
+// gives true.  The compare is the == of two texts, so a short prefix that GCC
+// knows stands in line in the caller.  Complexity: O(m) for a prefix of m
+// characters.
+[[nodiscard, gnu::always_inline]] constexpr bool starts_with(TextView text, TextView prefix) noexcept {
     std::size_t const prefix_size = prefix.size();
-    if (prefix_size > text.size()) return false;
-    char const* const first = detail::text_first_(text);
-    char const* const prefix_first = detail::text_first_(prefix);
-    for (std::size_t index = 0; index < prefix_size; ++index) {
-        if (first[index] != prefix_first[index]) return false;
-    }
-    return true;
+    return prefix_size <= text.size() && text.prefix_up_to(prefix_size) == prefix;
 }
 
 // True when text ends with the characters of suffix.  An empty suffix gives
-// true.  Complexity: O(m) for a suffix of m characters.
-[[nodiscard]] constexpr bool ends_with(TextView text, TextView suffix) noexcept {
+// true.  The compare is the == of two texts, as in starts_with.  Complexity:
+// O(m) for a suffix of m characters.
+[[nodiscard, gnu::always_inline]] constexpr bool ends_with(TextView text, TextView suffix) noexcept {
     std::size_t const size = text.size();
     std::size_t const suffix_size = suffix.size();
-    if (suffix_size > size) return false;
-    char const* const first = detail::text_first_(text) + (size - suffix_size);
-    char const* const suffix_first = detail::text_first_(suffix);
-    for (std::size_t index = 0; index < suffix_size; ++index) {
-        if (first[index] != suffix_first[index]) return false;
-    }
-    return true;
+    return suffix_size <= size && text.suffix_after(size - suffix_size) == suffix;
 }
 
 // The roles of the two texts of is_window_of (foundation/core/Side.h).

@@ -7,12 +7,15 @@
 // stands in line, so the probe holds no call.  A count of 33 is the control:
 // the check must see its call.  find_option compares one text with ten names,
 // as a program that reads its arguments does.  is_same_text compares two
-// texts whose counts only the run knows, with one call.
+// texts whose counts only the run knows, with one call.  The last four probes
+// ask for a prefix or a suffix, one time with 13 characters that GCC knows and
+// one time with a text that only the run knows.
 //
 // Each probe takes its text by value, so the optimizer cannot fold the text
 // into the code.  Each probe is [[gnu::used]] and [[gnu::noinline]], so the
 // compiler emits it, and it is static, so its name stays in this unit.
 
+#include <foundation/core/Algorithms.h>
 #include <foundation/core/Text.h>
 
 #include <cstddef>
@@ -58,5 +61,21 @@ template <std::size_t... Counts>
 }
 
 [[gnu::used, gnu::noinline]] static bool is_same_text(TextView left, TextView right) noexcept { return left == right; }
+
+[[gnu::used, gnu::noinline]] static bool is_after_known_prefix(TextView text) noexcept {
+    return ::foundation::core::starts_with(text, kLetters.prefix_up_to(13));
+}
+
+[[gnu::used, gnu::noinline]] static bool is_before_known_suffix(TextView text) noexcept {
+    return ::foundation::core::ends_with(text, kLetters.prefix_up_to(13));
+}
+
+[[gnu::used, gnu::noinline]] static bool is_after_prefix(TextView text, TextView prefix) noexcept {
+    return ::foundation::core::starts_with(text, prefix);
+}
+
+[[gnu::used, gnu::noinline]] static bool is_before_suffix(TextView text, TextView suffix) noexcept {
+    return ::foundation::core::ends_with(text, suffix);
+}
 
 }  // namespace crucible::shape
