@@ -159,6 +159,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Annotation.h>
@@ -631,17 +632,49 @@ namespace detail {
           unwritten, count, refused);
 }
 
-// The state of an arena of each brand and its cold bodies.  Only BumpArena
-// and the doors of ArenaBuilds reach it.  The arena owns its blocks, and no
-// door stores a pointer or a borrow that a caller gives.
-class BumpArenaCore final {
-public:
+namespace still_owner {
+
+// The blocks of a BumpArena in the order of their allocation, the bytes of each, and the
+// index of the current one.  An arena does not move, so its state is in the home of the
+// owners that stay in their place.
+struct BumpArenaState final {
     // The count of blocks that one arena can hold.
     static constexpr std::uint32_t max_blocks = 64;
 
     // The alignment of each block.  A larger alignment of an element costs
     // slack bytes in the block, because the bump aligns the address.
     static constexpr std::size_t block_alignment = 16;
+
+    // The storage of one block: the take of a new block and the give at the end of an
+    // arena read these facts (the facts of foundation/core/Storage.h).  A block holds
+    // bytes of objects of many types, and no gate of an arena admits a secret
+    // (ArenaHolds).
+    using facts = BoundedCount<std::byte, block_alignment>;
+
+    std::uint32_t current = 0;
+    std::uint32_t count = 0;
+    std::byte* blocks[max_blocks]{};
+    std::size_t bytes[max_blocks]{};
+
+    // Each block of the arena (the blocks of an owner of foundation/core/Storage.h).
+    // Complexity: O(count).
+    template <class Visit>
+    CRUCIBLE_INLINE static constexpr void for_each_block(BumpArenaState const& state, Visit const& visit) noexcept {
+        for (std::uint32_t index = 0; index != state.count; ++index) {
+            visit(HeldBlock<facts>{state.blocks[index], ElementCount{state.bytes[index]}});
+        }
+    }
+};
+
+}  // namespace still_owner
+
+// The state of an arena of each brand and its cold bodies.  Only BumpArena
+// and the doors of ArenaBuilds reach it.  The arena owns its blocks, and no
+// door stores a pointer or a borrow that a caller gives.
+class BumpArenaCore final {
+public:
+    static constexpr std::uint32_t max_blocks = still_owner::BumpArenaState::max_blocks;
+    static constexpr std::size_t block_alignment = still_owner::BumpArenaState::block_alignment;
 
     BumpArenaCore(BumpArenaCore const&) = delete("an arena owns its blocks alone: a copy would free them two times");
     BumpArenaCore&
@@ -673,12 +706,13 @@ private:
     // arguments of make call alone, because no argument gives a key.  So the test
     // reads no constructor of a T that takes no key.
     template <class Brand, class T, class... Args>
-    [[nodiscard, gnu::always_inline]] Ref<T, Brand> make_(Args&&... args) noexcept {
+    [[nodiscard, gnu::always_inline]] Ref<T, Brand> make_(PlaceRight<Alloc> const& right, Args&&... args) noexcept {
+        void* const storage = bump_(right, sizeof(T), alignof(T));
         if constexpr (std::is_nothrow_constructible_v<T, Args&&...>) {
-            return ArenaRefDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...));
+            return ArenaRefDoor::lend_<Brand>(*::new(storage) T(static_cast<Args&&>(args)...));
         } else {
-            return ArenaRefDoor::lend_<Brand>(*::new(bump_(sizeof(T), alignof(T))) T(
-                ArenaRefDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
+            return ArenaRefDoor::lend_<Brand>(
+                *::new(storage) T(ArenaRefDoor::build_key_<Brand, T>(), static_cast<Args&&>(args)...));
         }
     }
 
@@ -687,11 +721,11 @@ private:
     // count past the largest count of a View ends the process
     // (run_storage_).  Complexity: O(count).
     template <class T, class Brand>
-    [[nodiscard]] ArenaRun<T, Brand> fill_(std::size_t count, T const& fill) noexcept {
+    [[nodiscard]] ArenaRun<T, Brand> fill_(PlaceRight<Alloc> right, std::size_t count, T const& fill) noexcept {
         if (count == 0) {
             return ArenaRun<T, Brand>{};
         }
-        T* const first = run_storage_<T>(count);
+        T* const first = run_storage_<T>(right, count);
         for (std::size_t position = 0; position != count; ++position) {
             ::new(static_cast<void*>(first + position)) T(fill);
         }
@@ -706,11 +740,11 @@ private:
     // largest count of a View ends the process (run_storage_).  Complexity:
     // O(count) calls of make.
     template <class T, class Brand, class Make>
-    [[nodiscard]] ArenaRun<T, Brand> build_run_(std::size_t count, Make& make) noexcept {
+    [[nodiscard]] ArenaRun<T, Brand> build_run_(PlaceRight<Alloc> right, std::size_t count, Make& make) noexcept {
         if (count == 0) {
             return ArenaRun<T, Brand>{};
         }
-        T* const first = run_storage_<T>(count);
+        T* const first = run_storage_<T>(right, count);
         for (std::size_t position = 0; position != count; ++position) {
             ::new(static_cast<void*>(first + position))
                 T(::foundation::linear::call_lent(make, RunStart{ElementCount{position}}));
@@ -727,8 +761,8 @@ private:
     // count of a View ends the process (run_storage_).  Complexity: the
     // writes of the writer.
     template <class T, class Brand, class Writer>
-    [[nodiscard]] ArenaRun<T, Brand> write_run_(std::size_t count, Writer& writer) noexcept {
-        T* const first = count == 0 ? nullptr : run_storage_<T>(count);
+    [[nodiscard]] ArenaRun<T, Brand> write_run_(PlaceRight<Alloc> right, std::size_t count, Writer& writer) noexcept {
+        T* const first = count == 0 ? nullptr : run_storage_<T>(right, count);
         ArenaWriteLease<T> lease{first, count};
         ::foundation::linear::call_lent(writer, lease);
         if (!lease.is_fully_written_()) [[unlikely]] {
@@ -746,20 +780,22 @@ private:
     // The check runs one time for each run, before the loop of the caller,
     // and its refusal is cold and out of line.
     template <class T>
-    [[nodiscard, gnu::always_inline]] T* run_storage_(std::size_t count) noexcept {
+    [[nodiscard, gnu::always_inline]] T* run_storage_(PlaceRight<Alloc> const& right, std::size_t count) noexcept {
         if (count > max_view_count(sizeof(T))) [[unlikely]] {
             refuse_arena_array_(count, sizeof(T));
         }
         std::size_t const bytes =
             checked_mul(count, sizeof(T)).expect("the bytes of an array below the largest View fit in size_t");
-        return static_cast<T*>(bump_(bytes, alignof(T)));
+        return static_cast<T*>(bump_(right, bytes, alignof(T)));
     }
 
     // The bump: bytes bytes at the alignment, from the current block.  bytes
     // is above zero and at most __PTRDIFF_MAX__, and the alignment is a power
     // of two, so the rounding below does not wrap.  An arena with no block has
-    // an end of zero, so its first request takes the cold path.
-    [[nodiscard, gnu::always_inline]] void* bump_(std::size_t bytes, std::size_t alignment) noexcept {
+    // an end of zero, so its first request takes the cold path.  Only the cold path
+    // takes storage from the heap, so only it gets the right.
+    [[nodiscard, gnu::always_inline]] void* bump_(PlaceRight<Alloc> const& right, std::size_t bytes,
+                                                  std::size_t alignment) noexcept {
         std::uintptr_t const base = __builtin_bit_cast(std::uintptr_t, cur_block_);
         std::uintptr_t const aligned_address = arena_aligned_(base + offset_, alignment);
         std::size_t const aligned = aligned_address - base;
@@ -769,21 +805,17 @@ private:
             bump_unpoison_(storage, bytes);
             return storage;
         }
-        return bump_slow_(bytes, alignment);
+        return bump_slow_(hand_on_(right), bytes, alignment);
     }
 
     // The bytes from the first block after the current block that holds the
     // request, or from a new block at the end of the list.
-    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void* bump_slow_(std::size_t bytes,
-                                                                                   std::size_t alignment) noexcept;
+    [[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void*
+    bump_slow_(PlaceRight<Alloc> right, std::size_t bytes, std::size_t alignment) noexcept;
 
     // Makes the first block from first_index that holds needed bytes the
     // current block.
-    void enter_block_(std::uint32_t first_index, std::size_t needed) noexcept;
-
-    // Gives each block from first_index to the end of the list back to the
-    // allocation door.
-    void free_blocks_from_(std::uint32_t first_index) noexcept;
+    void enter_block_(PlaceRight<Alloc> right, std::uint32_t first_index, std::size_t needed) noexcept;
 
     // The hot fields, read on each bump, share one cache line.
     std::byte* cur_block_ = nullptr;
@@ -793,11 +825,7 @@ private:
     // The cold fields, read on the cold path and by the query.
     std::size_t block_size_ = 0;
     std::size_t retained_bytes_ = 0;
-    std::uint32_t cur_index_ = 0;
-    std::uint32_t block_count_ = 0;
-    // The blocks in the order of their allocation, and the bytes of each.
-    std::byte* blocks_[max_blocks]{};
-    std::size_t block_bytes_[max_blocks]{};
+    still_owner::BumpArenaState state_{};
 };
 
 // The one builder of a BumpArena: mint_bump_arena, with_bump_arena and
@@ -860,9 +888,9 @@ public:
     // alignment of T, as a Ref of the brand of the arena.
     template <class T, class Marker, class... Args>
         requires ArenaMakes<T, Brand, Marker, Args...> && ArenaKeeps<T, Brand>
-    [[nodiscard]] Ref<T, Brand> make(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+    [[nodiscard]] Ref<T, Brand> make(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker allocation,
                                      Args&&... args) noexcept {
-        return self.lend_core_().template make_<Brand, T>(static_cast<Args&&>(args)...);
+        return self.lend_core_().template make_<Brand, T>(allocation, static_cast<Args&&>(args)...);
     }
 
     // A T that holds a borrow of a different owner binds to this overload, so
@@ -888,9 +916,9 @@ public:
     // the process.  Complexity: O(count).
     template <class T, class Marker>
         requires CanFillArenaArray<T, Marker> && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+    [[nodiscard]] ArenaRun<T, Brand> array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker allocation,
                                            std::size_t count, T const& fill) noexcept {
-        return self.lend_core_().template fill_<T, Brand>(count, fill);
+        return self.lend_core_().template fill_<T, Brand>(allocation, count, fill);
     }
 
     // A T that holds a borrow of a different owner binds to this overload, so
@@ -913,10 +941,10 @@ public:
     template <class T, class Marker, class Make>
         requires CanBuildArenaArray<T, Marker, Make> && ::foundation::linear::HoldsNoLinearValue<Make>
               && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> build_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+    [[nodiscard]] ArenaRun<T, Brand> build_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker allocation,
                                                  ElementCount count, Make&& make) noexcept {
         ::foundation::linear::lend_kept(make);
-        return self.lend_core_().template build_run_<T, Brand>(count.raw(), make);
+        return self.lend_core_().template build_run_<T, Brand>(allocation, count.raw(), make);
     }
 
     // A T that holds a borrow of a different owner binds to this overload, so
@@ -947,10 +975,10 @@ public:
     template <class T, class Marker, class Writer>
         requires CanFillArenaArray<T, Marker> && ::foundation::linear::LentNothrowCall<Writer&, ArenaWriteLease<T>&>
               && ArenaKeeps<T, Brand>
-    [[nodiscard]] ArenaRun<T, Brand> write_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker /*allocation*/,
+    [[nodiscard]] ArenaRun<T, Brand> write_array(this Arena& self CRUCIBLE_LIFETIMEBOUND, Marker allocation,
                                                  ElementCount count, Writer&& writer) noexcept {
         ::foundation::linear::lend_kept(writer);
-        return self.lend_core_().template write_run_<T, Brand>(count.raw(), writer);
+        return self.lend_core_().template write_run_<T, Brand>(allocation, count.raw(), writer);
     }
 
     // A T that holds a borrow of a different owner binds to this overload, so
@@ -1001,9 +1029,9 @@ public:
     template <RefTarget T>
     [[nodiscard]] Option<ArenaPosition<T, Brand>> position_of(Ref<T, Brand> const& object) const noexcept {
         std::uintptr_t const address = __builtin_bit_cast(std::uintptr_t, object.operator->());
-        for (std::uint32_t block = 0; block != core_.block_count_; ++block) {
-            std::uintptr_t const first = __builtin_bit_cast(std::uintptr_t, core_.blocks_[block]);
-            if (address >= first && address - first < core_.block_bytes_[block]) {
+        for (std::uint32_t block = 0; block != core_.state_.count; ++block) {
+            std::uintptr_t const first = __builtin_bit_cast(std::uintptr_t, core_.state_.blocks[block]);
+            if (address >= first && address - first < core_.state_.bytes[block]) {
                 return Option<ArenaPosition<T, Brand>>::some(ArenaPosition<T, Brand>{
                     identity_, Index<max_blocks>::check(block).expect("a block of the arena is below max_blocks"),
                     Quantity<unit::Byte, std::size_t>{address - first}});
@@ -1022,7 +1050,7 @@ public:
         if (!(position.arena_ == self.identity_)) [[unlikely]] {
             return Option<Ref<T, Brand>>{none};
         }
-        std::byte* const bytes = self.core_.blocks_[position.block_.raw()] + position.offset_.raw();
+        std::byte* const bytes = self.core_.state_.blocks[position.block_.raw()] + position.offset_.raw();
         T& object = *__builtin_launder(static_cast<T*>(static_cast<void*>(bytes)));
         return Option<Ref<T, Brand>>::some(ArenaRefDoor::lend_<Brand>(object));
     }

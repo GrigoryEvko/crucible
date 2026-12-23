@@ -353,8 +353,9 @@ concept SameStorage = ConstantStorage<Facts> && ConstantStorage<Other>
 // instruction, and its seal closes the two routes over bytes.
 //
 // It is a proof for one call and no authority to keep.  Its copy is private, so
-// no owner stores one from a parameter, returns one or hands one on, and no mint
-// takes one in place of the token (AllocationCapability).  The convention reads
+// no owner stores one from a parameter or returns one.  Only hand_on_ below gives one
+// to a further call.  No mint takes one in place of the token
+// (AllocationCapability).  The convention reads
 // that the copy is trivial and not who can call it.  A deleted copy would send the
 // class through memory.  A cold function of an owner takes the right by value, and
 // its caller passes the token.
@@ -394,10 +395,22 @@ public:
     [[nodiscard]] constexpr handle_type handle() const noexcept { return handle_; }
 
 private:
+    template <StoragePlace Other>
+    friend constexpr PlaceRight<Other> hand_on_(PlaceRight<Other> const& right) noexcept;
+
     constexpr PlaceRight(PlaceRight const&) noexcept = default;
 
     [[no_unique_address]] handle_type handle_;
 };
+
+// The same right for one more call.  An owner whose take lies behind a chain of
+// functions out of line, such as the bump of an arena, hands the right on through them.
+// The token itself would cost each of these calls an address.  This function is the one
+// door that copies a right, so its name marks each owner that hands one on.
+template <StoragePlace Place>
+[[nodiscard, gnu::always_inline]] inline constexpr PlaceRight<Place> hand_on_(PlaceRight<Place> const& right) noexcept {
+    return PlaceRight<Place>{right};
+}
 
 // The size class of a constant layout whose pop and push the unit holds, or none
 // (the path).

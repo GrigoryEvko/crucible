@@ -2,13 +2,13 @@
 // (foundation/core/BumpArena.h).
 //
 // The file is in the door layer, because a new block calls the poison door of
-// foundation/os/Poison.h.  The blocks come from the allocation door
-// of foundation/core/Heap.h, so the file calls no function of the C library.
+// foundation/os/Poison.h.  The blocks come from the storage door of
+// foundation/core/Storage.h, so the file calls no function of the C library.
 
 #include <foundation/core/BumpArena.h>
 
-#include <foundation/core/Heap.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Storage.h>
 #include <foundation/os/Poison.h>
 
 #include <cstddef>
@@ -24,15 +24,6 @@ namespace {
         return ~std::size_t{0};
     }
     return value << shift;
-}
-
-// The layout of a block of bytes bytes, which are above zero, at the
-// alignment of each block.  A size that saturated passes the largest layout
-// and ends the process.
-[[nodiscard]] ::foundation::alloc::Layout block_layout_(std::size_t bytes) noexcept {
-    return ::foundation::alloc::mint_layout(ByteCount{bytes},
-                                            ::foundation::alloc::Alignment{detail::BumpArenaCore::block_alignment})
-        .expect("a block of an arena is a layout: its bytes are above zero and fit the largest object");
 }
 
 }  // namespace
@@ -51,13 +42,15 @@ void refuse_arena_address_(std::size_t alignment) noexcept {
     fatal("the next address of an arena does not fit in the address space at the alignment {}", alignment);
 }
 
-BumpArenaCore::~BumpArenaCore() { free_blocks_from_(0); }
+// The bytes of a block that the bump did not give out are poisoned, and the give makes
+// each block addressable first.  Complexity: O(max_blocks).
+BumpArenaCore::~BumpArenaCore() { OwnerBlocks::give_blocks(state_); }
 
-void* BumpArenaCore::bump_slow_(std::size_t bytes, std::size_t alignment) noexcept {
+void* BumpArenaCore::bump_slow_(PlaceRight<Alloc> right, std::size_t bytes, std::size_t alignment) noexcept {
     // The block holds the bytes at each address that the alignment can give.
     std::size_t const needed =
         checked_add(bytes, alignment).expect("the bytes of a request below the largest View fit in size_t");
-    enter_block_(cur_block_ == nullptr ? 0u : cur_index_ + 1, needed);
+    enter_block_(hand_on_(right), cur_block_ == nullptr ? 0u : state_.current + 1, needed);
 
     std::uintptr_t const base = __builtin_bit_cast(std::uintptr_t, cur_block_);
     std::uintptr_t const aligned_address = detail::arena_aligned_(base, alignment);
@@ -69,44 +62,33 @@ void* BumpArenaCore::bump_slow_(std::size_t bytes, std::size_t alignment) noexce
 }
 
 // Block k holds at least block_size << k bytes, which bounds the count of
-// blocks.  A new block is poisoned, so each of its bytes that the bump did
-// not give out is not addressable.  Complexity: O(max_blocks).
-void BumpArenaCore::enter_block_(std::uint32_t first_index, std::size_t needed) noexcept {
+// blocks.  A size that saturated is no count of a layout, so it ends the process.  A
+// new block is poisoned, so each of its bytes that the bump did not give out is not
+// addressable.  Complexity: O(max_blocks).
+void BumpArenaCore::enter_block_(PlaceRight<Alloc> right, std::uint32_t first_index, std::size_t needed) noexcept {
+    using Facts = still_owner::BumpArenaState::facts;
     std::uint32_t index = first_index;
-    while (index < block_count_ && block_bytes_[index] < needed) {
+    while (index < state_.count && state_.bytes[index] < needed) {
         ++index;
     }
-    if (index == block_count_) {
+    if (index == state_.count) {
         if (index >= max_blocks) [[unlikely]] {
             fatal("an arena needs more than its {} blocks: each block doubles, so the size saturated", max_blocks);
         }
         std::size_t const standard = saturating_shift_(block_size_, index);
         std::size_t const wanted = needed > standard ? needed : standard;
-        blocks_[index] = static_cast<std::byte*>(detail::heap_allocate_(block_layout_(wanted)));
-        block_bytes_[index] = wanted;
-        block_count_ = index + 1;
+        state_.blocks[index] = take_storage_<Facts>(
+            right, Facts::count::check(wanted).expect(
+                       "a block of an arena is a layout: its bytes are above zero and fit the largest object"));
+        state_.bytes[index] = wanted;
+        state_.count = index + 1;
         retained_bytes_ += wanted;
-        ::foundation::os::poison_bytes(blocks_[index], wanted);
+        ::foundation::os::poison_bytes(state_.blocks[index], wanted);
     }
-    cur_index_ = index;
-    cur_block_ = blocks_[index];
+    state_.current = index;
+    cur_block_ = state_.blocks[index];
     offset_ = 0;
-    end_offset_ = block_bytes_[index];
-}
-
-// The bytes of a block that the bump did not give out are poisoned, so each
-// block becomes addressable before it goes back to the door.
-void BumpArenaCore::free_blocks_from_(std::uint32_t first_index) noexcept {
-    for (std::uint32_t index = first_index; index < block_count_; ++index) {
-        ::foundation::os::unpoison_bytes(blocks_[index], block_bytes_[index]);
-        detail::heap_release_(blocks_[index], block_layout_(block_bytes_[index]));
-        retained_bytes_ -= block_bytes_[index];
-        blocks_[index] = nullptr;
-        block_bytes_[index] = 0;
-    }
-    if (first_index < block_count_) {
-        block_count_ = first_index;
-    }
+    end_offset_ = state_.bytes[index];
 }
 
 }  // namespace detail
