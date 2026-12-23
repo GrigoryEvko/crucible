@@ -1004,16 +1004,37 @@ enum class PrefetchAccess : unsigned char {
     write = 1,
 };
 
+namespace detail {
+
+// The one instruction of a prefetch.  For a write, GCC emits prefetchw only when
+// the target names it (-mprfchw).  For each level from x86-64 to x86-64-v4 it
+// emits prefetcht0, which asks for a shared copy, and the store then needs a
+// second request.  So the arm of x86-64 writes prefetchw itself.  AMD states the
+// instruction for each core with the long mode.  An older Intel core reads it as
+// a NOP.  It has no locality operand.
+template <PrefetchAccess Access, int Locality>
+[[gnu::always_inline]] inline void prefetch_line_(void const* address) noexcept {
+#if defined(__x86_64__)
+    if constexpr (Access == PrefetchAccess::write) {
+        __asm__ __volatile__("prefetchw %a0" : : "p"(address));
+        return;
+    }
+#endif
+    __builtin_prefetch(address, static_cast<int>(Access), Locality);
+}
+
+}  // namespace detail
+
 // Asks the cache for the line that holds the first byte of one object.
 // Locality is the third operand of __builtin_prefetch, from 0 to 3: 0 keeps
-// the line for one use, and 3 keeps it in each level of the cache.  The hint
-// changes no value, so the program gives the same result with or without
-// it.  The function always inlines, so a call gives the one instruction of
-// the builtin.
+// the line for one use, and 3 keeps it in each level of the cache.  A write on
+// x86-64 has no such choice (detail::prefetch_line_).  The hint changes no value,
+// so the program gives the same result with or without it.  The function always
+// inlines, so a call gives one instruction.
 template <PrefetchAccess Access, int Locality, RefTarget T>
     requires(Access == PrefetchAccess::read || Access == PrefetchAccess::write) && (Locality >= 0 && Locality <= 3)
 [[gnu::always_inline]] inline void prefetch(T const& object) noexcept {
-    __builtin_prefetch(__builtin_addressof(object), static_cast<int>(Access), Locality);
+    detail::prefetch_line_<Access, Locality>(__builtin_addressof(object));
 }
 
 // A temporary ends at the end of the full expression, so its line has no
@@ -1026,14 +1047,13 @@ void prefetch(T&& object) = delete("a prefetch of a temporary asks for a line th
 // Asks the cache for the line that holds the byte at Offset of one object,
 // such as the second line of an object that is wider than one line.  The
 // offset is below the size of the object, so the byte is a byte of the
-// object.  The hint changes no value, and a call gives the one instruction
-// of the builtin.
+// object.  The hint changes no value, and a call gives one instruction.
 template <PrefetchAccess Access, int Locality, std::size_t Offset, RefTarget T>
     requires(Access == PrefetchAccess::read || Access == PrefetchAccess::write) && (Locality >= 0 && Locality <= 3)
          && (Offset < sizeof(T))
 [[gnu::always_inline]] inline void prefetch_byte(T const& object) noexcept {
-    __builtin_prefetch(static_cast<char const*>(static_cast<void const*>(__builtin_addressof(object))) + Offset,
-                       static_cast<int>(Access), Locality);
+    detail::prefetch_line_<Access, Locality>(
+        static_cast<char const*>(static_cast<void const*>(__builtin_addressof(object))) + Offset);
 }
 
 template <PrefetchAccess Access, int Locality, std::size_t Offset, class T>

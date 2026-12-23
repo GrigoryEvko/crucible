@@ -6,8 +6,8 @@ Probes
     The units of test/lowering (UNITS) call the doors of the base headers:
     the counts of bits, the query of the vector extensions of the CPU, the
     fused multiply-add, the square root, the division and the shifts of 128
-    bits, the atomic cell, and the copy and the fill of memory.  Each
-    function has one door as its body.
+    bits, the atomic cell, the copy and the fill of memory, and the request
+    for a line to write.  Each function has one door as its body.
 
 Targets
     The check compiles each unit with -c for each target (targets_of()): the
@@ -33,6 +33,12 @@ Calls
     Each other call, such as memcpy of the C library, has the kind
     compiler-ratchet (the calls of the compiler of
     assay.guard.engines.elf.artifact_symbols).
+
+Requests
+    Each function of the unit hints asks for a line in the state that lets a
+    store change it (WRITE_REQUESTS).  Its code must hold the instruction of
+    its target for that: prefetchw on x86-64 and prfm pstl1keep on aarch64.
+    A request for a shared copy, such as prefetcht0, does not count.
 
 Rows
     utils/ledgers/artifact-symbols.txt holds the rows of the probes, with the
@@ -93,8 +99,17 @@ class Target:
 
 
 REFERENCE_UNIT = "test/fixy/test_host_profile.cpp"
-UNITS = ("atomics", "bits", "cpu", "float", "memory", "wide")
+UNITS = ("atomics", "bits", "cpu", "float", "hints", "memory", "wide")
 AARCH64 = "aarch64"
+# The functions of the unit hints that ask for a line to write, and the first bytes of the instruction for it (the
+# requests): prefetchw with a base register is 0F 0D /1, and prfm pstl1keep with a base register is the word F9800010
+# with the register in bits 5 to 9 and the line in bits 10 to 21.
+HINT_UNIT = "hints"
+WRITE_REQUESTS = ("own_first_line", "own_second_line")
+PREFETCHW_OPCODE = b"\x0f\x0d"
+PREFETCHW_FIELD = 1
+PRFM_PSTL1KEEP = 0xF9800010
+PRFM_FIXED_BITS = 0xFFC0001F
 X86_TARGETS = (
     Target("x86-64", ("-march=x86-64",)),
     Target("x86-64-v2", ("-march=x86-64-v2",)),
@@ -286,6 +301,39 @@ def calls_of(obj: Path, tree: frozenset[str]) -> list[str]:
     with elf.mapped(obj) as member:
         undefined = {symbol.name for symbol in member.symbols() if symbol.is_undefined and symbol.name}
     return sorted(name for name in undefined - tree if not artifact_symbols.is_linker_name(name))
+
+
+def function_bytes(obj: Path, part: str) -> bytes:
+    """Return the bytes of the one function of an object whose name holds part, or no bytes when it holds none."""
+    from assay.readers import elf
+
+    with elf.mapped(obj) as member:
+        named = [one for one in member.symbols() if one.is_function and one.is_defined and part in one.name]
+        if len(named) != 1:
+            return b""
+        section = member.sections()[named[0].section]
+        first = named[0].value - section.address
+        return bytes(member.data(section)[first : first + named[0].size])
+
+
+def asks_to_write(code: bytes, target: Target) -> bool:
+    """Tell whether the code of a function holds the request of its target for a line to write (the requests)."""
+    if target.is_aarch64:
+        words = (int.from_bytes(code[at : at + 4], "little") for at in range(0, len(code) - 3, 4))
+        return any(word & PRFM_FIXED_BITS == PRFM_PSTL1KEEP for word in words)
+    at = code.find(PREFETCHW_OPCODE)
+    return 0 <= at < len(code) - 2 and code[at + 2] >> 3 & 7 == PREFETCHW_FIELD
+
+
+def hint_problems(scratch: Path, targets: Sequence[Target]) -> list[str]:
+    """Return each function of the unit hints whose code asks for no line to write (the requests)."""
+    return [
+        f"{target.name}/{HINT_UNIT}: the code of {name} holds no request for a line to write, so the store after it "
+        "needs a second request"
+        for target in targets
+        for name in WRITE_REQUESTS
+        if not asks_to_write(function_bytes(scratch / f"{target.name}-{HINT_UNIT}.o", name), target)
+    ]
 
 
 def probe_calls(
@@ -505,9 +553,11 @@ def main(arguments: Sequence[str]) -> int:
         except RuntimeError as problem:
             say(str(problem))
             return 1
+        requests = hint_problems(Path(scratch), targets)
     if is_write:
         return write_rows(root, found)
     problems, notes = verdict(found, held_rows(root))
+    problems += requests
     for line in (*problems, *notes):
         say(line)
     if problems:

@@ -288,7 +288,7 @@ private:
     CRUCIBLE_INLINE void prefetch_slot(std::uint64_t position) const noexcept {
         std::uint8_t const* const slot = slot_bytes_(position);
         for (std::size_t offset = 0; offset < sizeof(T); offset += 64)
-            __builtin_prefetch(slot + offset, static_cast<int>(Access), 3);
+            core::detail::prefetch_line_<Access, 3>(slot + offset);
     }
 
     // Gives the frames of the whole pages of the segment back to the kernel
