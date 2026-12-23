@@ -61,8 +61,6 @@
 #include <fixy/fp/FmaOfFinite.h>
 #include <foundation/contracts/Pre.h>
 
-#include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -71,10 +69,10 @@ namespace fixy::fp {
 namespace detail {
 
 // Evaluates coefficients[0] + point * (coefficients[1] + point * (...)) in
-// Horner form, one fma_of_finite for each step.  O(N) in the number of
-// coefficients.
+// Horner form, one fma_of_finite for each step.  The table comes as an array,
+// so its type holds its count.  O(N) in the number of coefficients.
 template <std::size_t N>
-[[nodiscard]] constexpr float horner(float point, const std::array<float, N>& coefficients) noexcept {
+[[nodiscard]] constexpr float horner(float point, const float (&coefficients)[N]) noexcept {
     static_assert(N >= 2, "a Horner chain needs a constant term and at least one more coefficient");
     float sum = coefficients[N - 1];
     for (std::size_t k = N - 1; k-- > 0;) {
@@ -88,7 +86,7 @@ template <std::size_t N>
 // variable, which is exact.
 
 // log(1 + u) = u * (1 - u/2 + u^2/3 - ...) through the seventh power of u.
-inline constexpr std::array<float, 7> kLogSeries{
+inline constexpr float kLogSeries[7]{
     1.0f,
     0x1.0p-1f,  // 1/2
     0x1.5555560p-2f,  // 1/3
@@ -99,7 +97,7 @@ inline constexpr std::array<float, 7> kLogSeries{
 };
 
 // sin(x) = x * (1 - x^2/3! + x^4/5! - ...) through the ninth power of x.
-inline constexpr std::array<float, 5> kSinSeries{
+inline constexpr float kSinSeries[5]{
     1.0f,
     0x1.555556p-3f,  // 1/6
     0x1.111112p-7f,  // 1/120
@@ -108,7 +106,7 @@ inline constexpr std::array<float, 5> kSinSeries{
 };
 
 // cos(x) = 1 - x^2/2! + x^4/4! - ... through the eighth power of x.
-inline constexpr std::array<float, 5> kCosSeries{
+inline constexpr float kCosSeries[5]{
     1.0f,
     0x1.0p-1f,  // 1/2
     0x1.555556p-5f,  // 1/24
@@ -138,12 +136,12 @@ inline constexpr std::array<float, 5> kCosSeries{
 [[nodiscard]] constexpr float log_poly(float value) noexcept {
     CRUCIBLE_PRE(is_positive_normal(value));
 
-    const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+    const std::uint32_t bits = __builtin_bit_cast(std::uint32_t, value);
     const std::int32_t biased_exponent = static_cast<std::int32_t>((bits >> 23) & 0xFFu);
     std::int32_t exponent = biased_exponent - 127;
 
     const std::uint32_t mantissa_bits = (bits & 0x007FFFFFu) | (127u << 23);
-    float mantissa = std::bit_cast<float>(mantissa_bits);
+    float mantissa = __builtin_bit_cast(float, mantissa_bits);
 
     // Every step of this reduction is exact in IEEE 754, so the branch
     // is taken on the same inputs everywhere.

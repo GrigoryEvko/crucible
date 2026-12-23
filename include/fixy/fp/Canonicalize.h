@@ -29,14 +29,11 @@
 //     recipe type is not visible here.  The spec's two-argument
 //     constructor is what the crucible side calls.
 
+#include <foundation/core/Float.h>
 #include <foundation/core/FpMode.h>
 
-#include <bit>
-#include <cmath>
+#include <compare>
 #include <cstdint>
-#include <meta>
-#include <type_traits>
-#include <utility>
 
 namespace fixy::fp {
 
@@ -74,14 +71,14 @@ constexpr std::uint64_t canonicalize(double x) noexcept {
     // IEEE 754 leaves a NaN's payload unspecified, so the same arithmetic
     // chain yields different NaN bit patterns on different silicon. Every
     // NaN projects to one pattern.
-    if (std::isnan(x)) {
+    if (::foundation::core::fp::is_nan(x)) {
         return kCanonicalQNaN64;
     }
     // IEEE 754 gives +0.0 and -0.0 different bit patterns but compares them
     // equal, so a reduction that lands on -0.0 one run and +0.0 the next
     // emits different bytes. Masking the sign bit detects both without an
     // equality compare on a float.
-    const auto bits = std::bit_cast<std::uint64_t>(x);
+    const auto bits = __builtin_bit_cast(std::uint64_t, x);
     constexpr std::uint64_t kMagnitudeMask = 0x7FFFFFFFFFFFFFFFULL;
     if ((bits & kMagnitudeMask) == 0) {
         return std::uint64_t{0};
@@ -93,10 +90,10 @@ constexpr std::uint64_t canonicalize(double x) noexcept {
 
 [[nodiscard, gnu::const]]
 constexpr std::uint32_t canonicalize(float x) noexcept {
-    if (std::isnan(x)) {
+    if (::foundation::core::fp::is_nan(x)) {
         return kCanonicalQNaN32;
     }
-    const auto bits = std::bit_cast<std::uint32_t>(x);
+    const auto bits = __builtin_bit_cast(std::uint32_t, x);
     constexpr std::uint32_t kMagnitudeMask = 0x7FFFFFFFU;
     if ((bits & kMagnitudeMask) == 0) {
         return std::uint32_t{0};
