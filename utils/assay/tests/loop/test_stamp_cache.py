@@ -25,7 +25,9 @@ The cases
     with a pasted name can use each local row.  The test also builds a copy of
     the project at a different path, and each unit must hit there.
     Then it compiles a unit with a fact file that is not current, and one with
-    no fact file.  Each one must still get the finding of its home row.
+    no fact file.  Each one must still get the finding of its home row.  A
+    header that comes, that gets a different name and that goes away must not
+    stop the build, and its fact file must follow it.
 
 ASSAY_TEST_CXX names the compiler, and ASSAY_TEST_BUILD_DIR the build with
 the plugin.  ASSAY_TEST_CMAKE and ASSAY_TEST_NINJA name the tools.  With no
@@ -149,6 +151,11 @@ class Project:
                 "-DCRUCIBLE_USE_CCACHE=ON",
             ]
         )  # fmt: skip
+
+    def builds(self) -> bool:
+        """Build the project with the objects on disk, and say if the build goes on and the next one has no work."""
+        command = [self.ninja, "-C", str(self.build_dir)]
+        return self.run(command).exit == 0 and "no work to do" in self.run(command).out
 
     def missed_units(self) -> set[str]:
         """Compile each unit with no object on disk, and return the units that the cache did not hold.
@@ -278,6 +285,19 @@ def fact_cases(expect: testing.Expect, project: Project) -> None:
     expect("a changed home row now compiles the edited unit", project.missed_units() == {"plain"})
     project.write_rules(RULES)
     project.missed_units()
+
+    # A move to a different commit adds, renames and removes files in an old build directory.
+    header, renamed = project.root / "include" / "low" / "Extra.h", project.root / "include" / "low" / "Other.h"
+    held = project.build_dir / "quarantine" / stamps.FACTS_DIRECTORY / "include" / "low"
+    header.write_text("// Key\n", encoding="utf-8")
+    expect("a build after a new header writes its fact file", project.builds() and (held / "Extra.h").is_file())
+    header.rename(renamed)
+    expect(
+        "a build after a rename goes on and moves the fact file",
+        project.builds() and (held / "Other.h").is_file() and not (held / "Extra.h").exists(),
+    )
+    renamed.unlink()
+    expect("a build after a header goes away goes on", project.builds() and not (held / "Other.h").exists())
 
     (facts / "trait.cpp").unlink()
     text = project.compile_alone("trait")
