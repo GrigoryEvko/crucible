@@ -13,8 +13,8 @@
 // A side can state a work of a million multiplies, and it still hears a message that is there
 // at its first call.
 //
-// The last tests show that a send or a receive out of turn ends the process, and so does each
-// step with a position that a move left.
+// The last tests show that a send or a receive out of turn ends the process.  The steps with a
+// position that a move left are in test_channel_moved_from.cpp.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -253,47 +253,6 @@ void test_a_step_out_of_turn_ends_the_process() {
         ::fixy::TextView{"own.sent_.next() == own.heard_"});
 }
 
-// A holder of the position of a side.  Its move takes the position through a member, where no
-// rule of the compiler reads the use after it.
-template <class Position>
-struct Holder final {
-    Position own;
-};
-
-// The position that a move left has no turn, so a send and a receive with it end the process,
-// and the moved position goes on.
-void test_a_moved_position_is_dead() {
-    NumberWire wire{cc::single_wire};
-    Holder<NumberWire::AskerPosition> first{wire.open_asker(WireOwner::asker<NumberWire>())};
-    Holder<NumberWire::AnswererPosition> answerer{wire.open_answerer(WireOwner::answerer<NumberWire>())};
-    wire.ask_proven(WireOwner::asker<NumberWire>(), first.own, 1);
-    CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer.own)
-                                    == ::fixy::some(std::uint64_t{1}));
-    wire.answer_proven(WireOwner::answerer<NumberWire>(), answerer.own, 2);
-    Holder<NumberWire::AskerPosition> second{std::move(first.own)};
-    CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), second.own)
-                                    == ::fixy::some(std::uint64_t{2}));
-    auto const dies = [](auto step, ::fixy::TextView reason) { ::fixy::check::expect_dies(kTest, step, reason); };
-    dies([&wire, &first] noexcept { wire.ask_proven(WireOwner::asker<NumberWire>(), first.own, 3); },
-         ::fixy::TextView{"own.sent_ == own.heard_"});
-    dies(
-        [&wire, &first] noexcept {
-            static_cast<void>(wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), first.own));
-        },
-        ::fixy::TextView{"own.sent_ == own.heard_.next()"});
-    Holder<NumberWire::AnswererPosition> next_answerer{std::move(answerer.own)};
-    dies(
-        [&wire, &answerer] noexcept {
-            static_cast<void>(wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer.own));
-        },
-        ::fixy::TextView{"own.sent_ == own.heard_"});
-    dies([&wire, &answerer] noexcept { wire.answer_proven(WireOwner::answerer<NumberWire>(), answerer.own, 3); },
-         ::fixy::TextView{"own.sent_.next() == own.heard_"});
-    wire.ask_proven(WireOwner::asker<NumberWire>(), second.own, 3);
-    CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), next_answerer.own)
-                                    == ::fixy::some(std::uint64_t{3}));
-}
-
 }  // namespace
 
 int main() {
@@ -302,6 +261,5 @@ int main() {
     test_a_long_known_work();
     test_a_row_of_wires();
     test_a_step_out_of_turn_ends_the_process();
-    test_a_moved_position_is_dead();
     return 0;
 }

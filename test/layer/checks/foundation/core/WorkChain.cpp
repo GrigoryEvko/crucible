@@ -2,7 +2,7 @@
 
 #include <foundation/core/WorkChain.h>
 
-#include <foundation/core/Ref.h>
+#include <foundation/core/Region.h>
 
 #include <cstdint>
 #include <type_traits>
@@ -32,7 +32,7 @@ struct ReadsObject final {
     [[nodiscard]] std::uint64_t operator()(std::uint64_t const& held) const noexcept { return held; }
 };
 struct LeaksObject final {
-    [[nodiscard]] Ref<std::uint64_t const> operator()(std::uint64_t const& held) const noexcept;
+    [[nodiscard]] View<std::uint64_t const> operator()(std::uint64_t const& held) const noexcept;
 };
 struct[[= ::foundation::linear::linear{}]] LinearReader final {
     LinearReader() = default;

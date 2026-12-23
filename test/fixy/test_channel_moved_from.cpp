@@ -22,6 +22,10 @@
 // The OwnerEnd of fixy/concurrent/ChaseLevDeque.h holds its deque through the
 // same binding, so the source of its move is no second writer of bottom.
 //
+// A side of the wire of fixy/concurrent/TurnWire.h has a position and no
+// binding.  The move leaves a position that has no turn, so each of the four
+// steps with it ends the process, and the moved position goes on.
+//
 // The static rules refuse a use of a moved-from end through a pointer or
 // through a reference that a call gives back, for each linear end, and
 // through a Ref of to() for each end (the fixture
@@ -43,6 +47,7 @@
 #include <fixy/concurrent/ChaseLevDeque.h>
 #include <fixy/concurrent/PermissionedBoxChannel.h>
 #include <fixy/concurrent/PermissionedChannel.h>
+#include <fixy/concurrent/TurnWire.h>
 #include <fixy/os/ThreadTasks.h>
 
 #include <foundation/ChannelBinding.h>
@@ -446,6 +451,47 @@ void moved_from_owner_ends_end_the_process(::fixy::TestRunnerCtx const& test) {
     ::fixy::check::pass(test, "  each door of a moved-from OwnerEnd ends the process\n");
 }
 
+// The owner of the wire of the test.  It makes the proof of each side, because one thread runs
+// both sides.
+struct WireOwner final {
+    template <class Proof>
+    [[nodiscard]] static Proof prove() noexcept {
+        return Proof{};
+    }
+};
+using Wire = c::TurnWire<std::uint64_t, std::uint64_t, WireOwner>;
+
+void moved_from_positions_end_the_process(::fixy::TestRunnerCtx const& test) {
+    auto const as_asker = WireOwner::prove<Wire::asker_proof>();
+    auto const as_answerer = WireOwner::prove<Wire::answerer_proof>();
+    Wire wire{c::single_wire};
+    Wire::AskerPosition asker = wire.open_asker(as_asker);
+    Wire::AnswererPosition answerer = wire.open_answerer(as_answerer);
+    wire.ask_proven(as_asker, asker, 1);
+    CRUCIBLE_TEST_ASSERT(test, wire.try_hear_question_proven(as_answerer, answerer) == ::fixy::some(std::uint64_t{1}));
+    wire.answer_proven(as_answerer, answerer, 2);
+
+    Wire::AskerPosition next_asker{std::move(asker)};
+    CRUCIBLE_TEST_ASSERT(test, wire.try_hear_answer_proven(as_asker, next_asker) == ::fixy::some(std::uint64_t{2}));
+    ::fixy::check::expect_dies(
+        test, [&] noexcept { wire.ask_proven(as_asker, asker, 3); }, ::fixy::TextView{"own.sent_ == own.heard_"});
+    ::fixy::check::expect_dies(
+        test, [&] noexcept { static_cast<void>(wire.try_hear_answer_proven(as_asker, asker)); },
+        ::fixy::TextView{"own.sent_ == own.heard_.next()"});
+
+    Wire::AnswererPosition next_answerer{std::move(answerer)};
+    ::fixy::check::expect_dies(
+        test, [&] noexcept { static_cast<void>(wire.try_hear_question_proven(as_answerer, answerer)); },
+        ::fixy::TextView{"own.sent_ == own.heard_"});
+    ::fixy::check::expect_dies(
+        test, [&] noexcept { wire.answer_proven(as_answerer, answerer, 3); },
+        ::fixy::TextView{"own.sent_.next() == own.heard_"});
+    wire.ask_proven(as_asker, next_asker, 3);
+    CRUCIBLE_TEST_ASSERT(test,
+                         wire.try_hear_question_proven(as_answerer, next_answerer) == ::fixy::some(std::uint64_t{3}));
+    ::fixy::check::pass(test, "  each step with a moved-from position of a wire of turns ends the process\n");
+}
+
 // The target of a move of an OwnerEnd is the one writer of bottom, and a
 // StealerEnd still takes the items that it pushed.
 [[nodiscard]] int moved_into_owner_end_works() {
@@ -540,10 +586,11 @@ int main() {
     ::fixy::TestRunnerCtx const test{::foundation::effects::testing::test()};
     moved_from_handles_end_the_process(test);
     moved_from_owner_ends_end_the_process(test);
+    moved_from_positions_end_the_process(test);
     CRUCIBLE_TEST_ASSERT(test, binding_moves_its_pointer() == 0 && "the binding did not move its pointer");
     CRUCIBLE_TEST_ASSERT(test, moved_into_handles_work() == 0 && "a moved-into handle lost its channel");
     CRUCIBLE_TEST_ASSERT(test, moved_into_owner_end_works() == 0 && "a moved-into OwnerEnd lost its deque");
     CRUCIBLE_TEST_ASSERT(test, handle_moved_into_a_thread() == 0 && "a handle moved into a thread lost items");
-    ::fixy::check::pass(test, "test_channel_moved_from: 17 attacks refused\n");
+    ::fixy::check::pass(test, "test_channel_moved_from: 21 attacks refused\n");
     return 0;
 }
