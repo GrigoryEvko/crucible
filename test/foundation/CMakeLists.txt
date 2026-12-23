@@ -31,13 +31,13 @@ function(foundation_test name)
   endif()
 endfunction()
 
-# Counts the calls that a foundation test makes to the allocation door of
+# Counts the calls that a test makes to the allocation door of
 # foundation/core/Heap.h (heap_call_counts.h).  Each reference of the link to a
 # take or a release of the door, and to the allocator of the C library, goes to
 # a wrapper of heap_call_counts.cpp.  The names are the symbols of the door, so
 # a door with another signature fails the link.
 function(crucible_counted_heap_test name)
-  target_sources(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/heap_call_counts.cpp)
+  target_sources(${name} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/heap_call_counts.cpp)
   target_link_libraries(${name} PRIVATE fixy)
   foreach(_door
       _ZN10foundation4core6detail16heap_take_words_Emm

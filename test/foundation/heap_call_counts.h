@@ -20,7 +20,8 @@
 //
 // The shared libraries of the process, such as libstdc++, call the allocator
 // with no wrapper, so the counts hold only the calls of the code that the link
-// of the test holds.  A test counts on one thread, and a death test counts in
+// of the test holds.  The counts hold the calls of each thread, so a test with
+// some threads reads them after it joined those threads.  A death test counts in
 // its child only.
 
 #include <fixy/Ctx.h>

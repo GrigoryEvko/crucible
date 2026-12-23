@@ -6,6 +6,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Atomic.h>
 #include <foundation/core/Quantity.h>
 
 #include <fixy/check/Check.h>
@@ -14,10 +15,11 @@
 
 namespace {
 
-// The calls that gave storage, and the calls that got storage back.
+// The calls that gave storage, and the calls that got storage back, of each
+// thread of the process.
 struct CallCounts final {
-    std::size_t takes = 0;
-    std::size_t gives = 0;
+    ::foundation::core::Atomic<std::size_t> takes{std::size_t{0}};
+    ::foundation::core::Atomic<std::size_t> gives{std::size_t{0}};
 };
 
 constinit CallCounts door_calls{};
@@ -30,13 +32,13 @@ namespace {
 
 // The storage of a take, which counts when it is not null.
 void* count_take(CallCounts& counts, void* storage) noexcept {
-    counts.takes += std::size_t{storage != nullptr};
+    static_cast<void>(counts.takes.fetch_add_acq_rel(std::size_t{storage != nullptr}));
     return storage;
 }
 
 // The storage of a release, which counts when it is not null.
 void* count_give(CallCounts& counts, void* storage) noexcept {
-    counts.gives += std::size_t{storage != nullptr};
+    static_cast<void>(counts.gives.fetch_add_acq_rel(std::size_t{storage != nullptr}));
     return storage;
 }
 
@@ -107,14 +109,16 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace crucible::test {
 
-std::size_t heap_takes() noexcept { return door_calls.takes; }
+std::size_t heap_takes() noexcept { return door_calls.takes.load_acquire(); }
 
-std::size_t heap_gives() noexcept { return door_calls.gives; }
+std::size_t heap_gives() noexcept { return door_calls.gives.load_acquire(); }
 
 void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept {
-    bool const is_c_library = c_library_calls.takes == door_calls.takes && c_library_calls.gives == door_calls.gives;
-    bool const is_base = c_library_calls.takes == 0 && c_library_calls.gives == 0;
-    CRUCIBLE_TEST_ASSERT(test, door_calls.takes != 0 && (is_c_library || is_base));
+    std::size_t const c_library_takes = c_library_calls.takes.load_acquire();
+    std::size_t const c_library_gives = c_library_calls.gives.load_acquire();
+    bool const is_c_library = c_library_takes == heap_takes() && c_library_gives == heap_gives();
+    bool const is_base = c_library_takes == 0 && c_library_gives == 0;
+    CRUCIBLE_TEST_ASSERT(test, heap_takes() != 0 && (is_c_library || is_base));
 }
 
 }  // namespace crucible::test
