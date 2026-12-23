@@ -652,20 +652,23 @@ int check_keyed_recording() {
     if (log_right[0].op() != s::SessionOp::Offer || log_right[0].branch_index() != s::BranchIndex{0}
         || log_right[0].label_word() != no_word)
         return fail("the keyed offer did not record its own index and the label word");
-    if (s::replayed_branch<KeyedAsk>(log_left[0]) != 1 || s::replayed_branch<KeyedHear>(log_right[0]) != 0)
+    if (s::replayed_branch<KeyedAsk>(log_left[0]) != ::fixy::some(std::size_t{1})
+        || s::replayed_branch<KeyedHear>(log_right[0]) != ::fixy::some(std::size_t{0}))
         return fail("a recorded keyed event did not replay against its own protocol");
 
     // An event with no label word does not replay against a keyed choice.  Nor does an event whose word names
     // another branch, nor an Offer against a Select.
-    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1})))
+    if (s::replayed_branch<KeyedAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1})).is_some())
         return fail("an event with no label word replayed against a keyed choice");
     constexpr s::LabelWord yes_word{s::branch_wire_word_v<KeyedAsk, 0>};
     if (s::replayed_branch<KeyedAsk>(
-            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, yes_word)))
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, yes_word))
+            .is_some())
         return fail("an event whose word names another branch replayed");
-    if (s::replayed_branch<KeyedAsk>(log_right[0])) return fail("an Offer event replayed against a Select");
+    if (s::replayed_branch<KeyedAsk>(log_right[0]).is_some()) return fail("an Offer event replayed against a Select");
     if (s::replayed_branch<KeyedAsk>(
-            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{2}, s::DeliveryFate::Delivered, no_word)))
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{2}, s::DeliveryFate::Delivered, no_word))
+            .is_some())
         return fail("an index past the last branch replayed");
 
     // A keyed Send step records a send of its label word, and its value step
@@ -688,10 +691,12 @@ int check_keyed_recording() {
 
     // A positional choice replays an event with no word, and refuses one
     // with a word.
-    if (s::replayed_branch<PlainAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1})) != 1)
+    if (s::replayed_branch<PlainAsk>(s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}))
+        != ::fixy::some(std::size_t{1}))
         return fail("a positional event did not replay");
     if (s::replayed_branch<PlainAsk>(
-            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, no_word)))
+            s::SessionEvent::select(kSelf, kPeer, s::BranchIndex{1}, s::DeliveryFate::Delivered, no_word))
+            .is_some())
         return fail("a positional choice replayed an event with a label word");
     return 0;
 }

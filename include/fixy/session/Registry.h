@@ -504,7 +504,7 @@ consteval void grow(stack<T>& pile, std::size_t count) {
             ::new(static_cast<void*>(grown + index)) T(pile.items[index]);
         pile.made = pile.top;
     }
-    release_storage_(pile.items, pile.capacity);
+    ::fixy::session::transition::detail::release_storage_(pile.items, pile.capacity);
     pile.items = grown;
     pile.capacity = grown_capacity;
 }
@@ -539,7 +539,7 @@ consteval void push(stack<T>& pile, const T& value) {
 // The live elements of a stack, in static storage.
 template <class T>
 [[nodiscard]] consteval static_run<T> to_static_run(const stack<T>& pile) {
-    return to_static_run(static_run<T>{pile.items, pile.top});
+    return ::fixy::session::transition::to_static_run(static_run<T>{pile.items, pile.top});
 }
 
 // ── The registry ──────────────────────────────────────────────────────

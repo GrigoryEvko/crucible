@@ -69,7 +69,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -1066,19 +1065,19 @@ void mint_recorded_session(H, SessionEventLog&, RoleTagId, RoleTagId) =
 // in the branches of Choice.
 template <typename Choice>
     requires(is_select_v<Choice> || is_offer_v<Choice>)
-[[nodiscard]] constexpr std::optional<std::size_t> replayed_branch(const SessionEvent& event) noexcept {
+[[nodiscard]] constexpr ::fixy::Option<std::size_t> replayed_branch(const SessionEvent& event) noexcept {
     constexpr SessionOp expected = is_select_v<Choice> ? SessionOp::Select : SessionOp::Offer;
-    if (event.op() != expected) return std::nullopt;
+    if (event.op() != expected) return ::fixy::none;
     const std::size_t index = event.branch_index().raw();
-    if (index >= Choice::branch_count) return std::nullopt;
+    if (index >= Choice::branch_count) return ::fixy::none;
     const auto& words = detail::wire_words_v<Choice>;
     if constexpr (is_keyed_choice_v<Choice>) {
         const LabelWord expected_word = words[index].is_wired ? words[index].value : LabelWord{};
-        if (event.label_word() != expected_word) return std::nullopt;
+        if (event.label_word() != expected_word) return ::fixy::none;
     } else {
-        if (event.label_word() != LabelWord{}) return std::nullopt;
+        if (event.label_word() != LabelWord{}) return ::fixy::none;
     }
-    return index;
+    return ::fixy::some(index);
 }
 
 }  // namespace fixy::session

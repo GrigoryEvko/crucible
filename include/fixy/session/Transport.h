@@ -16,7 +16,6 @@
 #include <foundation/Linear.h>
 #include <foundation/core/DoorGates.h>
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -572,17 +571,18 @@ consteval LabelWord branch_wire_word_of() {
 }
 
 // The word of each branch of the choice, and whether the branch has one.
-template <typename Choice, std::size_t Count>
-consteval std::array<::fixy::session::transition::wire_word, Count> wire_words_of() {
-    std::array<::fixy::session::transition::wire_word, Count> words{};
-    for (std::size_t index = 0; index < Count; ++index) {
-        words[index] = ::fixy::session::transition::wire_word_of(protocol_registry, ^^Choice, index);
+template <typename Choice>
+consteval ::fixy::session::transition::static_run<::fixy::session::transition::wire_word> wire_words_of() {
+    ::fixy::session::transition::stack<::fixy::session::transition::wire_word> words{};
+    for (std::size_t index = 0; index < Choice::branch_count; ++index) {
+        ::fixy::session::transition::push(
+            words, ::fixy::session::transition::wire_word_of(protocol_registry, ^^Choice, index));
     }
-    return words;
+    return ::fixy::session::transition::to_static_run(words);
 }
 
 template <typename Choice>
-inline constexpr auto wire_words_v = wire_words_of<Choice, Choice::branch_count>();
+inline constexpr auto wire_words_v = wire_words_of<Choice>();
 
 }  // namespace detail
 
