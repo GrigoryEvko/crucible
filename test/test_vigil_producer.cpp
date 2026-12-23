@@ -12,13 +12,6 @@
 #include <cstdio>
 #include <thread>
 
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
-
 namespace test_vigil {
 
 // The ring behind Vigil is single-producer.  record_op reaches it without

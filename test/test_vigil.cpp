@@ -1,5 +1,7 @@
-// The test is several source files of one executable, so that no
-// translation unit holds every test:
+// The test is several source files that compile as two units.
+// test_vigil_depth_divergence_metadata.cpp includes the three files of its name,
+// and this file includes each other file, so each unit compiles the Vigil one
+// time.  Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   vigil_rig.h                   the shared part
 //   this file                     the persistence test and main
@@ -8,6 +10,9 @@
 //   ..._producer.cpp              the producer role and its surface
 //   ..._metadata.cpp              a region keeps its tensor metadata after
 //                                 the foreground writes over the log
+//   ..._depth.cpp                 the nesting depth of each op
+//   ..._external.cpp              the data address of an external slot
+//   ..._thread_names.cpp          the names of the threads of the pipeline
 
 #include "vigil_rig.h"
 
@@ -28,9 +33,6 @@
 #include <string>
 
 namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // The content hash and the numerics of the newest region of a Vigil, which the
 // door reads in the body that lends the region.
@@ -367,6 +369,10 @@ static void test_eager_word_change_is_a_divergence() {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == diverged + 1);
     ::fixy::check::pass(kTest, "  eager_word_change_is_a_divergence: PASSED\n");
 }
+
+#include "test_vigil_external.cpp"
+#include "test_vigil_producer.cpp"
+#include "test_vigil_thread_names.cpp"
 
 int main() {
     test_region_hashes_under_the_numerics_of_the_config();

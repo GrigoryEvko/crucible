@@ -513,10 +513,10 @@ crucible_contract_ignore_target(test_transaction_ignore)
 # The executable has its own clock_gettime, so a case can make a clock read fail.
 crucible_test(test_clock_failed_read)
 crucible_test(test_transaction_owner)
-# Each group of tests is a source file of its own, so that no translation
-# unit compiles all of them.
-crucible_test(test_vigil test_vigil.cpp test_vigil_divergence.cpp test_vigil_producer.cpp
-  test_vigil_metadata.cpp test_vigil_depth.cpp test_vigil_external.cpp test_vigil_thread_names.cpp)
+# Each group of tests is a source file of its own, and each of the two units
+# includes some of them by name.  Each unit then compiles the Vigil one time.
+# One unit of them all compiles for too long.
+crucible_test(test_vigil test_vigil.cpp test_vigil_depth_divergence_metadata.cpp)
 crucible_test(test_ckernel)
 # Each process-wide object, written in one shared library and read in
 # another.  The test loads the two libraries with dlopen and RTLD_LOCAL, as

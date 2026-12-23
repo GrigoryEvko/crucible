@@ -40,9 +40,6 @@ namespace {
 
 using crucible::BackgroundThread;
 
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
 // The five names of the threads of the pipeline.
 constexpr ::fixy::FixedArray<::fixy::thread::ThreadName, 5> kPipelineNames{
     BackgroundThread::pipeline_thread_name, BackgroundThread::drain_thread_name,   BackgroundThread::detect_thread_name,

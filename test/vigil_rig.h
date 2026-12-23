@@ -1,13 +1,20 @@
 #pragma once
 
-// The shared part of test_vigil: the rig of the divergence tests, which the
-// tests of the producer role use too, and the tests of each group.  The
-// persistence test and main are in test_vigil.cpp.  Each other source file
-// of the test holds one group of tests.
+// The shared part of test_vigil: the context of the test, the rig of the
+// divergence tests, which the tests of the producer role use too, and the
+// tests of each group.  The persistence test and main are in test_vigil.cpp.
+// Each other source file of the test holds one group of tests, and
+// test_vigil.cpp or test_vigil_depth_divergence_metadata.cpp includes it by
+// name.
 
 #include <crucible/Vigil.h>
+#include <fixy/Ctx.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstdint>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 // ─────────────────────────────────────────────────────────────────────
 // A divergence must leave no published region behind
