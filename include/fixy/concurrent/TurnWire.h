@@ -32,10 +32,12 @@
 //   place one time at half of its start.  If the message is there, the start falls to that
 //   time, and the next message gets a glance too.  If it is not there, nothing changes.  A
 //   glance costs at most one trip more, for one message of kRowOfHits.
-//   After steady work of 2000 multiplies on each side that ended at once, a trip took 240 ns
-//   at the messages 300 to 1000 and its usual 160 ns after them.  With no glance it took 2600
-//   ns there, and its usual time after 10000 messages.  With steady work, a trip with the
-//   glance took at most 2.6 % more inside one L3 group, and the same time between two.
+//   bench/bench_dialog.cpp has a row for this.  Steady work of 2000 multiplies on each side
+//   ended at once.  Inside one L3 group a trip then took 150 ns at the messages 300 to 1000,
+//   and its usual 86 ns after them.  With no glance it took 2500 ns there, and 540 ns still at
+//   the messages 3000 to 12000.  When such work starts at once, a side learns it in less than
+//   100 messages.  With steady work a trip took the same time with and without the glance,
+//   within 2 %.
 //
 // Poll phase
 //   When the distance passes its limit, the answers come at times that differ too much for
