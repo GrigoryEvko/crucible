@@ -16,6 +16,8 @@ case compares each result with a twin that no session knows.
                and a shallow copy with another number
     saved      pickle and torch.save write a wrapped model, and the loaded
                model runs its own forward
+    nested     a forward that calls its own model, and a wrapped model inside
+               another wrapped model, raise no error
     restored   the end of the session gives each model the forward that it had
 """
 
@@ -66,6 +68,15 @@ class DrawingNet(Net):
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         """Run the layers on a source with noise of the size zero."""
         return super().forward(source + 0.0 * torch.rand_like(source))
+
+
+class RecursiveNet(Net):
+    """A net whose forward calls the net again on a smaller source."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layers, and for a whole source add the result of the net on its first two rows."""
+        result = super().forward(source)
+        return result + self(source[:2]).sum(0) if source.size(0) > 2 else result
 
 
 class ScaledNet(Net):
@@ -261,6 +272,20 @@ def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[
         return [] if is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]) else ["the loaded model gives a wrong result"]
 
 
+def judge_nested(make: Callable[[], nn.Module], parts: Callable[[nn.Module], tuple[nn.Module, ...]]) -> list[str]:
+    """Wrap the parts of a model, call the model, and compare each result."""
+    model, twin = make(), make()
+    with CrucibleNative() as ctx, torch.no_grad():
+        for part in parts(model):
+            ctx.enable_region_replay(part)
+        for call in range(WARM_CALLS):
+            result = model(INPUTS[call])
+            ctx.flush()
+            if not is_right(ctx, result, twin, INPUTS[call]):
+                return ["a call gives a wrong result"]
+    return []
+
+
 def judge_restored() -> list[str]:
     """Return a line for each model that does not get back the forward that it had before the session."""
     patched = Net(1)
@@ -305,6 +330,8 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "pickle": lambda: judge_saved(write_pickle, pickle.load),
     "pickle of a patched model": lambda: judge_saved(write_pickle, pickle.load, is_patched=True),
     "torch.save": lambda: judge_saved(torch.save, functools.partial(torch.load, weights_only=False)),
+    "recursion": lambda: judge_nested(lambda: RecursiveNet(1), lambda model: (model,)),
+    "model in a model": lambda: judge_nested(lambda: OuterNet(Net(1)), lambda model: (model.inner, model)),
     "restored forwards": judge_restored,
 }
 

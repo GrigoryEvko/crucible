@@ -2787,6 +2787,8 @@ class CrucibleNative:
         # The forwards that the session put on models: the compile mark of the
         # attached model, and the wrap of each model of enable_region_replay.
         self._session_forwards: list[SessionForward] = []
+        # True while a verify of the forward of a wrapped model runs.
+        self._is_verifying = False
         # The counts of the replays of the session, over each wrapped model:
         # each outcome of the replays and of the prepares, and the calls that
         # each check of the wrap sent to the eager path before a prepare.  Then
@@ -3211,8 +3213,14 @@ class CrucibleNative:
             another tool, and replay_refusals then counts it.  A parameter or a
             buffer of a subclass of torch.Tensor runs the forward eagerly with
             no trace, and replay_refusals counts it too.
+
+            A forward can call its own model, or another wrapped model.  Such
+            a call inside a verify is a part of the forward that the verify
+            judges, so it runs with no verify of its own.
             """
             planned[0] = None
+            if self._is_verifying:
+                return original(*args)
             if is_refused[0]:
                 return run_eagerly(*args)
             before = vessel.status(self._handle)
@@ -3232,6 +3240,7 @@ class CrucibleNative:
                     refusals["recorder"] = refusals.get("recorder", 0) + 1
                     return run_eagerly(*args)
                 generator_before = read_generator()
+                self._is_verifying = True
                 try:
                     module.arm(self._handle, pins.dicts)
                     try:
@@ -3240,6 +3249,7 @@ class CrucibleNative:
                     finally:
                         written = module.disarm()
                 finally:
+                    self._is_verifying = False
                     if recorder is not None:
                         recorder.remove()
                 has_drawn = not has_generator_state(generator_before)
