@@ -53,6 +53,7 @@
 // The protocol of the dialog hands each item from one thread to the other, so the class
 // states handoff_cell{} of foundation/Transfer.h, as RingCells does.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/Pinned.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
@@ -80,6 +81,8 @@ enum class TurnHalf : std::uint8_t {
 // turn 1, because each place starts with the turn 0.
 class TurnCount final {
     std::uint64_t value_ = 0;
+    // No copy of bytes makes a turn.  The seal has no ==, so the == below is written out.
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
     constexpr explicit TurnCount(std::uint64_t value) noexcept : value_{value} {}
 
@@ -93,7 +96,7 @@ public:
     // The turn of the next message.
     [[nodiscard]] constexpr TurnCount next() const noexcept { return TurnCount{(value_ + 1) & 3}; }
 
-    [[nodiscard]] constexpr bool operator==(TurnCount const&) const noexcept = default;
+    [[nodiscard]] constexpr bool operator==(TurnCount const& other) const noexcept { return value_ == other.value_; }
 };
 
 namespace detail {
