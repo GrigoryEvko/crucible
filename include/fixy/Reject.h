@@ -35,16 +35,16 @@
 #include <fixy/Corpus.h>
 #include <fixy/Predicates.h>
 #include <foundation/Platform.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
 #include <foundation/diag/Tag.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalText.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <type_traits>
-#include <vector>
 
 namespace fixy {
 
@@ -193,15 +193,15 @@ concept IsAccepted =
 
 namespace detail::reject {
 
-// The texts of the tags below are static strings that the builders make.
-// mint_static_text gives each one as a TextView, so a tag field reads as
-// each other tag field does.
+// The texts of the tags below are static texts that the builders make, so a
+// tag field reads as each other tag field does.
 
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView duplicate_name_() {
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{"DuplicateAtomOn"};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text{
+        "DuplicateAtomOn"};
+    ::foundation::core::append_text(text, ::fixy::axis_name(A));
+    return ::foundation::core::mint_static_text(text);
 }
 
 // The texts of a Row axis say that the axis takes the union of its atoms
@@ -209,54 +209,58 @@ template <Axis A>
 // the axis carries one grade.
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView duplicate_description_() {
-    constexpr bool is_row_axis = axis_record(A).shape == Shape::Row;
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{
-        is_row_axis ? "One fixy::fn pack names one atom of the " : "Two or more atoms in one fixy::fn pack name the "};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-    text += is_row_axis ? " axis twice.  A Row axis takes the union of its atoms, so the copy adds no effect, and "
-                          "the pack does not say what the second atom was meant to state."
-                        : " axis.  An axis carries one grade, so the pack does not say which of them the binding "
-                          "means.";
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text;
+    if constexpr (axis_record(A).shape == Shape::Row) {
+        text.append("One fixy::fn pack names one atom of the ");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(" axis twice.  A Row axis takes the union of its atoms, so the copy adds no effect, and the pack "
+                    "does not say what the second atom was meant to state.");
+    } else {
+        text.append("Two or more atoms in one fixy::fn pack name the ");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(" axis.  An axis carries one grade, so the pack does not say which of them the binding means.");
+    }
+    return ::foundation::core::mint_static_text(text);
 }
 
 template <class G>
 [[nodiscard]] consteval ::foundation::core::TextView malformed_name_() {
-    ::foundation::reflect::anchored_t<^^G, std::string> text{"MalformedAtom<"};
-    text += std::meta::display_string_of(^^G);
-    text += '>';
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<^^G, ::foundation::reflect::ConstevalText> text{"MalformedAtom<"};
+    text.append_display_string(^^G);
+    text.append('>');
+    return ::foundation::core::mint_static_text(text);
 }
 
-// The text is a std::string, so the tier-2 message can append it.  GCC 16
-// does not append a view that define_static_string gave, in a constant
-// expression: the append compares the pointer with null, and GCC refuses
-// that comparison for such a pointer.
+// The description of a type that is no atom.  The tier-2 message holds it
+// after its own words.
 template <class G>
-[[nodiscard]] consteval std::string malformed_text_() {
-    std::string text{"The type "};
-    text += std::meta::display_string_of(^^G);
-    text += " appears in a fixy::fn pack but is not an atom.  An atom is final, derives fixy::atom::atom_base, "
-            "names an axis, is declared in the closed catalog, and has a name that is its identity.";
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText malformed_text_() {
+    ::foundation::reflect::ConstevalText text{"The type "};
+    text.append_display_string(^^G);
+    text.append(" appears in a fixy::fn pack but is not an atom.  An atom is final, derives fixy::atom::atom_base, "
+                "names an axis, is declared in the closed catalog, and has a name that is its identity.");
     if constexpr (::fixy::atom::detail::HasAtomShape<G>) {
-        text += "  It has the shape, and it is refused because ";
-        text += ::fixy::atom::detail::atom_refusal_text_(::fixy::atom::detail::atom_refusal_of_(^^G));
-        text += '.';
+        text.append("  It has the shape, and it is refused because ");
+        ::foundation::core::append_text(
+            text, ::fixy::atom::detail::atom_refusal_text_(::fixy::atom::detail::atom_refusal_of_(^^G)));
+        text.append('.');
     }
     return text;
 }
 
 template <class G>
 [[nodiscard]] consteval ::foundation::core::TextView malformed_description_() {
-    return ::foundation::core::mint_static_text(std::define_static_string(malformed_text_<G>()));
+    ::foundation::reflect::anchored_t<^^G, ::foundation::reflect::ConstevalText> text;
+    text.append(malformed_text_<G>());
+    return ::foundation::core::mint_static_text(text);
 }
 
 template <class T>
 [[nodiscard]] consteval ::foundation::core::TextView payload_name_() {
-    ::foundation::reflect::anchored_t<^^T, std::string> text{"UnholdablePayload<"};
-    text += std::meta::display_string_of(^^T);
-    text += '>';
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<^^T, ::foundation::reflect::ConstevalText> text{"UnholdablePayload<"};
+    text.append_display_string(^^T);
+    text.append('>');
+    return ::foundation::core::mint_static_text(text);
 }
 
 }  // namespace detail::reject
@@ -431,24 +435,26 @@ template <class T, class... Atoms>
 // instantiated whatever the condition beside it concluded — that is the
 // same reason tier5_message_ opens with one.
 //
-// Each tier message is a std::string_view, because fn of fixy/Fn.h prints it
-// in a static_assert.  The message of a static_assert needs data() and size(),
-// and a TextView gives no address by design.
+// fn of fixy/Fn.h prints each tier message in a static_assert, as a
+// BuildMessage of foundation/core/BuildText.h.
 template <class... Atoms>
-[[nodiscard]] consteval std::string_view tier4_message_() noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView tier4_message_() noexcept {
     constexpr std::size_t offender = first_duplicated_axis_(^^::fixy::collision::pack_key<Atoms...>);
     if constexpr (offender == ::fixy::axis_count) {
         return "fixy::fn<Type, Atoms...> [tier 4]: not reached — no axis carries two grades.";
     } else {
-        constexpr bool is_row_axis = axis_record(static_cast<Axis>(offender)).shape == Shape::Row;
-        ::foundation::reflect::anchored_t<std::meta::reflect_constant(offender), std::string> text{
-            is_row_axis ? "fixy::fn<Type, Atoms...> [tier 4]: a Row axis takes the union of its atoms, so the pack "
-                          "must not name one atom on it twice.  The axis that names one atom twice here is "
-                        : "fixy::fn<Type, Atoms...> [tier 4]: an axis carries one grade, so the pack must not "
-                          "name an axis twice.  The axis graded twice here is "};
-        ::fixy::detail::append_text_(text, ::fixy::axis_name(static_cast<Axis>(offender)));
-        text += ", and fixy::duplicate_atom_on<Axis> carries its insight.";
-        return std::define_static_string(text);
+        ::foundation::reflect::anchored_t<std::meta::reflect_constant(offender), ::foundation::reflect::ConstevalText>
+            text;
+        if constexpr (axis_record(static_cast<Axis>(offender)).shape == Shape::Row) {
+            text.append("fixy::fn<Type, Atoms...> [tier 4]: a Row axis takes the union of its atoms, so the pack "
+                        "must not name one atom on it twice.  The axis that names one atom twice here is ");
+        } else {
+            text.append("fixy::fn<Type, Atoms...> [tier 4]: an axis carries one grade, so the pack must not "
+                        "name an axis twice.  The axis graded twice here is ");
+        }
+        ::foundation::core::append_text(text, ::fixy::axis_name(static_cast<Axis>(offender)));
+        text.append(", and fixy::duplicate_atom_on<Axis> carries its insight.");
+        return ::foundation::core::mint_static_text(text);
     }
 }
 
@@ -459,16 +465,16 @@ template <class... Atoms>
 // whatever tier refused the pack, so a pack of atoms gets a sentence that
 // says tier 2 was not reached.
 template <class... Atoms>
-[[nodiscard]] consteval std::string_view tier2_message_() noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView tier2_message_() noexcept {
     constexpr std::meta::info offender = first_malformed_atom_(^^::fixy::collision::pack_key<Atoms...>);
     if constexpr (offender == ^^void) {
         return "fixy::fn<Type, Atoms...> [tier 2]: not reached — every entry in the pack is an atom.";
     } else {
         using Offender = [:offender:];
-        ::foundation::reflect::anchored_t<^^Offender, std::string> text{
+        ::foundation::reflect::anchored_t<^^Offender, ::foundation::reflect::ConstevalText> text{
             "fixy::fn<Type, Atoms...> [tier 2]: every entry in the pack must be an atom of the closed catalog.  "};
-        text += malformed_text_<Offender>();
-        return std::define_static_string(text);
+        text.append(malformed_text_<Offender>());
+        return ::foundation::core::mint_static_text(text);
     }
 }
 
@@ -482,7 +488,7 @@ template <class... Atoms>
 // The refusal names the code and the theorem of each collision rule that
 // the pack trips, so a reader learns why the combination is refused.
 template <class T, class... Atoms>
-[[nodiscard]] consteval std::string_view tier5_message_() noexcept {
+[[nodiscard]] consteval ::foundation::core::TextView tier5_message_() noexcept {
     if constexpr (!IsAcceptedPayload<T> || !AllAtomsWellFormed<Atoms...>) {
         return "fixy::fn<Type, Atoms...> [tier 5]: not reached — an earlier tier refused this pack.";
     } else if constexpr (!UniqueAtomPerAxis<Atoms...>) {
@@ -493,36 +499,35 @@ template <class T, class... Atoms>
         using Entry = corpus_tag_or_void_t<T, Atoms...>;
         constexpr ::fixy::collision::binding_verdict verdict = ::fixy::collision::read_verdict(
             ::fixy::collision::verdict_cell_v<T, Atoms...>, ^^::fixy::collision::verdict_key<T, Atoms...>);
-        constexpr std::string_view codes = verdict.failing_codes();
-        ::foundation::reflect::anchored_t<^^T, std::string> text{
+        constexpr ::foundation::core::TextView codes = verdict.failing_codes();
+        ::foundation::reflect::anchored_t<^^T, ::foundation::reflect::ConstevalText> text{
             "fixy::fn<Type, Atoms...> [tier 5]: the combination is refused.  "};
         if constexpr (!RefinementDefinedOnPayload<T, Atoms...>) {
-            text += "The predicate of refined_with has no sealed call on the payload ";
-            text += std::meta::display_string_of(^^T);
-            text += ", so the mint cannot check the fact that the refinement states.  Give the predicate one call "
-                    "operator that takes the payload, as fixy/Predicates.h does.  ";
+            text.append("The predicate of refined_with has no sealed call on the payload ");
+            text.append_display_string(^^T);
+            text.append(", so the mint cannot check the fact that the refinement states.  Give the predicate one call "
+                        "operator that takes the payload, as fixy/Predicates.h does.  ");
         }
         if constexpr (!std::is_void_v<Entry>) {
-            text += "Corpus entry ";
-            ::fixy::detail::append_text_(text, Entry::name);
-            text += ": ";
-            ::fixy::detail::append_text_(text, Entry::cite());
-            text += "  ";
+            text.append("Corpus entry ");
+            ::foundation::core::append_text(text, Entry::name);
+            text.append(": ");
+            ::foundation::core::append_text(text, Entry::cite());
+            text.append("  ");
         }
-        // The theorems are appended from the rows of the rule table, in its
-        // order, one character at a time.
-        if constexpr (!codes.empty()) {
-            text += "Collision rule(s) ";
-            text += codes;
-            text += ":";
+        // The theorems come from the rows of the rule table, in its order.
+        if constexpr (codes.size() != 0) {
+            text.append("Collision rule(s) ");
+            ::foundation::core::append_text(text, codes);
+            text.append(':');
             for (std::size_t place = 0; place < ::fixy::collision::rule_count; ++place) {
                 const auto code = static_cast<::fixy::collision::RuleCode>(place);
                 if (verdict.admits(code)) continue;
-                text += "  ";
-                text += ::fixy::collision::rule_row_of(code, verdict.premises).theorem;
+                text.append("  ");
+                text.append_until_zero(::fixy::collision::rule_row_of(code, verdict.premises).theorem);
             }
         }
-        return std::define_static_string(text);
+        return ::foundation::core::mint_static_text(text);
     }
 }
 

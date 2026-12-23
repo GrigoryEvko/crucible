@@ -44,18 +44,19 @@
 #include <fixy/Predicates.h>
 #include <fixy/Tags.h>
 #include <foundation/Platform.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
 #include <foundation/diag/Tag.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/ReflectionList.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -116,13 +117,13 @@ namespace detail {
 // assemble it.
 template <class Entry>
 inline constexpr ::foundation::core::TextView full_diagnostic_v = []() consteval -> ::foundation::core::TextView {
-    ::foundation::reflect::anchored_t<^^Entry, std::string> text{
+    ::foundation::reflect::anchored_t<^^Entry, ::foundation::reflect::ConstevalText> text{
         "fixy::fn<Type, Atoms...> [tier 5: NotInCorpus]: the binding matches the "
         "refused-combination corpus entry "};
-    ::fixy::detail::append_text_(text, Entry::name);
-    text += ".  ";
-    ::fixy::detail::append_text_(text, Entry::cite());
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::core::append_text(text, Entry::name);
+    text.append(".  ");
+    ::foundation::core::append_text(text, Entry::cite());
+    return ::foundation::core::mint_static_text(text);
 }();
 
 }  // namespace detail
@@ -379,7 +380,7 @@ concept IsCorpusEntry = std::derived_from<Candidate, ::foundation::diag::tag_bas
 // reads a class only when it is complete, so that a class that a
 // translation unit declares and does not define stops nothing.
 template <class Site, std::meta::info Scope, bool InDetail>
-consteval void append_corpus_offenders_(std::string& offenders, bool& found) {
+consteval void append_corpus_offenders_(::foundation::reflect::ConstevalText& offenders, bool& found) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto member : ::foundation::reflect::reflection_list(
@@ -396,8 +397,8 @@ consteval void append_corpus_offenders_(std::string& offenders, bool& found) {
             append_corpus_offenders_<Site, member, InDetail>(offenders, found);
         }
         if (is_offender) {
-            offenders += found ? ", " : "";
-            offenders += std::meta::display_string_of(member);
+            if (found) offenders.append(", ");
+            offenders.append_display_string(member);
             found = true;
         }
     }
@@ -408,21 +409,18 @@ consteval void append_corpus_offenders_(std::string& offenders, bool& found) {
 
 // The diagnostic names each offender that the walk finds, so a reader gets
 // the declaration and the one line to edit.  It is empty when each entry is
-// joined and no class template stands outside fixy::corpus::detail.  It is a
-// std::string_view, because corpus_is_joined prints it in a static_assert.
-// The message of a static_assert needs data() and size(), and a TextView gives
-// no address by design.
+// joined and no class template stands outside fixy::corpus::detail.
 template <class Site>
-[[nodiscard]] consteval std::string_view corpus_join_diagnostic() {
-    ::foundation::reflect::anchored_t<^^Site, std::string> message =
-        "fixy/Corpus.h: these declarations under fixy::corpus refuse nothing: ";
+[[nodiscard]] consteval ::foundation::core::BuildMessage corpus_join_diagnostic() {
+    ::foundation::reflect::anchored_t<^^Site, ::foundation::reflect::ConstevalText> message{
+        "fixy/Corpus.h: these declarations under fixy::corpus refuse nothing: "};
     bool found = false;
     detail::append_corpus_offenders_<Site, ^^::fixy::corpus, false>(message, found);
     if (!found) return {};
-    message += ".  Name each entry in the Entries tuple, at the place in the order where the walk must consult "
-               "it.  Declare an entry as a class: the walk cannot tell whether a specialization of a class template "
-               "is an entry, so it refuses a class template outside fixy::corpus::detail.";
-    return std::define_static_string(message);
+    message.append(".  Name each entry in the Entries tuple, at the place in the order where the walk must consult "
+                   "it.  Declare an entry as a class: the walk cannot tell whether a specialization of a class "
+                   "template is an entry, so it refuses a class template outside fixy::corpus::detail.");
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
 }
 
 // The check of the join.  The assertion here names each offender, so a
@@ -430,7 +428,7 @@ template <class Site>
 // its own.
 template <class Site>
 [[nodiscard]] consteval bool corpus_is_joined() {
-    constexpr std::string_view diagnostic = corpus_join_diagnostic<Site>();
+    constexpr ::foundation::core::BuildMessage diagnostic = corpus_join_diagnostic<Site>();
     static_assert(diagnostic.size() == 0, diagnostic);
     return true;
 }

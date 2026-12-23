@@ -3,6 +3,8 @@
 
 #include <fixy/Reject.h>
 
+#include <foundation/core/Algorithms.h>
+
 namespace fixy {
 
 namespace detail::reject_self_test {
@@ -62,50 +64,54 @@ static_assert(
     std::is_same_v<corpus_tag_or_void_t<int, ::fixy::atom::with_io>, ::fixy::corpus::classified_io_without_declassify>);
 static_assert(std::is_same_v<corpus_tag_or_void_t<int, ::fixy::atom::with_io, ::fixy::atom::as_public>, void>);
 
+// True when the message holds the words.
+[[nodiscard]] consteval bool says(::foundation::core::TextView message, ::foundation::core::TextView words) noexcept {
+    return ::foundation::core::find(message, words).is_some();
+}
+
 // The tier-5 message names the corpus entry that refused the pack, the
 // collision rules that refused it by code, or both.
-static_assert(::fixy::detail::text_contains(detail::reject::tier5_message_<int, ::fixy::atom::with_io>(),
-                                            "classified_io_without_declassify"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier5_message_<int, ::fixy::atom::borrow, ::fixy::atom::coroutine>(), "L002"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier5_message_<int, ::fixy::atom::borrow, ::fixy::atom::coroutine>(), "R002"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier5_message_<int, ::fixy::atom::ghost, ::fixy::atom::as_public, ::fixy::atom::with_alloc>(),
-    "ghost_runtime_observable"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier5_message_<int, ::fixy::atom::ghost, ::fixy::atom::as_public, ::fixy::atom::with_alloc>(),
-    "P010"));
+static_assert(says(detail::reject::tier5_message_<int, ::fixy::atom::with_io>(), "classified_io_without_declassify"));
+static_assert(says(detail::reject::tier5_message_<int, ::fixy::atom::borrow, ::fixy::atom::coroutine>(), "L002"));
+static_assert(says(detail::reject::tier5_message_<int, ::fixy::atom::borrow, ::fixy::atom::coroutine>(), "R002"));
+static_assert(
+    says(detail::reject::tier5_message_<int, ::fixy::atom::ghost, ::fixy::atom::as_public, ::fixy::atom::with_alloc>(),
+         "ghost_runtime_observable"));
+static_assert(
+    says(detail::reject::tier5_message_<int, ::fixy::atom::ghost, ::fixy::atom::as_public, ::fixy::atom::with_alloc>(),
+         "P010"));
+
+// The message is a constant for each length of the parts before the codes.  An
+// append that grows its storage must not compare a static text with null,
+// because GCC refuses that compare, and the reader then gets no reason.
+static_assert(says(detail::reject::tier5_message_<int, ::fixy::atom::ghost, ::fixy::atom::with_io>(), "P010: "));
 
 // On a pack an earlier tier refuses, the message says so rather than
 // consulting the corpus and the rules.  fn instantiates it whatever the
 // tier-5 condition concluded, and both of those walks read each atom's
 // axis, which is a hard error on a non-atom rather than a false.
-static_assert(::fixy::detail::text_contains(detail::reject::tier5_message_<int, not_an_atom>(), "not reached"));
-static_assert(::fixy::detail::text_contains(detail::reject::tier5_message_<void>(), "not reached"));
+static_assert(says(detail::reject::tier5_message_<int, not_an_atom>(), "not reached"));
+static_assert(says(detail::reject::tier5_message_<void>(), "not reached"));
 
 // The tier-2 message names the entry, and for an entry with the shape of
 // an atom it names the read that refuses it.
 struct shaped_outside_the_catalog final : ::fixy::atom::atom_of<Axis::Usage> {};
-static_assert(::fixy::detail::text_contains(detail::reject::tier2_message_<::fixy::atom::copy, not_an_atom>(),
-                                            "not_an_atom"));
-static_assert(::fixy::detail::text_contains(detail::reject::tier2_message_<shaped_outside_the_catalog>(),
-                                            "refused because it is not declared directly in fixy::atom"));
-static_assert(::fixy::detail::text_contains(detail::reject::tier2_message_<::fixy::atom::copy>(), "not reached"));
-static_assert(::fixy::detail::text_contains(detail::reject::tier2_message_<>(), "not reached"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier5_message_<int, ::fixy::atom::copy, ::fixy::atom::affine>(), "tier 4 refused"));
+static_assert(says(detail::reject::tier2_message_<::fixy::atom::copy, not_an_atom>(), "not_an_atom"));
+static_assert(says(detail::reject::tier2_message_<shaped_outside_the_catalog>(),
+                   "refused because it is not declared directly in fixy::atom"));
+static_assert(says(detail::reject::tier2_message_<::fixy::atom::copy>(), "not reached"));
+static_assert(says(detail::reject::tier2_message_<>(), "not reached"));
+static_assert(says(detail::reject::tier5_message_<int, ::fixy::atom::copy, ::fixy::atom::affine>(), "tier 4 refused"));
 
 // The tier-4 message names the axis, not just the template that names
 // it.  Two packs on two different axes, so a message that spelled one
 // axis unconditionally would fail here.
-static_assert(::fixy::detail::text_contains(detail::reject::tier4_message_<::fixy::atom::copy, ::fixy::atom::affine>(),
-                                            "Usage"));
-static_assert(::fixy::detail::text_contains(
-    detail::reject::tier4_message_<::fixy::atom::mut_append, ::fixy::atom::mut_monotonic>(), "Mutation"));
+static_assert(says(detail::reject::tier4_message_<::fixy::atom::copy, ::fixy::atom::affine>(), "Usage"));
+static_assert(says(detail::reject::tier4_message_<::fixy::atom::mut_append, ::fixy::atom::mut_monotonic>(),
+                   "Mutation"));
 // And it says so rather than naming an axis when no axis is doubled.
-static_assert(::fixy::detail::text_contains(detail::reject::tier4_message_<>(), "not reached"));
-static_assert(::fixy::detail::text_contains(detail::reject::tier4_message_<::fixy::atom::copy>(), "not reached"));
+static_assert(says(detail::reject::tier4_message_<>(), "not reached"));
+static_assert(says(detail::reject::tier4_message_<::fixy::atom::copy>(), "not reached"));
 
 // Which tier refuses which pack, and the tag each selects.  One tier
 // fires per pack, so one message reaches the reader.

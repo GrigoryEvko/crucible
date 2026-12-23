@@ -14,6 +14,7 @@
 #include <fixy/atoms/Syscall.h>
 #include <fixy/Axis.h>
 
+#include <foundation/core/Text.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
@@ -22,7 +23,6 @@
 
 #include <cstddef>
 #include <meta>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -268,10 +268,11 @@ static_assert(fa::IsAtom<fa::stdio::write<fa::stdio::streams::Stderr>>);
 // The refusal of each type, read at runtime through the text the
 // diagnostic prints.
 [[nodiscard]] bool every_forgery_is_refused_at_runtime() noexcept {
-    constexpr std::string_view outside = fad::atom_refusal_text_(fad::atom_refusal_of_(^^forged_usage));
-    constexpr std::string_view planted = fad::atom_refusal_text_(fad::atom_refusal_of_(^^planted_flow));
+    constexpr ::foundation::core::TextView outside = fad::atom_refusal_text_(fad::atom_refusal_of_(^^forged_usage));
+    constexpr ::foundation::core::TextView planted = fad::atom_refusal_text_(fad::atom_refusal_of_(^^planted_flow));
     volatile bool shipped_is_atom = fa::IsAtom<fa::affine>;
-    return outside.contains("fixy::atom") && planted.contains("file") && shipped_is_atom;
+    return outside == "it is not declared directly in fixy::atom or in a family namespace of fixy/Atom.h"
+        && planted == "it is declared in a file other than the one that seals its namespace" && shipped_is_atom;
 }
 
 }  // namespace

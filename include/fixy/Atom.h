@@ -19,6 +19,7 @@
 #include <fixy/Axis.h>
 #include <fixy/Predicates.h>
 #include <fixy/Tags.h>
+#include <foundation/core/Text.h>
 #include <foundation/diag/CanonicalIdentity.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Lift.h>
@@ -32,7 +33,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -265,7 +265,7 @@ enum class atom_refusal : std::uint8_t {
     return atom_refusal::none;
 }
 
-[[nodiscard]] consteval std::string_view atom_refusal_text_(atom_refusal refusal) {
+[[nodiscard]] consteval ::foundation::core::TextView atom_refusal_text_(atom_refusal refusal) {
     switch (refusal) {
         case atom_refusal::none:
             return "none";

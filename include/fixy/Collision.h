@@ -89,11 +89,13 @@
 #include <fixy/Secret.h>
 #include <foundation/Platform.h>
 #include <foundation/algebra/Modality.h>
+#include <foundation/core/BuildText.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Text.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/Anchor.h>
+#include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/ReflectionList.h>
 
@@ -1674,17 +1676,15 @@ struct binding_verdict {
     // of each code lets the fixture of each rule floor on its own code.  The
     // text depends on Anchor, so only a call builds it.
     template <class Anchor = void>
-    [[nodiscard]] consteval std::string_view failing_codes() const {
+    [[nodiscard]] consteval ::foundation::core::TextView failing_codes() const {
         if (tripped == 0) return {};
-        ::foundation::reflect::anchored_t<^^Anchor, std::string> text;
+        ::foundation::reflect::anchored_t<^^Anchor, ::foundation::reflect::ConstevalText> text;
         for (std::size_t place = 0; place < rule_count; ++place) {
             if ((tripped >> place & 1U) == 0) continue;
-            if (!text.empty()) text += ", ";
-            for (char const* letter = rule_row_of(static_cast<RuleCode>(place), premises).code; *letter != '\0';
-                 ++letter)
-                text += *letter;
+            if (!text.is_empty()) text.append(", ");
+            text.append_until_zero(rule_row_of(static_cast<RuleCode>(place), premises).code);
         }
-        return std::define_static_string(text);
+        return ::foundation::core::mint_static_text(text);
     }
 };
 

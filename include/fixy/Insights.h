@@ -25,13 +25,14 @@
 #include <fixy/Corpus.h>
 #include <fixy/Reject.h>
 #include <fixy/Tags.h>
+#include <foundation/core/BuildText.h>
+#include <foundation/core/Text.h>
 #include <foundation/diag/Insights.h>
 #include <foundation/reflect/Anchor.h>
-#include <foundation/reflect/EnumName.h>
+#include <foundation/reflect/ConstevalText.h>
 
 #include <cstddef>
 #include <meta>
-#include <string>
 #include <type_traits>
 
 namespace fixy::insights::detail {
@@ -40,12 +41,9 @@ namespace fixy::insights::detail {
 // its text can depend on Anchor (foundation/reflect/Anchor.h).
 template <class Anchor = void>
 [[nodiscard]] consteval ::foundation::core::TextView digits_(unsigned long long value) noexcept {
-    ::foundation::reflect::anchored_t<^^Anchor, std::string> text;
-    do {
-        text.insert(text.begin(), static_cast<char>('0' + static_cast<int>(value % 10)));
-        value /= 10;
-    } while (value != 0);
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<^^Anchor, ::foundation::reflect::ConstevalText> text;
+    text.append_decimal(value);
+    return ::foundation::core::mint_static_text(text);
 }
 
 // The name of an axis's strict pole, read off the table.  A value pole
@@ -85,63 +83,75 @@ template <Axis A>
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView why_() noexcept {
     constexpr bool is_row_axis = axis_record(A).shape == Shape::Row;
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{
-        is_row_axis ? "A Row axis takes the union of its atoms.  A binding that says nothing about the "
-                    : "An axis carries one grade.  A binding that says nothing about the "};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-    text += " axis takes its strict pole, ";
-    ::fixy::detail::append_text_(text, strict_pole_name_<A>());
-    text += is_row_axis ? ", and each atom on the axis adds its effects to the grade.  A copy of an atom adds no "
-                          "effect, so a pack that names one atom twice says one thing two times, and the second "
-                          "copy usually stands where a different atom was meant."
-                        : ", and one atom on the axis relaxes it to exactly that atom's grade.  Two atoms on the "
-                          "axis do not say which grade the binding means, and the resolver cannot pick one without "
-                          "granting a claim nobody made.";
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text;
+    if constexpr (is_row_axis) {
+        text.append("A Row axis takes the union of its atoms.  A binding that says nothing about the ");
+    } else {
+        text.append("An axis carries one grade.  A binding that says nothing about the ");
+    }
+    ::foundation::core::append_text(text, ::fixy::axis_name(A));
+    text.append(" axis takes its strict pole, ");
+    ::foundation::core::append_text(text, strict_pole_name_<A>());
+    if constexpr (is_row_axis) {
+        text.append(", and each atom on the axis adds its effects to the grade.  A copy of an atom adds no "
+                    "effect, so a pack that names one atom twice says one thing two times, and the second "
+                    "copy usually stands where a different atom was meant.");
+    } else {
+        text.append(", and one atom on the axis relaxes it to exactly that atom's grade.  Two atoms on the "
+                    "axis do not say which grade the binding means, and the resolver cannot pick one without "
+                    "granting a claim nobody made.");
+    }
+    return ::foundation::core::mint_static_text(text);
 }
 
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView symptom_() noexcept {
-    constexpr bool is_row_axis = axis_record(A).shape == Shape::Row;
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{
-        is_row_axis ? "One atom from the " : "Two atoms from the "};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-    text += is_row_axis ? " family two times in one fixy::fn pack, usually after two packs were merged, or after a "
-                          "role that already names the atom was extended with the same atom."
-                        : " family in one fixy::fn pack, usually after two packs were merged, or after a role that "
-                          "already names the axis was extended with a second atom on it.";
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text;
+    if constexpr (axis_record(A).shape == Shape::Row) {
+        text.append("One atom from the ");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(" family two times in one fixy::fn pack, usually after two packs were merged, or after a "
+                    "role that already names the atom was extended with the same atom.");
+    } else {
+        text.append("Two atoms from the ");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(" family in one fixy::fn pack, usually after two packs were merged, or after a role that "
+                    "already names the axis was extended with a second atom on it.");
+    }
+    return ::foundation::core::mint_static_text(text);
 }
 
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView correct_() noexcept {
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{"fixy::fn<T, atom_on_"};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text{
+        "fixy::fn<T, atom_on_"};
+    ::foundation::core::append_text(text, ::fixy::axis_name(A));
     if constexpr (axis_record(A).shape == Shape::Row) {
-        text += ", other_atom_on_";
-        ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
+        text.append(", other_atom_on_");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
     }
-    text += ">  // or fixy::fn<T>: the strict pole ";
-    ::fixy::detail::append_text_(text, strict_pole_name_<A>());
-    text += " needs no atom";
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    text.append(">  // or fixy::fn<T>: the strict pole ");
+    ::foundation::core::append_text(text, strict_pole_name_<A>());
+    text.append(" needs no atom");
+    return ::foundation::core::mint_static_text(text);
 }
 
 template <Axis A>
 [[nodiscard]] consteval ::foundation::core::TextView violating_() noexcept {
-    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), std::string> text{"fixy::fn<T, atom_on_"};
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
+    ::foundation::reflect::anchored_t<std::meta::reflect_constant(A), ::foundation::reflect::ConstevalText> text{
+        "fixy::fn<T, atom_on_"};
+    ::foundation::core::append_text(text, ::fixy::axis_name(A));
     if constexpr (axis_record(A).shape == Shape::Row) {
-        text += ", atom_on_";
-        ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-        text += ">  // one atom two times on ";
+        text.append(", atom_on_");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(">  // one atom two times on ");
     } else {
-        text += ", second_atom_on_";
-        ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-        text += ">  // two grades on ";
+        text.append(", second_atom_on_");
+        ::foundation::core::append_text(text, ::fixy::axis_name(A));
+        text.append(">  // two grades on ");
     }
-    ::fixy::detail::append_text_(text, ::fixy::axis_name(A));
-    return ::foundation::core::mint_static_text(std::define_static_string(text));
+    ::foundation::core::append_text(text, ::fixy::axis_name(A));
+    return ::foundation::core::mint_static_text(text);
 }
 
 }  // namespace fixy::insights::detail

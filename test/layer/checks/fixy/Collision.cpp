@@ -29,7 +29,7 @@ static_assert(every_pending_axis_is_still_empty(),
               "pending_axes — or, since both lists are empty, a family roster under fixy/atoms/ is no longer "
               "joined into collision::all_atom_roster, which makes its axes look empty.");
 
-static_assert(pack_verdict_v<>.failing_codes().empty(),
+static_assert(pack_verdict_v<>.failing_codes().size() == 0,
               "fixy/Collision.h: the empty pack sits at every strict pole and must trip no rule, so the "
               "code list it produces is empty.  A non-empty answer here means a rule fires on a binding "
               "that claims nothing.");
@@ -90,12 +90,12 @@ static_assert(!NamesTrustAtom<int> && !NamesTrustAtom<::fixy::tags::access::RO>)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
 
-[[nodiscard]] consteval std::string atoms_without_an_answer_() {
+[[nodiscard]] consteval ::foundation::reflect::ConstevalText atoms_without_an_answer_() {
     namespace cd = ::fixy::collision::detail;
     std::size_t trust_seen = 0;
     std::size_t call_shape_seen = 0;
     std::size_t protocol_seen = 0;
-    std::string offenders;
+    ::foundation::reflect::ConstevalText offenders;
     template for (constexpr auto member : ::fixy::atom::detail::roster_members_v<::fixy::collision::all_atom_roster>) {
         using Atom = [:member:];
         bool is_answered = true;
@@ -110,22 +110,28 @@ static_assert(!NamesTrustAtom<int> && !NamesTrustAtom<::fixy::tags::access::RO>)
             is_answered = cd::protocol_reading_(member) != cd::ProtocolReading::Unread;
         }
         if (!is_answered) {
-            if (!offenders.empty()) offenders += ", ";
-            offenders += std::meta::display_string_of(member);
+            if (!offenders.is_empty()) offenders.append(", ");
+            offenders.append_display_string(member);
         }
     }
-    const bool sees_each_axis = trust_seen != 0 && call_shape_seen != 0 && protocol_seen != 0;
-    return sees_each_axis ? offenders : std::string{"(the roster has no atom on one of the three axes)"};
+    if (trust_seen == 0 || call_shape_seen == 0 || protocol_seen == 0) {
+        return ::foundation::reflect::ConstevalText{"(the roster has no atom on one of the three axes)"};
+    }
+    return offenders;
 }
 
 #pragma GCC diagnostic pop
 
-static_assert(atoms_without_an_answer_().empty(),
-              std::string_view{std::define_static_string(
-                  "fixy/Collision.h: these atoms have no answer in the closed relation of their axis: "
-                  + atoms_without_an_answer_()
-                  + ".  Name each one in trust_level_of_, call_shape_reading_ or protocol_reading_, and decide "
-                    "how T001, D001 or L003 reads it.")});
+[[nodiscard]] consteval ::foundation::core::BuildMessage unanswered_atoms_message_() {
+    ::foundation::reflect::ConstevalText message{
+        "fixy/Collision.h: these atoms have no answer in the closed relation of their axis: "};
+    message.append(atoms_without_an_answer_());
+    message.append(".  Name each one in trust_level_of_, call_shape_reading_ or protocol_reading_, and decide "
+                   "how T001, D001 or L003 reads it.");
+    return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};
+}
+
+static_assert(atoms_without_an_answer_().is_empty(), unanswered_atoms_message_());
 
 // A pack names an axis when an atom of the pack states it, and the record
 // counts those atoms.  The count gives the grade lookup, the rules and fn one

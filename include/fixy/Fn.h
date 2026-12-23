@@ -28,6 +28,7 @@
 #include <fixy/Tags.h>
 #include <fixy/atoms/Syscall.h>
 #include <foundation/Platform.h>
+#include <foundation/core/BuildText.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
@@ -287,18 +288,19 @@ class fn {
     // The message names the first entry that is not an atom and, for an
     // entry with the shape of an atom, the read that refuses it.
     static constexpr bool tier2_atoms_ok_ = refused_at_ != detail::reject::Tier::Malformed;
-    static_assert(tier2_atoms_ok_, detail::reject::tier2_message_<Atoms...>());
+    static_assert(tier2_atoms_ok_, ::foundation::core::BuildMessage{detail::reject::tier2_message_<Atoms...>()});
 
     // There is no tier 3.  An unmentioned axis is not an error.
 
     // The message names the axis the pack graded twice, by name.
     static constexpr bool tier4_unique_ok_ = refused_at_ != detail::reject::Tier::Duplicate;
-    static_assert(tier4_unique_ok_, detail::reject::tier4_message_<Atoms...>());
+    static_assert(tier4_unique_ok_, ::foundation::core::BuildMessage{detail::reject::tier4_message_<Atoms...>()});
 
     // The message names the corpus entry that refused the pack with its
     // citation, the collision rules that refused it by code, or both.
     static constexpr bool tier5_composition_ok_ = refused_at_ != detail::reject::Tier::Composition;
-    static_assert(tier5_composition_ok_, detail::reject::tier5_message_<Type, Atoms...>());
+    static_assert(tier5_composition_ok_,
+                  ::foundation::core::BuildMessage{detail::reject::tier5_message_<Type, Atoms...>()});
 
     // Naming the tag puts its class name into the compiler's
     // instantiation trail, beside the message above.  A passing pack

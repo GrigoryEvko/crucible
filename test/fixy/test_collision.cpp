@@ -81,7 +81,7 @@ static_assert(std::is_same_v<grades<>::on<Axis::Mutation>, ::fixy::fn<int>::grad
 // Every live rule admits the strictest binding.
 
 static_assert(pack_verdict_v<>.is_valid());
-static_assert(pack_verdict_v<>.failing_codes().empty());
+static_assert(pack_verdict_v<>.failing_codes().size() == 0);
 static_assert(pack_verdict_v<>.admits(L002) && pack_verdict_v<>.admits(M012) && pack_verdict_v<>.admits(P010)
               && pack_verdict_v<>.admits(L007) && pack_verdict_v<>.admits(T001) && pack_verdict_v<>.admits(R002)
               && pack_verdict_v<>.admits(R003) && pack_verdict_v<>.admits(L006) && pack_verdict_v<>.admits(G002)
