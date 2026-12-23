@@ -36,6 +36,8 @@
 //
 // Memory
 //   The channel lives in the frame of the mint, which joins both sides before it returns.
+//   A dialog with small messages takes 4352 bytes there, and two streams take a little more
+//   than two times kStreamBytes.
 //   What a side alone reads and writes lives in the frame of the thread of that side
 //   (ChannelHome): its positions, a word that waits for its value, and the value that came
 //   with a word.  The pole that a handle owns is one reference to that home.  So a step of
