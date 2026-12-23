@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import torch
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
-from replay_pins import ForwardTrace, NameRecorder, ReplayPins
+from replay_pins import ForwardTrace, NameRecorder, Refusal, ReplayPins, place_of, place_of_name
 
 if TYPE_CHECKING:
     import torch.nn as nn
@@ -631,11 +631,17 @@ class ReplayOutcome(enum.IntEnum):
 # replayed forward with no enum lookup.  The values run from 0 with no gap.
 REPLAY_OUTCOMES: tuple[ReplayOutcome, ...] = tuple(sorted(ReplayOutcome))
 
-# The outcomes of a prepare whose region holds an op that breaks the contract
-# of enable_region_replay.  The prepare names the op, and the wrap refuses
-# the module for the session.
-CONTRACT_OUTCOMES: frozenset[ReplayOutcome] = frozenset(
-    {ReplayOutcome.HOST_READ, ReplayOutcome.MUTATES_INPUT, ReplayOutcome.RANDOM})
+# What an op does that a replay cannot repeat, for each outcome of a prepare
+# that names an op.  The same op refuses each later prepare too, so the wrap
+# runs the module eagerly for the rest of the session.
+REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
+    ReplayOutcome.ARGUMENT_KIND: "has an argument or a result that a replay cannot give",
+    ReplayOutcome.HOST_READ: "reads a tensor value on the host, which can decide a branch or a number of the forward",
+    ReplayOutcome.MUTATES_INPUT: "writes an argument, a parameter or a buffer in place",
+    ReplayOutcome.RANDOM: "draws random numbers",
+    ReplayOutcome.DYNAMIC_SHAPE: "gives a result whose sizes depend on the values of its input, and the forward can "
+                                 "read such a size as a number",
+}
 
 # The sampled follows in a row that diverge before the wrap runs the module
 # eagerly for the rest of the session.  Each divergence drops the plan, so a
@@ -804,28 +810,6 @@ class CrucibleAbiMismatchError(RuntimeError):
     differs from the table (the layout of a library).  The level probe has an
     ABI stamp, and a probe whose stamp is not AbiStamp.expected raises it
     too.  The message names the library and the build command.
-    """
-
-
-class ReplayContractError(RuntimeError):
-    """Raised when the forward of a module that opted in to the replay tier breaks the contract of the opt-in.
-
-    A replay runs no Python of the forward, so the forward must be a pure
-    function of its parameters, its buffers, its tensor arguments and the
-    watched state.  The error names what breaks it:
-
-    - a write of its own pinned state, such as self.calls += 1, with the dict
-      and the key of the write
-    - an op that reads a tensor value on the host, such as .item() or a branch
-      on a tensor (HOST_READ), that writes an argument, a parameter or a
-      buffer in place (MUTATES_INPUT), or that draws random numbers (RANDOM)
-    - a read of a tensor on the host that runs no op, such as .tolist() or
-      .numpy(), or a call of a function such as random.random() or time.time()
-    - a value that no watch sees, such as a list of a config object, an object
-      with __slots__ or a list in a closure cell of the forward
-    - a write of a global or of a closure variable
-
-    The module is then refused for the rest of the session and runs eagerly.
     """
 
 
@@ -2372,7 +2356,7 @@ class _DispatchLib:
         return self._replay_module
 
     def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...],
-                       returned: Any) -> tuple[ReplayOutcome, str | None]:
+                       returned: Any) -> tuple[ReplayOutcome, str | None, int]:
         """Build the plan of the replayed region for the bound tensors of pins and args, and watch the state of pins.
 
         The Vigil followed the last forward eagerly between arm and disarm of
@@ -2384,8 +2368,9 @@ class _DispatchLib:
         types and the functions of pins, and each replay compares the
         references of its cells and its objects.  Each outcome other than DONE
         leaves the handle with no plan and no watch.  The name is the refused
-        op of an outcome of CONTRACT_OUTCOMES, such as
-        "aten::_local_scalar_dense", and None for each other outcome.
+        op of an outcome of REFUSED_OP_REASONS, such as
+        "aten::_local_scalar_dense", and None for each other outcome.  The
+        last number is the index of this op in the region, or 0.
 
         Raises:
             RuntimeError: If PyTorch raised an error in the build of the plan
@@ -2393,11 +2378,11 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned)
+            code, name, index = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise
-        return REPLAY_OUTCOMES[code], name
+        return REPLAY_OUTCOMES[code], name, index
 
     def replay_drop(self, handle: int) -> None:
         """Drop the plan of the replay of handle and its watch.
@@ -2632,12 +2617,14 @@ class CrucibleNative:
         # (enable_region_replay), the forward that the wrap replaced, the
         # count of each outcome of its replays and of its prepares, the count
         # of each check of the wrap that sent a call to the eager path before
-        # a prepare, and the cell of the pins of the plan.
+        # a prepare, the reason why the module runs eagerly for the rest of
+        # the session, or None, and the cell of the pins of the plan.
         self._replay_model: "nn.Module | None" = None
         self._replay_prior_forward: Any = None
         self.replay_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.prepare_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.replay_refusals: dict[str, int] = {}
+        self.replay_refusal: str | None = None
         # The sampled follows of the replay of the session, and the follows
         # that diverged (ReplayFollow).
         self.follow_counts: dict[str, int] = {"follow_calls": 0, "follow_divergences": 0}
@@ -2861,23 +2848,35 @@ class CrucibleNative:
         branches of that forward.  So the contract of the opt-in is: the
         forward of model is a pure function of its parameters, its buffers,
         its tensor arguments and the watched state below.  The wrap closes
-        each road around the contract that it can see, and each refusal
-        raises ReplayContractError:
+        each road around the contract that it can see.  A forward that breaks
+        the contract gets a refusal: each call gives the eager result and
+        raises no error, the module runs eagerly for the rest of the session,
+        and one warning in the log names the op or the read, and the line of
+        the program that ran it.  replay_refusal holds that text for a program
+        that asks, and None while the module can replay.  The wrap refuses:
 
-        - a branch or a Python number from a tensor value needs a read of the
-          value on the host.  The prepare refuses such a region when the read
-          runs an op, and the trace of the forward refuses a read that runs
-          none, such as Tensor.tolist().  The prepare also refuses an op that
-          writes an argument, a parameter or a buffer, and an op that draws
-          random numbers
+        - a branch or a Python number from a tensor value, which needs a read
+          of the value on the host.  The prepare finds a read that runs an op,
+          and the trace of the forward finds a read that runs none, such as
+          Tensor.tolist()
+        - an op that writes an argument, a parameter or a buffer, that draws
+          random numbers, whose sizes depend on values, or with an argument or
+          a result that a replay cannot give (REFUSED_OP_REASONS)
+        - a call to a function that gives another value at each call, such as
+          time.time(), and a read of a flag of torch that no watch sees
+        - a read of a value that no watch sees, such as a list or an object
+          with __slots__, and code that ran in the forward and that the pins
+          did not reach
+        - a write of the forward to a watched dict, such as self.calls += 1, to
+          a global, to a class or to a closure variable
+
+        Two parts hold the rest of the contract:
+
         - the module watches each Python value that the code of the forward
           reads by a name (replay_pins.py): the modules, the classes, the
           functions, the globals, each dict and each object with a __dict__,
           such as the config object of the model.  A change of one of them
           makes the plan stale, and the call that follows runs eagerly
-        - a value that no watch sees, such as a list or an object with
-          __slots__, refuses the region, and so does code that ran in the
-          forward and that the pins did not reach
         - a sampled follow (follow) compares an eager forward with a replay
           of the same call.  A change that the pins miss gives a wrong result
           for at most follow.every - 1 calls (ReplayFollow), and the follow
@@ -2968,10 +2967,7 @@ class CrucibleNative:
         # the oracle of the watch (ReplayPins.refusal).
         planned: list[ReplayPins | None] = [None]
         self._replay_planned = planned
-        # True once a forward broke the contract or the follows diverged too
-        # often in a row: the module then runs eagerly for the rest of the
-        # session.
-        refused: list[bool] = [False]
+        self.replay_refusal = None
         # The calls since the build of the plan, which the schedule of the
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
@@ -2991,6 +2987,23 @@ class CrucibleNative:
                 dispatch.mark_forward_entry(self._handle)
             return original(*args, **kwargs)
 
+        def refuse(refusal: Refusal) -> None:
+            """Run the module eagerly for the rest of the session, and keep and log the reason and the line.
+
+            A refusal with no line of the program names the first line of the
+            forward.  No refusal raises an error, because the eager forward
+            that found it gave the right result.
+            """
+            place = refusal.place
+            code = getattr(getattr(original, "__func__", original), "__code__", None)
+            if place is None and code is not None:
+                place = place_of(code, code.co_firstlineno)
+            self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
+            log.warning(
+                "the calls of %s run eagerly for the rest of the session: %s. A replay needs a forward that is a pure "
+                "function of its parameters, its buffers, its tensor arguments and the state that the session watches "
+                "(enable_region_replay)", type(model).__name__, self.replay_refusal)
+
         def verify(*args: Any) -> Any:
             """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region.
 
@@ -3008,14 +3021,9 @@ class CrucibleNative:
             another tool, and replay_refusals then counts it.  A parameter or a
             buffer of a subclass of torch.Tensor runs the forward eagerly with
             no trace, and replay_refusals counts it too.
-
-            Raises:
-                ReplayContractError: If the forward wrote a pinned dict, if it
-                    did what a replay cannot keep, or if the region holds an
-                    op that a replay refuses (CONTRACT_OUTCOMES)
             """
             planned[0] = None
-            if refused[0]:
+            if self.replay_refusal is not None:
                 return run_eagerly(*args)
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
@@ -3023,7 +3031,7 @@ class CrucibleNative:
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 refusals["subclass"] = refusals.get("subclass", 0) + 1
                 return run_eagerly(*args)
-            trace = ForwardTrace()
+            trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
             asked: frozenset[str] = frozenset()
             if pins is None:
                 result = run_eagerly(*args)
@@ -3046,12 +3054,10 @@ class CrucibleNative:
                     asked = frozenset(recorder.names)
                     learned.update(asked)
                 if written is not None:
-                    refused[0] = True
                     owner, key = written
-                    raise ReplayContractError(
-                        f"the forward of {type(model).__name__} wrote {pins.owner_name(owner)}[{key!r}], which a "
-                        f"replay does not run, so the module never replays.  Keep the forward a pure function of "
-                        f"its parameters, buffers and tensor arguments (enable_region_replay)")
+                    refuse(Refusal(f"the forward wrote {pins.owner_name(owner)}[{key!r}], which a replay does not run",
+                                   place_of_name(trace.program_codes(), str(key), is_write=True)))
+                    return result
             if pins is None or not is_one_iteration(before, vessel.status(self._handle)):
                 return result
             if ReplayPins.has_foreign_hooks(model, session_hooks):
@@ -3059,42 +3065,26 @@ class CrucibleNative:
                 return result
             if not asked <= pins.known:
                 return result
-            broken = pins.refusal_of(trace, asked)
-            if broken is not None:
-                refused[0] = True
-                raise ReplayContractError(
-                    f"the forward of {type(model).__name__} {broken}, so the module never replays.  Keep the forward a "
-                    f"pure function of its parameters, buffers and tensor arguments.  Keep each value that it reads "
-                    f"in the module, in a class, in a dict, in a tuple of numbers or in an object with a __dict__ "
-                    f"(enable_region_replay)")
+            refusal = pins.refusal_of(trace, asked)
+            if refusal is not None:
+                refuse(refusal)
+                return result
             pins.hold_torch_constants(trace)
-            outcome, refused_op = dispatch.replay_prepare(self._handle, pins, args, result)
+            outcome, refused_op, op_index = dispatch.replay_prepare(self._handle, pins, args, result)
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:
                 unknown_results_in_row[0] += 1
                 if unknown_results_in_row[0] >= UNKNOWN_RESULTS_TO_EAGER:
-                    refused[0] = True
-                    log.warning(
-                        "the calls of %s run eagerly for the rest of the session, because a replay cannot give what the "
-                        "forward returns: an object of %s. A forward that replays returns one tensor of the class "
-                        "torch.Tensor with no attribute, which one of its ops gave (enable_region_replay)",
-                        type(model).__name__, type(result).__name__)
+                    refuse(Refusal(f"the forward returns an object of {type(result).__name__}, and a replay gives one "
+                                   f"tensor of the class torch.Tensor with no attribute, which one of its ops gave"))
             else:
                 unknown_results_in_row[0] = 0
-            if outcome == ReplayOutcome.DYNAMIC_SHAPE:
-                refused[0] = True
-                log.warning(
-                    "the calls of %s run eagerly for the rest of the session, because the sizes of the result of %s "
-                    "depend on the values of its input. The forward can read such a size as a Python number, and a "
-                    "replay would repeat the number of an earlier call (enable_region_replay)",
-                    type(model).__name__, refused_op)
-            if outcome in CONTRACT_OUTCOMES:
-                refused[0] = True
-                raise ReplayContractError(
-                    f"the forward of {type(model).__name__} runs {refused_op} ({outcome.name}), which a replay cannot "
-                    f"repeat, so the module never replays.  Keep the forward a pure function of its parameters, "
-                    f"buffers and tensor arguments, with no read of a tensor value on the host, no write of an input "
-                    f"and no random draw (enable_region_replay)")
+            if outcome in REFUSED_OP_REASONS:
+                # A region holds an op with no name in the place of an op with
+                # a tensor that no record describes, such as one of more than
+                # eight dimensions.
+                name = refused_op or "an op with a tensor that the record cannot describe"
+                refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})", trace.place_of_op(op_index)))
             if outcome == done:
                 if not is_announced[0]:
                     is_announced[0] = True
@@ -3191,7 +3181,7 @@ class CrucibleNative:
             planned[0] = None
             dispatch.replay_drop(self._handle)
             if divergences_in_row[0] >= FOLLOW_DIVERGENCES_TO_EAGER:
-                refused[0] = True
+                refuse(Refusal(f"{divergences_in_row[0]} follows in a row gave another result than the replay"))
             return result
 
         def forward(*args: Any, **kwargs: Any) -> Any:

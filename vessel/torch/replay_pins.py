@@ -61,6 +61,7 @@ the compare see it.
 
 from __future__ import annotations
 
+import bisect
 import builtins
 import collections
 import dis
@@ -211,6 +212,37 @@ class UnwatchedState(NamedTuple):
     text: str
 
 
+class Written(NamedTuple):
+    """One value that a forward changed: its text for a person, and the name that the code of the write holds."""
+
+    text: str
+    name: str
+
+
+class Seen(NamedTuple):
+    """One call of a traced forward that a replay cannot keep: the function, and the line of the program that ran it,
+    or None for a call with no line of the program."""
+
+    function: str
+    place: str | None
+
+
+class Refusal(NamedTuple):
+    """Why a module runs eagerly for the rest of the session: a sentence with no period, and the line of the program
+    to change, or None when no line is known."""
+
+    reason: str
+    place: str | None = None
+
+
+class ProgramLine(NamedTuple):
+    """One line of the program that a traced forward ran, with the count of the ops of the region before it."""
+
+    ops_before: int
+    code: types.CodeType
+    line: int
+
+
 class Binding(NamedTuple):
     """The values of some names of a namespace before a forward, for the search of a write of the forward.
 
@@ -224,16 +256,16 @@ class Binding(NamedTuple):
     values: dict[str, Any]
     is_whole: bool
 
-    def written(self) -> str | None:
-        """The label of the first name with another value than before, or None.  Linear in the names."""
+    def written(self) -> Written | None:
+        """The first name with another value than before, or None.  Linear in the names."""
         for name, value in self.values.items():
             if self.namespace.get(name, _ABSENT) is not value:
-                return self.label.format(name)
+                return Written(self.label.format(name), name)
         if self.is_whole and len(self.namespace) != len(self.values):
             # CPython keeps caches of a class, such as its annotations, in
             # names with two underscores at each end.
             added = [name for name in self.namespace if name not in self.values and not name.startswith("__")]
-            return self.label.format(added[0]) if added else None
+            return Written(self.label.format(added[0]), added[0]) if added else None
         return None
 
 
@@ -250,12 +282,12 @@ class ObjectPin(NamedTuple):
     cls: type
     namespace: dict[str, Any]
 
-    def written(self) -> str | None:
-        """What changed since the pin, as the object of a sentence, or None."""
+    def written(self) -> Written | None:
+        """What changed since the pin, with a text that is the object of a sentence, or None."""
         if type(self.holder) is not self.cls:
-            return f"the class of {self.place}"
+            return Written(f"the class of {self.place}", "__class__")
         if vars(self.holder) is not self.namespace:
-            return f"the __dict__ of {self.place} as a whole"
+            return Written(f"the __dict__ of {self.place} as a whole", "__dict__")
         return None
 
 
@@ -450,6 +482,30 @@ def _is_generated(code: types.CodeType) -> bool:
         code.co_qualname.startswith("__create_fn__.<locals>.") or "_tuple_new" in code.co_names)
 
 
+def place_of(code: types.CodeType, line: int) -> str:
+    """A line of a function for a person: the name of the function, the file and the line."""
+    return f"{code.co_qualname} ({os.path.basename(code.co_filename)}:{line})"
+
+
+def place_of_name(codes: list[types.CodeType], name: str, is_write: bool = False) -> str | None:
+    """The first line of the code objects whose instruction holds a name, or None, as for a name that the code computes.
+
+    For a write, a line that stores or deletes the name comes before a line
+    that only holds it, such as the constant key of a dict.  Linear in the
+    instructions.
+    """
+    found: str | None = None
+    for code in codes:
+        for instruction in dis.get_instructions(code):
+            if instruction.argval.__class__ is not str or instruction.argval != name:
+                continue
+            place = place_of(code, instruction.line_number or code.co_firstlineno)
+            if not is_write or instruction.opname.startswith(("STORE_", "DELETE_")):
+                return place
+            found = found or place
+    return found
+
+
 def _functions_of_class(cls: type) -> list[Any]:
     """The Python functions that a class defines: its methods, the functions of its static and class methods, and the
     accessors of its properties.  The function that makes the annotations of the class is none of them, because no
@@ -485,6 +541,13 @@ class ForwardTrace:
     The trace is a context manager around the forward.  It takes a free tool
     id of sys.monitoring, and it counts the events of its own thread only.
 
+    A refusal names the line of the program to change.  The program is each
+    code object that is no code of a library (is_library_code).  The trace
+    knows the line of a call that it keeps.  For an op, it keeps each line
+    that the program starts, or comes back to after a call, with the count of
+    the ops that the Vigil passed before it.  So the index of an op in the
+    region gives the line that ran it (place_of_op).
+
     Attributes:
         is_active: True when a tool id was free, so the trace saw the forward
         codes: Each code object that ran
@@ -502,19 +565,21 @@ class ForwardTrace:
     """
 
     __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "hidden_ops", "torch_globals", "_tool",
-                 "_thread")
+                 "_thread", "_read_ops", "_lines")
 
-    def __init__(self) -> None:
-        """Make a trace of no forward."""
+    def __init__(self, read_ops: Callable[[], int]) -> None:
+        """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed."""
         self.is_active = False
         self.codes: set[types.CodeType] = set()
-        self.host_read: str | None = None
-        self.impure_call: str | None = None
-        self.flag_read: str | None = None
-        self.hidden_ops: str | None = None
+        self.host_read: Seen | None = None
+        self.impure_call: Seen | None = None
+        self.flag_read: Seen | None = None
+        self.hidden_ops: Seen | None = None
         self.torch_globals: dict[types.CodeType, dict[str, Any]] = {}
         self._tool: int | None = None
         self._thread = 0
+        self._read_ops = read_ops
+        self._lines: list[ProgramLine] = []
 
     def __enter__(self) -> Self:
         """Take a tool id and start the events, or stay inactive when each id is in use."""
@@ -531,9 +596,9 @@ class ForwardTrace:
             return self
         self._thread = threading.get_ident()
         self.is_active = True
-        monitoring.register_callback(self._tool, monitoring.events.PY_START, self._on_start)
-        monitoring.register_callback(self._tool, monitoring.events.CALL, self._on_call)
-        monitoring.set_events(self._tool, monitoring.events.PY_START | monitoring.events.CALL)
+        for event, callback in self._callbacks().items():
+            monitoring.register_callback(self._tool, event, callback)
+        monitoring.set_events(self._tool, functools.reduce(operator.or_, self._callbacks()))
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -542,10 +607,16 @@ class ForwardTrace:
             return
         monitoring = sys.monitoring
         monitoring.set_events(self._tool, 0)
-        monitoring.register_callback(self._tool, monitoring.events.PY_START, None)
-        monitoring.register_callback(self._tool, monitoring.events.CALL, None)
+        for event in self._callbacks():
+            monitoring.register_callback(self._tool, event, None)
         monitoring.free_tool_id(self._tool)
         self._tool = None
+
+    def _callbacks(self) -> dict[int, Callable[..., Any]]:
+        """The method for each event of the trace."""
+        events = sys.monitoring.events
+        return {events.PY_START: self._on_start, events.CALL: self._on_call, events.LINE: self._on_line,
+                events.PY_RETURN: self._on_return}
 
     def _on_start(self, code: types.CodeType, _offset: int) -> None:
         """Keep the code object of a function that starts, and the globals of a function of torch."""
@@ -553,37 +624,90 @@ class ForwardTrace:
             return
         self.codes.add(code)
         if code.co_qualname == "CrucibleNative.unrecorded" and is_library_code(code):
-            self.hidden_ops = self.hidden_ops or code.co_qualname
+            self.hidden_ops = self.hidden_ops or self._seen(code.co_qualname)
         # The caller of this function is the frame that starts.
         namespace = sys._getframe(1).f_globals
         if is_library_code(code) and str(namespace.get("__name__")).partition(".")[0] == "torch":
             self.torch_globals[code] = namespace
+
+    def _on_line(self, code: types.CodeType, line: int) -> Any:
+        """Keep a line of the program that starts.  A line of a library gives no event again."""
+        if is_library_code(code):
+            return sys.monitoring.DISABLE
+        self._keep_line(code, line)
+        return None
+
+    def _on_return(self, code: types.CodeType, _offset: int, _value: Any) -> Any:
+        """Keep the line that a function of the program returns to, because the rest of that line gives no event."""
+        if is_library_code(code):
+            return sys.monitoring.DISABLE
+        frame = self._program_frame(sys._getframe(1).f_back)
+        if frame is not None:
+            self._keep_line(frame.f_code, frame.f_lineno)
+        return None
+
+    def _keep_line(self, code: types.CodeType, line: int) -> None:
+        """Keep a line with the count of the ops before it.
+
+        Of the lines with one count, the last one ran the next op.  A smaller
+        count than before tells that the region ended.
+        """
+        if threading.get_ident() != self._thread:
+            return
+        reached = ProgramLine(self._read_ops(), code, line)
+        if self._lines and reached.ops_before < self._lines[-1].ops_before:
+            return
+        if self._lines and reached.ops_before == self._lines[-1].ops_before:
+            self._lines.pop()
+        self._lines.append(reached)
+
+    def _program_frame(self, frame: types.FrameType | None) -> types.FrameType | None:
+        """The innermost frame of the program from a frame on, among the code that ran in the trace, or None."""
+        while frame is not None and (is_library_code(frame.f_code) or frame.f_code not in self.codes):
+            frame = frame.f_back
+        return frame
+
+    def _seen(self, function: str) -> Seen:
+        """A call of a function in the frame that gave the event, with the line of the program that ran it."""
+        frame = self._program_frame(sys._getframe(2))
+        return Seen(function, None if frame is None else place_of(frame.f_code, frame.f_lineno))
+
+    def place_of_op(self, index: int) -> str | None:
+        """The line of the program that ran the op at an index of the region, or None when a library ran it with no
+        line of the program before it.  O(log n) in the lines."""
+        at = bisect.bisect_right(self._lines, index, key=operator.attrgetter("ops_before")) - 1
+        return None if at < 0 else place_of(self._lines[at].code, self._lines[at].line)
+
+    def program_codes(self) -> list[types.CodeType]:
+        """Each code object of the program that ran, in the order of the files and the lines."""
+        return sorted((code for code in self.codes if not is_library_code(code) and not _is_generated(code)),
+                      key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
 
     def _on_call(self, code: types.CodeType, _offset: int, function: Any, first: Any) -> None:
         """Keep the first host read, the first impure call, the first read of a flag and the first guard of a key."""
         if threading.get_ident() != self._thread:
             return
         if self.hidden_ops is None and isinstance(function, type) and function in _KEY_GUARDS:
-            self.hidden_ops = f"torch._C.{function.__name__}"
+            self.hidden_ops = self._seen(f"torch._C.{function.__name__}")
         if not isinstance(function, _CALLABLES):
             return
         name = function.__name__
         owner = getattr(function, "__self__", None)
         if (self.host_read is None and name in HOST_READS
                 and (isinstance(first, torch.Tensor) or isinstance(owner, torch.Tensor))):
-            self.host_read = f"Tensor.{name}"
+            self.host_read = self._seen(f"Tensor.{name}")
         if self.impure_call is None and not is_library_code(code):
             module = getattr(function, "__module__", None)
             if module is None and owner is not None:
                 module = (owner if isinstance(owner, type) else type(owner)).__module__
             if isinstance(module, str) and (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
                                             or (module == "datetime" and name in _CLOCK_METHODS)):
-                self.impure_call = f"{module}.{name}"
+                self.impure_call = self._seen(f"{module}.{name}")
         if self.flag_read is None and isinstance(function, types.BuiltinFunctionType) and name not in _HELD_FLAGS:
             if isinstance(owner, torch.Generator):
-                self.flag_read = f"torch.Generator.{name}"
+                self.flag_read = self._seen(f"torch.Generator.{name}")
             elif first is sys.monitoring.MISSING and function.__module__ in _FLAG_MODULES:
-                self.flag_read = f"{function.__module__}.{name}"
+                self.flag_read = self._seen(f"{function.__module__}.{name}")
 
 
 class NameRecorder:
@@ -920,7 +1044,7 @@ class _PinWalk:
                 self.unwatched.append(UnwatchedState(read, f"{place}, which is empty"))
                 continue
             if not is_library:
-                self.cells.append((f"the closure variable {name}", cell, content))
+                self.cells.append((name, cell, content))
             if not is_library or inspect.isfunction(content):
                 self._follow(content, read, place)
 
@@ -1105,54 +1229,65 @@ class ReplayPins:
                     return True
         return False
 
-    def written(self) -> str | None:
-        """The name of the first global, class attribute, object or closure variable that has another value than at the
-        pin, or None.  Linear in them."""
+    def written(self) -> Written | None:
+        """The first global, class attribute, object or closure variable that has another value than at the pin, or
+        None.  Linear in them."""
         for pin in (*self.bindings, *self.objects):
-            name = pin.written()
-            if name is not None:
-                return name
+            written = pin.written()
+            if written is not None:
+                return written
         for name, cell, content in self.cells:
             try:
                 is_same = cell.cell_contents is content
             except ValueError:
                 is_same = False
             if not is_same:
-                return name
+                return Written(f"the closure variable {name}", name)
         return None
 
-    def refusal_of(self, trace: ForwardTrace, asked: frozenset[str] = frozenset()) -> str | None:
-        """What the traced forward did that a replay cannot keep, as the rest of a sentence that starts with the
-        forward, or None when the pins hold each value that it read.  asked holds the names that a recorder kept,
-        each of them in known.  Linear in the instructions of the code that ran, in the values with no watcher and in
-        the bindings."""
+    def refusal_of(self, trace: ForwardTrace, asked: frozenset[str] = frozenset()) -> Refusal | None:
+        """What the traced forward did that a replay cannot keep, or None when the pins hold each value that it read.
+
+        asked holds the names that a recorder kept, each of them in known.
+        Linear in the instructions of the code that ran, in the values with no
+        watcher and in the bindings.
+        """
         if not trace.is_active:
-            return "ran with no trace, because other tools hold each free tool id of sys.monitoring"
+            return Refusal("the forward ran with no trace, because other tools hold each free tool id of "
+                           "sys.monitoring")
         if trace.host_read is not None:
-            return f"reads the value or the address of a tensor on the host with {trace.host_read}"
+            return Refusal(f"the forward reads the value or the address of a tensor on the host with "
+                           f"{trace.host_read.function}", trace.host_read.place)
         if trace.impure_call is not None:
-            return f"calls {trace.impure_call}, which gives another value at each call"
+            return Refusal(f"the forward calls {trace.impure_call.function}, which gives another value at each call",
+                           trace.impure_call.place)
         if trace.flag_read is not None:
-            return f"calls {trace.flag_read}, which reads a flag of torch that no watch of a replay sees"
+            return Refusal(f"the forward calls {trace.flag_read.function}, which reads a flag of torch that no watch "
+                           f"of a replay sees", trace.flag_read.place)
         if trace.hidden_ops is not None:
-            return f"enters {trace.hidden_ops}, whose body can run ops that the record does not hold"
-        name = self.written()
-        if name is not None:
-            return f"writes {name}, which a replay does not run"
-        ran = sorted((code for code in trace.codes if not is_library_code(code) and not _is_generated(code)),
-                     key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
+            return Refusal(f"the forward enters {trace.hidden_ops.function}, whose body can run ops that the record "
+                           f"does not hold", trace.hidden_ops.place)
+        ran = trace.program_codes()
+        written = self.written()
+        if written is not None:
+            return Refusal(f"the forward writes {written.text}, which a replay does not run",
+                           place_of_name(ran, written.name, is_write=True))
         readers: set[Read | types.CodeType] = set(ran)
         readers.update(Read(ReadKind.ATTRIBUTE, name) for name in asked)
         for code in ran:
             if code not in self.codes:
-                place = f"{code.co_qualname} ({os.path.basename(code.co_filename)}:{code.co_firstlineno})"
-                return f"runs {place}, which the walk of its Python state did not reach"
+                return Refusal(f"the forward runs {code.co_qualname}, which the walk of its Python state did not reach",
+                               place_of(code, code.co_firstlineno))
             readers |= reads_of(code)
-        if any(isinstance(reader, Read) and reader.name in _ENVIRONMENT_NAMES for reader in readers):
-            return "reads the environment of the process"
+        for name in sorted(_ENVIRONMENT_NAMES):
+            if any(isinstance(reader, Read) and reader.name == name for reader in readers):
+                return Refusal("the forward reads the environment of the process", place_of_name(ran, name))
         for state in self.unwatched:
             if state.reader in readers:
-                return f"reads {state.text}, which no watch of a replay sees"
+                reader = state.reader
+                place = (place_of_name(ran, reader.name) if isinstance(reader, Read)
+                         else place_of(reader, reader.co_firstlineno))
+                return Refusal(f"the forward reads {state.text}, which no watch of a replay sees", place)
         return None
 
     def refusal(self) -> str | None:

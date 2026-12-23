@@ -1,7 +1,7 @@
 // The CPython module _crucible_replay: the hot entries of the replay of a
 // region (replay_api.h), called from Python with no ctypes.
 //
-//   prepare(handle, pinned, bound, args, returned) -> (int, str | None)
+//   prepare(handle, pinned, bound, args, returned) -> (int, str | None, int)
 //       The plan of the replayed region of the Vigil of handle for the
 //       parameters and the buffers bound, the tensor arguments args and the
 //       object returned that the last followed forward gave.  A returned
@@ -19,7 +19,8 @@
 //       __dict__ for each object.  A prepare whose references do not hold
 //       any more gives STALE and builds no plan.
 //       The second item is the name of the refused op of the outcomes
-//       HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE.
+//       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE,
+//       and the third one is the index of this op in the region.
 //   replay(handle, *args) -> Tensor | int
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
@@ -555,15 +556,17 @@ template <class IsItem>
 // Watches a dict, and gives true with a Python error when the watch fails.
 [[nodiscard]] static bool fails_to_watch(PyObject* dict) { return PyDict_Watch(state.watcher, dict) != 0; }
 
-// The result of a prepare: the outcome, and the name of the refused op for
-// the outcomes HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE, else None.
+// The result of a prepare: the outcome, and the name and the index of the
+// refused op (RefusedOp).  The name is None for an outcome that names no op,
+// and for an op that no schema table names.
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status) {
     const auto outcome = static_cast<unsigned long>(status.outcome);
-    if (status.refused_op.raw() != 0) {
-        for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op))
-            return Py_BuildValue("(ks)", outcome, ::foundation::core::foreign_c_str(name.value()));
+    if (status.refused_op.schema_hash.raw() != 0) {
+        for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op.schema_hash))
+            return Py_BuildValue("(ksI)", outcome, ::foundation::core::foreign_c_str(name.value()),
+                                 status.refused_op.index);
     }
-    return Py_BuildValue("(kO)", outcome, Py_None);
+    return Py_BuildValue("(kOI)", outcome, Py_None, status.refused_op.index);
 }
 
 // True when item is a pair of a dict and a frozenset: one entry of the

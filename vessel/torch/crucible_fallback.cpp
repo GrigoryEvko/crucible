@@ -1617,6 +1617,7 @@ static void append_below_cap(::fixy::FixedList<Element, Cap>& list, Element valu
 // is_refused is 1 for an op that a copy cannot hold: more inputs, outputs or
 // scalars than a copy holds, a tail that can miss a scalar, or the saturated
 // mark of the lengths.  inputs and outputs hold the slot of each tensor.
+// index is the index of the op among the ops of the region (RefusedOp).
 struct RecordedOpPod {
     crucible::SchemaHash schema_hash{};
     ::fixy::FixedArray<crucible::TensorMeta, kReplayMaxInputs> input_metas{};
@@ -1627,12 +1628,18 @@ struct RecordedOpPod {
     ::fixy::FixedArray<int64_t, kReplayMaxScalars> scalars{};
     ::fixy::FixedArray<uint8_t, kReplayMaxScalars> tags{};
     ::fixy::FixedArray<uint8_t, crucible::kMaxTailLists> lengths{};
+    uint32_t index = 0;
     uint8_t num_inputs = 0;
     uint8_t num_outputs = 0;
     uint8_t num_scalars = 0;
     uint8_t num_lengths = 0;
     uint8_t is_refused = 0;
 };
+
+// The op of a refusal, for the caller of a prepare.
+[[nodiscard]] static RefusedOp refused_op_of(RecordedOpPod const& pod) noexcept {
+    return RefusedOp{.schema_hash = pod.schema_hash, .index = pod.index};
+}
 
 // The ops of depth zero of the active region, in order, each nested op, in
 // order, and the count of the slots of its plan.  has_plan is false for a
@@ -1698,11 +1705,12 @@ struct CopiedRegion {
     return true;
 }
 
-// The copy of one op of depth zero.  is_external holds the external mark of
-// each slot of the plan.  Linear in the records of the op.
-[[nodiscard]] static RecordedOpPod pod_of(crucible::TraceEntry const& op,
+// The copy of the op at an index of a region.  is_external holds the external
+// mark of each slot of the plan.  Linear in the records of the op.
+[[nodiscard]] static RecordedOpPod pod_of(crucible::TraceEntry const& op, std::size_t index,
                                           ::fixy::HeapArray<uint8_t> const& is_external) noexcept {
-    RecordedOpPod pod{.schema_hash = op.schema_hash};
+    RecordedOpPod pod{.schema_hash = op.schema_hash,
+                      .index = ::fixy::narrow<uint32_t>(index).expect("a region holds fewer ops")};
     if (op.num_inputs() > kReplayMaxInputs || op.num_outputs() > kReplayMaxOutputs || !copy_scalars(op, pod)) {
         pod.is_refused = 1;
         return pod;
@@ -1786,7 +1794,7 @@ static void take_bound_scalars(RecordedOpPod& pod, std::size_t op_index, BoundSc
         [&ops, &next, &next_scalar, &is_external, bound](std::size_t /*position*/) noexcept {
             while (!(*ops.get(next).expect("a top op follows the cursor")).depth.is_top())
                 ++next;
-            RecordedOpPod pod = pod_of(*ops.get(next).expect("the cursor names a top op"), is_external);
+            RecordedOpPod pod = pod_of(*ops.get(next).expect("the cursor names a top op"), next, is_external);
             take_bound_scalars(pod, next, bound, next_scalar);
             ++next;
             return pod;
@@ -1800,7 +1808,8 @@ static void take_bound_scalars(RecordedOpPod& pod, std::size_t op_index, BoundSc
         [&ops, &nested_next, &nested_scalar, &is_external, bound](std::size_t /*position*/) noexcept {
             while ((*ops.get(nested_next).expect("a nested op follows the cursor")).depth.is_top())
                 ++nested_next;
-            RecordedOpPod pod = pod_of(*ops.get(nested_next).expect("the cursor names a nested op"), is_external);
+            RecordedOpPod pod =
+                pod_of(*ops.get(nested_next).expect("the cursor names a nested op"), nested_next, is_external);
             take_bound_scalars(pod, nested_next, bound, nested_scalar);
             ++nested_next;
             return pod;
@@ -2361,7 +2370,7 @@ struct OperatorFacts {
 }
 
 // DONE when a replay can run each op of the region, else the outcome of the
-// first op that it refuses, with the schema hash of that op in refused_op:
+// first op that it refuses, with that op in refused_op:
 // HOST_READ for a read of a tensor value on the host, RANDOM for an op that
 // draws random numbers, MUTATES_INPUT for an op that writes an external slot,
 // and DYNAMIC_SHAPE for an op whose output sizes depend on values, each at any
@@ -2369,31 +2378,35 @@ struct OperatorFacts {
 // An op with no operator of the dispatcher passes the scan, and check_calls
 // refuses it after.  Linear in the ops of the region and their arguments.
 template <class RefusalAt>
-[[nodiscard]] static uint32_t scan_refused_ops_with(CopiedRegion const& region, crucible::SchemaHash& refused_op,
+[[nodiscard]] static uint32_t scan_refused_ops_with(CopiedRegion const& region, RefusedOp& refused_op,
                                                     RefusalAt&& refusal_at) {
     for (RecordedOpPod const& pod : region.ops) {
         const uint32_t outcome = refusal_at(pod, OpDepth::top);
         if (outcome != CRUCIBLE_REPLAY_DONE) {
-            refused_op = pod.schema_hash;
+            refused_op = refused_op_of(pod);
             return outcome;
         }
     }
     for (RecordedOpPod const& pod : region.nested) {
         const uint32_t outcome = refusal_at(pod, OpDepth::nested);
         if (outcome != CRUCIBLE_REPLAY_DONE) {
-            refused_op = pod.schema_hash;
+            refused_op = refused_op_of(pod);
             return outcome;
         }
     }
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// ARGUMENT_KIND when an op of the region is refused by its copy, NO_REGION
-// for a region with no plan or no op, or an input or an output past the slots
-// of its plan, else DONE.  Linear in the ops and their records.
-[[nodiscard]] static uint32_t check_region_slots(CopiedRegion const& region) noexcept {
+// ARGUMENT_KIND when an op of the region is refused by its copy, with that op
+// in refused_op, NO_REGION for a region with no plan or no op, or an input or
+// an output past the slots of its plan, else DONE.  Linear in the ops and
+// their records.
+[[nodiscard]] static uint32_t check_region_slots(CopiedRegion const& region, RefusedOp& refused_op) noexcept {
     for (RecordedOpPod const& pod : region.ops) {
-        if (pod.is_refused != 0) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+        if (pod.is_refused != 0) {
+            refused_op = refused_op_of(pod);
+            return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+        }
     }
     if (!region.has_plan || region.ops.size() == 0) return CRUCIBLE_REPLAY_NO_REGION;
     for (RecordedOpPod const& pod : region.ops) {
@@ -2404,6 +2417,19 @@ template <class RefusalAt>
         for (uint32_t position = 0; position < pod.num_outputs; ++position) {
             if (pod.outputs.at(output_index(position)) >= region.slot_count) return CRUCIBLE_REPLAY_NO_REGION;
         }
+    }
+    return CRUCIBLE_REPLAY_DONE;
+}
+
+// DONE when is_callable gives true for each op of depth zero, else
+// ARGUMENT_KIND, with the first other op in refused_op.  Linear in the ops.
+template <class IsCallable>
+[[nodiscard]] static uint32_t check_calls_with(CopiedRegion const& region, RefusedOp& refused_op,
+                                               IsCallable&& is_callable) {
+    for (RecordedOpPod const& pod : region.ops) {
+        if (is_callable(pod)) continue;
+        refused_op = refused_op_of(pod);
+        return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
     return CRUCIBLE_REPLAY_DONE;
 }
@@ -3001,23 +3027,26 @@ struct ReplayKernels {
     return has_value_bit_input(pod) && !handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd);
 }
 
-// DONE when each op names an operator of the dispatcher whose schema takes
-// the records of the op, returns its outputs as tensors, keeps the view of
-// each argument that it writes, and applies the value bits of its inputs, else
-// ARGUMENT_KIND.  Linear in the ops and the arguments of each.
-[[nodiscard]] static uint32_t check_calls(CopiedRegion const& region) {
-    for (RecordedOpPod const& pod : region.ops) {
-        const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
-        if (!handle.has_value()) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
-        c10::FunctionSchema const& schema = handle->schema();
-        ArgumentShapes shapes{};
-        ArgumentSteps steps{};
-        const bool is_complete = read_shapes(schema, shapes) && decode_steps(pod, shapes.view(), steps);
-        if (!is_complete || !returns_tensors(schema, pod.num_outputs) || !keeps_written_views(pod, shapes.view(), steps)
-            || loses_value_bit(pod, *handle))
-            return CRUCIBLE_REPLAY_ARGUMENT_KIND;
-    }
-    return CRUCIBLE_REPLAY_DONE;
+// True when an op names an operator of the dispatcher whose schema takes the
+// records of the op, returns its outputs as tensors, keeps the view of each
+// argument that it writes, and applies the value bits of its inputs.  Linear
+// in the arguments.
+[[nodiscard]] static bool can_call(RecordedOpPod const& pod) {
+    const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
+    if (!handle.has_value()) return false;
+    c10::FunctionSchema const& schema = handle->schema();
+    ArgumentShapes shapes{};
+    ArgumentSteps steps{};
+    return read_shapes(schema, shapes) && decode_steps(pod, shapes.view(), steps)
+        && returns_tensors(schema, pod.num_outputs) && keeps_written_views(pod, shapes.view(), steps)
+        && !loses_value_bit(pod, *handle);
+}
+
+// DONE when a replay can call each op of depth zero (can_call), else
+// ARGUMENT_KIND, with the first other op in refused_op.  Linear in the ops and
+// the arguments of each.
+[[nodiscard]] static uint32_t check_calls(CopiedRegion const& region, RefusedOp& refused_op) {
+    return check_calls_with(region, refused_op, [](RecordedOpPod const& pod) { return can_call(pod); });
 }
 
 // True when the operator draws random numbers: it carries the tag
@@ -3066,7 +3095,7 @@ struct ReplayKernels {
 
 // The scan of the ops of a region (scan_refused_ops_with), with the outcome
 // of each op from its operator of the dispatcher.
-[[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, crucible::SchemaHash& refused_op) {
+[[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, RefusedOp& refused_op) {
     return scan_refused_ops_with(region, refused_op,
                                  [](RecordedOpPod const& pod, OpDepth depth) { return refusal_of_op(pod, depth); });
 }
@@ -3266,7 +3295,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // call.
 [[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
-                                           ReplayPlan& plan, crucible::SchemaHash& refused_op) {
+                                           ReplayPlan& plan, RefusedOp& refused_op) {
     // A mode can add its own ops to the region, so the state of the thread
     // comes before the ops.
     plan.state = read_dispatch_state();
@@ -3275,9 +3304,9 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     // scan comes before each other check of the region.
     const uint32_t refused = scan_refused_ops(region, refused_op);
     if (refused != CRUCIBLE_REPLAY_DONE) return refused;
-    const uint32_t slots = check_region_slots(region);
+    const uint32_t slots = check_region_slots(region, refused_op);
     if (slots != CRUCIBLE_REPLAY_DONE) return slots;
-    const uint32_t calls = check_calls(region);
+    const uint32_t calls = check_calls(region, refused_op);
     if (calls != CRUCIBLE_REPLAY_DONE) return calls;
     const uint32_t sources = bind_sources(region, block, vigil, fg, alloc, plan.sources);
     if (sources != CRUCIBLE_REPLAY_DONE) return sources;
@@ -3353,7 +3382,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // bound tensor.  A refusal leaves the slot with no plan.
 [[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
                                             CrucibleHandle handle, CallTensors const& block, uint64_t content_hash,
-                                            crucible::SchemaHash& refused_op) {
+                                            RefusedOp& refused_op) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
@@ -3459,7 +3488,7 @@ template <class HashOf, class Body>
 
 ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound, std::span<at::Tensor const> args,
                             at::Tensor const& returned) noexcept {
-    crucible::SchemaHash refused_op{};
+    RefusedOp refused_op{};
     ReplayStatus status = enter_replay(
         handle, replayed_hash_of,
         [handle, bound, args, &returned, &refused_op](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,

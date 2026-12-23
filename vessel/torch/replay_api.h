@@ -35,13 +35,21 @@
 
 namespace crucible::vessel::replay {
 
+// The op that an outcome of a prepare names: its schema hash, and its index
+// among the ops of the region, the nested ones too.  The hash 0 names no op.
+struct RefusedOp {
+    crucible::SchemaHash schema_hash{};
+    uint32_t index = 0;
+    uint32_t pad0 = 0;
+};
+
 // The handle status and the outcome of one replay entry.  For the outcomes
-// HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE of a prepare, refused_op
-// holds the schema hash of the first op that the outcome names, and else 0.
+// ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE of a
+// prepare, refused_op is the first op that the outcome names.
 struct ReplayStatus {
     uint32_t handle_status = 0;
     uint32_t outcome = 0;
-    crucible::SchemaHash refused_op{};
+    RefusedOp refused_op{};
 };
 
 // What the caller does with the result of a replay.

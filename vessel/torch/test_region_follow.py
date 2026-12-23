@@ -3,12 +3,14 @@
 
 A replay runs no Python of the forward, so CrucibleNative.enable_region_replay
 closes each road around its contract that it can see, and a sampled follow
-covers the rest (ReplayFollow):
+covers the rest (ReplayFollow).  A refusal raises no error: each call gives the
+eager result, and one warning names the op or the read, and the line of the
+program that ran it.
 
     host branch   a forward that branches on a tensor value (if x.sum() > 0)
                   reads the value on the host, so the prepare refuses its
-                  region with a ReplayContractError that names the op
-    item          a forward that multiplies by t.item() refuses the same way
+                  region and names the op
+    item         a forward that multiplies by t.item() refuses the same way
     mutates       a forward that adds to its argument in place refuses with
                   MUTATES_INPUT
     random        a forward that draws torch.rand refuses with RANDOM
@@ -24,14 +26,17 @@ covers the rest (ReplayFollow):
     class         a class attribute that the forward reads makes the next
                   call STALE when it changes, through the type watch
     closure       a forward that reads a list from a closure cell refuses with
-                  a ReplayContractError that names the cell
+                  the name of the cell
+    line of ...   a refusal names the line of an operator, of a call after
+                  another call on one line, of an op in a submodule, of a read
+                  that runs no op, of a list and of a write
     foreign       a forward that branches on an attribute of an object that is
                   no module makes the next call STALE at each change of the
                   attribute, with the eager result of the new value
     host read     a forward that reads its argument with tolist(), through
-                  numpy or with data_ptr() refuses with a ReplayContractError
-                  that names the read.  Such a read runs no op, so only the
-                  trace of the forward sees it
+                  numpy or with data_ptr() refuses with the name of the read.
+                  Such a read runs no op, so only the trace of the forward
+                  sees it
     impure call   a forward that calls random.random() or time.time() refuses
                   the same way
     flag of torch a forward that reads a flag of torch which no part of a plan
@@ -177,7 +182,20 @@ import torch.nn as nn
 torch.set_num_threads(1)
 torch.set_num_interop_threads(1)
 torch.manual_seed(42)
-from crucible_native import CrucibleNative, ReplayContractError, ReplayFollow, ReplayOutcome
+import logging
+import re
+from crucible_native import CrucibleNative, ReplayFollow, ReplayOutcome
+
+class Records(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.found = []
+
+    def emit(self, record):
+        self.found.append((record.levelname, record.getMessage()))
+
+records = Records()
+logging.getLogger("crucible_native").addHandler(records)
 
 def done(ctx):
     return ctx.replay_outcomes[ReplayOutcome.DONE]
@@ -208,16 +226,21 @@ def wrap_and_verify(ctx, model, inputs, follow=ReplayFollow()):
     return ctx.is_compiled()
 
 def refusal_of(ctx, model, inputs):
-    # The ReplayContractError of the first prepare, or None after 64 calls.
+    # The text of the refusal of the first prepare, or None after 64 calls.
+    # No call raises an error.
     ctx.enable_region_replay(model)
     for _ in range(64):
-        try:
-            with torch.no_grad():
-                model(inputs)
-        except ReplayContractError as error:
-            return error
+        with torch.no_grad():
+            model(inputs)
+        if ctx.replay_refusal is not None:
+            return ctx.replay_refusal
         ctx.flush()
     return None
+
+def is_reported(text):
+    # The refusal ends with a line of the program, and one warning holds it.
+    warnings = [found for level, found in records.found if level == "WARNING" and "run eagerly for the rest" in found]
+    return re.search(r", at .+ \\(.+:\\d+\\)$", str(text)) is not None and len(warnings) == 1 and text in warnings[0]
 
 class Linear(nn.Module):
     def __init__(self):
@@ -233,9 +256,8 @@ class Net(Linear):
 model = Net().eval()
 inputs = torch.randn(8, 16)
 with CrucibleNative() as ctx:
-    error = refusal_of(ctx, model, inputs)
-    text = str(error)
-    print(f"the prepare refuses: {{error is not None and '{outcome}' in text and '{op}' in text}}", flush=True)
+    text = str(refusal_of(ctx, model, inputs))
+    print(f"the prepare refuses: {{'{outcome}' in text and '{op}' in text and is_reported(text)}} {{text}}", flush=True)
     print(f"no replay ran: {{done(ctx) == 0}}", flush=True)
 print("the child ended", flush=True)
 """
@@ -323,16 +345,15 @@ def make(state):
 model = make([2.0])().eval()
 inputs = torch.randn(8, 16)
 with CrucibleNative() as ctx:
-    error = refusal_of(ctx, model, inputs)
-    text = str(error)
-    print(f"the prepare refuses: {error is not None and repr('state') in text}", flush=True)
+    text = str(refusal_of(ctx, model, inputs))
+    print(f"the prepare refuses: {repr('state') in text and is_reported(text)} {text}", flush=True)
     print(f"no replay ran: {done(ctx) == 0}", flush=True)
 print("the child ended", flush=True)
 """
 
 # The refusal of what only the trace of the forward and the walk of its state
 # see.  {setup} builds the state, {body} is the forward, and {text} stands in
-# the error.
+# the reason.
 STATE_REFUSAL = PRELUDE + """
 import dataclasses
 import random
@@ -350,8 +371,8 @@ class Net(Linear):
 {setup}
 inputs = torch.randn(8, 16)
 with CrucibleNative() as ctx:
-    error = refusal_of(ctx, model.eval(), inputs)
-    print(f"the wrap refuses: {{error is not None and {text!r} in str(error)}} {{error}}", flush=True)
+    reason = str(refusal_of(ctx, model.eval(), inputs))
+    print(f"the wrap refuses: {{{text!r} in reason and is_reported(reason)}} {{reason}}", flush=True)
     print(f"no replay ran: {{done(ctx) == 0}}", flush=True)
     with torch.no_grad():
         model(inputs)
@@ -363,9 +384,67 @@ STATE_REFUSAL_LINES = ("the wrap refuses: True", "no replay ran: True", "the nex
 
 
 def state_refusal(body: str, text: str, setup: str = "model = Net()") -> tuple[str, tuple[str, ...]]:
-    """The case of a forward with a body that the wrap must refuse with a text in its error."""
+    """The case of a forward with a body that the wrap must refuse with a text in its reason."""
     lines = "".join(f"        {line}\n" for line in body.splitlines())
     return STATE_REFUSAL.format(body=lines, text=text, setup=setup), STATE_REFUSAL_LINES
+
+
+# A refusal gives the eager result of the call that found it, and it names the
+# line of the program that ran the op, the read or the write.  The line of an
+# op is right after a call of a function of the program on the same line, and
+# for an operator, which is no call.  The line is {offset} lines below the first
+# line of {owner}.
+REFUSED_LINE = PRELUDE + """
+def double(x):
+    y = x * 2.0
+    return y
+
+class Inner(nn.Module):
+    def forward(self, x):
+        y = x + 1.0
+        return y * (3.0 if y.sum() > 0 else 2.0)
+
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.inner = Inner()
+        self.sizes = [2.0]
+        self.calls = 0
+
+    def forward(self, x):
+        y = self.lin(x)
+{body}
+        return y
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    ctx.enable_region_replay(model)
+    is_each_eager = True
+    for _ in range(64):
+        with torch.no_grad():
+            result = model(inputs)
+        with ctx.unrecorded():
+            is_each_eager = is_each_eager and torch.equal(result, eager)
+        if ctx.replay_refusal is not None:
+            break
+        ctx.flush()
+    text = str(ctx.replay_refusal)
+    line = {owner}.__code__.co_firstlineno + {offset}
+    print(f"the reason names the line: {{text.endswith(f', at {owner} (<string>:{{line}})')}} {{line}} {{text}}", flush=True)
+    print(f"one warning holds it: {{is_reported(text)}}", flush=True)
+    print(f"each call gives the eager result: {{is_each_eager}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
+def refused_line(body: str, offset: int, owner: str = "Net.forward") -> tuple[str, tuple[str, ...]]:
+    """The case of a forward that the wrap refuses at a line, offset lines below the first line of owner."""
+    lines = "\n".join(f"        {line}" for line in body.splitlines())
+    return REFUSED_LINE.format(body=lines, offset=offset, owner=owner), (
+        "the reason names the line: True", "one warning holds it: True", "each call gives the eager result: True")
 
 
 # A forward that the wrap must not refuse, although a value with no watcher is
@@ -403,19 +482,6 @@ def state_replay(body: str, setup: str) -> tuple[str, tuple[str, ...]]:
 # State of the standard library is a known gap of the pins: the walk follows no
 # library, and the recursion limit of the interpreter is in no dict.
 GAP = PRELUDE + """
-import logging
-
-class Records(logging.Handler):
-    def __init__(self):
-        super().__init__()
-        self.found = []
-
-    def emit(self, record):
-        self.found.append((record.levelname, record.getMessage()))
-
-records = Records()
-logging.getLogger("crucible_native").addHandler(records)
-
 class Net(Linear):
     def forward(self, x):
         return self.lin(x).relu() if sys.getrecursionlimit() < 5000 else self.lin(x).sigmoid()
@@ -725,9 +791,9 @@ class Net(Linear):
 model = Net().eval()
 inputs = torch.randn(8, 16)
 with CrucibleNative() as ctx:
-    error = refusal_of(ctx, model, inputs)
-    text = str(error)
-    print(f"the prepare refuses: {error is not None and 'MUTATES_INPUT' in text and 'batch_norm' in text}", flush=True)
+    text = str(refusal_of(ctx, model, inputs))
+    print(f"the prepare refuses: {'MUTATES_INPUT' in text and 'batch_norm' in text and is_reported(text)} {text}",
+          flush=True)
     print(f"no replay ran: {done(ctx) == 0}", flush=True)
 print("the child ended", flush=True)
 """
@@ -1027,8 +1093,8 @@ with CrucibleNative() as ctx:
 
 places.clear()
 with CrucibleNative() as ctx:
-    error = refusal_of(ctx, Listed("sizes").eval(), inputs)
-    print(f"the refusal names the list: {'Listed.sizes, a value of the type list' in str(error)}", flush=True)
+    text = str(refusal_of(ctx, Listed("sizes").eval(), inputs))
+    print(f"the refusal names the list: {'Listed.sizes, a value of the type list' in text}", flush=True)
     print(f"the originals are back after a refusal: {holds_originals() and any(places)}", flush=True)
 
 # Another thread holds the place, as the trace of a second session does.
@@ -1151,6 +1217,7 @@ with CrucibleNative() as ctx:
             model(inputs)
     print(f"three divergences in a row: {counts['follow_divergences'] == 3}", flush=True)
     print(f"the module then runs eagerly: {done(ctx) == before and ctx.replay_counts() == counts}", flush=True)
+    print(f"the reason counts the follows: {str(ctx.replay_refusal).startswith('3 follows in a row')}", flush=True)
 print("the child ended", flush=True)
 """
 
@@ -1311,7 +1378,14 @@ CASES = {
                                         "COUNTS = {'calls': 0}\nmodel = Net()"),
     "gap": (GAP, ("the first plan warns one time: True", "a follow sees the change within every calls: True",
                   "each result after the divergence is eager: True", "the follow reports a defect: True")),
-    "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True")),
+    "eager after": (EAGER_AFTER, ("three divergences in a row: True", "the module then runs eagerly: True",
+                                  "the reason counts the follows: True")),
+    "line of an operator": refused_line("y = y * 2.0\nif y.sum() > 0:\n    y = y + 1.0", 3),
+    "line after a call of the program": refused_line("y = double(y) + double(y).mean().item()", 2),
+    "line of a submodule": refused_line("y = self.inner(y)", 2, "Inner.forward"),
+    "line of a read with no op": refused_line("z = y * 2.0\ny = z + y.tolist()[0][0]", 3),
+    "line of a list": refused_line("z = y * 2.0\ny = z * self.sizes[0]", 3),
+    "line of a write": refused_line("z = y * 2.0\nself.calls += 1\ny = z", 3),
     "number": (NUMBER, ("the session replays: True", "the outcome is DONE: True",
                         "the replay gives the bits of eager: True")),
     "module attribute": (MODULE_ATTRIBUTE, STATE_CHANGE_LINES),

@@ -37,9 +37,9 @@ the same order on one thread:
     overflow   conv2d takes seven integers, more than an entry holds.  The
                tail holds the scalars past the entry and the lengths of the
                lists, so the replay gives the bits of the eager forward
-    refused    a region with an op of twenty integers (a view to twenty
-               dimensions), whose tail can miss a scalar, gives the prepare
-               outcome ARGUMENT_KIND and runs eagerly
+    refused    a view to twenty dimensions gives a tensor that no record
+               describes.  One prepare gives the outcome ARGUMENT_KIND, and the
+               forward runs eagerly from then on
     storage    a parameter whose storage changes after the verify (.data of a
                copy) gives BINDING, and the forward runs eagerly with the new
                weights
@@ -61,8 +61,8 @@ the same order on one thread:
                never replays, and the counts of the watch show the writes and
                the stale calls
     self write a forward that writes its own attribute (self.calls += 1)
-               refuses at the prepare with a ReplayContractError that names
-               the dict and the key, and never replays
+               is refused with the name of the dict and of the key.  It never
+               replays, and the call that found the write gives its result
     freed      a layer deleted from a Sequential is a write to the watched
                _modules of its parent: the watch and the pins refuse
     global hook
@@ -278,9 +278,9 @@ print("the child ended", flush=True)
 """
 
 REFUSED = PRELUDE + """
-# A view to twenty dimensions takes twenty integers.  The tail holds at most
-# fifteen value scalars, so it can miss a scalar, and the prepare refuses
-# the op.
+# A view to twenty dimensions gives a tensor that no record describes, because
+# a record holds at most eight.  The region holds an op with no name in its
+# place, and the prepare refuses that op.
 class Wide(nn.Module):
     def __init__(self):
         super().__init__()
@@ -297,7 +297,11 @@ with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs)
     with torch.no_grad():
         result = model(inputs)
-    print(f"the prepare gives ARGUMENT_KIND: {ctx.prepare_outcomes[ReplayOutcome.ARGUMENT_KIND] >= 1}", flush=True)
+    print(f"one prepare gives ARGUMENT_KIND: {ctx.prepare_outcomes[ReplayOutcome.ARGUMENT_KIND] == 1}", flush=True)
+    text = str(ctx.replay_refusal)
+    line = Wide.forward.__code__.co_firstlineno + 2
+    is_named = 'a tensor that the record cannot describe' in text and text.endswith(f'(<string>:{line})')
+    print(f"the reason names the tensor and the line: {is_named} {text}", flush=True)
     print(f"no replay ran: {ctx.replay_outcomes[ReplayOutcome.DONE] == 0}", flush=True)
     print(f"the refused region gives the eager result: {torch.equal(result, eager)}", flush=True)
 print("the child ended", flush=True)
@@ -439,11 +443,9 @@ print("the child ended", flush=True)
 
 # A forward that writes its own attribute (self.calls += 1) would replay with
 # no write, because a replay runs no Python.  The armed eager forward sees the
-# write to the watched __dict__, so the module refuses with a
-# ReplayContractError that names the dict and the key, and never replays.
+# write to the watched __dict__.  So the module never replays, and the reason
+# names the dict and the key.
 SELF_WRITE = PRELUDE + """
-from crucible_native import ReplayContractError
-
 class Counted(nn.Module):
     def __init__(self):
         super().__init__()
@@ -456,24 +458,21 @@ class Counted(nn.Module):
 model = Counted().eval()
 inputs = torch.randn(8, 16)
 calls = 0
-raised = None
 with CrucibleNative() as ctx:
     ctx.enable_region_replay(model)
     for _ in range(64):
         calls += 1
-        try:
-            with torch.no_grad():
-                model(inputs)
-        except ReplayContractError as error:
-            raised = error
+        with torch.no_grad():
+            model(inputs)
+        if ctx.replay_refusal is not None:
             break
         ctx.flush()
     for _ in range(4):
         calls += 1
         with torch.no_grad():
             model(inputs)
-    text = str(raised)
-    print(f"the prepare refuses: {raised is not None and '__dict__' in text and repr('calls') in text}", flush=True)
+    text = str(ctx.replay_refusal)
+    print(f"the wrap refuses: {'__dict__' in text and repr('calls') in text} {text}", flush=True)
     print(f"no replay ran: {done(ctx) == 0 and ctx.prepare_outcomes[ReplayOutcome.DONE] == 0}", flush=True)
     print(f"each call ran the forward: {model.calls == calls}", flush=True)
 print("the child ended", flush=True)
@@ -671,7 +670,8 @@ CASES = {
                               "the replay gives the bits of eager: True")),
     "overflow": (OVERFLOW, ("the session replays: True", "the outcome is DONE: True",
                             "the replay gives the bits of eager: True")),
-    "refused": (REFUSED, ("the prepare gives ARGUMENT_KIND: True", "no replay ran: True",
+    "refused": (REFUSED, ("one prepare gives ARGUMENT_KIND: True", "the reason names the tensor and the line: True",
+                          "no replay ran: True",
                           "the refused region gives the eager result: True")),
     "storage": (STORAGE, ("the outcome is BINDING: True", "no replay ran: True",
                           "the new weights give the eager result: True")),
@@ -683,7 +683,7 @@ CASES = {
     "modules": (MODULES, ("the watch and the owners pin refuse: True", "the tanh runs: True")),
     "hooks": (HOOKS, ("the watch and the hook pin refuse: True", "the hook runs: True")),
     "counter": (COUNTER, ("no replay ran: True", "the watch counts the writes: True")),
-    "self write": (SELF_WRITE, ("the prepare refuses: True", "no replay ran: True",
+    "self write": (SELF_WRITE, ("the wrap refuses: True", "no replay ran: True",
                                 "each call ran the forward: True")),
     "freed": (FREED, ("the watch and the owners pin refuse: True", "the shorter model gives the eager result: True")),
     "global hook": (GLOBAL_HOOK, ("the watch and the hook pin refuse: True",
