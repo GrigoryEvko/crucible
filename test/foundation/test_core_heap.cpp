@@ -111,10 +111,9 @@ template <std::size_t Align>
 // Writes each byte of a block and gives it back, and then takes a zeroed block
 // of the same bytes from the door that does not fail and from the door that
 // can fail.  Complexity: linear in the bytes.
-template <std::size_t Bytes, std::size_t Align>
-void take_zeroed_after_a_write(TestRunnerCtx const& test) noexcept {
+template <std::size_t Align>
+void take_zeroed_after_a_write(TestRunnerCtx const& test, alloc::BlockBytes<Align> bytes) noexcept {
     ::foundation::effects::Alloc const capability = ::foundation::effects::testing::test().alloc;
-    constexpr alloc::BlockBytes<Align> bytes = alloc::BlockBytes<Align>::template constant<Bytes>();
     static_cast<void>(::foundation::mint_aligned_bytes(capability, bytes).fill(std::uint8_t{0xEE}));
     CRUCIBLE_TEST_ASSERT(test, is_zero_and_aligned(::foundation::mint_aligned_bytes_zeroed(capability, bytes)));
     static_cast<void>(::foundation::mint_aligned_bytes(capability, bytes).fill(std::uint8_t{0xEE}));
@@ -128,8 +127,8 @@ void take_zeroed_after_a_write(TestRunnerCtx const& test) noexcept {
 // of the block reads zero, also after an owner wrote the storage.
 template <std::size_t Align = 1>
 void test_zeroed_doors_take_each_alignment(TestRunnerCtx const& test) {
-    take_zeroed_after_a_write<Align, Align>(test);
-    take_zeroed_after_a_write<3 * Align, Align>(test);
+    take_zeroed_after_a_write(test, alloc::BlockBytes<Align>::template constant<Align>());
+    take_zeroed_after_a_write(test, alloc::BlockBytes<Align>::template constant<3 * Align>());
     if constexpr (Align < alloc::kMostBlockAlignment) test_zeroed_doors_take_each_alignment<2 * Align>(test);
 }
 
