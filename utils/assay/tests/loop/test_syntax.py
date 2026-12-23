@@ -465,6 +465,40 @@ def change_cases(expect: testing.Expect) -> None:
             expect(f"build_directory refuses the preset {preset}", text in problem)
 
 
+def part_cases(expect: testing.Expect) -> None:
+    """Hold part_files() on a planted test program with two parts, and on a program with one file."""
+    from assay.core import git
+
+    files = {
+        "test/test_whole.cpp": b'#include "part_first.cpp"\n#include "part_second.cpp"\n',
+        "test/part_first.cpp": b'#include "rig.h"\n#include <planted/Outer.h>\n',
+        "test/part_second.cpp": b"int second() { return outer(); }\n",
+        "test/rig.h": b"int rig();\n",
+        "test/test_alone.cpp": b"#include <planted/Other.h>\n",
+        "include/planted/Outer.h": b"#include <planted/Inner.h>\n",
+        "include/planted/Inner.h": b"int outer();\n",
+        "include/planted/Other.h": b"int other();\n",
+    }
+    inputs = frozenset(files) - {"test/test_alone.cpp", "include/planted/Other.h"}
+    with git.scratch_repository(files) as root:
+        git.commit_all(root, "The base of the change")
+        expect(
+            "part_inputs gives the source, its parts and each file that a part reads",
+            syntax.part_inputs(root) == inputs,
+        )
+        expect("a tree with no change needs no parse build", not syntax.needs_parse_builds(root))
+        for path in ("test/test_alone.cpp", "include/planted/Other.h"):
+            (root / path).write_bytes(files[path] + b"int more();\n")
+        expect("a change of a file that no part reads needs no parse build", not syntax.needs_parse_builds(root))
+        for path in ("include/planted/Inner.h", "test/part_second.cpp", "test/test_whole.cpp"):
+            (root / path).write_bytes(files[path] + b"int more();\n")
+            expect(
+                f"a change of {path} needs the parse builds",
+                syntax.part_files(root) == {path} and syntax.needs_parse_builds(root),
+            )
+            (root / path).write_bytes(files[path])
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and write one line for each."""
     return testing.run(
@@ -482,5 +516,6 @@ def main(argv: list[str]) -> int:
             jobserver_cases,
             macro_cases,
             change_cases,
+            part_cases,
         ),
     )

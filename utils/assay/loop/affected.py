@@ -1825,16 +1825,16 @@ def build(build_dir: Path, jobs: int) -> int:
         raise RunnerError(f"the lock of the build directory {build_dir} fails: {error}") from None
 
 
-def has_arm(source_root: Path) -> bool:
-    """Tell if the change of the tree holds an arm (the change of an arm of assay.loop.syntax).
+def needs_parse_builds(source_root: Path) -> bool:
+    """Tell if the change of the tree makes the parse builds necessary (the change of an arm of assay.loop.syntax).
 
-    A change that the script cannot read holds no arm for this choice, because the choice selects only one line of
-    advice (the parse builds).
+    A change that the script cannot read makes no parse build necessary for this choice, because the choice selects
+    only one line of advice (the parse builds).
     """
     from assay.loop import syntax
 
     try:
-        return bool(syntax.arm_files(source_root))
+        return syntax.needs_parse_builds(source_root)
     except syntax.ParseError as problem:
         check_report.write_line(f"loop test: {problem}")
         return False
@@ -1861,11 +1861,11 @@ def parse_configured(source_root: Path, jobs: int) -> int:
             check_report.write_line(f"loop test: {problem}")
             continue
         if not build_config.is_parse_build(parse_build):
-            advised = has_arm(source_root) if advised is None else advised
+            advised = needs_parse_builds(source_root) if advised is None else advised
             if advised:
                 check_report.write_line(
-                    f"loop test: the change holds an arm, and the parse build {parse_build} is not configured.  "
-                    f"Configure it with `cmake --preset {preset}`"
+                    f"loop test: the change holds an arm or a part, and the parse build {parse_build} is not "
+                    f"configured.  Configure it with `cmake --preset {preset}`"
                 )
             continue
         check_report.write_line(f"loop test: the script parses the parse build {parse_build}")

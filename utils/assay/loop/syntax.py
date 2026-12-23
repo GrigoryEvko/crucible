@@ -128,6 +128,16 @@ Change of an arm
     build_directory() gives the build directory of a preset from the presets
     files of a tree.
 
+Change of a part
+    A test program can compile several files as one unit.  One source of
+    test/ then includes the other files by name, and each of those files is
+    a part.  In the unit, a part can use a header that only an earlier part
+    includes.  The parse builds hold each part as a unit of its own, so a
+    missing include is an error there.  A header can also lose an include
+    that only a later part needs.  So a change of a part, of a file that a
+    part reads, or of the source that includes the parts makes each parse
+    build necessary, as a change of an arm does (part_files()).
+
 Exit status: 0 when each unit parses, 1 when a unit does not parse or a step
 fails, 2 on a usage error.  `guard selftest tests.loop.test_syntax` does a test
 of the module.
@@ -136,6 +146,8 @@ of the module.
 import contextlib
 import fcntl
 import os
+import posixpath
+import re
 import shutil
 import tempfile
 import time
@@ -181,8 +193,11 @@ SHOWN_ERROR_LINES = 12
 JOBS = proc.DEFAULT_JOBS
 # The lock of the runs and the checks of one parse build, below the build directory (the run).
 LOCK_FILE = Path("quarantine") / "syntax.lock"
-# The presets of the parse builds, which a change of an arm makes necessary (the change of an arm).
+# The presets of the parse builds, which a change of an arm or of a part makes necessary (the change of an arm).
 PARSE_PRESETS = ("syntax-x86-64", "syntax-aarch64")
+# The include of a part in a source of test/, and each include of a file (the change of a part).
+PART_INCLUDE = re.compile(rb'^#include "([^"/\n]+\.cpp)"', re.MULTILINE)
+INCLUDE_LINE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)', re.MULTILINE)
 # The architectures of the macros __NAME__ and __NAME that the compiler gives (is_arm_macro()).
 ARCHITECTURES = frozenset(
     {
@@ -757,6 +772,66 @@ def arm_files(root: Path) -> dict[str, frozenset[str]]:
     return {path: frozenset(macros) for path, macros in sorted(found.items())}
 
 
+def part_inputs(root: Path) -> frozenset[str]:
+    """Return the files whose change is a change of a part (the change of a part).
+
+    These are each part, each file that a part reads, and each source that includes a part.  A name in an include can
+    be the path from include/ or, in quotes, the path from the directory of the file.  A name that is no file of the
+    tree gives nothing.  Complexity: one read of each source of test/ and of each file found.
+
+    Raises:
+        ParseError: If a file cannot be read
+    """
+    found: set[str] = set()
+    waiting: list[str] = []
+    try:
+        for source in sorted((root / "test").glob("*.cpp")):
+            parts = [f"test/{name.decode()}" for name in PART_INCLUDE.findall(source.read_bytes())]
+            if parts:
+                found.add(f"test/{source.name}")
+                waiting += parts
+        while waiting:
+            path = posixpath.normpath(waiting.pop())
+            if path in found or not (root / path).is_file():
+                continue
+            found.add(path)
+            for quoted, angled in INCLUDE_LINE.findall((root / path).read_bytes()):
+                name = (quoted or angled).decode()
+                waiting.append(f"include/{name}")
+                if quoted:
+                    waiting.append(posixpath.join(posixpath.dirname(path), name))
+    except OSError as problem:
+        raise ParseError(f"the parts of the test programs of {root} cannot be read: {problem}") from None
+    return frozenset(found)
+
+
+def part_files(root: Path) -> frozenset[str]:
+    """Return each changed file of a tree that part_inputs() holds (the change of a part).
+
+    A tree with no base of a change gives no file.  Complexity: one diff and one call of part_inputs().
+
+    Raises:
+        ParseError: If git cannot read the change, or a file cannot be read
+    """
+    from assay.core import git
+
+    try:
+        base = git.change_base(root)
+        changed = () if base is None else git.changed_files(root, base)
+    except git.GitError as problem:
+        raise ParseError(f"the change of {root} cannot be read: {problem}") from None
+    return part_inputs(root).intersection(changed) if changed else frozenset()
+
+
+def needs_parse_builds(root: Path) -> bool:
+    """Tell if the change of a tree makes the parse builds necessary: a change of an arm or a change of a part.
+
+    Raises:
+        ParseError: If the change cannot be read
+    """
+    return bool(arm_files(root)) or bool(part_files(root))
+
+
 def build_directory(root: Path, preset: str) -> Path:
     """Return the build directory of a configure preset of the presets files of a tree (the change of an arm).
 
@@ -797,7 +872,7 @@ def main(argv: list[str]) -> int:
         parser.error("give BUILD_DIR or --changed, and not the two")
     if options.changed:
         try:
-            needed = PARSE_PRESETS if arm_files(options.root.resolve()) else ()
+            needed = PARSE_PRESETS if needs_parse_builds(options.root.resolve()) else ()
         except ParseError as problem:
             check_report.write_line(f"loop syntax: {problem}", is_error=True)
             return 1
