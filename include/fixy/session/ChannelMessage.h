@@ -18,6 +18,11 @@
 //   ends the process for a kind whose value has another type.  The session steps prove the
 //   type at compile time, so that test never fails in a session.
 //
+// Empty kind
+//   The number after the last kind is the niche of an Option of a message.  So a receive gives
+//   an Option<ChannelMessage> of 16 bytes for a value of one word, and the x86-64 System V ABI
+//   gives it back in two registers.  Without the niche the message passes through memory.
+//
 // Value
 //   When each value of the direction has one type, the message holds a value of that type.
 //   Its copy into a cell then goes part by part (foundation/core/FreshCopy.h).  For more than
@@ -33,6 +38,7 @@
 
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Compare.h>
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/Equatable.h>
@@ -178,6 +184,16 @@ class ChannelMessage final {
 
 public:
     constexpr ChannelMessage() noexcept = default;
+
+    // The niche of an Option of a message (the empty kind).
+    [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage
+    niche_empty(::foundation::core::niche_key<ChannelMessage> const& /*key*/) noexcept {
+        return ChannelMessage{std::uint64_t{sizeof...(Kinds)}};
+    }
+    [[nodiscard, gnu::always_inline]] constexpr bool
+    is_niche_empty(::foundation::core::niche_key<ChannelMessage> const& /*key*/) const noexcept {
+        return kind_ == sizeof...(Kinds);
+    }
 
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_word(LabelWord word) noexcept {
         return ChannelMessage{kind_of_word_<kinds_with_(std::meta::info{}, true)>(word)};

@@ -41,6 +41,13 @@ static_assert(sizeof(sent_message_t<Questions>) == 16 && sizeof(Judgment) == 24)
 static_assert(::foundation::core::RingCellValue<sent_message_t<Questions>>
               && ::foundation::core::RingCellValue<Judgment>);
 
+// An Option of a message has the size of the message, and its copy is a copy of its bytes.  So
+// the ABI gives back an Option of a message of two words in two registers.
+template <typename Message>
+concept TravelsAlone = sizeof(::foundation::core::Option<Message>) == sizeof(Message)
+                    && std::is_trivially_copyable_v<::foundation::core::Option<Message>>;
+static_assert(TravelsAlone<sent_message_t<Questions>> && TravelsAlone<Judgment>);
+
 // A message gives back its word and its value.
 [[nodiscard]] consteval bool gives_back_what_it_took() {
     using Question = sent_message_t<Questions>;
