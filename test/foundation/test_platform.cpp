@@ -10,7 +10,7 @@
 
 namespace {
 
-CRUCIBLE_CONST int doubled(int const value) noexcept { return value * 2; }
+CRUCIBLE_PURE int doubled(int const value) noexcept { return value * 2; }
 
 }  // namespace
 

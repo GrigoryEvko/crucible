@@ -121,21 +121,21 @@ inline constexpr std::size_t xxh_stripe_bytes = 32;
     return ::fixy::bit_cast<std::uint32_t>(image);
 }
 
-[[nodiscard, gnu::const]] CRUCIBLE_HOT std::uint64_t round64(std::uint64_t acc, std::uint64_t lane) noexcept {
+[[nodiscard, gnu::pure]] CRUCIBLE_HOT std::uint64_t round64(std::uint64_t acc, std::uint64_t lane) noexcept {
     acc += lane * xxh_prime64_2;
     acc = ::fixy::rotl(acc, 31);
     acc *= xxh_prime64_1;
     return acc;
 }
 
-[[nodiscard, gnu::const]] CRUCIBLE_HOT std::uint64_t merge_round64(std::uint64_t acc, std::uint64_t lane) noexcept {
+[[nodiscard, gnu::pure]] CRUCIBLE_HOT std::uint64_t merge_round64(std::uint64_t acc, std::uint64_t lane) noexcept {
     acc ^= round64(0, lane);
     acc *= xxh_prime64_1;
     acc += xxh_prime64_4;
     return acc;
 }
 
-[[nodiscard, gnu::const]] CRUCIBLE_HOT std::uint64_t avalanche64(std::uint64_t hash) noexcept {
+[[nodiscard, gnu::pure]] CRUCIBLE_HOT std::uint64_t avalanche64(std::uint64_t hash) noexcept {
     hash ^= hash >> 33;
     hash *= xxh_prime64_2;
     hash ^= hash >> 29;

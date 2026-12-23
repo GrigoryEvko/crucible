@@ -55,7 +55,7 @@ enum class ReductionDeterminism : std::uint8_t {
 // different bits on different vendors and generations.  The tier holds
 // only for exact fragments, and the spec does not record the fragment
 // kind.  Thus this header does not count BITEXACT_TC as bit-exact.
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool is_bitexact(ReductionDeterminism d) noexcept {
     return d == ReductionDeterminism::BITEXACT_STRICT;
 }
@@ -66,7 +66,7 @@ constexpr bool is_bitexact(ReductionDeterminism d) noexcept {
 inline constexpr std::uint64_t kCanonicalQNaN64 = 0x7FF8000000000000ULL;
 inline constexpr std::uint32_t kCanonicalQNaN32 = 0x7FC00000U;
 
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr std::uint64_t canonicalize(double x) noexcept {
     // IEEE 754 leaves a NaN's payload unspecified, so the same arithmetic
     // chain yields different NaN bit patterns on different silicon. Every
@@ -88,7 +88,7 @@ constexpr std::uint64_t canonicalize(double x) noexcept {
     return bits;
 }
 
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr std::uint32_t canonicalize(float x) noexcept {
     if (::foundation::core::fp::is_nan(x)) {
         return kCanonicalQNaN32;
@@ -118,7 +118,7 @@ struct CanonicalizeRecipeSpec {
 };
 
 template <CanonicalizeRecipeSpec Spec>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr std::uint64_t canonicalize_for(double x) noexcept {
     static_assert(is_bitexact(Spec.determinism), "fixy::fp::canonicalize_for<Spec> requires "
                                                  "ReductionDeterminism::BITEXACT_STRICT. Under a different "
@@ -134,7 +134,7 @@ constexpr std::uint64_t canonicalize_for(double x) noexcept {
 }
 
 template <CanonicalizeRecipeSpec Spec>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr std::uint32_t canonicalize_for(float x) noexcept {
     static_assert(is_bitexact(Spec.determinism), "fixy::fp::canonicalize_for<Spec> requires "
                                                  "ReductionDeterminism::BITEXACT_STRICT for the float "

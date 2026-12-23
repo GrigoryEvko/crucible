@@ -1088,13 +1088,13 @@ template <typename V>
 }
 
 template <typename V>
-[[nodiscard, gnu::const]] constexpr V iota_v() noexcept {
+[[nodiscard, gnu::pure]] constexpr V iota_v() noexcept {
     using ElementType = typename V::value_type;
     return V([](auto lane) noexcept -> ElementType { return static_cast<ElementType>(decltype(lane)::value); });
 }
 
 template <typename V>
-[[nodiscard, gnu::const]] CRUCIBLE_INLINE typename V::mask_type prefix_mask(int count) noexcept {
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE typename V::mask_type prefix_mask(int count) noexcept {
     using ElementType = typename V::value_type;
     return iota_v<V>() < V(static_cast<ElementType>(count));
 }

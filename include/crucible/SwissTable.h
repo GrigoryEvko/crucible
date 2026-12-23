@@ -88,7 +88,7 @@ static constexpr uint64_t kGroupMaskCeiling = group_mask_ceiling(group_width());
 // a constant and then reports the contract condition as non-constant. The
 // boundary static_asserts in the check file of this header carry the same
 // obligation.
-[[nodiscard, gnu::const]] constexpr int8_t h2_tag(uint64_t hash) noexcept { return static_cast<int8_t>(hash >> 57); }
+[[nodiscard, gnu::pure]] constexpr int8_t h2_tag(uint64_t hash) noexcept { return static_cast<int8_t>(hash >> 57); }
 
 inline namespace CRUCIBLE_SIMD_TARGET {
 

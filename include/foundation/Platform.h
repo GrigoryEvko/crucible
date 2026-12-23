@@ -192,10 +192,12 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 #define CRUCIBLE_FLATTEN [[gnu::flatten]]
 #define CRUCIBLE_NOINLINE [[gnu::noinline]]
 
-// const is the stronger of the two. A pure function may read memory. A const
-// function must derive its result from its arguments alone.
+// A pure function writes nothing, and it can read memory.  The base has no macro
+// for the attribute const, which states that a function reads no memory.  A
+// class can hold a reference, so a signature does not show a read, and GCC can
+// drop the stores that such a read needs.  GCC finds a function that reads no
+// memory by itself, from its body.
 #define CRUCIBLE_PURE [[gnu::pure, nodiscard]]
-#define CRUCIBLE_CONST [[gnu::const, nodiscard]]
 
 #define CRUCIBLE_NONNULL [[gnu::nonnull]]
 #define CRUCIBLE_RETURNS_NONNULL [[gnu::returns_nonnull]]

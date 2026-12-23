@@ -1194,7 +1194,7 @@ template <class View>
 // re-checking at every layer.
 using ValidMetaAppendCount = ::fixy::Refined<::fixy::bounded_above<kMetaLogCapacity>, uint32_t>;
 
-[[nodiscard, gnu::const]] inline constexpr uint32_t make_meta_append_count(ValidMetaAppendCount raw) noexcept {
+[[nodiscard, gnu::pure]] inline constexpr uint32_t make_meta_append_count(ValidMetaAppendCount raw) noexcept {
     return raw.value();
 }
 

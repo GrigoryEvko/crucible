@@ -14,7 +14,7 @@ namespace foundation::decide {
 // True iff the mathematical sum of a and b is representable in T. For signed T
 // both extremes count as overflow.
 template <std::integral T>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool no_overflow_sum(T a, T b) noexcept {
     T r{};
     return !__builtin_add_overflow(a, b, &r);
@@ -23,7 +23,7 @@ constexpr bool no_overflow_sum(T a, T b) noexcept {
 // True iff x has exactly one set bit and x <= bound. Zero and, for signed T,
 // negatives are rejected. A bound below 1 admits nothing.
 template <std::integral T>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool is_power_of_two_le(T x, T bound) noexcept {
     if (x <= T{0}) {
         return false;
@@ -105,7 +105,7 @@ constexpr bool intervals_pairwise_disjoint(Run const& intervals) noexcept {
 // ordering breaks this predicate for that enum.
 template <typename TierTag>
     requires std::is_enum_v<TierTag>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool tier_replaces(TierTag candidate, TierTag required) noexcept {
     using U = std::underlying_type_t<TierTag>;
     return static_cast<U>(candidate) >= static_cast<U>(required);
@@ -117,7 +117,7 @@ constexpr bool tier_replaces(TierTag candidate, TierTag required) noexcept {
 // Both arguments are evaluated before the call. For a guarded dereference of
 // the shape `p != nullptr` implies `p->field == x`, use the short-circuiting
 // `||` operator instead, because the consequent here dereferences a null p.
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool implies(bool antecedent, bool consequent) noexcept {
     return !antecedent || consequent;
 }
@@ -126,7 +126,7 @@ constexpr bool implies(bool antecedent, bool consequent) noexcept {
 // `lo > hi` is permitted and admits nothing. A half-open caller passes `hi - 1`
 // so the adjustment stays visible at the call site.
 template <std::integral T>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool in_range(T x, T lo, T hi) noexcept {
     return lo <= x && x <= hi;
 }
@@ -134,7 +134,7 @@ constexpr bool in_range(T x, T lo, T hi) noexcept {
 // True iff x is strictly greater than zero. Zero fails, and for signed T every
 // negative fails.
 template <std::integral T>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool positive(T x) noexcept {
     return x > T{0};
 }
@@ -142,7 +142,7 @@ constexpr bool positive(T x) noexcept {
 // True iff x is greater than or equal to zero. Zero passes, and for signed T
 // every negative fails. For unsigned T the predicate is a tautology.
 template <std::integral T>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool non_negative(T x) noexcept {
     return T{0} <= x;
 }
@@ -151,7 +151,7 @@ constexpr bool non_negative(T x) noexcept {
 // zero, in which case the pointer is never read and may be null, or the pointer
 // is non-null and the count elements behind it are addressable.
 template <std::integral C>
-[[nodiscard, gnu::const]]
+[[nodiscard, gnu::pure]]
 constexpr bool valid_span(C count, const void* ptr) noexcept {
     return count == C{0} || ptr != nullptr;
 }

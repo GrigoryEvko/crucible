@@ -32,7 +32,7 @@ enum class RecipeError : uint8_t {
 // Each tier here is the strongest one that dtype's 1-ULP error budget can
 // sustain. A coarser budget must never be mapped into a per-dtype 1-ULP class,
 // because that is exactly what the admission gate downstream exists to reject.
-[[nodiscard, gnu::const]] constexpr ::fixy::Tolerance tolerance_for_dtype(ScalarType dtype) noexcept {
+[[nodiscard, gnu::pure]] constexpr ::fixy::Tolerance tolerance_for_dtype(ScalarType dtype) noexcept {
     switch (dtype) {
         case ScalarType::Double:
             return ::fixy::Tolerance::ULP_FP64;
@@ -207,7 +207,7 @@ public:
     auto entries(Ctx const&) const&& = delete("a temporary registry releases its entries at the end of the statement. "
                                               "Use a registry that has a name");
 
-    [[nodiscard, gnu::const]] static constexpr std::size_t size() noexcept { return STARTER_COUNT; }
+    [[nodiscard, gnu::pure]] static constexpr std::size_t size() noexcept { return STARTER_COUNT; }
 
     // Lookups that also carry the tolerance tier in the return type, so a
     // consumer pinned to a tier cannot be handed a recipe that fails it.

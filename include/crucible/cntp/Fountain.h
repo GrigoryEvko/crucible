@@ -157,8 +157,7 @@ template <std::size_t SourceSymbols>
     }
 }
 
-[[nodiscard, gnu::const]] constexpr std::uint64_t repair_offset(std::uint32_t encoding_id,
-                                                                std::uint32_t lane) noexcept {
+[[nodiscard, gnu::pure]] constexpr std::uint64_t repair_offset(std::uint32_t encoding_id, std::uint32_t lane) noexcept {
     return (static_cast<std::uint64_t>(encoding_id) << 32U) | static_cast<std::uint64_t>(lane);
 }
 

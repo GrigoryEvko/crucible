@@ -534,7 +534,7 @@ struct[[= ::fixy::family_base{}]] TraceNode {
 // takes this witness instead.
 using ValidMerkleRoot = ::fixy::Refined<::fixy::non_zero, MerkleHash>;
 
-[[nodiscard, gnu::const]] inline constexpr MerkleHash make_merkle_root(ValidMerkleRoot raw) noexcept {
+[[nodiscard, gnu::pure]] inline constexpr MerkleHash make_merkle_root(ValidMerkleRoot raw) noexcept {
     return raw.value();
 }
 
@@ -545,7 +545,7 @@ using ValidMerkleRoot = ::fixy::Refined<::fixy::non_zero, MerkleHash>;
 // parent merkle hash is a no-op that hides the missing body.
 using ValidContentHash = ::fixy::Refined<::fixy::non_zero, ContentHash>;
 
-[[nodiscard, gnu::const]] inline constexpr ContentHash make_content_hash(ValidContentHash raw) noexcept {
+[[nodiscard, gnu::pure]] inline constexpr ContentHash make_content_hash(ValidContentHash raw) noexcept {
     return raw.value();
 }
 

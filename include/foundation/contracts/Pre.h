@@ -38,10 +38,9 @@
 // The configure step rejects a target or a source file that has the
 // define without the flag, or the flag without the define.
 //
-// A function with the attribute [[gnu::const]] or [[gnu::pure]] can use
-// these macros only where the optimizer is permitted to remove the
-// check.  The runtime arm calls the violation handler, and that call has
-// side effects.
+// A function with the attribute [[gnu::pure]] can use these macros only
+// where the optimizer is permitted to remove the check.  The runtime arm
+// calls the violation handler, and that call has side effects.
 //
 // Each translation unit that instantiates a template with one of these
 // macros references the violation handler, as a language contract clause

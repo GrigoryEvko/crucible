@@ -19,7 +19,7 @@ enum class WatchdogVerdict : uint8_t {
     Downgrade = 2,  // the budget is exceeded; a weaker class is advised
 };
 
-[[nodiscard, gnu::const]] constexpr ::fixy::TextView watchdog_verdict_name(WatchdogVerdict v) noexcept {
+[[nodiscard, gnu::pure]] constexpr ::fixy::TextView watchdog_verdict_name(WatchdogVerdict v) noexcept {
     switch (v) {
         case WatchdogVerdict::InsufficientData:
             return "InsufficientData";

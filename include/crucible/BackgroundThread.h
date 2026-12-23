@@ -2572,7 +2572,7 @@ public:
     // The bucket of a key is the low half of the fold of the hash of its
     // address key and its generation.  The address changes from run to run,
     // so the map gives no order.
-    [[nodiscard, gnu::const]] static uint32_t hash_ptr(PtrMapKey key) noexcept {
+    [[nodiscard, gnu::pure]] static uint32_t hash_ptr(PtrMapKey key) noexcept {
         return static_cast<uint32_t>(::foundation::reflect::combine_ids(key.address.hash(), key.generation.raw()));
     }
 

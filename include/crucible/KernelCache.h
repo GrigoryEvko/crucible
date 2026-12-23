@@ -443,7 +443,7 @@ public:
     }
 
 private:
-    [[nodiscard, gnu::const]] static constexpr SlotState classify_(uint64_t hash_bits, bool is_published) noexcept {
+    [[nodiscard, gnu::pure]] static constexpr SlotState classify_(uint64_t hash_bits, bool is_published) noexcept {
         if (hash_bits == 0) return SlotState::Empty;
         if (!is_published) return SlotState::Claimed;
         return SlotState::Published;

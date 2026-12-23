@@ -34,7 +34,7 @@ struct PhiloxBatch8 {
     ::foundation::simd::u32x8 r3;
 };
 
-[[nodiscard, gnu::const]] CRUCIBLE_INLINE PhiloxBatch8
+[[nodiscard, gnu::pure]] CRUCIBLE_INLINE PhiloxBatch8
 philox_batch8(::foundation::simd::u32x8 ctr0, ::foundation::simd::u32x8 ctr1, ::foundation::simd::u32x8 ctr2,
               ::foundation::simd::u32x8 ctr3, ::foundation::simd::u32x8 key0, ::foundation::simd::u32x8 key1) noexcept {
     using ::foundation::simd::u32x8;

@@ -280,7 +280,7 @@ template <::foundation::effects::IsCtx Ctx>
 // time-shared class is the floor: below it there is nothing weaker.
 // The idle class is not a weaker real-time class but a different
 // thing, so it is left alone.
-[[nodiscard, gnu::const]] inline SchedClass demote_one_step(SchedClass c) noexcept {
+[[nodiscard, gnu::pure]] inline SchedClass demote_one_step(SchedClass c) noexcept {
     switch (c) {
         case SchedClass::Deadline:
             return SchedClass::Fifo;

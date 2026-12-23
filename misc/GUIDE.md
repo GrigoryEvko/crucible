@@ -1348,7 +1348,6 @@ Sections 1.8 and 3.10 of `CMakeLists.txt` turn on `-Wsuggest-override`, `-Wsugge
 
 // ── Purity (optimizer can CSE / move) ─────────────
 #define CRUCIBLE_PURE         [[gnu::pure, nodiscard]]    // depends on args + memory
-#define CRUCIBLE_CONST        [[gnu::const, nodiscard]]   // depends on args only
 
 // ── Pointer contracts ─────────────────────────────
 #define CRUCIBLE_NONNULL              [[gnu::nonnull]]

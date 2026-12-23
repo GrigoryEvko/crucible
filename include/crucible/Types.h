@@ -82,7 +82,7 @@ enum class ScalarType : int8_t {
 // from an enumerator, enum_from or decode, so size arithmetic where the type
 // is known needs no guard against dividing by zero.  A caller that accepts
 // the undefined type handles the zero itself.
-CRUCIBLE_CONST constexpr ElementBytes element_size(ScalarType const t) noexcept {
+CRUCIBLE_PURE constexpr ElementBytes element_size(ScalarType const t) noexcept {
     ElementBytes const result = [t]() noexcept -> ElementBytes {
         switch (t) {
             case ScalarType::Bool:

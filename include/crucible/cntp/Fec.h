@@ -75,13 +75,13 @@ struct GfTables {
 
 // The index of a byte in a table of 256 entries.  Each byte is below 256, so
 // the optimizer removes the check.
-[[nodiscard, gnu::const]] constexpr ::fixy::Index<256> byte_index(std::uint8_t value) noexcept {
+[[nodiscard, gnu::pure]] constexpr ::fixy::Index<256> byte_index(std::uint8_t value) noexcept {
     return ::fixy::Index<256>::check(value).expect("a byte is below 256");
 }
 
 // The index of a power in the table exp, which holds 510 powers and two
 // zeros.
-[[nodiscard, gnu::const]] constexpr ::fixy::Index<512> power_index(std::size_t power) noexcept {
+[[nodiscard, gnu::pure]] constexpr ::fixy::Index<512> power_index(std::size_t power) noexcept {
     return ::fixy::Index<512>::check(power).expect("a sum of two logarithms is below 510");
 }
 
@@ -143,18 +143,18 @@ template <class Field = void>
 inline constexpr GfTables gf = make_gf_tables<Field>();
 
 template <class Field = void>
-[[nodiscard, gnu::const]] constexpr std::uint8_t mul(std::uint8_t a, std::uint8_t b) noexcept {
+[[nodiscard, gnu::pure]] constexpr std::uint8_t mul(std::uint8_t a, std::uint8_t b) noexcept {
     return gf<Field>.mul.at(byte_index(a)).at(byte_index(b));
 }
 
 template <class Field = void>
-[[nodiscard, gnu::const]] constexpr std::uint8_t inv(std::uint8_t a) noexcept {
+[[nodiscard, gnu::pure]] constexpr std::uint8_t inv(std::uint8_t a) noexcept {
     return gf<Field>.inv.at(byte_index(a));
 }
 
 // The byte whose bits are the exclusive or of the bits of a byte and of a
 // value.
-[[nodiscard, gnu::const]] constexpr std::byte xor_byte(std::byte lhs, std::uint8_t rhs) noexcept {
+[[nodiscard, gnu::pure]] constexpr std::byte xor_byte(std::byte lhs, std::uint8_t rhs) noexcept {
     return static_cast<std::byte>(static_cast<std::uint8_t>(lhs) ^ rhs);
 }
 

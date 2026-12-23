@@ -125,7 +125,7 @@ namespace detail_recipe {
 // and overwrites every other field in the packed word. Reinterpreting the one
 // byte first keeps the value at 0xFF.
 template <typename E>
-[[nodiscard, gnu::const]] constexpr uint8_t enum_byte(E e) noexcept {
+[[nodiscard, gnu::pure]] constexpr uint8_t enum_byte(E e) noexcept {
     static_assert(sizeof(E) == 1, "enum_byte expects a one-byte scoped enum; a wider enum field needs a wider "
                                   "hash fold");
     return ::fixy::bit_cast<uint8_t>(e);
@@ -321,17 +321,17 @@ inline constexpr FoldableNumericsHash kDefaultNumerics = compute_numerics_hash(N
 // Only BITEXACT_STRICT promises the same bytes on each vendor.  BITEXACT_TC
 // holds only for exact fragments, and a recipe does not record the fragment
 // kind.  Thus a BITEXACT_TC recipe is not bit-exact here.
-[[nodiscard, gnu::const]] constexpr bool is_bitexact(ReductionDeterminism d) noexcept {
+[[nodiscard, gnu::pure]] constexpr bool is_bitexact(ReductionDeterminism d) noexcept {
     return d == ReductionDeterminism::BITEXACT_STRICT;
 }
 
-[[nodiscard, gnu::const]] constexpr bool permits_tensor_cores(ReductionDeterminism d) noexcept {
+[[nodiscard, gnu::pure]] constexpr bool permits_tensor_cores(ReductionDeterminism d) noexcept {
     // Only the strictest tier bans them outright. BITEXACT_TC still permits
     // them, but constrains the fragment length and the outer reduction order.
     return d != ReductionDeterminism::BITEXACT_STRICT;
 }
 
-[[nodiscard, gnu::const]] constexpr bool allows_block_scaled_formats(ReductionDeterminism d) noexcept {
+[[nodiscard, gnu::pure]] constexpr bool allows_block_scaled_formats(ReductionDeterminism d) noexcept {
     // Vendors apply a block scale at different points, and the divergence
     // that causes is larger than a bit-exact tier admits. ORDERED is the
     // strongest tier a per-block scale policy can reach.

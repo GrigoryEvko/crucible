@@ -845,7 +845,7 @@ using CipherOpenResult = ::fixy::Result<Cipher, Cipher::OpenError>;
 // because either alone can be bypassed.
 using ValidCipherHead = ::fixy::Refined<::fixy::non_zero, ContentHash>;
 
-[[nodiscard, gnu::const]] inline constexpr ContentHash make_cipher_head(ValidCipherHead raw) noexcept {
+[[nodiscard, gnu::pure]] inline constexpr ContentHash make_cipher_head(ValidCipherHead raw) noexcept {
     return raw.value();
 }
 
