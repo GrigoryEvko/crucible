@@ -466,12 +466,17 @@ class RegionRefDoor final : ::foundation::NoObject<RegionRefDoor> {
 
     // The element at position of the count elements from first, as an Option
     // of a Ref of the brand, or no value at or past the count.  first is not
-    // null when count is above zero.
+    // null when count is above zero: the caller is a View, and each door of a
+    // View proves that.  So the assumption states the fact, and the full Option
+    // takes no test of the null pointer.  A ViewMut that gave its run up holds
+    // a null pointer beside a fixed extent, so it does not call this door.
     template <::foundation::brand::IsBrand Brand, class T>
-    [[nodiscard]] static constexpr auto element_at_(T* first, std::size_t count, std::size_t position) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr auto element_at_(T* first, std::size_t count,
+                                                                    std::size_t position) noexcept {
         if (position >= count) [[unlikely]] {
             return Option<Ref<T, Brand>>{none};
         }
+        [[assume(first != nullptr)]];
         return Option<Ref<T, Brand>>::some(detail::RefDoor::lend<Brand>(first[position]));
     }
 
@@ -1703,11 +1708,17 @@ public:
     // frame (FrameResult of Choice.h).  Each frame has a brand of its own, so
     // each frame makes a ViewMut class of its own.  The member is a template,
     // so that class names no Option type and checks no constraint of one until
-    // a body reads an element.  The pack refuses each explicit argument.
+    // a body reads an element.  The pack refuses each explicit argument.  The
+    // door states no fact about the address: a ViewMut of a fixed extent that
+    // gave its run up holds a null pointer (read_first_).
     template <class... Refused>
         requires(sizeof...(Refused) == 0)
     [[nodiscard]] constexpr auto get(std::size_t position) const& noexcept {
-        return RegionRefDoor::element_at_<Brand>(static_cast<T const*>(read_first_()), size(), position);
+        if (position >= size()) [[unlikely]] {
+            return Option<Ref<T const, Brand>>{none};
+        }
+        T const* const first = read_first_();
+        return Option<Ref<T const, Brand>>::some(RegionRefDoor::lend_<Brand>(first[position]));
     }
 
     // The element at position, as an Option<RefMut<T, Brand>> with the brand
