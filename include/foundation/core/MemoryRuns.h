@@ -297,6 +297,15 @@ template <std::size_t Most, RunRelation Relation, core::detail::ByteCopyElement 
 }
 
 // Writes value into count elements of one byte.
+//
+// The fill past the caches is for a run that no cache holds, such as a large
+// block that a program used before and that a zeroed mint fills again.  It is
+// slower than the fill through the caches when a cache holds the run, and most
+// of all when a core then reads the run.  For a run that no cache holds, a read
+// right after the fill takes its gain away: at 256 KiB the two fills are level,
+// and a longer run keeps a small gain.  The entry cannot see where the run is,
+// so the caller states it with Store.  A fresh page of the kernel holds zeros,
+// so it takes no fill.
 template <StoreClass Store = StoreClass::by_start_fact, ByteRunElement T>
 [[gnu::always_inline]] constexpr void fill_run(T* to, T value, std::size_t count) noexcept {
     if consteval {
