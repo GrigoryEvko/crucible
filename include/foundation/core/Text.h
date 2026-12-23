@@ -104,9 +104,18 @@ void text_literal_holds_a_zero_byte_before_its_end() noexcept;
 // the text there.  The consteval constructor of a TextView, of a CText, of a
 // FixedText and of a StaticText calls it.  Complexity: linear in the length,
 // at compile time only.
+//
+// The compiler folds __builtin_strlen of a string literal and of a named
+// array in one step, and each step of the loop costs about 12 k instructions.
+// It does not fold the builtin for a member of an object or for an array that
+// the evaluation itself writes, so the loop reads such an array.
 template <std::size_t Length>
 consteval void check_text_literal_(char const (&literal)[Length]) noexcept {
     if (literal[Length - 1] != '\0') text_literal_has_no_terminating_zero();
+    if (__builtin_constant_p(__builtin_strlen(literal))) {
+        if (__builtin_strlen(literal) != Length - 1) text_literal_holds_a_zero_byte_before_its_end();
+        return;
+    }
     for (std::size_t index = 0; index + 1 < Length; ++index) {
         if (literal[index] == '\0') text_literal_holds_a_zero_byte_before_its_end();
     }

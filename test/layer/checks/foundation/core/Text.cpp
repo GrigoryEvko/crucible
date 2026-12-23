@@ -243,6 +243,11 @@ static_assert(identifier_text(^^Carrier) == TextView{"Carrier"});
 static_assert(identifier_text(^^Carrier<int>::payload_field) == TextView{"payload_field"});
 static_assert(ends_with_zero(identifier_text(^^Lane)) && ends_with_zero(identifier_text(^^Lane::Alias)));
 
+// The check of a literal reads a string literal in one step, and the array of a
+// braced list in a loop.  Both give the same text.
+static_assert(TextView{{'a', 'b', 'c', '\0'}} == TextView{"abc"});
+static_assert(TextView{{'\0'}}.size() == 0);
+
 }  // namespace detail::text_checks
 
 }  // namespace foundation::core

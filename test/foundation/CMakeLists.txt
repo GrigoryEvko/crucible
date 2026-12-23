@@ -3013,6 +3013,9 @@ foundation_neg_compile_test(neg_core_fatal_runtime_text
 foundation_neg_compile_test(neg_core_text_view_no_terminating_zero
   "in .constexpr. expansion of .*foundation::core::TextView::TextView<3>\\(letters\\)."
   "call to non-.constexpr. function .void foundation::core::detail::text_literal_has_no_terminating_zero\\(\\).")
+foundation_neg_compile_test(neg_core_text_view_list_with_a_zero_before_its_end
+  "in .constexpr. expansion of .*foundation::core::TextView::TextView<4>\\(.*\\)."
+  "call to non-.constexpr. function .void foundation::core::detail::text_literal_holds_a_zero_byte_before_its_end\\(\\).")
 foundation_neg_compile_test(neg_core_text_view_from_pointer
   "no matching function for call to .foundation::core::TextView::TextView\\(<brace-enclosed initializer list>\\)."
   "mismatched types .const char \\[Length\\]. and .const char\\*.")
