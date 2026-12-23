@@ -12,6 +12,9 @@
 //   looks     fixy/concurrent/TurnWire.h with no word about the work of the other side
 //   knows     the same wire, and each side states the work of its own message, as a cost
 //             function of a handler can do
+//   session   the dialog as a session over the channel of its protocol
+//             (fixy/session/ProtocolChannel.h), whose lines are the wire.  Its questions
+//             also carry the branch that ends the dialog.  It compares with the row looks
 //
 // Work
 //   A side works for 0 to N - 1 chained multiplies.  The count and the result come from the
@@ -43,12 +46,17 @@
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/TurnWire.h>
 #include <fixy/os/ThreadTasks.h>
+#include <fixy/session/ProtocolChannel.h>
+#include <foundation/Linear.h>
+#include <foundation/Locked.h>
 #include <foundation/Platform.h>
 #include <foundation/core/WorkChain.h>
 #include <foundation/effects/Ctx.h>
+#include <foundation/permissions/Permission.h>
 
 #include "bench_harness.h"
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -78,13 +86,15 @@ enum class Form : std::uint8_t {
     Poll,
     Looks,
     Knows,
+    Session,
 };
-constexpr std::size_t kForms = 3;
+constexpr std::size_t kForms = 4;
 
 [[nodiscard]] ::fixy::TextView name_of(Form form) noexcept {
     if (form == Form::Poll) return ::fixy::TextView{"poll"};
     if (form == Form::Looks) return ::fixy::TextView{"looks"};
-    return ::fixy::TextView{"knows"};
+    if (form == Form::Knows) return ::fixy::TextView{"knows"};
+    return ::fixy::TextView{"session"};
 }
 
 // The message that ends the dialog of a row.
@@ -290,6 +300,109 @@ template <Form Kind>
     return report;
 }
 
+// ── The dialog as a session ──────────────────────────────────────────
+
+namespace s = ::fixy::session;
+namespace perm = ::foundation::permissions;
+
+struct AskingSide;
+struct AnsweringSide;
+struct DialogSides {
+    using permission_row = eff::Row<>;
+    using permission_split = perm::split_into<AskingSide, AnsweringSide>;
+};
+struct AskingSide {
+    using permission_row = eff::Row<>;
+    using permission_parent = DialogSides;
+};
+struct AnsweringSide {
+    using permission_row = eff::Row<>;
+    using permission_parent = DialogSides;
+};
+using SidesCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using DialogProto = s::Loop<s::Select<s::Send<std::uint64_t, s::Recv<std::uint64_t, s::Continue>>, s::End>>;
+
+// The report of the row of the session that runs.  The asking body writes it, and the row
+// takes it after both threads joined.  A body cannot give it back, because it gives back the
+// end of its session.
+[[nodiscard]] ::foundation::Locked<bench::Report>& report_of_the_row() noexcept {
+    static ::foundation::Locked<bench::Report> report{};
+    return report;
+}
+
+struct AskingBody final {
+    ::fixy::CpuIndex main_cpu;
+    Place place;
+    WorkRange range;
+    std::uint64_t first;
+
+    template <class Head, class View, class Ctx>
+    [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
+        bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
+        std::uint64_t message = first;
+        bench::Report measured = bench::Run{bench::format_name("dialog {}, work 0 to {}, {}", name_of(Form::Session),
+                                                               range.raw() - 1, words_of(place))}
+                                     .core(main_cpu)
+                                     .batch(1)
+                                     .samples(kSamples)
+                                     .warmup(kWarmup)
+                                     .max_wall_ms(kMostMs)
+                                     .measure([&head, &message, &ctx, range = range] {
+                                         auto [answer, next] =
+                                             std::move(head).template select<0>(ctx).send(ctx, message).recv(ctx);
+                                         message = work_for(answer, range);
+                                         head = std::move(next);
+                                     });
+        static_cast<void>(report_of_the_row()
+                              .try_with([&measured](bench::Report& report) noexcept {
+                                  report = std::move(measured);
+                                  return true;
+                              })
+                              .expect("the row reads the report after the join"));
+        return std::move(head).template select<1>(ctx);
+    }
+};
+
+struct AnsweringBody final {
+    ::fixy::CpuIndex partner;
+    WorkRange range;
+
+    template <class Proto, class Pole, class Loop, class Policy, class Set, class View, class Ctx>
+    [[nodiscard]] s::SessionHandle<s::End, Pole, Loop, Policy, Set>
+    operator()(s::SessionHandle<Proto, Pole, Loop, Policy, Set> head, View const& /*view*/, Ctx const& ctx) noexcept {
+        using Head = s::SessionHandle<Proto, Pole, Loop, Policy, Set>;
+        using Ended = s::SessionHandle<s::End, Pole, Loop, Policy, Set>;
+        using Round = ::fixy::OneOf<Head, Ended>;
+        bench::pin_calling_thread_to(partner).expect("the pin of the partner");
+        while (true) {
+            Round round = std::move(head).branch(ctx, [&ctx, range = range](auto entered) noexcept -> Round {
+                if constexpr (std::same_as<decltype(entered), Ended>) {
+                    return Round{std::move(entered)};
+                } else {
+                    auto [question, answers] = std::move(entered).recv(ctx);
+                    return Round{std::move(answers).send(ctx, work_for(question, range))};
+                }
+            });
+            if (round.template is<Ended>()) return std::move(round).template expect<Ended>("the asker ended the row");
+            head = std::move(round).template expect<Head>("the row goes on");
+        }
+    }
+};
+
+// One round of the session form.
+[[nodiscard]] bench::Report run_session(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place,
+                                        WorkRange range, std::uint64_t first) {
+    SidesCtx const ctx{eff::testing::bg()};
+    auto back = s::mint_forked_channel<DialogProto, AskingSide, AnsweringSide>(
+        ctx, perm::mint_permission_root<DialogSides>(),
+        AskingBody{.main_cpu = main_cpu_of(spread), .place = place, .range = range, .first = first},
+        AnsweringBody{.partner = partner, .range = range});
+    ::foundation::linear::drop(std::move(back).expect("the mint starts the two sides of a row"));
+    return report_of_the_row()
+        .try_with([](bench::Report& report) noexcept { return std::move(report); })
+        .expect("both sides joined");
+}
+
 // The mean time of one load of a line that the other core wrote, in nanoseconds.  Each load
 // waits for the one before it, and the lines come in an order that no prefetcher follows.
 // Complexity: linear in the rounds and in the lines.
@@ -365,7 +478,7 @@ void print_form(::fixy::TextView name, FormTimes const& times) noexcept {
     bench::WindowSpread const middle = bench::spread_of_windows(times.p50.view());
     bench::WindowSpread const tail = bench::spread_of_windows(times.p99.view());
     bench::WindowSpread const most = bench::spread_of_windows(times.most.view());
-    bench::print("    {}  mean {} ns  spread {} %  p50 {}  p99 {}  max {}\n", ::fixy::Padded<6>{name},
+    bench::print("    {}  mean {} ns  spread {} %  p50 {}  p99 {}  max {}\n", ::fixy::Padded<7>{name},
                  ::fixy::Fixed<1, 7>{mean.median}, ::fixy::Fixed<1, 5>{mean.spread * 100},
                  ::fixy::Fixed<0, 6>{middle.median}, ::fixy::Fixed<0, 6>{tail.median},
                  ::fixy::Fixed<0, 8>{most.median});
@@ -378,7 +491,12 @@ void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place plac
                ::fixy::Index<kRounds> round, FormTimes& times, Reports& reports) {
     std::uint64_t const first = mix((std::uint64_t{range.raw()} << 32) + round.raw() * kForms
                                     + static_cast<std::uint64_t>(Kind) + (place == Place::OneGroup ? 1 : 1000));
-    bench::Report report = run_form<Kind>(spread, partner, place, range, first);
+    bench::Report report{};
+    if constexpr (Kind == Form::Session) {
+        report = run_session(spread, partner, place, range, first);
+    } else {
+        report = run_form<Kind>(spread, partner, place, range, first);
+    }
     times.mean.set(round, report.pct.mean);
     times.p50.set(round, report.pct.p50);
     times.p99.set(round, report.pct.p99);
@@ -500,10 +618,12 @@ void run_place(bench::Spread const& spread, Place place, Reports& reports) {
         FormTimes poll{};
         FormTimes looks{};
         FormTimes knows{};
+        FormTimes session{};
         for (::fixy::Index<kRounds> const round : ::fixy::IndexRange<kRounds>{}) {
             run_round<Form::Poll>(spread, partner, place, range, round, poll, reports);
             run_round<Form::Looks>(spread, partner, place, range, round, looks, reports);
             run_round<Form::Knows>(spread, partner, place, range, round, knows, reports);
+            run_round<Form::Session>(spread, partner, place, range, round, session, reports);
         }
         double const estimate_ns = 2 * (load_ns + measure_work(range, mix(range.raw())));
         bench::print("  work 0 to {}: estimate of two loads and the work {} ns\n", range.raw() - 1,
@@ -511,6 +631,7 @@ void run_place(bench::Spread const& spread, Place place, Reports& reports) {
         print_form(name_of(Form::Poll), poll);
         print_form(name_of(Form::Looks), looks);
         print_form(name_of(Form::Knows), knows);
+        print_form(name_of(Form::Session), session);
     }
     run_row_of_a_change(spread, partner, kWorkEnds);
     run_row_of_a_change(spread, partner, kWorkStarts);
