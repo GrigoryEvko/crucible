@@ -122,6 +122,7 @@
 #include <fixy/session/Protocol.h>
 #include <fixy/session/Replay.h>
 #include <fixy/session/Stepping.h>
+#include <fixy/session/Turns.h>
 #include <fixy/session/VigilMode.h>
 #include <fixy/session/Witnessed.h>
 #include <fixy/SharedRegion.h>
@@ -2178,6 +2179,14 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::SessionOpenKey,
      "the passkey of the builders that open a session: only the door of the mints makes one, for one call, and it "
      "is never stored or a template argument of a kernel signature"},
+    {^^::fixy::session::MessageBound,
+     "the most messages under way in one direction of a protocol: a count that the compiler reads, never a value in a "
+     "kernel signature"},
+    {^^::fixy::session::MessageBounds,
+     "the bounds of the two directions of a protocol, which the compiler reads, never a value in a kernel signature"},
+    {^^::fixy::session::MessageKind,
+     "the word of a message and the type of its value: an argument of the type of a message at compile time, and no "
+     "claim"},
     {^^::fixy::session::MintSite,
      "the place of the call of a session mint: a constant that the handle keeps for its reports, never a value in "
      "a kernel signature"},
