@@ -307,6 +307,31 @@ void test_foreign_doors() {
                                                                     ::foundation::core::ElementCount{1}));
         },
         ::fixy::TextView{"foundation: fatal: mint_foreign_view got a null pointer with a count"});
+    // A pointer that is not aligned for its element ends the process, and so
+    // does a count past the largest count of a View.  Neither call reads the
+    // run.  The number of the record stands one byte past an address for a float,
+    // as in a record of a foreign caller with no padding.
+    using LooseFloat [[gnu::aligned(1)]] = float;
+    struct ForeignRecord final {
+        std::byte tag{};
+        LooseFloat number = 0;
+    };
+    alignas(float) ForeignRecord const record{};
+    ::fixy::check::expect_dies(
+        test,
+        [&record] noexcept {
+            static_cast<void>(
+                ::foundation::core::mint_foreign_view(&record.number, ::foundation::core::ElementCount{1}));
+        },
+        ::fixy::TextView{
+            "foundation: fatal: mint_foreign_view got a pointer that is not aligned for its element of 4"});
+    ::fixy::check::expect_dies(
+        test,
+        [&numbers] noexcept {
+            static_cast<void>(::foundation::core::mint_foreign_view(&*numbers.get(0).expect("4 elements"),
+                                                                    ::foundation::core::ElementCount{~std::size_t{0}}));
+        },
+        ::fixy::TextView{"foundation: fatal: mint_foreign_view got a count past the largest count of a View"});
     ::fixy::check::expect_dies(
         test,
         [] noexcept {

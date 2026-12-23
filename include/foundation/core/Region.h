@@ -2561,6 +2561,24 @@ template <class Left, std::size_t LeftExtent, class Right, std::size_t RightExte
 
 // ── The doors of a foreign run ─────────────────────────────────────────
 
+namespace detail {
+
+// The end of the process for the parts of a foreign run that give no View, out
+// of the path of mint_foreign_view.  The address is not aligned, or the count
+// passes the largest count of a View, or else the address is null.
+[[noreturn]] CRUCIBLE_COLD inline void report_foreign_run_(std::uintptr_t address, std::size_t elements,
+                                                           std::size_t alignment, std::size_t element_bytes) noexcept {
+    if (address % alignment != 0) {
+        fatal("mint_foreign_view got a pointer that is not aligned for its element of {} bytes", alignment);
+    }
+    if (elements > max_view_count(element_bytes)) {
+        fatal("mint_foreign_view got a count past the largest count of a View");
+    }
+    fatal("mint_foreign_view got a null pointer with a count");
+}
+
+}  // namespace detail
+
 // The View of the count elements at first, which a foreign ABI gives.  The
 // View only reads.  The mint ends the process for a count past
 // max_view_count, for a null pointer with a count, and for a pointer that is
@@ -2569,19 +2587,18 @@ template <class Left, std::size_t LeftExtent, class Right, std::size_t RightExte
 // edge of a foreign ABI only, in an opt-out region of the class ABI.  The
 // address of a run is no constant of the compile, so the mint runs only at
 // run time.  The mint is the one door of View for a foreign run, and View
-// names it as a friend.
+// names it as a friend.  The mint is always inline: it holds the three tests,
+// and report_foreign_run_ finds the text of the one that failed.
 template <class T>
     requires ForeignElement<T>
-View<T const> mint_foreign_view(T const* first, ElementCount count) noexcept {
+CRUCIBLE_INLINE View<T const> mint_foreign_view(T const* first, ElementCount count) noexcept {
     std::size_t const elements = count.raw();
-    if (elements != 0 && (__builtin_bit_cast(std::uintptr_t, first) & (alignof(T) - 1)) != 0) [[unlikely]] {
-        fatal("mint_foreign_view got a pointer that is not aligned for its element of {} bytes", alignof(T));
-    }
-    if (elements > max_view_count(sizeof(T))) [[unlikely]] {
-        fatal("mint_foreign_view got a count past the largest count of a View");
-    }
-    if (first == nullptr && elements != 0) [[unlikely]] {
-        fatal("mint_foreign_view got a null pointer with a count");
+    if (elements != 0) {
+        std::uintptr_t const address = __builtin_bit_cast(std::uintptr_t, first);
+        bool const is_run = address != 0 && address % alignof(T) == 0 && elements <= max_view_count(sizeof(T));
+        if (!is_run) [[unlikely]] {
+            detail::report_foreign_run_(address, elements, alignof(T), sizeof(T));
+        }
     }
     return View<T const>{first, elements};
 }
