@@ -135,6 +135,14 @@ template <MessageKind... Kinds>
     return std::meta::substitute(^^WordStore, {std::meta::reflect_constant((bytes + 7) / 8)});
 }
 
+// The one type of the values of the kinds, or void.
+template <MessageKind... Kinds>
+[[nodiscard]] consteval std::meta::info sole_value_type_of() {
+    ::fixy::session::transition::stack<std::meta::info> types{};
+    (add_value_of(types, Kinds), ...);
+    return types.top == 1 ? types.items[0] : ^^void;
+}
+
 }  // namespace detail
 
 // One message of a direction with the kinds Kinds (the kind).
@@ -154,13 +162,27 @@ class ChannelMessage final {
     template <typename T>
     constexpr ChannelMessage(std::uint64_t kind, T const& value) noexcept : kind_{kind}, store_{value} {}
 
-    // One bit for each kind whose value has the type Value, with a word or without one.  A
-    // null Value names the kinds of a word alone.
-    [[nodiscard]] static consteval std::uint64_t kinds_with_(std::meta::info value, bool has_word) noexcept {
+    // One bit for each kind of the list of booleans, in the order of the kinds.
+    [[nodiscard]] static consteval std::uint64_t bits_of_(std::same_as<bool> auto... are_named) noexcept {
         std::uint64_t bits = 0;
         std::uint64_t next = 1;
-        ((bits |= Kinds.value == value && Kinds.has_word == has_word ? next : 0, next <<= 1), ...);
+        ((bits |= are_named ? next : 0, next <<= 1), ...);
         return bits;
+    }
+    // The kinds of a word with a value of the type, the kinds of a word alone, and the kinds of
+    // a value of the type alone.
+    [[nodiscard]] static consteval std::uint64_t words_with_(std::meta::info value) noexcept {
+        return bits_of_((Kinds.has_word && Kinds.value == value)...);
+    }
+    [[nodiscard]] static consteval std::uint64_t words_alone_() noexcept { return words_with_(std::meta::info{}); }
+    [[nodiscard]] static consteval std::uint64_t values_alone_(std::meta::info value) noexcept {
+        return bits_of_((!Kinds.has_word && Kinds.value == value)...);
+    }
+    // True when each kind has a word, and the word is the number of the kind.  A choice with no
+    // labels has such kinds.
+    [[nodiscard]] static consteval bool is_kind_the_word_() noexcept {
+        std::uint64_t kind = 0;
+        return (... && (Kinds.has_word && Kinds.word == LabelWord{kind++}));
     }
     // The first kind of the bits, which name one or more.
     [[nodiscard]] static consteval std::uint64_t first_of_(std::uint64_t bits) noexcept {
@@ -183,6 +205,9 @@ class ChannelMessage final {
     }
 
 public:
+    // The one type of the values of the direction, or void when it has more than one.
+    using sole_value_type = typename[:detail::sole_value_type_of<Kinds...>():];
+
     constexpr ChannelMessage() noexcept = default;
 
     // The niche of an Option of a message (the empty kind).
@@ -196,35 +221,40 @@ public:
     }
 
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_word(LabelWord word) noexcept {
-        return ChannelMessage{kind_of_word_<kinds_with_(std::meta::info{}, true)>(word)};
+        return ChannelMessage{kind_of_word_<words_alone_()>(word)};
     }
     // True when the direction has a message with a value of T and no word.
     template <typename T>
     [[nodiscard]] static consteval bool sends_alone() noexcept {
-        return kinds_with_(^^T, false) != 0;
+        return values_alone_(^^T) != 0;
     }
     template <typename T>
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_value(T const& value) noexcept {
         static_assert(sends_alone<T>(), "the protocol sends no value of this type in this direction");
-        constexpr std::uint64_t kind = first_of_(kinds_with_(^^T, false));
+        constexpr std::uint64_t kind = first_of_(values_alone_(^^T));
         return ChannelMessage{kind, value};
     }
     template <typename T>
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_both(LabelWord word, T const& value) noexcept {
-        return ChannelMessage{kind_of_word_<kinds_with_(^^T, true)>(word), value};
+        return ChannelMessage{kind_of_word_<words_with_(^^T)>(word), value};
     }
 
     [[nodiscard, gnu::always_inline]] constexpr LabelWord word() const noexcept {
-        return kWords.at(KindIndex::check(kind_).expect("a message holds one of the kinds of its direction"));
+        if constexpr (is_kind_the_word_()) {
+            CRUCIBLE_PRE(kind_ < sizeof...(Kinds));
+            return LabelWord{kind_};
+        } else {
+            return kWords.at(KindIndex::check(kind_).expect("a message holds one of the kinds of its direction"));
+        }
     }
     [[nodiscard, gnu::always_inline]] constexpr bool has_value() const noexcept {
-        constexpr std::uint64_t bits = ~kinds_with_(std::meta::info{}, true);
+        constexpr std::uint64_t bits = ~words_alone_();
         return (bits >> kind_ & 1) != 0;
     }
     // The value, whose type the kind of the message proves.
     template <typename T>
     [[nodiscard, gnu::always_inline]] constexpr T value() const noexcept {
-        constexpr std::uint64_t bits = kinds_with_(^^T, true) | kinds_with_(^^T, false);
+        constexpr std::uint64_t bits = words_with_(^^T) | values_alone_(^^T);
         CRUCIBLE_PRE((bits >> kind_ & 1) != 0);
         return store_.template get<T>();
     }

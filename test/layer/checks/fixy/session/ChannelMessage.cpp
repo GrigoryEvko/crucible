@@ -48,9 +48,10 @@ concept TravelsAlone = sizeof(::foundation::core::Option<Message>) == sizeof(Mes
                     && std::is_trivially_copyable_v<::foundation::core::Option<Message>>;
 static_assert(TravelsAlone<sent_message_t<Questions>> && TravelsAlone<Judgment>);
 
-// A message gives back its word and its value.
+// A message gives back its word and its value.  The first question of this protocol has no word.
+using FirstBare = Send<std::uint32_t, Recv<Pair, Questions>>;
 [[nodiscard]] consteval bool gives_back_what_it_took() {
-    using Question = sent_message_t<Questions>;
+    using Question = sent_message_t<FirstBare>;
     LabelWord const goes_on{0};
     LabelWord const ends{1};
     Question const both = Question::of_both(goes_on, std::uint32_t{7});
@@ -74,7 +75,12 @@ static_assert(gives_back_what_it_took());
 }
 static_assert(keeps_values_of_two_types());
 
-// A label with no plain value of the same type has no message without its word.
-static_assert(!Judgment::sends_alone<Pair>() && sent_message_t<Questions>::sends_alone<std::uint32_t>());
+// A value that always follows a word, or that has a label, has no message without its word.
+static_assert(!Judgment::sends_alone<Pair>() && !sent_message_t<Questions>::sends_alone<std::uint32_t>()
+              && sent_message_t<FirstBare>::sends_alone<std::uint32_t>());
+
+// The type of the values, when the direction has one.
+static_assert(std::same_as<sent_message_t<Questions>::sole_value_type, std::uint32_t>
+              && std::is_void_v<Judgment::sole_value_type>);
 
 }  // namespace fixy::session::channel_message_checks

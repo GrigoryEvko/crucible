@@ -109,7 +109,7 @@ namespace detail {
 // The walk of a protocol for its bounds.  A binder is a loop above the position of the walk.
 // Each call that enters a loop keeps its binder in its own frame, with the binder of the loop
 // around it.  is_in_row is true when no message of the other direction came after the walk
-// entered the body.  A row carries a word that waits for its value.  Complexity: the square of
+// entered the body.  Each walk carries a word that waits for its value.  Complexity: the square of
 // the positions of the protocol, and one more walk of the body for each loop on a row.
 class BoundWalk final {
     using Direction = ::fixy::session::transition::polarity;
@@ -146,37 +146,49 @@ class BoundWalk final {
         return Binder{};
     }
 
-    // The longest row of messages of one direction that starts at the position.  has_word is
-    // true when a word of the row waits for its value there.
+    // What the sender of the direction did right before a position: a word that waits for its
+    // value, or anything else.
+    enum class Before : std::uint8_t {
+        no_word,
+        word,
+    };
+    // The word that a choice or a keyed step of the direction leaves for the position after it.
+    // The keyed step at the head of a branch brings the word of its label.
+    [[nodiscard]] static consteval Before after_(Node const& view) {
+        bool const leaves_a_word =
+            view.entry.kind == Kind::choice ? !is_keyed_(view) : is_keyed_(view) && !has_value_(view);
+        return leaves_a_word ? Before::word : Before::no_word;
+    }
+
+    // The longest row of messages of one direction that starts at the position.
     [[nodiscard]] static consteval MessageBound row_from_(std::meta::info protocol, Binder const* binder,
-                                                          Direction direction, bool has_word = false) {
+                                                          Direction direction, Before before = Before::no_word) {
         Node const view = view_of_(protocol);
         // A word that meets no value is a message of its own.
-        std::size_t const alone = has_word ? 1 : 0;
+        std::size_t const alone = before == Before::word ? 1 : 0;
         switch (view.entry.kind) {
             case Kind::step:
                 if (view.entry.direction != direction) return MessageBound{alone};
                 if (!is_keyed_(view)) return row_from_(view.next, binder, direction).with_more(1);
                 if (has_value_(view)) return row_from_(view.next, binder, direction).with_more(alone + 1);
-                return row_from_(view.next, binder, direction, true).with_more(alone);
+                return row_from_(view.next, binder, direction, after_(view)).with_more(alone);
             case Kind::choice: {
                 if (view.entry.direction != direction) return MessageBound{alone};
                 MessageBound longest{};
-                // The keyed step at the head of a branch brings the word of its label.
                 for (std::meta::info const branch : view.branches)
-                    longest = longest.larger_of(row_from_(branch, binder, direction, !is_keyed_(view)));
+                    longest = longest.larger_of(row_from_(branch, binder, direction, after_(view)));
                 return longest.with_more(alone);
             }
             case Kind::binder: {
                 Binder const entered{view.next, view.binder_name, binder, true};
-                return row_from_(view.next, &entered, direction, has_word);
+                return row_from_(view.next, &entered, direction, before);
             }
             case Kind::back: {
                 Binder entered = binder_of_(binder, view.binder_name);
                 // The row came around the loop with no message of the other direction.
                 if (entered.is_in_row) return MessageBound{alone}.without_end();
                 entered.is_in_row = true;
-                return row_from_(entered.body, &entered, direction, has_word);
+                return row_from_(entered.body, &entered, direction, before);
             }
             case Kind::terminal:
                 return MessageBound{alone};
@@ -184,7 +196,7 @@ class BoundWalk final {
             case Kind::marker:
             case Kind::named:
             default:
-                return row_from_(view.next, binder, direction, has_word);
+                return row_from_(view.next, binder, direction, before);
         }
     }
 
@@ -268,23 +280,35 @@ class BoundWalk final {
     }
 
     // Adds the kinds of the messages of the direction that start at each position below one.
-    static consteval void add_kinds_(std::meta::info protocol, Binder const* binder, Direction direction, Pile& kinds) {
+    // A plain value right after a word is no message of its own.  A loop enters its body also
+    // from its back nodes, so its body starts with no word.
+    static consteval void add_kinds_(std::meta::info protocol, Binder const* binder, Direction direction, Pile& kinds,
+                                     Before before = Before::no_word) {
         Node const view = view_of_(protocol);
         switch (view.entry.kind) {
-            case Kind::step:
-                if (view.entry.direction == direction)
-                    add_one_time(kinds, std::meta::reflect_constant(kind_of_step_(view, binder)));
-                add_kinds_(view.next, binder, direction, kinds);
+            case Kind::step: {
+                if (view.entry.direction != direction) {
+                    add_kinds_(view.next, binder, direction, kinds);
+                    return;
+                }
+                bool const travels_with_a_word = before == Before::word && !is_keyed_(view);
+                if (!travels_with_a_word) add_one_time(kinds, std::meta::reflect_constant(kind_of_step_(view, binder)));
+                add_kinds_(view.next, binder, direction, kinds, after_(view));
                 return;
+            }
             case Kind::choice:
                 for (std::size_t index = 0; index < view.branches.size(); ++index) {
+                    if (view.entry.direction != direction) {
+                        add_kinds_(view.branches[index], binder, direction, kinds);
+                        continue;
+                    }
                     // The keyed step at the head of a branch gives the kind of its label.
-                    if (view.entry.direction == direction && !is_keyed_(view)) {
+                    if (!is_keyed_(view)) {
                         LabelWord const word{static_cast<std::uint64_t>(index)};
                         add_one_time(kinds, std::meta::reflect_constant(
                                                 kind_of_word_(word, view.branches[index], binder, direction)));
                     }
-                    add_kinds_(view.branches[index], binder, direction, kinds);
+                    add_kinds_(view.branches[index], binder, direction, kinds, after_(view));
                 }
                 return;
             case Kind::binder: {
@@ -299,7 +323,7 @@ class BoundWalk final {
             case Kind::marker:
             case Kind::named:
             default:
-                add_kinds_(view.next, binder, direction, kinds);
+                add_kinds_(view.next, binder, direction, kinds, before);
         }
     }
 

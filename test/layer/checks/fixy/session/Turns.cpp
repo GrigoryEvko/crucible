@@ -80,9 +80,19 @@ template <typename Proto, transition::polarity Direction>
 using KindsOf = typename[:std::meta::substitute(^^Kinds, detail::message_kinds_of(^^Proto, Direction)):];
 
 using Questions = Loop<Select<Send<int, Recv<bool, Continue>>, End>>;
-static_assert(std::is_same_v<KindsOf<Questions, transition::polarity::output>,
-                             Kinds<MessageKind{.word = LabelWord{0}, .has_word = true, .value = ^^int},
-                                   MessageKind{.value = ^^int}, MessageKind{.word = LabelWord{1}, .has_word = true}>>);
+inline constexpr MessageKind goes_on{.word = LabelWord{0}, .has_word = true, .value = ^^int};
+inline constexpr MessageKind ends{.word = LabelWord{1}, .has_word = true};
+inline constexpr MessageKind alone{.value = ^^int};
+static_assert(std::is_same_v<KindsOf<Questions, transition::polarity::output>, Kinds<goes_on, ends>>);
 static_assert(std::is_same_v<KindsOf<Questions, transition::polarity::input>, Kinds<MessageKind{.value = ^^bool}>>);
+// A value that a side reaches with a word and without one has both kinds: before a loop, and in
+// the body of a loop that a branch enters again.
+static_assert(std::is_same_v<KindsOf<Send<int, Questions>, transition::polarity::output>, Kinds<alone, goes_on, ends>>);
+static_assert(std::is_same_v<KindsOf<Loop<Send<int, Select<Continue, End>>>, transition::polarity::output>,
+                             Kinds<alone, goes_on, ends>>);
+// A label with no value leaves its word for the plain value after it.
+using Closing = Send<Labelled<Bye, void>, Send<int, End>>;
+static_assert(std::is_same_v<KindsOf<Closing, transition::polarity::output>,
+                             Kinds<MessageKind{.word = step_wire_word_v<Closing>, .has_word = true, .value = ^^int}>>);
 
 }  // namespace fixy::session::turns_checks
