@@ -2,6 +2,8 @@
 
 #include <fixy/os/OwnedMmap.h>
 
+#include "../../../../foundation/owner_states.h"
+
 #include <foundation/core/LendTable.h>
 #include <foundation/core/Owner.h>
 
@@ -275,5 +277,15 @@ static_assert(!core::holds_row<Mapped>(core::LendClass::gives_out, core::Storage
                                        core::LendStep::storage_stays, core::LendRule::agrees));
 
 }  // namespace detail::owned_mmap_lend_row
+
+// Each owner state of fixy names facts of its storage: a mapping, a thread and the run
+// of a region hold no storage of the heap (test/foundation/owner_states.h).  The walk
+// units of test/layer read this statement after each header of the tree.
+inline constexpr std::meta::access_context kStateWalk = std::meta::access_context::current();
+static_assert(::crucible::test::proves_each_state(std::meta::members_of(owner_state_home, kStateWalk)));
+static_assert(::crucible::test::count_unsampled_states(std::meta::members_of(owner_state_home, kStateWalk)) == 0,
+              "an owner state takes template arguments of a shape that no sample of owner_states.h has");
+static_assert(::crucible::test::count_silent_states(std::meta::members_of(owner_state_home, kStateWalk)) == 0,
+              "an owner state names the facts of its storage, or it says NoHeapStorage");
 
 }  // namespace fixy

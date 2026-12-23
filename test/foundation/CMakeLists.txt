@@ -7203,6 +7203,11 @@ crucible_property_test(test_core_masked_array)
 foundation_test(test_core_owner_probe)
 target_link_libraries(test_core_owner_probe PRIVATE fixy)
 
+# Each owner state that names the facts of its storage takes a block of the
+# storage door, shows it, and gives it back.  The test walks the home of the
+# states, so it names no owner (test/foundation/owner_states.h).
+foundation_test(test_core_storage_owners)
+
 # The core takes a state from each namespace when the state has the marker
 # and the operations of the core.  A record with no marker, and a marked
 # record with no release, do not compile as the state of an owner.

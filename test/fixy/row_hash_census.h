@@ -1206,6 +1206,8 @@ inline constexpr StatedZero kZeros[] = {
      "the marker of an owner state: a member type that opts a state in to the owner core, and never a value"},
     {^^::foundation::core::allocation_place,
      "the statement of a place of storage: an annotation on the class of its token, and never a value"},
+    {^^::foundation::core::NoHeapStorage,
+     "the facts of an owner state with no storage of the heap: a member type of the state, and never a value"},
     {^^::foundation::core::OwnerHomes,
      "the list of the home namespaces of a roster of owner states: it lives at compile time, and holds nothing"},
     {^^::foundation::core::OwnerCore,

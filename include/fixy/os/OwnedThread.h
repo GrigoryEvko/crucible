@@ -285,9 +285,11 @@ namespace fixy::detail::owner {
 // The fields of an owned thread: the task of the frame that the thread reads
 // and the join waits on, the function that ends the frame through that task,
 // and the epoch of the fork of the process that started the thread.  An
-// emptied state holds no thread, and its release does nothing.
+// emptied state holds no thread, and its release does nothing.  The frame gives
+// its own block back (owned_frame_), so the state holds no storage of the heap.
 struct OwnedThreadState {
     using owner_state_mark = ::foundation::core::OwnerStateMark;
+    using facts = ::foundation::core::NoHeapStorage;
 
     ::fixy::thread::detail::thread_task* task = nullptr;
     void (*end_frame)(::fixy::thread::detail::thread_task& task) noexcept = nullptr;

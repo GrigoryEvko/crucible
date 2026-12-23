@@ -376,6 +376,7 @@ namespace fixy::detail::owner {
 // the length that the map took.
 struct MappingState {
     using owner_state_mark = ::foundation::core::OwnerStateMark;
+    using facts = ::foundation::core::NoHeapStorage;
     static constexpr bool runs_element_code = false;
 
     void* address = nullptr;

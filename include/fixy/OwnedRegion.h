@@ -234,6 +234,7 @@ namespace detail::owner {
 template <typename T>
 struct RegionRunState {
     using owner_state_mark = ::foundation::core::OwnerStateMark;
+    using facts = ::foundation::core::NoHeapStorage;
     static constexpr bool releases_nothing = true;
 
     T* base = nullptr;

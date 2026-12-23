@@ -16,7 +16,9 @@
 //                    foundation/core/Storage.h ends its elements and gives its
 //                    blocks back (the blocks of an owner there)
 //   release(state)   ends what the state owns, for a state that names no facts.
-//                    It does nothing for an emptied state
+//                    It does nothing for an emptied state.  A state with no
+//                    storage of the heap, such as a mapping, also names
+//                    NoHeapStorage as its facts
 //
 // OwnerCore<State, Owner> holds the state and gives the two moves and the end
 // of the owner.  An owner derives from the core with itself as Owner, reads
@@ -178,9 +180,17 @@ struct OwnerHomes final {
 template <class State>
 concept MarksOwnerState = std::same_as<typename State::owner_state_mark, OwnerStateMark>;
 
+// The facts of a state that holds no storage of the heap, such as a mapping, a thread
+// or the run of a region.  The state names them as its facts and keeps a release of
+// its own.  The word tells such a state from one that has not named its facts.
+struct NoHeapStorage final {};
+
+template <class State>
+concept HoldsNoHeapStorage = std::same_as<typename State::facts, NoHeapStorage>;
+
 // A state that names the facts of its storage, so the core gives its blocks back.
 template <class State>
-concept NamesItsFacts = requires { typename State::facts; };
+concept NamesItsFacts = requires { typename State::facts; } && !HoldsNoHeapStorage<State>;
 
 // A state that releases what it owns itself.
 template <class State>
@@ -661,14 +671,16 @@ inline constexpr std::meta::info element_of_facts_ = ^^typename State::facts::el
 
 // True when the release of an owner state runs no code of an element: the end of the
 // element of its facts runs none, or its facts name bytes with no object.  A state
-// with no facts states the member runs_element_code as false, or it names the type of
-// the elements that its release ends in the member type released_element, and the end
-// of that type runs none.  Complexity: O(members + parts).
+// with no facts, or with NoHeapStorage, states the member runs_element_code as false,
+// or it names the type of the elements that its release ends in the member type
+// released_element, and the end of that type runs none.
+// Complexity: O(members + parts).
 consteval bool releases_no_code_(std::meta::info state, PartPath const* outer) {
     auto const members = std::meta::members_of(state, std::meta::access_context::unchecked());
     for (std::size_t index = 0; index < members.size(); ++index) {
         std::meta::info const member = members[index];
-        if (::foundation::reflect::has_identifier_named(member, "facts")) {
+        if (::foundation::reflect::has_identifier_named(member, "facts")
+            && std::meta::dealias(member) != ^^NoHeapStorage) {
             std::meta::info const arguments[] = {state};
             std::meta::info const element = std::meta::dealias(
                 std::meta::extract<std::meta::info>(std::meta::substitute(^^element_of_facts_, arguments)));

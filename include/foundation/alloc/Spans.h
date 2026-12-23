@@ -550,6 +550,7 @@ namespace foundation::core::detail::owner {
 // of its request, or none and zeros when it holds no span.
 struct NodeSpanState {
     using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
     static constexpr bool runs_element_code = false;
 
     ::foundation::alloc::SpanSource* source = nullptr;

@@ -2,6 +2,8 @@
 
 #include <foundation/core/Storage.h>
 
+#include "../../../../foundation/owner_states.h"
+
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
@@ -202,16 +204,61 @@ struct ShowsItsSizeState : OneBlockState {
         return ShowsItsSizeState{OneBlockState{block}, state.size};
     }
 };
-// An object that gives an address in a constant evaluation, with no definition.
-extern std::uint16_t block_start;
-template <class State>
-[[nodiscard]] consteval bool keeps_each_count() {
-    for (std::size_t const count : {1UL, 7UL, 8UL, 9UL, 4096UL}) {
-        if (!keeps_block_<State>(HeldBlock<Bounded>{&block_start, ElementCount{count}})) return false;
-    }
-    return true;
-}
-static_assert(keeps_each_count<OneBlockState>() && !keeps_each_count<ShowsItsSizeState>());
+namespace proofs = ::crucible::test::detail;
+static_assert(proofs::keeps_each_block<OneBlockState>() && !proofs::keeps_each_block<ShowsItsSizeState>());
+
+// The facts have the alignment and the secret of each element that a pointer names.
+// Bytes with the alignment of a word do not cover a line, and bytes with no object
+// deny the secret of a SecretSample.
+using LineBlock = HeldBlock<OneObject<::crucible::test::LineSample>>;
+using SecretBlock = HeldBlock<OneObject<::crucible::test::SecretSample>>;
+static_assert(proofs::covers_each_pointer<LineBlock, UntypedBytes<64, 64>>());
+static_assert(!proofs::covers_each_pointer<LineBlock, UntypedBytes<64, 8>>());
+static_assert(proofs::covers_each_pointer<SecretBlock, BoundedCount<::crucible::test::SecretSample>>());
+static_assert(!proofs::covers_each_pointer<SecretBlock, UntypedBytes<8, 8>>());
+
+// A state is the sum of its members, and it keeps no token and no right.
+struct PaddedState {
+    HeldBlock<Bounded> block{};
+    std::uint32_t count = 0;
+};
+struct KeepsTokenState {
+    HeldBlock<Bounded> block{};
+    [[no_unique_address]] Alloc alloc;
+};
+struct KeepsRightState {
+    HeldBlock<Bounded> block{};
+    [[no_unique_address]] Right right;
+};
+static_assert(proofs::is_sum_of_its_members<OneBlockState>() && proofs::is_sum_of_its_members<TwoBlockState>());
+static_assert(!proofs::is_sum_of_its_members<PaddedState>());
+static_assert(!proofs::is_sum_of_its_members<KeepsTokenState>() && !proofs::is_sum_of_its_members<KeepsRightState>());
+
+// A home with one state of each kind: a state with facts, a state with no storage of
+// the heap, a state that names nothing, and a template that no sample fits.
+namespace stand_in_home {
+struct NamesFacts : OneBlockState {};
+struct HoldsAMapping {
+    using facts = NoHeapStorage;
+};
+struct NamesNothing {};
+template <template <class> class Parameter>
+struct TakesATemplate {};
+}  // namespace stand_in_home
+namespace states = ::crucible::test;
+inline constexpr std::meta::access_context kHere = std::meta::access_context::current();
+static_assert(states::count_storage_states(std::meta::members_of(^^stand_in_home, kHere)) == 1);
+static_assert(states::count_silent_states(std::meta::members_of(^^stand_in_home, kHere)) == 1);
+static_assert(states::count_unsampled_states(std::meta::members_of(^^stand_in_home, kHere)) == 1);
+
+// The facts of each owner state of foundation that this unit declares.  The unit itself
+// includes no owner, so it proves nothing alone.  The walk units of test/layer compile
+// this file after each header of the tree, and they then read each state.
+static_assert(states::proves_each_state(std::meta::members_of(owner_state_home, kHere)));
+static_assert(states::count_unsampled_states(std::meta::members_of(owner_state_home, kHere)) == 0,
+              "an owner state takes template arguments of a shape that no sample of owner_states.h has");
+static_assert(states::count_silent_states(std::meta::members_of(owner_state_home, kHere)) <= states::kSilentStates,
+              "an owner state names the facts of its storage, or it says NoHeapStorage");
 
 // The core takes a state in one form of its end.  A state that names facts and
 // writes a release of its own has two, and a state with neither has none.
@@ -224,6 +271,19 @@ struct NoEndState {
     [[nodiscard]] static constexpr NoEndState emptied(NoEndState const& /*state*/) noexcept { return {}; }
 };
 static_assert(OwnerState<OneBlockState> && !OwnerState<TwoEndsState> && !OwnerState<NoEndState>);
+
+// A state with no storage of the heap names NoHeapStorage and keeps its release.  It
+// names no facts of the door, so the core gives no block of it back.
+struct NoHeapState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = NoHeapStorage;
+    static constexpr bool runs_element_code = false;
+    [[nodiscard]] static constexpr NoHeapState emptied(NoHeapState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(NoHeapState const& /*state*/) noexcept {}
+};
+static_assert(OwnerState<NoHeapState> && HoldsNoHeapStorage<NoHeapState> && !NamesItsFacts<NoHeapState>);
+static_assert(!HoldsNoHeapStorage<OneBlockState> && !HoldsNoHeapStorage<NoEndState>);
+static_assert(!RunsElementCode<NoHeapState>);
 
 // The release of a state runs code of an element when the element of its facts does,
 // and bytes with no object have no such element.
