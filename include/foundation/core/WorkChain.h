@@ -7,7 +7,9 @@
 //   chain.wait(steps)          makes the chain longer by steps multiplies
 //   chain.hold(index)          the same index, which the core knows only at the end of the
 //                              chain
-//   chain.hold(object)         the same object, whose address the core knows only then
+//   chain.with_held(object, body)
+//                              calls body with the same object, whose address the core knows
+//                              only then, and gives the result of body
 //
 // Use
 //   A side that waits for a line of the other core wants to ask for it at a chosen time.
@@ -17,9 +19,10 @@
 //   test them in order (fixy/concurrent/TurnWire.h).
 //
 // Value
-//   The chain carries the number zero, and the compiler does not know that.  hold adds that
-//   zero to the index or to the address, so it gives the index or the object itself.  No door gives the length of a chain or
-//   a time, so a program with a chain gives the same bits on each run.
+//   The chain carries the number zero, and the compiler does not know that.  hold and
+//   with_held add that zero to the index or to the address, so they give the index or the
+//   object itself.  No door gives the length of a chain or a time, so a program with a chain
+//   gives the same bits on each run.
 //
 // Length
 //   A step is one integer multiply of the core: three cycles on each x86-64 core with AVX2,
@@ -27,7 +30,11 @@
 //   its user learns its counts in steps.  A chain holds one place of the core for each
 //   multiply, so a very long chain can hold back the instructions after it.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/DoorGates.h>
+#include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Quantity.h>
 
@@ -79,27 +86,36 @@ public:
 
     // The same index, for an access that starts at the end of the chain.  The mask keeps the
     // proof of the index: the result is below Count for each word of the chain.  An index of
-    // one element is the constant zero, which waits for nothing, so hold its object.
+    // one element is the constant zero, which waits for nothing, so take with_held.
     template <std::size_t Count>
         requires(Count > 1 && (Count & (Count - 1)) == 0)
     [[nodiscard, gnu::always_inline]] Index<Count> hold(Index<Count> index) const noexcept {
         return Index<Count>::mask(index.raw() + zero_);
     }
 
-    // The same object, whose address the core knows only at the end of the chain.
-    template <class T>
-    [[nodiscard, gnu::always_inline]] T const& hold(T const& object CRUCIBLE_LIFETIMEBOUND) const noexcept {
+    // Calls body with the same object, whose address the core knows only at the end of the
+    // chain, and gives the result of body.  So each load of the object in body starts there.
+    // The result holds no borrow, so no reference to the object leaves the door.  Complexity:
+    // O(1), and the cost of body.
+    template <class T, class Body>
+        requires ::foundation::linear::LentCall<Body, T const&> && HoldsNoBorrow<detail::body_result_t<Body, T const&>>
+              && FrameGates<Body>
+    [[gnu::always_inline]] auto with_held(T const& object, Body&& body) const
+        noexcept(::foundation::linear::LentNothrowCall<Body, T const&>) {
         T const* address = __builtin_addressof(object);
 #if defined(__x86_64__)
         __asm__("add %1, %0" : "+r"(address) : "r"(zero_) : "cc");
 #elif defined(__aarch64__)
         __asm__("add %0, %0, %1" : "+r"(address) : "r"(zero_));
 #endif
-        return *address;
+        return ::foundation::linear::call_lent(static_cast<Body&&>(body), *address);
     }
-    template <class T>
-    void hold(T const&& object) const = delete("the reference names the object, and a temporary ends with the full "
-                                               "expression: hold an object that has a name");
+    template <class T, class Body>
+        requires LinearBody<Body>
+    void with_held(T const& object, Body&& body) const = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+    template <class T, class Body>
+        requires StoringBody<Body>
+    void with_held(T const& object, Body&& body) const = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 };
 
 }  // namespace foundation::core

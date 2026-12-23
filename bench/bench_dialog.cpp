@@ -313,8 +313,8 @@ template <Form Kind>
                 std::size_t at = turn;
                 for (std::size_t step = 0; step < kLines; ++step) {
                     at = at * 5 + 1;
-                    PollLine const& line = shared.lines.at(::fixy::Index<kLines>::mask(at));
-                    chain = WorkChain::after(chain.hold(line).item.load_acquire());
+                    PollLine const& line = shared.lines.at(chain.hold(::fixy::Index<kLines>::mask(at)));
+                    chain = WorkChain::after(line.item.load_acquire());
                 }
                 bench::do_not_optimize(chain);
                 spent_ns += bench::detail::read_monotonic_ns() - started_ns;

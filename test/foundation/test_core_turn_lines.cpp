@@ -31,8 +31,9 @@ void test_a_chain_holds_each_value() {
         chain.wait(core::WorkSteps{steps});
         for (core::Index<8> const at : ::fixy::IndexRange<8>{})
             CRUCIBLE_TEST_ASSERT(kTest, chain.hold(at) == at);
-        CRUCIBLE_TEST_ASSERT(kTest, __builtin_addressof(chain.hold(object)) == __builtin_addressof(object));
-        CRUCIBLE_TEST_ASSERT(kTest, chain.hold(object) == 5);
+        CRUCIBLE_TEST_ASSERT(kTest, chain.with_held(object, [&object](std::uint64_t const& held) noexcept {
+            return __builtin_addressof(held) == __builtin_addressof(object) && held == 5;
+        }));
     }
     CRUCIBLE_TEST_ASSERT(kTest, core::WorkChain{}.hold(core::Index<8>::mask(6)).raw() == 6);
 }
