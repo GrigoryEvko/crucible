@@ -117,11 +117,12 @@ template <class Name>
 static_assert(sizeof(Live) == 6 * 64 && alignof(Live) == 64);
 static_assert(sizeof(Numbers) == 6 * 64 && alignof(Numbers) == 64);
 static_assert(offset_of_part(^^Live, "segments_") == 0 && offset_of_part(^^Live, "published_") == 5 * 64);
-static_assert(offset_of_part(^^owner::SegmentListState<Event>, "segments") == 0);
-static_assert(offset_of_part(^^owner::SegmentListState<Event>, "tail") == 4 * 64);
-static_assert(offset_of_part(^^owner::SegmentListState<Event>, "tail_end") == 4 * 64 + 8);
-static_assert(offset_of_part(^^owner::SegmentListState<Event>, "count") == 4 * 64 + 16);
-static_assert(sizeof(LiveSegments<Event, Proof>) == sizeof(SegmentList<Event>));
+static_assert(offset_of_part(^^SegmentDirectory<Event>, "segments") == 0);
+static_assert(offset_of_part(^^SegmentDirectory<Event>, "tail") == 4 * 64);
+static_assert(offset_of_part(^^SegmentDirectory<Event>, "tail_end") == 4 * 64 + 8);
+static_assert(offset_of_part(^^SegmentDirectory<Event>, "count") == 4 * 64 + 16);
+static_assert(sizeof(owner::SegmentListState<Event, Alloc>) == sizeof(SegmentDirectory<Event>));
+static_assert(sizeof(LiveSegments<Event, Proof, Alloc>) == sizeof(SegmentList<Event>));
 
 // A list does not copy, move or take an assignment.
 static_assert(std::is_nothrow_default_constructible_v<Live>);
@@ -203,7 +204,7 @@ using Prefix = SegmentPrefix<Event const>;
 static_assert(sizeof(Prefix) == 2 * sizeof(std::size_t));
 static_assert(std::is_trivially_copy_constructible_v<Prefix> && std::is_nothrow_copy_assignable_v<Prefix>);
 static_assert(!std::is_trivially_copyable_v<Prefix> && !std::is_default_constructible_v<Prefix>);
-static_assert(!std::is_constructible_v<Prefix, owner::SegmentListState<Event> const&, std::size_t>);
+static_assert(!std::is_constructible_v<Prefix, SegmentDirectory<Event> const&, std::size_t>);
 static_assert(!std::is_constructible_v<Prefix, SegmentList<Event> const&>);
 static_assert(!std::is_constructible_v<Prefix, Live const&>);
 template <class Const>
@@ -216,17 +217,17 @@ static_assert(std::same_as<decltype(*std::declval<Prefix>().last().expect("an el
 // can hold a reference to it, const or not.  A list behind a Box moves to
 // another thread.
 static_assert(::foundation::transfer::Synchronized<Live> && ::foundation::transfer::Shareable<Live>);
-static_assert(::foundation::transfer::Synchronized<LiveSegments<Event, Proof>>);
+static_assert(::foundation::transfer::Synchronized<LiveSegments<Event, Proof, Alloc>>);
 // The segments state synchronized_by_proof{}, and the check of the mark holds
 // on them: no door keeps a borrow that a caller gives it.
-static_assert(synchronized_by_proof_check_v<LiveSegments<Event, Proof>>);
+static_assert(synchronized_by_proof_check_v<LiveSegments<Event, Proof, Alloc>>);
 static_assert(::foundation::transfer::SendableBeside<Live&> && ::foundation::transfer::SendableBeside<Live const&>);
 static_assert(::foundation::transfer::Sendable<Live&> && ::foundation::transfer::SendableOwned<Box<Live>>);
 static_assert(::foundation::transfer::Synchronized<LiveList<Atomic<int>, Proof>>);
 
 // The proof of the one writer is no token of the door check, and the key of the
 // segments is one.  No code builds the key from nothing.
-using Key = LiveSegments<Event, Proof>::WriteKey;
+using Key = LiveSegments<Event, Proof, Alloc>::WriteKey;
 static_assert(::foundation::transfer::detail::is_door_token(std::meta::dealias(^^Key))
               && !::foundation::transfer::detail::is_door_token(std::meta::dealias(^^Proof)));
 static_assert(!std::is_default_constructible_v<Key> && !std::is_copy_constructible_v<Key>);

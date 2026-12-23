@@ -75,7 +75,8 @@ static_assert(std::is_nothrow_default_constructible_v<SegmentList<int>>);
 static_assert(std::is_nothrow_move_constructible_v<SegmentList<int>>
               && std::is_nothrow_move_assignable_v<SegmentList<int>>);
 static_assert(!std::is_copy_constructible_v<SegmentList<int>> && !std::is_copy_assignable_v<SegmentList<int>>);
-static_assert(OwnerState<owner::SegmentListState<int>> && OwnerState<owner::SegmentListState<LinearToken>>);
+static_assert(OwnerState<owner::SegmentListState<int, Alloc>>
+              && OwnerState<owner::SegmentListState<LinearToken, Alloc>>);
 static_assert(::foundation::linear::is_linear_v<SegmentList<LinearToken>>);
 static_assert(!::foundation::linear::is_linear_v<SegmentList<int>>);
 static_assert(!std::is_move_assignable_v<SegmentList<LinearToken>>);

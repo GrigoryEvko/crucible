@@ -7307,15 +7307,15 @@ crucible_property_test(test_core_segment_list)
 # refuses an element whose address is its identity.
 foundation_neg_compile_test(neg_core_segment_list_append_without_allocation_marker
   "no matching function for call to .foundation::core::SegmentList<int>::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_segment_list_append_with_without_allocation_marker
   "no matching function for call to .foundation::core::SegmentList<int>::append_with\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_segment_list_copied
-  "use of deleted function .foundation::core::SegmentList<T>::SegmentList\\(const foundation::core::SegmentList<T>&\\)"
+  "use of deleted function .foundation::core::SegmentList<T, Place>::SegmentList\\(const foundation::core::SegmentList<T, Place>&\\)"
   "a copy of a SegmentList allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_segment_list_append_of_pinned_element
-  "use of deleted function .void foundation::core::SegmentList<T>::append\\(Marker, const T&\\) &"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::append\\(Marker, const T&\\) &"
   "append moves the value into its slot, and this element does not move: build it in place with append_with")
 # append_with takes a make that gives the element type, holds no linear value
 # and does not change the list.  The arm gate call_arm refuses a make that
@@ -7324,7 +7324,7 @@ foundation_neg_compile_test(neg_core_segment_list_make_of_other_type
   "no matching function for call to .foundation::core::SegmentList<long int>::append_with\\(foundation::core::Alloc,"
   "the expression .is_same_v<_Tp, _Up> \\[with _Tp = int; _Up = long int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_segment_list_make_with_linear_capture
-  "use of deleted function .void foundation::core::SegmentList<T>::append_with\\(Marker, Make&&\\) &"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::append_with\\(Marker, Make&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_segment_list_append_in_make
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
@@ -7332,10 +7332,10 @@ foundation_neg_compile_test(neg_core_segment_list_append_in_make
 # A read of a temporary list gives nothing, a function gives back no borrow of
 # a local list, and a function of a walk keeps no View of a segment.
 foundation_neg_compile_test(neg_core_segment_list_get_of_temporary
-  "use of deleted function .void foundation::core::SegmentList<T>::get\\(std::size_t\\) &&"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::get\\(std::size_t\\) &&"
   "an element of a temporary SegmentList dangles at the end of the full expression")
 foundation_neg_compile_test(neg_core_segment_list_segments_of_temporary
-  "use of deleted function .void foundation::core::SegmentList<T>::segments\\(\\) &&"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::segments\\(\\) &&"
   "a walk of a temporary SegmentList dangles at the end of the full expression")
 foundation_neg_compile_test(neg_core_segment_list_returned_ref_of_local
   "neg_core_segment_list_returned_ref_of_local\\.cpp:14:[0-9]+: error: this function gives back a borrow of the local list"
@@ -7354,10 +7354,10 @@ foundation_neg_compile_test(neg_core_segment_list_run_kept_past_the_walk
 # A drain takes a list that the caller moves, and its body takes each element
 # by value.
 foundation_neg_compile_test(neg_core_segment_list_drain_of_named
-  "use of deleted function .void foundation::core::SegmentList<T>::drain\\(Body&&\\) &"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::drain\\(Body&&\\) &"
   "drain gives each element away and ends the list: drain std::move\\(list\\)")
 foundation_neg_compile_test(neg_core_segment_list_drain_by_reference
-  "use of deleted function .void foundation::core::SegmentList<T>::drain\\(Body&&\\) &&"
+  "use of deleted function .void foundation::core::SegmentList<T, Place>::drain\\(Body&&\\) &&"
   "the body of drain takes each element by value, so it names no object that drain ends")
 # A drain and an assignment end each borrow of an element.  An append ends none,
 # because each list states keeps_its_blocks{}, as the test reads.  The rule
@@ -7435,7 +7435,7 @@ foundation_neg_compile_test(neg_core_live_list_second_writer
   "no matching function for call to .foundation::core::LiveList<int, foundation::SoleWriterProof<FirstWriter, AppendRole> >::append\\(foundation::SoleWriterProof<SecondWriter, AppendRole>,"
   "neg_core_live_list_second_writer\\.cpp:25:")
 foundation_neg_compile_test(neg_core_live_list_moved
-  "use of deleted function .foundation::core::LiveList<T, Writer>::LiveList\\(const foundation::core::LiveList<T, Writer>&\\)"
+  "use of deleted function .foundation::core::LiveList<T, Writer, Place>::LiveList\\(const foundation::core::LiveList<T, Writer, Place>&\\)"
   "a LiveList does not copy and does not move: a reader on another thread reads its directory")
 # A make holds no linear value and does not change the list.  The arm gate
 # call_arm refuses a make that reaches a writer of the list.
@@ -7443,12 +7443,12 @@ foundation_neg_compile_test(neg_core_live_list_append_in_make
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
   "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_live_list_make_with_linear_capture
-  "use of deleted function .void foundation::core::LiveList<T, Writer>::append_with\\(const Writer&, Marker, Make&&\\) &"
+  "use of deleted function .void foundation::core::LiveList<T, Writer, Place>::append_with\\(const Writer&, Marker, Make&&\\) &"
   "the body holds a linear value by value, and the door calls it with no consume")
 # A temporary list gives no prefix, and a function gives back no borrow of a
 # local list, also through a prefix.
 foundation_neg_compile_test(neg_core_live_list_prefix_of_temporary
-  "use of deleted function .void foundation::core::LiveList<T, Writer>::prefix\\(\\) &&"
+  "use of deleted function .void foundation::core::LiveList<T, Writer, Place>::prefix\\(\\) &&"
   "a prefix of a temporary LiveList dangles at the end of the full expression")
 foundation_neg_compile_test(neg_core_live_list_returned_prefix_of_local
   "neg_core_live_list_returned_prefix_of_local\\.cpp:16:[0-9]+: error: this function gives back a borrow of the local list"
@@ -7458,10 +7458,10 @@ foundation_neg_compile_test(neg_core_live_list_returned_ref_of_local
   "and that object ends with the frame of the function")
 # An element holds no borrow, and the end of a list drops it.
 foundation_neg_compile_test(neg_core_live_list_of_borrowing_element
-  "template constraint failure for .template<class T, class Writer>  requires .LiveListElement<T>. && .LiveListWriter<Writer>. class foundation::core::LiveList."
+  "template constraint failure for .template<class T, class Writer, class Place>  requires .LiveListElement<T>. && .LiveListWriter<Writer>. && .StoragePlace<Place>. class foundation::core::LiveList."
   "required for the satisfaction of .SendableOwned<T>. \\[with T = foundation::core::View<const int")
 foundation_neg_compile_test(neg_core_live_list_of_linear_element
-  "template constraint failure for .template<class T, class Writer>  requires .LiveListElement<T>. && .LiveListWriter<Writer>. class foundation::core::LiveList."
+  "template constraint failure for .template<class T, class Writer, class Place>  requires .LiveListElement<T>. && .LiveListWriter<Writer>. && .StoragePlace<Place>. class foundation::core::LiveList."
   "required for the satisfaction of .DroppablePayload<T>. \\[with T = .*End\\]")
 
 # A BitSet and a HeapBitSet set, reset and test each index, walk the indexes

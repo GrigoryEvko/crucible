@@ -153,6 +153,7 @@
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/Walk.h>
 
 #include <concepts>
@@ -162,7 +163,10 @@
 
 namespace foundation::core {
 
-template <class T>
+// Place is the type of the token of the segments (the place of
+// foundation/core/Storage.h).  A cursor, a prefix and a stage only read, so they
+// name no place.
+template <class T, StoragePlace Place = Alloc>
     requires OwnedElement<T>
 class SegmentList;
 template <class T>
@@ -286,20 +290,16 @@ struct SegmentWindow final {
     fatal("a read or a step through the end cursor of a loop over a SegmentList");
 }
 
-namespace owner {
-
-// The fields of a SegmentList.  The first words of the directory name the
-// segments of the list, and each other word is null.  A segment has at least
-// one element, unless an append builds the first one.  tail is the next free
-// slot of the last segment, and tail_end is the end of that segment.  The two
-// are null when the list has no segment, and while code of an element runs in
-// an append (element code in an append).  The release ends each element, so
-// released_element names T for the owner core (the code of an element).
+// The directory of a SegmentList, which each reader of the list names.  The first
+// words of the directory name the segments of the list, and each other word is
+// null.  A segment has at least one element, unless an append builds the first
+// one or the first segment was reserved.  tail is the next free slot of the last
+// segment, and tail_end is the end of that segment.  The two are null when the
+// list has no segment, and while code of an element runs in an append (element
+// code in an append).  The state of the list below adds the facts of the storage
+// and no field, so a reader of a list in each place reads one type.
 template <class T>
-struct SegmentListState {
-    using owner_state_mark = OwnerStateMark;
-    using released_element = T;
-
+struct SegmentDirectory {
     T* segments[segment_limit_]{};
     T* tail = nullptr;
     T* tail_end = nullptr;
@@ -308,7 +308,7 @@ struct SegmentListState {
 private:
     // The readers of a slot: the list, its prefix, the cursor of its loop and
     // the stage of its walk.
-    template <class U>
+    template <class U, StoragePlace Place>
         requires OwnedElement<U>
     friend class ::foundation::core::SegmentList;
     template <class Const>
@@ -320,7 +320,7 @@ private:
     // The element at a position below the count.  Its segment exists, so the
     // address is not null.  The assume reads a local pointer, so the Option of
     // a Ref needs no test of its niche, as window() of a View does.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr T const& element_(SegmentListState const& state,
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr T const& element_(SegmentDirectory const& state,
                                                                      std::size_t position) noexcept {
         SegmentPlace const place = segment_place_<T>(position);
         T const* const element = state.segments[place.segment] + place.offset;
@@ -332,7 +332,7 @@ private:
     // of the walk can have moved away, and its directory is then null.  A
     // storage door: the elements are in the storage that the state owns.
     [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]]
-    CRUCIBLE_INLINE static constexpr T* segment_first_(SegmentListState const& state, std::size_t segment) noexcept {
+    CRUCIBLE_INLINE static constexpr T* segment_first_(SegmentDirectory const& state, std::size_t segment) noexcept {
         T* const first = state.segments[segment];
         if (first == nullptr) [[unlikely]] {
             report_segment_list_moved_();
@@ -343,15 +343,10 @@ private:
 public:
     // Ends the process while an append builds an element: the tail is then
     // null, and the directory is not empty.
-    static constexpr void refuse_building_(SegmentListState const& state) noexcept {
+    static constexpr void refuse_building_(SegmentDirectory const& state) noexcept {
         if (state.tail == nullptr && state.segments[0] != nullptr) [[unlikely]] {
             report_segment_list_building_();
         }
-    }
-
-    [[nodiscard]] static constexpr SegmentListState emptied(SegmentListState const& state) noexcept {
-        refuse_building_(state);
-        return SegmentListState{};
     }
 
     // The door that ends the element in one slot: the end of the list ends
@@ -361,52 +356,17 @@ public:
     // The count of the elements.  The directory has no slot past its last
     // segment, so the optimizer reads that bound of the count in each build: a
     // position below the count then names a segment of the directory.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr std::size_t count_of_(SegmentListState const& state) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr std::size_t count_of_(SegmentDirectory const& state) noexcept {
         std::size_t const count = state.count;
         [[assume(count <= directory_slots_<T>)]];
         return count;
-    }
-
-    // Ends each element from the last, and gives each segment back to the
-    // allocation door, unpoisoned (the spare storage of Heap.h): an allocator
-    // other than the one of AddressSanitizer gives the block out again with
-    // its poison.  Complexity: O(count), and O(the segments) for an element
-    // whose end has no code.
-    static constexpr void release(SegmentListState const& state) noexcept {
-        refuse_building_(state);
-        std::size_t const count = count_of_(state);
-        if (count == 0) {
-            // A list with no element holds a segment only when its first
-            // segment was reserved, and that segment holds no element.
-            T* const reserved = state.segments[0];
-            if (reserved != nullptr) {
-                std::size_t const slots = segment_slots_<T>(0);
-                unpoison_slots_(reserved, slots);
-                heap_release_(static_cast<void*>(reserved), slots_layout_<T>(slots));
-            }
-            return;
-        }
-        SegmentPlace const last = segment_place_<T>(count - 1);
-        std::size_t live = last.offset + 1;
-        for (std::size_t open = last.segment + 1; open != 0; --open) {
-            T* const first = state.segments[open - 1];
-            std::size_t const slots = segment_slots_<T>(open - 1);
-            if constexpr (!std::is_trivially_destructible_v<T>) {
-                for (std::size_t offset = live; offset != 0; --offset) {
-                    end_slot_(first[offset - 1]);
-                }
-            }
-            live = slots / 2;
-            unpoison_slots_(first, slots);
-            heap_release_of_<T>(first, slots_layout_<T>(slots));
-        }
     }
 
     // Gives the run of the window in each segment to body, in order, as the
     // first slot and the count.  body gives Flow::stop to stop.  Complexity:
     // one call of body for each segment of the window.
     template <class Body>
-    [[gnu::always_inline]] static constexpr Flow try_each_run_(SegmentListState const& state, SegmentWindow window,
+    [[gnu::always_inline]] static constexpr Flow try_each_run_(SegmentDirectory const& state, SegmentWindow window,
                                                                Body&& body) noexcept {
         SegmentPlace place = segment_place_<T>(window.first);
         std::size_t left = window.count;
@@ -425,12 +385,59 @@ public:
     }
 };
 
+namespace owner {
+
+// The state of a SegmentList: its directory, and the facts of its segments.
+template <class T, StoragePlace Place>
+struct SegmentListState : SegmentDirectory<T> {
+    using owner_state_mark = OwnerStateMark;
+    // The storage of one segment: the take of an open segment and the give at the
+    // end of a list read these facts (the facts of foundation/core/Storage.h).
+    using facts = BoundedCount<T, alignof(T), Place>;
+
+    [[nodiscard]] static constexpr SegmentListState emptied(SegmentListState const& state) noexcept {
+        SegmentListState::refuse_building_(state);
+        return SegmentListState{};
+    }
+
+    // The blocks of a SegmentList: each segment, from the first (the blocks of an
+    // owner of foundation/core/Storage.h).  A list with no element holds a segment
+    // only when its first segment was reserved.  Complexity: O(the segments).
+    template <class Visit>
+    CRUCIBLE_INLINE static constexpr void for_each_block(SegmentListState const& state, Visit const& visit) noexcept {
+        for (std::size_t segment = 0; segment != segment_limit_ && state.segments[segment] != nullptr; ++segment) {
+            visit(HeldBlock<facts>{state.segments[segment], ElementCount{segment_slots_<T>(segment)}});
+        }
+    }
+
+    // Ends each element from the last.  Complexity: O(count), and nothing for an
+    // element whose end has no code.
+    static constexpr void end_elements(SegmentListState const& state) noexcept {
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            std::size_t const count = SegmentListState::count_of_(state);
+            if (count == 0) return;
+            SegmentPlace const last = segment_place_<T>(count - 1);
+            std::size_t live = last.offset + 1;
+            for (std::size_t open = last.segment + 1; open != 0; --open) {
+                T* const first = state.segments[open - 1];
+                for (std::size_t offset = live; offset != 0; --offset) {
+                    SegmentListState::end_slot_(first[offset - 1]);
+                }
+                live = segment_slots_<T>(open - 1) / 2;
+            }
+        }
+    }
+    static constexpr void refuse_change(SegmentListState const& state) noexcept {
+        SegmentListState::refuse_building_(state);
+    }
+};
+
 }  // namespace owner
 
 // The part of the writer of a LiveList (foundation/core/LiveList.h), which is
 // a friend of SegmentList.  A home owner row of utils/rule-table.txt keeps its
 // definition in that header.
-template <class T, class Writer>
+template <class T, class Writer, StoragePlace Place>
 class LiveSegments;
 
 }  // namespace detail
@@ -442,7 +449,7 @@ class LiveSegments;
 // process in each build.
 template <class T>
 class SegmentCursor final {
-    using State = detail::owner::SegmentListState<T>;
+    using State = detail::SegmentDirectory<T>;
 
     T const* at_ = nullptr;
     T const* run_end_ = nullptr;
@@ -507,7 +514,7 @@ public:
 // the end ends the process in each build.
 template <class T>
 class SegmentRunCursor final {
-    using State = detail::owner::SegmentListState<T>;
+    using State = detail::SegmentDirectory<T>;
 
     State const* state_ = nullptr;
     // The elements of the list at the start of the loop.
@@ -550,7 +557,7 @@ namespace detail {
 // of a walk.
 template <class T>
 class SegmentElementStage final {
-    using State = owner::SegmentListState<T>;
+    using State = SegmentDirectory<T>;
 
     State const* state_ = nullptr;
     SegmentWindow window_{};
@@ -623,7 +630,7 @@ public:
 // segments, and only limited_ and skipped_ give a part of a walk.
 template <class T>
 class SegmentRunStage final {
-    using State = owner::SegmentListState<T>;
+    using State = SegmentDirectory<T>;
 
     State const* state_ = nullptr;
     // The elements of the prefix.
@@ -694,13 +701,15 @@ template <class Const>
     requires PrefixElement<Const>
 class [[nodiscard]][[= ::foundation::transfer::refers{^^Const}]] SegmentPrefix final {
     using T = std::remove_const_t<Const>;
-    using State = detail::owner::SegmentListState<T>;
+    using State = detail::SegmentDirectory<T>;
 
     State const* state_ = nullptr;
     std::size_t count_ = 0;
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
-    friend class SegmentList<T>;
+    template <class U, StoragePlace Place>
+        requires OwnedElement<U>
+    friend class SegmentList;
     friend class detail::SegmentElementStage<T>;
     friend class detail::SegmentRunStage<T>;
 
@@ -813,14 +822,14 @@ private:
 template <class T>
 concept MovedSegmentElement = std::is_nothrow_move_constructible_v<T> && !std::is_base_of_v<::foundation::Pinned<T>, T>;
 
-// The arguments of append_with: the allocation capability, and a make that
+// The arguments of append_with: the token of a place of storage, and a make that
 // gives a T for the position of the new element with no throw.  The result is
 // a T and not a type that converts to T, so the list builds the element in
 // place, with no copy and no move.  make holds no linear value by value
 // (HoldsNoLinearValue of foundation/Linear.h): the list calls it and does not
 // consume it.
 template <class T, class Marker, class Make>
-concept MakesSegmentElement = AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Make&, std::size_t>
+concept MakesSegmentElement = StoragePlace<Marker> && ::foundation::linear::LentNothrowCall<Make&, std::size_t>
                            && std::same_as<::foundation::linear::lent_result_t<Make&, std::size_t>, T>
                            && ::foundation::linear::HoldsNoLinearValue<Make>;
 
@@ -857,13 +866,13 @@ inline constexpr auto segment_storage_mark_<true> = owns_its_storage{};
 
 }  // namespace detail
 
-template <class T>
+template <class T, StoragePlace Place>
     requires OwnedElement<T>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::lifetime::no_start_over_bytes{}]][[= ::foundation::transfer::by_arguments{}]]
                    [[= keeps_its_blocks{}]][[= detail::segment_storage_mark_<detail::holds_no_borrow_of_element_<T>()>]]
-    SegmentList final : public OwnerCore<detail::owner::SegmentListState<T>, SegmentList<T>> {
-    using State = detail::owner::SegmentListState<T>;
+    SegmentList final : public OwnerCore<detail::owner::SegmentListState<T, Place>, SegmentList<T, Place>> {
+    using State = detail::owner::SegmentListState<T, Place>;
     using Core = OwnerCore<State, SegmentList>;
 
     friend class detail::SegmentRunStage<T>;
@@ -872,14 +881,15 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     template <class Const>
         requires PrefixElement<Const>
     friend class SegmentPrefix;
-    template <class U, class Writer>
+    template <class U, class Writer, StoragePlace OtherPlace>
     friend class detail::LiveSegments;
 
-    // The elements of one segment of the first count elements of a state, as
+    // The elements of one segment of the first count elements of a directory, as
     // a View.  The caller proves that the segment holds one of them.  The
     // segment holds the rest of count after the segments before it, or its
-    // slots when that is less.
-    [[nodiscard]] static constexpr View<T const> run_view_(State const& state, std::size_t count,
+    // slots when that is less.  The readers name no place, so they call this
+    // function of the list in the default place, also for a list in another one.
+    [[nodiscard]] static constexpr View<T const> run_view_(detail::SegmentDirectory<T> const& state, std::size_t count,
                                                            std::size_t segment) noexcept {
         std::size_t const slots = detail::segment_slots_<T>(segment);
         std::size_t const before = slots - detail::first_segment_slots_<T>;
@@ -898,7 +908,8 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // slot, so count is the first position of that segment.  No slot of the
     // segment holds an element, so each slot is poisoned (the spare storage of
     // Heap.h).  Complexity: one allocation.
-    CRUCIBLE_COLD void open_segment_() noexcept {
+    CRUCIBLE_COLD void open_segment_(detail::PlaceRight<Place> right) noexcept {
+        using Facts = typename State::facts;
         State& state = this->state_;
         State::refuse_building_(state);
         std::size_t const segment = detail::segment_place_<T>(state.count).segment;
@@ -906,7 +917,8 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
             detail::report_segment_list_full_();
         }
         std::size_t const slots = detail::segment_slots_<T>(segment);
-        T* const first = static_cast<T*>(detail::heap_allocate_(detail::slots_layout_<T>(slots)));
+        T* const first = detail::take_storage_<Facts>(
+            right, Facts::count::check(slots).expect("the slots of a segment are a layout"));
         detail::poison_slots_(first, slots);
         state.segments[segment] = first;
         state.tail = first;
@@ -916,16 +928,17 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Opens the first segment of a list that has none, so the first append
     // finds a free slot.  A list with a segment keeps it.  Complexity: one
     // allocation or none.
-    void reserve_first_segment_() noexcept {
-        if (this->state_.segments[0] == nullptr) open_segment_();
+    CRUCIBLE_INLINE void reserve_first_segment_(Place const& allocation) noexcept {
+        if (this->state_.segments[0] == nullptr) open_segment_(allocation);
     }
 
     // The slot of the next element, unpoisoned.  One compare, and the next
-    // segment when the last one is full.
-    [[nodiscard]] CRUCIBLE_INLINE T* free_slot_() noexcept {
+    // segment when the last one is full.  Each door between an append and the cold
+    // take is always inline, so the token costs an append with room nothing.
+    [[nodiscard]] CRUCIBLE_INLINE T* free_slot_(Place const& allocation) noexcept {
         State& state = this->state_;
         if (state.tail == state.tail_end) [[unlikely]] {
-            open_segment_();
+            open_segment_(allocation);
         }
         T* const slot = state.tail;
         detail::unpoison_slots_(slot, 1);
@@ -941,9 +954,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
 
     // Takes the next slot, and leaves the list with no tail until settle_
     // (element code in an append).
-    [[nodiscard]] CRUCIBLE_INLINE Claim claim_slot_() noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE Claim claim_slot_(Place const& allocation) noexcept {
         State& state = this->state_;
-        Claim const claim{free_slot_(), state.tail_end};
+        Claim const claim{free_slot_(allocation), state.tail_end};
         state.tail = nullptr;
         state.tail_end = nullptr;
         return claim;
@@ -960,14 +973,14 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Moves value into the slot after the last element.  The list keeps its tail
     // for an element whose move runs no code of a caller (MoveRunsCode of
     // foundation/core/Owner.h), also when the move is not trivial, as for a Box.
-    CRUCIBLE_INLINE void append_moved_(T&& value) noexcept {
+    CRUCIBLE_INLINE void append_moved_(Place const& allocation, T&& value) noexcept {
         if constexpr (!MoveRunsCode<T>) {
-            T* const slot = free_slot_();
+            T* const slot = free_slot_(allocation);
             ::new(static_cast<void*>(slot)) T(static_cast<T&&>(value));
             this->state_.tail = slot + 1;
             ++this->state_.count;
         } else {
-            Claim const claim = claim_slot_();
+            Claim const claim = claim_slot_(allocation);
             ::new(static_cast<void*>(claim.slot)) T(static_cast<T&&>(value));
             settle_(this->state_, claim, 1);
         }
@@ -976,13 +989,13 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // Copies each element of run after the last element, in order.
     // Complexity: one copy for each element, and one compare for each segment
     // that the copies reach.
-    void append_copies_(View<T const> run) noexcept
+    void append_copies_(Place const& allocation, View<T const> run) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
         T const* source = first_of_(detail::BaseLayerRead{}, run);
         std::size_t left = run.size();
         while (left != 0) {
-            Claim const claim = claim_slot_();
+            Claim const claim = claim_slot_(allocation);
             // The slots after the claimed one hold poison, so the door counts
             // them (slots_between_ of Heap.h).
             std::size_t const room = detail::slots_between_(claim.slot, claim.end);
@@ -1043,14 +1056,15 @@ public:
 
     // Puts value after the last element.  One compare, and one allocation
     // when the last segment is full.  No element moves, so each Ref and each
-    // View of a segment stays correct.
+    // View of a segment stays correct.  The token of each append is that of the
+    // place of the list.
     template <class Marker>
-        requires AllocationCapability<Marker> && MovedSegmentElement<T>
-    void append(Marker /*allocation*/, T value) & noexcept {
-        append_moved_(static_cast<T&&>(value));
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && MovedSegmentElement<T>
+    void append(Marker allocation, T value) & noexcept {
+        append_moved_(allocation, static_cast<T&&>(value));
     }
     template <class Marker>
-        requires AllocationCapability<Marker> && (!MovedSegmentElement<T>)
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && (!MovedSegmentElement<T>)
     void append(Marker allocation, T const& value) & =
         delete("append moves the value into its slot, and this element does not move: build it in place with "
                "append_with");
@@ -1060,15 +1074,15 @@ public:
     // copy and no move.  Complexity: one call of make, one compare, and one
     // allocation when the last segment is full.
     template <class Marker, class Make>
-        requires MakesSegmentElement<T, Marker, Make>
-    [[= ::foundation::linear::borrow_match{}]] void append_with(Marker /*allocation*/, Make&& make) & noexcept {
-        Claim const claim = claim_slot_();
+        requires MakesSegmentElement<T, Marker, Make> && std::same_as<Marker, Place>
+    [[= ::foundation::linear::borrow_match{}]] void append_with(Marker allocation, Make&& make) & noexcept {
+        Claim const claim = claim_slot_(allocation);
         ::new(static_cast<void*>(claim.slot))
             T(::foundation::core::call_arm(*this, make, std::size_t{this->state_.count}));
         settle_(this->state_, claim, 1);
     }
     template <class Marker, class Make>
-        requires AllocationCapability<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
+        requires StoragePlace<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
     void append_with(Marker allocation, Make&& make) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // The element at position, for a read, as an Option of a Ref with the

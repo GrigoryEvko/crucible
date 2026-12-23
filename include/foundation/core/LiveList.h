@@ -107,6 +107,7 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/SegmentList.h>
+#include <foundation/core/Storage.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -143,13 +144,13 @@ namespace detail {
 // door of LiveList, and it reaches the segments only through this class.  No
 // door keeps a borrow that a caller gives it, so the class states
 // synchronized_by_proof{} too (foundation/core/TypeParts.h).
-template <class T, class Writer>
+template <class T, class Writer, StoragePlace Place>
 class[[= ::foundation::transfer::synchronized{}]][[= synchronized_by_proof{}]] LiveSegments final {
-    SegmentList<T> list_{};
+    SegmentList<T, Place> list_{};
 
 public:
     // A slot of the segments that the writer took, and the end of its segment.
-    using Claim = typename SegmentList<T>::Claim;
+    using Claim = typename SegmentList<T, Place>::Claim;
 
     // The key of the doors that write.  Only a proof of the one writer opens
     // one, and it lives for one call.
@@ -173,31 +174,37 @@ public:
     // Moves value into the slot after the last element, or copies each element
     // of run after it.  Each gives the count of the elements after it, which the
     // list then publishes.
-    [[nodiscard]] CRUCIBLE_INLINE std::size_t append(WriteKey const& /*key*/, T&& value) noexcept
+    [[nodiscard]] CRUCIBLE_INLINE std::size_t append(WriteKey const& /*key*/, Place const& allocation,
+                                                     T&& value) noexcept
         requires MovedSegmentElement<T>
     {
-        list_.append_moved_(static_cast<T&&>(value));
+        list_.append_moved_(allocation, static_cast<T&&>(value));
         return list_.size();
     }
-    [[nodiscard]] CRUCIBLE_INLINE std::size_t append_each(WriteKey const& /*key*/, View<T const> run) noexcept
+    [[nodiscard]] CRUCIBLE_INLINE std::size_t append_each(WriteKey const& /*key*/, Place const& allocation,
+                                                          View<T const> run) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
-        list_.append_copies_(run);
+        list_.append_copies_(allocation, run);
         return list_.size();
     }
 
     // Opens the first segment of a list that has none.  It publishes no element.
-    CRUCIBLE_INLINE void reserve_first_segment(WriteKey const& /*key*/) noexcept { list_.reserve_first_segment_(); }
+    CRUCIBLE_INLINE void reserve_first_segment(WriteKey const& /*key*/, Place const& allocation) noexcept {
+        list_.reserve_first_segment_(allocation);
+    }
 
     // Takes the slot after the last element, and leaves the list with no tail
     // until settle (the code of an element in an append of SegmentList.h).
     // settle counts the element that the caller built in the slot, and gives the
     // count of the elements after it.  count gives the position of that element
     // before.
-    [[nodiscard]] CRUCIBLE_INLINE Claim claim(WriteKey const& /*key*/) noexcept { return list_.claim_slot_(); }
+    [[nodiscard]] CRUCIBLE_INLINE Claim claim(WriteKey const& /*key*/, Place const& allocation) noexcept {
+        return list_.claim_slot_(allocation);
+    }
     [[nodiscard]] CRUCIBLE_INLINE std::size_t count(WriteKey const& /*key*/) const noexcept { return list_.size(); }
     [[nodiscard]] CRUCIBLE_INLINE std::size_t settle(WriteKey const& /*key*/, Claim const& claim) noexcept {
-        SegmentList<T>::settle_(list_.state_, claim, 1);
+        SegmentList<T, Place>::settle_(list_.state_, claim, 1);
         return list_.size();
     }
 
@@ -213,12 +220,13 @@ public:
 // Two threads use one list at the same time: each private part is a class that
 // two threads can write.  The list owns its elements, so it moves to another
 // thread behind an owner, such as a Box, as they do (by_arguments<0>{}).  The
-// list holds no value of the type of its writer proof.
-template <LiveListElement T, LiveListWriter Writer>
+// list holds no value of the type of its writer proof.  Place is the type of the
+// token of its segments (the place of foundation/core/Storage.h).
+template <LiveListElement T, LiveListWriter Writer, StoragePlace Place = Alloc>
 class [[nodiscard]][[= ::foundation::transfer::synchronized{}]][[= ::foundation::transfer::by_arguments<0>{}]]
                    [[= owns_its_storage{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] LiveList final
-    : ::foundation::Pinned<LiveList<T, Writer>> {
-    using Segments = detail::LiveSegments<T, Writer>;
+    : ::foundation::Pinned<LiveList<T, Writer, Place>> {
+    using Segments = detail::LiveSegments<T, Writer, Place>;
     using WriteKey = typename Segments::WriteKey;
 
     // The directory starts on a line, so the words of the writer after it have
@@ -241,14 +249,14 @@ public:
 
     // Puts value after the last element, and publishes it.  One compare, one
     // release store, and one allocation when the last segment is full.  No
-    // element moves.
+    // element moves.  The token of each append is that of the place of the list.
     template <class Marker>
-        requires AllocationCapability<Marker> && MovedSegmentElement<T>
-    void append(Writer const& proof, Marker /*allocation*/, T value) & noexcept {
-        published_->store_release(proof, segments_.append(WriteKey{proof}, static_cast<T&&>(value)));
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && MovedSegmentElement<T>
+    void append(Writer const& proof, Marker allocation, T value) & noexcept {
+        published_->store_release(proof, segments_.append(WriteKey{proof}, allocation, static_cast<T&&>(value)));
     }
     template <class Marker>
-        requires AllocationCapability<Marker> && (!MovedSegmentElement<T>)
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && (!MovedSegmentElement<T>)
     void append(Writer const& proof, Marker allocation, T const& value) & =
         delete("append moves the value into its slot, and this element does not move: build it in place with "
                "append_with");
@@ -259,16 +267,16 @@ public:
     // of make, one compare, one release store, and one allocation when the last
     // segment is full.
     template <class Marker, class Make>
-        requires MakesSegmentElement<T, Marker, Make>
-    [[= ::foundation::linear::borrow_match{}]] void append_with(Writer const& proof, Marker /*allocation*/,
+        requires MakesSegmentElement<T, Marker, Make> && std::same_as<Marker, Place>
+    [[= ::foundation::linear::borrow_match{}]] void append_with(Writer const& proof, Marker allocation,
                                                                 Make&& make) & noexcept {
-        typename Segments::Claim const claim = segments_.claim(WriteKey{proof});
+        typename Segments::Claim const claim = segments_.claim(WriteKey{proof}, allocation);
         ::new(static_cast<void*>(claim.slot))
             T(::foundation::core::call_arm(*this, make, segments_.count(WriteKey{proof})));
         published_->store_release(proof, segments_.settle(WriteKey{proof}, claim));
     }
     template <class Marker, class Make>
-        requires AllocationCapability<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
+        requires StoragePlace<Marker> && (!::foundation::linear::HoldsNoLinearValue<Make>)
     void append_with(Writer const& proof, Marker allocation, Make&& make) & = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
     // Copies each element of run after the last element, in order, and publishes
@@ -276,9 +284,9 @@ public:
     // Complexity: one copy for each element, one release store, and one
     // allocation for each segment that opens.
     template <class Marker>
-        requires AllocationCapability<Marker> && std::is_nothrow_copy_constructible_v<T>
-    void append_each(Writer const& proof, Marker /*allocation*/, View<T const> run) & noexcept {
-        published_->store_release(proof, segments_.append_each(WriteKey{proof}, run));
+        requires StoragePlace<Marker> && std::same_as<Marker, Place> && std::is_nothrow_copy_constructible_v<T>
+    void append_each(Writer const& proof, Marker allocation, View<T const> run) & noexcept {
+        published_->store_release(proof, segments_.append_each(WriteKey{proof}, allocation, run));
     }
 
     // Opens the first segment of a list that has none, so its first append
@@ -286,9 +294,9 @@ public:
     // cheap, such as at the open of a log, and the first append then finds a
     // slot.  It publishes no element.  Complexity: one allocation or none.
     template <class Marker>
-        requires AllocationCapability<Marker>
-    void reserve_first_segment(Writer const& proof, Marker /*allocation*/) & noexcept {
-        segments_.reserve_first_segment(WriteKey{proof});
+        requires StoragePlace<Marker> && std::same_as<Marker, Place>
+    void reserve_first_segment(Writer const& proof, Marker allocation) & noexcept {
+        segments_.reserve_first_segment(WriteKey{proof}, allocation);
     }
 
     // The published elements.  Each thread can call it at each time: one acquire
