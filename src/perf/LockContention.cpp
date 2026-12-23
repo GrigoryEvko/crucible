@@ -27,16 +27,14 @@ LockContention::~LockContention() = default;
     // the exit one missing, wait-start entries fill the map to its capacity,
     // and contention data is lost silently past that point.
     const detail::RingSpec spec{
-        .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("lock_contention"),
-                 .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_lock_contention"),
+        .load = {.facade = "lock_contention",
                  .bytecode = detail::lock_contention_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (sys_enter_futex and sys_exit_futex), got "
                                   "fewer (kernel missing futex syscall tracepoints, or partial CAP_BPF rejection)",
                  .reports = options.reports},
-        .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("lock_timeline"),
-        .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("lock_wait_count"),
-        .counter_fallback = "wait_count() returns 0",
+        .timeline_map = "lock_timeline",
+        .counter_map = "lock_wait_count",
     };
     return detail::load_ring<LockContention>(ctx, roots, spec);
 }

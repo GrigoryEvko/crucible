@@ -5,7 +5,7 @@
 namespace crucible::singleton_init_graph::detail::self_test {
 
 static_assert(sizeof(runtime_init_graph) == 1);
-static_assert(::fixy::pack_size_v<registry> == 3);
+static_assert(::fixy::pack_size_v<registry> == 2);
 
 // The gate refuses a cycle, so the proof above cannot hold vacuously.
 struct probe_first_tag final {};

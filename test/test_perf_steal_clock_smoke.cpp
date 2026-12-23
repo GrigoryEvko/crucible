@@ -81,12 +81,11 @@ int main() {
         ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, crucible::perf::kQuietLoad);
     if (loaded.is_none()) return crucible::test::verdict_of_no_load("perf::load_steal_clock()");
     crucible::perf::StealClock clock = std::move(loaded).expect("the test above found the clock");
-    ::foundation::effects::cap::Nondet const nondet = kTest.cap().nondet;
 
     TestCpus const cpus = first_cpus();
     if (cpus.size() == 0) return fail("the process may run on no CPU");
-    auto first = clock.read(cpus.view(), nondet);
-    auto second = clock.read(cpus.view(), nondet);
+    auto first = clock.read(kTest, cpus.view());
+    auto second = clock.read(kTest, cpus.view());
     if (first.is_err() || second.is_err()) return fail("a read of the CPUs of the process failed");
     crucible::perf::StealReading const before = std::move(first).ok().expect("the test above found the read");
     crucible::perf::StealReading const after = std::move(second).ok().expect("the test above found the read");
@@ -112,7 +111,7 @@ int main() {
     // A CPU past each CPU of the kernel reads no_cpu.
     ::fixy::FixedList<::fixy::CpuIndex, 1> past{};
     (void)past.append(::fixy::CpuIndex{4000000U});
-    auto missing = clock.read(past.view(), nondet);
+    auto missing = clock.read(kTest, past.view());
     if (missing.is_err()) return fail("a read of a CPU that the kernel does not have failed as a whole");
     crucible::perf::StealReading const absent = std::move(missing).ok().expect("the test above found the read");
     if (absent.size() != 1
@@ -131,7 +130,7 @@ int main() {
     for (std::size_t count = 0; count <= crucible::perf::kStealClockMaxCpus; ++count) {
         (void)many.append(*cpus.view().get(0).expect("the test above found a CPU"));
     }
-    if (!clock.read(many.view(), nondet).is_err_and([](crucible::perf::StealReadError error) noexcept {
+    if (!clock.read(kTest, many.view()).is_err_and([](crucible::perf::StealReadError error) noexcept {
             return error == crucible::perf::StealReadError::too_many_cpus;
         })) {
         return fail("a list of more than kStealClockMaxCpus CPUs was not refused");
@@ -139,12 +138,12 @@ int main() {
 
     // A facade that was moved from reads moved_from.
     crucible::perf::StealClock moved_into = std::move(clock);
-    if (!clock.read(cpus.view(), nondet).is_err_and([](crucible::perf::StealReadError error) noexcept {
+    if (!clock.read(kTest, cpus.view()).is_err_and([](crucible::perf::StealReadError error) noexcept {
             return error == crucible::perf::StealReadError::moved_from;
         })) {
         return fail("a facade that was moved from gave a read");
     }
-    if (moved_into.read(cpus.view(), nondet).is_err()) return fail("the facade that a move made gave no read");
+    if (moved_into.read(kTest, cpus.view()).is_err()) return fail("the facade that a move made gave no read");
     ::fixy::check::pass(kTest, "perf::StealClock smoke OK\n");
     return 0;
 #else

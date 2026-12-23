@@ -11,7 +11,7 @@
 // instruction, has no answer and fails the test.  Each answer must be used, so
 // no row stays for a field that no object reads.
 
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -71,7 +71,7 @@ void test_each_relocation_has_its_known_answer() {
     ::fixy::FixedArray<bool, kKnownAnswers.size()> is_used{};
     std::size_t relocations = 0;
     ::crucible::test::for_each_core_object([&](::fixy::TextView name,
-                                               ::crucible::perf::detail::ForeignBytes object_bytes) noexcept {
+                                               ::crucible::perf::detail::ObjectBytes object_bytes) noexcept {
         ::crucible::test::CoreObject const object = ::crucible::test::read_core_object(object_bytes);
         ::crucible::test::for_each_relocation(object, [&](::crucible::test::PlacedRelocation placed) noexcept {
             btf::FieldName const field =

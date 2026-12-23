@@ -24,7 +24,9 @@
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
+#include <fixy/atoms/Syscall.h>
 #include <fixy/os/CpuPinned.h>
+#include <fixy/os/GrantKey.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -52,13 +54,14 @@ enum class StealState : std::uint8_t {
 };
 
 // The context of the program: the wire layout that steal_clock.bpf.c shares.
-// The check file of the header holds its size and its offsets.
+// The check file of the header holds its size and its offsets.  The kernel
+// writes each state as a byte, and the read decodes it into a StealState.
 struct StealClockArgs {
     std::uint32_t count = 0;
     std::uint32_t pad_after_count = 0;
     ::fixy::FixedArray<std::uint32_t, kStealClockMaxCpus> cpus{};
     ::fixy::FixedArray<std::uint64_t, kStealClockMaxCpus> steal_ns{};
-    ::fixy::FixedArray<StealState, kStealClockMaxCpus> states{};
+    ::fixy::FixedArray<std::uint8_t, kStealClockMaxCpus> states{};
 };
 
 // Why one CPU of a read has no steal: the host wrote its record in each try,
@@ -78,8 +81,8 @@ struct CoreSteal {
     ::fixy::FixedArray<std::uint8_t, 3> pad_after_state{};
     std::uint64_t steal_ns = 0;
 
-    // The steal of the CPU, or why the read has none.  A state that the
-    // program does not name reads as torn.
+    // The steal of the CPU, or why the read has none.  A CPU that the program
+    // did not read reads as torn.
     [[nodiscard]] constexpr ::fixy::Result<std::uint64_t, StealCoreError> steal() const noexcept {
         switch (state) {
             case StealState::whole:
@@ -107,12 +110,25 @@ enum class StealReadError : std::uint8_t {
 // The steal of each CPU of one read, in the order of the list of the read.
 using StealReading = ::fixy::FixedList<CoreSteal, kStealClockMaxCpus>;
 
+// The key of the bpf system call of a read.
+using StealReadKey = ::fixy::GrantKey<::fixy::atom::syscall::SyscallId::bpf>;
+
+// A read is one bpf system call, and the host changes its value from read to
+// read.
+template <class Ctx>
+concept CtxFitsStealRead = ::fixy::ContextAdmitsCall<::fixy::atom::syscall::SyscallId::bpf, Ctx>
+                        && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Nondet>;
+
 class StealClock {
 public:
     // The steal of each CPU of cpus, in one bpf system call.  The read of
     // each CPU gives its steal or the error of that CPU.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsStealRead<Ctx>
     [[nodiscard]] ::fixy::Result<StealReading, StealReadError>
-    read(::fixy::View<::fixy::CpuIndex const> cpus, ::foundation::effects::cap::Nondet nondet) const noexcept;
+    read(Ctx const& ctx, ::fixy::View<::fixy::CpuIndex const> cpus) const noexcept {
+        return read_(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx), cpus);
+    }
 
     StealClock(const StealClock&) = delete("StealClock owns a unique BPF object, and a copy would close it two times");
     StealClock&
@@ -126,6 +142,10 @@ private:
     friend struct detail::FacadeDoor;
     struct State;
     explicit StealClock(::fixy::Box<State> state) noexcept;
+
+    // The read of cpus with the key of its call.
+    [[nodiscard]] ::fixy::Result<StealReading, StealReadError>
+    read_(StealReadKey key, ::fixy::View<::fixy::CpuIndex const> cpus) const noexcept;
 
     // A moved-from facade holds no state.  Each constructor sets the member,
     // so it has no default initializer: one here would end a Box in each unit

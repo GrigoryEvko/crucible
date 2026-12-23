@@ -58,7 +58,6 @@ crucible/mimic/CogMimic.cpp | 0.8 | ::fixy::tags::admitted_retags
 crucible/mimic/_wip/network/Backend.cpp | 2.3 | ::fixy::tags::admitted_retags
 crucible/observe/Metrics.cpp | 0.2 | ::foundation::permissions::permission_rows, ::foundation::transfer::door_probe_contexts, unknown
 crucible/observe/Observation.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-crucible/perf/detail/BpfLoader.cpp | 0.2 | ::fixy::tags::admitted_retags
 crucible/topology/CongestionTelemetry.cpp | 0.5 | ::fixy::tags::admitted_retags
 crucible/topology/Discovery.cpp | 0.9 | ::fixy::tags::admitted_retags
 crucible/topology/Ptp.cpp | 1.0 | ::fixy::tags::admitted_retags

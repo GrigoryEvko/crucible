@@ -148,7 +148,7 @@ and the launcher is ready. To run one bench by hand, put the launcher before it:
 ```
 
 The ambient set gives the capabilities to each child process too. If BPF still does not
-load, set `CRUCIBLE_PERF_VERBOSE=1` to see the libbpf diagnostics on stderr.
+load, set `CRUCIBLE_PERF_VERBOSE=1` to see the log of the verifier on stderr.
 
 ## Environment variables
 
@@ -161,7 +161,7 @@ the same names in Python.
 | `CRUCIBLE_BENCH_SAMPLES` | Per-bench sample count when `.samples(N)` not set. | `100000` | `CRUCIBLE_BENCH_SAMPLES=1000000 ./bench_trace_ring` |
 | `CRUCIBLE_BENCH_CORE` | CPU to pin to (read by individual bench mains). `-1` → harness auto-pick (first isolcpu, else current). | `-1` | `CRUCIBLE_BENCH_CORE=3 ./bench_trace_ring` |
 | `CRUCIBLE_BENCH_JSON` | Emit one-JSON-object-per-bench instead of text when non-empty and not `"0"`. | unset | `CRUCIBLE_BENCH_JSON=1 ./bench_trace_ring > out.jsonl` |
-| `CRUCIBLE_PERF_VERBOSE` | Route libbpf log callbacks to stderr (load / verifier diagnostics). | unset | `CRUCIBLE_PERF_VERBOSE=1 ./bench_trace_ring` |
+| `CRUCIBLE_PERF_VERBOSE` | Write the log of the verifier for a refused BPF load, and a line for each program that does not attach, to stderr. | unset | `CRUCIBLE_PERF_VERBOSE=1 ./bench_trace_ring` |
 | `CRUCIBLE_PERF_QUIET` | Suppress the one-line BPF load-failure diagnostic. | unset | `CRUCIBLE_PERF_QUIET=1 ./bench_trace_ring` |
 
 ## Interpreting "clean" vs non-clean

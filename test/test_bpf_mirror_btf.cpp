@@ -33,7 +33,7 @@
 #include <crucible/perf/StealClock.h>
 #include <crucible/perf/SyscallLatency.h>
 #include <crucible/perf/detail/BpfHub.h>
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -68,9 +68,9 @@ namespace btf = ::fixy::btf;
 
 // The type records of the section .BTF of an embedded object.  Each embedded
 // object holds such records, so an object without them ends the test.
-[[nodiscard]] btf::TypeRecords btf_types_of(perf::ForeignBytes bytes) noexcept {
+[[nodiscard]] btf::TypeRecords btf_types_of(perf::ObjectBytes bytes) noexcept {
     ::crucible::test::ObjectBytes const section =
-        ::crucible::test::section_named(::crucible::test::object_image(perf::view_bytes(bytes)), ".BTF")
+        ::crucible::test::section_named(::crucible::test::object_image(bytes), ".BTF")
             .expect("each embedded object holds a section .BTF");
     return btf::TypeRecords::read(allocation(), section).expect("the section .BTF of each object follows the format");
 }
@@ -132,7 +132,7 @@ template <class Mirror>
 }
 
 // Compares each mirror in the BTF of the object of name.
-void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, MirrorCounts& counts) noexcept {
+void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, MirrorCounts& counts) noexcept {
     btf::TypeRecords const types = btf_types_of(bytes);
     counts.flow_key = count_after_compare<dataplane::NetFlowKey>(types, "crucible_net_flow_key", counts.flow_key);
     counts.flow_class =
@@ -147,7 +147,7 @@ void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, MirrorCount
 void test_each_stub_object_agrees_with_its_mirrors() {
     MirrorCounts counts{};
     ::crucible::test::for_each_stub_object(
-        [&counts](::fixy::TextView name, perf::ForeignBytes bytes) noexcept { compare_object(name, bytes, counts); });
+        [&counts](::fixy::TextView name, perf::ObjectBytes bytes) noexcept { compare_object(name, bytes, counts); });
     CRUCIBLE_TEST_ASSERT(kTest, counts.flow_key >= 1);
     CRUCIBLE_TEST_ASSERT(kTest, counts.flow_class >= 1);
     CRUCIBLE_TEST_ASSERT(kTest, counts.event >= 1);
@@ -208,9 +208,9 @@ template <class Mirror>
 template <class Header, class Event, std::uint32_t Capacity>
 [[nodiscard]] bool has_ring_layout(btf::TypeRecords const& types, btf::Type found) noexcept {
     using Ring = perf::RingLayout<Header, Event, Capacity>;
-    if (found.record_count != 2 || found.size_or_type != Ring::bytes) {
+    if (found.record_count != 2 || found.size_or_type != Ring::bytes.raw()) {
         ::fixy::report(::fixy::Sink::Err, "  {}: the struct has {} members of {} bytes, and the ring 2 of {} bytes\n",
-                       kRingName<Event>, found.record_count, found.size_or_type, Ring::bytes);
+                       kRingName<Event>, found.record_count, found.size_or_type, Ring::bytes.raw());
         return false;
     }
     btf::Member const header = types.member(found, 0).expect("the ring holds two members");
@@ -235,7 +235,7 @@ template <class Header, class Event, std::uint32_t Capacity>
 // program with the BTF of its object.  Complexity: linear in the types of the
 // object.
 template <class Header, class Event, std::uint32_t Capacity>
-void compare_ring_object(::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+void compare_ring_object(::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
     btf::TypeRecords const types = btf_types_of(bytes);
     CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<Header>(types));
     CRUCIBLE_TEST_ASSERT(kTest, holds_struct_of<Event>(types));

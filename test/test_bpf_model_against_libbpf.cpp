@@ -20,7 +20,6 @@
 //     sk_msg, which the kernel does not need at a load.  The door has no such
 //     value, so the test compares the attach only for a tracing program.
 
-#include <crucible/perf/detail/BpfLoader.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -32,6 +31,7 @@
 
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
+#include "libbpf_oracle.h"
 
 #include <bpf/btf.h>
 
@@ -86,8 +86,7 @@ namespace {
 // its type records live as long as the object.
 class OpenedObject {
 public:
-    explicit OpenedObject(perf::ForeignBytes bytes) noexcept
-        : object_{bpf_object__open_mem(bytes.abi, bytes.size, nullptr)} {}
+    explicit OpenedObject(Bytes bytes) noexcept : object_{::crucible::test::open_with_libbpf(bytes, nullptr)} {}
     ~OpenedObject() {
         if (is_open()) bpf_object__close(object_);
     }
@@ -109,7 +108,7 @@ public:
     void for_each_map(Visit visit) const noexcept {
         bpf_map* map = nullptr;
         bpf_object__for_each_map(map, object_) {
-            visit(OracleMap{.name = perf::foreign_name(bpf_map__name(map)),
+            visit(OracleMap{.name = ::crucible::test::libbpf_name(bpf_map__name(map)),
                             .type = static_cast<std::uint32_t>(bpf_map__type(map)),
                             .entries = bpf_map__max_entries(map),
                             .flags = bpf_map__map_flags(map),
@@ -125,8 +124,8 @@ public:
         bpf_object__for_each_program(program, object_) {
             void const* const first = bpf_program__insns(program);
             std::size_t const size = bpf_program__insn_cnt(program) * sizeof(bpf_insn);
-            visit(OracleProgram{.name = perf::foreign_name(bpf_program__name(program)),
-                                .section = perf::foreign_name(bpf_program__section_name(program)),
+            visit(OracleProgram{.name = ::crucible::test::libbpf_name(bpf_program__name(program)),
+                                .section = ::crucible::test::libbpf_name(bpf_program__section_name(program)),
                                 .type = static_cast<std::uint32_t>(bpf_program__type(program)),
                                 .attach = static_cast<std::uint32_t>(bpf_program__expected_attach_type(program)),
                                 .instructions = ::fixy::mint_foreign_view(static_cast<std::uint8_t const*>(first),
@@ -206,7 +205,7 @@ struct Compared {
 }
 
 // Compares the model of the object of name with what libbpf reads.
-void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, Compared& counts) noexcept {
+void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, Compared& counts) noexcept {
     perf::ObjectModel const model = ::crucible::test::model_of(name, bytes);
     OpenedObject const oracle{bytes};
     CRUCIBLE_TEST_ASSERT(kTest, oracle.is_open());
@@ -250,9 +249,9 @@ void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, Compared& c
 
 int main() {
     // An open of libbpf writes its remarks to stderr with no callback.
-    perf::install_libbpf_log_cb_once(kTest, crucible::perf::LoadReports::none);
+    ::crucible::test::silence_libbpf();
     Compared counts{};
-    auto const visit = [&counts](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    auto const visit = [&counts](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         compare_object(name, bytes, counts);
     };
     ::crucible::test::for_each_perf_object(visit);

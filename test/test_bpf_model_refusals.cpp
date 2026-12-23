@@ -10,8 +10,8 @@
 // reference to a byte inside the constants.  The test makes no call of the
 // kernel, so it needs no capability.
 
-#include <crucible/perf/detail/BpfLoader.h>
 #include <crucible/perf/detail/BpfModel.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -78,8 +78,8 @@ constexpr std::size_t kArrayCountAt = 8;
 // object does not hold ends the test.
 class AlteredObject {
 public:
-    explicit AlteredObject(perf::ForeignBytes bytes) noexcept
-        : bytes_{::fixy::mint_heap_array_copy<std::uint8_t>(allocation(), perf::view_bytes(bytes))} {}
+    explicit AlteredObject(perf::ObjectBytes bytes) noexcept
+        : bytes_{::fixy::mint_heap_array_copy<std::uint8_t>(allocation(), bytes)} {}
 
     [[nodiscard]] Bytes bytes() const noexcept { return bytes_.view(); }
     [[nodiscard]] elf::ElfImage image() const noexcept { return ::crucible::test::object_image(bytes_.view()); }

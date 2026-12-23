@@ -33,10 +33,8 @@ public:
 
     [[nodiscard]] Snapshot snapshot() const noexcept;
 
-    // Counts only this process, from the load onward.  Reading it
-    // costs a map-lookup syscall: the counter lives in a one-element
-    // array map, and the kernel-side program does not declare that
-    // map mmap-able.
+    // Counts only this process, from the load onward.  Reading it is one
+    // load of the mapped counter and no system call.
     [[nodiscard]] uint64_t context_switches() const noexcept;
 
     // Only the loading thread is registered with the kernel-side

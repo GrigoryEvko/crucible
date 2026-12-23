@@ -7,8 +7,8 @@
 #include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
 #include <foundation/Pinned.h>
-#include <foundation/Quarantine.h>
 #include <foundation/core/Array.h>
+#include <foundation/os/Errno.h>
 #include <foundation/os/File.h>
 
 #include <cstddef>
@@ -70,7 +70,7 @@ enum class PeriodClass : uint8_t {
 }
 
 struct PmuEventSpec {
-    detail::ForeignName prog_name{};
+    ::fixy::TextView prog_name{};
     // The event of a fixed PMU.  A dynamic event takes its type from sysfs
     // at the load, and its config is zero.
     ::fixy::perf::Event event{};
@@ -82,30 +82,32 @@ struct PmuEventSpec {
     ::fixy::TextView friendly_name{};
 };
 
-// One row for each perf_event program in the BPF object.
-constexpr std::size_t kEventSpecCount = 8;
+// One row for each perf_event program in the BPF object.  Each row settles
+// once, so the object holds one link slot for each row, and settle() never sees
+// an outcome past its bound.
+constexpr int kEventLinks = 8;
 
-constexpr ::fixy::FixedArray<PmuEventSpec, kEventSpecCount> kEventSpecs{
+constexpr ::fixy::FixedArray<PmuEventSpec, static_cast<std::size_t>(kEventLinks)> kEventSpecs{
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_llc"),
+        .prog_name = "pmu_llc",
         .event = ::fixy::perf::cache_read_miss(::fixy::perf::Cache::last_level),
         .sample_period = 10000,
         .friendly_name = "LLC-miss",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_branch"),
+        .prog_name = "pmu_branch",
         .event = ::fixy::perf::hardware_event(::fixy::perf::HardwareEvent::branch_misses),
         .sample_period = 10000,
         .friendly_name = "branch-miss",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_dtlb"),
+        .prog_name = "pmu_dtlb",
         .event = ::fixy::perf::cache_read_miss(::fixy::perf::Cache::data_tlb),
         .sample_period = 10000,
         .friendly_name = "DTLB-miss",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_ibs_op"),
+        .prog_name = "pmu_ibs_op",
         .period_class = PeriodClass::dynamic,
         .sample_period = 100000,
         .is_dynamic = true,
@@ -113,7 +115,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, kEventSpecCount> kEventSpecs{
         .friendly_name = "IBS-op",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_ibs_fetch"),
+        .prog_name = "pmu_ibs_fetch",
         .period_class = PeriodClass::dynamic,
         .sample_period = 100000,
         .is_dynamic = true,
@@ -121,14 +123,14 @@ constexpr ::fixy::FixedArray<PmuEventSpec, kEventSpecCount> kEventSpecs{
         .friendly_name = "IBS-fetch",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_sw_pagefault_maj"),
+        .prog_name = "pmu_sw_pagefault_maj",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::major_page_faults),
         .period_class = PeriodClass::software,
         .sample_period = 1,
         .friendly_name = "major-pagefault",
     },
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_sw_cpu_migration"),
+        .prog_name = "pmu_sw_cpu_migration",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::cpu_migrations),
         .period_class = PeriodClass::software,
         .sample_period = 1,
@@ -137,7 +139,7 @@ constexpr ::fixy::FixedArray<PmuEventSpec, kEventSpecCount> kEventSpecs{
     // The alignment-fault counter reports events only on an architecture
     // that raises them.  x86-64 always reads back zero.
     PmuEventSpec{
-        .prog_name = CRUCIBLE_PERF_FOREIGN_NAME("pmu_sw_alignment_fault"),
+        .prog_name = "pmu_sw_alignment_fault",
         .event = ::fixy::perf::software_event(::fixy::perf::SoftwareEvent::alignment_faults),
         .period_class = PeriodClass::software,
         .sample_period = 1,
@@ -147,14 +149,9 @@ constexpr ::fixy::FixedArray<PmuEventSpec, kEventSpecCount> kEventSpecs{
 
 }  // namespace
 
-// The link of each event owns the descriptor of the event: libbpf closes the
-// descriptor when the object destroys the link.  So the state holds no
-// descriptor of its own.
+// The object owns the event of each attached program.
 struct PmuSample::State : ::foundation::NonMovable<PmuSample::State> {
-    // Each event spec settles once, so the link table holds one slot for
-    // each spec, and settle() never sees an outcome past its bound.
-    static constexpr int kMaxLinks = 8;
-    static_assert(kEventSpecCount == static_cast<std::size_t>(kMaxLinks), "Give each event spec one link slot.");
+    static constexpr int kMaxLinks = kEventLinks;
 
     detail::BpfObject<kMaxLinks> object{};
     ::fixy::Option<detail::ReadOnlyMapping<PmuSampleRingTag>> timeline{};
@@ -168,19 +165,35 @@ PmuSample::~PmuSample() = default;
 
 namespace {
 
+// Opens the event of spec in the user space of process, and attaches the
+// program of spec to it.  The BPF program filters kernel addresses out anyway,
+// but an event of user space alone saves the run of the program entirely.  The
+// event follows the first thread of the process on every CPU that the kernel
+// schedules it on.  A dynamic PMU that the host lacks gives enodev.
+[[nodiscard]] ::fixy::Result<detail::AttachedProgram, ::foundation::os::Errno>
+attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> const& object, PmuEventSpec const& spec,
+             PmuPeriods const& periods, ::fixy::process::ProcessId process) noexcept {
+    ::fixy::perf::Event event = spec.event;
+    if (spec.is_dynamic) {
+        CRUCIBLE_LET_ELSE(type, read_dynamic_pmu_type(ctx, spec.dynamic_path),
+                          ::fixy::err(::foundation::os::Errno::enodev));
+        event = ::fixy::perf::Event{.type = ::fixy::perf::PmuType{type}, .config = ::fixy::perf::EventConfig{0}};
+    }
+    ::fixy::perf::SamplePeriod const period{resolve_period(spec.period_class, spec.sample_period, periods)};
+    CRUCIBLE_TRY(opened, ::fixy::perf::mint_perf_event(ctx, event, period, process));
+    return object.attach_to_event(ctx, spec.prog_name, std::move(opened).consume());
+}
+
 // Loads the object, opens one perf event for each spec, attaches the
 // program of each event, and maps the sample ring.  False means that the
 // facade is unavailable, and the reason is already reported.
 [[nodiscard]] bool fill_state(detail::FacadeDoor::State<PmuSample>& loaded, ::fixy::InitLoadCtx const& ctx,
                               LoadOptions const& options) noexcept {
-    constexpr detail::ForeignName facade = CRUCIBLE_PERF_FOREIGN_NAME("pmu_sample");
-    bool const is_verbose = detail::reports_each_step(options.reports);
     // A perf_event program needs no tracepoint probe.  The verifier does
-    // not care whether the PMU exists, and perf_event_open below reports an
+    // not care whether the PMU exists, and the open of its event reports an
     // unavailable one.
     const detail::LoadSpec spec{
-        .facade = facade,
-        .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_pmu_sample"),
+        .facade = "pmu_sample",
         .bytecode = detail::pmu_sample_bpf_object(),
         .load_advice = "(apply CAP_BPF+CAP_PERFMON; verifier rejected, missing CAP_BPF, or kernel too old)",
         .attach_advice = "no perf_event programs attached (apply CAP_PERFMON; kernel.perf_event_paranoid > 2 "
@@ -194,96 +207,21 @@ namespace {
     // perf_event_paranoid setting blocks the hardware events while still
     // permitting the software ones.
     ::fixy::process::ProcessId const process = ::fixy::process::current_process(ctx);
-
     for (const PmuEventSpec& event : kEventSpecs) {
-        ::fixy::perf::Event perf_event = event.event;
-        if (event.is_dynamic) {
-            ::fixy::Option<uint32_t> const dynamic_type = read_dynamic_pmu_type(ctx, event.dynamic_path);
-            if (dynamic_type.is_none()) {
-                loaded.object.settle(nullptr);
-                if (is_verbose) {
-                    ::fixy::report(::fixy::Sink::Err,
-                                   "[crucible::perf] pmu_sample {} skipped "
-                                   "(dynamic PMU type not available; not an AMD host?)\n",
-                                   event.friendly_name);
-                }
-                continue;
-            }
-            for (uint32_t const type : dynamic_type) {
-                perf_event =
-                    ::fixy::perf::Event{.type = ::fixy::perf::PmuType{type}, .config = ::fixy::perf::EventConfig{0}};
-            }
+        ::fixy::Result<detail::AttachedProgram, ::foundation::os::Errno> outcome =
+            attach_event(ctx, loaded.object, event, options.pmu_periods, process);
+        if (detail::reports_each_step(options.reports)) {
+            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample {}: error {}\n", event.friendly_name,
+                           outcome.err().map(::foundation::os::error_number).value_or(0));
         }
-
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-program-object]: libbpf gives the program of an object by its C name as a raw pointer")
-        bpf_program* const prog = loaded.object.find_program(event.prog_name.abi);
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        if (prog == nullptr) {
-            loaded.object.settle(nullptr);
-            if (is_verbose) {
-                ::fixy::report(::fixy::Sink::Err,
-                               "[crucible::perf] pmu_sample program '{}' not found "
-                               "(bytecode and spec table out of sync; rebuild)\n",
-                               event.prog_name.text);
-            }
-            continue;
-        }
-
-        // The BPF program filters kernel addresses out anyway, but the door
-        // opens each event for user space only, which saves the BPF
-        // invocation entirely.  The event follows the first thread of the
-        // process on every CPU that the kernel schedules it on.
-        const uint64_t effective_period = resolve_period(event.period_class, event.sample_period, options.pmu_periods);
-        ::fixy::perf::PerfEventHandle descriptor =
-            ::fixy::perf::mint_perf_event(ctx, perf_event, ::fixy::perf::SamplePeriod{effective_period}, process)
-                .match(
-                    [](::fixy::Linear<::fixy::perf::PerfEventHandle> opened) noexcept -> ::fixy::perf::PerfEventHandle {
-                        return std::move(opened).consume();
-                    },
-                    [&event, is_verbose](::foundation::os::Errno error) noexcept -> ::fixy::perf::PerfEventHandle {
-                        if (is_verbose) {
-                            ::fixy::report(::fixy::Sink::Err,
-                                           "[crucible::perf] pmu_sample {} perf_event_open failed (error {})\n",
-                                           event.friendly_name, std::to_underlying(error));
-                        }
-                        return ::fixy::perf::PerfEventHandle{};
-                    });
-        if (!descriptor.is_open()) {
-            loaded.object.settle(nullptr);
-            continue;
-        }
-
-        // A live link owns the descriptor: libbpf closes it when the object
-        // destroys the link, also when settle() refuses the link.  The handle
-        // then gives the descriptor up.  The handle of a failed attach closes
-        // the descriptor at the end of the iteration.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-attaches-program]: libbpf attaches a program to the raw descriptor of a perf event")
-        bpf_link* const link = bpf_program__attach_perf_event(prog, descriptor.ref().abi_descriptor());
-        const int error = detail::libbpf_errno(link);
-        if (link != nullptr && error == 0) {
-            static_cast<void>(std::move(descriptor).release_to_abi());
-        }
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        if (!loaded.object.settle(link)) {
-            if (is_verbose) {
-                ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample {} attach failed (error {})\n",
-                               event.friendly_name, error);
-            }
-            continue;
-        }
-
-        if (is_verbose) {
-            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] pmu_sample attached {} type={} config={} period={}\n",
-                           event.friendly_name, perf_event.type.raw(), perf_event.config.raw(), effective_period);
-        }
+        static_cast<void>(loaded.object.settle(ctx.cap().alloc, std::move(outcome)));
     }
 
     if (!loaded.object.require_attached(spec)) return false;
     loaded.timeline =
-        detail::map_array<PmuSampleRingTag>(ctx, loaded.object, spec.reports, facade.text,
-                                            CRUCIBLE_PERF_FOREIGN_NAME("pmu_sample_buf"), PmuSampleRing::bytes);
+        detail::map_array<PmuSampleRingTag>(ctx, loaded.object, spec, "pmu_sample_buf", PmuSampleRing::bytes);
     if (loaded.timeline.is_none()) return false;
-    loaded.object.report_partial(spec.reports, facade.text);
+    loaded.object.report_partial(spec.reports, spec.facade);
     return true;
 }
 
@@ -291,7 +229,7 @@ namespace {
 
 ::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     return detail::FacadeDoor::load<PmuSample>(ctx,
-                                               [&ctx, &options](detail::FacadeDoor::State<PmuSample>& state) noexcept {
+                                               [&ctx, options](detail::FacadeDoor::State<PmuSample>& state) noexcept {
                                                    return fill_state(state, ctx, options);
                                                });
 }

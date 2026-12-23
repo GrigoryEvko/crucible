@@ -17,7 +17,7 @@
 // test_bpf_load.cpp gives each prepared program to the running kernel.
 
 #include <crucible/perf/detail/BpfLoad.h>
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -145,7 +145,7 @@ struct Counts {
 
 // Prepares each program of the object of name, and gives the refusal of a
 // program whose part the fixed records lack.
-void prepare_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel,
+void prepare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel,
                     Counts& counts) noexcept {
     perf::ObjectModel const model = model_of(name, bytes);
     std::size_t lines = 0;
@@ -196,7 +196,7 @@ void test_prepares_each_program() {
     ::crucible::test::BtfBlob const blob = ::crucible::test::known_record_bytes();
     btf::TypeRecords const kernel = records_of(blob);
     Counts counts{};
-    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         prepare_object(name, bytes, kernel, counts);
     };
     ::crucible::test::for_each_perf_object(visit);
@@ -223,7 +223,7 @@ void test_prepares_each_program() {
 
 // The first program of the object of name with the records kernel must give
 // the refusal of a field with the text expected.
-void expect_field_refusal(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel,
+void expect_field_refusal(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel,
                           ::fixy::TextView expected) noexcept {
     perf::ObjectModel const model = model_of(name, bytes);
     perf::PrepareText text{};
@@ -261,7 +261,7 @@ void test_names_the_field_of_a_refusal() {
 // part has an offset of 4 bytes more, which is the middle of an instruction.
 [[nodiscard]] PrepareRefusal refusal_of_a_moved_record(btf::ExtPart part, btf::TypeRecords const& kernel) noexcept {
     ::fixy::HeapArray<std::uint8_t> bytes =
-        ::fixy::mint_heap_array_copy<std::uint8_t>(allocation(), perf::view_bytes(perf::sched_switch_bpf_object()));
+        ::fixy::mint_heap_array_copy<std::uint8_t>(allocation(), perf::sched_switch_bpf_object());
     elf::ElfImage const image = ::crucible::test::object_image(bytes.view());
     std::size_t const section =
         ::crucible::test::section_at(image, image.find_section(".BTF.ext").expect("the object holds records")).offset;

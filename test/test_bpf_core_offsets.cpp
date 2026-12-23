@@ -20,7 +20,7 @@
 // can open, skips the test with the exit code of skipped_test.h.  Each other
 // error of the read fails it, so a refusal by the reader is no skip.
 
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -60,7 +60,7 @@ using Errno = ::foundation::os::Errno;
 }
 
 // Resolves and patches each relocation of the object of name.
-void expect_resolved_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel) noexcept {
+void expect_resolved_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel) noexcept {
     ::crucible::test::CoreObject const object = ::crucible::test::read_core_object(bytes);
     std::size_t relocations = 0;
     std::size_t moved = 0;
@@ -122,7 +122,7 @@ void test_only_an_absent_file_skips() {
 
 void test_each_relocation_resolves_against_the_kernel(btf::TypeRecords const& kernel) {
     CRUCIBLE_TEST_ASSERT(kTest, kernel.find(btf::Kind::structure, "task_struct").is_some());
-    ::crucible::test::for_each_core_object([&kernel](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    ::crucible::test::for_each_core_object([&kernel](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         expect_resolved_object(name, bytes, kernel);
     });
     ::fixy::check::pass(kTest, "  test_each_relocation_resolves_against_the_kernel: {} types of the kernel\n",

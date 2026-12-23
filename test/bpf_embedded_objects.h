@@ -11,7 +11,7 @@
 // SenseHub v2 is in no list, because no configuration of the gate compiles it.
 // A new program of CMakeLists.txt needs its line here.
 
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 
 #include <cstddef>

@@ -252,7 +252,7 @@ enum {
     // A line for each facade that does not come up.
     CRUCIBLE_PERF_REPORTS_FAILURES = 1,
     // The lines of FAILURES, a line for each step of a load, and the log of
-    // libbpf.
+    // the verifier for a program that it refuses.
     CRUCIBLE_PERF_REPORTS_EACH_STEP = 2
 };
 

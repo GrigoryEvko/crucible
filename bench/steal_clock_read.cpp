@@ -51,7 +51,7 @@ int main() {
         ::fixy::InitLoadCtx{::foundation::effects::testing::init()}, bench::perf_load_options());
     if (loaded.is_none()) {
         ::fixy::report(::fixy::Sink::Err, "steal_clock_read: the steal clock did not load (set CRUCIBLE_PERF_VERBOSE=1 "
-                                          "for the reason of libbpf)\n");
+                                          "for the log of the verifier)\n");
         return kExitNotLoaded;
     }
     crucible::perf::StealClock const clock = std::move(loaded).expect("the test above found the clock");
@@ -61,8 +61,8 @@ int main() {
     while (first < cores.size()) {
         std::size_t const count = ::fixy::min(cores.size() - first, crucible::perf::kStealClockMaxCpus);
         ::fixy::Result<crucible::perf::StealReading, crucible::perf::StealReadError> const read =
-            clock.read(cores.view().window(first, count).expect("the part lies in the claim"),
-                       ::foundation::effects::testing::test().nondet);
+            clock.read(::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                       cores.view().window(first, count).expect("the part lies in the claim"));
         bool const is_read = read.match(
             [](crucible::perf::StealReading const& reading) noexcept {
                 for (crucible::perf::CoreSteal const& core : reading) {

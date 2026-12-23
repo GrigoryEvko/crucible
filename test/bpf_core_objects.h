@@ -11,7 +11,7 @@
 // access_index of the perf programs).  An object holds its type records in
 // .BTF and its relocations in .BTF.ext.
 
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/os/Bpf.h>
 #include <fixy/os/Btf.h>
@@ -51,8 +51,8 @@ struct PlacedRelocation {
 
 // The parts of an embedded object.  An object with no .BTF or no .BTF.ext, or
 // with records that break the format, ends the test.
-[[nodiscard]] inline CoreObject read_core_object(::crucible::perf::detail::ForeignBytes bytes) noexcept {
-    elf::ElfImage const image = object_image(::crucible::perf::detail::view_bytes(bytes));
+[[nodiscard]] inline CoreObject read_core_object(ObjectBytes bytes) noexcept {
+    elf::ElfImage const image = object_image(bytes);
     return CoreObject{
         .image = image,
         .local = ::fixy::btf::TypeRecords::read(::foundation::effects::testing::test().alloc,

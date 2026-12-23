@@ -9,8 +9,8 @@
 #      NAME.bpf.o.
 #   2. Writes the embed unit, which embeds the bytes of the object with
 #      #embed.  The embed unit defines the function
-#          crucible::perf::detail::ForeignBytes <name>_bpf_object() noexcept;
-#      which include/crucible/perf/detail/BpfLoader.h declares.  The
+#          crucible::perf::detail::ObjectBytes <name>_bpf_object() noexcept;
+#      which include/crucible/perf/detail/BpfObjects.h declares.  The
 #      facade of the program passes its result to the loader.
 #   3. Appends the embed unit to the global property
 #      CRUCIBLE_BPF_EMBED_SOURCES.  After all crucible_bpf_program()
@@ -18,7 +18,8 @@
 #      adds it to the crucible target's source list.
 #
 # The discovery runs at the load of the module.  It needs libbpf and the
-# BPF compiler.  `python3 utils/bin/setup gcc PREFIX --target
+# BPF compiler.  The programs include the headers of libbpf for BPF code, such
+# as bpf_helpers.h, and only the tests that compare with libbpf link it.  `python3 utils/bin/setup gcc PREFIX --target
 # bpf-unknown-none` builds the compiler PREFIX/usr/bin/bpf-unknown-none-gcc-16p
 # (the cross compiler of utils/assay/setup/gcc.py).  The order of the prefix:
 #   1. CRUCIBLE_GCC16_BPF_PREFIX, the install prefix of the BPF compiler
@@ -176,9 +177,9 @@ set_property(GLOBAL PROPERTY CRUCIBLE_BPF_EMBED_SOURCES "")
 # but compile-time agreement is the primary discipline.
 #
 # The embed unit defines `<name>_bpf_object()`, which gives the bytes of the
-# object as a ForeignBytes of include/crucible/perf/detail/BpfLoader.h.  That
+# object as an ObjectBytes of include/crucible/perf/detail/BpfObjects.h.  That
 # header declares the function of each program, and the facade passes its
-# result to `bpf_object__open_mem(...)` through the loader.
+# result to the loader of include/crucible/perf/detail/BpfHub.h.
 function(crucible_bpf_program name source)
   if (NOT CRUCIBLE_HAVE_BPF)
     return()
@@ -257,15 +258,13 @@ function(crucible_bpf_program name source)
     COMMENT "Compiling BPF ${source} → ${name}.bpf.o")
 
   # The embed unit defines the function <name>_bpf_object that
-  # include/crucible/perf/detail/BpfLoader.h declares.  The function gives
-  # the address and the length of the bytes of the object as a ForeignBytes,
-  # because bpf_object__open_mem of libbpf reads them in place as a pointer
-  # and a length.  The bytes are a C array of internal linkage, so the unit
-  # holds them in an opt-out region of the class ABI.  The array is
-  # constexpr, so the compiler puts it in .rodata and not in writable .data.
-  # The array has the alignment 8, as the ELF object of a bpftool skeleton
-  # has, because the ELF64 headers hold 8-byte words and libelf reads them
-  # in place.  #embed gives the bytes of the object, and the dependency file
+  # include/crucible/perf/detail/BpfObjects.h declares.  The function gives
+  # the bytes of the object as a View.  The bytes are a C array of internal
+  # linkage, because #embed gives the size of an array and of no container of
+  # the base, so the unit holds them in an opt-out region of the class ABI.
+  # The array is constexpr, so the compiler puts it in .rodata and not in
+  # writable .data.  The array has the alignment 8, because the instructions
+  # of a program are 8-byte words.  #embed gives the bytes of the object, and the dependency file
   # of the compile names the object.  ccache 4.12 hashes no file that #embed
   # names, so a changed object would get a hit on the stale bytes.  The
   # string ccache:disable in the first comment of the unit makes ccache run
@@ -278,12 +277,12 @@ function(crucible_bpf_program name source)
   file(CONFIGURE OUTPUT ${_BPF_EMBED_C} @ONLY CONTENT
 "// The embed unit of the BPF object @name@.bpf.o.  cmake/CrucibleBpf.cmake writes it.
 // ccache:disable, because ccache hashes no file that #embed names.
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <foundation/Quarantine.h>
 
 namespace crucible::perf::detail {
 
-CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"ABI[bpf-object-open]: bpf_object__open_mem of libbpf reads the bytes of a BPF object in place, as a pointer and a length\")
+CRUCIBLE_I_KNOW_WHAT_IM_DOING(\"ABI[embedded-object-bytes]: #embed gives the bytes of a BPF object as a C array of its own size\")
 
 namespace {
 
@@ -293,7 +292,9 @@ alignas(8) constexpr unsigned char object_bytes[] = {
 
 }  // namespace
 
-ForeignBytes @name@_bpf_object() noexcept { return ForeignBytes{.abi = object_bytes, .size = sizeof(object_bytes)}; }
+ObjectBytes @name@_bpf_object() noexcept {
+    return ::fixy::mint_foreign_view(object_bytes, ::fixy::ElementCount{sizeof(object_bytes)});
+}
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

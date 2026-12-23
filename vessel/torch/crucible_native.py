@@ -446,7 +446,7 @@ class PerfReports(enum.IntEnum):
     NONE = 0
     # A line for each facade that does not come up.
     FAILURES = 1
-    # The lines of FAILURES, a line for each step of a load, and the log of libbpf.
+    # The lines of FAILURES, a line for each step of a load, and the log of the verifier.
     EACH_STEP = 2
 
 

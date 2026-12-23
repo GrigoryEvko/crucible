@@ -48,7 +48,6 @@
 //                                              queued node and the record name it
 //   QueuePush<Key>                             the QueuedRegion of one push
 //   BackgroundThread::Running<Scope>          the handle of a running pipeline
-//   perf::detail::BpfObject<>::HeldLink        a raw bpf_link pointer of libbpf
 //
 // The walk does not reach a class of vessel/, because its headers need
 // PyTorch, or a class that only a source file defines.
@@ -114,7 +113,7 @@ struct RosterRow {
     ::fixy::TextView reason{};
 };
 
-constexpr std::size_t kRosterRows = 94;
+constexpr std::size_t kRosterRows = 92;
 
 using enum BorrowForm;
 
@@ -176,16 +175,11 @@ constexpr ::fixy::FixedArray<RosterRow, kRosterRows> kBorrowRoster{
               "A row of the constexpr table kStarterRecipes, with a literal name."},
     RosterRow{"crucible::InternalSchemaName", forms_of(static_texts),
               "Its constructors are consteval, so its two parts are texts of the program image."},
-    RosterRow{"crucible::perf::detail::ForeignName", forms_of(static_texts),
-              "The macro CRUCIBLE_PERF_FOREIGN_NAME makes it from a string literal, so the pointer and the text "
-              "name static storage."},
-    RosterRow{"crucible::perf::detail::ForeignBytes", forms_of(static_texts),
-              "The bytecode of a BPF object, which an embed unit of the build holds in static storage."},
     RosterRow{"crucible::perf::detail::LoadSpec", forms_of(static_texts),
-              "Its names are ForeignName values, its bytecode is a ForeignBytes, and its two advice texts are "
-              "literals."},
+              "Its name and its two advice texts are literals, and its bytecode is the bytes of a BPF object, which "
+              "an embed unit of the build holds in static storage."},
     RosterRow{"crucible::perf::detail::RingSpec", forms_of(static_texts),
-              "Its load spec, its two map names and its fallback text name static storage."},
+              "Its load spec and its two map names name static storage."},
 
     // Keys of a store.
     RosterRow{"crucible::KernelCache::KernelCacheSlot::WriterHandle", forms_of(store_key),

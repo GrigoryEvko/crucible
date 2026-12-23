@@ -60,9 +60,8 @@ public:
 
     // One count is one return from a blocking futex wait, so an
     // uncontended lock that never leaves userspace is invisible here.
-    // Reading the count costs a map-lookup syscall: it lives in a
-    // one-element array map, and the kernel-side program does not
-    // declare that map mmap-able.
+    // Reading the count is one load of the mapped counter and no
+    // system call.
     [[nodiscard]] uint64_t wait_count() const noexcept;
 
     // The kernel writes this memory while the reader walks it, so read
@@ -118,9 +117,9 @@ private:
 //
 // Returns none when the kernel refuses: no CAP_BPF or CAP_PERFMON, a
 // kernel without the syscall tracepoints, or a verifier rejection.  The
-// reports of the options choose the lines on stderr: failures writes a line
-// for the refusal, each_step also forwards the INFO and WARN messages of
-// libbpf, and none writes no line.
+// reports of the options choose the lines on stderr: failures writes lines
+// for the refusal, each_step also writes the log of the verifier, and none
+// writes no line.
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the

@@ -35,10 +35,8 @@ public:
 
     [[nodiscard]] Snapshot snapshot() const noexcept;
 
-    // Reading the count costs a map-lookup syscall, and that syscall
-    // is itself counted.  A tight loop over this accessor therefore
-    // measures the loop rather than the workload.  Take one count
-    // before the region and one after it.
+    // Reading the count is one load of the mapped counter.  It makes no
+    // system call, so a read adds nothing to the count.
     [[nodiscard]] uint64_t total_syscalls() const noexcept;
 
     // The kernel writes this memory while the reader walks it, so read

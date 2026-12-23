@@ -28,16 +28,14 @@ SyscallLatency::~SyscallLatency() = default;
     // the facade records useless half-events until the LRU hash map evicts
     // them.
     const detail::RingSpec spec{
-        .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("syscall_latency"),
-                 .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_syscall_latency"),
+        .load = {.facade = "syscall_latency",
                  .bytecode = detail::syscall_latency_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (raw_syscalls/sys_enter and sys_exit), got "
                                   "fewer (kernel missing raw_syscalls tracepoints, or partial CAP_BPF rejection)",
                  .reports = options.reports},
-        .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("syscall_timeline"),
-        .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("total_syscalls"),
-        .counter_fallback = "total_syscalls() returns 0",
+        .timeline_map = "syscall_timeline",
+        .counter_map = "total_syscalls",
     };
     return detail::load_ring<SyscallLatency>(ctx, roots, spec);
 }

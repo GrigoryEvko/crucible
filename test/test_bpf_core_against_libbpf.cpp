@@ -51,7 +51,6 @@
 // (skipped_test.h).
 
 #include <crucible/perf/detail/BpfLoad.h>
-#include <crucible/perf/detail/BpfLoader.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -73,6 +72,7 @@
 #include "bpf_embedded_objects.h"
 #include "bpf_object_model.h"
 #include "bpf_object_reader.h"
+#include "libbpf_oracle.h"
 #include "perf_capabilities.h"
 
 #include <cstddef>
@@ -132,16 +132,16 @@ static_assert(sizeof(bpf::Instruction) == sizeof(bpf_insn), "the instruction of 
 // and their instructions live as long as the object.
 class PreparedObject {
 public:
-    PreparedObject(perf::ForeignBytes bytes, ::fixy::Option<::fixy::CText> records) noexcept {
+    PreparedObject(perf::ObjectBytes bytes, ::fixy::Option<::fixy::CText> records) noexcept {
         bpf_object_open_opts options{};
         options.sz = sizeof(options);
         if (records.is_some()) {
             options.btf_custom_path =
                 ::foundation::core::foreign_c_str(std::move(records).expect("the path of the records"));
         }
-        object_ = bpf_object__open_mem(bytes.abi, bytes.size, &options);
-        error_ = object_ == nullptr || libbpf_get_error(object_) != 0 ? perf::libbpf_errno(object_)
-                                                                      : -bpf_object__prepare(object_);
+        object_ = ::crucible::test::open_with_libbpf(bytes, &options);
+        error_ = ::crucible::test::libbpf_error_of(object_);
+        if (error_ == 0) error_ = -bpf_object__prepare(object_);
     }
     ~PreparedObject() {
         if (object_ != nullptr && libbpf_get_error(object_) == 0) bpf_object__close(object_);
@@ -158,8 +158,8 @@ public:
         bpf_program* program = nullptr;
         bpf_object__for_each_program(program, object_) {
             auto const* const first = __builtin_bit_cast(bpf::Instruction const*, bpf_program__insns(program));
-            visit(perf::foreign_name(bpf_program__section_name(program)),
-                  perf::foreign_name(bpf_program__name(program)),
+            visit(::crucible::test::libbpf_name(bpf_program__section_name(program)),
+                  ::crucible::test::libbpf_name(bpf_program__name(program)),
                   ::fixy::mint_foreign_view(first, ::fixy::ElementCount{bpf_program__insn_cnt(program)}));
         }
     }
@@ -170,7 +170,7 @@ public:
     [[nodiscard]] ::fixy::Option<std::uint32_t> descriptor_of(::fixy::TextView name) const noexcept {
         bpf_map* map = nullptr;
         bpf_object__for_each_map(map, object_) {
-            ::fixy::TextView const found = perf::foreign_name(bpf_map__name(map));
+            ::fixy::TextView const found = ::crucible::test::libbpf_name(bpf_map__name(map));
             bool const is_found = found == name || (name == ".rodata" && ::fixy::ends_with(found, name));
             if (is_found) return ::fixy::narrow<std::uint32_t>(bpf_map__fd(map));
         }
@@ -294,7 +294,7 @@ void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedR
 
 // Compares each CO-RE relocation of the object of name with libbpf, both
 // against target.  kernel holds the records of the running kernel.
-void compare_object(::fixy::TextView name, perf::ForeignBytes bytes, btf::TypeRecords const& kernel,
+void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel,
                     Target const& target, Compared& total) noexcept {
     CoreObject const object = ::crucible::test::read_core_object(bytes);
     PreparedObject const prepared{bytes, target.path};
@@ -343,7 +343,7 @@ void report_compared(::fixy::TextView name, Compared const& total) noexcept {
 [[nodiscard]] Compared compare_each_object(::fixy::TextView name, btf::TypeRecords const& kernel,
                                            Target const& target) noexcept {
     Compared total{};
-    ::crucible::test::for_each_core_object([&](::fixy::TextView object, perf::ForeignBytes bytes) noexcept {
+    ::crucible::test::for_each_core_object([&](::fixy::TextView object, perf::ObjectBytes bytes) noexcept {
         compare_object(object, bytes, kernel, target, total);
     });
     report_compared(name, total);
@@ -627,7 +627,7 @@ struct WholePrograms {
 // also the ones with no relocation of a field.
 void test_agrees_on_whole_programs(btf::TypeRecords const& kernel) {
     WholePrograms counts{};
-    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         perf::ObjectModel const model = ::crucible::test::model_of(name, bytes);
         PreparedObject const oracle{bytes, ::fixy::none};
         std::uint32_t place = 0;
@@ -681,7 +681,7 @@ int main() {
         return crucible::test::kSkippedExit;
     }
     // An open of libbpf writes its remarks to stderr with no callback.
-    perf::install_libbpf_log_cb_once(kTest, crucible::perf::LoadReports::none);
+    ::crucible::test::silence_libbpf();
     auto const caps = kTest.cap();
     btf::TypeRecords const kernel = btf::read_kernel_type_records(caps.io, caps.block, caps.alloc)
                                         .expect("a kernel that loads the objects gives its type records");

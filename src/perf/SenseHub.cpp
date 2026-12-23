@@ -27,23 +27,20 @@ SenseHub::~SenseHub() = default;
 
 ::fixy::Option<SenseHub> load_sense_hub(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
                                         LoadOptions const& options) noexcept {
-    constexpr detail::ForeignName facade = CRUCIBLE_PERF_FOREIGN_NAME("BPF sense hub");
     const detail::LoadSpec spec{
-        .facade = facade,
-        .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_senses"),
+        .facade = "BPF sense hub",
         .bytecode = detail::sense_hub_bpf_object(),
         .attach_advice = "no programs attached (apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel missing "
                          "every tracepoint, or lacking CAP_PERFMON or CAP_DAC_READ_SEARCH)",
         .reports = options.reports,
     };
     using State = detail::FacadeDoor::State<SenseHub>;
-    return detail::FacadeDoor::load<SenseHub>(ctx, [&ctx, &roots, &facade, &spec](State& state) noexcept {
+    return detail::FacadeDoor::load<SenseHub>(ctx, [&ctx, &roots, &spec](State& state) noexcept {
         if (!state.object.load(ctx, roots, spec)) return false;
-        state.counters = detail::map_array<SenseHubCountersTag>(ctx, state.object, spec.reports, facade.text,
-                                                                CRUCIBLE_PERF_FOREIGN_NAME("counters"),
-                                                                NUM_COUNTERS * sizeof(uint64_t));
+        state.counters = detail::map_array<SenseHubCountersTag>(ctx, state.object, spec, "counters",
+                                                                ::fixy::ByteCount{NUM_COUNTERS * sizeof(uint64_t)});
         if (state.counters.is_none()) return false;
-        state.object.report_partial(spec.reports, facade.text);
+        state.object.report_partial(spec.reports, spec.facade);
         return true;
     });
 }

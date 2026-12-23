@@ -39,7 +39,7 @@
 //
 // Lifetime
 //   A model borrows the bytes of the object.  The embedded objects of the
-//   build have static storage (BpfLoader.h).
+//   build have static storage (BpfObjects.h).
 
 #include <fixy/Core.h>
 #include <fixy/os/Bpf.h>

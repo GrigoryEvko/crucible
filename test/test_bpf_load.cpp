@@ -19,7 +19,7 @@
 // the refusals of the prepare, which need no kernel.
 
 #include <crucible/perf/detail/BpfLoad.h>
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -135,7 +135,7 @@ struct Counts {
 void load_each_object(LoadRights rights, btf::TypeRecords const& kernel) noexcept {
     Counts counts{};
     LoadText text{};
-    auto const visit = [&](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         ++counts.objects;
         perf::ObjectModel model = crucible::test::model_of(name, bytes);
         if (rights_of(model) != rights) return;

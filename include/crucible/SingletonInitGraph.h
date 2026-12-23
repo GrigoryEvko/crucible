@@ -33,11 +33,9 @@ namespace fg = ::fixy::atom::global;
 
 struct CKernelTableTag final {};  // global_ckernel_table()
 struct HotRegionRegistryTag final {};  // HotRegionRegistry::instance()
-struct BpfLogCbTag final {};  // install_libbpf_log_cb_once()
 
 using CKernelTableSingleton = fg::singleton<CKernelTableTag>;
 using HotRegionRegistrySingleton = fg::singleton<HotRegionRegistryTag>;
-using BpfLogCbSingleton = fg::singleton<BpfLogCbTag>;
 
 // The initializer of From touches the singleton To.
 template <class From, class To>
@@ -127,7 +125,7 @@ struct init_graph final {
     using edges_type = Edges;
 };
 
-using registry = ::fixy::Pack<CKernelTableSingleton, HotRegionRegistrySingleton, BpfLogCbSingleton>;
+using registry = ::fixy::Pack<CKernelTableSingleton, HotRegionRegistrySingleton>;
 
 // Empty, because no registered initializer reaches another singleton.
 using init_edges = ::fixy::Pack<>;

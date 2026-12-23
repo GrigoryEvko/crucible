@@ -56,7 +56,7 @@
 //   So each pass ends.  A pass that runs past its bound of steps refuses the
 //   text with a report, and it never passes it.
 
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfObjects.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
@@ -885,8 +885,8 @@ struct DeleteSeen {
 }
 
 // Compares the writes of each program section of object with ring.
-void expect_ring_writes(perf::ForeignBytes object, RingWriter const& ring) noexcept {
-    elf::ElfImage const image = ::crucible::test::object_image(perf::view_bytes(object));
+void expect_ring_writes(perf::ObjectBytes object, RingWriter const& ring) noexcept {
+    elf::ElfImage const image = ::crucible::test::object_image(object);
     std::size_t writes = 0;
     for (std::uint32_t index = 0; index < image.section_count(); ++index) {
         elf::SectionHeader const section = ::crucible::test::section_at(image, elf::SectionIndex{index});
@@ -924,8 +924,8 @@ void test_each_ring_program_commits_its_slots() {
 }
 
 // The reads of the first element of the program of the section of name.
-[[nodiscard]] ElementReads reads_of_section(perf::ForeignBytes object, ::fixy::TextView name) noexcept {
-    elf::ElfImage const image = ::crucible::test::object_image(perf::view_bytes(object));
+[[nodiscard]] ElementReads reads_of_section(perf::ObjectBytes object, ::fixy::TextView name) noexcept {
+    elf::ElfImage const image = ::crucible::test::object_image(object);
     elf::SectionIndex const index = image.find_section(name).expect("the object holds the program section");
     return reads_of_first_element(::crucible::test::bytes_of(image, ::crucible::test::section_at(image, index)),
                                   entries_of(image, index));

@@ -27,16 +27,14 @@ namespace {
 namespace sig = ::crucible::singleton_init_graph;
 namespace fg = ::fixy::atom::global;
 
-// The real registry: three distinct singleton atoms on the global-state
+// The real registry: two distinct singleton atoms on the global-state
 // axis, with no edge between them.
-static_assert(::fixy::pack_size_v<sig::registry> == 3);
+static_assert(::fixy::pack_size_v<sig::registry> == 2);
 static_assert(::fixy::pack_size_v<sig::init_edges> == 0);
 static_assert(sig::AcyclicInitGraph<sig::registry, sig::init_edges>);
 static_assert(std::is_same_v<sig::runtime_init_graph::registry_type, sig::registry>);
 static_assert(sig::CKernelTableSingleton::axis == ::fixy::Axis::GlobalState);
 static_assert(!std::is_same_v<sig::CKernelTableSingleton, sig::HotRegionRegistrySingleton>);
-static_assert(!std::is_same_v<sig::HotRegionRegistrySingleton, sig::BpfLogCbSingleton>);
-static_assert(!std::is_same_v<sig::CKernelTableSingleton, sig::BpfLogCbSingleton>);
 
 using singleton_graph_tags::first_tag;
 using First = fg::singleton<first_tag>;

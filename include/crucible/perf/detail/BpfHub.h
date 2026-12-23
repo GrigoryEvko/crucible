@@ -1,46 +1,78 @@
 #pragma once
 
-// The load sequence and the mapped-map plumbing that the BPF facades of
-// the perf layer share.  A facade names its object, its maps and its
-// minimum attach count in one spec, and the code here does the rest, so a
-// fix to the sequence reaches every facade at once.
+// The load sequence and the mapped maps that the BPF facades of the perf layer
+// share.  A facade names its object, its maps and its minimum attach count in
+// one spec, and the code here does the rest, so a fix to the sequence reaches
+// every facade at once.
+//
+// The sequence of a load
+//   1. The model of the embedded object (crucible/perf/detail/BpfModel.h).
+//   2. The number of each tracepoint that a program of the model names
+//      (crucible/perf/detail/Tracepoint.h).  The load leaves out a program whose
+//      tracepoint the kernel lacks, because its fields have no record in the
+//      kernel and one refused program refuses the whole object.
+//   3. The load of the maps and the programs (crucible/perf/detail/BpfLoad.h).
+//      The id of the process is the first constant of each object, so a program
+//      counts the events of this process alone.
+//   4. The attach of each program: a tracepoint program to the event of its
+//      tracepoint, and a tracing program to its raw tracepoint.
+//   5. The mapping of the maps that the facade reads.  Each read of a facade is
+//      a read of memory and no call of the kernel.
 
+#include <crucible/perf/LoadOptions.h>
 #include <crucible/perf/SchedSwitch.h>  // TimelineHeader, TIMELINE_CAPACITY
-#include <crucible/perf/detail/BpfLoader.h>
+#include <crucible/perf/detail/BpfLoad.h>
+#include <crucible/perf/detail/BpfModel.h>
+#include <crucible/perf/detail/BpfObjects.h>
+#include <crucible/perf/detail/Tracepoint.h>
 
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
-#include <fixy/os/OwnedMmap.h>
 #include <fixy/Refined.h>
+#include <fixy/os/Bpf.h>
+#include <fixy/os/Btf.h>
 #include <fixy/os/Mmap.h>
+#include <fixy/os/OwnedMmap.h>
+#include <fixy/os/PerfEvent.h>
+#include <fixy/os/Process.h>
 #include <foundation/Lifetime.h>
 #include <foundation/Pinned.h>
-#include <foundation/Quarantine.h>
-#include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/os/Auxiliary.h>
+#include <foundation/os/Errno.h>
 #include <foundation/permissions/Permission.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <utility>
 
 namespace crucible::perf::detail {
 
+// True when a load with the reports wants the lines of each step.
+[[nodiscard]] constexpr bool reports_each_step(LoadReports reports) noexcept {
+    return reports == LoadReports::each_step;
+}
+
+// True when a load with the reports wants a line for each facade that does
+// not come up.
+[[nodiscard]] constexpr bool reports_failures(LoadReports reports) noexcept { return reports != LoadReports::none; }
+
 // One line on stderr about a facade that did not come up, unless the reports
 // of the load are none.  what names the step or the map, and why says what
-// went wrong and what to do.  A nonzero error is the error number of the
-// kernel.
+// went wrong and what to do.  error is the error of the kernel, for a step that
+// the kernel refused.
 inline void report_unavailable(LoadReports reports, ::fixy::TextView facade, ::fixy::TextView what,
-                               ::fixy::TextView why, int error = 0) noexcept {
+                               ::fixy::TextView why,
+                               ::fixy::Option<::foundation::os::Errno> const& error = ::fixy::none) noexcept {
     if (!reports_failures(reports)) return;
-    if (error != 0) {
-        ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} unavailable: {} {} (error {})\n", facade, what, why,
-                       error);
-    } else {
-        ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} unavailable: {} {}\n", facade, what, why);
-    }
+    error.match(
+        [facade, what, why](::foundation::os::Errno found) noexcept {
+            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} unavailable: {} {} (error {})\n", facade, what, why,
+                           ::foundation::os::error_number(found));
+        },
+        [facade, what, why]() noexcept {
+            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} unavailable: {} {}\n", facade, what, why);
+        });
 }
 
 // The line of report_unavailable, and then the empty Option of a facade that
@@ -54,11 +86,9 @@ inline void report_unavailable(LoadReports reports, ::fixy::TextView facade, ::f
 // What a facade tells the loader about its BPF object.
 struct LoadSpec {
     // The name in every report line, such as "sched_switch".
-    ForeignName facade{};
-    // The libbpf object name, such as "crucible_sched_switch".
-    ForeignName object_name{};
-    ForeignBytes bytecode{};
-    // The advice printed when bpf_object__load fails.
+    ::fixy::TextView facade{};
+    ObjectBytes bytecode{};
+    // The advice printed when the kernel refuses the load.
     ::fixy::TextView load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; verifier rejected, missing "
                                    "CAP_BPF, or kernel too old)";
     // A facade with fewer attached programs than this is unavailable.
@@ -69,111 +99,146 @@ struct LoadSpec {
     LoadReports reports = LoadReports::failures;
 };
 
-// A BPF object opened from embedded bytecode and loaded, with the links of
-// the programs that attached.  It owns the object and the links, and its
-// destructor detaches the links and closes the object.  Each program
-// settles once, as one kept link or as one failure, and settle() refuses
-// an outcome past MaxLinks.  attached() and attach_failures() therefore
-// stay within the bound that they publish.  MaxLinks is an int because
-// the facades publish the bound as bounded_above of an int literal.  libbpf
-// gives the object and each link as a raw pointer of C, so the class stands
-// in an opt-out region of the class ABI.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-objects-maps]: libbpf gives its objects, maps, programs, links and names as raw pointers of C")
+// The attach of one program: the event that holds it, or its link.  The end of
+// either ends the attach.
+using AttachedProgram =
+    ::fixy::OneOf<::fixy::perf::TracepointEventHandle, ::fixy::perf::PerfEventHandle, ::fixy::bpf::LinkHandle>;
+
+// A load reads the numbers of the tracepoints, the id of the process and the id
+// of the calling thread, and it makes the objects of the bpf door and the events
+// of the perf event door.
+template <class Ctx>
+concept CtxFitsFacadeLoad = CtxFitsTracepointRead<Ctx> && ::fixy::process::CtxFitsIdentityRead<Ctx>
+                         && ::fixy::bpf::CtxFitsBpfCall<Ctx> && ::fixy::perf::CtxFitsPerfEventMint<Ctx>;
+
+// The room of the log of a load, in the frame of the load.  Since Linux 6.4 the
+// kernel keeps the end of a longer log, which tells why it refused the program.
+inline constexpr std::size_t kLoadLogCharacters = 16384;
+
+// A BPF object that a load made from embedded bytecode, with the attaches of
+// its programs.  The attaches end before the object.  Each program settles
+// once, as one kept attach or as one failure, and settle() refuses an outcome
+// past MaxLinks.  attached() and attach_failures() therefore stay within the
+// bound that they publish.  MaxLinks is an int because the facades publish the
+// bound as bounded_above of an int literal.
 template <int MaxLinks>
 class BpfObject : ::foundation::NonMovable<BpfObject<MaxLinks>> {
     static_assert(MaxLinks > 0, "A BPF facade needs at least one link slot.");
 
 public:
     BpfObject() noexcept = default;
+    ~BpfObject() = default;
 
-    ~BpfObject() {
-        for (HeldLink const& held : links_) {
-            bpf_link__destroy(held.link);
-        }
-        if (obj_ != nullptr) bpf_object__close(obj_);
-    }
-
-    // Loads the object and attaches every program to the target that its
-    // section names.  False means that the facade is unavailable, and the
-    // reason is already reported.  What a failed load opened is released
-    // by the destructor.  The load with roots probes the tracepoints, as
-    // the open_and_load with roots does.
+    // Loads the object and attaches every program to the target that it names.
+    // False means that the facade is unavailable, and the reason is already
+    // reported.  The destructor releases what a failed load made.  The load
+    // with roots probes the tracepoints, as the open_and_load with roots does.
     template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
-    [[nodiscard]] bool load(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        return open_and_load(ctx, spec) && attach_all_(spec);
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool load(Ctx const& ctx, LoadSpec const& spec) noexcept {
+        return open_and_load(ctx, spec) && attach_all_(ctx, spec);
     }
 
     template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
-    [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, const LoadSpec& spec) noexcept {
-        return open_and_load(ctx, roots, spec) && attach_all_(spec);
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots, LoadSpec const& spec) noexcept {
+        return open_and_load(ctx, roots, spec) && attach_all_(ctx, spec);
     }
 
-    // Opens the bytecode, writes this process's tgid into target_tgid,
-    // loads, and adds the calling thread to our_tids.  A facade whose
-    // programs need an attach target that the section cannot name, such as
-    // a perf event fd, calls this and then settles each program itself.
-    // The form with no roots probes no tracepoint, for a tp_btf object,
-    // whose BTF lookup at load time is the check.
+    // Loads each map and each program, with the id of this process as the first
+    // constant, and adds the calling thread to our_tids.  A facade whose programs
+    // need an attach target that the object cannot name, such as a perf event,
+    // calls this and then settles each program itself.  This form probes no
+    // tracepoint, for an object of tracing programs, whose prepare finds the raw
+    // tracepoint in the type records of the kernel.
     template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
-    [[nodiscard]] bool open_and_load(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        return open_(ctx, spec) && load_opened_(ctx, spec);
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool open_and_load(Ctx const& ctx, LoadSpec const& spec) noexcept {
+        CRUCIBLE_LET_ELSE(model, read_model_(ctx, spec), false);
+        return load_model_(ctx, spec, std::move(model),
+                           [](ProgramPlace, ObjectProgram const&) noexcept { return true; });
     }
 
-    // The open and the load as above.  One missing tracepoint fails the load
-    // of the whole object, so before the load this form turns off each
-    // program whose tracepoint the kernel lacks.  The probe reads beneath
-    // the sys root of roots.
+    // The load as above, with no program whose tracepoint the kernel lacks.  The
+    // probe reads beneath the sys root of roots.
     template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
     [[nodiscard]] bool open_and_load(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
-                                     const LoadSpec& spec) noexcept {
-        if (!open_(ctx, spec)) return false;
-        disable_unavailable_programs(ctx, roots, obj_);
-        return load_opened_(ctx, spec);
+                                     LoadSpec const& spec) noexcept {
+        CRUCIBLE_LET_ELSE(model, read_model_(ctx, spec), false);
+        ::fixy::Option<EventsDirectory> const events = open_events_directory(ctx, roots);
+        for (ObjectProgram const& program : model.programs) {
+            tracepoints_.append(ctx.cap().alloc,
+                                events.match(
+                                    [&ctx, &program](EventsDirectory const& directory) noexcept {
+                                        return read_tracepoint_id(ctx, directory, program.event.view());
+                                    },
+                                    []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; }));
+        }
+        return load_model_(
+            ctx, spec, std::move(model), [this](ProgramPlace place, ObjectProgram const& program) noexcept {
+                return program.type != ::fixy::bpf::ProgramType::tracepoint || tracepoint_of_(place).is_some();
+            });
     }
 
-    // Records the outcome of one attach.  A clean link is kept.  Null, or a
-    // pointer that encodes a negative errno, counts as one failure and is
-    // not destroyed, because destroying the encoded form dereferences the
-    // integer.  True means that the link is kept.  The object counts at most
-    // MaxLinks outcomes, so a caller that settles once more gets false: the
-    // door destroys a clean link and counts no failure, and attached() and
-    // attach_failures() stay within their bound.  The links of the counted
-    // outcomes are fewer than MaxLinks, so the list has room for a clean one.
-    bool settle(bpf_link* link) noexcept {
-        bool const is_clean = link != nullptr && libbpf_errno(link) == 0;
-        bool const is_counted = links_.size() + attach_failures_.get() < static_cast<std::size_t>(MaxLinks);
-        if (is_clean && is_counted && links_.append(HeldLink{.link = link}).is_ok()) return true;
-        if (is_clean) bpf_link__destroy(link);
-        if (is_counted) attach_failures_.bump();
-        return false;
+    // Records the outcome of one attach.  True means that the object keeps the
+    // attach.  An error counts as one failure.  The object counts at most
+    // MaxLinks outcomes, so a caller that settles once more gets false, and that
+    // attach ends here with no count.
+    bool settle(::foundation::effects::Alloc alloc,
+                ::fixy::Result<AttachedProgram, ::foundation::os::Errno> outcome) noexcept {
+        if (links_.size() + attach_failures_.get() >= static_cast<std::size_t>(MaxLinks)) return false;
+        return std::move(outcome).match(
+            [this, alloc](AttachedProgram kept) noexcept {
+                links_.append(alloc, std::move(kept));
+                return true;
+            },
+            [this](::foundation::os::Errno) noexcept {
+                attach_failures_.bump();
+                return false;
+            });
     }
 
-    // A facade with fewer than min_attached kept links is unavailable, and
+    // Attaches the program of name to event, whose samples run it.  A name of no
+    // loaded program gives enoent.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
+    attach_to_event(Ctx const& ctx, ::fixy::TextView name, ::fixy::perf::PerfEventHandle event) const noexcept {
+        CRUCIBLE_LET_ELSE(program, find_program(name), ::fixy::err(::foundation::os::Errno::enoent));
+        CRUCIBLE_TRY(_, ::fixy::bpf::attach_bpf_program(ctx, program, event.ref()));
+        return AttachedProgram{std::move(event)};
+    }
+
+    // A facade with fewer than min_attached kept attaches is unavailable, and
     // the reason is reported here.
-    [[nodiscard]] bool require_attached(const LoadSpec& spec) const noexcept {
+    [[nodiscard]] bool require_attached(LoadSpec const& spec) const noexcept {
         if (links_.size() >= spec.min_attached) return true;
-        report_unavailable(spec.reports, spec.facade.text, "attach:", spec.attach_advice);
+        report_unavailable(spec.reports, spec.facade, "attach:", spec.attach_advice);
         return false;
     }
 
-    [[nodiscard]] bpf_map* find_map(const char* name) const noexcept {
-        return bpf_object__find_map_by_name(obj_, name);
+    // The borrow of the map of name, or no value for a name of no map.
+    [[nodiscard]] ::fixy::Option<::fixy::bpf::UntypedMapRef<::fixy::bpf::map_rights>>
+    find_map(::fixy::TextView name) const noexcept {
+        using Found = ::fixy::Option<::fixy::bpf::UntypedMapRef<::fixy::bpf::map_rights>>;
+        return object_.match([name](LoadedObject const& object) noexcept { return object.map(name); },
+                             []() noexcept { return Found{}; });
     }
 
-    // The descriptor of the map of the name, or no value when the object
-    // holds no map of that name.
-    [[nodiscard]] ::fixy::Option<Fd> find_map_fd(const char* name) const noexcept {
-        bpf_map* const map = find_map(name);
-        if (map == nullptr) return ::fixy::none;
-        return ::fixy::Option<Fd>::some(map_fd(map));
-    }
-
-    [[nodiscard]] bpf_program* find_program(const char* name) const noexcept {
-        return bpf_object__find_program_by_name(obj_, name);
+    // The borrow of the loaded program of name, or no value for a name of no
+    // loaded program.  Complexity: linear in the programs.
+    [[nodiscard]] ::fixy::Option<::fixy::bpf::ProgramRef<::fixy::bpf::program_rights>>
+    find_program(::fixy::TextView name) const noexcept {
+        using Found = ::fixy::Option<::fixy::bpf::ProgramRef<::fixy::bpf::program_rights>>;
+        return object_.match(
+            [name](LoadedObject const& object) noexcept {
+                for (LoadedProgram const& program : object.programs()) {
+                    if (program_of_(object, program).name.view() == name) return ::fixy::some(program.handle.ref());
+                }
+                return Found{};
+            },
+            []() noexcept { return Found{}; });
     }
 
     [[nodiscard]] ::fixy::MaxBounded<MaxLinks, std::size_t> attached() const noexcept {
@@ -196,109 +261,186 @@ public:
     }
 
 private:
-    // Settles the libbpf log once, opens the bytecode, and writes the tgid.
-    // False means that the facade is unavailable, and the reason is already
-    // reported.
+    // The model of the bytecode, or no value with a report.
     template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
-    [[nodiscard]] bool open_(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        install_libbpf_log_cb_once(ctx, spec.reports);
-
-        bpf_object_open_opts opts{};
-        opts.sz = sizeof(opts);
-        opts.object_name = spec.object_name.abi;
-        bpf_object* const opened = bpf_object__open_mem(spec.bytecode.abi, spec.bytecode.size, &opts);
-        // libbpf returns null or a pointer that encodes an errno.  Closing
-        // the second would dereference the encoded integer, so it is
-        // dropped here and never stored.
-        if (opened == nullptr || libbpf_get_error(opened) != 0) {
-            report_unavailable(spec.reports, spec.facade.text, "bpf_object__open_mem",
-                               "failed (corrupt embedded bytecode; rebuild)", libbpf_errno(opened));
-            return false;
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] static ::fixy::Option<ObjectModel> read_model_(Ctx const& ctx, LoadSpec const& spec) noexcept {
+        ::fixy::Result<ObjectModel, ModelError> model = read_object_model(ctx.cap().alloc, spec.bytecode);
+        for (ModelError const error : model.err()) {
+            ModelName const place = name_model_place(spec.bytecode, error);
+            report_unavailable(spec.reports, spec.facade, place.view(),
+                               ::fixy::enumerator_name_text(error.reason).value_or("has no model"));
         }
-        obj_ = opened;
-
-        patch_target_tgid_(::fixy::process::current_process(ctx));
-        return true;
+        return std::move(model).ok();
     }
 
-    // Loads the opened object and adds the calling thread to our_tids.
-    // False means that the facade is unavailable, and the reason is already
-    // reported.
-    template <::foundation::effects::IsCtx Ctx>
-        requires CtxFitsBpfLoad<Ctx>
-    [[nodiscard]] bool load_opened_(Ctx const& ctx, const LoadSpec& spec) noexcept {
-        if (const int err = bpf_object__load(obj_); err != 0) {
-            report_unavailable(spec.reports, spec.facade.text, "bpf_object__load", spec.load_advice, -err);
-            return false;
+    // Loads the maps of model and each program that wants accepts, and adds the
+    // calling thread to our_tids.  False means that the facade is unavailable,
+    // and the reason is already reported.
+    template <::foundation::effects::IsCtx Ctx, class Wants>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool load_model_(Ctx const& ctx, LoadSpec const& spec, ObjectModel model, Wants wants) noexcept {
+        auto const caps = ctx.cap();
+        ::fixy::Result<::fixy::btf::TypeRecords, ::fixy::btf::KernelRecordsError> kernel =
+            ::fixy::btf::read_kernel_type_records(caps.io, caps.block, caps.alloc);
+        for (::fixy::btf::KernelRecordsError const error : kernel.err()) {
+            report_unavailable(spec.reports, spec.facade, "the type records of the kernel",
+                               "do not read (the kernel has no /sys/kernel/btf/vmlinux: CONFIG_DEBUG_INFO_BTF=n)",
+                               ::fixy::some(error.error));
         }
-        register_calling_thread_(::fixy::process::current_thread(ctx));
-        return true;
+        CRUCIBLE_LET_ELSE(records, std::move(kernel).ok(), false);
+
+        // The kernel names the constants of each object "crucible.rodata".
+        ObjectLoadOptions const options{.name = "crucible",
+                                        .first_constant =
+                                            ::fixy::some(std::to_underlying(::fixy::process::current_process(ctx)))};
+        LoadText<kLoadLogCharacters> text{};
+        ::fixy::Result<LoadedObject, ObjectLoadRefusal> made =
+            load_object(ctx, caps.alloc, std::move(model), records, options, wants, text);
+        for (ObjectLoadRefusal const refusal : made.err()) {
+            report_refusal_of_load_(spec, refusal, text);
+        }
+        object_ = std::move(made).ok();
+        return object_.is_some() && register_calling_thread_(ctx, spec);
     }
 
-    // Every object declares target_tgid as the first variable of its
-    // .rodata, so the tgid goes at offset 0.  Before the load, libbpf gives
-    // the initial value of a global data map as its own memory, which a
-    // write changes in place, as the generated skeletons of libbpf do.
-    void patch_target_tgid_(::fixy::process::ProcessId process) noexcept {
-        bpf_map* const rodata = find_rodata(obj_);
-        if (rodata == nullptr) return;
-        std::size_t size = 0;
-        void* const current = bpf_map__initial_value(rodata, &size);
-        if (current == nullptr || size < sizeof(uint32_t)) return;
-        const uint32_t tgid = std::to_underlying(process);
-        std::memcpy(current, &tgid, sizeof(tgid));
+    // The two lines of a refused load: the place that failed with the error of
+    // the kernel, and the advice.  A load that reports each step prints the log
+    // too.
+    static void report_refusal_of_load_(LoadSpec const& spec, ObjectLoadRefusal refusal,
+                                        LoadText<kLoadLogCharacters> const& text) noexcept {
+        if (!reports_failures(spec.reports)) return;
+        report_refusal_(spec.facade, refusal, text.place.view(),
+                        reports_each_step(spec.reports) ? text.log.view() : ::fixy::TextView{});
+        report_unavailable(spec.reports, spec.facade, "the load", spec.load_advice);
     }
 
     // A sched_switch program runs in the context of the task that switches
     // out, so it recognises one of our own threads switching in by its tid
     // in our_tids.  An object without that map needs nothing here.
-    void register_calling_thread_(::fixy::process::ThreadId thread) noexcept {
-        bpf_map* const our_tids = find_map("our_tids");
-        if (our_tids == nullptr) return;
-        const uint32_t tid = std::to_underlying(thread);
-        const uint8_t present = 1;
-        (void)bpf_map_update_elem(map_fd(our_tids).value(), &tid, &present, BPF_ANY);
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool register_calling_thread_(Ctx const& ctx, LoadSpec const& spec) const noexcept {
+        std::uint32_t const thread = std::to_underlying(::fixy::process::current_thread(ctx));
+        return object_.match(
+            [&ctx, &spec, thread](LoadedObject const& object) noexcept {
+                return object.template typed_map<std::uint32_t, std::uint8_t>("our_tids")
+                    .match(
+                        [&ctx, &spec, thread](auto threads) noexcept {
+                            for (::foundation::os::Errno const error :
+                                 ::fixy::bpf::update_bpf_map(ctx, threads, thread, std::uint8_t{1}).err()) {
+                                report_unavailable(spec.reports, spec.facade, "our_tids",
+                                                   "takes no thread of the process", ::fixy::some(error));
+                                return false;
+                            }
+                            return true;
+                        },
+                        [&spec](MapLookupRefusal refusal) noexcept {
+                            if (refusal == MapLookupRefusal::absent) return true;
+                            report_unavailable(spec.reports, spec.facade, "our_tids",
+                                               "has other types in the object than in the loader (rebuild)");
+                            return false;
+                        });
+            },
+            []() noexcept { return false; });
+    }
+
+    // The number of the tracepoint of the program at place, or no value for a
+    // program with no tracepoint in the kernel.
+    [[nodiscard]] ::fixy::Option<::fixy::perf::TracepointId> tracepoint_of_(ProgramPlace place) const noexcept {
+        return tracepoints_.get(place.raw())
+            .match([](auto found) noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{*found}; },
+                   []() noexcept { return ::fixy::Option<::fixy::perf::TracepointId>{}; });
+    }
+
+    // The program of the model that loaded is.
+    [[nodiscard]] static ObjectProgram const& program_of_(LoadedObject const& object CRUCIBLE_LIFETIMEBOUND,
+                                                          LoadedProgram const& loaded) noexcept {
+        return *object.model().programs.get(loaded.place.raw()).expect("a loaded program is a program of its model");
+    }
+    static void program_of_(LoadedObject const&&, LoadedProgram const&) = delete("the object holds the program, and a "
+                                                                                 "temporary object ends before it");
+
+    // The attach of loaded to the target that its model names.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
+    attach_(Ctx const& ctx, LoadedObject const& object, LoadedProgram const& loaded) const noexcept {
+        using ::foundation::os::Errno;
+        switch (program_of_(object, loaded).type) {
+            case ::fixy::bpf::ProgramType::tracepoint: {
+                CRUCIBLE_LET_ELSE(tracepoint, tracepoint_of_(loaded.place), ::fixy::err(Errno::enoent));
+                CRUCIBLE_TRY(opened, ::fixy::perf::mint_tracepoint_event(ctx, tracepoint));
+                ::fixy::perf::TracepointEventHandle event = std::move(opened).consume();
+                CRUCIBLE_TRY(_, ::fixy::bpf::attach_bpf_program(ctx, loaded.handle.ref(), event.ref()));
+                return AttachedProgram{std::move(event)};
+            }
+            case ::fixy::bpf::ProgramType::tracing: {
+                CRUCIBLE_TRY(opened, ::fixy::bpf::mint_bpf_raw_tracepoint_link(ctx, loaded.handle.ref()));
+                return AttachedProgram{std::move(opened).consume()};
+            }
+            case ::fixy::bpf::ProgramType::sched_cls:
+            case ::fixy::bpf::ProgramType::xdp:
+            case ::fixy::bpf::ProgramType::perf_event:
+            case ::fixy::bpf::ProgramType::sock_ops:
+            case ::fixy::bpf::ProgramType::sk_msg:
+            case ::fixy::bpf::ProgramType::syscall:
+            default:
+                return ::fixy::err(Errno::eopnotsupp);
+        }
     }
 
     // The programs are counted before any attach, so an object with more
     // programs than link slots is refused whole, and settle() never sees
     // an outcome past its bound.
-    [[nodiscard]] bool attach_all_(const LoadSpec& spec) noexcept {
-        std::size_t programs = 0;
-        bpf_program* prog = nullptr;
-        bpf_object__for_each_program(prog, obj_) {
-            if (bpf_program__autoload(prog)) ++programs;
-        }
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] bool attach_all_(Ctx const& ctx, LoadSpec const& spec) noexcept {
+        std::size_t const programs =
+            object_.match([](LoadedObject const& object) noexcept { return object.programs().size(); },
+                          []() noexcept { return std::size_t{0}; });
         if (programs > static_cast<std::size_t>(MaxLinks)) {
-            report_unavailable(spec.reports, spec.facade.text, "attach:",
+            report_unavailable(spec.reports, spec.facade, "attach:",
                                "the object has more programs than the facade has link slots (raise its capacity)");
             return false;
         }
-        bpf_object__for_each_program(prog, obj_) {
-            if (!bpf_program__autoload(prog)) continue;
-            bpf_link* const link = bpf_program__attach(prog);
-            // The error number is read before settle(), which calls libbpf
-            // again and can change errno.
-            const int error = libbpf_errno(link);
-            if (settle(link) || !reports_each_step(spec.reports)) continue;
-            ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} attach failed for {} (error {})\n", spec.facade.text,
-                           foreign_name(bpf_program__section_name(prog)), error);
+        for (std::size_t position = 0; position < programs; ++position) {
+            static_cast<void>(settle(ctx.cap().alloc, attach_at_(ctx, spec, position)));
         }
         return require_attached(spec);
     }
 
-    // A link that the object keeps.  The list of the base holds a class of
-    // the perf layer, and not the pointer type of libbpf itself.
-    struct HeldLink {
-        bpf_link* link = nullptr;
-    };
+    // The attach of the loaded program at position, with a line for a failure
+    // when the load reports each step.
+    template <::foundation::effects::IsCtx Ctx>
+        requires CtxFitsFacadeLoad<Ctx>
+    [[nodiscard]] ::fixy::Result<AttachedProgram, ::foundation::os::Errno>
+    attach_at_(Ctx const& ctx, LoadSpec const& spec, std::size_t position) const noexcept {
+        using Outcome = ::fixy::Result<AttachedProgram, ::foundation::os::Errno>;
+        return object_.match(
+            [this, &ctx, &spec, position](LoadedObject const& object) noexcept -> Outcome {
+                LoadedProgram const& loaded =
+                    *object.programs().get(position).expect("the position is below the count");
+                Outcome outcome = attach_(ctx, object, loaded);
+                if (!reports_each_step(spec.reports)) return outcome;
+                for (::foundation::os::Errno const error : outcome.err()) {
+                    ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} attach failed for {} (error {})\n",
+                                   spec.facade, program_of_(object, loaded).name.view(),
+                                   ::foundation::os::error_number(error));
+                }
+                return outcome;
+            },
+            []() noexcept -> Outcome { return ::fixy::err(::foundation::os::Errno::enoent); });
+    }
 
-    bpf_object* obj_ = nullptr;
-    ::fixy::FixedList<HeldLink, static_cast<std::size_t>(MaxLinks)> links_{};
+    ::fixy::Option<LoadedObject> object_{};
+    // The number of the tracepoint of each program of the model, in its order.
+    // Empty for a load that probed none.
+    ::fixy::SegmentList<::fixy::Option<::fixy::perf::TracepointId>> tracepoints_{};
+    // The attaches end first, because the last member ends first.
+    ::fixy::SegmentList<AttachedProgram> links_{};
     ::fixy::Monotonic<std::size_t> attach_failures_ = ::fixy::mint_monotonic<std::size_t>(0);
 };
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The region tag of one mapped BPF map.  It carries the tag of the
 // facade, so the mapping of one facade does not pass for the mapping of
@@ -326,23 +468,23 @@ concept CtxFitsMapArray =
 // spec of the load.
 template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx>
-[[nodiscard]] ::fixy::Option<ReadOnlyMapping<Tag>> map_array(Ctx const& ctx, const BpfObject<MaxLinks>& object,
-                                                             LoadReports reports, ::fixy::TextView facade,
-                                                             ForeignName map_name, std::size_t bytes) noexcept {
-    CRUCIBLE_LET_ELSE(map_descriptor, object.find_map_fd(map_name.abi),
-                      refuse_unavailable(reports, facade, map_name.text,
+[[nodiscard]] ::fixy::Option<ReadOnlyMapping<Tag>> map_array(Ctx const& ctx, BpfObject<MaxLinks> const& object,
+                                                             LoadSpec const& spec, ::fixy::TextView map_name,
+                                                             ::fixy::ByteCount bytes) noexcept {
+    CRUCIBLE_LET_ELSE(map, object.find_map(map_name),
+                      refuse_unavailable(spec.reports, spec.facade, map_name,
                                          "map not found in object (bytecode and header out of sync; rebuild)"));
     // The rounding below needs a positive power of two.  The auxiliary
     // vector gives no entry, or the value zero, inside some sandboxes.
     std::size_t const page =
         ::foundation::os::read_auxiliary(::foundation::os::AuxiliaryEntry::page_size).value_or(std::uint64_t{0});
     if (!::fixy::has_single_bit(page)) {
-        report_unavailable(reports, facade, "page size",
+        report_unavailable(spec.reports, spec.facade, "page size",
                            "the auxiliary vector gave no usable page size (hardened sandbox?)");
         return ::fixy::none;
     }
-    CRUCIBLE_LET_ELSE(length, ::fixy::align_up(bytes, page),
-                      refuse_unavailable(reports, facade, map_name.text,
+    CRUCIBLE_LET_ELSE(length, ::fixy::align_up(bytes.raw(), page),
+                      refuse_unavailable(spec.reports, spec.facade, map_name,
                                          "the bytes of the map, rounded up to whole pages, do not fit in size_t"));
     // The mapping is on the erased identity of its tag, because a facade
     // names the type of its mapping member before the root exists.  So the
@@ -352,21 +494,17 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
     // discards the pages of the mapping, and it has no pool, so no door asks
     // for the root later.
     using Owner = ::foundation::permissions::ErasedPermission<bpf_map_region<Tag>>;
-    auto const map_with = [&ctx, &map_descriptor, length](Owner&& owner) noexcept {
-        // The map door refuses a negative descriptor with ebadf.
-        CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[libbpf-opened-descriptor]: libbpf opened the descriptor of the BPF map, and the map door maps it")
-        ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> map = ReadOnlyMapping<Tag>::map_foreign_region(
-            ctx, owner, ::fixy::mmap::ForeignDescriptor{map_descriptor.value()}, ::fixy::ByteCount{length},
-            ::fixy::fs::FileOffset{0});
-        CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-        return ::foundation::core::Record{std::move(map), std::move(owner)};
+    using Mapped = ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno>;
+    auto const map_with = [&ctx, map, length](Owner&& owner) noexcept {
+        Mapped mapped =
+            ReadOnlyMapping<Tag>::mint_region(ctx, owner, map, ::fixy::ByteCount{length}, ::fixy::fs::FileOffset{0});
+        return ::foundation::core::Record{std::move(mapped), std::move(owner)};
     };
-    ::fixy::Result<ReadOnlyMapping<Tag>, ::foundation::os::Errno> mapped =
-        ::foundation::permissions::with_singleton_root<bpf_map_region<Tag>>(map_with);
+    Mapped mapped = ::foundation::permissions::with_singleton_root<bpf_map_region<Tag>>(map_with);
     for (::foundation::os::Errno const error : mapped.err()) {
-        report_unavailable(reports, facade, map_name.text,
+        report_unavailable(spec.reports, spec.facade, map_name,
                            "mmap failed (apply CAP_BPF; BPF_F_MMAPABLE needs CAP_BPF or kernel 5.5 or later)",
-                           ::foundation::os::error_number(error));
+                           ::fixy::some(error));
         return ::fixy::none;
     }
     return std::move(mapped).ok();
@@ -376,11 +514,8 @@ template <class Tag, int MaxLinks, ::foundation::effects::IsCtx Ctx>
 // the one-element counter map beside it.
 struct RingSpec {
     LoadSpec load{};
-    ForeignName timeline_map{};
-    ForeignName counter_map{};
-    // What a caller sees when the counter map is missing, such as
-    // "preemptions() returns 0".
-    ::fixy::TextView counter_fallback{};
+    ::fixy::TextView timeline_map{};
+    ::fixy::TextView counter_map{};
 };
 
 // The layout of a mapped ring that a BPF program writes: a Header with a
@@ -389,7 +524,7 @@ template <class Header, class Event, std::uint32_t Capacity>
 struct RingLayout {
     static_assert(sizeof(Header) % alignof(Event) == 0, "The first event must start aligned after the header.");
 
-    static constexpr std::size_t bytes = sizeof(Header) + std::size_t{Capacity} * sizeof(Event);
+    static constexpr ::fixy::ByteCount bytes{sizeof(Header) + std::size_t{Capacity} * sizeof(Event)};
 
     // The mapping starts with the header, and the events follow it, so
     // the view covers only the events.  view_at of the mapping checks the
@@ -444,9 +579,14 @@ private:
     }
 };
 
+// The tag of the counter map of the facade of Tag, so its mapping does not
+// pass for the mapping of the ring.
+template <class Tag>
+struct counter_of final {};
+
 // The state of a facade that reads a ring of Event records with a
-// TimelineHeader in front, and one counter.  Tag keeps the ring mapping
-// of one facade from passing for another's.
+// TimelineHeader in front, and one counter.  Tag keeps the mappings of one
+// facade from passing for another's.
 template <class Tag, class Event>
 struct RingState : ::foundation::NonMovable<RingState<Tag, Event>> {
     using tag_type = Tag;
@@ -456,9 +596,7 @@ struct RingState : ::foundation::NonMovable<RingState<Tag, Event>> {
 
     BpfObject<kMaxLinks> object{};
     ::fixy::Option<ReadOnlyMapping<Tag>> timeline{};
-    // The counter map is not mmap-able, so every read costs one bpf
-    // syscall through this fd.  A missing map leaves it at -1.
-    Fd counter = ::fixy::mint_tagged<source::BpfMap>(-1);
+    ::fixy::Option<ReadOnlyMapping<counter_of<Tag>>> counter{};
 
     [[nodiscard]] ::fixy::mmap::SharedView<const Event> events() const noexcept { return layout::events(timeline); }
 
@@ -466,9 +604,18 @@ struct RingState : ::foundation::NonMovable<RingState<Tag, Event>> {
 
     [[nodiscard]] uint64_t dropped() const noexcept { return layout::dropped(timeline); }
 
+    // The counter, with an acquire load.  The BPF program adds to it with a full
+    // barrier, so a reader sees each write of the program before the count.
     [[nodiscard]] uint64_t count() const noexcept {
-        if (counter.value() < 0) return 0;
-        return read_first_counter(counter).value_or(uint64_t{0});
+        return counter.match(
+            [](ReadOnlyMapping<counter_of<Tag>> const& mapped) noexcept -> uint64_t {
+                for (::fixy::mmap::SharedView<const uint64_t, 1> const words :
+                     mapped.template view_at<const uint64_t, 1>(0)) {
+                    return words.load_acquire(::fixy::index<0>());
+                }
+                return 0;
+            },
+            []() noexcept -> uint64_t { return 0; });
     }
 };
 
@@ -520,34 +667,29 @@ template <class Owner, class State, class Value, class Read>
         [&fallback] noexcept -> Value { return fallback; });
 }
 
-// Maps the timeline and finds the counter of a ring facade whose object
-// loaded.  False means that the facade is unavailable, and the reason is
-// already reported.
+// Maps the timeline and the counter of a ring facade whose object loaded.
+// False means that the facade is unavailable, and the reason is already
+// reported.
 template <class State, ::foundation::effects::IsCtx Ctx>
     requires CtxFitsMapArray<Ctx>
 [[nodiscard]] bool map_ring_(Ctx const& ctx, State& state, const RingSpec& spec) noexcept {
-    state.timeline = map_array<typename State::tag_type>(ctx, state.object, spec.load.reports, spec.load.facade.text,
-                                                         spec.timeline_map, State::layout::bytes);
+    using Tag = typename State::tag_type;
+    state.timeline = map_array<Tag>(ctx, state.object, spec.load, spec.timeline_map, State::layout::bytes);
     if (state.timeline.is_none()) return false;
-    const ::fixy::Option<Fd> counter = state.object.find_map_fd(spec.counter_map.abi);
-    for (const Fd counter_fd : counter) {
-        state.counter = counter_fd;
-    }
-    if (counter.is_none() && reports_each_step(spec.load.reports)) {
-        ::fixy::report(::fixy::Sink::Err, "[crucible::perf] {} {} map missing: {}\n", spec.load.facade.text,
-                       spec.counter_map.text, spec.counter_fallback);
-    }
-    state.object.report_partial(spec.load.reports, spec.load.facade.text);
+    state.counter =
+        map_array<counter_of<Tag>>(ctx, state.object, spec.load, spec.counter_map, ::fixy::ByteCount{sizeof(uint64_t)});
+    if (state.counter.is_none()) return false;
+    state.object.report_partial(spec.load.reports, spec.load.facade);
     return true;
 }
 
 // Loads a ring facade.  An empty result means that the facade is
 // unavailable, and the reason is already reported.  The form with no roots
-// probes no tracepoint, for a tp_btf object.  The form with roots turns off
+// probes no tracepoint, for a tp_btf object.  The form with roots leaves out
 // each program whose tracepoint the kernel lacks, with a probe beneath the
 // sys root of roots.
 template <class Facade, ::foundation::effects::IsCtx Ctx>
-    requires CtxFitsMapArray<Ctx> && CtxFitsBpfLoad<Ctx>
+    requires CtxFitsMapArray<Ctx> && CtxFitsFacadeLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;
     return FacadeDoor::load<Facade>(ctx, [&ctx, &spec](State& state) noexcept {
@@ -556,7 +698,7 @@ template <class Facade, ::foundation::effects::IsCtx Ctx>
 }
 
 template <class Facade, ::foundation::effects::IsCtx Ctx>
-    requires CtxFitsMapArray<Ctx> && CtxFitsBpfLoad<Ctx>
+    requires CtxFitsMapArray<Ctx> && CtxFitsFacadeLoad<Ctx>
 [[nodiscard]] ::fixy::Option<Facade> load_ring(Ctx const& ctx, ::foundation::os::RootSetRef const& roots,
                                                const RingSpec& spec) noexcept {
     using State = FacadeDoor::State<Facade>;

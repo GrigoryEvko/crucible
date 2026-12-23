@@ -70,9 +70,8 @@ public:
     // The preemptions of the loading thread from the load onward: each
     // switch that takes it off the CPU while it can still run.  A park, a
     // sleep or a wait of the thread is voluntary and does not count, and
-    // no other thread of the process counts.  Reading it costs a map-lookup
-    // syscall: the counter lives in a one-element array map, and the
-    // kernel-side program does not declare that map mmap-able.
+    // no other thread of the process counts.  Reading it is one load of the
+    // mapped counter and no system call.
     [[nodiscard]] uint64_t preemptions() const noexcept;
 
     // Only the loading thread is registered with the kernel-side
@@ -127,9 +126,9 @@ private:
 
 // Returns none when the kernel refuses the load: no CAP_BPF or
 // CAP_PERFMON, a kernel without the tracepoint, or a verifier rejection.
-// The reports of the options choose the lines on stderr: failures writes a
-// line for the refusal, each_step also forwards the INFO and WARN messages
-// of libbpf, and none writes no line.
+// The reports of the options choose the lines on stderr: failures writes
+// lines for the refusal, each_step also writes the log of the verifier, and
+// none writes no line.
 //
 // The load takes the startup load context.  Its row carries Block,
 // because the load waits in the kernel while the verifier examines the

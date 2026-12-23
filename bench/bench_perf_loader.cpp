@@ -3,14 +3,12 @@
 //
 // What this bench measures, end-to-end:
 //
-//   (A) ONE-SHOT load cost: `Senses::load_all()` and `load_subset()`.  Both
-//       are libbpf-bound; expected wall-clock is ~50-200 ms per program ×
-//       7 programs (5 legacy + 2 BTF-typed) for the verifier + attach +
-//       mmap path — total in the ~300-1500 ms range with the BTF facades
-//       loaded.  Printed as a banner — not a bench-iteration body.
-//       Putting libbpf load into a `.measure(...)` loop would be a
-//       textbook misuse: each iteration would re-attach and blow past
-//       the 1-second total budget on the first call.
+//   (A) ONE-SHOT load cost: `Senses::load_all()` and `load_subset()`.  A load
+//       reads the type records of the kernel, waits for the verifier, attaches
+//       each program and maps the maps, so it takes milliseconds.  Printed as
+//       a banner — not a bench-iteration body.  Putting a load into a
+//       `.measure(...)` loop would be a textbook misuse: each iteration would
+//       re-attach and blow past the 1-second total budget on the first call.
 //
 //   (B) Per-call accessor cost: `s.sense_hub()`, `s.sched_switch()`, etc.
 //       Each is a single load from the optional's bit (held in cache),
@@ -55,8 +53,8 @@
 //     rdtsc cost over a batch and reports per-op means.
 //   • Variance > 5 % → throttling or migration; run the bench again
 //     (CLAUDE.md section 3, "The hot path").
-//   • Cold-start tail in `max` → first call paged in libbpf's text + the
-//       BPF programs' .rodata; matches the "max from cold-start cache miss"
+//   • Cold-start tail in `max` → first call paged in the text of the loader
+//       and the BPF programs' .rodata; matches the "max from cold-start cache miss"
 //       note of misc/GUIDE.md §VIII "Measurement discipline".
 //
 // What this bench does not measure:
@@ -104,8 +102,8 @@ namespace eff = ::foundation::effects;
 inline constexpr std::uint64_t kNsPerMs = 1000000;
 
 // The milliseconds between two readings of the monotonic clock, in
-// nanoseconds.  It times the one-shot libbpf loads without a bench loop: a
-// load takes 50-200 ms, so a bench loop would never finish.
+// nanoseconds.  It times the one-shot loads without a bench loop: a load takes
+// milliseconds, so a bench loop would never finish.
 [[nodiscard]] std::uint64_t elapsed_ms(::fixy::Side<bench::side::ReadingBefore, std::uint64_t> start_ns,
                                        ::fixy::Side<bench::side::ReadingAfter, std::uint64_t> end_ns) noexcept {
     return end_ns.value() > start_ns.value() ? (end_ns.value() - start_ns.value()) / kNsPerMs : 0;
@@ -419,8 +417,8 @@ int main() {
     // Senses::load_all loads every available subprogram independently;
     // partial loads are tolerated and recorded in coverage().  We time
     // THE load we actually keep — measuring a temporary load() and then
-    // doing it again would (a) double the libbpf attach cost (~130 ms on
-    // this hardware) and (b) double the partial-attach noise on stderr.
+    // doing it again would (a) double the cost of the attach and (b) double
+    // the partial-attach noise on stderr.
     //
     // The probe of each tracepoint reads beneath the sys root of a set of
     // the host roots.  The set opens before the first reading, so no row
@@ -565,11 +563,11 @@ int main() {
         // Every consumer that wants windowed deltas calls snapshot()
         // pre + post and computes `post - pre`; these benches show
         // the per-facade per-snapshot cost.  When attached, each
-        // `snapshot()` is dominated by the scalar accessor's
-        // `bpf_map_lookup_elem` (~1 µs); when un-attached it costs
-        // ~1 ns (single null check).
+        // `snapshot()` is one load of the mapped counter and one load
+        // of the write index of the timeline, with no system call.  A
+        // facade that did not attach costs one null check.
         [&] {
-            return bench::run("sched_switch->snapshot() [1 syscall + 1 mmap-load]", [&] {
+            return bench::run("sched_switch->snapshot() [2 mmap-loads]", [&] {
                 for (auto const h : s.sched_switch()) {
                     const auto snap = h->snapshot();
                     bench::do_not_optimize(snap);
@@ -585,7 +583,7 @@ int main() {
             });
         }(),
         [&] {
-            return bench::run("lock_contention->snapshot() [1 syscall + 1 mmap-load]", [&] {
+            return bench::run("lock_contention->snapshot() [2 mmap-loads]", [&] {
                 for (auto const h : s.lock_contention()) {
                     const auto snap = h->snapshot();
                     bench::do_not_optimize(snap);
@@ -593,7 +591,7 @@ int main() {
             });
         }(),
         [&] {
-            return bench::run("syscall_latency->snapshot() [1 syscall + 1 mmap-load]", [&] {
+            return bench::run("syscall_latency->snapshot() [2 mmap-loads]", [&] {
                 for (auto const h : s.syscall_latency()) {
                     const auto snap = h->snapshot();
                     bench::do_not_optimize(snap);
@@ -601,7 +599,7 @@ int main() {
             });
         }(),
         [&] {
-            return bench::run("sched_tp_btf->snapshot() [1 syscall + 1 mmap-load]", [&] {
+            return bench::run("sched_tp_btf->snapshot() [2 mmap-loads]", [&] {
                 for (auto const h : s.sched_tp_btf()) {
                     const auto snap = h->snapshot();
                     bench::do_not_optimize(snap);
@@ -609,7 +607,7 @@ int main() {
             });
         }(),
         [&] {
-            return bench::run("syscall_tp_btf->snapshot() [1 syscall + 1 mmap-load]", [&] {
+            return bench::run("syscall_tp_btf->snapshot() [2 mmap-loads]", [&] {
                 for (auto const h : s.syscall_tp_btf()) {
                     const auto snap = h->snapshot();
                     bench::do_not_optimize(snap);

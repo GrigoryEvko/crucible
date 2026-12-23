@@ -11,7 +11,6 @@
 // refusal of each altered object.  The test makes no call of the kernel, so
 // it needs no capability.
 
-#include <crucible/perf/detail/BpfLoader.h>
 #include <crucible/perf/detail/BpfModel.h>
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -96,7 +95,7 @@ struct UseCounts {
 // steal_clock reads a variable of the kernel.
 void test_uses_of_each_object() {
     UseCounts all{};
-    auto const visit = [&all](::fixy::TextView name, perf::ForeignBytes bytes) noexcept {
+    auto const visit = [&all](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         perf::ObjectModel const model = model_of(name, bytes);
         CRUCIBLE_TEST_ASSERT(kTest, model.programs.size() != 0);
         CRUCIBLE_TEST_ASSERT(kTest, model.license.view().size() != 0);
@@ -169,7 +168,7 @@ void test_reads_damaged_objects() {
             perf::name_model_place(bytes, result.err().expect("a refused read holds its refusal"));
         refused += place.view().size() <= 64 ? 1U : 0U;
     };
-    Bytes const whole = perf::view_bytes(perf::cog_nic_cog_probe_bpf_object());
+    Bytes const whole = perf::cog_nic_cog_probe_bpf_object();
     ::crucible::test::for_each_cut(allocation(), whole, read);
     ::crucible::test::for_each_damaged_word(allocation(), whole, read);
     CRUCIBLE_TEST_ASSERT(kTest, models != 0 && refused != 0);

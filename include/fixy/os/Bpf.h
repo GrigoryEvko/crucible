@@ -1044,18 +1044,27 @@ concept RunContext = MapEntry<T> && (sizeof(T) <= 65535);
 // value of its return.  The kernel copies the context back into context, so
 // the program gives values to the process through it.  The kernel refuses a
 // run of each other program type with einval.
-template <RunContext Context, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
-    requires CtxFitsBpfAttach<Ctx, Rights>
+//
+// The form with a key is for a source file: its caller mints the key of the
+// call from its context in a header (fixy/os/GrantKey.h).
+template <RunContext Context, ::fixy::os::RightSet Rights>
+    requires ::fixy::os::HoldsRights<Rights, ::fixy::os::RightSet::attach>
 [[nodiscard]] inline ::foundation::core::Result<RunResult, ::foundation::os::Errno>
-run_bpf_program(Ctx const& ctx, ProgramRef<Rights> program, Context& context) noexcept {
+run_bpf_program(detail::CallKey call, ProgramRef<Rights> program, Context& context) noexcept {
     CRUCIBLE_TRY(descriptor, detail::descriptor_word_(program));
     detail::TestRunAttributes attributes{.prog_fd = descriptor,
                                          .ctx_size_in = std::uint32_t{sizeof(Context)},
                                          .ctx_in = detail::address_of_bytes_(detail::bytes_of_(context))};
-    auto const call = ::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx);
     CRUCIBLE_TRY(done, detail::issue_command_(call, detail::kProgramTestRun, detail::bytes_of_(attributes)));
     static_cast<void>(done);
     return RunResult{.returned = attributes.retval};
+}
+
+template <RunContext Context, ::fixy::os::RightSet Rights, eff::IsCtx Ctx>
+    requires CtxFitsBpfAttach<Ctx, Rights>
+[[nodiscard]] inline ::foundation::core::Result<RunResult, ::foundation::os::Errno>
+run_bpf_program(Ctx const& ctx, ProgramRef<Rights> program, Context& context) noexcept {
+    return run_bpf_program(::fixy::mint_grant_key<::fixy::atom::syscall::SyscallId::bpf>(ctx), program, context);
 }
 
 }  // namespace fixy::bpf

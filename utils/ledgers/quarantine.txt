@@ -84,7 +84,9 @@ reason test/ | The units harness, tests and fixtures of section 14.1 of the plan
 reason test/fuzz/ | The unit fuzz of section 14.1 of the plan misc/01_10_2026_quarantine.md moves test/fuzz/ onto the types of the base, and the entry of libFuzzer keeps a region
 reason vessel/ | The unit vessel of section 14.1 of the plan misc/01_10_2026_quarantine.md moves vessel/ onto the types of the base, and the ABI of PyTorch stays behind regions
 @build/ | opted-out | 35 | ABI[bpf-object-open] | -
+@build/ | opted-out | 35 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
 @build/ | region | 35 | ABI[bpf-object-open] | -
+@build/ | region | 35 | ABI[embedded-object-bytes] | #embed gives the bytes of a BPF object as a C array of its own size, and the unit hands them out as a View
 bench/ | opted-out | 14 | ABI[base-memory-rows] | bench_memory: its rows call the hidden memcpy, memmove, memset and memcmp of the program through raw addresses of the blocks, as a caller of a C library does, and its two door libraries call the four names of glibc and of the base in one call shape
 bench/ | opted-out | 13 | ABI[bench-calls-entries] | the row of crucible_dispatch_op_ex in bench_dispatch creates a Vigil and calls the C entry of crucible_mode.py with the records and the scalar arrays of a C caller, as ctypes does
 bench/ | opted-out | 12 | ABI[core-math-library] | the reference rows of bench_fp_elementary: the pinned CORE-MATH (utils/pins.txt) is a C library, and its door unit declares and calls its six functions
@@ -318,6 +320,7 @@ test/ | opted-out | 1 | ABI[reads-address-weak] | the test of the proof of the G
 test/ | opted-out | 47 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison
 test/ | opted-out | 3 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | opted-out | 13 | ORACLE[block-std-philox4x32] | -
+test/ | opted-out | 10 | ORACLE[libbpf-open-and-names] | libbpf is the oracle of the model and of the relocated instructions, and it gives its object, its error and its names as raw pointers of C
 test/ | opted-out | 31 | ORACLE[libbpf-opened-objects] | libbpf is the oracle of the model of a BPF object, and it gives its object, its maps, its programs and its type records as raw pointers of C. The region goes when libbpf leaves the tree
 test/ | opted-out | 22 | ORACLE[libbpf-prepared-programs] | libbpf is the oracle of the relocated instructions, and it gives its object, its programs and their instructions as raw pointers of C. The region goes when libbpf leaves the tree.
 test/ | opted-out | 6 | PROBE[answers-one-system-call] | a test gives a door the answer of a kernel that lacks a call or one of its words, through a filter of seccomp(2) in a child of its own. No door of the base makes a filter, because the product filters no call
@@ -354,6 +357,7 @@ test/ | region | 1 | ABI[reads-address-weak] | the test of the proof of the GIL 
 test/ | region | 1 | ABI[thp-variable-check] | the check module of test_thp_variable.py includes the header of PyTorch beside the copies of thp_variable.h, and gives CPython the answers of both for the comparison
 test/ | region | 1 | ABI[unwind-raises-pytorch] | the C++ test of the unwind of the record of one op raises a c10::Error of PyTorch through run_recorded_op with at::mm of two shapes that do not fit, and catches it, so it names the ATen calls and the error type of PyTorch
 test/ | region | 1 | ORACLE[block-std-philox4x32] | -
+test/ | region | 1 | ORACLE[libbpf-open-and-names] | libbpf is the oracle of the model and of the relocated instructions, and it gives its object, its error and its names as raw pointers of C
 test/ | region | 1 | ORACLE[libbpf-opened-objects] | libbpf is the oracle of the model of a BPF object, and it gives its object, its maps, its programs and its type records as raw pointers of C. The region goes when libbpf leaves the tree
 test/ | region | 1 | ORACLE[libbpf-prepared-programs] | libbpf is the oracle of the relocated instructions, and it gives its object, its programs and their instructions as raw pointers of C. The region goes when libbpf leaves the tree.
 test/ | region | 1 | PROBE[address-body-tells] | PROBE: test_crucible_target_units reads the address of a kernel in each of two units of two targets, a probe of the raw behavior of the link.  The test test_target_units of foundation holds the same regions

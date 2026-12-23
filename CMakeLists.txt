@@ -919,7 +919,7 @@ if (CRUCIBLE_HAVE_BPF)
   # contract handler that the perf contract clauses call resolve.  The
   # embed units of the BPF objects (cmake/CrucibleBpf.cmake) compile with
   # the same warning set.
-  target_link_libraries(crucible_perf PUBLIC PkgConfig::LIBBPF fixy)
+  target_link_libraries(crucible_perf PUBLIC fixy)
   if (CRUCIBLE_SENSE_HUB_V2 AND CRUCIBLE_SENSE_HUB_EXTENDED)
     target_compile_definitions(crucible_perf PRIVATE CRUCIBLE_SENSE_HUB_EXTENDED=1)
   endif()
@@ -935,7 +935,7 @@ if (CRUCIBLE_HAVE_BPF)
   foreach(_census sense_hub_v2_census sense_hub_v2_extended_census)
     add_library(crucible_${_census} OBJECT src/perf/SenseHubV2.cpp src/perf/ProcGauges.cpp)
     target_include_directories(crucible_${_census} PRIVATE include/)
-    target_link_libraries(crucible_${_census} PRIVATE PkgConfig::LIBBPF foundation)
+    target_link_libraries(crucible_${_census} PRIVATE foundation)
   endforeach()
   target_compile_definitions(crucible_sense_hub_v2_extended_census PRIVATE CRUCIBLE_SENSE_HUB_EXTENDED=1)
 else()

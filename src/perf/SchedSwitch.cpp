@@ -23,15 +23,13 @@ SchedSwitch::~SchedSwitch() = default;
 ::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
                                               LoadOptions const& options) noexcept {
     const detail::RingSpec spec{
-        .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("sched_switch"),
-                 .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_sched_switch"),
+        .load = {.facade = "sched_switch",
                  .bytecode = detail::sched_switch_bpf_object(),
                  .attach_advice = "no programs attached (apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel "
                                   "missing sched_switch tracepoint)",
                  .reports = options.reports},
-        .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("sched_timeline"),
-        .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("cs_count"),
-        .counter_fallback = "preemptions() returns 0",
+        .timeline_map = "sched_timeline",
+        .counter_map = "cs_count",
     };
     return detail::load_ring<SchedSwitch>(ctx, roots, spec);
 }

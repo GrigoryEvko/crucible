@@ -2375,7 +2375,7 @@ inline void read_clock_steals(PauseFiles const& files, std::uint32_t phase,
                     .window(first, ::fixy::min(count - first, ::crucible::perf::kStealClockMaxCpus))
                     .expect("the part lies in the claim");
             ::fixy::Result<::crucible::perf::StealReading, ::crucible::perf::StealReadError> const clock_read =
-                clock->read(cores, ::foundation::effects::testing::test().nondet);
+                clock->read(::fixy::TestRunnerCtx{::foundation::effects::testing::test()}, cores);
             clock_read.match(
                 [&steal](::crucible::perf::StealReading const& reading) noexcept {
                     for (::crucible::perf::CoreSteal const& core : reading) {
@@ -3992,8 +3992,8 @@ private:
         if (!is_parked || pause.steal_source == StealSource::None) return;
         ::fixy::TextView const reason =
             pause.steal_source == StealSource::Ticks
-                ? ::fixy::TextView{"the steal clock of BPF did not load (set CRUCIBLE_PERF_VERBOSE=1 for the reason "
-                                   "of libbpf), so the ticks of 10 ms of the whole loop judge its cores"}
+                ? ::fixy::TextView{"the steal clock of BPF did not load (set CRUCIBLE_PERF_VERBOSE=1 for the log of "
+                                   "the load), so the ticks of 10 ms of the whole loop judge its cores"}
                 : ::fixy::TextView{"the loop read the steal clock at no end of a window, because the process had no "
                                    "other thread at its start, so the steal of the whole loop judges its cores"};
         ::fixy::report(Sink::Out, "     └─ [the steal of each window is not known: {}]\n", reason);
@@ -5635,10 +5635,10 @@ private:
     } else if (cov.attached_count() > 0) {
         ::fixy::report(Sink::Out,
                        "  BPF senses: harness subset partial, {}/3 facades attached (sense_hub failed; set "
-                       "CRUCIBLE_PERF_VERBOSE=1 for libbpf logs)\n",
+                       "CRUCIBLE_PERF_VERBOSE=1 for the logs of the loads)\n",
                        cov.attached_count());
     } else {
-        ::fixy::report(Sink::Out, "  BPF senses: UNAVAILABLE. Set CRUCIBLE_PERF_VERBOSE=1 for libbpf logs.\n"
+        ::fixy::report(Sink::Out, "  BPF senses: UNAVAILABLE. Set CRUCIBLE_PERF_VERBOSE=1 for the logs of the loads.\n"
                                   "              typical fix: sudo sysctl kernel.unprivileged_bpf_disabled=0\n"
                                   "              or run it through /usr/local/bin/crucible-caps (loop bench does)\n");
     }

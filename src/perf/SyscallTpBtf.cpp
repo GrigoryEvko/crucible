@@ -25,8 +25,7 @@ SyscallTpBtf::~SyscallTpBtf() = default;
     // missing, every recorded start entry stays unconsumed until the LRU
     // hash map evicts it.
     const detail::RingSpec spec{
-        .load = {.facade = CRUCIBLE_PERF_FOREIGN_NAME("syscall_tp_btf"),
-                 .object_name = CRUCIBLE_PERF_FOREIGN_NAME("crucible_syscall_tp_btf"),
+        .load = {.facade = "syscall_tp_btf",
                  .bytecode = detail::syscall_tp_btf_bpf_object(),
                  .load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel < 5.5, "
                                 "CONFIG_DEBUG_INFO_BTF=n, or verifier rejected)",
@@ -34,9 +33,8 @@ SyscallTpBtf::~SyscallTpBtf() = default;
                  .attach_advice = "expected 2 tp_btf attachments (sys_enter and sys_exit), got fewer (kernel "
                                   "missing BTF for sys_enter or sys_exit, or partial CAP_BPF rejection)",
                  .reports = options.reports},
-        .timeline_map = CRUCIBLE_PERF_FOREIGN_NAME("syscall_timeline"),
-        .counter_map = CRUCIBLE_PERF_FOREIGN_NAME("total_syscalls"),
-        .counter_fallback = "total_syscalls() returns 0",
+        .timeline_map = "syscall_timeline",
+        .counter_map = "total_syscalls",
     };
     return detail::load_ring<SyscallTpBtf>(ctx, spec);
 }

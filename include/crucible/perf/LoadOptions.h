@@ -19,11 +19,11 @@ namespace crucible::perf {
 enum class LoadReports : std::uint8_t {
     // No line.
     none = 0,
-    // A line for each facade that does not come up, and a line for each
+    // The lines of each facade that does not come up, and a line for each
     // facade whose programs attach only in part.
     failures = 1,
-    // The lines of failures, a line for each step of a load, and the log of
-    // libbpf.
+    // The lines of failures, a line for each program that does not attach,
+    // and the log of the verifier for a program that it refuses.
     each_step = 2,
 };
 
