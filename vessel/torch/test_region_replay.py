@@ -49,9 +49,9 @@ the same order on one thread:
     swap       two weights of one shape that trade places keep their storages.
                The watch and the pin of the owners refuse the call, and it
                runs eagerly with the swapped weights
-    extra      a loop with an op after the forward has a region that holds more
-               than the forward.  The verify fails, no replay runs, and each
-               forward gives the eager result
+    extra      a loop with an op after the forward has a region that holds the
+               forward alone, so the calls replay, and each one gives the
+               eager result
     training   train() after the verify flips dropout.  The watch and the
                training pin refuse the call, and it gives the result of
                dropout
@@ -212,7 +212,7 @@ with torch.no_grad():
 with CrucibleNative() as ctx:
     wrap_and_verify(ctx, model, inputs)
     with torch.enable_grad():
-        outcome = ctx._dispatch.replay_module().replay(ctx._handle, inputs)
+        outcome = ctx._dispatch.replay_module().replay(ctx._handle, ctx._replay_planned[0].state, inputs)
         result = model(inputs)
     print(f"the entry refuses grad mode: {outcome == ReplayOutcome.GRAD_MODE}", flush=True)
     print(f"grad mode runs eagerly: {torch.equal(result.detach(), eager) and result.requires_grad}", flush=True)
@@ -394,7 +394,7 @@ with CrucibleNative() as ctx:
         results.append(out)
         ctx.flush()
     print(f"the session replays: {ctx.is_compiled()}", flush=True)
-    print(f"no replay ran: {sum(ctx.replay_outcomes.values()) == 0}", flush=True)
+    print(f"the calls replay: {ctx.replay_outcomes[ReplayOutcome.DONE] > 32}", flush=True)
     print(f"each forward gives the eager result: {all(torch.equal(out, eager) for out in results)}", flush=True)
 print("the child ended", flush=True)
 """
@@ -711,7 +711,7 @@ CASES = {
                           "the new weights give the eager result: True")),
     "swap": (SWAP, ("the watch and the owners pin refuse: True", "no replay ran: True",
                     "the swapped weights give the eager result: True")),
-    "extra": (EXTRA, ("the session replays: True", "no replay ran: True",
+    "extra": (EXTRA, ("the session replays: True", "the calls replay: True",
                       "each forward gives the eager result: True")),
     "training": (TRAINING, ("the watch and the training pin refuse: True", "dropout runs: True")),
     "modules": (MODULES, ("the watch and the owners pin refuse: True", "the tanh runs: True")),

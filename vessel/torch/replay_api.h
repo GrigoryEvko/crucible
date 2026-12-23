@@ -112,6 +112,21 @@ enum class OutputWatch : uint8_t {
 // reads, and ends it after.
 CRUCIBLE_API uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept;
 
+// The mark that an eager call of a wrapped module gives the Vigil: its entry,
+// or its exit with a result or with an error.
+enum class ForwardMark : uint8_t {
+    entry,
+    returned,
+    raised,
+};
+
+// Marks the entry or the exit of a forward of the wrapped module with the
+// number model (Vigil::mark_forward_entry and mark_forward_exit), and gives the
+// handle status.  An entry also gives the Vigil the eager word of the thread,
+// because a region that the last exit paused goes on at it.  The caller gives
+// no exit to a forward whose iteration goes on after it.
+CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model) noexcept;
+
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table
 // of the process names.  The dispatch library defines it, so the module reads

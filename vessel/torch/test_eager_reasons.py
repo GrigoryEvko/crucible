@@ -8,9 +8,9 @@ crucible_native.py).  Each case runs a loop that some program could hold.
     said       the log holds the warning of the reason of the case, one time,
                and replay_refusals counts its calls
     silent     a loop whose calls replay writes no such warning, and neither
-               does a loop that writes the state of its model from time to time
-    advice     the ops between two calls run under unrecorded(), as the warning
-               of the reason "other ops" says, and the calls replay
+               does a loop that writes the state of its model from time to time,
+               nor one that runs other ops between two calls, with a record of
+               them or with none
     pace       the verifies of a model that gets no plan become rarer
                (VerifyPace), and a model whose cause goes away replays again
 """
@@ -40,7 +40,7 @@ SEED = 11
 # calls in a row after them for a reason that can pass.
 CALLS = 6 * CALLS_TO_REASON
 INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(SEED + call)) for call in range(CALLS)]
-SIZED = [torch.ones(1 + call % 7, WIDTH) for call in range(CALLS)]
+SIZED = [torch.ones(1 + call % 2, WIDTH) for call in range(CALLS)]
 
 # The call with this index on a model, in a session.
 Body = Callable[[CrucibleNative, nn.Module, int], Any]
@@ -142,10 +142,10 @@ CASES: dict[str, Case] = {
     "subclass as a buffer": Case("subclass", call_plain, give_subclass),
     "buffer as an argument": Case("known argument", lambda _ctx, model, _call: model(model.known)),
     "hook of a layer": Case("hooks", call_plain, add_hook),
-    "argmax after the call": Case("other ops", call_with_argmax),
-    "random input": Case("other ops", lambda _ctx, model, _call: model(torch.randn(4, WIDTH))),
+    "argmax after the call": Case(None, call_with_argmax),
+    "random input": Case(None, lambda _ctx, model, _call: model(torch.randn(4, WIDTH))),
     "argmax with no record": Case(None, call_with_unrecorded_argmax),
-    "sizes that change": Case("other ops", lambda _ctx, model, call: model(SIZED[call])),
+    "two sizes in turns": Case("other ops", lambda _ctx, model, call: model(SIZED[call])),
     "write before each call": Case("STALE", call_after_write(1)),
     "write from time to time": Case(None, call_after_write(CALLS // 4)),
 }

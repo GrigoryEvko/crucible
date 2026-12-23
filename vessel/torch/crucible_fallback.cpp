@@ -3685,6 +3685,23 @@ uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
     });
 }
 
+uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model) noexcept {
+    return call_on_vigil(handle, [mark, model](crucible::Vigil& vigil) noexcept {
+        return run_foreign_call([mark, model, &vigil]() -> uint32_t {
+            const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+            if (mark == ForwardMark::entry) {
+                vigil.mark_forward_entry(fg);
+                observe_eager_numerics(vigil, fg);
+            } else {
+                vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},
+                                        mark == ForwardMark::raised ? crucible::ForwardExit::raised
+                                                                    : crucible::ForwardExit::returned);
+            }
+            return CRUCIBLE_HANDLE_LIVE;
+        });
+    });
+}
+
 }  // namespace crucible::vessel::replay
 
 // ── The decisions of the C entries on own data ──────────────────────
@@ -3734,25 +3751,15 @@ struct ThreadModes {
                                 .pad1 = 0};
 }
 
-// The mark that an entry of a Vigil gives: the entry of a forward, or the
-// end of the step of an optimizer.
-enum class EntryMark : uint8_t {
-    forward,
-    iteration,
-};
-
-// The mark on the Vigil of the handle, and a CRUCIBLE_HANDLE_* status.  The
-// calling thread holds the Vigil, so it is the producer thread of the Vigil.
-[[nodiscard]] static uint32_t mark_entry(CrucibleHandle handle, EntryMark mark) noexcept {
+// The mark of the end of the step of an optimizer on the Vigil of the handle,
+// and a CRUCIBLE_HANDLE_* status.  The calling thread holds the Vigil, so it is
+// the producer thread of the Vigil.
+[[nodiscard]] static uint32_t mark_iteration(CrucibleHandle handle) noexcept {
     return vigil_handles.mint_held_vigil(VigilHandle{handle})
         .match(
-            [mark](HeldVigil held) noexcept -> uint32_t {
+            [](HeldVigil held) noexcept -> uint32_t {
                 crucible::Vigil& vigil = *vigil_handles.vigil_of(held);
-                if (mark == EntryMark::forward) {
-                    vigil.mark_forward_entry(vigil.mint_producer_context());
-                } else {
-                    vigil.mark_iteration_entry(vigil.mint_producer_context());
-                }
+                vigil.mark_iteration_entry(vigil.mint_producer_context());
                 return CRUCIBLE_HANDLE_LIVE;
             },
             [](HandleRefusal refused) noexcept { return handle_code_of(refused); });
@@ -3967,15 +3974,10 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
     return result;
 }
 
-// The mark of the entry of a forward (dispatch_api.h, mark_entry).
-CRUCIBLE_API uint32_t crucible_dispatch_mark_forward_entry(CrucibleHandle handle) noexcept {
-    return crucible::vessel::entries::mark_entry(handle, crucible::vessel::entries::EntryMark::forward);
-}
-
 // The mark of the end of the step of an optimizer (dispatch_api.h,
-// mark_entry).
+// mark_iteration).
 CRUCIBLE_API uint32_t crucible_dispatch_mark_iteration_entry(CrucibleHandle handle) noexcept {
-    return crucible::vessel::entries::mark_entry(handle, crucible::vessel::entries::EntryMark::iteration);
+    return crucible::vessel::entries::mark_iteration(handle);
 }
 
 // The tensor kind i, in the order of the declarations of TensorKind of

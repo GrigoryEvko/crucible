@@ -20,6 +20,8 @@ case compares each result with a twin that no session knows.
                nn.DataParallel, run the weights that the program gives them
     threads    a call on another thread than the one of the session runs
                eagerly, raises no error, and stops no replay of the session.
+               It gives no mark, so the session records and replays as it does
+               with no second thread.
                The library refuses a session on a second thread, and the model
                of that thread stays as it was
     nested     a forward that calls its own model, and a wrapped model inside
@@ -48,7 +50,8 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, CrucibleWrongThreadError, ReplayOutcome, SessionForward, attach
+from crucible_native import (
+    CrucibleNative, CrucibleWrongThreadError, ForwardMark, HandleStatus, ReplayOutcome, SessionForward, attach)
 
 WIDTH = 8
 CALLS = 120
@@ -363,6 +366,54 @@ def judge_threads(seeds: tuple[int, int], is_grad: bool = False) -> list[str]:
     return problems
 
 
+def count_region(call_elsewhere: Callable[[nn.Module, CrucibleNative], None] | None) -> tuple[int, ...]:
+    """Run the warm calls of a session, each after a run of call_elsewhere on a second thread, and count the session.
+
+    The counts are the content hash of the region, the iterations that the
+    Vigil replayed, the divergences, and whether at least half of the calls got
+    a replay.  The number of the replays is no count of the test: the background
+    can take the exit of a forward one forward later (note_exit).
+    """
+    model = Net(1)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for source in INPUTS[:WARM_CALLS]:
+            if call_elsewhere is not None:
+                other = threading.Thread(target=call_elsewhere, args=(model, ctx))
+                other.start()
+                other.join()
+            model(source)
+            ctx.flush()
+        status = ctx.status()
+        return (status.active_content_hash, status.compiled_iterations, status.diverged_count,
+                ctx.replay_outcomes[ReplayOutcome.DONE] >= WARM_CALLS // 2)
+
+
+def judge_marks_of_second_thread() -> list[str]:
+    """Call the model on a second thread between the calls of the session, and compare the region with a session alone."""
+    statuses = []
+
+    def call_elsewhere(model: nn.Module, ctx: CrucibleNative) -> None:
+        """Call the model under no_grad, with a keyword and in grad mode, and give each mark of a forward."""
+        with torch.no_grad():
+            model(INPUTS[0])
+            model(source=INPUTS[0])
+        model(INPUTS[0])
+        mark_forward = ctx._dispatch.replay_module().mark_forward
+        statuses.extend(mark_forward(ctx._handle, mark) for mark in ForwardMark)
+
+    alone = count_region(None)
+    beside = count_region(call_elsewhere)
+    problems = []
+    if not alone[-1]:
+        problems.append(f"the session alone replays less than half of its calls: {alone}")
+    if beside != alone:
+        problems.append(f"the calls of the second thread change the counts of the session from {alone} to {beside}")
+    if statuses != [HandleStatus.WRONG_THREAD] * (len(ForwardMark) * WARM_CALLS):
+        problems.append(f"the library takes a mark of the second thread: {set(statuses)}")
+    return problems
+
+
 def judge_second_session() -> list[str]:
     """Attach a model on a second thread while a session lives, which the library refuses, and compare both models."""
     models, twins = (Net(1), Net(2)), (Net(1), Net(2))
@@ -480,6 +531,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "one model on two threads": lambda: judge_threads((1, 1)),
     "two models on two threads": lambda: judge_threads((1, 2)),
     "two threads with grad mode": lambda: judge_threads((1, 1), is_grad=True),
+    "marks of a second thread": judge_marks_of_second_thread,
     "session on a second thread": judge_second_session,
     "sessions that end in the order of their start": judge_order_of_ends,
     "recursion": lambda: judge_nested(lambda: RecursiveNet(1), lambda model: (model,)),

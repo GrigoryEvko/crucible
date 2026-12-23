@@ -27,7 +27,10 @@
 //       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE,
 //       and the third one is the index of this op in the region.  The last item
 //       tells whether an op of the plan can draw random numbers.
-//   replay(handle, *args) -> Tensor | int
+//   replay(handle, pinned, *args) -> Tensor | int
+//       pinned is the pinned state that the caller gave the prepare of its
+//       plan.  A slot that holds a later plan, such as the one of another
+//       model with the same region, gives STALE.
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
 //       refused the call.  An argument whose class is not torch.Tensor or
@@ -37,7 +40,7 @@
 //       kernel gives KERNEL_ERROR and drops the plan.  While no follow proved
 //       the plan, a call whose input bytes differ from those of the prepare
 //       gives UNPROVEN and runs no op.
-//   follow(handle, *args) -> Tensor | int
+//   follow(handle, pinned, *args) -> Tensor | int
 //       The same forward for a compare with the eager one.  It runs on each
 //       input, and input bytes that differ from those of the prepare make the
 //       plan a proven one.  The caller drops the plan when the compare fails.
@@ -52,6 +55,12 @@
 //   has_plain_classes(*tensors) -> bool
 //       Whether the class of each tensor is torch.Tensor or
 //       torch.nn.Parameter itself.
+//   mark_forward(handle, word) -> int
+//       Marks the entry (0) of an eager forward of a wrapped module, or its
+//       exit with a result (1) or with an error (2) (ForwardMark).  The mark
+//       stands in the low two bits of word, and the number of the module in the
+//       bits above them.  Gives the handle status: LIVE when the Vigil took the
+//       mark, and WRONG_THREAD on another thread than the one of the Vigil.
 //   drop(handle) -> None
 //       Drops the plan of handle and its watch.
 //   counts() -> dict
@@ -196,6 +205,18 @@ private:
     uint64_t stale_calls_ = 0;
     ::fixy::FixedArray<Kept, kVigilSlots> slots_{};
 };
+
+// The handle status of the mark of a word of Python: the mark in its low two
+// bits (ForwardMark), and the number of the module above them.  REFUSED for a
+// word of no mark.
+[[nodiscard]] static uint32_t mark_by_word(CrucibleHandle handle, uint64_t word) noexcept {
+    return ::fixy::enum_from<replay::ForwardMark>(static_cast<uint8_t>(word & 3))
+        .match(
+            [handle, word](replay::ForwardMark mark) noexcept {
+                return replay::mark_forward(handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 2));
+            },
+            [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+}
 
 // The watch of the outputs of one Vigil across an armed forward
 // (set_output_watch of replay_api.h).  The GIL guards it.
@@ -783,9 +804,11 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
 }
 
 // One forward through the plan for a call of Python, whose arguments are the
-// handle and the tensors of the forward: the body of replay and of follow.
+// handle, the pinned state of the plan and the tensors of the forward: the body
+// of replay and of follow.
 static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
-    if (nargs < 1) return raise_type_error("a replay takes a handle and the tensor arguments of the forward");
+    if (nargs < 2)
+        return raise_type_error("a replay takes a handle, the pinned state of its plan and the tensors of the forward");
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle)) return nullptr;
     if (state.table.gate_of(handle) != PlanGate::current) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
@@ -793,11 +816,11 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
         state.table.note_stale_call();
         return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
     }
-    const std::size_t count = ::fixy::narrow<std::size_t>(nargs - 1).expect("a count of arguments of one call");
+    const std::size_t count = ::fixy::narrow<std::size_t>(nargs - 2).expect("a count of arguments of one call");
     if (count > kMaxArgs) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
     std::array<at::Tensor, kMaxArgs> tensors{};
     for (std::size_t position = 0; position < count; ++position) {
-        PyObject* const argument = args[position + 1];
+        PyObject* const argument = args[position + 2];
         at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(argument);
         // A forward can compare its argument with a tensor that it knows, such
         // as a buffer, with "is", which runs no op.  So a plan stands only for
@@ -808,9 +831,13 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
             return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }
-    if (parameters_of(count, [args](std::size_t position) { return args[position + 1]; })
+    if (parameters_of(count, [args](std::size_t position) { return args[position + 2]; })
         != state.parameter_arguments[slot_of(handle)])
         return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
+    // The slot can hold the plan of another model with the same region.  No
+    // Python code runs from here to the first kernel, so the plan of the caller
+    // is the plan that runs.
+    if ((*plan_pins.get())[slot_of(handle)].tuple != args[1]) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
     at::Tensor result;
     const crucible::vessel::replay::ReplayStatus status = status_of_run(
         crucible::vessel::replay::run_replay(handle, std::span<at::Tensor const>{tensors.data(), count}, use, result));
@@ -819,12 +846,12 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
     return THPVariable_Wrap(std::move(result));
 }
 
-// replay(handle, *args) -> Tensor | int.
+// replay(handle, pinned, *args) -> Tensor | int.
 static PyObject* replay(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return run_call(args, nargs, crucible::vessel::replay::ReplayUse::answer);
 }
 
-// follow(handle, *args) -> Tensor | int.
+// follow(handle, pinned, *args) -> Tensor | int.
 static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return run_call(args, nargs, crucible::vessel::replay::ReplayUse::compare);
 }
@@ -841,6 +868,15 @@ static PyObject* is_plain_call(PyObject* /*module*/, PyObject* const* args, Py_s
 static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return PyBool_FromLong(
         holds_each(nargs, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); }) ? 1 : 0);
+}
+
+// mark_forward(handle, word) -> int.
+static PyObject* mark_forward(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
+    CrucibleHandle handle = 0;
+    CrucibleHandle word = 0;
+    if (nargs != 2 || !read_handle(args[0], handle) || !read_handle(args[1], word))
+        return raise_type_error("mark_forward takes a handle and the word of a mark");
+    return PyLong_FromUnsignedLong(mark_by_word(handle, word));
 }
 
 // drop(handle) -> None.
@@ -945,7 +981,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 11> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 12> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,
@@ -956,6 +992,8 @@ CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 11> methods{{
      "Whether a replay can stand for a forward of the arguments on the calling thread."},
     {"has_plain_classes", _PyCFunction_CAST(has_plain_classes), METH_FASTCALL,
      "Whether the class of each tensor is torch.Tensor or torch.nn.Parameter itself."},
+    {"mark_forward", _PyCFunction_CAST(mark_forward), METH_FASTCALL,
+     "Mark the entry or the exit of an eager forward of a wrapped module."},
     {"drop", _PyCFunction_CAST(drop), METH_FASTCALL, "Drop the plan of a handle and its watch."},
     {"counts", _PyCFunction_CAST(counts), METH_FASTCALL, "The counts of the watched writes and of the stale calls."},
     {"arm", _PyCFunction_CAST(arm), METH_FASTCALL,

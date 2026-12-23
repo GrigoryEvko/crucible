@@ -631,6 +631,16 @@ class ReplayOutcome(enum.IntEnum):
     UNPROVEN = 15
 
 
+class ForwardMark(enum.IntEnum):
+    """The mark that an eager forward gives the Vigil (ForwardMark of replay_api.h)."""
+
+    ENTRY = 0
+    # The exit of a forward that returned.
+    RETURNED = 1
+    # The exit of a forward that raised an error.
+    RAISED = 2
+
+
 # Each outcome at the index of its value, for the read of an outcome on each
 # replayed forward with no enum lookup.  The values run from 0 with no gap.
 REPLAY_OUTCOMES: tuple[ReplayOutcome, ...] = tuple(sorted(ReplayOutcome))
@@ -760,12 +770,11 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "recorder": EagerReason("another trace of Python code runs, such as a debugger or a coverage tool, and the forward "
                             "computes a name for getattr", CALLS_TO_REASON),
     "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
-    "no region": EagerReason("the session still has no compiled region. A region needs calls that run the same ops, "
-                             "with the same ops between two calls", CALLS_TO_NO_REGION),
-    "other ops": EagerReason("one call is not one iteration of the recorded region. The program runs ops between two "
-                             "calls, such as a loss, an argmax or a new random input, or the calls have different "
-                             "sizes, or the forward is one op. The ops between two calls can run under unrecorded() of "
-                             "the session", CALLS_TO_REASON),
+    "no region": EagerReason("the session still has no compiled region. A region needs calls that run the same ops",
+                             CALLS_TO_NO_REGION),
+    "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes or "
+                             "run different ops, and a session replays calls of one size and one sequence of ops. So "
+                             "calls whose sizes take turns get no replay", CALLS_TO_REASON),
     "NO_REGION": EagerReason("the compiled region has no memory plan", CALLS_TO_REASON),
     "BINDING": EagerReason("a tensor of the call has other sizes, another storage or another view than the recorded "
                            "one, or the forward reads a tensor that is no parameter, no buffer and no argument",
@@ -2738,8 +2747,9 @@ class _DispatchLib:
             CrucibleHandleError: If the library refuses the handle
         """
         module = self.replay_module()
+        pins.state = pins.pinned_state()
         try:
-            code, name, index, can_draw = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned,
+            code, name, index, can_draw = module.prepare(handle, pins.state, tuple(pins.bound), args, returned,
                                                          has_drawn)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
@@ -2766,26 +2776,6 @@ class _DispatchLib:
         if self._replay_module is None:
             return {"watched_writes": 0, "stale_calls": 0}
         return self._replay_module.counts()
-
-    def mark_forward_entry(self, handle: int) -> bool:
-        """Mark the entry of a forward on the Vigil of handle (crucible_dispatch_mark_forward_entry).
-
-        The next op that reaches the Vigil takes the mark into its guard
-        word, and the detector of iterations starts the period at it.  A
-        forward on another thread than the one of the Vigil marks nothing,
-        because the Vigil records no op of it.
-
-        Returns:
-            True when the Vigil took the mark, and False for WRONG_THREAD
-
-        Raises:
-            CrucibleHandleError: If the library refuses the handle for another reason
-        """
-        status = self._lib.crucible_dispatch_mark_forward_entry(ctypes.c_uint64(handle))
-        if status == HandleStatus.WRONG_THREAD:
-            return False
-        self._check(status, "crucible_dispatch_mark_forward_entry")
-        return True
 
     def mark_iteration_entry(self, handle: int) -> bool:
         """Mark the end of the step of an optimizer on the Vigil of handle (crucible_dispatch_mark_iteration_entry).
@@ -2988,8 +2978,13 @@ class CrucibleNative:
         # The forwards that the session put on models: the compile mark of the
         # attached model, and the wrap of each model of enable_region_replay.
         self._session_forwards: list[SessionForward] = []
-        # True while a verify of the forward of a wrapped model runs.
-        self._is_verifying = False
+        # The count of the calls of enable_region_replay.
+        self._model_count = 0
+        # One element: True while an eager forward of a wrapped model runs.  A
+        # forward can reach the session through a global of the script, and the
+        # watch of its pins sees each write to the __dict__ of the session.  So
+        # the forward changes the element and binds no attribute.
+        self._inside_forward: list[bool] = [False]
         # The counts of the replays of the session, over each wrapped model:
         # each outcome of the replays and of the prepares, and the calls that
         # each reason of EAGER_REASONS sent to the eager path.  Then the reason
@@ -3263,9 +3258,10 @@ class CrucibleNative:
         No module replays without this call.
 
         Call it before the forward first runs in the session.  Each eager
-        forward of model marks its entry on the Vigil first
-        (mark_forward_entry), so the detector starts the period at the entry
-        of the forward, and the region of the Vigil starts there too.
+        forward of model marks its entry and its exit on the Vigil
+        (ForwardMark), so a region is one forward.  The ops that the program
+        runs between two forwards, such as a loss or an argmax, are recorded
+        in their order and are part of no region.
 
         A replay runs no Python and calls each kernel at the CPU key.  So a
         call runs eagerly when Python or PyTorch would run other code around
@@ -3286,8 +3282,8 @@ class CrucibleNative:
 
         1. With no plan, the call runs eagerly and verifies the region: the
            call must pass through exactly one iteration of it, with no
-           divergence.  A region that holds more than the forward, such as a
-           loss after it, fails, and each call then runs eagerly.  The wrap
+           divergence.  A forward that runs other ops than the last one fails,
+           and the call then runs eagerly.  The wrap
            pins the Python state of model (ReplayPins) before a verify, and
            the verify runs under a trace (ForwardTrace).  When the pins hold
            each value that the traced forward read, the replay module builds
@@ -3347,12 +3343,26 @@ class CrucibleNative:
             raise RuntimeError("enable_region_replay needs the dispatch library of the session")
         module = dispatch.replay_module()
         replay = module.replay
+        mark_forward = module.mark_forward
         is_plain_call = module.is_plain_call
         handle_status_error = module.HandleStatusError
+        # The number of the model in the marks of its forwards.  Two models
+        # with one number, the first one and the one 256 later, can share a
+        # region of the same ops and nothing else.
+        model_number = self._model_count % 256
+        self._model_count += 1
+        # The words of the marks of a forward (mark_forward of the module), as
+        # plain numbers, so a call makes no enumerator.
+        entry_word, returned_word, raised_word = (model_number << 2 | int(mark) for mark in ForwardMark)
+        live = int(HandleStatus.LIVE)
+        is_inside = self._inside_forward
         # The pins of the plan, or None with no plan.  The tests read them as
         # the oracle of the watch (ReplayPins.refusal).
         planned: list[ReplayPins | None] = [None]
         self._replay_planned = planned
+        # The pinned state of the last plan, which each replay gives back.  The
+        # module refuses the plan of another model by it.
+        plan_state: list[Any] = [None]
         # A second call for one model starts its replay again.
         for old in [old for old in self._session_forwards if old.planned is not None and old.model is model]:
             self._drop_session_forward(old)
@@ -3385,10 +3395,25 @@ class CrucibleNative:
         follows = self.follow_counts
 
         def run_eagerly(*args: Any, **kwargs: Any) -> Any:
-            """Mark the entry of the forward, and run it eagerly."""
-            if self._handle != 0:
-                dispatch.mark_forward_entry(self._handle)
-            return original(*args, **kwargs)
+            """Run the forward eagerly between the marks of its entry and of its exit.
+
+            A forward with grad mode on gets no exit, because its iteration
+            goes on through the backward.  A forward on another thread than the
+            one of the session gets no mark.
+            """
+            has_exit = not torch.is_grad_enabled()
+            if self._handle == 0 or mark_forward(self._handle, entry_word) != live:
+                return original(*args, **kwargs)
+            exit_word = raised_word
+            is_inside[0] = True
+            try:
+                result = original(*args, **kwargs)
+                exit_word = returned_word
+                return result
+            finally:
+                is_inside[0] = False
+                if has_exit and self._handle != 0:
+                    mark_forward(self._handle, exit_word)
 
         def run_elsewhere(*args: Any) -> Any:
             """Run a call of another thread than the one of the session: the forward alone, and note the reason.
@@ -3452,18 +3477,12 @@ class CrucibleNative:
             value with no watcher gets its refusal.  The later ones run with
             no trace.
 
-            A forward can call its own model, or another wrapped model.  Such
-            a call inside a verify is a part of the forward that the verify
-            judges, so it runs with no verify of its own.
-
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
             """
             if threading.get_ident() != self._thread:
                 return run_elsewhere(*args)
             planned[0] = None
-            if self._is_verifying:
-                return original(*args)
             if is_refused[0]:
                 return run_eagerly(*args)
             if since_prepare[0] > follow.first + 1:
@@ -3493,7 +3512,6 @@ class CrucibleNative:
                     reasons.note("recorder")
                     return run_eagerly(*args)
                 generator_before = read_generator()
-                self._is_verifying = True
                 try:
                     module.arm(self._handle, pins.dicts)
                     try:
@@ -3502,7 +3520,6 @@ class CrucibleNative:
                     finally:
                         written = module.disarm()
                 finally:
-                    self._is_verifying = False
                     if recorder is not None:
                         recorder.remove()
                 has_drawn = not has_generator_state(generator_before)
@@ -3569,6 +3586,7 @@ class CrucibleNative:
                     if other.planned is not None:
                         other.planned[0] = None
                 planned[0] = pins
+                plan_state[0] = pins.state
                 can_draw[0] = prepared.can_draw
                 since_prepare[0] = 0
             return result
@@ -3616,9 +3634,9 @@ class CrucibleNative:
             after a write to a watched dict, is no follow: the call counts the
             outcome and verifies, as a call off the schedule does.  Else the
             eager forward must run one iteration of the region and give the
-            bits of the replay.  Ops of the script between two forwards can
-            make the Vigil replay no region for a time.  Its counts then tell
-            nothing of the forward, and the bits alone decide.  The compare
+            bits of the replay.  Another call, such as one in grad mode with its
+            backward, can make the Vigil replay no region for a time.  Its counts
+            then tell nothing of this forward, and the bits alone decide.  The compare
             runs unrecorded, so its ops do not reach the Vigil.  The eager
             result is the result of the call.  A divergence drops the plan,
             and after FOLLOW_DIVERGENCES_TO_EAGER of them in a row the module
@@ -3636,7 +3654,7 @@ class CrucibleNative:
             loan = GeneratorLoan(can_draw[0])
             try:
                 with loan:
-                    replayed = module.follow(self._handle, *args)
+                    replayed = module.follow(self._handle, plan_state[0], *args)
             except handle_status_error as error:
                 check_handle_status(error.args[0], "_crucible_replay.follow")
                 raise
@@ -3684,15 +3702,18 @@ class CrucibleNative:
             return result
 
         def forward(*args: Any, **kwargs: Any) -> Any:
-            """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly."""
+            """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly.
+
+            A forward can call its own model, or another wrapped model.  Such
+            a call is a part of the outer forward, so it runs the forward alone,
+            and the outer one is recorded in full.
+            """
+            if is_inside[0]:
+                return original(*args, **kwargs)
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
                 if self._handle != 0 and not is_refused[0]:
                     reasons.note("keyword argument" if kwargs else "grad mode", is_verify=False)
                 return run_eagerly(*args, **kwargs)
-            # A known limit: a signal handler or a finalizer can run between
-            # this test and the replay.  When it calls another wrapped model of
-            # the same architecture, and that call prepares a plan, this call
-            # returns the result of the other model.
             if planned[0] is None:
                 return verify(*args) if is_plain_call(*args) else run_unplain(*args)
             calls = since_prepare[0]
@@ -3706,7 +3727,7 @@ class CrucibleNative:
                 since_prepare[0] = calls + 1
                 return follow_call(False, *args)
             try:
-                result = replay(self._handle, *args)
+                result = replay(self._handle, plan_state[0], *args)
             except handle_status_error as error:
                 if error.args[0] == HandleStatus.WRONG_THREAD:
                     return run_elsewhere(*args)

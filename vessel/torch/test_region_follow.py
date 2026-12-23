@@ -133,9 +133,10 @@ program that ran it.
                   the follows on equal arguments.  The first call with other
                   bytes finds it, and the caller gets the eager result
     follow after ops of the script
-                  ops of the script between two forwards make the Vigil replay
-                  no region for a time.  A follow in that time compares the
-                  bits alone and counts no divergence
+                  ops of the script between two forwards leave the region of the
+                  Vigil as it is.  An op after a forward in grad mode makes the
+                  Vigil replay no region for a time.  A follow in that time
+                  compares the bits alone and counts no divergence
     batch norm    batch_norm in training mode on the buffers of the module
                   writes the running statistics through native_batch_norm,
                   whose schema states no write, so the prepare refuses with
@@ -975,8 +976,10 @@ print(f"the generator keeps its state: {torch.equal(torch.get_rng_state(), state
 print("the child ended", flush=True)
 """
 
-# Ops of the script right before a follow make the Vigil diverge, so it replays
-# no region while the eager forward of the follow runs.
+# Ops of the script right before a follow belong to no forward, so the Vigil
+# keeps its region.  A forward in grad mode has no exit, so the Vigil diverges at
+# an op after it, and it replays no region while the eager forward of the next
+# follow runs.
 FOLLOW_AFTER_OPS = PRELUDE + """
 class Net(Linear):
     def forward(self, x):
@@ -989,8 +992,11 @@ with CrucibleNative() as ctx:
     before = ctx.replay_counts()
     with torch.no_grad():
         torch.ones(16).clone().mul_(2.0)
-        print(f"the Vigil replays no region: {not ctx.is_compiled()}", flush=True)
+        print(f"the Vigil keeps its region: {ctx.is_compiled()}", flush=True)
         model(inputs)
+        with torch.enable_grad():
+            model(inputs).exp()
+        print(f"the Vigil replays no region: {not ctx.is_compiled()}", flush=True)
         model(inputs)
     after = ctx.replay_counts()
     print(f"the two calls are follows: {after['follow_calls'] - before['follow_calls'] == 2}", flush=True)
@@ -1711,7 +1717,8 @@ CASES = {
     "wrong plan": (WRONG_PLAN, ("the follows on the warm-up see nothing: True",
                                 "the first other input gives the eager result: True",
                                 "the follow finds the wrong plan: True")),
-    "follow after ops of the script": (FOLLOW_AFTER_OPS, ("the Vigil replays no region: True",
+    "follow after ops of the script": (FOLLOW_AFTER_OPS, ("the Vigil keeps its region: True",
+                                                          "the Vigil replays no region: True",
                                                           "the two calls are follows: True",
                                                           "no follow diverged: True")),
     "batch norm eval": (BATCH_NORM_EVAL, ("the session replays: True", "the outcome is DONE: True",
