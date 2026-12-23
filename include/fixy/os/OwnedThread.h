@@ -108,10 +108,11 @@
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
-#include <foundation/core/Heap.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Storage.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/os/Errno.h>
@@ -207,6 +208,12 @@ namespace detail {
 template <typename Body>
 class owned_frame_ {
 public:
+    // The storage of a frame: the take of the start and the give of the end read
+    // these facts (the facts of foundation/core/Storage.h).  A body that holds a
+    // secret makes the frame an object with a secret, so the give clears each byte
+    // of it.
+    using facts = ::foundation::core::detail::OneObject<owned_frame_>;
+
     owned_frame_(Body&& moved, ThreadName const& thread_name) noexcept
         : task_{::foundation::core::mint_erased_address(*this), &owned_frame_::run, &name_},
           name_{thread_name},
@@ -244,7 +251,7 @@ public:
         owned_frame_& frame = ::foundation::core::detail::restore_erased_<owned_frame_>(task.frame);
         owned_frame_* const storage = __builtin_addressof(frame);
         frame.~owned_frame_();
-        ::foundation::core::detail::heap_release_(storage, ::foundation::alloc::Layout::of<owned_frame_>());
+        ::foundation::core::detail::give_storage_<facts>(storage);
     }
 
 private:
@@ -388,10 +395,11 @@ struct owned_thread_door {
     // Arms the epoch of a fork, moves the body into a frame, and starts the
     // thread of the frame (the frame, the fork).  A refused arm or start gives
     // back a body that holds a linear value, and ends each other body (the
-    // errors).  Complexity: one arm, one allocation and one start.
+    // errors).  The mint passes the allocation token of its context, and the take
+    // of the frame asks for it.  Complexity: one arm, one allocation and one start.
     template <typename Body>
     [[nodiscard]] static ::foundation::core::Result<OwnedThread, start_error_t<Body>>
-    start(ThreadOptions const& options, Body&& body) noexcept {
+    start(::foundation::core::Alloc allocation, ThreadOptions const& options, Body&& body) noexcept {
         using Frame = owned_frame_<Body>;
         using Started = ::foundation::core::Result<OwnedThread, start_error_t<Body>>;
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const armed =
@@ -406,7 +414,7 @@ struct owned_thread_door {
             }
         }
         ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
-        void* const storage = ::foundation::core::detail::heap_allocate_(::foundation::alloc::Layout::of<Frame>());
+        void* const storage = ::foundation::core::detail::take_storage_<typename Frame::facts>(allocation);
         Frame* const frame = ::new(storage) Frame{static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
         // named Result, and each arm builds the result of the mint.  An arm
@@ -446,11 +454,13 @@ inline constexpr ::foundation::closure::DoorPolicy escaping_body_policy{::founda
 template <typename Ctx, typename Body>
     requires CanMintOwnedThread<Ctx, Body>
 [[nodiscard]] ::foundation::core::Result<OwnedThread, start_error_t<Body>>
-mint_owned_thread(Ctx const& /*ctx*/, ThreadOptions const& options, Body body) noexcept {
+mint_owned_thread(Ctx const& ctx, ThreadOptions const& options, Body body) noexcept {
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, escaping_body_policy, "mint_owned_thread");
     static_assert(verdict.is_admitted(), verdict);
-    return detail::owned_thread_door::start(options, static_cast<Body&&>(body));
+    return detail::owned_thread_door::start(
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), options,
+        static_cast<Body&&>(body));
 }
 
 namespace detail {
@@ -692,7 +702,7 @@ QuiescenceProof<Owner> OwnerThread<Owner>::quiescence(Owner const& owner CRUCIBL
 template <auto Member, auto Hook, typename Ctx, typename Owner, typename Body>
     requires CanMintOwnerThread<Member, Hook, Ctx, Owner, Body>
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, start_error_t<Body>>
-mint_owner_thread(Ctx const& /*ctx*/, ThreadOptions const& options, Owner& owner, Body body) noexcept {
+mint_owner_thread(Ctx const& ctx, ThreadOptions const& options, Owner& owner, Body body) noexcept {
     constexpr ::foundation::closure::ClosureVerdict verdict =
         ::foundation::closure::check_closure(^^Body, escaping_body_policy, "mint_owner_thread");
     static_assert(verdict.is_admitted(), verdict);
@@ -720,8 +730,9 @@ mint_owner_thread(Ctx const& /*ctx*/, ThreadOptions const& options, Owner& owner
         // the inner body, so the refusal branch builds the refusal again for
         // the body of the caller, and gives that body back when it holds a
         // linear part.
-        ::foundation::core::Result<OwnedThread, start_error_t<Held>> started =
-            detail::owned_thread_door::start(options, Held{__builtin_addressof(owner), static_cast<Body&&>(body)});
+        ::foundation::core::Result<OwnedThread, start_error_t<Held>> started = detail::owned_thread_door::start(
+            ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx), options,
+            Held{__builtin_addressof(owner), static_cast<Body&&>(body)});
         if (started.is_err()) {
             if constexpr (detail::holds_linear_part_<Body>) {
                 RefusedStart<Held> refusal = std::move(started).err().expect("a refused start holds its body");
