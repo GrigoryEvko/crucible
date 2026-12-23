@@ -436,14 +436,15 @@ void box_ends_on_another_thread(TestRunnerCtx const& test) {
 
 // Gives the address at the offset of a taken block back through the door of a
 // constant layout, more times than a bin holds, so the bin gives its blocks to
-// their slabs.  The function hides the address, because GCC knows the release
-// door of the storage and refuses a second release that it sees.
-using SmallBytes = core::detail::UntypedBytes<sizeof(SmallObject), alignof(SmallObject)>;
+// their slabs.  The door takes the state of an owner, so the state of a Hole names
+// the address.  The function hides the address, because GCC knows the release door
+// of the storage and refuses a second release that it sees.
+using SmallHole = core::detail::owner::HoleState<sizeof(SmallObject), alignof(SmallObject), core::Alloc>;
 
 void give_many_times(std::size_t offset) noexcept {
-    std::uint8_t& first = *static_cast<std::uint8_t*>(core::detail::take_storage_<SmallBytes>(alloc_of_test()));
+    std::uint8_t& first = *static_cast<std::uint8_t*>(core::detail::take_storage_<SmallHole::facts>(alloc_of_test()));
     for (std::size_t time = 0; time < 2 * std::size_t{alloc::bin_capacity(kSmallClass)}; ++time) {
-        core::detail::give_storage_<SmallBytes>(&first + hidden(offset));
+        core::detail::OwnerBlocks::give_blocks(SmallHole{&first + hidden(offset)});
     }
 }
 
@@ -458,8 +459,8 @@ void wrong_constant_releases_end_the_process(TestRunnerCtx const& test) {
         test,
         [] noexcept {
             constexpr alloc::Layout span = alloc::Layout::of_bytes<2 * kUnitBytes, 64>();
-            core::detail::give_storage_<SmallBytes>(static_cast<std::uint8_t*>(core::detail::heap_allocate_(span))
-                                                    + hidden(0));
+            core::detail::OwnerBlocks::give_blocks(
+                SmallHole{static_cast<std::uint8_t*>(core::detail::heap_allocate_(span)) + hidden(0)});
         },
         core::TextView{"outside the window of the heap"});
     pass(test, "  wrong_constant_releases_end_the_process: PASSED\n");

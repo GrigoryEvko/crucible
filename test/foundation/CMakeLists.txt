@@ -5808,7 +5808,7 @@ foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early
 # that end stops the build: the one error is the static assertion.
 foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early_assigned
   "static assertion failed: a Box of a linear payload is linear only when a unit first names the Box where the payload is complete"
-  "In instantiation of .static void foundation::core::detail::owner::BoxState<T, Place>::release\\(const foundation::core::detail::owner::BoxState<T, Place>&\\) \\[with T = Node; Place = foundation::core::Alloc\\].")
+  "In instantiation of .static constexpr void foundation::core::detail::owner::BoxState<T, Place>::end_elements\\(const foundation::core::detail::owner::BoxState<T, Place>&\\) \\[with T = Node; Place = foundation::core::Alloc\\].")
 
 foundation_neg_compile_test(neg_core_box_mint_forged_body
   "no matching function for call to .foundation::core::Box<int>::Box\\(<brace-enclosed initializer list>\\)."
@@ -9066,6 +9066,20 @@ foundation_neg_compile_test(neg_core_storage_facts_of_an_owner
 foundation_neg_compile_test(neg_core_storage_right_kept
   "constexpr foundation::core::detail::PlaceRight<Place>::PlaceRight\\(const foundation::core::detail::PlaceRight<Place>&\\) \\[with Place = foundation::core::Alloc\\]. is private within this context"
   "neg_core_storage_right_kept\\.cpp:[0-9]+:[0-9]+: error:")
+# The core of the owners gives each block back.  An owner state shows a block of its
+# own facts, it writes no release beside them, and no other code reaches a give.
+foundation_neg_compile_test(neg_core_owner_state_with_two_ends
+  "template constraint failure for .template<class State, class Owner>  requires \\(OwnerState<State>\\) && \\(OwnerOfTheBase<Owner>\\) class foundation::core::OwnerCore."
+  "\\(NamesItsFacts<State>\\) != \\(ReleasesItself<State>\\) \\[with State = neg_storage::TwoEnds\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_core_owner_blocks_of_other_facts
+  "no matching function for call to .foundation::core::detail::OwnerBlocks::release\\(neg_storage::OtherFacts\\)."
+  "required for the satisfaction of .ShowsItsBlocks<State>. \\[with State = neg_storage::OtherFacts\\]")
+foundation_neg_compile_test(neg_core_owner_blocks_not_shown
+  "no matching function for call to .foundation::core::detail::OwnerBlocks::release\\(neg_storage::ShowsNoBlock\\)."
+  "required for the satisfaction of .ShowsItsBlocks<State>. \\[with State = neg_storage::ShowsNoBlock\\]")
+foundation_neg_compile_test(neg_core_owner_blocks_give_named
+  "static void foundation::core::detail::OwnerBlocks::give_\\(foundation::core::detail::HeldBlock<Facts>\\) \\[with Facts = foundation::core::detail::BoundedCount<long unsigned int>\\]. is private within this context"
+  "neg_core_owner_blocks_give_named\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_assigned
   "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>& foundation::core::FixedHeapArray<T, N, Align>::operator=\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")

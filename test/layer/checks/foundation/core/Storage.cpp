@@ -5,6 +5,7 @@
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Owner.h>
 
 #include <concepts>
 #include <cstddef>
@@ -125,23 +126,122 @@ static_assert(inline_class_<UntypedBytes<64, 8>>.is_some() == kIsHeapDoorInline)
 static_assert(inline_class_<UntypedBytes<::foundation::alloc::kLargestSlotBytes, 64>>.is_some() == kIsHeapDoorInline);
 static_assert(inline_class_<UntypedBytes<::foundation::alloc::kLargestSlotBytes + 1, 1>>.is_none());
 
-// A take asks for the allocation token.  A give asks for the first element, and a
-// count where the facts have one.  Bytes with no object hold no secret.
+// A take asks for the allocation token.  Bytes with no object hold no secret.
 template <class Facts, class... Arguments>
 concept Takes = requires(Arguments const&... arguments) {
     { ::foundation::core::detail::take_storage_<Facts>(arguments...) } noexcept -> std::same_as<void*>;
 };
-template <class Facts, class... Arguments>
-concept Gives = requires(Arguments... arguments) {
-    { ::foundation::core::detail::give_storage_<Facts>(arguments...) } noexcept -> std::same_as<void>;
-};
 static_assert(Takes<OneObject<Record>, Alloc> && !Takes<OneObject<Record>> && !Takes<OneObject<Record>, int>);
 static_assert(Takes<Bounded, Alloc, Bounded::count>);
 static_assert(!Takes<Bounded, Alloc> && !Takes<Bounded, Alloc, std::size_t> && !Takes<Bounded, Bounded::count>);
-static_assert(Gives<OneObject<Record>, Record*> && !Gives<OneObject<Record>, void*>);
-static_assert(!Gives<OneObject<Record>, Record*, ElementCount>);
-static_assert(Gives<Bounded, std::uint16_t*, ElementCount> && !Gives<Bounded, std::uint16_t*>);
 static_assert(!UntypedBytes<64, 8>::holds_secret);
+
+// The states of some stand-in owners (the blocks of an owner).  The one below holds
+// one block of a count, and it has no defect.
+struct OneBlockState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = Bounded;
+    HeldBlock<facts> block{};
+    [[nodiscard]] static constexpr OneBlockState emptied(OneBlockState const& /*state*/) noexcept { return {}; }
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(OneBlockState const& state) noexcept {
+        return state.block;
+    }
+    [[nodiscard]] static constexpr OneBlockState with_block(OneBlockState const& /*state*/,
+                                                            HeldBlock<facts> block) noexcept {
+        return OneBlockState{block};
+    }
+};
+
+// A state with two blocks visits each one.
+struct TwoBlockState {
+    using facts = OneObject<Record>;
+    HeldBlock<facts> left{};
+    HeldBlock<facts> right{};
+    template <class Visit>
+    static constexpr void for_each_block(TwoBlockState const& state, Visit const& visit) noexcept {
+        visit(state.left);
+        visit(state.right);
+    }
+};
+
+// Each state below has one defect: a block of other facts, no block, and one block
+// beside a visit of each block.
+struct OtherFactsState {
+    using facts = Bounded;
+    HeldBlock<BoundedCount<std::uint16_t>> block{};
+    [[nodiscard]] static constexpr HeldBlock<BoundedCount<std::uint16_t>>
+    block_of(OtherFactsState const& state) noexcept {
+        return state.block;
+    }
+};
+struct NoBlockState {
+    using facts = Bounded;
+    HeldBlock<facts> block{};
+};
+struct BothFormsState : OneBlockState {
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(BothFormsState const& state) noexcept {
+        return OneBlockState::block_of(state);
+    }
+    template <class Visit>
+    static constexpr void for_each_block(BothFormsState const& /*state*/, Visit const& /*visit*/) noexcept {}
+};
+static_assert(ShowsItsBlocks<OneBlockState> && ShowsItsBlocks<TwoBlockState>);
+static_assert(ShowsOneBlock<OneBlockState> && !ShowsEachBlock<OneBlockState>);
+static_assert(ShowsEachBlock<TwoBlockState> && !ShowsOneBlock<TwoBlockState>);
+static_assert(!ShowsItsBlocks<OtherFactsState> && !ShowsItsBlocks<NoBlockState> && !ShowsItsBlocks<BothFormsState>);
+
+// The law of a state holds for the first one, and for no state that shows a count of
+// its own in place of the count that it took.
+struct ShowsItsSizeState : OneBlockState {
+    std::size_t size = 0;
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(ShowsItsSizeState const& state) noexcept {
+        return HeldBlock<facts>{state.block.first, ElementCount{state.size}};
+    }
+    [[nodiscard]] static constexpr ShowsItsSizeState with_block(ShowsItsSizeState const& state,
+                                                                HeldBlock<facts> block) noexcept {
+        return ShowsItsSizeState{OneBlockState{block}, state.size};
+    }
+};
+// An object that gives an address in a constant evaluation, with no definition.
+extern std::uint16_t block_start;
+template <class State>
+[[nodiscard]] consteval bool keeps_each_count() {
+    for (std::size_t const count : {1UL, 7UL, 8UL, 9UL, 4096UL}) {
+        if (!keeps_block_<State>(HeldBlock<Bounded>{&block_start, ElementCount{count}})) return false;
+    }
+    return true;
+}
+static_assert(keeps_each_count<OneBlockState>() && !keeps_each_count<ShowsItsSizeState>());
+
+// The core takes a state in one form of its end.  A state that names facts and
+// writes a release of its own has two, and a state with neither has none.
+struct TwoEndsState : OneBlockState {
+    [[nodiscard]] static constexpr TwoEndsState emptied(TwoEndsState const& /*state*/) noexcept { return {}; }
+    static constexpr void release(TwoEndsState const& /*state*/) noexcept {}
+};
+struct NoEndState {
+    using owner_state_mark = OwnerStateMark;
+    [[nodiscard]] static constexpr NoEndState emptied(NoEndState const& /*state*/) noexcept { return {}; }
+};
+static_assert(OwnerState<OneBlockState> && !OwnerState<TwoEndsState> && !OwnerState<NoEndState>);
+
+// The release of a state runs code of an element when the element of its facts does,
+// and bytes with no object have no such element.
+struct EndsWithCode final {
+    ~EndsWithCode() {}
+};
+template <class Facts>
+struct StateOfFacts {
+    using facts = Facts;
+};
+static_assert(!RunsElementCode<OneBlockState> && !RunsElementCode<StateOfFacts<UntypedBytes<8, 8>>>);
+static_assert(RunsElementCode<StateOfFacts<OneObject<EndsWithCode>>>);
+static_assert(RunsElementCode<StateOfFacts<OneObject<Declared>>>);
+
+// No code outside OwnerBlocks reaches a give, also not with a block that it built.
+template <class Doors>
+concept GivesABlock = requires(HeldBlock<Bounded> block) { Doors::give_(block); };
+static_assert(!GivesABlock<OwnerBlocks>);
 
 }  // namespace storage_checks
 

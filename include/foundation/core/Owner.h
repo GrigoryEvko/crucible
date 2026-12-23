@@ -4,12 +4,19 @@
 // MaskedArray, SegmentList, GrowText, AlignedBytes and SwissTableBuffer.
 //
 // An owner keeps its fields in a state: a plain record, such as the first
-// element and the count.  The state type gives two functions:
+// element and the count.  The state type gives
 //
 //   emptied(state)   the state of a source after a move.  It owns nothing,
 //                    and a growable owner keeps its maximum in it
-//   release(state)   ends what the state owns, such as each element and the
-//                    storage.  It does nothing for an emptied state
+//
+// and one of two forms of its end:
+//
+//   using facts      the facts of its storage.  The state then shows its blocks
+//                    and gives none back: OwnerBlocks of
+//                    foundation/core/Storage.h ends its elements and gives its
+//                    blocks back (the blocks of an owner there)
+//   release(state)   ends what the state owns, for a state that names no facts.
+//                    It does nothing for an emptied state
 //
 // OwnerCore<State, Owner> holds the state and gives the two moves and the end
 // of the owner.  An owner derives from the core with itself as Owner, reads
@@ -62,12 +69,13 @@
 // Ref or a registry that the element holds, only this order gives protection
 // against such a second name at run time.
 //
-// A state states the member runs_element_code as false when its release runs no
-// such code, such as the storage of bytes.  A state that ends elements names their
-// type in the member type released_element, and its release runs such code when the
-// end of that type does.  The end of an owner whose release runs none releases the
-// state in place, and writes nothing.  A state with no statement keeps the order
-// above.
+// The element of the facts of a state tells if its release runs such code: the
+// release does when the end of that element does, and bytes with no object have no
+// element.  A state that names no facts states it.  It states the member
+// runs_element_code as false when its release runs no such code, or it names the
+// type of the elements that it ends in the member type released_element.  The end
+// of an owner whose release runs none releases the state in place, and writes
+// nothing.  A state that names neither keeps the order above.
 //
 // A move of an owner on the core copies a state and runs no code of a caller,
 // and the end of a moved-from owner releases nothing.  BareOwner tells that fact
@@ -106,8 +114,8 @@
 //
 //   using owner_state_mark = ::foundation::core::OwnerStateMark;
 //
-// The core refuses a state with no marker, so a record with the two
-// functions does not become a state by accident.  The namespace of a state
+// The core refuses a state with no marker, so a record with the functions of
+// a state does not become one by accident.  The namespace of a state
 // is no part of the gate, so each layer keeps its states in its own
 // namespace.
 //
@@ -170,17 +178,27 @@ struct OwnerHomes final {
 template <class State>
 concept MarksOwnerState = std::same_as<typename State::owner_state_mark, OwnerStateMark>;
 
-// The core reads a state by a copy, writes the default state, and calls the
-// two functions.
+// A state that names the facts of its storage, so the core gives its blocks back.
+template <class State>
+concept NamesItsFacts = requires { typename State::facts; };
+
+// A state that releases what it owns itself.
+template <class State>
+concept ReleasesItself = requires(State const& state) {
+    { State::release(state) } noexcept -> std::same_as<void>;
+};
+
+// The core reads a state by a copy, writes the default state, and ends the state in
+// one form.  A state that names its facts writes no release of its own: such a
+// release could give a block back with other facts, with no message.
 template <class State>
 concept GivesOwnerOperations = std::is_trivially_copyable_v<State> && std::is_nothrow_default_constructible_v<State>
                             && requires(State const& state) {
                                    { State::emptied(state) } noexcept -> std::same_as<State>;
-                                   { State::release(state) } noexcept -> std::same_as<void>;
-                               };
+                               } && (NamesItsFacts<State> != ReleasesItself<State>);
 
-// The fields of an owner, with the marker and the two functions of the core,
-// in a namespace of each layer.
+// The fields of an owner, with the marker, the emptied state and one form of the
+// end, in a namespace of each layer.
 template <class State>
 concept OwnerState = MarksOwnerState<State> && GivesOwnerOperations<State>;
 
@@ -235,6 +253,13 @@ struct PartPath;
 
 [[nodiscard]] consteval bool releases_no_code_(std::meta::info state, PartPath const* outer);
 
+// The release of a state that names its facts.  foundation/core/Storage.h defines it
+// with OwnerBlocks, and a state gets its facts only from that header.  This header
+// does not include it, because an owner with no block of the heap, such as a mapping
+// of a file, is on the core too.
+template <class State>
+CRUCIBLE_INLINE constexpr void release_storage_of_(State const& state) noexcept;
+
 }  // namespace detail
 
 // A state whose release can run code of an element: each state that does not
@@ -288,6 +313,16 @@ class OwnerCore {
     // key names it in its own private part with `using Core::run_key_;`.
     [[nodiscard]] static constexpr detail::OwnerRunKey run_key_() noexcept { return detail::OwnerRunKey{}; }
 
+    // Ends what the state owns, in the one form of the state.  An owner that takes
+    // its state out, such as a Box at its consume, calls it too.
+    CRUCIBLE_INLINE static constexpr void release_held_(State const& held) noexcept {
+        if constexpr (NamesItsFacts<State>) {
+            detail::release_storage_of_(held);
+        } else {
+            State::release(held);
+        }
+    }
+
     constexpr OwnerCore() noexcept = default;
     // The build from a state is always inline, as the moves are.  A build out
     // of line takes the state by its address, so the fields go through memory.
@@ -306,7 +341,7 @@ class OwnerCore {
         State taken = other.take_state_();
         State held = state_;
         state_ = taken;
-        State::release(held);
+        release_held_(held);
         return *this;
     }
 
@@ -321,7 +356,7 @@ class OwnerCore {
         if constexpr (RunsElementCode<State>) {
             reset_();
         } else {
-            State::release(state_);
+            release_held_(state_);
         }
     }
     constexpr ~OwnerCore()
@@ -345,7 +380,7 @@ protected:
     // before the release starts, as in a move assignment.
     CRUCIBLE_INLINE constexpr void reset_() noexcept {
         State held = take_state_();
-        State::release(held);
+        release_held_(held);
     }
 };
 
@@ -620,14 +655,25 @@ inline constexpr std::meta::info stated_code_v = read_stated_code_<Class>();
     return std::meta::extract<std::meta::info>(std::meta::substitute(^^stated_code_v, arguments));
 }
 
-// True when the release of an owner state runs no code of an element: the state
-// states the member runs_element_code as false, or it names the type of the elements
-// that its release ends in the member type released_element, and the end of that type
-// runs none.  Complexity: O(members + parts).
+// The element of the facts that a state names, or void for bytes with no object.
+template <class State>
+inline constexpr std::meta::info element_of_facts_ = ^^typename State::facts::element;
+
+// True when the release of an owner state runs no code of an element: the end of the
+// element of its facts runs none, or its facts name bytes with no object.  A state
+// with no facts states the member runs_element_code as false, or it names the type of
+// the elements that its release ends in the member type released_element, and the end
+// of that type runs none.  Complexity: O(members + parts).
 consteval bool releases_no_code_(std::meta::info state, PartPath const* outer) {
     auto const members = std::meta::members_of(state, std::meta::access_context::unchecked());
     for (std::size_t index = 0; index < members.size(); ++index) {
         std::meta::info const member = members[index];
+        if (::foundation::reflect::has_identifier_named(member, "facts")) {
+            std::meta::info const arguments[] = {state};
+            std::meta::info const element = std::meta::dealias(
+                std::meta::extract<std::meta::info>(std::meta::substitute(^^element_of_facts_, arguments)));
+            return std::meta::is_void_type(element) || runs_no_code_(element, CodeEvent::end, outer);
+        }
         if (::foundation::reflect::has_identifier_named(member, "runs_element_code")) {
             return !std::meta::extract<bool>(member);
         }

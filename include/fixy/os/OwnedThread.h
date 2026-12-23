@@ -208,11 +208,22 @@ namespace detail {
 template <typename Body>
 class owned_frame_ {
 public:
-    // The storage of a frame: the take of the start and the give of the end read
-    // these facts (the facts of foundation/core/Storage.h).  A body that holds a
-    // secret makes the frame an object with a secret, so the give clears each byte
-    // of it.
-    using facts = ::foundation::core::detail::OneObject<owned_frame_>;
+    // The state of the storage of a frame: the take of the start and the end of the
+    // frame read its facts (the blocks of an owner of foundation/core/Storage.h).  A
+    // body that holds a secret makes the frame an object with a secret, so the end
+    // clears each byte of its block.  The owner of the thread reaches the frame
+    // through an erased task, so this state is on no core.
+    struct state final {
+        using facts = ::foundation::core::detail::OneObject<owned_frame_>;
+
+        owned_frame_* frame = nullptr;
+
+        [[nodiscard]] static constexpr ::foundation::core::detail::HeldBlock<facts>
+        block_of(state const& held) noexcept {
+            return ::foundation::core::detail::HeldBlock<facts>{held.frame};
+        }
+        static void end_elements(state const& held) noexcept { held.frame->~owned_frame_(); }
+    };
 
     owned_frame_(Body&& moved, ThreadName const& thread_name) noexcept
         : task_{::foundation::core::mint_erased_address(*this), &owned_frame_::run, &name_},
@@ -249,9 +260,7 @@ public:
     // address that its task holds, as in run.
     static void end(thread_task& task) noexcept {
         owned_frame_& frame = ::foundation::core::detail::restore_erased_<owned_frame_>(task.frame);
-        owned_frame_* const storage = __builtin_addressof(frame);
-        frame.~owned_frame_();
-        ::foundation::core::detail::give_storage_<facts>(storage);
+        ::foundation::core::detail::OwnerBlocks::release(state{__builtin_addressof(frame)});
     }
 
 private:
@@ -414,7 +423,7 @@ struct owned_thread_door {
             }
         }
         ::foundation::os::ForkEpoch const epoch = ::foundation::os::current_fork_epoch();
-        void* const storage = ::foundation::core::detail::take_storage_<typename Frame::facts>(allocation);
+        void* const storage = ::foundation::core::detail::take_storage_<typename Frame::state::facts>(allocation);
         Frame* const frame = ::new(storage) Frame{static_cast<Body&&>(body), options.name};
         // The owner holds the address of the frame, so the match reads a
         // named Result, and each arm builds the result of the mint.  An arm

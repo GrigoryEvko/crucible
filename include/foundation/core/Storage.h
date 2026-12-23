@@ -16,15 +16,19 @@
 //   take_storage_<Facts>(alloc)    the storage of a constant layout
 //   take_storage_<Facts>(alloc, count)
 //                                  the storage of count elements
-//   give_storage_<Facts>(first)    gives the storage of a constant layout back
-//   give_storage_<Facts>(first, count)
-//                                  gives the storage of count elements back
 //   clear_ended_<Facts>(first)     the clear of a block whose object ended, when
 //                                  the element holds a secret
+//   HeldBlock<Facts>               one block that an owner holds: its first element,
+//                                  and its count where the facts have one
+//   OwnerBlocks::release(state)    ends the elements of an owner state and gives its
+//                                  blocks back (the blocks of an owner)
+//   OwnerBlocks::give_blocks(state)
+//                                  gives its blocks back and ends no element
 //
 // Facts
-//   An owner names its facts one time, in one alias, and its take and its give
-//   both read that alias.  So the two always name one layout.  The owner names
+//   An owner names its facts one time, in the member type facts of its state.  Its
+//   take reads that name, and the give reads it from the type of the state (the
+//   blocks of an owner).  So the two always name one layout.  The owner names
 //   no size class and no front of a heap.  Naming the facts of T completes no T,
 //   so the owner of an object of a declared type can name them in its state.
 //
@@ -38,6 +42,33 @@
 //   two names.  The size class is a function of the layout alone, so the block
 //   goes home into the bin of its class when the two layouts are equal.  Each
 //   such door states SameStorage of its two facts in a static assertion.
+//
+// Blocks of an owner
+//   An owner shows the block that it holds, and it never gives one back.  Its state
+//   names the facts and gives these functions:
+//
+//     block_of(state)              the HeldBlock<facts> of the state, or a block
+//                                  with a null first element when it holds none
+//     for_each_block(state, visit) the same for a state with some blocks: it calls
+//                                  visit with each block that it holds
+//     with_block(state, block)     the state with the block in place of its own, for
+//                                  a state with one block
+//     end_elements(state)          ends the live elements of a state that holds a
+//                                  block, where the end of an element does work
+//     refuse_change(state)         ends the process while the owner lends its storage,
+//                                  where the owner counts its lends
+//
+//   OwnerBlocks reads the facts from the type of the state, and the first element and
+//   the count from the state.  Its two gives are private.  So no owner writes facts,
+//   an address or a count at a give, and a give with other facts than those of its
+//   state does not compile.
+//
+//   The law of a state is block_of(with_block(state, block)) == block.  A state that
+//   shows its size in place of its capacity breaks it, and its give would name the
+//   wrong size class, with no message.  keeps_block_ asks for the law.
+//
+//   The order of a release: the refusal of a lent owner, the test of a null first
+//   element, the end of the elements, the clear of a secret and the give.
 //
 // Place
 //   The place of the facts is the type of the allocation token.  A take asks for
@@ -89,6 +120,7 @@
 
 #include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
@@ -390,32 +422,141 @@ CRUCIBLE_INLINE void clear_ended_(typename Facts::element* first) noexcept {
     }
 }
 
-// Gives back the storage that take_storage_ gave for the same facts.  Each object
-// in it ended before the call, and first is not null.  Complexity: O(1), one load
-// of the map and three compares before the push, and one memset for an element
-// that holds a secret.
+// One block that an owner holds (the blocks of an owner).  A null first element
+// stands for no block.  The state of an owner keeps the raw word of the count of its
+// take, because it is trivially copyable, so the block gives that word.
+template <class Facts>
+struct HeldBlock;
 template <ConstantStorage Facts>
-CRUCIBLE_INLINE void give_storage_(typename Facts::element* first) noexcept {
-    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
-    clear_ended_<Facts>(first);
-    if constexpr (inline_class_<Facts>.is_some()) {
-        give_by_push_(static_cast<void*>(first), Facts::layout, found_inline_class_<Facts>());
-    } else {
-        heap_release_(static_cast<void*>(first), Facts::layout);
+struct HeldBlock<Facts> final {
+    typename Facts::element* first = nullptr;
+
+    [[nodiscard]] constexpr bool operator==(HeldBlock const&) const noexcept = default;
+};
+template <BoundedStorage Facts>
+struct HeldBlock<Facts> final {
+    typename Facts::element* first = nullptr;
+    ElementCount count{std::size_t{0}};
+
+    [[nodiscard]] constexpr bool operator==(HeldBlock const&) const noexcept = default;
+};
+
+// A state that shows its one block, and a state that shows each of some blocks.  A
+// block of other facts than those of the state does not pass.
+template <class State>
+concept ShowsOneBlock = requires(State const& state) {
+    { State::block_of(state) } noexcept -> std::same_as<HeldBlock<typename State::facts>>;
+};
+template <class State>
+concept ShowsEachBlock = requires(State const& state, void (*visit)(HeldBlock<typename State::facts>) noexcept) {
+    { State::for_each_block(state, visit) } noexcept -> std::same_as<void>;
+};
+template <class State>
+concept ShowsItsBlocks = ShowsOneBlock<State> != ShowsEachBlock<State>;
+
+// The two statements that a state adds to its blocks.
+template <class State>
+concept EndsItsElements = requires(State const& state) {
+    { State::end_elements(state) } noexcept -> std::same_as<void>;
+};
+template <class State>
+concept RefusesAChange = requires(State const& state) {
+    { State::refuse_change(state) } noexcept -> std::same_as<void>;
+};
+
+// The one class that gives storage back (the blocks of an owner).  Its gives are
+// private, and each public door takes the state of an owner.
+class OwnerBlocks final : ::foundation::NoObject<OwnerBlocks> {
+    // Gives back one block of a constant layout.  Each object in it ended before the
+    // call, and first is not null.  Complexity: O(1), one load of the map and three
+    // compares before the push, and one memset for an element that holds a secret.
+    template <ConstantStorage Facts>
+    CRUCIBLE_INLINE static void give_(HeldBlock<Facts> block) noexcept {
+        static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
+        clear_ended_<Facts>(block.first);
+        if constexpr (inline_class_<Facts>.is_some()) {
+            give_by_push_(static_cast<void*>(block.first), Facts::layout, found_inline_class_<Facts>());
+        } else {
+            heap_release_(static_cast<void*>(block.first), Facts::layout);
+        }
     }
+
+    // Gives back one block of a count.  Its spare slots become addressable first (the
+    // spare storage of foundation/core/Heap.h).  The clear of a secret covers the
+    // bytes of the layout.
+    template <BoundedStorage Facts>
+    CRUCIBLE_INLINE static void give_(HeldBlock<Facts> block) noexcept {
+        static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
+        unpoison_slots_(block.first, block.count.raw());
+        ByteCount const bytes = Facts::bytes_of(block.count);
+        if constexpr (Facts::holds_secret) {
+            zeroize_storage_(static_cast<void*>(block.first), bytes.raw());
+        }
+        heap_release_storage_(static_cast<void*>(block.first), bytes);
+    }
+
+public:
+    // Gives each block of the state back, and ends no element.  A growable owner calls
+    // it with its old state after it moved the elements into a new block.
+    template <class State>
+        requires ShowsItsBlocks<State>
+    CRUCIBLE_INLINE static constexpr void give_blocks(State const& state) noexcept {
+        using Facts = typename State::facts;
+        if constexpr (ShowsOneBlock<State>) {
+            HeldBlock<Facts> const block = State::block_of(state);
+            if (block.first != nullptr) give_<Facts>(block);
+        } else {
+            State::for_each_block(state, [](HeldBlock<Facts> block) noexcept { give_<Facts>(block); });
+        }
+    }
+
+    // Ends the elements of the state and gives its blocks back.  A state that holds no
+    // block ends nothing, and its owner can still refuse the change.  The core of the
+    // owners calls it (foundation/core/Owner.h).  Complexity: the ends of the
+    // elements, and one give for each block.
+    template <class State>
+        requires ShowsItsBlocks<State>
+    CRUCIBLE_INLINE static constexpr void release(State const& state) noexcept {
+        using Facts = typename State::facts;
+        if constexpr (RefusesAChange<State>) {
+            State::refuse_change(state);
+        }
+        if constexpr (ShowsOneBlock<State>) {
+            HeldBlock<Facts> const block = State::block_of(state);
+            if (block.first == nullptr) return;
+            if constexpr (EndsItsElements<State>) {
+                State::end_elements(state);
+            }
+            // Where the element is only declared, end_elements refuses the end with its
+            // message, and the size of the element gives no second error.
+            if constexpr (std::is_void_v<typename Facts::element> || requires { sizeof(typename Facts::element); }) {
+                give_<Facts>(block);
+            } else {
+                static_assert(EndsItsElements<State>, "an owner ends only where the type of its element is complete");
+            }
+        } else {
+            if constexpr (EndsItsElements<State>) {
+                State::end_elements(state);
+            }
+            State::for_each_block(state, [](HeldBlock<Facts> block) noexcept { give_<Facts>(block); });
+        }
+    }
+};
+
+// The release that the core of the owners declares, for a state that names its facts.
+template <class State>
+CRUCIBLE_INLINE constexpr void release_storage_of_(State const& state) noexcept {
+    static_assert(ShowsItsBlocks<State>,
+                  "an owner state that names facts shows its blocks: block_of gives a HeldBlock of those facts, or "
+                  "for_each_block visits each one, and not both");
+    OwnerBlocks::release(state);
 }
 
-// Gives back the storage of count elements.  The state of an owner keeps the raw
-// word of the count of its take, because it is trivially copyable, so the count
-// comes as that word.  The clear of a secret covers the bytes of the layout.
-template <BoundedStorage Facts>
-CRUCIBLE_INLINE void give_storage_(typename Facts::element* first, ElementCount count) noexcept {
-    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
-    ByteCount const bytes = Facts::bytes_of(count);
-    if constexpr (Facts::holds_secret) {
-        zeroize_storage_(static_cast<void*>(first), bytes.raw());
-    }
-    heap_release_storage_(static_cast<void*>(first), bytes);
+// True when a state with one block shows the block that it took (the law of a state).
+// Complexity: O(1).
+template <ShowsOneBlock State>
+[[nodiscard]] constexpr bool keeps_block_(HeldBlock<typename State::facts> block) noexcept {
+    return State::block_of(State::with_block(State{}, block)) == block;
 }
 
 }  // namespace foundation::core::detail

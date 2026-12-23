@@ -1205,11 +1205,10 @@ namespace owner {
 template <BoxPayload T, StoragePlace Place>
 struct BoxState {
     using owner_state_mark = OwnerStateMark;
-    // The end of a Box walks the parts of T.  When T is only declared, the walk
-    // finds code, and release refuses the end with its message.
-    using released_element = T;
     // The storage of a Box: the take of its mints and the give of its end read
-    // these facts (the facts of foundation/core/Storage.h).
+    // these facts (the facts of foundation/core/Storage.h).  The end of a Box walks
+    // the parts of T.  When T is only declared, the walk finds code, and
+    // end_elements refuses the end with its message.
     using facts = OneObject<T, Place>;
 
     T* object = nullptr;
@@ -1221,19 +1220,24 @@ struct BoxState {
     // foundation/core/Owner.h).
     [[nodiscard]] static constexpr bool is_emptied(BoxState const& state) noexcept { return state.object == nullptr; }
 
-    // Ends the object and gives its storage back.  A unit where T is only
+    // The block of a Box (the blocks of an owner of foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(BoxState const& state) noexcept {
+        return HeldBlock<facts>{state.object};
+    }
+    [[nodiscard]] static constexpr BoxState with_block(BoxState const& /*state*/, HeldBlock<facts> block) noexcept {
+        return BoxState{block.first};
+    }
+
+    // Ends the object of a state that holds one.  A unit where T is only
     // declared gets one error here, and no error of the size or the
     // destructor of T.
-    static void release(BoxState const& state) noexcept {
+    CRUCIBLE_INLINE static constexpr void end_elements(BoxState const& state) noexcept {
         if constexpr (CompleteBoxPayload<T>) {
             static_assert(!::foundation::linear::is_linear_type(^^T)
                               || ::foundation::linear::is_marked_linear(^^Box<T, Place>),
                           "a Box of a linear payload is linear only when a unit first names the Box where the payload "
                           "is complete: name the Box first after the definition of the payload");
-            if (state.object != nullptr) {
-                state.object->~T();
-                give_storage_<facts>(state.object);
-            }
+            state.object->~T();
         } else {
             static_assert(false, "a Box ends its object only where the type of the object is complete: define the "
                                  "destructor of the owner where the type is defined");
@@ -1245,19 +1249,21 @@ struct BoxState {
 template <std::size_t Size, std::size_t Align, StoragePlace Place>
 struct HoleState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
     // The storage of a Hole: the take of its mint and the give of its end read
-    // these facts.
+    // these facts.  They name bytes with no object, so the end of a Hole runs no
+    // code of an element.
     using facts = UntypedBytes<Size, Align, Place>;
 
     void* storage = nullptr;
 
     [[nodiscard]] static constexpr HoleState emptied(HoleState const& /*state*/) noexcept { return HoleState{}; }
 
-    static void release(HoleState const& state) noexcept {
-        if (state.storage != nullptr) {
-            give_storage_<facts>(state.storage);
-        }
+    // The block of a Hole (the blocks of an owner of foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(HoleState const& state) noexcept {
+        return HeldBlock<facts>{state.storage};
+    }
+    [[nodiscard]] static constexpr HoleState with_block(HoleState const& /*state*/, HeldBlock<facts> block) noexcept {
+        return HoleState{block.first};
     }
 };
 
@@ -1813,7 +1819,7 @@ public:
         }
         State held = this->take_state_();
         T taken(static_cast<T&&>(*held.object));
-        State::release(held);
+        Core::release_held_(held);
         return taken;
     }
 
