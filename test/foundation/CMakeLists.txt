@@ -4893,7 +4893,7 @@ foundation_neg_compile_test(neg_core_box_chain_ref_kept_past_its_frame
   "use of deleted function .void foundation::core::Option<T>::with_mut\\(OnSome&&, OnNone&&\\) & \\[with OnSome = main\\(\\)::<lambda\\(auto:[0-9]+\\)>; OnNone = main\\(\\)::<lambda\\(\\)>; Refused = \\{\\}; Fresh = main\\(\\)::<lambda\\(\\)>; T = .anonymous.::Link\\]."
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_small_list_view_kept_past_its_frame
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_grow_text_view_kept_past_its_frame
   "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
@@ -4905,29 +4905,29 @@ foundation_neg_compile_test(neg_core_grow_text_view_kept_past_its_frame
 # closure, and a mutable member of a part of a const object.  A capture that
 # reaches a class with no visible definition stops the build with its name.
 foundation_neg_compile_test(neg_core_store_const_closure_keeps_the_view
-  "neg_core_store_const_closure_keeps_the_view\\.cpp:2[0-9]:[0-9]+: error: use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "neg_core_store_const_closure_keeps_the_view\\.cpp:2[0-9]:[0-9]+: error: use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_store_closure_body_keeps_the_view
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_store_pointer_member_of_a_const_object
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_store_mutable_member_of_a_const_part
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 # After the stop of the store check, the check reads as a hit, so the store
 # twin of the door binds and gives its reason as one more error.
 foundation_neg_compile_test(neg_core_store_capture_reaches_an_incomplete_class
   "a capture of the body reaches a class, and the definition of that class is not visible in this unit"
   "static assertion failed: .anonymous.::Hidden"
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &")
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &")
 # The store check of a frame body reads the element of an array, so a capture
 # of an array of a class that the unit only declares stops the build.
 foundation_neg_compile_test(neg_core_store_capture_reaches_an_array_of_an_incomplete_class
   "a capture of the body reaches a class, and the definition of that class is not visible in this unit"
   "static assertion failed: .anonymous.::Hidden"
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &")
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &")
 # The value door build_at of a FixedArray builds an element in its place, so
 # its function holds no state and no argument reaches the array.
 foundation_neg_compile_test(neg_core_fixed_array_build_at_fn_with_state
@@ -7389,7 +7389,7 @@ foundation_neg_compile_test(neg_core_sealed_read_of_temporary
   "the object of a temporary Sealed dangles at the end of the full expression")
 foundation_neg_compile_test(neg_core_sealed_of_lent_list
   "template constraint failure for .template<class T>  requires  SealableObject<T> class foundation::core::Sealed."
-  "required for the satisfaction of .Shareable<T>. \\[with T = foundation::core::SmallList<int, 2>\\]")
+  "required for the satisfaction of .Shareable<T>. \\[with T = foundation::core::SmallList<int, 2, foundation::core::Alloc>\\]")
 foundation_neg_compile_test(neg_core_sealed_of_linear_list
   "template constraint failure for .template<class T>  requires  SealableObject<T> class foundation::core::Sealed."
   "required for the satisfaction of .DroppablePayload<T>. \\[with T = foundation::core::SegmentList<")
@@ -7750,10 +7750,10 @@ crucible_counted_heap_test(test_core_small_list)
 # elements.  Its mint refuses an element that is not bytewise and an inline
 # count of zero.
 foundation_neg_compile_test(neg_core_small_list_append_without_allocation_marker
-  "no matching function for call to .foundation::core::SmallList<int, 4>::append\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "no matching function for call to .foundation::core::SmallList<int, 4, foundation::core::Alloc>::append\\(foundation::effects::cap::IO, int\\)."
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_small_list_copied
-  "use of deleted function .foundation::core::SmallList<T, Inline>::SmallList\\(const foundation::core::SmallList<T, Inline>&\\)"
+  "use of deleted function .foundation::core::SmallList<T, Inline, Place>::SmallList\\(const foundation::core::SmallList<T, Inline, Place>&\\)"
   "a copy of a SmallList past its inline slots allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_small_list_owner_element
   "no matching function for call to .mint_small_list<foundation::core::Box<int, foundation::core::Alloc>, 2>"
@@ -7766,12 +7766,12 @@ foundation_neg_compile_test(neg_core_small_list_append_in_frame
   "an arm of a borrow match reaches a writer of an object of the type of the sum")
 foundation_neg_compile_test(neg_core_small_list_ref_across_append
   "has no member named .get."
-  "foundation::core::SmallList<int, 2>")
+  "foundation::core::SmallList<int, 2, foundation::core::Alloc>")
 foundation_neg_compile_test(neg_core_small_list_view_across_move
   "has no member named .view."
-  "foundation::core::SmallList<int, 4>")
+  "foundation::core::SmallList<int, 4, foundation::core::Alloc>")
 foundation_neg_compile_test(neg_core_small_list_frame_gives_view
-  "use of deleted function .void foundation::core::SmallList<T, Inline>::with_view\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::SmallList<T, Inline, Place>::with_view\\(Body&&\\) const &"
   "the result of a frame door holds no borrow: the next append can move the elements of the list")
 # The frame doors and the element doors refuse a body whose result holds a
 # borrow of what they lend: HoldsNoBorrow of foundation/core/Choice.h refuses
@@ -7824,7 +7824,7 @@ foundation_neg_compile_test(neg_core_walk_map_gives_a_ref_into_a_value_element
 # its body through the arm gate call_arm, so a body that reaches a writer of
 # the list, such as a frame of the same list, meets its deleted twin.
 foundation_neg_compile_test(neg_core_small_list_view_writes
-  "no matching function for call to .foundation::core::SmallList<int, 2>::with_view\\(main\\(\\)::<lambda\\(foundation::core::View<int>\\)>\\)."
+  "no matching function for call to .foundation::core::SmallList<int, 2, foundation::core::Alloc>::with_view\\(main\\(\\)::<lambda\\(foundation::core::View<int>\\)>\\)."
   "no match for call to .\\(main\\(\\)::<lambda\\(foundation::core::View<int>\\)>\\) \\(foundation::core::View<const int")
 foundation_neg_compile_test(neg_core_small_list_nested_frame_door
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"

@@ -284,7 +284,7 @@ inline constexpr bool state_proof_v = StorageStateProof<State>::holds;
 
 // The states of foundation that name no facts yet.  Each owner that moves onto the
 // facts lowers the count, and no owner raises it.
-inline constexpr std::size_t kSilentStates = 6;
+inline constexpr std::size_t kSilentStates = 5;
 
 [[nodiscard]] consteval std::vector<std::meta::info> storage_states_of(std::vector<std::meta::info> const& members) {
     std::vector<std::meta::info> states;

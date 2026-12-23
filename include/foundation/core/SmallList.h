@@ -86,8 +86,10 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Storage.h>
 #include <foundation/reflect/Instance.h>
 
+#include <concepts>
 #include <cstddef>
 #include <new>
 #include <type_traits>
@@ -106,7 +108,9 @@ concept SmallListElement = OwnedElement<T> && detail::ByteCopyElement<T> && alig
 template <class T, std::size_t Inline>
 concept SmallListInline = IndexCount<Inline> && ViewExtent<T, Inline>;
 
-template <class T, std::size_t Inline>
+// Place is the type of the token of the heap storage (the place of
+// foundation/core/Storage.h).
+template <class T, std::size_t Inline, StoragePlace Place = Alloc>
     requires SmallListElement<T> && SmallListInline<T, Inline>
 class SmallList;
 
@@ -129,8 +133,10 @@ private:
     T elements_[Inline];
     unsigned char bytes_[small_slot_bytes_<T, Inline>];
 
-    // Only the list of the same element and count reaches a slot.
-    friend class ::foundation::core::SmallList<T, Inline>;
+    // Only a list of a SmallListState reaches a slot.
+    template <class Element, std::size_t Count, StoragePlace Place>
+        requires SmallListElement<Element> && SmallListInline<Element, Count>
+    friend class ::foundation::core::SmallList;
 
     // The first slot.
     [[nodiscard]] constexpr T* first() noexcept { return elements_; }
@@ -158,10 +164,13 @@ namespace owner {
 // an append with room makes one compare.  A moved-from list keeps its
 // maximum.  The lend count is mutable, because a frame door of a const list
 // lends it too (foundation/core/LendCount.h).
-template <class T, std::size_t Inline>
+template <class T, std::size_t Inline, StoragePlace Place>
+    requires SmallListElement<T> && SmallListInline<T, Inline>
 struct SmallListState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
+    // The heap storage of a SmallList: each take of its growth and each give read
+    // these facts (the facts of foundation/core/Storage.h).
+    using facts = BoundedCount<T, alignof(T), Place>;
 
     SmallSlots<T, Inline> slots{};
 
@@ -191,16 +200,20 @@ struct SmallListState {
         return empty;
     }
 
-    // Gives the heap storage back, unpoisoned (the spare storage of
-    // Heap.h).  Each element is trivially destructible, so no element needs
-    // an end.
-    static constexpr void release(SmallListState const& state) noexcept {
-        refuse_lent_list_change_(state.lends);
-        if (state.heap != nullptr) {
-            unpoison_slots_(state.heap, state.capacity);
-            heap_release_of_<T>(state.heap, slots_layout_<T>(state.capacity));
-        }
+    // The block of a SmallList: its heap storage, and no block while the elements are
+    // inline (the blocks of an owner of foundation/core/Storage.h).  Each element is
+    // trivially destructible, so no element needs an end.
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(SmallListState const& state) noexcept {
+        return HeldBlock<facts>{state.heap, ElementCount{state.capacity}};
     }
+    [[nodiscard]] static constexpr SmallListState with_block(SmallListState const& state,
+                                                             HeldBlock<facts> block) noexcept {
+        SmallListState next = state;
+        next.heap = block.first;
+        next.capacity = block.count.raw();
+        return next;
+    }
+    static constexpr void refuse_change(SmallListState const& state) noexcept { refuse_lent_list_change_(state.lends); }
 };
 
 }  // namespace owner
@@ -213,15 +226,16 @@ concept CanMintSmallList = SmallListElement<T> && SmallListInline<T, Inline>;
 
 // The mint is the friend of the list, and the list has one private
 // constructor.
-template <class T, std::size_t Inline>
+template <class T, std::size_t Inline, StoragePlace Place = Alloc>
     requires CanMintSmallList<T, Inline>
-[[nodiscard]] constexpr SmallList<T, Inline> mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept;
+[[nodiscard]] constexpr SmallList<T, Inline, Place>
+mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept;
 
-template <class T, std::size_t Inline>
+template <class T, std::size_t Inline, StoragePlace Place>
     requires SmallListElement<T> && SmallListInline<T, Inline>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList final
-    : public OwnerCore<detail::owner::SmallListState<T, Inline>, SmallList<T, Inline>> {
-    using State = detail::owner::SmallListState<T, Inline>;
+    : public OwnerCore<detail::owner::SmallListState<T, Inline, Place>, SmallList<T, Inline, Place>> {
+    using State = detail::owner::SmallListState<T, Inline, Place>;
     using Core = OwnerCore<State, SmallList>;
     // The key of the run, for the frame door lend_frame_run_, a friend.
     using Core::run_key_;
@@ -241,19 +255,18 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList
     // the capacity, and it is below the maximum.  The elements are trivially
     // copyable, so one copy of bytes moves them.  Complexity: one allocation
     // and O(size()) bytes.
-    [[gnu::cold, gnu::noinline]] void grow_() noexcept {
+    [[gnu::cold, gnu::noinline]] void grow_(detail::PlaceRight<Place> right) noexcept {
+        using Facts = typename State::facts;
         State& state = this->state_;
         std::size_t const count = state.count;
         std::size_t const next = detail::next_capacity_(state.capacity, count + 1, state.maximum, sizeof(T));
-        void* const target = detail::heap_allocate_(detail::slots_layout_<T>(next));
+        T* const target = detail::take_storage_<Facts>(
+            right, Facts::count::check(next).expect("the next storage of a SmallList is a layout"));
         if (count != 0) {
-            __builtin_memcpy(target, static_cast<void const*>(first_()), count * sizeof(T));
+            __builtin_memcpy(static_cast<void*>(target), static_cast<void const*>(first_()), count * sizeof(T));
         }
-        if (state.heap != nullptr) {
-            detail::unpoison_slots_(state.heap, state.capacity);
-            detail::heap_release_of_<T>(state.heap, detail::slots_layout_<T>(state.capacity));
-        }
-        state.heap = static_cast<T*>(target);
+        detail::OwnerBlocks::give_blocks(state);
+        state.heap = target;
         state.capacity = next;
         detail::poison_slots_(state.heap + count, next - count);
     }
@@ -265,9 +278,10 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] SmallList
         this->state_.maximum = maximum.raw();
     }
 
-    template <class U, std::size_t OtherInline>
+    template <class U, std::size_t OtherInline, StoragePlace OtherPlace>
         requires CanMintSmallList<U, OtherInline>
-    friend constexpr SmallList<U, OtherInline> mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept;
+    friend constexpr SmallList<U, OtherInline, OtherPlace>
+    mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept;
 
 public:
     using element_type = T;
@@ -290,17 +304,17 @@ public:
     // append with room compares the count with the capacity only.  A full
     // storage then compares the count with the maximum, and grows below it.
     // An append below Inline elements allocates nothing.  A lent list ends
-    // the process (the lend count).
+    // the process (the lend count).  The token is that of the place of the list.
     template <class Marker>
-        requires AllocationCapability<Marker>
-    [[nodiscard]] constexpr Result<Unit, Full<T>> append(Marker /*allocation*/, T value) & noexcept {
+        requires StoragePlace<Marker> && std::same_as<Marker, Place>
+    [[nodiscard]] constexpr Result<Unit, Full<T>> append(Marker allocation, T value) & noexcept {
         State& state = this->state_;
         detail::refuse_lent_list_change_(state.lends);
         if (state.count == state.capacity) [[unlikely]] {
             if (state.count == state.maximum) {
                 return err(Full<T>{});
             }
-            grow_();
+            grow_(allocation);
         }
         if (state.heap != nullptr) {
             detail::unpoison_slots_(state.heap + state.count, 1);
@@ -398,13 +412,15 @@ public:
 };
 
 // The one door of a SmallList: an empty list of at most maximum elements.  It
-// allocates nothing.  Complexity: O(Inline) bytes of zero.
-template <class T, std::size_t Inline>
+// allocates nothing, so it takes no token, and a caller names a place other than
+// the heap of its thread.  Complexity: O(Inline) bytes of zero.
+template <class T, std::size_t Inline, StoragePlace Place>
     requires CanMintSmallList<T, Inline>
-[[nodiscard]] constexpr SmallList<T, Inline> mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept {
+[[nodiscard]] constexpr SmallList<T, Inline, Place>
+mint_small_list(Quantity<unit::Element, std::size_t> maximum) noexcept {
     std::size_t const largest = max_view_count(sizeof(T));
     std::size_t const wanted = maximum.raw();
-    return SmallList<T, Inline>{Quantity<unit::Element, std::size_t>{wanted < largest ? wanted : largest}};
+    return SmallList<T, Inline, Place>{Quantity<unit::Element, std::size_t>{wanted < largest ? wanted : largest}};
 }
 
 }  // namespace foundation::core

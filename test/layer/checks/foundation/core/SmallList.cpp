@@ -44,8 +44,8 @@ static_assert(std::is_nothrow_move_constructible_v<SmallList<int, 4>>
               && std::is_nothrow_move_assignable_v<SmallList<int, 4>>);
 static_assert(!std::is_copy_constructible_v<SmallList<int, 4>> && !std::is_copy_assignable_v<SmallList<int, 4>>);
 static_assert(!std::is_default_constructible_v<SmallList<int, 4>>);
-static_assert(OwnerState<owner::SmallListState<int, 4>>
-              && OwnerState<owner::SmallListState<Id<OpTag, std::uint32_t>, 3>>);
+static_assert(OwnerState<owner::SmallListState<int, 4, Alloc>>
+              && OwnerState<owner::SmallListState<Id<OpTag, std::uint32_t>, 3, Alloc>>);
 
 // The element is bytewise and of an alignment of at most 8.  An element with
 // no default constructor passes.  The seal of an Index makes its assignment
