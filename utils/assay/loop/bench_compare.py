@@ -13,7 +13,12 @@ The compare
     drain, whose rows of calls that store read fast.  A busy host is only a
     note of a run on fenced cores (the judgment of assay.loop.bench_record),
     so the compare also refuses a pair whose shares of the other processes of
-    the host are more than OTHERS_GAP_PCT points apart, or not known.  For a
+    the host are more than OTHERS_GAP_PCT points apart, or not known.
+
+    The timer tick takes a share of each loop on a CPU that takes it, such as a
+    CPU of a scale run (own_lost_bound_ns() of bench/bench_harness.h).  So the
+    compare refuses a pair of two ticks, and with the tick it refuses a report
+    whose two lost shares are more than LOST_SHARE_GAP_PCT points apart.  For a
     valid pair it gives one line for each report: the p50, the p99 and the max
     of A and of B, the change of the p50 in percent, and the cv of each run.
     A change of the p50 inside the larger cv of the two runs gives no
@@ -24,10 +29,11 @@ The A/B
     A, A B, B A, one pair at a time, so a drift of the host goes to the two
     sides alike.  A pair counts for a report when the two copies of the
     report are clean: each run is usable, and neither drops the report (the
-    judgment of assay.loop.bench_record).  A pair whose two runs give two
-    host profiles or two end reads counts for no report.  A run that does
-    not count, such a pair and each drop of a report are said with their
-    reasons.  The A/B stops when each report has `pairs` clean pairs, after
+    judgment of assay.loop.bench_record), and their lost shares are near
+    enough (the compare).  A pair whose two runs give two host profiles, two
+    end reads or two ticks counts for no report.  A run that does not count,
+    such a pair and each drop of a report are said with their reasons.  The
+    A/B stops when each report has `pairs` clean pairs, after
     pairs * AB_RUN_FACTOR pairs, or when a report cannot reach its clean
     pairs in the pairs that are left.  ab_lines() refuses a report with fewer than `pairs` clean
     pairs, and it names each such report.  For each report it gives the
@@ -94,6 +100,10 @@ AB_ORDER = ("A", "B", "B", "A")
 # The largest gap of the shares of the clean windows of the two sides of an A/B, in points, above which the report is
 # suspect (the A/B).
 CLEAN_SHARE_GAP_PCT = 10.0
+# The largest gap of the lost shares of two copies of a report on CPUs with the timer tick, in points (the compare).
+LOST_SHARE_GAP_PCT = 0.2
+# The parts of a million in one percent, for the field lost_share_ppm of a report.
+PPM_OF_PERCENT = 10_000.0
 
 
 def number(report: Mapping[str, float | str], key: str) -> float:
@@ -121,7 +131,8 @@ def texts_apart(first: bench_record.RunRecord, second: bench_record.RunRecord, f
 
 
 def kind_refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
-    """Return each reason why two records measured in two ways: two host profiles or trusts, or two end reads."""
+    """Return each reason why two records measured in two ways: two host profiles or trusts, two end reads, or two
+    ticks."""
     found: list[str] = []
     profiles = texts_apart(first, second, bench_reader.HOST_PROFILE)
     if profiles is not None:
@@ -132,7 +143,26 @@ def kind_refusals(first: bench_record.RunRecord, second: bench_record.RunRecord)
             f"the samples of the runs ended with two end reads, {end_reads}: a harness with no drain of the stores "
             "reads a row of a call that stores fast"
         )
+    ticks = texts_apart(first, second, bench_reader.TICK)
+    if ticks is not None:
+        found.append(
+            f"the runs ran on CPUs with two states of the timer tick, {ticks}: the tick takes a part of a loop"
+        )
     return found
+
+
+def loss_refusal(before: Mapping[str, float | str], after: Mapping[str, float | str]) -> str | None:
+    """Return the reason why two copies of a report on CPUs with the timer tick do not compare: their lost shares are
+    more than LOST_SHARE_GAP_PCT points apart.  Return None for each other pair (the compare)."""
+    if any(report.get(bench_reader.TICK, "") != bench_reader.TICK_PERIODIC for report in (before, after)):
+        return None
+    share_a, share_b = (number(report, "lost_share_ppm") / PPM_OF_PERCENT for report in (before, after))
+    if abs(share_a - share_b) <= LOST_SHARE_GAP_PCT:
+        return None
+    return (
+        f"the measuring thread lost {share_a:.2f} % of the loop of {before['name']} in A and {share_b:.2f} % in B, more "
+        f"than {LOST_SHARE_GAP_PCT:g} points apart"
+    )
 
 
 def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> list[str]:
@@ -152,6 +182,11 @@ def refusals(first: bench_record.RunRecord, second: bench_record.RunRecord) -> l
         found.append(f"the runs have {len(first.cores)} and {len(second.cores)} cores")
     if sorted(first.report_map()) != sorted(second.report_map()):
         found.append("the runs give two sets of report names")
+    others = second.report_map()
+    losses = [
+        loss_refusal(report, others[name]) for name, report in sorted(first.report_map().items()) if name in others
+    ]
+    found.extend(loss for loss in losses if loss is not None)
     shares = (first.others_pct, second.others_pct)
     if shares[0] is None or shares[1] is None:
         shown = " and ".join("not known" if share is None else f"{share:.1f} %" for share in shares)
@@ -243,14 +278,14 @@ class AbResult:
         return bench_record.report_names([record for pair in self.pairs for record in pair])
 
     def clean_pairs(self, name: str) -> list[ReportPair]:
-        """Return the reports of a name of each pair whose two copies are clean, under one host profile and one end
-        read (the A/B)."""
+        """Return the reports of a name of each pair whose two copies are clean, under one host profile, one end read
+        and one tick, with lost shares that are near enough (the A/B)."""
         kept: list[ReportPair] = []
         for first, second in self.pairs:
             if kind_refusals(first, second):
                 continue
             before, after = first.clean_report(name), second.clean_report(name)
-            if before is not None and after is not None:
+            if before is not None and after is not None and loss_refusal(before, after) is None:
                 kept.append((before, after))
         return kept
 
@@ -267,10 +302,11 @@ def ab_runs(
 
     `run_one` runs the program A or B one time on the claim of the caller, and it gives the record of the run.  A pair
     counts for a report when the two copies of the report are clean (RunRecord.clean_report of
-    assay.loop.bench_record), and a pair of two host profiles or two end reads counts for no report (kind_refusals).  A
-    run that does not count, such a pair and each drop of a report are said with their reasons.  The runs stop at
-    pairs * AB_RUN_FACTOR pairs, at a run that is final (is_final of assay.loop.bench_record), or when a report cannot
-    reach its clean pairs in the pairs that are left.  Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
+    assay.loop.bench_record) and their lost shares are near enough (loss_refusal), and a pair of two host profiles, two
+    end reads or two ticks counts for no report (kind_refusals).  A run that does not count, such a pair and each drop
+    of a report are said with their reasons.  The runs stop at pairs * AB_RUN_FACTOR pairs, at a run that is final
+    (is_final of assay.loop.bench_record), or when a report cannot reach its clean pairs in the pairs that are left.
+    Complexity: at most 2 * pairs * AB_RUN_FACTOR runs.
     """
     ran: list[Pair] = []
     while len(ran) < pairs * AB_RUN_FACTOR:
@@ -295,6 +331,11 @@ def ab_runs(
         if kinds and all(record.is_usable for record in records.values()):
             named = f"{records['A'].run} and {records['B'].run}"
             say(f"{VOICE}: the pair {named} counts for no report: {'; '.join(kinds)}")
+        for name in bench_record.report_names([records["A"], records["B"]]) if not kinds else ():
+            before, after = records["A"].clean_report(name), records["B"].clean_report(name)
+            loss = loss_refusal(before, after) if before is not None and after is not None else None
+            if loss is not None:
+                say(f"{VOICE}: the pair {records['A'].run} and {records['B'].run} does not count for a report: {loss}")
         ran.append((records["A"], records["B"]))
         result = AbResult(tuple(ran))
         if result.is_done(pairs):

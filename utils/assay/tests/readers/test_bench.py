@@ -106,6 +106,15 @@ def read_cases(expect: testing.Expect) -> None:
         "a report gives the end read of its samples, and a report of an older build gives an empty text",
         first is not None and second is not None and first.end_read == "drained" and second.end_read == "",
     )
+    ticked = json.dumps([dict(REPORT, tick="periodic", lost_share_ppm=5400), REPORT])
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{ticked}\n") or (None, None)
+    expect(
+        "a report gives the timer tick of its CPUs and its lost share, and a report of an older build gives neither",
+        first is not None
+        and second is not None
+        and (first.tick, first.lost_share_ppm) == (bench_reader.TICK_PERIODIC, 5400.0)
+        and (second.tick, second.lost_share_ppm) == ("", 0.0),
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:

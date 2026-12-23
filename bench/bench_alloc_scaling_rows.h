@@ -187,9 +187,13 @@
 //   The steal column of /proc/stat counts, for each CPU, the time in which
 //   the hypervisor ran other work while the CPU had work, in ticks of 10 ms.
 //   A row with threads reads the column of the CPU of each slot at its start
-//   and after its stop.  A row with steal prints the steal and not valid:
-//   other work of the host took a part of its time.  A pause below 10 ms
-//   reads as no steal, and the pause check of the harness measures it.
+//   and after its stop.  A row over its bound prints the steal and not valid:
+//   other work of the host took a part of its time.  On CPUs with no timer
+//   tick, such as the cores of a claim, the bound is zero.  A scale run takes
+//   most CPUs of the host, and the host takes a tick of 10 ms from some of them
+//   in most rows.  So on CPUs with the tick the bound is the share of the pause
+//   check of the harness: 1 % of the time of all threads in the window.  A pause
+//   below 10 ms reads as no steal, and the pause check measures it.
 //
 // Checks
 //   Each thread counts its allocations, its releases and its live bytes.  At
@@ -1983,6 +1987,15 @@ steal_ms_between(::fixy::Side<bench::side::ReadingBefore, StealTicks> before,
     return ticks * kMsPerStealTick;
 }
 
+// True when the steal of a row of threads refuses it (the steal of a row).  The
+// window and the tick are those of the pause check of its loop.
+[[nodiscard]] constexpr bool is_steal_over_bound(std::uint64_t steal_ms, ThreadCount threads,
+                                                 bench::Pause const& pause) noexcept {
+    if (pause.tick == bench::Tick::NohzFull) return steal_ms > 0;
+    std::uint64_t const time_ms = threads.raw() * (pause.wall_ns / 1000000);
+    return steal_ms * bench::kTickLostShareDivisor > time_ms;
+}
+
 // ── The engine of a row with a window ──────────────────────────────────
 
 // What the window of the main thread measured: its items, its wall time and
@@ -2300,7 +2313,9 @@ void print_row(RowResult const& row, EfficiencyBase const& base) noexcept {
     std::uint64_t const efficiency = ideal == 0 ? 0 : row.centi_mops * 100 / ideal;
     auto const median = static_cast<std::uint64_t>(row.windows.median * 100.0 + 0.5);
     auto const spread = static_cast<std::uint64_t>(row.windows.spread * 1000.0 + 0.5);
-    bool const is_paused = row.window_pause.is_over_bound() || row.paused_windows > 0 || row.steal_ms > 0;
+    std::uint64_t const lost_ppm = row.window_pause.lost_share_ppm();
+    bool const is_paused = row.window_pause.is_over_bound() || row.paused_windows > 0
+                        || is_steal_over_bound(row.steal_ms, row.threads, row.window_pause);
     ::fixy::report(::fixy::Sink::Out, "  {} threads{}{}: {}.{}{} Mitems/s, efficiency {}.{}{}", row.threads.raw(),
                    W::kRow == RowKind::pair ? ::fixy::TextView{", consumer in the "} : ::fixy::TextView{},
                    W::kRow == RowKind::pair ? name_of(row.placement) : ::fixy::TextView{}, row.centi_mops / 100,
@@ -2308,9 +2323,10 @@ void print_row(RowResult const& row, EfficiencyBase const& base) noexcept {
                    efficiency % 10);
     ::fixy::report(::fixy::Sink::Out, ", {} windows: median {}.{}{} Mitems/s, spread {}.{}%", row.windows.windows,
                    median / 100, median % 100 / 10, median % 10, spread / 10, spread % 10);
-    ::fixy::report(::fixy::Sink::Out, ", window pause {} us, {} paused windows, steal {} ms{}\n",
-                   row.window_pause.own_ns() / 1000, row.paused_windows, row.steal_ms,
-                   is_paused ? ::fixy::TextView{"  NOT VALID"} : ::fixy::TextView{});
+    ::fixy::report(::fixy::Sink::Out,
+                   ", window pause {} us, lost {}.{}{} % of the window, {} paused windows, steal {} ms{}\n",
+                   row.window_pause.own_ns() / 1000, lost_ppm / 10000, lost_ppm % 10000 / 1000, lost_ppm % 1000 / 100,
+                   row.paused_windows, row.steal_ms, is_paused ? ::fixy::TextView{"  NOT VALID"} : ::fixy::TextView{});
     print_memory(row.memory);
     for (bench::Report const& report : row.latency)
         report.print_text();
@@ -2657,7 +2673,8 @@ void run_round_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const>
         ::fixy::report(::fixy::Sink::Out,
                        "  {} threads: {}.{}{} ns for each replace at the p50 of a round, steal {} ms{}\n",
                        threads.raw(), centi_ns / 100, centi_ns % 100 / 10, centi_ns % 10, steal_ms,
-                       steal_ms > 0 ? ::fixy::TextView{"  NOT VALID"} : ::fixy::TextView{});
+                       is_steal_over_bound(steal_ms, threads, report.pause) ? ::fixy::TextView{"  NOT VALID"}
+                                                                            : ::fixy::TextView{});
         print_memory(memory);
         report.print_text();
         add_summary(record, Summary{.allocator = A::kind, .row = Kind, .threads = threads, .item_ns = item_ns});

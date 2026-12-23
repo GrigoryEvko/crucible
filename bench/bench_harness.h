@@ -78,6 +78,7 @@
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Time.h>
+#include <fixy/os/Topology.h>
 #include <foundation/Quarantine.h>
 #include <foundation/Transfer.h>
 #include <foundation/core/Philox.h>
@@ -1400,8 +1401,18 @@ private:
 // in a sampled loop: a stage waited 1.6 ms in 5 arrivals on the core of the
 // pipeline thread, before it moved to its own core.
 //
-// A Run whose pause is more than kPauseBoundNs is not valid: its row prints
-// the pause and not valid, and its JSON gives paused 1.
+// A Run whose pause is more than its bound is not valid: its row prints the
+// pause and not valid, and its JSON gives paused 1.  The bound of the lost time
+// follows the timer tick of the CPU of the measuring thread
+// (own_lost_bound_ns).  The kernel stops the tick of a nohz_full CPU, such as a
+// core of the claim, and the bound there is kPauseBoundNs.  Each other CPU takes
+// the tick, and a tick and the work that it starts take time from the thread.
+// So the lost time grows with the loop, and the bound there is a share of the
+// loop, 1 %.  The CPUs of a scale run of loop bench take the tick.  At 1000
+// ticks in one second a thread lost 5 to 7 us in each ms there (the medians of
+// seven programs), so kPauseBoundNs refused each loop of 200 ms.  The JSON gives
+// the tick and the lost share, and a compare of two runs refuses two ticks, and
+// two shares that differ by too much (assay.loop.bench_compare).
 //
 // The run delay of schedstat is a fact of the guest: the time that a thread
 // waited on a run queue of the guest.  When the hypervisor runs other work on
@@ -1412,8 +1423,8 @@ private:
 //     no voluntary switch in the loop, slept at no time in it: it spins.  Its
 //     lost time is the growth of the wall clock beside its CPU clock minus the
 //     growth of that CPU clock, which leaves out stolen time.  A loss over
-//     spin_bound_ns() of its window, kPauseBoundNs or the share of the claim,
-//     makes the Run paused.  A thread that parks lost the time of its sleeps
+//     spin_bound_ns() of its window, kPauseBoundNs or the share of the claim or
+//     of the tick, makes the Run paused.  A thread that parks lost the time of its sleeps
 //     too, so its loss tells nothing, and the JSON counts it apart.
 //   - The steal column of /proc/stat for each core of the claim, the cores of
 //     CRUCIBLE_BENCH_CORE_ORDER.  The JSON gives the sum of the ticks, and the
@@ -1440,11 +1451,28 @@ private:
 // thread (task_sched_runtime of the kernel), so each reader of the run time
 // of a thread reads that clock (ClockReader::read_of of fixy/os/Time.h).
 
-// The bound of the pause check: a Run in which a thread lost more time than
-// this is not valid.  A clean isolated core of the bench VM loses less than
-// 0.1 ms in 2 s, and a core whose host core runs other work loses 0.25 to
-// 3.3 ms.
+// Whether the CPU of a thread takes the periodic timer tick, or nohz_full
+// stopped it.
+using ::fixy::topology::Tick;
+
+// The bound of the pause check on a CPU with no tick: a Run in which a thread
+// lost more time than this is not valid.  A clean isolated core of the bench VM
+// loses less than 0.1 ms in 2 s, and a core whose host core runs other work
+// loses 0.25 to 3.3 ms.
 inline constexpr std::uint64_t kPauseBoundNs = 1000000;
+
+// The share of its window that a thread can lose on a CPU with the tick, as a
+// divisor: 100 is 1 %.
+inline constexpr std::uint64_t kTickLostShareDivisor = 100;
+
+// The bound of the lost time of the measuring thread over its window:
+// kPauseBoundNs, or on a CPU with the tick the share of the window when that is
+// larger.
+[[nodiscard]] constexpr std::uint64_t own_lost_bound_ns(std::uint64_t window_ns, Tick tick) noexcept {
+    if (tick == Tick::NohzFull) return kPauseBoundNs;
+    const std::uint64_t share_ns = window_ns / kTickLostShareDivisor;
+    return share_ns > kPauseBoundNs ? share_ns : kPauseBoundNs;
+}
 
 // The bound of the mean wait for each arrival of a run delay that is a pause:
 // a wait longer than the wake of an idle vCPU, and shorter than a slice of the
@@ -1503,9 +1531,11 @@ struct ThreadDelay {
 inline constexpr std::uint64_t kSpinLostShareDivisor = 1000;
 
 // The bound of the loss of a spinning thread over its wall window:
-// kPauseBoundNs, or the claim share of the window when that is larger.  A
-// short window keeps the floor of 1 ms, above the jitter of the reads.
-[[nodiscard]] constexpr std::uint64_t spin_bound_ns(std::uint64_t window_ns) noexcept {
+// kPauseBoundNs, or the share of the window when that is larger: the claim
+// share, or on a CPU with the tick the share of the tick.  A short window keeps
+// the floor of 1 ms, above the jitter of the reads.
+[[nodiscard]] constexpr std::uint64_t spin_bound_ns(std::uint64_t window_ns, Tick tick) noexcept {
+    if (tick == Tick::Periodic) return own_lost_bound_ns(window_ns, tick);
     const std::uint64_t share_ns = window_ns / kSpinLostShareDivisor;
     return share_ns > kPauseBoundNs ? share_ns : kPauseBoundNs;
 }
@@ -1567,9 +1597,11 @@ enum class StealSource : std::uint8_t {
 // the clocks and the switches of the measuring thread, its run delay, the run
 // delay of each thread of the process, and the steal ticks and the steal clock
 // of each core of the claim.  basis is NotMeasured when a read of the measuring
-// thread failed.  clock_steal is empty when the steal clock did not load.
+// thread failed.  clock_steal is empty when the steal clock did not load.  tick
+// is the tick of the CPU of the measuring thread.
 struct PauseReading {
     PauseBasis basis = PauseBasis::NotMeasured;
+    Tick tick = Tick::NohzFull;
     std::uint64_t wall_ns = 0;
     std::uint64_t cpu_ns = 0;
     VoluntarySwitches voluntary_switches{};
@@ -1656,7 +1688,10 @@ struct Pause {
     // of the steal and its largest part on one core, in nanoseconds.
     // steal_source names the source that judges the steal of the Run.
     StealSource steal_source = StealSource::None;
-    ::fixy::FixedArray<std::uint8_t, 3> pad_after_source{};
+    // The tick of the CPU of the measuring thread, which gives the bound of the
+    // lost time.  The other threads take the bound of the same tick.
+    Tick tick = Tick::NohzFull;
+    ::fixy::FixedArray<std::uint8_t, 2> pad_after_tick{};
     std::uint32_t clock_cores = 0;
     std::uint32_t clock_stolen_cores = 0;
     std::uint32_t clock_unknown_cores = 0;
@@ -1678,11 +1713,20 @@ struct Pause {
         }
     }
 
-    // True when the measuring thread lost more than kPauseBoundNs, when a run
-    // delay of a thread of the Run is a pause, or when a spinning thread lost
-    // more than the bound of its window (spin_bound_ns).
+    // The share of the window that the measuring thread lost, in parts of a
+    // million, or zero when its lost time does not judge it.
+    [[nodiscard]] constexpr std::uint64_t lost_share_ppm() const noexcept {
+        if (basis != PauseBasis::LostTime || wall_ns == 0) return 0;
+        double const share = static_cast<double>(lost_ns) / static_cast<double>(wall_ns);
+        return ::fixy::saturating_narrow<std::uint64_t>(share * 1e6 + 0.5);
+    }
+
+    // True when the measuring thread lost more than the bound of its window
+    // (own_lost_bound_ns), when a run delay of a thread of the Run is a pause,
+    // or when a spinning thread lost more than the bound of its window
+    // (spin_bound_ns).
     [[nodiscard]] constexpr bool is_over_bound() const noexcept {
-        const bool is_own_paused = basis == PauseBasis::LostTime ? lost_ns > kPauseBoundNs
+        const bool is_own_paused = basis == PauseBasis::LostTime ? lost_ns > own_lost_bound_ns(wall_ns, tick)
                                  : basis == PauseBasis::RunDelay ? is_run_delay_paused(own)
                                                                  : false;
         return is_own_paused || is_run_delay_paused(other) || spin_paused_threads > 0;
@@ -1854,6 +1898,7 @@ constexpr void count_clock_steal(::fixy::View<ClockSteal const> before, ::fixy::
     Pause pause{};
     count_steal(before.steal.view(), after.steal.view(), pause);
     count_clock_steal(before.clock_steal.view(), after.clock_steal.view(), pause);
+    pause.tick = before.tick;
     if (before.basis == PauseBasis::NotMeasured || after.basis == PauseBasis::NotMeasured) return pause;
     pause.wall_ns =
         grown(::fixy::side_as<side::ReadingBefore>(before.wall_ns), ::fixy::side_as<side::ReadingAfter>(after.wall_ns));
@@ -1880,7 +1925,7 @@ constexpr void count_clock_steal(::fixy::View<ClockSteal const> before, ::fixy::
             pause.spinning_threads += 1;
             const std::uint64_t lost_ns = window.wall_ns > window.cpu_ns ? window.wall_ns - window.cpu_ns : 0;
             if (lost_ns > pause.spin_lost_ns) pause.spin_lost_ns = lost_ns;
-            pause.spin_paused_threads += lost_ns > spin_bound_ns(window.wall_ns) ? 1U : 0U;
+            pause.spin_paused_threads += lost_ns > spin_bound_ns(window.wall_ns, pause.tick) ? 1U : 0U;
         }
     }
     return pause;
@@ -2163,12 +2208,14 @@ using ProcFile = ::fixy::fs::FileOf<::fixy::fs::read_only>;
 // CRUCIBLE_BENCH_CORE_ORDER, which loop bench sets.  A run with no such
 // variable, as under ctest, reads no steal.  gap is the wait that a test
 // plants in each reading, or none.  steal_plant is the steal that a test plants
-// in place of the steal clock, or none.
+// in place of the steal clock, or none.  tick is the tick of the CPUs of the
+// measuring thread.
 struct PauseFiles {
     ProcFile status{};
     ProcFile schedstat{};
     ProcFile stat{};
     CoreOrder cores{};
+    Tick tick = Tick::NohzFull;
     ::fixy::Option<PlantedGap> gap{};
     ::fixy::Option<PlantedSteal> steal_plant{};
 };
@@ -2194,17 +2241,30 @@ struct PauseFiles {
                [](::foundation::os::Errno) noexcept -> ProcFile { return ProcFile{}; });
 }
 
+// The tick of the CPUs of the calling thread: stopped when nohz_full holds each
+// CPU of its affinity, and else periodic, because the thread can run on a CPU
+// that takes the tick.  Complexity: one read of the affinity, and the map of the
+// topology of the host.
+[[nodiscard]] inline Tick tick_of_calling_thread() noexcept {
+    const ::fixy::InitLoadCtx startup{::foundation::effects::testing::init()};
+    const ::fixy::AffinityMask allowed = cpus_of_bench_host(crucible::warden::allowed_cpus(startup));
+    return ::fixy::AffinityLattice::leq(allowed, (*harness_topology()).nohz_full_cpus()) ? Tick::NohzFull
+                                                                                         : Tick::Periodic;
+}
+
 // Opens the status and the schedstat of the calling thread for the readings
-// of the pause check.  The calling thread is the measuring thread, because
-// /proc/thread-self names the thread that opens it.  The files open beneath
-// the proc root of a set of the host roots, which ends with the opens.
+// of the pause check, and reads the tick of its CPUs.  The calling thread is the
+// measuring thread, because /proc/thread-self names the thread that opens it.
+// The files open beneath the proc root of a set of the host roots, which ends
+// with the opens.
 [[nodiscard, gnu::noinline]] inline PauseFiles open_pause_files() noexcept {
     ::foundation::os::RootSet const roots =
         ::fixy::fs::mint_root_set(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, ::fixy::fs::RootPlan{});
     return PauseFiles{.status = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/thread-self/status")),
                       .schedstat = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/thread-self/schedstat")),
                       .stat = open_proc_file(roots.ref(), ::fixy::absolute_path("/proc/stat")),
-                      .cores = read_core_order()};
+                      .cores = read_core_order(),
+                      .tick = tick_of_calling_thread()};
 }
 
 // Reads a file of procfs that the caller holds open again, from its start,
@@ -2395,7 +2455,7 @@ inline void wait_planted_gap(::fixy::Option<PlantedGap> const& gap) noexcept {
 // outside the timed regions.
 [[nodiscard, gnu::noinline]] inline ::fixy::Side<side::ReadingBefore, PauseReading>
 read_pause_before(PauseFiles const& files) noexcept {
-    PauseReading reading{};
+    PauseReading reading{.tick = files.tick};
     read_core_steals(files, reading.steal);
     read_clock_steals(files, 0, reading.clock_steal);
     read_thread_delays(reading.others);
@@ -3834,6 +3894,9 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        "\"spinning_threads\":{},\"parked_threads\":{},\"spin_paused_threads\":{}",
                        pause.steal_ticks, pause.steal_cores, pause.stolen_cores, pause.spin_lost_ns,
                        pause.spinning_threads, pause.parked_threads, pause.spin_paused_threads);
+        ::fixy::report(Sink::Out, ",\"tick\":\"{}\",\"lost_share_ppm\":{}",
+                       pause.tick == Tick::Periodic ? ::fixy::TextView{"periodic"} : ::fixy::TextView{"stopped"},
+                       pause.lost_share_ppm());
         ::fixy::report(Sink::Out,
                        ",\"steal_source\":\"{}\",\"clock_steal_cores\":{},\"clock_stolen_cores\":{},"
                        "\"clock_unknown_cores\":{},\"clock_steal_ns\":{},\"clock_steal_max_ns\":{},\"stolen\":{}",
@@ -3991,7 +4054,7 @@ private:
         ::fixy::report(Sink::Out, "]]");
     }
 
-    // Prints the pause of a run over kPauseBoundNs on a line of its own after
+    // Prints the pause of a run over its bound on a line of its own after
     // the row, to standard output, which each caller of print_text gives (the
     // pause check).  The times are in microseconds.
     void print_pause_() const noexcept {
@@ -4017,8 +4080,11 @@ private:
                            pause.spin_paused_threads, pause.spin_lost_ns / 1000);
         }
         ::fixy::report(Sink::Out,
-                       "  The bounds are {} us in all and {} us for each arrival, so the row is NOT VALID.\n",
-                       kPauseBoundNs / 1000, kWaitBoundNs / 1000);
+                       "  The bounds are {} us in all, on a CPU {} the timer tick, and {} us for each arrival, so the "
+                       "row is NOT VALID.\n",
+                       own_lost_bound_ns(pause.wall_ns, pause.tick) / 1000,
+                       pause.tick == Tick::Periodic ? ::fixy::TextView{"with"} : ::fixy::TextView{"without"},
+                       kWaitBoundNs / 1000);
     }
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF

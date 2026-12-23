@@ -36,6 +36,12 @@ def drained(record: bench_record.RunRecord) -> bench_record.RunRecord:
     return replace(record, reports=tuple({**report, "end_read": "drained"} for report in record.reports))
 
 
+def ticked(record: bench_record.RunRecord, lost_ppm: float, tick: str = "periodic") -> bench_record.RunRecord:
+    """Return the record with the timer tick of its CPUs and the lost share of its loop in each of its reports."""
+    fields: dict[str, float | str] = {"tick": tick, "lost_share_ppm": lost_ppm}
+    return replace(record, reports=tuple({**report, **fields} for report in record.reports))
+
+
 def refusal_cases(expect: testing.Expect) -> None:
     """Hold the refusals: a run that is not valid, and two runs of different kinds."""
     first = record_of("a", 10.0)
@@ -81,6 +87,18 @@ def refusal_cases(expect: testing.Expect) -> None:
     )
     status, lines = bench_compare.compared(drained(first), drained(record_of("b", 9.0)))
     expect(f"a pair whose two runs drain the stores compares: {lines[0]}", status == 0)
+    status, lines = bench_compare.compared(ticked(first, 5400.0), ticked(record_of("b", 9.0), 7400.0))
+    expect(f"a pair whose loops lost 0.54 % and 0.74 % to the tick compares: {lines[0]}", status == 0)
+    status, lines = bench_compare.compared(ticked(first, 5400.0), ticked(record_of("b", 9.0), 7500.0))
+    expect(
+        f"a pair whose lost shares are more than 0.2 points apart is refused with both: {lines[0]}",
+        status == 1 and "lost 0.54 % of the loop of push in A and 0.75 % in B, more than 0.2 points apart" in lines[0],
+    )
+    status, lines = bench_compare.compared(ticked(first, 5400.0), ticked(record_of("b", 9.0), 10.0, "stopped"))
+    expect(
+        f"a pair of a run with the tick and a run with no tick is refused: {lines[0]}",
+        status == 1 and "two states of the timer tick, 'periodic' and 'stopped'" in lines[0],
+    )
 
 
 def change_cases(expect: testing.Expect) -> None:
@@ -243,6 +261,22 @@ def ab_cases(expect: testing.Expect) -> None:
         and status == 1
         and "push (0 of 2 clean pairs)" in lines[0]
         and "counts for no report: the samples of the runs ended with two end reads" in said[0],
+    )
+    order.clear()
+    said.clear()
+
+    def run_ticked(label: str) -> bench_record.RunRecord:
+        """Give a record of a planted run with the tick: the loop of the B of the first pair lost 1 % more."""
+        record = run_one(label)
+        return ticked(record, 15000.0 if len(order) == 2 else 5000.0)
+
+    result = bench_compare.ab_runs(run_ticked, 2, said.append)
+    expect(
+        f"an A/B does not count a pair whose loops lost shares more than 0.2 points apart, and runs one more: {said}",
+        len(result.pairs) == 3
+        and len(result.clean_pairs("push")) == 2
+        and len(said) == 1
+        and "does not count for a report: the measuring thread lost 0.50 % of the loop of push in A" in said[0],
     )
 
 

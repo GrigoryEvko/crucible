@@ -1952,9 +1952,9 @@ void test_spin_bound_follows_the_share_of_the_claim() {
     using bench::side::ReadingAfter;
     using bench::side::ReadingBefore;
     using bench::ThreadRunState;
-    CHECK(bench::spin_bound_ns(0) == bench::kPauseBoundNs);
-    CHECK(bench::spin_bound_ns(100000000) == bench::kPauseBoundNs);
-    CHECK(bench::spin_bound_ns(2000000000) == 2000000u);
+    CHECK(bench::spin_bound_ns(0, bench::Tick::NohzFull) == bench::kPauseBoundNs);
+    CHECK(bench::spin_bound_ns(100000000, bench::Tick::NohzFull) == bench::kPauseBoundNs);
+    CHECK(bench::spin_bound_ns(2000000000, bench::Tick::NohzFull) == 2000000u);
     constexpr std::uint64_t kLongNs = 5000000000;
     const bench::PauseReading quiet = with_threads({.voluntary_switches = bench::VoluntarySwitches{4}});
     const bench::PauseReading start =
@@ -1972,6 +1972,42 @@ void test_spin_bound_follows_the_share_of_the_claim() {
     CHECK(admitted.spin_lost_ns == 3000000u && admitted.spin_paused_threads == 0u && !admitted.is_over_bound());
     const bench::Pause dropped = lost_of(6000000);
     CHECK(dropped.spin_lost_ns == 6000000u && dropped.spin_paused_threads == 1u && dropped.is_over_bound());
+}
+
+// On a CPU with the timer tick, a thread can lose 1 % of its window.  In a loop
+// of 400 ms the measuring thread and a spinning thread can each lose 2.4 ms, the
+// 6 us of each tick, and a loss of 4.1 ms of either one refuses the run.  With no
+// tick, a loss of 2.4 ms refuses it too.  A short window keeps the bound of 1 ms.
+void test_lost_bound_follows_the_tick() {
+    using bench::Tick;
+    using bench::side::ReadingAfter;
+    using bench::side::ReadingBefore;
+    using bench::ThreadRunState;
+    CHECK(bench::own_lost_bound_ns(400000000, Tick::NohzFull) == bench::kPauseBoundNs);
+    CHECK(bench::own_lost_bound_ns(400000000, Tick::Periodic) == 4000000u);
+    CHECK(bench::own_lost_bound_ns(50000000, Tick::Periodic) == bench::kPauseBoundNs);
+    CHECK(bench::spin_bound_ns(400000000, Tick::Periodic) == 4000000u);
+    constexpr std::uint64_t kLoopNs = 400000000;
+    const auto lost_of = [](Tick tick, std::uint64_t own_ns, std::uint64_t other_ns) noexcept {
+        const bench::PauseReading quiet =
+            with_threads({.tick = tick, .voluntary_switches = bench::VoluntarySwitches{4}});
+        const bench::PauseReading end = with_threads(
+            {.wall_ns = kLoopNs, .cpu_ns = kLoopNs - own_ns, .voluntary_switches = bench::VoluntarySwitches{4}});
+        return planted_pause(
+            ::fixy::side_as<ReadingBefore>(with_other_delay(
+                quiet, {.tid = kOtherTid, .state = ThreadRunState::Running, .cpu_ns = 1000, .wall_ns = 1000})),
+            ::fixy::side_as<ReadingAfter>(with_other_delay(end, {.tid = kOtherTid,
+                                                                 .state = ThreadRunState::Running,
+                                                                 .cpu_ns = 1000 + kLoopNs - other_ns,
+                                                                 .wall_ns = 1000 + kLoopNs})));
+    };
+    const bench::Pause ticked = lost_of(Tick::Periodic, 2400000, 2400000);
+    CHECK(ticked.tick == Tick::Periodic && ticked.lost_share_ppm() == 6000u && !ticked.is_over_bound());
+    CHECK(lost_of(Tick::Periodic, 4100000, 0).is_over_bound());
+    const bench::Pause spun = lost_of(Tick::Periodic, 0, 4100000);
+    CHECK(spun.spin_paused_threads == 1u && spun.is_over_bound());
+    CHECK(lost_of(Tick::NohzFull, 2400000, 0).is_over_bound());
+    CHECK(lost_of(Tick::NohzFull, 0, 2400000).is_over_bound());
 }
 
 // A plant replaces the count of voluntary switches of a reading and keeps
@@ -2529,6 +2565,7 @@ int main() {
     test_pause_between_counts_steal();
     test_pause_between_counts_spinning_threads();
     test_spin_bound_follows_the_share_of_the_claim();
+    test_lost_bound_follows_the_tick();
     test_planted_switches_replace_only_the_count();
     test_planted_pause_is_caught();
     test_planted_sleep_is_judged_by_run_delay();

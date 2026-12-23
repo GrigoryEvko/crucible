@@ -77,6 +77,14 @@ Report
     its row of a call that stores reads fast.  A compare takes two runs with
     two texts as two kinds of run.
 
+    The field tick is an optional text: "periodic" when the CPUs of the
+    measuring thread take the timer tick, and "stopped" when nohz_full
+    stopped it.  The tick takes time from each loop, so the bound of the lost
+    time follows it (own_lost_bound_ns() of bench/bench_harness.h).
+    lost_share_ppm is the share of the loop that the measuring thread lost, in
+    parts of a million.  A compare takes two runs with two ticks as two kinds
+    of run, and it refuses two shares that are too far apart.
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
@@ -117,6 +125,7 @@ OPTIONAL_NUMBERS = (
     "clock_steal_max_ns",
     "stolen",
     "steal_unknown_windows",
+    "lost_share_ppm",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -127,6 +136,12 @@ END_READ = "end_read"
 # windows ("spin", "park" or "none"), each empty when the report does not give it (the report).
 STEAL_SOURCE = "steal_source"
 WINDOW_RULE = "window_rule"
+# The optional text field of the timer tick of the CPUs of the measuring thread, TICK_PERIODIC or "stopped", and empty
+# when the report does not give it (the report).
+TICK = "tick"
+TICK_PERIODIC = "periodic"
+# The text fields of a report, each optional (the report).
+OPTIONAL_TEXTS = (HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE, END_READ, TICK)
 
 
 class BenchError(ValueError):
@@ -137,7 +152,8 @@ class BenchError(ValueError):
 class Report:
     """One report of a bench: its name, its samples, its percentiles, its variation, its wall time, its drift, its
     pause, the spread of its windows, the steal of the cores of its claim, the kinds of its other threads, the
-    judgment of each of its windows, the host profile of its run and the end read of its samples."""
+    judgment of each of its windows, the host profile of its run, the end read of its samples and the timer tick of its
+    CPUs."""
 
     name: str
     n: float
@@ -174,12 +190,14 @@ class Report:
     clock_steal_max_ns: float = 0.0
     stolen: float = 0.0
     steal_unknown_windows: float = 0.0
+    lost_share_ppm: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""
     steal_source: str = ""
     window_rule: str = ""
     end_read: str = ""
+    tick: str = ""
 
     @property
     def is_paused(self) -> bool:
@@ -215,14 +233,14 @@ def report_of(value: object) -> Report:
 
     Raises:
         BenchError: If the object has no name, a field of NUMBERS or a given field of OPTIONAL_NUMBERS is no number, or
-            a given field of the texts HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE and END_READ is no text
+            a given field of OPTIONAL_TEXTS is no text
     """
     if not isinstance(value, dict) or not isinstance(value.get("name"), str):
         raise BenchError(f"a report of the JSON tail has no name: {str(value)[:200]}")
     numbers = [number_of(value, field) for field in NUMBERS]
     optional = [number_of(value, field) if field in value else 0.0 for field in OPTIONAL_NUMBERS]
     texts = {}
-    for field in (HOST_PROFILE, STEAL_SOURCE, WINDOW_RULE, END_READ):
+    for field in OPTIONAL_TEXTS:
         text = value.get(field, "")
         if not isinstance(text, str):
             raise BenchError(f"the field {field} of the report {value['name']!r} is no text")
@@ -235,6 +253,7 @@ def report_of(value: object) -> Report:
         steal_source=texts[STEAL_SOURCE],
         window_rule=texts[WINDOW_RULE],
         end_read=texts[END_READ],
+        tick=texts[TICK],
     )
 
 
