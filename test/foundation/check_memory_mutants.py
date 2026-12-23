@@ -1,6 +1,6 @@
 """Plant one defect at a time in a copy of the memory forms, and check that the harness or the fence check refuses it.
 
-usage: check_memory_mutants.py BUILD_DIR SOURCE_ROOT
+usage: check_memory_mutants.py BUILD_DIR SOURCE_ROOT GROUP
 
 Claim
     The differential harness (test/foundation/memory_harness.h) and the check
@@ -12,14 +12,21 @@ Claim
     must pass each phase.  A weaker harness then fails this test.  A new arm of
     a form adds its row in the same change.
 
+Group
+    One test runs the rows of one group, so each test stays below the limit of
+    the cost of a test.  The group reads has the rows whose check is in
+    READ_CHECKS, the phases of the functions that only read.  The group writes
+    has each other row.  The two groups have no row in common, and together
+    they have each row.
+
 Copy
     The text of a row must stand in the header one time, so a row that no
     longer names its arm fails the test.  The copy of each row lives in a
-    directory of its own below SCRATCH of the build directory, which stands
-    before the include directory of the tree on the command line.  A run
-    removes SCRATCH before its first row and after its last one, so no copy
-    outlives a run and no run reads the copy of another.  No file of the tree
-    changes.
+    directory of its own below the directory of its group in SCRATCH of the
+    build directory, which stands before the include directory of the tree on
+    the command line.  A run removes the directory of its group before its
+    first row and after its last one, so no copy outlives a run and no run
+    reads the copy of another.  No file of the tree changes.
 
 Compile
     A row of a phase compiles test/foundation/test_os_memory.cpp at its level
@@ -59,6 +66,8 @@ Kinds of defect
         at x86-64-v4
       * A load past the range that keeps the result: the compare of 8 to 16
         bytes
+      * A unit that a compare drops: the compare of five to eight units and the
+        long compare
       * A later difference that wins over the first one: the compare of two
         units
       * A store past the caches with no fence after it: the stream arm, the
@@ -67,7 +76,7 @@ Kinds of defect
     them:
       * A defect of another arm.  No row names the copies of at most two chunks
         and of four to eight chunks, the fills with no mask up to eight
-        chunks, and the compares of less than 8 bytes and of more than two
+        chunks, and the compares of less than 8 bytes and of three or four
         units.  The harness runs each of them
       * A defect of the arms of x86-64-v2 only, or of aarch64
       * A defect that keeps each byte, such as a wrong stream threshold or a
@@ -107,8 +116,11 @@ PROGRAM = "test/foundation/test_os_memory.cpp"
 FENCES = "test/shape/store_fences.cpp"
 # The check of the store fence, beside the phases of the harness.
 FENCE_CHECK = "store-fence"
+# The groups of the rows, and the checks of the rows of the group reads (the group).
+READS, WRITES = "reads", "writes"
+READ_CHECKS = ("compare", "places")
 WORKERS = 8
-# The directory of the copies in the build directory (the copy).
+# The directory of the copies of the groups in the build directory (the copy).
 SCRATCH = "test/foundation/memory-mutants"
 # The start of each report of the harness, and the phase that puts ranges beside a page with no access (the refusal).
 HARNESS_REPORT = "the memory harness at chunks of "
@@ -193,6 +205,20 @@ MUTANTS = (
         "x86-64-v4",
         "static_cast<unsigned>(size & 0xFFU));",
         "static_cast<unsigned>((size + 1) & 0xFFU));",
+    ),
+    Mutant(
+        "the compare of five to eight units drops its fourth unit",
+        "compare",
+        "x86-64-v3",
+        "    for (std::size_t at = 0; at < 4 * Width; at += Width) {\n",
+        "    for (std::size_t at = 0; at < 3 * Width; at += Width) {\n",
+    ),
+    Mutant(
+        "the compare of a long range takes two last units when more are left",
+        "places",
+        "x86-64-v3",
+        "    if (rest > 2 * width) [[likely]] {\n",
+        "    if (rest > 3 * width) [[likely]] {\n",
     ),
     Mutant(
         "the stream loop drops the first store of its block",
@@ -431,29 +457,31 @@ def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
     ]
 
 
-def rows_of(header: str) -> tuple[list[Row], list[str]]:
-    """Return the rows of the mutants and of the control at each of their levels, and each text that does not stand in
-    the header one time (the copy)."""
+def rows_of(header: str, group: str) -> tuple[list[Row], list[str]]:
+    """Return the rows of the mutants of a group and of the control at each of their levels, and each text that does not
+    stand in the header one time (the group, the copy)."""
+    mutants = [mutant for mutant in MUTANTS if (mutant.check in READ_CHECKS) == (group == READS)]
     problems = [
         f"{mutant.name}: its text stands in {HEADER} {header.count(mutant.text)} times, and not one time"
-        for mutant in MUTANTS
+        for mutant in mutants
         if header.count(mutant.text) != 1
     ]
     rows = [
         Row(mutant.name, mutant.level, (mutant.check,), header.replace(mutant.text, mutant.planted), False)
-        for mutant in MUTANTS
+        for mutant in mutants
     ]
-    for level in dict.fromkeys(mutant.level for mutant in MUTANTS):
-        checks = tuple(dict.fromkeys(mutant.check for mutant in MUTANTS if mutant.level == level))
+    for level in dict.fromkeys(mutant.level for mutant in mutants):
+        checks = tuple(dict.fromkeys(mutant.check for mutant in mutants if mutant.level == level))
         rows.append(Row(f"the control at {level}", level, checks, header, True))
     return rows, problems
 
 
 def main(arguments: Sequence[str]) -> int:
-    """Check each mutant and the control at each level, and print the verdict."""
+    """Check each mutant of a group and the control at each level, and print the verdict."""
     parser = argparse.ArgumentParser(prog="check_memory_mutants.py")
     parser.add_argument("build", type=Path)
     parser.add_argument("root", type=Path)
+    parser.add_argument("group", choices=(READS, WRITES))
     try:
         options = parser.parse_args(arguments)
     except SystemExit:
@@ -463,10 +491,10 @@ def main(arguments: Sequence[str]) -> int:
     sys.path.insert(0, str(root / "test" / "shape"))
     from assay.core import x86level
 
-    rows, problems = rows_of((root / "include" / HEADER).read_text(encoding="utf-8"))
+    rows, problems = rows_of((root / "include" / HEADER).read_text(encoding="utf-8"), options.group)
     host = x86level.host_level(build)
     kept = [row for row in rows if LEVEL_NUMBERS[row.level] <= host]
-    scratch = build / SCRATCH
+    scratch = build / SCRATCH / options.group
     shutil.rmtree(scratch, ignore_errors=True)
     try:
         if not problems:

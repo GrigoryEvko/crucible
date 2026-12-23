@@ -76,12 +76,14 @@ namespace memory_harness {
 
 namespace forms = ::foundation::os::detail;
 
-// The phases of the harness.
+// The phases of the harness.  The phase places runs the compares at each distance of
+// the two ranges in a line.
 enum class MemoryPhase : std::uint8_t {
     copy,
     move,
     fill,
     compare,
+    places,
     fence,
     doors,
 };
@@ -126,6 +128,18 @@ inline constexpr std::size_t kNoStream = ~std::size_t{0};
 // them one byte below.
 inline constexpr ::foundation::core::FixedArray<std::size_t, 6> kLongOffsets{0, 1, 15, 31, 32, 63};
 inline constexpr ::foundation::core::FixedArray<std::size_t, 5> kPageDistances{0, 128, 256, 512, 3000};
+
+// The sizes of a compare that run at each distance of the two ranges in a line,
+// and the places of the left range: some long sizes with another rest each, and the
+// longest one.
+inline constexpr ::foundation::core::FixedArray<std::size_t, 8> kEachPlaceSizes{1023, 1024, 1025, 1088,
+                                                                                1343, 1344, 2048, kLongest};
+inline constexpr ::foundation::core::FixedArray<std::size_t, 4> kEachPlaceOffsets{0, 1, 20, 63};
+// The distance of two positions of a difference, which has no factor in common with a
+// line, and the bytes at the end whose positions all hold one: four units of 32 bytes
+// and the two bytes before them.
+inline constexpr std::size_t kPlaceStep = 61;
+inline constexpr std::size_t kRestBytes = 130;
 
 // The sizes that run at each distance in the page: on both sides of a page,
 // where the ways of a copy change, one with a rest, and two pages.
@@ -657,7 +671,8 @@ struct ComparePair final {
 
 template <class Forms>
 void expect_order(ComparePair const& pair, int expected, std::size_t at) noexcept {
-    if (Forms::compare(Runs{.target = pair.left, .source = pair.right}, pair.size) != expected) {
+    Runs const runs{.target = pair.left, .source = pair.right};
+    if (Forms::compare(runs, pair.size) != expected) {
         refuse("compare", pair.size, pair.left_offset, pair.right_offset, at);
     }
 }
@@ -725,7 +740,8 @@ template <class Forms, class Body>
 
 // Checks each position of a range of at most 64 bytes at some of the pairs,
 // and else the positions at the two ends, beside the edge of a unit and in
-// the middle.
+// the middle, and one that the two offsets give.  The pairs of a short size have
+// more places than the size has bytes, so together they check each position.
 template <class Forms>
 [[nodiscard]] std::uint64_t check_pair(Blocks const& blocks, std::size_t size, std::size_t left_offset,
                                        std::size_t right_offset) noexcept {
@@ -737,8 +753,9 @@ template <class Forms>
             }
             checks += pair.size;
         } else if (pair.size > 0) {
-            ::foundation::core::FixedArray<std::size_t, 8> const positions{
-                0, 1, 31, 32, pair.size / 3, pair.size / 2, pair.size < 2 ? 0 : pair.size - 2, pair.size - 1};
+            std::size_t const drawn = (pair.left_offset * kAlignments + pair.right_offset) % pair.size;
+            ::foundation::core::FixedArray<std::size_t, 9> const positions{
+                0, 1, 31, 32, pair.size / 3, pair.size / 2, pair.size < 2 ? 0 : pair.size - 2, pair.size - 1, drawn};
             for (std::size_t const at : positions) {
                 if (at >= pair.size) continue;
                 check_difference<Forms>(pair, at);
@@ -773,12 +790,38 @@ template <class Forms>
     return checks;
 }
 
+// The compares at each distance of the two ranges in a line.  A byte differs at each
+// kPlaceStep-th position and at each of the last kRestBytes positions.  So each line
+// of a turn holds a difference at some distance, and each unit that takes the rest of
+// a range holds one at each distance.
+template <class Forms>
+[[nodiscard]] std::uint64_t run_places(Blocks const& blocks) noexcept {
+    std::uint64_t checks = 0;
+    auto const check_places = [&checks](ComparePair const& pair) noexcept {
+        ++checks;
+        for (std::size_t at = 0; at < pair.size; at += at + kRestBytes < pair.size ? kPlaceStep : std::size_t{1}) {
+            check_difference<Forms>(pair, at);
+            ++checks;
+        }
+    };
+    for (std::size_t const size : kEachPlaceSizes) {
+        for (std::size_t const left_offset : kEachPlaceOffsets) {
+            for (std::size_t distance = 0; distance < kAlignments; ++distance) {
+                with_equal_pair<Forms>(blocks, size, kGuard + left_offset, kGuard + left_offset + distance,
+                                       check_places);
+            }
+        }
+    }
+    return checks;
+}
+
 // The fence phase.
 
 // The bytes with access between two pages with no access.
 struct FencedBytes final {
     unsigned char* first = nullptr;
     unsigned char* end = nullptr;
+    std::size_t held = 0;
 };
 
 // Two ranges of the size, each at the start or at the end of the bytes
@@ -826,7 +869,8 @@ void with_fenced_bytes(Body&& body) noexcept {
     os::GuardedRegion low = os::map_guarded_region_at(address, usable).expect("the fence maps its bytes");
     os::GuardedRegion const high = os::map_guarded_region_at(next, usable).expect("the fence maps its end");
     unsigned char* const first = __builtin_bit_cast(unsigned char*, low.data_mut());
-    body(FencedBytes{.first = first, .end = first + low.usable_bytes()});
+    std::size_t const held = low.usable_bytes();
+    body(FencedBytes{.first = first, .end = first + held, .held = held});
 }
 
 // Writes the byte of the pattern into each byte between the two pages.
@@ -836,6 +880,30 @@ void write_pattern(FencedBytes const& source) noexcept {
         *at = pattern_at(position);
         ++position;
     }
+}
+
+// Compares two equal ranges.  One starts after a page with no access or ends
+// before one, and the other one starts at each place in a line.
+template <class Forms>
+[[nodiscard]] std::uint64_t check_compare_fences(FencedBytes const& target, FencedBytes const& source) noexcept {
+    std::uint64_t checks = 0;
+    Forms::fill(target.first, kGuardByte, target.held);
+    Forms::fill(source.first, kGuardByte, source.held);
+    ::foundation::core::FixedArray<bool, 2> const sides{false, true};
+    for (std::size_t const size : kEachPlaceSizes) {
+        for (bool const is_at_end : sides) {
+            std::size_t const fenced = is_at_end ? target.held - size : 0;
+            for (std::size_t place = 0; place < kAlignments; ++place) {
+                Runs const first{.target = target.first + fenced, .source = source.first + place};
+                Runs const second{.target = target.first + place, .source = source.first + fenced};
+                if (Forms::compare(first, size) != 0 || Forms::compare(second, size) != 0) {
+                    refuse("compare beside a page with no access", size, fenced, place, 0);
+                }
+                checks += 2;
+            }
+        }
+    }
+    return checks;
 }
 
 template <class Forms>
@@ -848,6 +916,7 @@ template <class Forms>
                 check_fences<Forms>(target, source, size);
                 ++checks;
             }
+            checks += check_compare_fences<Forms>(target, source);
         });
     });
     return checks;
@@ -1119,6 +1188,7 @@ template <class Body>
                  + check_ahead_overlaps(blocks_of_program());
         case MemoryPhase::move:
         case MemoryPhase::compare:
+        case MemoryPhase::places:
         default:
             ::foundation::core::fatal("the forms of two ranges apart have the phases copy, fill, fence and doors");
     }
@@ -1139,6 +1209,8 @@ template <class Forms>
             return run_fills<Forms>(blocks, bounds);
         case MemoryPhase::compare:
             return run_compares<Forms>(blocks, bounds);
+        case MemoryPhase::places:
+            return run_places<Forms>(blocks);
         case MemoryPhase::fence:
             return run_fences<Forms>();
         case MemoryPhase::doors:
@@ -1198,10 +1270,11 @@ void check_drawn_call(DrawnCall const& call) noexcept {
                                        if (pair.size > 0) check_difference<Forms>(pair, call.position % pair.size);
                                    });
             break;
+        case MemoryPhase::places:
         case MemoryPhase::fence:
         case MemoryPhase::doors:
         default:
-            ::foundation::core::fatal("the memory harness draws no call of the phase fence or doors");
+            ::foundation::core::fatal("the memory harness draws no call of the phase places, fence or doors");
     }
 }
 

@@ -6670,12 +6670,14 @@ else()
   set(_memory_levels level)
 endif()
 foreach(_level IN LISTS _memory_levels)
-  crucible_memory_phases(test_os_memory_${_level} level test_os_memory_${_level} copy move fill compare fence doors)
+  crucible_memory_phases(test_os_memory_${_level} level test_os_memory_${_level}
+                         copy move fill compare places fence doors)
   crucible_memory_phases(test_os_memory_${_level} apart test_os_memory_${_level}_apart copy fill fence doors)
 endforeach()
 crucible_memory_program(test_os_memory_symbols)
-crucible_memory_phases(test_os_memory_symbols symbols test_os_memory_symbols copy move fill compare fence doors)
-crucible_memory_phases(test_os_memory_symbols entries test_os_memory_entries copy move fill compare fence)
+crucible_memory_phases(test_os_memory_symbols symbols test_os_memory_symbols
+                       copy move fill compare places fence doors)
+crucible_memory_phases(test_os_memory_symbols entries test_os_memory_entries copy move fill compare places fence)
 
 # The refusals of the typed entries (foundation/core/MemoryRuns.h): an element
 # that an entry does not take, a relation that its stores do not hold for, and
@@ -6729,15 +6731,19 @@ foundation_neg_compile_test(neg_memory_batch_moved_out
   "use of deleted function .foundation::os::StreamBatch::StreamBatch\\(const foundation::os::StreamBatch&\\)."
   "the end of the batch fences its stores in the scope of the batch")
 
-# The power of the harness and of the check of the store fence.  The test
+# The power of the harness and of the check of the store fence.  Each test
 # plants one defect at a time in a copy of MemoryForms.h, and one of the two
-# must refuse each copy (test/foundation/check_memory_mutants.py).  It
-# compiles its programs with no sanitizer, so one build runs it.  It uses at
-# most eight processes at a time.
+# must refuse each copy (test/foundation/check_memory_mutants.py).  One test
+# has the defects of the functions that only read, and the other one has those
+# of the functions that write.  They compile their programs with no sanitizer,
+# so one build runs them.  Each test uses at most eight processes at a time.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  crucible_script_test(NAME memory_form_mutants
-    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_memory_mutants.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
-  set_tests_properties(memory_form_mutants PROPERTIES PROCESSORS 8)
+  foreach(_group IN ITEMS reads writes)
+    crucible_script_test(NAME memory_form_mutants_${_group}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_memory_mutants.py
+              ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR} ${_group})
+    set_tests_properties(memory_form_mutants_${_group} PROPERTIES PROCESSORS 8)
+  endforeach()
 endif()
 
 # A copy before the start step memory_facts and the same copy after it, which

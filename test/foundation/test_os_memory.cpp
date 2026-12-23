@@ -5,7 +5,8 @@
 //
 //   test_os_memory_LEVEL PHASE FORMS SCOPE
 //
-//   PHASE   copy, move, fill, compare, fence or doors
+//   PHASE   copy, move, fill, compare, places, fence or doors.  places runs the
+//           compares at each distance of the two ranges in a line
 //   FORMS   level, the forms of the level of the program.  apart, its copies
 //           of two ranges apart, its fills past the caches and its forms of a
 //           constant count, with the phases copy, fill, fence and doors.
@@ -51,10 +52,11 @@ struct NamedValue final {
     Value value{};
 };
 
-constexpr ::foundation::core::FixedArray<NamedValue<MemoryPhase>, 6> kPhases{
-    NamedValue<MemoryPhase>{"copy", MemoryPhase::copy},   NamedValue<MemoryPhase>{"move", MemoryPhase::move},
-    NamedValue<MemoryPhase>{"fill", MemoryPhase::fill},   NamedValue<MemoryPhase>{"compare", MemoryPhase::compare},
-    NamedValue<MemoryPhase>{"fence", MemoryPhase::fence}, NamedValue<MemoryPhase>{"doors", MemoryPhase::doors}};
+constexpr ::foundation::core::FixedArray<NamedValue<MemoryPhase>, 7> kPhases{
+    NamedValue<MemoryPhase>{"copy", MemoryPhase::copy},     NamedValue<MemoryPhase>{"move", MemoryPhase::move},
+    NamedValue<MemoryPhase>{"fill", MemoryPhase::fill},     NamedValue<MemoryPhase>{"compare", MemoryPhase::compare},
+    NamedValue<MemoryPhase>{"places", MemoryPhase::places}, NamedValue<MemoryPhase>{"fence", MemoryPhase::fence},
+    NamedValue<MemoryPhase>{"doors", MemoryPhase::doors}};
 constexpr ::foundation::core::FixedArray<NamedValue<FormsUnderTest>, 4> kForms{
     NamedValue<FormsUnderTest>{"level", FormsUnderTest::level},
     NamedValue<FormsUnderTest>{"apart", FormsUnderTest::apart},
