@@ -11,7 +11,8 @@
 //       forward changed the state of the default generator of the CPU, and an
 //       op that can draw then gives RANDOM.
 //       pinned is the pinned Python state of the bound module that a replay
-//       skips, the tuple (dicts, globals, types, functions, cells, objects).
+//       skips, the tuple (dicts, globals, types, functions, cells, objects,
+//       sets).
 //       With the outcome DONE, the module watches each dict of the tuple
 //       dicts, each dict of the pairs (dict, frozenset of names) of the tuple
 //       globals for the names of its set, each type of the tuple types, and
@@ -19,8 +20,9 @@
 //       references of cells and objects, which no watcher of CPython sees.
 //       cells is a flat tuple of a closure cell and its content for each
 //       cell, and objects is a flat tuple of an object, its class and its
-//       __dict__ for each object.  A prepare whose references do not hold
-//       any more gives STALE and builds no plan.
+//       __dict__ for each object.  A replay compares the count of each set of
+//       sets too.  A prepare whose references do not hold any more gives STALE
+//       and builds no plan.
 //       The second item is the name of the refused op of the outcomes
 //       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE,
 //       and the third one is the index of this op in the region.  The last item
@@ -234,8 +236,11 @@ enum class PinnedPart : uint8_t {
     cells,
     // A flat tuple of an object, its class and its __dict__ for each object.
     objects,
+    // The sets whose counts hold, such as the names of the kernels that Python
+    // registered with the dispatcher.
+    sets,
 };
-inline constexpr std::ptrdiff_t kPinnedParts = 6;
+inline constexpr std::ptrdiff_t kPinnedParts = 7;
 inline constexpr std::ptrdiff_t kCellItems = 2;
 inline constexpr std::ptrdiff_t kObjectItems = 3;
 
@@ -331,10 +336,16 @@ struct PinnedObject {
     PyObject* dict = nullptr;
 };
 
+// A set with the count that it had at the prepare.
+struct PinnedSet {
+    PyObject* set = nullptr;
+    std::ptrdiff_t count = 0;
+};
+
 // The pinned state of a plan: the tuple of its prepare (PinnedPart), or null,
-// and the references that each replay compares (holds_references), in two
+// and the references that each replay compares (holds_references), in three
 // arrays.  The tuple is a strong reference, and the arrays borrow the objects
-// that it holds.  So the three leave together (release_watch).  The arrays are
+// that it holds.  So the four leave together (release_watch).  The arrays are
 // no HeapArray, because its heap door would link a second copy of the allocator
 // into this library, and the copy that starts the process-wide root registers
 // its own code as the fork hooks of the process, which is the work of the two
@@ -343,6 +354,7 @@ struct PinnedState {
     PyObject* tuple = nullptr;
     std::vector<PinnedCell> cells{};
     std::vector<PinnedObject> objects{};
+    std::vector<PinnedSet> sets{};
 };
 
 // The state of the module: the id of its dict watcher, of its type watcher
@@ -423,7 +435,8 @@ static void for_each_item(PyObject* tuple, Body&& body) {
 [[nodiscard]] static PinnedState pinned_state_of(PyObject* tuple) {
     PyObject* const cells = part_of(tuple, PinnedPart::cells);
     PyObject* const objects = part_of(tuple, PinnedPart::objects);
-    PinnedState pinned{.tuple = tuple, .cells = {}, .objects = {}};
+    PyObject* const sets = part_of(tuple, PinnedPart::sets);
+    PinnedState pinned{.tuple = tuple, .cells = {}, .objects = {}, .sets = {}};
     for_each_entry(PyTuple_GET_SIZE(cells), kCellItems, [&pinned, cells](std::ptrdiff_t place) {
         pinned.cells.push_back(PinnedCell{.cell = item_of(cells, place), .content = item_of(cells, place + 1)});
     });
@@ -432,16 +445,21 @@ static void for_each_item(PyObject* tuple, Body&& body) {
                                               .cls = item_of(objects, place + 1),
                                               .dict = item_of(objects, place + 2)});
     });
+    for_each_entry(PyTuple_GET_SIZE(sets), 1, [&pinned, sets](std::ptrdiff_t place) {
+        pinned.sets.push_back(PinnedSet{.set = item_of(sets, place), .count = PySet_Size(item_of(sets, place))});
+    });
     return pinned;
 }
 
-// True when each closure cell of the pinned state still holds its content, and
-// each object still has its class and its __dict__.  The read of a __dict__
-// makes none, because the pinned state holds the dict that the object already
-// has.  Each replay asks this, so it reads the arrays and no tuple.  Linear in
-// the cells and the objects, one load and one compare for each reference.
+// True when each closure cell of the pinned state still holds its content,
+// each object still has its class and its __dict__, and each set its count.  The
+// read of a __dict__ makes none, because the pinned state holds the dict that
+// the object already has.  Each replay asks this, so it reads the arrays and no
+// tuple.  Linear in the cells, the objects and the sets, one load and one
+// compare for each reference and for each count.
 [[nodiscard]] static bool holds_references(PinnedState const& pinned) {
     return holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_GET(held.cell) == held.content; })
+        && holds_every(pinned.sets, [](PinnedSet const& held) { return PySet_GET_SIZE(held.set) == held.count; })
         && holds_every(pinned.objects, [](PinnedObject const& held) {
                PyObject* const* const dict = _PyObject_GetDictPtr(held.object);
                return &Py_TYPE(held.object)->ob_base.ob_base == held.cls && dict != nullptr && *dict == held.dict;
@@ -668,11 +686,14 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
     return false;
 }
 
-// True when the first item of each entry of the cells is a closure cell.  Else
-// false with a TypeError.  Linear in the cells.
-[[nodiscard]] static bool holds_cells(PinnedState const& pinned) {
-    if (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })) return true;
-    PyErr_SetString(PyExc_TypeError, "an item of the cells has the wrong type");
+// True when the first item of each entry of the cells is a closure cell, and
+// each item of the sets is a set, whose count is not negative (PySet_Size).
+// Else false with a TypeError.  Linear in the cells and the sets.
+[[nodiscard]] static bool holds_cells_and_sets(PinnedState const& pinned) {
+    if (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })
+        && holds_every(pinned.sets, [](PinnedSet const& held) { return held.count >= 0; }))
+        return true;
+    PyErr_SetString(PyExc_TypeError, "an item of the cells or of the sets has the wrong type");
     return false;
 }
 
@@ -681,7 +702,7 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 // false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
     if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts) {
-        PyErr_SetString(PyExc_TypeError, "the pinned state of a prepare is a tuple of six tuples");
+        PyErr_SetString(PyExc_TypeError, "the pinned state of a prepare is a tuple of seven tuples");
         return false;
     }
     return is_dict_tuple(part_of(item, PinnedPart::dicts))
@@ -692,7 +713,8 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
                part_of(item, PinnedPart::functions), [](PyObject* function) { return PyFunction_Check(function) != 0; },
                "functions")
         && is_flat_tuple(part_of(item, PinnedPart::cells), kCellItems, "cells")
-        && is_flat_tuple(part_of(item, PinnedPart::objects), kObjectItems, "objects");
+        && is_flat_tuple(part_of(item, PinnedPart::objects), kObjectItems, "objects")
+        && is_flat_tuple(part_of(item, PinnedPart::sets), 1, "sets");
 }
 
 // True for a tensor whose class is a subclass of torch.Tensor other than
@@ -722,7 +744,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle) || !is_pinned_state(args[1])) return nullptr;
     PinnedState pinned = pinned_state_of(args[1]);
-    if (!holds_cells(pinned)) return nullptr;
+    if (!holds_cells_and_sets(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
     if (!read_tensors(args[2], bound) || !read_tensors(args[3], call)) return nullptr;

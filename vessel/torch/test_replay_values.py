@@ -677,7 +677,14 @@ def with_other_bytes(tensor: torch.Tensor) -> torch.Tensor:
 
 
 def judge_case(case: Case) -> list[str]:
-    """Warm the forward of a case, call it on another input, and return one line for each problem."""
+    """Warm the forward of a case, call it on another input, and return one line for each problem.
+
+    The first use of a mode or of vmap registers kernels in Python, which ends each plan.  So each case uses its mode one
+    time before the session.
+    """
+    with case.around():
+        torch.relu(torch.ones(2))
+    torch.vmap(torch.neg)(torch.ones(2, 2))
     torch.manual_seed(SEED)
     model = Net(case.compute).eval()
     warm, live = (inputs if isinstance(inputs, tuple) else (inputs,) for inputs in case.make_inputs(case.shape))

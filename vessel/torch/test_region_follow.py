@@ -91,6 +91,13 @@ program that ran it.
     known tensor  a call whose argument is a buffer of the module, a tensor of
                   a global or a tensor of an attribute runs eagerly, because
                   the forward can compare the two by "is"
+    setting       a kernel reads the count of the threads, the choice of the
+                  attention kernel and the flush of denormals when it runs.  So
+                  a replay after a change gives the bits of the eager forward
+    replaced code a call after the program replaced a function of
+                  torch.nn.functional or a method of torch.Tensor, or
+                  registered a kernel at a key above the one of the CPU, does
+                  not replay
     gap           a constant of the standard library that the program replaces,
                   such as math.pi, is a known gap of the pins.  A follow sees
                   the change within every calls and logs an error that calls it
@@ -552,6 +559,52 @@ def known_tensor_case(read: str, given: str) -> tuple[str, tuple[str, ...]]:
         "each call with the known tensor gives the eager result: True",
         "a call with another tensor gives its own result: True")
 
+
+# A change in torch between two calls.  A kernel reads a setting such as the
+# count of the threads when it runs, so a replay gives the bits of the setting.
+# A program can also replace a function of torch or register a kernel, and then
+# no plan of before stands.  The script gives {body} and {change}.  The twin is
+# the eager forward, and its bits must move, or the case proves nothing.
+# {replays} is the count of the replays of eight calls after the change.
+TORCH_CHANGE = PRELUDE + """
+import copy
+
+class Net(Linear):
+    def forward(self, x):
+{body}
+
+model = Net().eval()
+twin = copy.deepcopy(model)
+inputs = torch.randn({shape})
+with CrucibleNative() as ctx, torch.no_grad():
+    print(f"the session replays: {{wrap_and_verify(ctx, model, inputs)}}", flush=True)
+    model(inputs + 1.0)
+    with ctx.unrecorded():
+        old = twin(inputs)
+    {change}
+    with ctx.unrecorded():
+        eager = twin(inputs)
+    before = done(ctx)
+    results = [model(inputs) for _ in range(8)]
+    with ctx.unrecorded():
+        is_each_eager = all(torch.equal(result, eager) for result in results)
+        print(f"the change moves the bits: {{not torch.equal(old, eager)}}", flush=True)
+    print(f"each call gives the eager result: {{is_each_eager}}", flush=True)
+    print(f"the count of the replays is right: {{done(ctx) - before == {replays}}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
+def torch_change(body: str, change: str, replays: int, shape: str = "8, 16") -> tuple[str, tuple[str, ...]]:
+    """The case of a change in torch between two calls of a forward with a body."""
+    lines = "".join(f"        {line}\n" for line in body.splitlines())
+    return TORCH_CHANGE.format(body=lines, change=change, replays=replays, shape=shape), (
+        "the session replays: True", "the change moves the bits: True", "each call gives the eager result: True",
+        "the count of the replays is right: True")
+
+
+ATTENTION = ("heads = self.lin(x).view(1, 2, -1, 16)\n"
+             "return nn.functional.scaled_dot_product_attention(heads, heads, heads)")
 
 # A constant of a module of the standard library is a known gap of the pins: the
 # walk follows no library, and a program can put another number in its place.
@@ -1545,6 +1598,17 @@ CASES = {
         "names = collections.OrderedDict(a=copy.copy(scale), b=len(list(self.modules())))\n"
         "return self.lin(x) * names['a'] + names['b'] * torch.finfo(x.dtype).eps * torch.is_tensor(x)",
         "import collections, copy, functools, itertools, math, numpy, operator\nmodel = Net()"),
+    "count of the threads": torch_change("return self.lin(x).relu().sum()", "torch.set_num_threads(3)", 8, "65536, 16"),
+    "kernel of an attention": torch_change(
+        ATTENTION, "guard = nn.attention.sdpa_kernel(nn.attention.SDPBackend.MATH); guard.__enter__()", 8, "64, 16"),
+    "flush of denormals": torch_change("return x * 1e-39 * 1e30", "torch.set_flush_denormal(True)", 8),
+    "replaced function of torch": torch_change(
+        "return nn.functional.relu(self.lin(x)).sigmoid()", "nn.functional.relu = lambda y, inplace=False: y * 3.0", 0),
+    "replaced method of a tensor": torch_change(
+        "return self.lin(x).relu().sigmoid()", "torch.Tensor.relu = lambda self: self * 3.0", 0),
+    "kernel above the key of the CPU": torch_change(
+        "return self.lin(x).relu().sigmoid()",
+        "library = torch.library.Library('aten', 'IMPL'); library.impl('relu', lambda y: y * 3.0, 'AutogradCPU')", 0),
     "buffer as an argument": known_tensor_case("self.table", "model.table"),
     "global as an argument": known_tensor_case("EMPTY", "EMPTY"),
     "attribute as an argument": known_tensor_case("self.empty", "model.empty"),

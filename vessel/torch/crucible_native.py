@@ -3297,7 +3297,7 @@ class CrucibleNative:
                 has_traced_known[0] = True
                 refusals["known argument"] = refusals.get("known argument", 0) + 1
                 return result
-            pins.hold_torch_constants(trace)
+            pins.hold_torch_names(trace)
             prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)
             outcome = prepared.outcome
             prepares[outcome] += 1

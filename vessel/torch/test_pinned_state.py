@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The prepare of a region replay refuses a pinned state of another shape than the one that each replay reads.
 
-The pins give the prepare a tuple of six tuples (PinnedPart of
-replay_module.cpp).  Each replay then reads the cells and the objects of it
+The pins give the prepare a tuple of seven tuples (PinnedPart of
+replay_module.cpp).  Each replay then reads the cells, the objects and the sets
 with no check of its own, so the prepare judges each part one time: its shape,
 and the types that the module reads.
 
@@ -45,6 +45,7 @@ RIGHT = {
     "functions": (scale,),
     "cells": (CELL, CELL.cell_contents),
     "objects": (HOLDER, Holder, vars(HOLDER)),
+    "sets": ({"a name"}, frozenset()),
 }
 
 # The name of a case, the part that it changes, and its value.
@@ -61,6 +62,8 @@ WRONG = (
     ("a number in the place of the objects", "objects", 3),
     ("an object with no dict", "objects", (HOLDER, Holder)),
     ("one item too many", "objects", (HOLDER, Holder, vars(HOLDER), HOLDER)),
+    ("a list of sets", "sets", [set()]),
+    ("a set that is a dict", "sets", ({},)),
 )
 
 

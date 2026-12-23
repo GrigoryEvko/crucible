@@ -62,7 +62,7 @@ CUDA = 1
 FIRST_ADDRESS = 0x7F0000000000
 PAGE = 4096
 # The parts of the pinned state of a prepare, which are empty here.
-NO_PINS = ((),) * 6
+NO_PINS = ((),) * 7
 
 RELU = "aten::relu"
 ATTENTION = "aten::_scaled_dot_product_flash_attention_for_cpu"

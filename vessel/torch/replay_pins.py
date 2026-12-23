@@ -27,9 +27,10 @@ The trace (ForwardTrace)
     call, and each call to a function of torch that reads a flag.  A code
     object that ran and that the walk did not reach refuses the region, so a
     gap of the walk is an error and no silent hole.  A value with no watcher
-    refuses the region only when code that ran reads its name.  A flag that a
-    function of torch keeps in a global of Python gets a watch
-    (ReplayPins.hold_torch_constants).
+    refuses the region only when code that ran reads its name.  Each name of a
+    module of torch that the code read gets a watch, such as a flag in a global
+    of torch or the function torch.nn.functional.relu
+    (ReplayPins.hold_torch_names).
     The walk follows no code of the standard library, of numpy and of a C
     extension.  So the trace also keeps each call of the program to a function
     there that can read a state (_unseen_state_of), and each import of a module
@@ -476,6 +477,11 @@ def _imported_modules(name: str, namespace: dict[str, Any]) -> list[types.Module
     return [module for module in found if module is not None]
 
 
+def _is_torch_name(name: Any) -> bool:
+    """True for the name of a module of torch."""
+    return isinstance(name, str) and name.partition(".")[0] == "torch"
+
+
 def _is_library(value: Any) -> bool:
     """True when value is a module, a class or a function of torch, of numpy, of the builtins or of the standard
     library.  An object is none of them, also when its class is."""
@@ -650,12 +656,11 @@ class ForwardTrace:
         hidden_ops: The first guard of a dispatch key (_KEY_GUARDS) or
             CrucibleNative.unrecorded, whose body can run ops that do not
             reach the Vigil, or None
-        torch_globals: The globals of each function of torch that ran, by its
-            code object
+        namespaces: The globals of each function that ran, by its code object
     """
 
     __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "state_call", "hidden_ops",
-                 "torch_globals", "_tool", "_thread", "_read_ops", "_lines")
+                 "namespaces", "_tool", "_thread", "_read_ops", "_lines")
 
     def __init__(self, read_ops: Callable[[], int]) -> None:
         """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed."""
@@ -666,7 +671,7 @@ class ForwardTrace:
         self.flag_read: Seen | None = None
         self.state_call: Seen | None = None
         self.hidden_ops: Seen | None = None
-        self.torch_globals: dict[types.CodeType, dict[str, Any]] = {}
+        self.namespaces: dict[types.CodeType, dict[str, Any]] = {}
         self._tool: int | None = None
         self._thread = 0
         self._read_ops = read_ops
@@ -710,16 +715,14 @@ class ForwardTrace:
                 events.PY_RETURN: self._on_return}
 
     def _on_start(self, code: types.CodeType, _offset: int) -> None:
-        """Keep the code object of a function that starts, and the globals of a function of torch."""
+        """Keep the code object of a function that starts, and its globals."""
         if threading.get_ident() != self._thread or code in self.codes:
             return
         self.codes.add(code)
         if code.co_qualname == "CrucibleNative.unrecorded" and is_library_code(code):
             self.hidden_ops = self.hidden_ops or self._seen(code.co_qualname)
         # The caller of this function is the frame that starts.
-        namespace = sys._getframe(1).f_globals
-        if is_library_code(code) and str(namespace.get("__name__")).partition(".")[0] == "torch":
-            self.torch_globals[code] = namespace
+        self.namespaces[code] = sys._getframe(1).f_globals
 
     def _on_line(self, code: types.CodeType, line: int) -> Any:
         """Keep a line of the program that starts.  A line of a library gives no event again."""
@@ -1334,11 +1337,18 @@ class ReplayPins:
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
-        functions, then each closure cell and its content in turn, and each object, its class and its __dict__ in
-        turn.  Linear in the cells and the objects."""
+        functions, then each closure cell and its content in turn, each object, its class and its __dict__ in turn, and
+        the sets whose counts must hold.
+
+        The sets are the names of the kernels that Python registered with the
+        dispatcher, and the libraries that registered theirs in C++.  A replay
+        calls each op at the key of the CPU, so it would run no new kernel at a
+        key above it.  Linear in the cells and the objects.
+        """
         cells = tuple(item for _, cell, content in self.cells for item in (cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
-        return self.dicts, self.globals, self.types, self.functions, cells, objects
+        return (self.dicts, self.globals, self.types, self.functions, cells, objects,
+                (torch.library._impls, torch.ops.loaded_libraries))
 
     def holds_any(self, arguments: Iterable[Any]) -> bool:
         """True when an argument of a call is an object of the pins, such as a buffer of the module.
@@ -1349,23 +1359,40 @@ class ReplayPins:
         holders = {id(pin.holder) for pin in self.objects}
         return any(id(argument) in holders for argument in arguments)
 
-    def hold_torch_constants(self, trace: ForwardTrace) -> None:
-        """Watch each constant that a function of torch in the trace reads from its globals, such as the flag of
-        torch.backends.mha.set_fastpath_enabled.
+    def hold_torch_names(self, trace: ForwardTrace) -> None:
+        """Watch each name of torch that the code of the trace reads, and the class torch.Tensor.
 
-        The walk does not follow a function of torch that another one calls.
-        So the trace gives them, and the watch of the globals makes the plan
-        stale when one of these names gets another value.  Linear in the
-        instructions of the functions of torch that ran.
+        A name can be a flag in the globals of a module of torch, such as the
+        one of torch.backends.mha.set_fastpath_enabled.  It can be a function
+        that a program replaces, such as torch.nn.functional.relu.  The walk
+        follows no library.  So the trace gives each code object that ran with
+        its globals, and the watch of the dict of a module makes the plan stale
+        when one of the names gets another value.  A watch costs a call nothing.
+        Linear in the instructions of the code that ran.
         """
-        watched = {id(owner): (owner, names) for owner, names in self.globals}
-        for code, namespace in trace.torch_globals.items():
-            constants = {read.name for read in reads_of(code) if read.kind is ReadKind.GLOBAL
-                         and type(namespace.get(read.name, _ABSENT)) in _PLAIN_CONSTANTS}
-            if constants:
-                owner, names = watched.get(id(namespace), (namespace, frozenset()))
-                watched[id(namespace)] = (owner, names | constants)
-        self.globals = tuple(watched.values())
+        watched = {id(owner): (owner, set(names)) for owner, names in self.globals}
+        for code, namespace in trace.namespaces.items():
+            reads = reads_of(code)
+            names = {read.name for read in reads if read.kind is ReadKind.GLOBAL}
+            if _is_torch_name(namespace.get("__name__")):
+                watched.setdefault(id(namespace), (namespace, set()))[1].update(names)
+            attributes = {read.name for read in reads if read.kind is ReadKind.ATTRIBUTE}
+            pending = [namespace.get(name) for name in names]
+            for read in reads:
+                if read.kind is ReadKind.IMPORT:
+                    pending.extend(_imported_modules(read.name, namespace))
+            seen: set[int] = set()
+            while pending:
+                module = pending.pop()
+                if not inspect.ismodule(module) or id(module) in seen or not _is_torch_name(module.__name__):
+                    continue
+                seen.add(id(module))
+                held = attributes & vars(module).keys()
+                watched.setdefault(id(vars(module)), (vars(module), set()))[1].update(held)
+                pending.extend(vars(module)[name] for name in held)
+        self.globals = tuple((owner, frozenset(names)) for owner, names in watched.values() if names)
+        if torch.Tensor not in self.types:
+            self.types += (torch.Tensor,)
 
     def owner_name(self, owner: dict) -> str:
         """The name of a watched dict, such as "layers.2.__dict__", or "a pinned dict" for another dict."""
