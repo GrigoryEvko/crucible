@@ -35,7 +35,7 @@ struct Answerer {
     using permission_parent = Both;
 };
 
-using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 // One question and one answer.
 using Proto = s::Send<int, s::Recv<int, s::End>>;
 

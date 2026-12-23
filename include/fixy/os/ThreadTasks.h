@@ -142,7 +142,10 @@
 // Wait of the caller
 //     A start calls pthread_create.  A join spins by the wait budget of the
 //     process (foundation/os/WaitBudget.h), one wake cost, so a thread that
-//     ended costs no call of the kernel.  Then it moves the end word from
+//     ended costs no call of the kernel.  Then it posts the open envelopes of
+//     its heap, because the sleep can last for the life of the other thread,
+//     and a freed block in an open envelope would wait as long
+//     (foundation/alloc/Outbox.h).  It moves the end word from
 //     running to parked and sleeps on it with a futex wait (fixy/os/Futex.h)
 //     until the hook of the end wakes it.  The wait for the tail spins by the
 //     same budget on pthread_tryjoin_np, and then yields the CPU between two
@@ -259,7 +262,9 @@
 //
 // Gate
 //     run_joined takes a context that owns Bg or Init, the authority to start
-//     threads.  The list form and the owned form in detail have no gate of
+//     threads, and that owns Alloc, because the join posts the open envelopes
+//     of the heap of the caller (the wait of the caller).  The list form and the
+//     owned form in detail take the tag of Alloc and have no gate of
 //     their own.  Their callers in the base hold the gate: the fork of
 //     fixy/concurrent/PermissionFork.h, the parallel loop of
 //     fixy/concurrent/Spawn.h, the pipeline of fixy/concurrent/Pipeline.h and
@@ -331,6 +336,7 @@
 #include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/CallRef.h>
 #include <foundation/core/Choice.h>
@@ -462,12 +468,14 @@ enum class StartPolicy : std::uint8_t {
     return is_real_time ? StartPolicy::ordinary : StartPolicy::inherit;
 }
 
-// A context that may start threads: one that owns Bg or Init, over a source
-// from which a door mints the context of each child thread.
+// A context that may start threads and join them: one that owns Bg or Init, and
+// Alloc for the post of the join, over a source from which a door mints the
+// context of each child thread (the gate).
 template <typename Ctx>
 concept CtxStartsThreads =
     ::foundation::effects::IsCtx<Ctx>
     && ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>
+    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
     && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
 
 // The context of the body of the index Index of one call of a thread door at
@@ -526,21 +534,23 @@ struct thread_task {
 };
 
 // Starts one thread for each task with the options, runs each task on its
-// thread, and joins each thread before it returns (the errors).
-// Complexity: one start and one join for each task.
+// thread, and joins each thread before it returns (the errors).  The tag is for
+// the post of each join.  Complexity: one start and one join for each task.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept;
+run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+                 ::foundation::core::Alloc alloc) noexcept;
 
 // Starts one thread for each task with the options (the errors).  The tasks
-// live until join_thread_tasks returns for them.  Complexity: one start for
-// each task.
+// live until join_thread_tasks returns for them.  The tag is for the joins
+// after a start that failed.  Complexity: one start for each task.
 [[nodiscard]] ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept;
+start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+                   ::foundation::core::Alloc alloc) noexcept;
 
 // Joins the thread of each task that start_thread_tasks started, in the
 // order of the tasks (the end of a thread).  Complexity: one join for each
 // task.
-void join_thread_tasks(::foundation::core::View<thread_task> tasks) noexcept;
+void join_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::Alloc alloc) noexcept;
 
 // Starts one thread that runs the task with the options (the owned thread).
 // The caller writes the frame, the function and the name of the task, and
@@ -552,9 +562,10 @@ start_thread_task(thread_task& task, ThreadOptions const& options) noexcept;
 
 // Waits until the thread of a task that a start of the door started has
 // ended (the end of a thread).  The task can end as soon as the join
-// returns.  A failed sleep ends the process.  Complexity: a spin of one wake
-// cost, then one sleep.
-void join_thread_task(thread_task& task) noexcept;
+// returns.  Before it sleeps, the join posts the open envelopes of the heap of
+// the caller, with the tag (the wait of the caller).  A failed sleep ends the
+// process.  Complexity: a spin of one wake cost, then one post and one sleep.
+void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept;
 
 // Gives the calling thread a name, through prctl(PR_SET_NAME).  The type
 // holds the bound of the name, and the name is in the memory of the caller,
@@ -858,7 +869,8 @@ run_joined_(Ctx const& ctx, ThreadOptions const& options, std::index_sequence<Is
     using Values = joined_values_t<Ctx, Site, Bodies...>;
     using Joined = ::foundation::core::Result<Values, start_error_t<Bodies...>>;
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> const started =
-        run_thread_tasks(::foundation::core::detail::view_of_array_(tasks), options);
+        run_thread_tasks(::foundation::core::detail::view_of_array_(tasks), options,
+                         ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
     for (::foundation::os::Errno const error : started.err()) {
         // No thread ran its task, so each slot still holds its body (the
         // errors).
@@ -1014,10 +1026,12 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
             return Beside{::foundation::core::err(error)};
         }
     }
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     // The once door owns the continuation, calls it one time and ends it.
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(task);
+        join_thread_task(task, alloc);
         std::move(owned).expect_taken("the thread of the body took it");
         if constexpr (std::same_as<Values, ::foundation::core::Unit>) {
             return Beside{::foundation::core::Unit{}};
@@ -1028,7 +1042,7 @@ run_beside_(Ctx const& ctx, ThreadOptions const& options, Body body, Continuatio
     } else {
         beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        join_thread_task(task);
+        join_thread_task(task, alloc);
         std::move(owned).expect_taken("the thread of the body took it");
         return Beside{Values{std::move(slot).expect("the body of the thread ran one time"), std::move(continued)}};
     }
@@ -1155,7 +1169,7 @@ namespace fixy::thread {
 template <typename Ctx, std::size_t Bound, typename Body, typename Continuation>
     requires CtxStartsThreads<Ctx> && BesideEachBody<Body> && BesideContinuation<Continuation>
 [[nodiscard]] ::foundation::core::Result<detail::beside_result_t_<Continuation>, start_error_t<Continuation>>
-run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
+run_beside_each(Ctx const& ctx, ThreadOptions const& options, ::foundation::core::Index<Bound> count, Body body,
                 Continuation continuation) noexcept {
     ::foundation::linear::lend_kept(body);
     constexpr ::foundation::closure::ClosureVerdict verdict =
@@ -1189,8 +1203,10 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
     // the static_assert above, and GCC then goes on in this body with the
     // reflected constraints of Option and Result spoiled.  A loop over the
     // error here gives a second error, which hides the reason of the fixture.
+    ::foundation::core::Alloc const alloc =
+        ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx);
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        detail::start_thread_tasks(started_tasks, options);
+        detail::start_thread_tasks(started_tasks, options, alloc);
     if (started.is_err()) {
         ::foundation::os::Errno const error = std::move(started).err().expect("a refused start holds its error");
         // The body holds no linear value (beside_each_policy), so only the
@@ -1204,12 +1220,12 @@ run_beside_each(Ctx const& /*ctx*/, ThreadOptions const& options, ::foundation::
     }
     if constexpr (std::is_void_v<::foundation::linear::once_result_t<Continuation>>) {
         ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        detail::join_thread_tasks(started_tasks);
+        detail::join_thread_tasks(started_tasks, alloc);
         return Continued{::foundation::core::Unit{}};
     } else {
         detail::beside_result_t_<Continuation> continued =
             ::foundation::linear::call_once(static_cast<Continuation&&>(continuation));
-        detail::join_thread_tasks(started_tasks);
+        detail::join_thread_tasks(started_tasks, alloc);
         return Continued{std::move(continued)};
     }
 }

@@ -54,7 +54,7 @@ inline constexpr std::size_t kLaneCells = 256;
 using WaitPolicy = cc::SpinThenPark<2000>;
 
 using ProducerCount = ::fixy::thread::BesideCount<kProducers>;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 [[nodiscard]] eff::cap::Nondet nondet_of(auto const& ctx) noexcept {
     return eff::extract_bare_from_ctx<eff::Effect::Nondet>(ctx);

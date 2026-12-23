@@ -34,7 +34,7 @@
 namespace {
 
 namespace eff = ::foundation::effects;
-using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Count = ::fixy::thread::BesideCount<2>;
 using Bytes = ::foundation::alloc::BlockBytes<64>;
 

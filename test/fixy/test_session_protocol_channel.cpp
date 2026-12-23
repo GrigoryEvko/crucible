@@ -53,7 +53,7 @@ struct Refused {};
 
 namespace {
 
-using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // Runs the two bodies over the channel of the protocol.
 template <class Proto, class SelfBody, class PeerBody>

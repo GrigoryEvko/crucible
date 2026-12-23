@@ -269,10 +269,14 @@ using pipeline_row_union_t = typename detail::pipeline_row_union_impl<std::remov
 // must own the authority to start threads in every case: Bg or Init, the
 // same authority that fixy/os/CpuPinned.h asks of a pin.  The foreground
 // hot path owns neither, and a pipeline never starts from it.
-// The context also gives the context of each stage thread.
+// The context owns Alloc too, because the join of the stages posts the open
+// envelopes of the heap of the caller (the wait of the caller of
+// fixy/os/ThreadTasks.h).  The context also gives the context of each stage
+// thread.
 template <class Ctx>
 concept CtxStartsStageThreads =
     ::foundation::effects::CtxOwnsAnyOf<Ctx, ::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Init>
+    && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
     && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
 
 template <class... Stages>
@@ -1065,8 +1069,9 @@ private:
             ::foundation::core::mint_erased_address(frames.at(::foundation::core::index<Is>())),
             &run_threaded_stage_<Stages, Ctx>, &names.at(::foundation::core::index<Is>())}...};
         ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-            ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
-                                                     ::fixy::thread::ThreadOptions{});
+            ::fixy::thread::detail::run_thread_tasks(
+                ::foundation::core::detail::view_of_array_(tasks), ::fixy::thread::ThreadOptions{},
+                ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx));
         give_back_stage_cpus(std::move(affinity_cpus));
         return started;
     }

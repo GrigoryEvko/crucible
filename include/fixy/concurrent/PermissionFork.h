@@ -32,6 +32,7 @@
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/ScopeMint.h>
@@ -172,11 +173,14 @@ using fork_child_context_t = ::fixy::thread::body_context_t<Ctx, detail::referen
 
 // The fit of the arm that starts threads: the fit of the inline arm, and a
 // context that owns the background effect, from which the fork mints the
-// context of the thread of each child (the context of a child).  No context
-// moves to another thread.
+// context of the thread of each child (the context of a child).  The context
+// owns Alloc too, because the join of the children posts the open envelopes of
+// the heap of the caller (the wait of the caller of fixy/os/ThreadTasks.h).  No
+// context moves to another thread.
 template <typename Ctx, typename Parent, typename... Children>
 concept CtxFitsPermissionFork = ::foundation::permissions::CtxFitsPermissionForkInline<Ctx, Parent, Children...>
                              && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Bg>
+                             && ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Alloc>
                              && ::foundation::effects::CtxGivesThreadContexts<Ctx>;
 
 // True when the body of each child of a fork with the context Ctx at the call
@@ -313,14 +317,14 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
     // Starts one thread for each frame and joins each thread, or gives the
     // error of a start that failed, and then no body ran (the errors of
     // fixy/os/ThreadTasks.h).  The frames are parameters of this function,
-    // so they live until each thread has joined.
+    // so they live until each thread has joined.  The tag is for the join.
     template <typename... Frames>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    start_and_join_(Frames... frames) noexcept {
+    start_and_join_(::foundation::core::Alloc alloc, Frames... frames) noexcept {
         ::fixy::thread::detail::thread_task tasks[sizeof...(Frames)]{
             ::fixy::thread::detail::thread_task{::foundation::core::mint_erased_address(frames), &Frames::run}...};
         return ::fixy::thread::detail::run_thread_tasks(::foundation::core::detail::view_of_array_(tasks),
-                                                        ::fixy::thread::ThreadOptions{});
+                                                        ::fixy::thread::ThreadOptions{}, alloc);
     }
 
     template <typename... Types>
@@ -342,6 +346,7 @@ class PermissionForkThreads final : ::foundation::NoObject<PermissionForkThreads
                          Bodies, Children, Brand, ::fixy::thread::body_context_t<Ctx, Site, Is>>>&... values,
                      ::foundation::permissions::Permission<Children, Brand>&... children, Bodies... bodies) noexcept
             : start_{start_and_join_(
+                  ::foundation::effects::extract_bare_from_ctx<::foundation::effects::Effect::Alloc>(ctx),
                   child_frame_<Children, Brand, Ctx, ::fixy::thread::body_context_t<Ctx, Site, Is>, Bodies>{
                       &children, &ctx, &bodies, &values}...)} {}
 

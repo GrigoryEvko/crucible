@@ -79,7 +79,7 @@ inline constexpr std::size_t kMostProducers = 64;
 using RaceRing = c::MergeRing<std::uint64_t, c::LaneCells{256}, c::LaneCount{kMostProducers}, TestOwner>;
 
 using ProducerCount = ::fixy::thread::BesideCount<kMostProducers>;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // A side of the race that finds its lane full or the ring empty spins for
 // kWaitSpinNanos, and then parks (fixy/concurrent/EventCount.h).

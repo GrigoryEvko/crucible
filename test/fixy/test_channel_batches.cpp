@@ -54,7 +54,7 @@ using ::fixy::check::pass;
 constexpr eff::cap::Nondet kNondet = eff::testing::test().nondet;
 
 using Item = std::uint64_t;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 // A wait spins for 2 us, and then it parks (fixy/concurrent/EventCount.h).
 using WaitPolicy = cc::SpinThenPark<2000>;
 

@@ -17,8 +17,9 @@
 //   key, a free of another key in its slot, or a flush.  A thread that parks,
 //   ends or frees no more blocks of those keys keeps up to 64 envelopes, so
 //   up to 61 blocks each, away from their owner heaps.  So a thread flushes
-//   its outbox before it parks, at a task boundary of a pool, and at the end
-//   of each batch of items of a pipeline stage.
+//   its outbox before it parks, before it sleeps in the join of a thread, at a
+//   task boundary of a pool, and at the end of each batch of items of a
+//   pipeline stage.
 //
 // Cost
 //   The heap counts its open envelopes, so a flush with none open is one call,

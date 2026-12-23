@@ -78,6 +78,7 @@ struct ContextLoader {
 };
 using BgCtx = fe::Ctx<fe::Bg, Row<Effect::Bg>>;
 using BgIoCtx = fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::IO>>;
+using BgAllocCtx = fe::Ctx<fe::Bg, Row<Effect::Bg, Effect::Alloc>>;
 using NvEnd = sess::VendorPinned<::foundation::algebra::lattices::VendorBackend::NV, sess::End>;
 
 // A region split in two, and one nothrow body per half, for the spawn fit.
@@ -510,11 +511,14 @@ struct foundation::contracts::armed_instances<^^::fixy::concurrent::detail::can_
         ::fixy::concurrent::detail::can_variadic_stage_take_handles<&stage_fakes::stage_fan_in_two, int, int, int>>;
 };
 
-// The spawn fit needs a context that owns Bg, a declared split, and one
-// nothrow body per child.
-static_assert(::fixy::spawn::CtxFitsSpawn<w::BgCtx, w::SpawnWhole, w::SpawnBrand,
+// The spawn fit needs a context that owns Bg, and Alloc for the post of the join,
+// a declared split, and one nothrow body per child.
+static_assert(::fixy::spawn::CtxFitsSpawn<w::BgAllocCtx, w::SpawnWhole, w::SpawnBrand,
                                           ::foundation::reflect::Pack<w::SpawnLeft, w::SpawnRight>,
                                           ::foundation::reflect::Pack<w::LeftBody, w::RightBody>>);
+static_assert(!::fixy::spawn::CtxFitsSpawn<w::BgCtx, w::SpawnWhole, w::SpawnBrand,
+                                           ::foundation::reflect::Pack<w::SpawnLeft, w::SpawnRight>,
+                                           ::foundation::reflect::Pack<w::LeftBody, w::RightBody>>);
 static_assert(!::fixy::spawn::CtxFitsSpawn<fe::Ctx<>, w::SpawnWhole, w::SpawnBrand,
                                            ::foundation::reflect::Pack<w::SpawnLeft, w::SpawnRight>,
                                            ::foundation::reflect::Pack<w::LeftBody, w::RightBody>>);

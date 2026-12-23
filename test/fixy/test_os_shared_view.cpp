@@ -54,7 +54,7 @@ namespace {
 using IoBlockCtx =
     eff::Ctx<eff::Test,
              eff::Row<eff::Effect::Test, eff::Effect::Alloc, eff::Effect::IO, eff::Effect::Block, eff::Effect::Nondet>>;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using ReadWrite = fixy::atom::mmap::with_prot<mm::prot::ReadWrite>;
 using Shared = fixy::atom::mmap::with_share<mm::share::Shared>;
 

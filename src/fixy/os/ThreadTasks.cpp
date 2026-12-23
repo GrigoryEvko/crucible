@@ -13,6 +13,7 @@
 #include <fixy/os/Sched.h>
 #include <fixy/os/Signal.h>
 #include <foundation/NoObject.h>
+#include <foundation/alloc/Outbox.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/core/Report.h>
 #include <foundation/os/Errno.h>
@@ -111,13 +112,11 @@ void write_start_gate(thread_task& task, StartGate gate) noexcept {
 // Closes the start gate of each started task and joins its thread, after a
 // later start of the call failed.  Each such thread ends with no task.
 // Complexity: one store and one join for each started task.
-void cancel_started_tasks(::foundation::core::View<thread_task> started) noexcept {
+void cancel_started_tasks(::foundation::core::View<thread_task> started, ::foundation::core::Alloc alloc) noexcept {
     for (thread_task& task : started) {
         write_start_gate(task, StartGate::cancel);
     }
-    for (thread_task& task : started) {
-        join_thread_task(task);
-    }
+    join_thread_tasks(started, alloc);
 }
 
 // The hook of the end of a thread of the door: it writes exited into the end
@@ -223,10 +222,11 @@ void name_calling_thread(ThreadName const& name) noexcept {
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept {
+start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+                   ::foundation::core::Alloc alloc) noexcept {
     if (options.guard_bytes == 0) return ::foundation::core::err(::foundation::os::Errno::einval);
     CRUCIBLE_TRY(policy, read_start_policy());
-    auto start_each = [tasks, &options](StartAttributes& attributes) noexcept -> int {
+    auto start_each = [tasks, &options, alloc](StartAttributes& attributes) noexcept -> int {
         std::size_t started = 0;
         for (thread_task& task : tasks) {
             // A task with a name of its own keeps it, such as a stage of a
@@ -240,7 +240,8 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
             task.handle = handle;
             if (code != 0) [[unlikely]] {
                 cancel_started_tasks(
-                    tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"));
+                    tasks.window(0, started).expect("start_thread_tasks: the started tasks are a prefix of the tasks"),
+                    alloc);
                 return code;
             }
             ++started;
@@ -255,18 +256,19 @@ start_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions co
     return ::foundation::core::Unit{};
 }
 
-void join_thread_tasks(::foundation::core::View<thread_task> tasks) noexcept {
+void join_thread_tasks(::foundation::core::View<thread_task> tasks, ::foundation::core::Alloc alloc) noexcept {
     for (thread_task& task : tasks) {
-        join_thread_task(task);
+        join_thread_task(task, alloc);
     }
 }
 
 ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options) noexcept {
+run_thread_tasks(::foundation::core::View<thread_task> tasks, ThreadOptions const& options,
+                 ::foundation::core::Alloc alloc) noexcept {
     ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno> started =
-        start_thread_tasks(tasks, options);
+        start_thread_tasks(tasks, options, alloc);
     if (started.is_err()) return started;
-    join_thread_tasks(tasks);
+    join_thread_tasks(tasks, alloc);
     return ::foundation::core::Unit{};
 }
 
@@ -347,15 +349,20 @@ void wait_for_tail(thread_task& task) noexcept {
 // The wait of the join (the end of a thread of fixy/os/ThreadTasks.h).  The
 // joiner first spins by the wait budget of the process on the engine of
 // foundation/os/WaitEngine.h, so a body that ends at once costs no call of
-// the kernel.  Then it moves the end word from running to parked and sleeps
-// on it until the hook of the end of the thread writes exited and wakes it.
+// the kernel.  Then it posts the open envelopes of the heap of the caller, so
+// no remote free waits in its outbox while it sleeps
+// (foundation/alloc/Outbox.h).  It moves the end word from running to parked and
+// sleeps on it until the hook of the end of the thread writes exited and wakes
+// it.
 // A wake, a changed word and a handler of a signal each lead to a read of
 // the word again.  The acquire read of exited orders each write of the
 // thread before the end of the join.  The join then waits for the tail of the
 // thread (wait_for_tail).
-void join_thread_task(thread_task& task) noexcept {
+void join_thread_task(thread_task& task, ::foundation::core::Alloc alloc) noexcept {
     auto const has_ended = [&task]() noexcept { return task.end_word.load_acquire() == EndState::exited; };
-    auto const park = [&task]() noexcept {
+    auto const park = [&task, alloc]() noexcept {
+        ::foundation::alloc::OutboxFlushed const flushed = ::foundation::alloc::flush_thread_outbox(alloc);
+        static_cast<void>(flushed);
         static_cast<void>(task.end_word.try_move_acq_rel(EndState::running, EndState::parked));
         ::fixy::futex::detail::wait_on(gate_futex_key(), task.end_word, EndState::parked, ::foundation::core::none)
             .match([](::fixy::futex::WaitEnd) noexcept {},

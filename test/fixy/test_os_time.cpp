@@ -722,7 +722,7 @@ using PinnedC0 = fixy::CpuPinned<ml::AffinityMask::single(0), fixy::PinningPostu
 // case reads the clock of the joined spinner again until it gives einval.
 // Each wait is bounded, so a case that fails ends.
 [[nodiscard]] int thread_cpu_clock_of_another_thread() {
-    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
     constexpr std::uint32_t kTries = 2000;
     constexpr std::uint64_t kGrowthNs = 1000000;
     constexpr std::uint64_t kNapNs = 1000000;

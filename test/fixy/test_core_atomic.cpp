@@ -165,7 +165,7 @@ concept AddressTakesBrand = requires {
 };
 
 namespace eff = ::foundation::effects;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 enum class Phase : std::uint8_t {
     idle,

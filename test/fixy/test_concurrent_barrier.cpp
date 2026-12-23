@@ -70,7 +70,7 @@ constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
 // the park.
 using WorkerCtx =
     eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc, eff::Effect::Block, eff::Effect::Nondet>>;
-using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // A budget of no spin, so each wait of the parking runs parks at once.
 using ParkAtOnce = c::SpinThenPark<0>;

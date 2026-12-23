@@ -976,7 +976,7 @@ void test_fan_out_keeps_the_worker_affinity() {
 template <class Body>
 void run_on_own_thread(Body body) {
     namespace eff = ::foundation::effects;
-    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+    using Starter = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
     ::fixy::thread::run_joined(Starter{eff::testing::bg()}, ::fixy::thread::ThreadOptions{}, std::move(body))
         .expect("the thread door starts a thread with the default options");
 }
@@ -2310,9 +2310,9 @@ void test_run_delay_fits_the_wall_window_under_load() {
     };
     using Count = ::fixy::thread::BesideCount<kSleepers>;
     bench::Report const loaded =
-        ::fixy::thread::run_beside_each(eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>{eff::testing::bg()},
-                                        ::fixy::thread::ThreadOptions{},
-                                        Count::check(kSleepers).expect("the count is the bound"), sleeper, measure)
+        ::fixy::thread::run_beside_each(
+            eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>{eff::testing::bg()},
+            ::fixy::thread::ThreadOptions{}, Count::check(kSleepers).expect("the count is the bound"), sleeper, measure)
             .expect("the thread door starts the sleepers");
     if (loaded.pinned_cpu.is_none() || loaded.pause.basis == bench::PauseBasis::NotMeasured) return;
     bench::Pause const& pause = loaded.pause;

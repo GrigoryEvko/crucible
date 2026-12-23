@@ -558,7 +558,7 @@ template <std::size_t Bound>
 [[nodiscard]] StreamBandwidth measure_threads(::fixy::TextView scope,
                                               ::fixy::FixedList<::fixy::CpuIndex, Bound> const& cpus) noexcept {
     CRUCIBLE_PRE(cpus.size() > 0);
-    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>> const ctx{eff::testing::bg()};
+    eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>> const ctx{eff::testing::bg()};
     std::size_t const count = cpus.size();
     std::size_t const lines = ::fixy::min(kScopeBytes / count, kThreadBytes) / sizeof(os::MemoryLine);
     ::fixy::Atomic<std::uint64_t> arrivals{0};

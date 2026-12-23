@@ -72,8 +72,8 @@
 //     inline, and a larger one starts one thread per child.  The context
 //     carries no workload axis, and foundation/effects/Ctx.h tells a fork to
 //     take its budget as a parameter.  The context must still own
-//     Effect::Bg, because the choice happens at run time and the spawning
-//     arm must be admissible.  mint_spawn_on_host is the door of a test: it
+//     Effect::Bg and Effect::Alloc, because the choice happens at run time and
+//     the spawning arm must be admissible.  mint_spawn_on_host is the door of a test: it
 //     reads the facts of a host that the test gives, so a test runs the
 //     mint under each cache size with no global state.
 //
@@ -101,7 +101,7 @@
 //     latches of the joins of the pool, and no Nondet: the result of a loop
 //     is fixed by its parts, so the race of the steals stays inside the
 //     pool (the gate of fixy/concurrent/WorkerPool.h).  Waiting parts start
-//     threads, so they take a context that owns Bg.
+//     threads and join them, so they take a context that owns Bg and Alloc.
 //
 //  5. The parallel factor of independent parts is a choice of speed and not
 //     of result: a worker runs its parts in the order of their indexes, and
@@ -651,12 +651,14 @@ concept LoopParts = ::foundation::reflect::IsInstanceOf<Parts, ^^IndependentPart
 // A context that runs the parts of a loop (design note 4).  Independent parts
 // run on the workers of a host, so their context owns Block for the park of
 // the caller (CtxVisitsPool of fixy/concurrent/WorkerPool.h) and starts no
-// thread.  Waiting parts start one thread each, so their context owns Bg.
+// thread.  Waiting parts start one thread each and join it, so their context owns
+// Bg, and Alloc for the post of the join (the wait of the caller of
+// fixy/os/ThreadTasks.h).
 template <class Parts, class Ctx>
-concept CtxRunsParts =
-    eff::IsCtx<Ctx> && LoopParts<Parts>
-    && ((Parts::coupling == BodyCoupling::Independent && ::fixy::concurrent::CtxVisitsPool<Ctx>)
-        || (Parts::coupling == BodyCoupling::WaitOnEachOther && eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>));
+concept CtxRunsParts = eff::IsCtx<Ctx> && LoopParts<Parts>
+                    && ((Parts::coupling == BodyCoupling::Independent && ::fixy::concurrent::CtxVisitsPool<Ctx>)
+                        || (Parts::coupling == BodyCoupling::WaitOnEachOther
+                            && eff::CtxOwnsAllOf<Ctx, eff::Effect::Bg, eff::Effect::Alloc>));
 
 // The shape of the call of a loop of grains grains on the parts (design note 7):
 // the count of its ranges and the order of the members that take them.  Waiting
@@ -1628,9 +1630,9 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
     // the loop.  The error of the door when a worker did not start, and then
     // no part ran (the errors of fixy/os/ThreadTasks.h).
     template <std::size_t Parts, auto Work, typename Ctx, typename Loop>
-        requires eff::CtxOwnsCapability<Ctx, eff::Effect::Bg>
+        requires eff::CtxOwnsAllOf<Ctx, eff::Effect::Bg, eff::Effect::Alloc>
     [[nodiscard]] static ::foundation::core::Result<::foundation::core::Unit, ::foundation::os::Errno>
-    run_workers_(Ctx const&, Loop const& loop, std::size_t threads,
+    run_workers_(Ctx const& ctx, Loop const& loop, std::size_t threads,
                  ::fixy::thread::ThreadOptions const& options) noexcept {
         std::array<worker_frame_<Loop>, Parts> frames{};
         ::fixy::thread::detail::thread_task tasks[Parts]{};
@@ -1645,7 +1647,8 @@ class ParallelForRunner final : ::foundation::NoObject<ParallelForRunner> {
             tasks[worker].frame = ::foundation::core::mint_erased_address(frames[worker]);
             tasks[worker].run = &enter_worker_<Loop, Work>;
         }
-        return ::fixy::thread::detail::run_thread_tasks(started, options);
+        return ::fixy::thread::detail::run_thread_tasks(started, options,
+                                                        eff::extract_bare_from_ctx<eff::Effect::Alloc>(ctx));
     }
 
     // The work of one worker of the shards of mint_parallel_for.

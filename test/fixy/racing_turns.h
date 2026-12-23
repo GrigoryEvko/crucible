@@ -28,7 +28,7 @@
 namespace racing_turns {
 
 namespace eff = ::foundation::effects;
-using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using StarterCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using Count = ::fixy::thread::BesideCount<2>;
 
 // The steps of the two threads: the first access ended, and the second access

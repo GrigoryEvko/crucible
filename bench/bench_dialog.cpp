@@ -347,7 +347,7 @@ struct AnsweringSide {
     using permission_row = eff::Row<>;
     using permission_parent = DialogSides;
 };
-using SidesCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using SidesCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 using DialogProto = s::Loop<s::Select<s::Send<std::uint64_t, s::Recv<std::uint64_t, s::Continue>>, s::End>>;
 
 // The report of a row, in the frame of the row.  The asking body fills the slot, and the row takes

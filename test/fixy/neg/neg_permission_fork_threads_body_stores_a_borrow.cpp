@@ -32,8 +32,9 @@ struct Right {
 
 // A context that owns the background effect, as the fork asks, so the only
 // refusal is the store of the body.
-using BgCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
-                                         ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+using BgCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
 }  // namespace
 
 int main() {

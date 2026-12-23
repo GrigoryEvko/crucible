@@ -40,6 +40,9 @@
 //   - A wait of an event count in each of its three forms, a park of a park
 //     word and a park of a seat of a sleep roster post each open envelope
 //     before they can park.
+//   - The join of a thread posts each open envelope before it sleeps.
+
+#include "../bounded_wait.h"
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
@@ -1051,6 +1054,52 @@ void parks_post_each_open_envelope(TestRunnerCtx const& test) {
     pass(test, "  parks_post_each_open_envelope: PASSED\n");
 }
 
+// A thread that joins a longer thread posts its open envelopes before it sleeps.
+// The joiner frees the blocks of an owner, which opens envelopes, and joins a
+// thread that ends only when the owner holds each block again.  So the blocks
+// come home while the joiner waits, and not after the join.  A join with no post
+// leaves the owner at the failure bound of its wait.
+void join_posts_each_open_envelope(TestRunnerCtx const& test) {
+    core::Box<Blocks> held = core::mint_box<Blocks>(::foundation::effects::testing::test().alloc);
+    [[maybe_unused]] auto [is_flushed, scratch] = core::with_mut(std::move(held), [](Blocks& blocks) noexcept {
+        core::Atomic<bool> has_blocks{false};
+        core::Atomic<bool> is_home{false};
+        bool is_empty_after_join = false;
+        auto owner = [&blocks, &has_blocks, &is_home]() noexcept {
+            alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+            for (std::size_t position = 0; position < kOpenBlocks; ++position) {
+                blocks.words.set(block_at(position), allocate_raw(heap, class_at(position)));
+            }
+            heap.flush_bins();
+            has_blocks.store_release(true);
+            bounded_wait::wait_for("the blocks that a joiner freed",
+                                   [&heap]() noexcept { return holds_each_block(heap); });
+            is_home.store_release(true);
+        };
+        auto joiner = [&blocks, &has_blocks, &is_home, &is_empty_after_join]() noexcept {
+            while (!has_blocks.load_acquire())
+                CRUCIBLE_SPIN_PAUSE;
+            free_open(blocks);
+            ::fixy::thread::run_joined(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                       ::fixy::thread::ThreadOptions{},
+                                       [&is_home]() noexcept {
+                                           while (!is_home.load_acquire())
+                                               CRUCIBLE_SPIN_PAUSE;
+                                       })
+                .expect("the host starts the thread that the joiner waits for");
+            is_empty_after_join = open_envelopes_of_thread() == 0;
+        };
+        ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{::foundation::effects::testing::bg()},
+                                             ::fixy::TestRunnerCtx{::foundation::effects::testing::test()},
+                                             "the joiner frees blocks of the owner on purpose",
+                                             ::fixy::thread::ThreadOptions{}, std::move(owner), std::move(joiner))
+            .expect("the host starts the owner and the joiner");
+        return is_empty_after_join;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_flushed);
+    pass(test, "  join_posts_each_open_envelope: PASSED\n");
+}
+
 // An address outside the window of the heap, such as an address of the C
 // library or of a stack, ends the process at the ambient free.  A word that
 // reached the bin would be the next block of its class for a new owner.
@@ -1095,6 +1144,7 @@ int main() {
     tick_gives_the_waiting_envelopes_home(test);
     tick_halves_an_idle_bin(test);
     parks_post_each_open_envelope(test);
+    join_posts_each_open_envelope(test);
     pass(test, "test_alloc_remote: PASSED\n");
     return 0;
 }

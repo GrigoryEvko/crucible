@@ -10464,11 +10464,15 @@ set_tests_properties(test_core_handoff_slot PROPERTIES PROCESSORS 4)
 fixy_test(test_os_wide_atomic)
 crucible_property_test(test_os_wide_atomic)
 
-# The door starts threads only for a context that owns Bg or Init, and a
-# thread name is a literal of 1 to 15 characters.
+# The door starts threads only for a context that owns Bg or Init, and Alloc
+# for the post of the join, and a thread name is a literal of 1 to 15
+# characters.
 fixy_neg_compile_test(neg_thread_run_joined_from_the_foreground
   "no matching function for call to .run_joined"
   "required for the satisfaction of .CtxStartsThreads<Ctx>.")
+fixy_neg_compile_test(neg_thread_run_joined_without_alloc
+  "no matching function for call to .run_joined"
+  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Alloc>.")
 # A body takes no argument or the context of the call.
 fixy_neg_compile_test(neg_thread_run_joined_body_of_another_parameter
   "no matching function for call to .run_joined"
@@ -10833,6 +10837,10 @@ fixy_neg_compile_test(neg_permission_fork_without_bg
   "constraints not satisfied"
   "satisfaction of .CtxFitsPermissionFork<Ctx, Parent, Children \\.\\.\\.>."
   "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Bg>.")
+fixy_neg_compile_test(neg_permission_fork_without_alloc
+  "constraints not satisfied"
+  "satisfaction of .CtxFitsPermissionFork<Ctx, Parent, Children \\.\\.\\.>."
+  "satisfaction of .CtxOwnsCapability<Ctx, foundation::effects::Effect::Alloc>.")
 # A body of the fork on threads that keeps a View in a capture, and a body
 # that holds a token by value: the storing twin and the linear twin of the
 # fork refuse them with their reasons.

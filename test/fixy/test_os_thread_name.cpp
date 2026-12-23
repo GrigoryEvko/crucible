@@ -42,7 +42,7 @@ namespace {
 namespace eff = ::foundation::effects;
 namespace fp = ::fixy::process;
 
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // The context of the test, which each check of the Check family takes.
 constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};

@@ -232,7 +232,7 @@ using ::foundation::core::Atomic;
 using ::foundation::os::Errno;
 using ::fixy::thread::ThreadOptions;
 
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 // A call site for the value types of the doors.
 struct TestSite {};

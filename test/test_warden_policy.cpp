@@ -738,8 +738,9 @@ struct RegistryRaceTag final {};
 using RaceWhole = ::fixy::concurrent::channel_tag::Whole<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
 using RaceWriter = ::fixy::concurrent::channel_tag::Producer<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
 using RaceReader = ::fixy::concurrent::channel_tag::Consumer<::fixy::concurrent::ChannelForm::wire, RegistryRaceTag>;
-using RaceCtx = ::foundation::effects::Ctx<::foundation::effects::Bg,
-                                           ::foundation::effects::Row<::foundation::effects::Effect::Bg>>;
+using RaceCtx = ::foundation::effects::Ctx<
+    ::foundation::effects::Bg,
+    ::foundation::effects::Row<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::Alloc>>;
 
 // The turns of the writer of the race.  Each turn registers and withdraws
 // two regions.

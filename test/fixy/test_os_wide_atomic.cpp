@@ -70,7 +70,7 @@ using ::foundation::core::Tally;
 using ::foundation::os::WideAtomicByLock;
 
 namespace eff = ::foundation::effects;
-using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using WorkerCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 
 constexpr std::uint64_t steps_per_worker = 20000;
 

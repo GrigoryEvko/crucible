@@ -36,7 +36,7 @@ struct Answerer {
     using permission_parent = Both;
 };
 
-using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
+using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg, eff::Effect::Alloc>>;
 // The endpoint of a session that sends one number.
 using Moved = s::Send<int, s::End>;
 using Proto = s::Delegate<Moved, s::End>;
