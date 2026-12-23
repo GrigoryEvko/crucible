@@ -339,6 +339,23 @@ void push_some(auto const& ctx, Producer& producer, ::fixy::Option<::fixy::Box<T
     push_item(ctx, producer, std::move(item), can_spin);
 }
 
+// The commit marker for the publish stage, in the block of the marker that the
+// build stage received.  The count, the floors and the reset point go on
+// unchanged.  The two messages have one size and one alignment, so the Hole of
+// the first one is the storage of the second one.  So the build stage takes no
+// block for a marker and frees none, and the block goes back one time, from the
+// publish stage to the heap of the detect stage.
+[[nodiscard]] ::fixy::Box<BgGraphPublish> forward_marker(::fixy::Box<BgBuildWork>&& received) noexcept {
+    static_assert(sizeof(BgBuildWork) == sizeof(BgGraphPublish) && alignof(BgBuildWork) == alignof(BgGraphPublish),
+                  "a commit marker goes on in the block of the work that carried it, so the messages of the two "
+                  "channels have one size and one alignment");
+    BgGraphCommit const commit{
+        .commit_count = received->commit_count, .meta_floor = received->meta_floor, .tail_floor = received->tail_floor};
+    StreamPoint const reset_point = received->reset_point;
+    return ::fixy::mint_box<BgGraphPublish>(::fixy::mint_hole(std::move(received)),
+                                            BgGraphPublish{.payload = commit, .reset_point = reset_point});
+}
+
 // The step of the loop of a stage after one receive: the next receive, a
 // park of a stage that found no item, or the end of the stream, after which
 // the stage closes its ends.
@@ -1251,26 +1268,19 @@ void BackgroundThread::Pipeline::BuildTraceFn(Input&& in, Output&& out, Pipeline
     const auto build_next = [&owner, &build, &ctx, can_spin](Input& input, Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(item, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
-        // The stage takes the work out of its Box, so it holds the work alone.
-        BgBuildWork const work = std::move(item).consume();
-
-        if (work.commit_only) {
+        if (item->commit_only) {
             // Forward the marker downstream so total_processed advances
             // only after every preceding graph has been published.
             // Bumping here instead races the publish stage: the
             // foreground can see the counter catch up, dispatch, and find
             // no pending region, or an active region whose plan is still
             // being computed.
-            ::fixy::Box<BgGraphPublish> marker =
-                ::fixy::mint_box_built<BgGraphPublish>(ctx.cap().alloc, [&work]() noexcept {
-                    return BgGraphPublish{.payload = BgGraphCommit{.commit_count = work.commit_count,
-                                                                   .meta_floor = work.meta_floor,
-                                                                   .tail_floor = work.tail_floor},
-                                          .reset_point = work.reset_point};
-                });
-            detail::bg_pipeline::push_item(ctx, sink, std::move(marker), can_spin);
+            detail::bg_pipeline::push_item(ctx, sink, detail::bg_pipeline::forward_marker(std::move(item)), can_spin);
             return StageStep::Next;
         }
+
+        // The stage takes the work out of its Box, so it holds the work alone.
+        BgBuildWork const work = std::move(item).consume();
 
         // A work cut before the requested reset holds ops recorded before
         // it, so its region would be stale, and the build stage skips it.

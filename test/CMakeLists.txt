@@ -6521,6 +6521,12 @@ add_subdirectory(layer)
 add_subdirectory(shape)
 add_subdirectory(model)
 
+# The blocks that the pipeline takes for a batch, and the order and the hashes of
+# its regions.  The test counts the calls of the allocation door, with the
+# function of test/foundation/CMakeLists.txt, so it stands after that directory.
+crucible_test(test_background_thread_marker_block)
+crucible_counted_heap_test(test_background_thread_marker_block)
+
 # The fuzz harnesses (opt-in).  test/fuzz/README.md tells how to run them.
 #   ctest -L fuzz_property  the property tests on Philox-derived input
 #   ctest -L fuzz_boundary  the boundary harnesses, on their seeds and mutated copies

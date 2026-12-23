@@ -691,7 +691,9 @@ struct BgBuildWork {
 // Lifetime: a Box owns each message.  The producing stage owns the Box until
 // its push, the channel holds the object after it, and the Box of the pop of
 // the consuming stage ends the object once it is handled.  A region message
-// owns the parts of its region, so the region memory moves with it.
+// owns the parts of its region, so the region memory moves with it.  A commit
+// marker keeps one block from the detect stage to the publish stage: the build
+// stage ends the marker that it received and builds the next one in its storage.
 //
 // Two shapes flow through the channel, and kind names each one:
 //   Region   region holds a value: an iteration region to publish.
