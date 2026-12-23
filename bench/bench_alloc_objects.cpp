@@ -121,11 +121,11 @@ void run_row(RowReports& reports, fixy::TextView side) {
     bench::Report report = per_operation(run.batch(1).samples(kSamples).measure(loop), core::ElementCount{kBatch});
     bench::do_not_optimize(loop.sum);
     auto const picoseconds = [](double nanoseconds) noexcept {
-        return static_cast<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
+        return fixy::saturating_narrow<std::uint64_t>(nanoseconds * 1000.0 + 0.5);
     };
     bench::print("  {}  {} bytes  p50={} ps  p99={} ps  max={} ps  cv={} permille\n", side, Bytes,
                  picoseconds(report.pct.p50), picoseconds(report.pct.p99), picoseconds(report.pct.max),
-                 static_cast<std::uint64_t>(report.pct.cv * 1000.0 + 0.5));
+                 fixy::saturating_narrow<std::uint64_t>(report.pct.cv * 1000.0 + 0.5));
     bench::add_report(reports, std::move(report));
 }
 
