@@ -757,31 +757,47 @@ enum class ArgumentKind : uint8_t {
     Optional,
 };
 
-// The optional types and the parameter types below are the types that the
-// operators of PyTorch declare, so the classification is in an ABI region.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[classification-names-parameter]: the classification names the parameter types of the operators of PyTorch")
 template <class T>
-inline constexpr bool is_std_optional_v = false;
-template <class T>
-inline constexpr bool is_std_optional_v<std::optional<T>> = true;
+[[nodiscard]] consteval ArgumentKind argument_kind_of() noexcept;
 
-template <class T>
-inline constexpr bool is_optional_array_ref_v = false;
-template <class T>
-inline constexpr bool is_optional_array_ref_v<c10::OptionalArrayRef<T>> = true;
-
-// The type bool[n] of a schema, such as the output mask of a backward op.
-template <class T>
-inline constexpr bool is_bool_array_v = false;
-template <std::size_t Count>
-inline constexpr bool is_bool_array_v<std::array<bool, Count>> = true;
+// The kind of a list with elements of a kind.  A list of another kind has no
+// name.
+[[nodiscard]] consteval ArgumentKind list_kind_of(ArgumentKind element) noexcept {
+    if (element == ArgumentKind::Tensor) return ArgumentKind::TensorList;
+    if (element == ArgumentKind::Integer) return ArgumentKind::IntegerList;
+    if (element == ArgumentKind::Double) return ArgumentKind::DoubleList;
+    if (element == ArgumentKind::SymInt) return ArgumentKind::SymIntList;
+    if (element == ArgumentKind::Scalar) return ArgumentKind::ScalarList;
+    return ArgumentKind::Unnamed;
+}
 
 // The payload of an optional argument, with the reference and the const
-// stripped, so the classification of the payload is one recursive step.
+// stripped, so the classification of the payload is one recursive step.  A type
+// that is no optional is its own payload.
 template <class T>
 struct optional_payload {
     using type = T;
 };
+template <class T>
+using optional_payload_t = std::remove_cvref_t<typename optional_payload<std::remove_cvref_t<T>>::type>;
+
+// The kind of a c10::List of an element type.  The one such parameter of an
+// operator holds optional tensors.
+template <class Element>
+[[nodiscard]] consteval ArgumentKind boxed_list_kind_of() noexcept {
+    const bool holds_optional_tensors = argument_kind_of<Element>() == ArgumentKind::Optional
+                                     && argument_kind_of<optional_payload_t<Element>>() == ArgumentKind::Tensor;
+    return holds_optional_tensors ? ArgumentKind::OptionalTensorList : ArgumentKind::Unnamed;
+}
+
+// The kind of a parameter type that PyTorch or the standard library defines.  A
+// number, an enumeration and an optional have no kind here (argument_kind_of).
+template <class T>
+inline constexpr ArgumentKind class_kind_v = ArgumentKind::Unnamed;
+
+// The types below are the types that the operators of PyTorch declare, so the
+// classification is in an ABI region, with one specialization for each type.
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[classification-names-parameter]: the classification names the parameter types of the operators of PyTorch")
 template <class T>
 struct optional_payload<std::optional<T>> {
     using type = T;
@@ -790,50 +806,45 @@ template <class T>
 struct optional_payload<c10::OptionalArrayRef<T>> {
     using type = c10::ArrayRef<T>;
 };
-template <class T>
-using optional_payload_t = std::remove_cvref_t<typename optional_payload<std::remove_cvref_t<T>>::type>;
+
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Tensor> = ArgumentKind::Tensor;
+template <class Element>
+inline constexpr ArgumentKind class_kind_v<c10::ArrayRef<Element>> = list_kind_of(argument_kind_of<Element>());
+template <>
+inline constexpr ArgumentKind class_kind_v<at::ITensorListRef> = ArgumentKind::TensorList;
+template <class Element>
+inline constexpr ArgumentKind class_kind_v<c10::List<Element>> = boxed_list_kind_of<Element>();
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Scalar> = ArgumentKind::Scalar;
+template <>
+inline constexpr ArgumentKind class_kind_v<c10::SymInt> = ArgumentKind::SymInt;
+// The type bool[n] of a schema, such as the output mask of a backward op.
+template <std::size_t Count>
+inline constexpr ArgumentKind class_kind_v<std::array<bool, Count>> = ArgumentKind::BoolList;
+template <>
+inline constexpr ArgumentKind class_kind_v<c10::string_view> = ArgumentKind::Text;
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Device> = ArgumentKind::Device;
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Generator> = ArgumentKind::Generator;
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Storage> = ArgumentKind::Storage;
+template <>
+inline constexpr ArgumentKind class_kind_v<at::Stream> = ArgumentKind::Stream;
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 template <class T>
 [[nodiscard]] consteval ArgumentKind argument_kind_of() noexcept {
     using Arg = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<Arg, at::Tensor>)
-        return ArgumentKind::Tensor;
-    else if constexpr (std::is_same_v<Arg, at::TensorList>)
-        return ArgumentKind::TensorList;
-    else if constexpr (std::is_same_v<Arg, at::ITensorListRef>)
-        return ArgumentKind::TensorList;
-    else if constexpr (std::is_same_v<Arg, c10::List<std::optional<at::Tensor>>>)
-        return ArgumentKind::OptionalTensorList;
-    else if constexpr (is_std_optional_v<Arg> || is_optional_array_ref_v<Arg>)
+    if constexpr (class_kind_v<Arg> != ArgumentKind::Unnamed)
+        return class_kind_v<Arg>;
+    else if constexpr (!std::is_same_v<optional_payload_t<Arg>, Arg>)
         return ArgumentKind::Optional;
     else if constexpr (std::is_same_v<Arg, bool>)
         return ArgumentKind::Bool;
     else if constexpr (std::is_same_v<Arg, double>)
         return ArgumentKind::Double;
-    else if constexpr (std::is_same_v<Arg, at::Scalar>)
-        return ArgumentKind::Scalar;
-    else if constexpr (std::is_same_v<Arg, c10::SymInt>)
-        return ArgumentKind::SymInt;
-    else if constexpr (std::is_same_v<Arg, at::IntArrayRef>)
-        return ArgumentKind::IntegerList;
-    else if constexpr (std::is_same_v<Arg, c10::SymIntArrayRef>)
-        return ArgumentKind::SymIntList;
-    else if constexpr (std::is_same_v<Arg, at::ArrayRef<double>>)
-        return ArgumentKind::DoubleList;
-    else if constexpr (std::is_same_v<Arg, at::ArrayRef<at::Scalar>>)
-        return ArgumentKind::ScalarList;
-    else if constexpr (is_bool_array_v<Arg>)
-        return ArgumentKind::BoolList;
-    else if constexpr (std::is_same_v<Arg, c10::string_view> || std::is_same_v<Arg, std::string_view>)
-        return ArgumentKind::Text;
-    else if constexpr (std::is_same_v<Arg, at::Device>)
-        return ArgumentKind::Device;
-    else if constexpr (std::is_same_v<Arg, at::Generator>)
-        return ArgumentKind::Generator;
-    else if constexpr (std::is_same_v<Arg, at::Storage>)
-        return ArgumentKind::Storage;
-    else if constexpr (std::is_same_v<Arg, at::Stream>)
-        return ArgumentKind::Stream;
     else if constexpr (std::is_enum_v<Arg>)
         return ArgumentKind::Enumerator;
     else if constexpr (std::integral<Arg>)
@@ -841,7 +852,6 @@ template <class T>
     else
         return ArgumentKind::Unnamed;
 }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The masks these two produce are asserted against the masks the generator
 // read out of the schema strings, so a tensor shape this table does not name
@@ -961,10 +971,10 @@ template <std::size_t Position, class T>
 // ---------------------------------------------------------------------
 // The table classifies every parameter type the fork's 3110 operators use.
 // The list is the measured inventory of `using schema` parameter types, in
-// descending order of use, so a fork that introduces a shape the table sends
-// to Ignored is caught by the mask agreement rather than by this block.  Each
-// type is a type of PyTorch, std::array<bool, 3> too, so the block is in an
-// ABI region.
+// descending order of use.  A type of a later fork that no kind names stops the
+// build in record_argument, and a new shape of a tensor argument stops it in
+// the agreement of the masks.  Each type is a type of PyTorch,
+// std::array<bool, 3> too, so the block is in an ABI region.
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[witnesses-name-parameter]: the witnesses name the parameter types of the operators of PyTorch")
 namespace detail::argument_kind_witnesses {
@@ -986,7 +996,7 @@ static_assert(argument_kind_of<std::optional<bool>>() == ArgumentKind::Optional)
 static_assert(argument_kind_of<std::optional<at::Layout>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<at::Device>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<std::optional<int64_t>>() == ArgumentKind::Optional);
-static_assert(argument_kind_of<std::optional<at::Generator>>() == ArgumentKind::Optional);
+static_assert(argument_kind_of<optional_payload_t<std::optional<at::Generator>>>() == ArgumentKind::Generator);
 static_assert(argument_kind_of<c10::string_view>() == ArgumentKind::Text);
 static_assert(argument_kind_of<std::optional<c10::string_view>>() == ArgumentKind::Optional);
 static_assert(argument_kind_of<at::OptionalIntArrayRef>() == ArgumentKind::Optional);
@@ -1001,7 +1011,6 @@ static_assert(argument_kind_of<std::array<bool, 3>>() == ArgumentKind::BoolList)
 static_assert(argument_kind_of<const at::ITensorListRef&>() == ArgumentKind::TensorList);
 static_assert(argument_kind_of<const c10::List<std::optional<at::Tensor>>&>() == ArgumentKind::OptionalTensorList);
 static_assert(argument_kind_of<at::Storage>() == ArgumentKind::Storage);
-static_assert(argument_kind_of<optional_payload_t<std::optional<at::Generator>>>() == ArgumentKind::Generator);
 static_assert(argument_kind_of<at::DeviceIndex>() == ArgumentKind::Integer);
 static_assert(argument_kind_of<at::Device>() == ArgumentKind::Device);
 static_assert(argument_kind_of<at::MemoryFormat>() == ArgumentKind::Enumerator);
@@ -1129,6 +1138,80 @@ CRUCIBLE_INLINE decltype(auto) with_frame_slot(::fixy::ViewMut<crucible::TensorM
             []() noexcept -> Given { ::fixy::unreachable(); });
 }
 
+// The readers of the arguments and the results of an operator, which the
+// unboxed kernels and the boxed fallback share.  Each one reads one value of
+// PyTorch and decides nothing, so the code that records the value names no type
+// of PyTorch.
+
+// A tensor that fill_meta describes.
+template <class T>
+concept DescribedTensor = requires(crucible::TensorMeta& meta, T const& tensor) {
+    { fill_meta(meta, tensor) } -> std::same_as<bool>;
+};
+
+CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the arguments and the results of an operator of PyTorch")
+[[nodiscard]] CRUCIBLE_INLINE bool is_defined(DescribedTensor auto const& tensor) noexcept { return tensor.defined(); }
+
+// True for a tensor that PyTorch made from a number of Python.  The tensor is
+// defined.
+[[nodiscard]] CRUCIBLE_INLINE bool is_wrapped_number(DescribedTensor auto const& tensor) noexcept {
+    return tensor.unsafeGetTensorImpl()->is_wrapped_number();
+}
+
+// The tensor of an element of a list of optional tensors, undefined for None.
+// The iterator of a c10::List gives a proxy whose conversion returns by value,
+// so a reference would bind to a temporary.
+[[nodiscard]] CRUCIBLE_INLINE at::Tensor tensor_of(const auto& element) {
+    return static_cast<std::optional<at::Tensor>>(element).value_or(at::Tensor{});
+}
+
+// True for an optional that holds a payload.
+[[nodiscard]] CRUCIBLE_INLINE bool holds_payload(const auto& optional) noexcept { return optional.has_value(); }
+
+[[nodiscard]] CRUCIBLE_INLINE ::fixy::TextView text_of(c10::string_view text) noexcept {
+    return ::fixy::mint_foreign_text(text.data(), ::fixy::ElementCount{text.size()}).characters();
+}
+
+[[nodiscard]] CRUCIBLE_INLINE int64_t slot_of_device(at::Device device) noexcept {
+    return device_slot(std::to_underlying(device.type()), device.index());
+}
+
+// Gives a number to body as its kind and its bits, and gives the result of
+// body.  The kinds stand in the order of the constructor of IValue: a symbolic
+// float is a floating point Scalar too.
+template <class Body>
+CRUCIBLE_INLINE decltype(auto) with_number(const at::Scalar& value, Body&& body) {
+    if (value.isSymbolic()) [[unlikely]]
+        return body(Number{.kind = NumberKind::symbolic});
+    if (value.isFloatingPoint())
+        return body(Number{.kind = NumberKind::floating, .first = ::fixy::bit_cast<uint64_t>(value.toDouble())});
+    if (value.isComplex()) {
+        const c10::complex<double> number = value.toComplexDouble();
+        return body(Number{.kind = NumberKind::complex,
+                           .first = ::fixy::bit_cast<uint64_t>(number.real()),
+                           .second = ::fixy::bit_cast<uint64_t>(number.imag())});
+    }
+    if (value.isBoolean()) return body(Number{.kind = NumberKind::boolean, .first = value.toBool() ? 1U : 0U});
+    if (value.isUnsigned()) return body(Number{.kind = NumberKind::unsigned_integer, .first = value.toUInt64()});
+    return body(Number{.kind = NumberKind::integer, .first = ::fixy::bit_cast<uint64_t>(value.toLong())});
+}
+
+template <class Body>
+CRUCIBLE_INLINE decltype(auto) with_number(const c10::SymInt& value, Body&& body) {
+    if (const auto concrete = value.maybe_as_int(); concrete.has_value()) [[likely]]
+        return body(Number{.kind = NumberKind::integer, .first = ::fixy::bit_cast<uint64_t>(*concrete)});
+    return body(Number{.kind = NumberKind::symbolic});
+}
+
+// Gives each element of a tuple of results to body, in order.
+template <class Tuple, class Body>
+CRUCIBLE_INLINE void with_each_result(const Tuple& results, Body&& body) {
+    std::apply([&body](const auto&... element) { (body(element), ...); }, results);
+}
+template <class T>
+concept IsTuple = requires { std::tuple_size<T>::value; };
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
 template <uint32_t Capacity, bool MayOverflow, class Home>
 struct Recording {
     static_assert(Capacity <= MAX_INLINE_METAS, "a Recording must not admit more metadata than either path records");
@@ -1185,49 +1268,53 @@ struct Recording {
         return ::fixy::Index<kSlots>::check(position).expect("a count below Capacity names a slot");
     }
 
-    // The three adds below take the tensors of PyTorch.  Each writes the meta
-    // of a tensor into its slot in place, and sets each_tensor_description to
-    // refused when fill_meta refuses the tensor.  A lent slot is an element of
-    // the ViewMut of a window, and fill_meta writes it through
-    // with_frame_slot.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[recording-takes-tensors]: a Recording takes the tensors of an operator of PyTorch")
-    void add_input(const at::Tensor& tensor) {
-        if (tensor.defined() && counts.inputs < Capacity) {
-            if (!with_frame_slot(metas, slot_at(counts.inputs),
-                                 [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
-                each_tensor_description = TensorDescription::refused;
-            }
+    // Writes the meta of a tensor into the slot at position in place, and sets
+    // each_tensor_description to refused when fill_meta refuses the tensor.  A
+    // lent slot is an element of the ViewMut of a window, and fill_meta writes
+    // it through with_frame_slot.
+    template <DescribedTensor Tensor>
+    CRUCIBLE_INLINE void describe_at(uint32_t position, Tensor const& tensor) noexcept {
+        if (!with_frame_slot(metas, slot_at(position),
+                             [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
+            each_tensor_description = TensorDescription::refused;
+        }
+    }
+
+    // A defined tensor among the inputs.
+    template <DescribedTensor Tensor>
+    void add_input(Tensor const& tensor) {
+        if (counts.inputs < Capacity) {
+            describe_at(counts.inputs, tensor);
             counts.inputs++;
         } else if constexpr (MayOverflow) {
-            if (tensor.defined()) add_overflow_input(tensor);
+            add_overflow_input(tensor);
         }
     }
 
     // An input past Capacity, which the overflow digest folds.  fill_meta
     // must describe it, as it must describe an inline input.
-    [[gnu::noinline]] void add_overflow_input(const at::Tensor& tensor)
+    template <DescribedTensor Tensor>
         requires MayOverflow
-    {
+    [[gnu::noinline]] void add_overflow_input(Tensor const& tensor) {
         crucible::TensorMeta meta{};
         if (!fill_meta(meta, tensor)) each_tensor_description = TensorDescription::refused;
         overflow.fold(meta);
     }
 
-    // Outputs follow the inputs in one array, which is the order the MetaLog
-    // append and every reader of it expect.  An output past Capacity has no
-    // record, and the overflow counts it.
-    void add_output(const at::Tensor& tensor) {
-        if (tensor.defined() && counts.total() < Capacity) {
-            if (!with_frame_slot(metas, slot_at(counts.total()),
-                                 [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
-                each_tensor_description = TensorDescription::refused;
-            }
+    // A tensor among the outputs.  An undefined one gives no record.  Outputs
+    // follow the inputs in one array, which is the order the MetaLog append
+    // and every reader of it expect.  An output past Capacity has no record,
+    // and the overflow counts it.
+    template <DescribedTensor Tensor>
+    void add_output(Tensor const& tensor) {
+        if (!is_defined(tensor)) return;
+        if (counts.total() < Capacity) {
+            describe_at(counts.total(), tensor);
             counts.outputs++;
         } else if constexpr (MayOverflow) {
-            if (tensor.defined()) overflow.count_results(1);
+            overflow.count_results(1);
         }
     }
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     // An undefined tensor, or a None in a list of tensors, at its place.  An
     // operator whose scalars cannot overflow counts no slot for it, so an
@@ -1255,14 +1342,14 @@ struct Recording {
 };
 
 // The three functions below read the arguments and the results of an operator
-// through the API of PyTorch, so they are in an ABI region.
+// through the readers above.
 //
 // One argument, classified by the table above and recorded accordingly. An
 // Optional recurses once into its payload, which the payload witnesses prove
-// terminates.  Role is the role of each slot of the argument (argument_role),
-// and Position is its position in the schema, which an absent slot holds.  An
-// absent slot and an opaque slot are structural.
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[record-reads-arguments]: the record reads the arguments and the results of an operator of PyTorch")
+// terminates, and a list of numbers once into each element.  Role is the role
+// of each slot of the argument (argument_role), and Position is its position in
+// the schema, which an absent slot holds.  An absent slot and an opaque slot
+// are structural.
 template <crucible::ScalarRole Role, uint32_t Position, uint32_t Capacity, bool MayOverflow, class Home, class T>
 void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T& value) {
     constexpr ArgumentKind kind = argument_kind_of<T>();
@@ -1270,64 +1357,46 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
                   "an operator of PyTorch has a parameter of a type that no kind names, so its entry would have no "
                   "trace of the argument: give the type a kind in argument_kind_of and a branch here");
 
+    // One element of a list of tensors.
+    [[maybe_unused]] const auto record_tensor = [&recording](const auto& tensor, uint32_t element) {
+        if (is_defined(tensor)) [[likely]]
+            recording.add_input(tensor);
+        else
+            recording.add_absent(Position, element);
+    };
+
     if constexpr (kind == ArgumentKind::Tensor) {
-        if (!value.defined()) [[unlikely]] {
+        if (!is_defined(value)) [[unlikely]] {
             recording.add_absent(Position, kNoElement);
             return;
         }
         recording.add_input(value);
-        if (value.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]]
+        if (is_wrapped_number(value)) [[unlikely]]
             push_wrapped_number(recording.scalars, recording.each_tensor_description, value);
     } else if constexpr (kind == ArgumentKind::TensorList) {
         // IListRef dereferences to const Tensor& for Tensor through its
         // ivalue_to_const_ref_overload_return specialization, and ArrayRef
         // dereferences to the element, so both bind to the list's own storage.
-        // Each list folds its length into the guard word (ListShape of
-        // entry_slots.h).  The list gives its length in O(1).
-        uint32_t index = 0;
-        for (const at::Tensor& tensor : value) {
-            if (tensor.defined()) [[likely]]
-                recording.add_input(tensor);
-            else
-                recording.add_absent(Position, index);
-            ++index;
-        }
-        recording.scalars.lists.fold(value.size());
+        push_list(recording.scalars, value, record_tensor);
     } else if constexpr (kind == ArgumentKind::OptionalTensorList) {
-        // A c10::List iterator dereferences to a proxy whose conversion
-        // returns by value, so a reference would bind to a temporary.
-        uint32_t index = 0;
-        for (const auto element : value) {
-            const std::optional<at::Tensor> tensor = element;
-            if (tensor.has_value() && tensor->defined())
-                recording.add_input(*tensor);
-            else
-                recording.add_absent(Position, index);
-            ++index;
-        }
-        recording.scalars.lists.fold(value.size());
+        push_list(recording.scalars, value,
+                  [&record_tensor](const auto& element, uint32_t index) { record_tensor(tensor_of(element), index); });
     } else if constexpr (kind == ArgumentKind::Optional) {
-        if (value.has_value()) {
+        if (holds_payload(value)) {
             record_argument<Role, Position>(recording, *value);
         } else {
             push_absent(recording.scalars, Position);
         }
     } else if constexpr (kind == ArgumentKind::Text) {
-        push_text(recording.scalars,
-                  ::fixy::mint_foreign_text(value.data(), ::fixy::ElementCount{value.size()}).characters());
+        push_text(recording.scalars, text_of(value));
     } else if constexpr (kind == ArgumentKind::Device) {
-        recording.scalars.push(device_slot(std::to_underlying(value.type()), value.index()), crucible::ScalarType2::INT,
-                               Role);
+        recording.scalars.push(slot_of_device(value), crucible::ScalarType2::INT, Role);
     } else if constexpr (kind == ArgumentKind::Generator) {
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::generator));
     } else if constexpr (kind == ArgumentKind::Storage) {
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::storage));
     } else if constexpr (kind == ArgumentKind::Stream) {
         push_opaque(recording.scalars, opaque_seed(OpaqueKind::stream));
-    } else if constexpr (kind == ArgumentKind::BoolList) {
-        for (const bool element : value)
-            recording.scalars.push(element ? 1 : 0, crucible::ScalarType2::BOOL, Role);
-        recording.scalars.lists.fold(value.size());
     } else if constexpr (kind == ArgumentKind::Bool) {
         recording.scalars.push(value ? 1 : 0, crucible::ScalarType2::BOOL, Role);
     } else if constexpr (kind == ArgumentKind::Integer) {
@@ -1336,53 +1405,21 @@ void record_argument(Recording<Capacity, MayOverflow, Home>& recording, const T&
         recording.scalars.push(static_cast<int64_t>(std::to_underlying(value)), crucible::ScalarType2::INT, Role);
     } else if constexpr (kind == ArgumentKind::Double) {
         recording.scalars.push(::fixy::bit_cast<int64_t>(value), crucible::ScalarType2::FLOAT, Role);
-    } else if constexpr (kind == ArgumentKind::Scalar) {
-        // The cases in the order of the constructor of IValue: a symbolic float
-        // is a floating point Scalar too.
-        if (value.isSymbolic()) [[unlikely]] {
-            push_opaque(recording.scalars, opaque_seed(OpaqueKind::symbolic_number));
-        } else if (value.isFloatingPoint()) {
-            recording.scalars.push(::fixy::bit_cast<int64_t>(value.toDouble()), crucible::ScalarType2::FLOAT, Role);
-        } else if (value.isComplex()) {
-            const c10::complex<double> number = value.toComplexDouble();
-            push_opaque_pair(recording.scalars, OpaqueKind::complex_number, ::fixy::bit_cast<uint64_t>(number.real()),
-                             ::fixy::bit_cast<uint64_t>(number.imag()));
-        } else if (value.isBoolean()) {
-            recording.scalars.push(value.toBool() ? 1 : 0, crucible::ScalarType2::BOOL, Role);
-        } else if (value.isUnsigned() && value.toUInt64() > kMaxSignedInteger) [[unlikely]] {
-            push_opaque_pair(recording.scalars, OpaqueKind::unsigned_number, value.toUInt64(), 0);
-        } else {
-            recording.scalars.push(value.toLong(), crucible::ScalarType2::INT, Role);
-        }
-    } else if constexpr (kind == ArgumentKind::SymInt) {
-        if (const auto concrete = value.maybe_as_int(); concrete.has_value())
-            recording.scalars.push(*concrete, crucible::ScalarType2::INT, Role);
-        else
-            push_opaque(recording.scalars, opaque_seed(OpaqueKind::symbolic_number));
-    } else if constexpr (kind == ArgumentKind::IntegerList) {
-        for (const int64_t element : value)
-            recording.scalars.push(element, crucible::ScalarType2::INT, Role);
-        recording.scalars.lists.fold(value.size());
-    } else if constexpr (kind == ArgumentKind::DoubleList) {
-        for (const double element : value)
-            recording.scalars.push(::fixy::bit_cast<int64_t>(element), crucible::ScalarType2::FLOAT, Role);
-        recording.scalars.lists.fold(value.size());
-    } else if constexpr (kind == ArgumentKind::SymIntList) {
-        for (const c10::SymInt& element : value)
-            record_argument<Role, Position>(recording, element);
-        recording.scalars.lists.fold(value.size());
+    } else if constexpr (kind == ArgumentKind::Scalar || kind == ArgumentKind::SymInt) {
+        with_number(value, [&recording](Number number) { push_number(recording.scalars, number, Role); });
     } else {
-        static_assert(kind == ArgumentKind::ScalarList, "every ArgumentKind must have a branch");
-        for (const at::Scalar& element : value)
-            record_argument<Role, Position>(recording, element);
-        recording.scalars.lists.fold(value.size());
+        static_assert(kind == ArgumentKind::BoolList || kind == ArgumentKind::IntegerList
+                          || kind == ArgumentKind::DoubleList || kind == ArgumentKind::SymIntList
+                          || kind == ArgumentKind::ScalarList,
+                      "every ArgumentKind must have a branch");
+        push_list(recording.scalars, value,
+                  [&recording](const auto& element, uint32_t) { record_argument<Role, Position>(recording, element); });
     }
 }
 
 // A result that is one scalar.  The boxed fallback reads it off the stack as
-// an IValue of the tag Double, ComplexDouble, Bool or Int, and the element
-// type of its meta follows the tag.  A symbolic SymInt boxes into a tag of
-// its own and gives no meta.
+// an IValue whose tag gives the element type of its meta (result_type_of).  A
+// symbolic number gives no meta.
 template <uint32_t Capacity, bool MayOverflow, class Home, class T>
 void record_scalar_result(Recording<Capacity, MayOverflow, Home>& recording, const T& value) {
     constexpr ArgumentKind kind = argument_kind_of<T>();
@@ -1392,19 +1429,13 @@ void record_scalar_result(Recording<Capacity, MayOverflow, Home>& recording, con
         recording.add_scalar_output(crucible::ScalarType::Long);
     } else if constexpr (kind == ArgumentKind::Double) {
         recording.add_scalar_output(crucible::ScalarType::Double);
-    } else if constexpr (kind == ArgumentKind::Scalar) {
-        if (value.isFloatingPoint()) {
-            recording.add_scalar_output(crucible::ScalarType::Double);
-        } else if (value.isComplex()) {
-            recording.add_scalar_output(crucible::ScalarType::ComplexDouble);
-        } else if (value.isBoolean()) {
-            recording.add_scalar_output(crucible::ScalarType::Bool);
-        } else if (value.isIntegral(/*includeBool=*/false)) {
-            recording.add_scalar_output(crucible::ScalarType::Long);
-        }
     } else {
-        static_assert(kind == ArgumentKind::SymInt, "every scalar kind must have a branch");
-        if (value.maybe_as_int().has_value()) recording.add_scalar_output(crucible::ScalarType::Long);
+        static_assert(kind == ArgumentKind::Scalar || kind == ArgumentKind::SymInt,
+                      "every scalar kind must have a branch");
+        with_number(value, [&recording](Number number) {
+            for (const crucible::ScalarType dtype : result_type_of(number.kind))
+                recording.add_scalar_output(dtype);
+        });
     }
 }
 
@@ -1416,21 +1447,20 @@ void record_scalar_result(Recording<Capacity, MayOverflow, Home>& recording, con
 template <uint32_t Capacity, bool MayOverflow, class Home, class T>
 void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& result) {
     using Result = std::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<Result, at::Tensor>) {
+    if constexpr (argument_kind_of<Result>() == ArgumentKind::Tensor) {
         recording.add_output(result);
     } else if constexpr (is_scalar_kind_v<Result>) {
         record_scalar_result(recording, result);
     } else if constexpr (result_meta_bound_v<Result> == 0) {
         // Nothing to record. Named rather than left to a trailing else so
         // that a tensor-bearing shape cannot fall through here silently.
-    } else if constexpr (requires { std::tuple_size<Result>::value; }) {
-        std::apply([&recording](const auto&... element) { (record_result(recording, element), ...); }, result);
+    } else if constexpr (IsTuple<Result>) {
+        with_each_result(result, [&recording](const auto& element) { record_result(recording, element); });
     } else {
-        for (const at::Tensor& tensor : result)
+        for (const auto& tensor : result)
             recording.add_output(tensor);
     }
 }
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // =====================================================================
 // The recording gate

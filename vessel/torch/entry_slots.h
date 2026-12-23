@@ -395,6 +395,87 @@ constexpr void push_opaque_pair(Scalars& scalars, OpaqueKind kind, uint64_t firs
     push_opaque(scalars, fold);
 }
 
+// What a path reads of one number.
+enum class NumberKind : uint8_t {
+    floating,
+    boolean,
+    // An integer, as the bits of an int64_t.
+    integer,
+    // An integer that is not negative, as a uint64_t.
+    unsigned_integer,
+    // The two doubles of a complex number.
+    complex,
+    // A symbolic number, whose value no path can read.
+    symbolic,
+};
+
+// One number as a path reads it: its kind and its bits.  `second` holds the
+// imaginary part of a complex number, and zero for each other kind.
+struct Number {
+    NumberKind kind = NumberKind::symbolic;
+    uint64_t first = 0;
+    uint64_t second = 0;
+};
+
+// Pushes the slot of a number, with the tag of its boxed value.  A number that
+// no slot holds gives an opaque slot.  A reader knows the kind at each of its
+// calls, so the switch folds in line.
+template <class Scalars>
+CRUCIBLE_INLINE constexpr void push_number(Scalars& scalars, Number number, crucible::ScalarRole role) noexcept {
+    switch (number.kind) {
+        case NumberKind::floating:
+            return scalars.push(::fixy::bit_cast<int64_t>(number.first), crucible::ScalarType2::FLOAT, role);
+        case NumberKind::boolean:
+            return scalars.push(::fixy::bit_cast<int64_t>(number.first), crucible::ScalarType2::BOOL, role);
+        case NumberKind::unsigned_integer:
+            if (number.first > kMaxSignedInteger) [[unlikely]]
+                return push_opaque_pair(scalars, OpaqueKind::unsigned_number, number.first, 0);
+            [[fallthrough]];
+        case NumberKind::integer:
+            return scalars.push(::fixy::bit_cast<int64_t>(number.first), crucible::ScalarType2::INT, role);
+        case NumberKind::complex:
+            return push_opaque_pair(scalars, OpaqueKind::complex_number, number.first, number.second);
+        case NumberKind::symbolic:
+            return push_opaque(scalars, opaque_seed(OpaqueKind::symbolic_number));
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// The element type of the record of a result that is one number, or none for a
+// symbolic number, which gives no record.
+[[nodiscard]] constexpr ::fixy::Option<crucible::ScalarType> result_type_of(NumberKind kind) noexcept {
+    switch (kind) {
+        case NumberKind::floating:
+            return ::fixy::some(crucible::ScalarType::Double);
+        case NumberKind::boolean:
+            return ::fixy::some(crucible::ScalarType::Bool);
+        case NumberKind::integer:
+        case NumberKind::unsigned_integer:
+            return ::fixy::some(crucible::ScalarType::Long);
+        case NumberKind::complex:
+            return ::fixy::some(crucible::ScalarType::ComplexDouble);
+        case NumberKind::symbolic:
+            return ::fixy::none;
+        default:
+            ::fixy::unreachable();
+    }
+}
+
+// Gives each element of a list argument and its index to body, and folds the
+// length of the list into the guard word (ListShape).  An element of a list of
+// PyTorch can be a proxy, so the walk takes each element as the list gives it.
+// Linear in the elements.
+template <class Scalars, class List, class Body>
+CRUCIBLE_INLINE constexpr void push_list(Scalars& scalars, List&& list, Body&& body) {
+    uint32_t length = 0;
+    for (auto&& element : list) {
+        body(element, length);
+        ++length;
+    }
+    scalars.lists.fold(length);
+}
+
 // Pushes the slot of a text.  Linear in the characters.
 template <class Scalars>
 constexpr void push_text(Scalars& scalars, ::fixy::TextView text) noexcept {

@@ -306,6 +306,66 @@ void test_opaque_slot_folds_the_kind_and_the_words() {
         CRUCIBLE_TEST_ASSERT(kTest, slot.tag == ScalarType2::NONE && crucible::vessel::is_opaque_slot(slot.value));
 }
 
+// A number gives the slot of its boxed value.  The largest int64_t is the last
+// unsigned integer with a slot of its own.  A number that no slot holds gives an
+// opaque slot.
+void test_number_gives_the_slot_of_its_boxed_value() {
+    using crucible::vessel::kMaxSignedInteger;
+    using crucible::vessel::Number;
+    using crucible::vessel::NumberKind;
+    const auto number_slot = [](NumberKind kind, uint64_t first, uint64_t second) {
+        return slot_of([=](ScalarArgs<false>& scalars) {
+            crucible::vessel::push_number(scalars, Number{.kind = kind, .first = first, .second = second},
+                                          crucible::ScalarRole::STRUCTURAL);
+        });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, number_slot(NumberKind::floating, ::fixy::bit_cast<uint64_t>(2.5), 0)
+                                    == (Slot{.value = ::fixy::bit_cast<int64_t>(2.5), .tag = ScalarType2::FLOAT}));
+    CRUCIBLE_TEST_ASSERT(kTest, number_slot(NumberKind::boolean, 1, 0) == (Slot{.value = 1, .tag = ScalarType2::BOOL}));
+    CRUCIBLE_TEST_ASSERT(kTest, number_slot(NumberKind::integer, ::fixy::bit_cast<uint64_t>(int64_t{-3}), 0)
+                                    == (Slot{.value = -3, .tag = ScalarType2::INT}));
+    CRUCIBLE_TEST_ASSERT(kTest, number_slot(NumberKind::unsigned_integer, kMaxSignedInteger, 0)
+                                    == (Slot{.value = INT64_MAX, .tag = ScalarType2::INT}));
+
+    const ::fixy::FixedArray<Slot, 3> opaque{number_slot(NumberKind::unsigned_integer, kMaxSignedInteger + 1, 0),
+                                             number_slot(NumberKind::complex, 1, 2),
+                                             number_slot(NumberKind::symbolic, 0, 0)};
+    CRUCIBLE_TEST_ASSERT(kTest, are_distinct(opaque));
+    for (Slot const& slot : opaque)
+        CRUCIBLE_TEST_ASSERT(kTest, slot.tag == ScalarType2::NONE && crucible::vessel::is_opaque_slot(slot.value));
+}
+
+// The record of a result that is a number has the element type of its kind, and
+// a symbolic number gives no record.
+void test_result_type_follows_the_kind_of_the_number() {
+    using crucible::vessel::NumberKind;
+    const auto gives = [](NumberKind kind, crucible::ScalarType expected) {
+        return crucible::vessel::result_type_of(kind).match(
+            [expected](crucible::ScalarType dtype) { return dtype == expected; }, [] { return false; });
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, gives(NumberKind::floating, crucible::ScalarType::Double));
+    CRUCIBLE_TEST_ASSERT(kTest, gives(NumberKind::boolean, crucible::ScalarType::Bool));
+    CRUCIBLE_TEST_ASSERT(kTest, gives(NumberKind::integer, crucible::ScalarType::Long));
+    CRUCIBLE_TEST_ASSERT(kTest, gives(NumberKind::unsigned_integer, crucible::ScalarType::Long));
+    CRUCIBLE_TEST_ASSERT(kTest, gives(NumberKind::complex, crucible::ScalarType::ComplexDouble));
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::vessel::result_type_of(NumberKind::symbolic).is_none());
+}
+
+// The walk of a list gives each element with its index, and folds the count of
+// the elements as the length of one list.
+void test_list_walk_folds_the_count_of_its_elements() {
+    ScalarArgs<true> walked{};
+    int64_t seen = 0;
+    crucible::vessel::push_list(walked, ::fixy::FixedArray<int64_t, 3>{7, 8, 9},
+                                [&seen](int64_t element, uint32_t index) {
+                                    CRUCIBLE_TEST_ASSERT(kTest, element == 7 + seen && int64_t{index} == seen);
+                                    ++seen;
+                                });
+    ScalarArgs<true> expected{};
+    expected.lists.fold(3);
+    CRUCIBLE_TEST_ASSERT(kTest, seen == 3 && walked.lists.count == 1 && walked.lists.word == expected.lists.word);
+}
+
 void test_input_past_the_limit_reaches_the_digest() {
     TensorOverflow narrow{};
     narrow.fold(vector_meta(3));
@@ -1124,6 +1184,9 @@ int main() {
     test_text_slot_holds_the_text();
     test_device_slot_holds_the_type_and_the_index();
     test_opaque_slot_folds_the_kind_and_the_words();
+    test_number_gives_the_slot_of_its_boxed_value();
+    test_result_type_follows_the_kind_of_the_number();
+    test_list_walk_folds_the_count_of_its_elements();
     test_input_past_the_limit_reaches_the_digest();
     test_host_index_is_one_device();
     test_content_hash_folds_the_tags();

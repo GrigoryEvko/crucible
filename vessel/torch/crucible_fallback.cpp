@@ -203,20 +203,30 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 using crucible::vessel::argument_position_at;
 using crucible::vessel::ArgumentPosition;
 using crucible::vessel::DataArguments;
-using crucible::vessel::device_slot;
+using crucible::vessel::DescribedTensor;
 using crucible::vessel::TensorOverflow;
+using crucible::vessel::is_defined;
 using crucible::vessel::is_structural_scalar;
+using crucible::vessel::is_wrapped_number;
 using crucible::vessel::kMaxSchemaArguments;
 using crucible::vessel::kAfterCrucibleKeyset;
 using crucible::vessel::MAX_INLINE_METAS;
+using crucible::vessel::Number;
+using crucible::vessel::NumberKind;
 using crucible::vessel::opaque_seed;
 using crucible::vessel::OpaqueKind;
 using crucible::vessel::push_absent;
+using crucible::vessel::push_list;
+using crucible::vessel::push_number;
 using crucible::vessel::push_opaque;
-using crucible::vessel::push_opaque_pair;
 using crucible::vessel::push_text;
+using crucible::vessel::result_type_of;
 using crucible::vessel::ScalarArgs;
 using crucible::vessel::scalar_result_meta;
+using crucible::vessel::slot_of_device;
+using crucible::vessel::tensor_of;
+using crucible::vessel::text_of;
+using crucible::vessel::with_number;
 using crucible::vessel::fnv1a_text;
 using crucible::vessel::schema_hash_of_fold;
 using crucible::vessel::compute_shape_hash;
@@ -661,31 +671,6 @@ const c10::RegistrationHandleRAII schema_cache_listener =
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // =====================================================================
-// Scalar extraction
-//
-// Bitcast non-tensor scalars to int64_t for TraceRing::Entry.  An IValue is
-// the boxed value of PyTorch, so the read is in an ABI region.
-// =====================================================================
-
-CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[read-takes-boxed]: the read takes one boxed value of PyTorch")
-[[nodiscard]] static int64_t scalar_to_int64(const c10::IValue& iv) {
-    if (iv.isInt()) return iv.toInt();
-    if (iv.isBool()) return iv.toBool() ? 1 : 0;
-    if (iv.isDouble()) return ::fixy::bit_cast<int64_t>(iv.toDouble());
-    return 0;
-}
-
-// The tag of a boxed number (ScalarType2 of TraceRing.h): the tag of the
-// IValue.  An enumerator boxes into an integer, so it takes INT here, as in
-// the unboxed kernels.
-[[nodiscard]] static crucible::ScalarType2 scalar_tag(const c10::IValue& iv) {
-    if (iv.isBool()) return crucible::ScalarType2::BOOL;
-    if (iv.isDouble()) return crucible::ScalarType2::FLOAT;
-    return crucible::ScalarType2::INT;
-}
-CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-
-// =====================================================================
 // Stack extraction: pull TensorMeta + ScalarArgs from IValue stack
 //
 // Returns the OpRecordCounts (how many input metas were written).
@@ -747,16 +732,21 @@ struct ExtractionResult {
         return ::fixy::some(position);
     }
 
+    // Writes the meta of a tensor into the slot at position.
+    template <class Brand, DescribedTensor Tensor>
+    void describe_at(uint32_t position, Tensor const& tensor, MetaSlots<Brand>& metas) noexcept {
+        if (!with_inline_slot(metas, position,
+                              [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
+            is_each_tensor_described = false;
+        }
+    }
+
     // One defined input tensor: a meta of the slots while they have room, and
     // a fold of the overflow digest after that.
-    CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-takes-tensor]: the extraction takes one tensor of PyTorch")
-    template <class Brand>
-    void add_input(const at::Tensor& tensor, MetaSlots<Brand>& metas) {
+    template <class Brand, DescribedTensor Tensor>
+    void add_input(Tensor const& tensor, MetaSlots<Brand>& metas) {
         if (counts.inputs < MAX_INLINE_METAS) {
-            if (!with_inline_slot(metas, counts.inputs,
-                                  [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
-                is_each_tensor_described = false;
-            }
+            describe_at(counts.inputs, tensor, metas);
             counts.inputs++;
             return;
         }
@@ -764,7 +754,76 @@ struct ExtractionResult {
         if (!fill_meta(meta, tensor)) is_each_tensor_described = false;
         overflow.fold(meta);
     }
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+    // The tensor argument at position: an input, with the value of a wrapped
+    // number in a slot, or an absent slot.
+    template <class Brand, DescribedTensor Tensor>
+    void add_tensor(Tensor const& tensor, uint32_t position, MetaSlots<Brand>& metas) {
+        if (!is_defined(tensor)) return push_absent(scalars, position);
+        add_input(tensor, metas);
+        if (is_wrapped_number(tensor)) [[unlikely]] {
+            TensorDescription description = TensorDescription::described;
+            push_wrapped_number(scalars, description, tensor);
+            if (description == TensorDescription::refused) is_each_tensor_described = false;
+        }
+    }
+
+    // One element of a list of tensors: an input, or an absent slot at its
+    // place.
+    template <class Brand, DescribedTensor Tensor>
+    void add_element(Tensor const& tensor, uint32_t position, uint32_t index, MetaSlots<Brand>& metas) {
+        if (is_defined(tensor))
+            add_input(tensor, metas);
+        else
+            push_absent(scalars, position, index);
+    }
+
+    // A list of tensors or of optional tensors.
+    template <class List, class Brand>
+    void add_tensors(List&& list, uint32_t position, MetaSlots<Brand>& metas) {
+        push_list(scalars, list, [this, position, &metas](const auto& element, uint32_t index) {
+            add_element(tensor_of(element), position, index, metas);
+        });
+    }
+
+    // A list of integers, and a list of doubles.
+    template <class List>
+    void add_integers(List&& list, crucible::ScalarRole role) {
+        push_list(scalars, list,
+                  [this, role](int64_t element, uint32_t) { scalars.push(element, crucible::ScalarType2::INT, role); });
+    }
+    template <class List>
+    void add_doubles(List&& list, crucible::ScalarRole role) {
+        push_list(scalars, list, [this, role](double element, uint32_t) {
+            scalars.push(::fixy::bit_cast<int64_t>(element), crucible::ScalarType2::FLOAT, role);
+        });
+    }
+
+    // One output tensor.  An undefined one gives no record.
+    template <class Brand, DescribedTensor Tensor>
+    void add_output(Tensor const& tensor, MetaSlots<Brand>& metas) {
+        if (!is_defined(tensor)) return;
+        for (const uint32_t position : next_result())
+            describe_at(position, tensor, metas);
+    }
+
+    template <class List, class Brand>
+    void add_outputs(List&& list, MetaSlots<Brand>& metas) {
+        for (auto&& element : list)
+            add_output(tensor_of(element), metas);
+    }
+
+    // A result that is one number, such as the value of _local_scalar_dense:
+    // a meta of rank zero, as on the unboxed path (record_scalar_result).
+    template <class Brand>
+    void add_scalar_output(NumberKind kind, MetaSlots<Brand>& metas) noexcept {
+        for (const crucible::ScalarType dtype : result_type_of(kind)) {
+            for (const uint32_t position : next_result()) {
+                with_inline_slot(metas, position,
+                                 [dtype](crucible::TensorMeta& slot) noexcept { slot = scalar_result_meta(dtype); });
+            }
+        }
+    }
 };
 
 // What the modes of the thread and the operator tell of one op, which the
@@ -810,181 +869,100 @@ boxed_entry_of(crucible::SchemaHash schema_hash, crucible::OpFlags flags, Extrac
     return built;
 }
 
-// The two extractions below read the boxed stack of PyTorch, so they are in
-// an ABI region.
+// The readers of the boxed stack of PyTorch, in an ABI region.  Each one asks a
+// boxed value for its tag, and gives the value to the code that records it.
+// The readers of record_kernel.h read a tensor, a number, a text and a device,
+// so record_argument there pushes the same slots for the same value.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[extraction-reads-boxed]: the extraction reads the boxed stack of an operator of PyTorch")
+[[nodiscard]] static size_t depth_of(torch::jit::Stack const& stack) noexcept { return stack.size(); }
+
+[[nodiscard]] static c10::IValue const& value_at(torch::jit::Stack const& stack, size_t place) noexcept {
+    return stack[place];
+}
+
 // The kind of a boxed value that no slot can hold.
 [[nodiscard]] static OpaqueKind opaque_kind_of(c10::IValue const& value) noexcept {
-    if (value.isSymInt() || value.isSymFloat() || value.isSymBool()) return OpaqueKind::symbolic_number;
     if (value.isGenerator()) return OpaqueKind::generator;
     if (value.isStorage()) return OpaqueKind::storage;
     return value.isStream() ? OpaqueKind::stream : OpaqueKind::other;
 }
 
-// Pushes the slot of a boxed value that is no tensor, no list and not None, by
-// its tag (the slots of an argument with no plain value, entry_slots.h).  Each
-// tag gives a slot, so also a value of a kind that this file does not name.
-// record_argument of record_kernel.h pushes the same slot for the same value.
+// Pushes the slot of a boxed value that is no tensor, no list and not None
+// (the slots of an argument with no plain value, entry_slots.h).  Each tag
+// gives a slot, so also a value of a kind that this file does not name.  An
+// integer past the range of int64_t has a tag of its own, which isScalar does
+// not name.
 static void push_boxed_value(ScalarArgs<true>& scalars, c10::IValue const& value, crucible::ScalarRole role) {
-    if (value.isInt() || value.isDouble() || value.isBool()) [[likely]] {
-        scalars.push(scalar_to_int64(value), scalar_tag(value), role);
-    } else if (value.isString()) {
-        std::string const& text = value.toStringRef();
-        push_text(scalars, ::fixy::mint_foreign_text(text.data(), ::fixy::ElementCount{text.size()}).characters());
-    } else if (value.isDevice()) {
-        const c10::Device device = value.toDevice();
-        scalars.push(device_slot(std::to_underlying(device.type()), device.index()), crucible::ScalarType2::INT, role);
-    } else if (value.isComplexDouble()) {
-        const c10::complex<double> number = value.toComplexDouble();
-        push_opaque_pair(scalars, OpaqueKind::complex_number, ::fixy::bit_cast<uint64_t>(number.real()),
-                         ::fixy::bit_cast<uint64_t>(number.imag()));
-    } else if (value.isUnsigned()) {
-        push_opaque_pair(scalars, OpaqueKind::unsigned_number, value.toUInt(), 0);
-    } else {
-        push_opaque(scalars, opaque_seed(opaque_kind_of(value)));
+    if (value.isScalar() || value.isUnsigned()) [[likely]] {
+        return with_number(value.toScalar(),
+                           [&scalars, role](Number number) { return push_number(scalars, number, role); });
     }
+    if (value.isString()) return push_text(scalars, text_of(value.toStringView()));
+    if (value.isDevice()) return scalars.push(slot_of_device(value.toDevice()), crucible::ScalarType2::INT, role);
+    return push_opaque(scalars, opaque_seed(opaque_kind_of(value)));
 }
 
+// Records the argument at a position of the schema.  An absent optional boxes
+// into None, whatever its payload.  A Scalar[] argument boxes into a list of
+// numbers, a bool[n] into a list of bools, and a SymInt[] with a symbolic
+// element into a list of its elements, and each element contributes as an
+// argument of its own does.
 template <class Brand>
-[[nodiscard]] static ExtractionResult extract_inputs(const torch::jit::Stack& stack, size_t args_begin, size_t num_args,
-                                                     DataArguments data_arguments, MetaSlots<Brand>& metas) {
-    ExtractionResult r{};
-
-    for (size_t i = 0; i < num_args; i++) {
-        const auto& iv = stack[args_begin + i];
-        // The role of each slot of the argument comes from its type in the
-        // schema, and not from the tag of its boxed value: an int and a
-        // Scalar that holds an integer box into the same tag.
-        const crucible::ScalarRole role = data_arguments.role(i);
-        const uint32_t position = ::fixy::narrow<uint32_t>(i).expect("a schema has fewer arguments");
-
-        if (iv.isTensor()) {
-            const auto& t = iv.toTensor();
-            if (!t.defined()) {
-                push_absent(r.scalars, position);
-                continue;
-            }
-            r.add_input(t, metas);
-            if (t.unsafeGetTensorImpl()->is_wrapped_number()) [[unlikely]] {
-                TensorDescription description = TensorDescription::described;
-                push_wrapped_number(r.scalars, description, t);
-                if (description == TensorDescription::refused) r.is_each_tensor_described = false;
-            }
-        } else if (iv.isTensorList()) {
-            // Same proxy hazard as the OptionalTensorList branch below: the
-            // c10::List iterator dereferences to a proxy whose conversion
-            // returns by value, so `const at::Tensor&` binds to a temporary
-            // and -Wdangling-reference fires. Take the element by value.
-            // Each list folds its length into the guard word (ListShape of
-            // entry_slots.h), as on the unboxed path.  The walk counts the
-            // elements, so the list is read one time.
-            uint32_t length = 0;
-            for (const auto ref : iv.toTensorList()) {
-                const at::Tensor t = ref;
-                if (t.defined())
-                    r.add_input(t, metas);
-                else
-                    push_absent(r.scalars, position, length);
-                ++length;
-            }
-            r.scalars.lists.fold(length);
-        } else if (iv.isOptionalTensorList()) {
-            // c10::List iterator dereferences to a proxy object (like
-            // vector<bool>). Binding `const auto&` to it triggers
-            // -Wrange-loop-bind-reference. Use value to avoid the warning.
-            // A None element takes one slot with its place, as on the unboxed
-            // path.
-            uint32_t length = 0;
-            for (const auto ref : iv.toOptionalTensorList()) {
-                const auto opt = static_cast<std::optional<at::Tensor>>(ref);
-                if (opt.has_value() && opt->defined())
-                    r.add_input(*opt, metas);
-                else
-                    push_absent(r.scalars, position, length);
-                ++length;
-            }
-            r.scalars.lists.fold(length);
-        } else if (iv.isNone()) {
-            // An absent optional, whatever its payload.
-            push_absent(r.scalars, position);
-        } else if (iv.isIntList()) {
-            // IntList args (e.g., size=[3,4] in reshape, padding=[1,2] in conv).
-            uint64_t length = 0;
-            for (int64_t elem : iv.toIntList()) {
-                r.scalars.push(elem, crucible::ScalarType2::INT, role);
-                ++length;
-            }
-            r.scalars.lists.fold(length);
-        } else if (iv.isDoubleList()) {
-            uint64_t length = 0;
-            for (double elem : iv.toDoubleList()) {
-                r.scalars.push(::fixy::bit_cast<int64_t>(elem), crucible::ScalarType2::FLOAT, role);
-                ++length;
-            }
-            r.scalars.lists.fold(length);
-        } else if (iv.isList()) {
-            // A Scalar[] argument boxes into a list of numbers, a bool[n] into
-            // a list of bools, and a SymInt[] with a symbolic element into a
-            // list of its elements.  Each element contributes as an argument
-            // of its own does.
-            uint64_t length = 0;
-            for (const auto ref : iv.toList()) {
-                const c10::IValue element = ref;
-                push_boxed_value(r.scalars, element, role);
-                ++length;
-            }
-            r.scalars.lists.fold(length);
-        } else {
-            push_boxed_value(r.scalars, iv, role);
-        }
+static void record_boxed_argument(ExtractionResult& extracted, MetaSlots<Brand>& metas, c10::IValue const& value,
+                                  uint32_t position, crucible::ScalarRole role) {
+    if (value.isTensor()) return extracted.add_tensor(value.toTensor(), position, metas);
+    if (value.isTensorList()) return extracted.add_tensors(value.toTensorList(), position, metas);
+    if (value.isOptionalTensorList()) return extracted.add_tensors(value.toOptionalTensorList(), position, metas);
+    if (value.isNone()) return push_absent(extracted.scalars, position);
+    if (value.isIntList()) return extracted.add_integers(value.toIntList(), role);
+    if (value.isDoubleList()) return extracted.add_doubles(value.toDoubleList(), role);
+    if (value.isList()) {
+        return push_list(extracted.scalars, value.toList(), [&extracted, role](c10::IValue const& element, uint32_t) {
+            return push_boxed_value(extracted.scalars, element, role);
+        });
     }
-
-    return r;
+    return push_boxed_value(extracted.scalars, value, role);
 }
 
+// Records one result.  A result that is neither a tensor, a list of tensors nor
+// a number gives no record, as on the unboxed path (record_result).
 template <class Brand>
-static void extract_outputs(const torch::jit::Stack& stack, size_t num_returns, MetaSlots<Brand>& metas,
-                            ExtractionResult& extracted) {
-    const auto fill_slot = [&metas, &extracted](uint32_t position, const at::Tensor& tensor) noexcept {
-        if (!with_inline_slot(metas, position,
-                              [&tensor](crucible::TensorMeta& slot) noexcept { return fill_meta(slot, tensor); })) {
-            extracted.is_each_tensor_described = false;
-        }
-    };
-    if (num_returns == 0 || stack.size() < num_returns) return;
-    const auto rets_begin = stack.size() - num_returns;
-
-    for (size_t i = 0; i < num_returns; i++) {
-        const auto& iv = stack[rets_begin + i];
-
-        if (iv.isTensor()) {
-            const auto& t = iv.toTensor();
-            if (!t.defined()) continue;
-            for (const uint32_t position : extracted.next_result())
-                fill_slot(position, t);
-        } else if (iv.isTensorList()) {
-            // Proxy-by-value, as on the input side.
-            for (const auto ref : iv.toTensorList()) {
-                const at::Tensor t = ref;
-                if (!t.defined()) continue;
-                for (const uint32_t position : extracted.next_result())
-                    fill_slot(position, t);
-            }
-        } else if (iv.isDouble() || iv.isComplexDouble() || iv.isBool() || iv.isInt()) {
-            // A scalar result, such as the value of _local_scalar_dense,
-            // gets a meta of rank zero, as on the unboxed path.
-            for (const uint32_t position : extracted.next_result()) {
-                const crucible::ScalarType dtype = iv.isDouble()        ? crucible::ScalarType::Double
-                                                 : iv.isComplexDouble() ? crucible::ScalarType::ComplexDouble
-                                                 : iv.isBool()          ? crucible::ScalarType::Bool
-                                                                        : crucible::ScalarType::Long;
-                const crucible::TensorMeta meta = scalar_result_meta(dtype);
-                with_inline_slot(metas, position, [&meta](crucible::TensorMeta& slot) noexcept { slot = meta; });
-            }
-        }
+static void record_boxed_result(ExtractionResult& extracted, MetaSlots<Brand>& metas, c10::IValue const& value) {
+    if (value.isTensor()) return extracted.add_output(value.toTensor(), metas);
+    if (value.isTensorList()) return extracted.add_outputs(value.toTensorList(), metas);
+    if (value.isScalar() || value.isUnsigned()) {
+        return with_number(value.toScalar(), [&extracted, &metas](Number number) {
+            return extracted.add_scalar_output(number.kind, metas);
+        });
     }
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+
+// Records the arguments of an operation, which the stack holds from args_begin
+// on.  The role of each slot of an argument comes from its type in the schema,
+// and not from the tag of its boxed value: an int and a Scalar that holds an
+// integer box into the same tag.
+template <class Stack, class Brand>
+[[nodiscard]] static ExtractionResult extract_inputs(Stack const& stack, size_t args_begin, size_t num_args,
+                                                     DataArguments data_arguments, MetaSlots<Brand>& metas) {
+    ExtractionResult extracted{};
+    for (size_t place = 0; place < num_args; ++place) {
+        record_boxed_argument(extracted, metas, value_at(stack, args_begin + place),
+                              ::fixy::narrow<uint32_t>(place).expect("a schema has fewer arguments"),
+                              data_arguments.role(place));
+    }
+    return extracted;
+}
+
+// Records the results of an operation, which are the last values of the stack.
+template <class Stack, class Brand>
+static void extract_outputs(Stack const& stack, size_t num_returns, MetaSlots<Brand>& metas,
+                            ExtractionResult& extracted) {
+    const size_t depth = depth_of(stack);
+    if (depth < num_returns) return;
+    for (size_t place = depth - num_returns; place < depth; ++place)
+        record_boxed_result(extracted, metas, value_at(stack, place));
+}
 
 // =====================================================================
 // The fallback
