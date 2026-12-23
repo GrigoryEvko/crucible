@@ -2250,7 +2250,8 @@ def budget_cases(expect: testing.Expect) -> None:
 
     With no budget reason, the crossed row refuses the commit.  With a budget reason, the gate writes the row with the
     reason, folds it into the commit, runs the round again with the checks of the red configuration, and gives the line
-    of the raise.  A red test of a rule of correctness next to the crossed row refuses the commit with the reason too.
+    of the raise.  A run of a focus accepts the crossed row of a commit with a reason and writes nothing.  A red test of a
+    rule of correctness next to the crossed row refuses the commit with the reason too.
     """
     with tempfile.TemporaryDirectory(prefix="gate-budget-") as work_text:
         work = Path(work_text)
@@ -2274,9 +2275,25 @@ def budget_cases(expect: testing.Expect) -> None:
         )
         label = f"with no budget reason, a crossed row of object-size refuses the commit: {verdict.problems}"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
+        reasoned = replace(plain, budget_reason=BUDGET_REASON)
+        focus = (gate.Focus("default", ("guard_object_size",)),)
+        for each, is_accepted in ((plain, False), (reasoned, True)):
+            focused = replace(each, focus=focus)
+            verdict, printed = testing.captured(functools.partial(planted.check, focused, True))
+            holds = (
+                verdict.is_accepted == is_accepted
+                and verdict.raised == ()
+                and verdict.ledgers == ()
+                and ("the full run of the accepted part raises the row of" in printed) == is_accepted
+                and (tree / BUDGET_PATH).read_text(encoding="utf-8") == BUDGET_LEDGER
+            )
+            label = (
+                f"a run of a focus writes no ledger, and a crossed row is a problem only with no budget reason: "
+                f"{verdict.problems}"
+            )
+            expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         checks = build / "checks.txt"
         checks.unlink(missing_ok=True)
-        reasoned = replace(plain, budget_reason=BUDGET_REASON)
         verdict, printed = testing.captured(lambda: planted.check(reasoned, False))
         line = f"{BUDGET_PATH}: include/a.h from 3.1 to 3.3"
         landed_ledger = git.show(root, verdict.final, BUDGET_PATH) if verdict.final else None

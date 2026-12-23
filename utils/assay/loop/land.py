@@ -318,7 +318,9 @@ Search
     Each run of the search after the first red run, also a confirmation,
     runs only the focus of that red run: its configurations with a problem
     and its red tests (the run of the base of assay.loop.gate).  A run of a
-    focus writes no ledger and folds no ledger.  So when the search ends with
+    focus writes no ledger and folds no ledger.  A crossed row of a budget is
+    no problem there when the requests give a budget reason, because the full
+    run raises it (the raise of a budget).  So when the search ends with
     an accepted part that a run of the focus accepted, the gate runs that
     part one more time in full, and only that full run can land.  A full run
     that is red makes each request of that part pending again, and the

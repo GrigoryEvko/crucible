@@ -702,6 +702,11 @@ Raise of a budget
         and the rule reconfigure-noop for each configuration whose first
         round was red (Step.unchecked).  A crossed row in that round is a
         problem, so the candidate gets no second raise.
+      * A run of a focus writes no ledger.  When each problem of such a run
+        is an outcome of a budget, the candidate with a budget reason has no
+        problem, and a line names each crossed row.  A part that passes only
+        its focus never lands (the search of assay.loop.land).  Thus the full
+        run of that part makes the raise, or it is red.
     The verdict gives a line for each raised row, with its old and its new
     value (Verdict.raised), and the record of the run holds the lines.
 
@@ -2729,8 +2734,13 @@ class Gate:
                 outcomes = step.run_all(plan, first_plan if others else None, False, is_retry)
                 step.require_problem(outcomes)
             raised: tuple[str, ...] = ()
-            if not candidate.focus and candidate.has_budget_reason and is_budget_round(outcomes):
-                raised = step.raise_budgets(outcomes)
+            if candidate.has_budget_reason and is_budget_round(outcomes):
+                if candidate.focus:
+                    for row in dict.fromkeys(item for outcome in outcomes for item in outcome.items):
+                        check_report.write_line(f"loop land: the full run of the accepted part raises the row of {row}")
+                    outcomes = [replace(item, problems=(), red=(), items=()) for item in outcomes]
+                else:
+                    raised = step.raise_budgets(outcomes)
             if step.raise_problems:
                 outcomes = with_raise_problems(outcomes, step.raise_problems)
             if raised:
