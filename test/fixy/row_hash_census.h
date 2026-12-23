@@ -121,6 +121,7 @@
 #include <fixy/session/MachineBridge.h>
 #include <fixy/session/Projection.h>
 #include <fixy/session/Protocol.h>
+#include <fixy/session/ProtocolChannel.h>
 #include <fixy/session/Replay.h>
 #include <fixy/session/Stepping.h>
 #include <fixy/session/Turns.h>
@@ -2180,6 +2181,19 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::SessionOpenKey,
      "the passkey of the builders that open a session: only the door of the mints makes one, for one call, and it "
      "is never stored or a template argument of a kernel signature"},
+    {^^::fixy::session::ProtocolChannel,
+     "the lines of a channel in the frame of its mint: an owner that two threads reach through their homes, never a "
+     "value in a kernel signature"},
+    {^^::fixy::session::ChannelHome,
+     "the state of one side of a channel in the frame of its thread: an owner in place, never a value in a kernel "
+     "signature"},
+    {^^::fixy::session::ProtocolPole,
+     "the end of a channel that a session owns: a borrow of the home of its side, never a value in a kernel "
+     "signature"},
+    {^^::fixy::session::protocol_pole_protocols,
+     "the pole table of the channel of a protocol: static members only, and no object of it exists"},
+    {^^::fixy::session::ProtocolChannelBrand, "the brand of each borrow of a channel in its mint: it holds no value"},
+    {^^::fixy::session::ChannelHomeBrand, "the brand of each borrow of the home of a side: it holds no value"},
     {^^::fixy::session::ChannelMessage,
      "one message of a direction of a protocol with its kind: a plain value of a cell of a channel, never a value in "
      "a kernel signature"},

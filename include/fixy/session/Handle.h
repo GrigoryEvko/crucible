@@ -3698,6 +3698,35 @@ concept CtxFitsForkedSides =
     && detail::ForkedEndpointBody<PeerBody, PeerProto, ResourcePeer, Policy, PeerTag, Brand,
                                   ::fixy::concurrent::fork_child_context_t<Ctx, 1>>;
 
+// The home of one side of a channel: a class that the thread of the side builds over the
+// channel in its own frame, and that gives the one pole of the side.
+template <typename Home, typename Channel>
+concept PoleHomeOf = std::is_constructible_v<Home, Channel&> && requires(Home& home) {
+    { home.pole() } noexcept -> std::same_as<typename Home::pole_type>;
+} && ChannelPole<typename Home::pole_type> && std::same_as<pole_channel_t<typename Home::pole_type>, Channel>;
+
+// The gate of the fork of the two poles of one channel (SessionMintDoor::fork_poles): two
+// homes over the channel, whose poles run two protocols that agree, and the gate of a
+// session over a pole in the context of the thread of each side.
+template <typename Ctx, typename Channel, typename Parent, typename Brand, typename SelfTag, typename PeerTag,
+          typename Policy, typename SelfBody, typename PeerBody>
+concept CtxFitsForkedPoles =
+    PoleHomeOf<typename Channel::self_home, Channel> && PoleHomeOf<typename Channel::peer_home, Channel>
+    && CtxFitsForkedChannel<Ctx, pole_protocol_t<typename Channel::self_home::pole_type>,
+                            pole_protocol_t<typename Channel::peer_home::pole_type>, Parent, SelfTag, PeerTag>
+    && ChannelSidesAgree<pole_protocol_t<typename Channel::self_home::pole_type>,
+                         pole_protocol_t<typename Channel::peer_home::pole_type>,
+                         typename Channel::self_home::pole_type, typename Channel::peer_home::pole_type>
+    && CtxFitsPoleSession<::fixy::concurrent::fork_child_context_t<Ctx, 0>, typename Channel::self_home::pole_type>
+    && CtxFitsPoleSession<::fixy::concurrent::fork_child_context_t<Ctx, 1>, typename Channel::peer_home::pole_type>
+    && (!check::detail::is_pinned_policy(^^Policy))
+    && detail::ForkedEndpointBody<SelfBody, pole_protocol_t<typename Channel::self_home::pole_type>,
+                                  typename Channel::self_home::pole_type, Policy, SelfTag, Brand,
+                                  ::fixy::concurrent::fork_child_context_t<Ctx, 0>>
+    && detail::ForkedEndpointBody<PeerBody, pole_protocol_t<typename Channel::peer_home::pole_type>,
+                                  typename Channel::peer_home::pole_type, Policy, PeerTag, Brand,
+                                  ::fixy::concurrent::fork_child_context_t<Ctx, 1>>;
+
 // The whole gate of a test channel: the context gate (CtxFitsTestChannel
 // of fixy/session/Admission.h), and two admitted Resources of one priority.
 template <typename Ctx, typename Proto, typename ResourceA, typename ResourceB>
@@ -3785,8 +3814,54 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
         }
     };
 
+    // One side of a forked channel whose pole refers to a home.  The thread
+    // that runs the side builds the home in this frame, over the channel in
+    // the frame of the mint, and opens the pole of the home.  So the state of
+    // a side stays on its thread, and the home lives longer than the session.
+    template <typename Home, typename PeerPole, AbandonmentPolicy Policy, typename Channel, typename Body>
+    struct forked_home_ {
+        ::foundation::core::Ref<Channel, typename Channel::brand_type> channel;
+        Body body;
+        MintSite site;
+        watch::endpoint_id endpoint = watch::endpoint_id::none;
+
+        template <typename View, typename Ctx>
+        void operator()(View const& view, Ctx const& ctx) noexcept {
+            using Pole = typename Home::pole_type;
+            Home home{*channel};
+            auto head = open_end_<pole_protocol_t<Pole>, pole_protocol_t<PeerPole>, Pole, PeerPole,
+                                  check::detail::owned_policy_t<Policy, ::foundation::effects::brand_of_t<Ctx>>,
+                                  ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(
+                home.pole(), no_slots_{}, site, endpoint);
+            auto at_end = ::foundation::linear::call_lent(std::move(body), std::move(head), view, ctx);
+            static_cast<void>(std::move(at_end).close());
+        }
+    };
+
     // The slots of the empty set, which hold nothing.
     using no_slots_ = HoldSlots<::foundation::permissions::EmptyPermSet>;
+
+    // Runs the two sides of a forked channel on two threads and joins them.
+    // A refused start ran no side, so no handle of the channel exists.  The
+    // refusal releases the two claimed records, and the caller gets the error
+    // number and the parent.
+    template <typename SelfTag, typename PeerTag, typename Ctx, typename Parent, typename Brand, typename SelfSide,
+              typename PeerSide>
+    [[nodiscard]] static ForkedChannelResult<Parent, Brand>
+    start_fork_(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent, SelfSide self_side,
+                PeerSide peer_side, detail::channel_records records) noexcept {
+        using Forked = ForkedChannelResult<Parent, Brand>;
+        return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(ctx, std::move(parent), std::move(self_side),
+                                                                          std::move(peer_side))
+            .match(
+                [](::foundation::permissions::Permission<Parent, Brand> back) noexcept {
+                    return Forked{std::move(back)};
+                },
+                [records](::fixy::concurrent::RefusedFork<Parent, Brand> refusal) noexcept {
+                    detail::release_channel_records(records);
+                    return Forked{::foundation::core::err(std::move(refusal))};
+                });
+    }
 
 public:
     // mint_session: a session with the empty permission set.  A mint under a
@@ -3868,24 +3943,36 @@ public:
         ::foundation::linear::lend_kept(peer_body);
         using SelfSide = forked_endpoint_<SelfProto, PeerProto, Policy, ResourceSelf, ResourcePeer, SelfBody>;
         using PeerSide = forked_endpoint_<PeerProto, SelfProto, Policy, ResourcePeer, ResourceSelf, PeerBody>;
-        using Forked = ForkedChannelResult<Parent, Brand>;
         const detail::channel_records records =
             detail::claim_channel_<SelfProto, PeerProto, Policy, session_priority(^^ResourceSelf)>(site);
-        // A refused start ran no side, so no handle of the channel exists.
-        // The refusal releases the two claimed records, and the caller gets
-        // the error number and the parent.
-        return ::fixy::concurrent::mint_permission_fork<SelfTag, PeerTag>(
-                   ctx, std::move(parent),
-                   SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, records.self},
-                   PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, records.peer})
-            .match(
-                [](::foundation::permissions::Permission<Parent, Brand> back) noexcept {
-                    return Forked{std::move(back)};
-                },
-                [records](::fixy::concurrent::RefusedFork<Parent, Brand> refusal) noexcept {
-                    detail::release_channel_records(records);
-                    return Forked{::foundation::core::err(std::move(refusal))};
-                });
+        return start_fork_<SelfTag, PeerTag>(
+            ctx, std::move(parent),
+            SelfSide{std::forward<ResourceSelf>(self_resource), std::move(self_body), site, records.self},
+            PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, records.peer}, records);
+    }
+
+    // mint_forked_channel of fixy/session/ProtocolChannel.h: starts the two
+    // sides of a channel whose protocols and transports its pole table names.
+    // The call returns after both threads end, so the channel can live in the
+    // frame of the mint.
+    template <typename SelfTag, typename PeerTag, AbandonmentPolicy Policy, typename Ctx, typename Parent,
+              typename Brand, typename Channel, typename SelfBody, typename PeerBody>
+        requires CtxFitsForkedPoles<Ctx, Channel, Parent, Brand, SelfTag, PeerTag, Policy, SelfBody, PeerBody>
+    [[nodiscard]] static ForkedChannelResult<Parent, Brand>
+    fork_poles(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent, Channel& channel,
+               SelfBody self_body, PeerBody peer_body, MintSite site = {}) noexcept {
+        ::foundation::linear::lend_kept(self_body);
+        ::foundation::linear::lend_kept(peer_body);
+        using SelfPole = typename Channel::self_home::pole_type;
+        using PeerPole = typename Channel::peer_home::pole_type;
+        using SelfSide = forked_home_<typename Channel::self_home, PeerPole, Policy, Channel, SelfBody>;
+        using PeerSide = forked_home_<typename Channel::peer_home, SelfPole, Policy, Channel, PeerBody>;
+        const detail::channel_records records =
+            detail::claim_channel_<pole_protocol_t<SelfPole>, pole_protocol_t<PeerPole>, Policy,
+                                   session_priority(^^SelfPole)>(site);
+        return start_fork_<SelfTag, PeerTag>(
+            ctx, std::move(parent), SelfSide{::foundation::core::to(channel), std::move(self_body), site, records.self},
+            PeerSide{::foundation::core::to(channel), std::move(peer_body), site, records.peer}, records);
     }
 
     // mint_test_channel: the two endpoints of one channel to one caller, for

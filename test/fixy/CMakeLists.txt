@@ -3077,6 +3077,9 @@ fixy_test(test_session_recv_stop)
 # label, a keyed send, a keyed receive and a branch over a pole take the
 # context of the step, and the table moves each word.
 fixy_test(test_session_pole_words)
+# The channel that comes from its protocol: a dialog, a dialog with labels, two questions
+# for each answer, and a stream, each over two threads.
+fixy_test(test_session_protocol_channel)
 fixy_neg_compile_test(neg_sess_recv_stop_declared_read
   "use of deleted function .*recv.*Transport_Shape. a receive with a stop test takes a polling read"
   "neg_sess_recv_stop_declared_read\\.cpp")
@@ -3899,6 +3902,23 @@ fixy_neg_compile_test(neg_sess_forked_channel_body_stops_early
   "no matching function for call to .mint_forked_channel"
   "ForkedEndpointBody<PeerBody"
   "the required expression .std::move\\(handle\\).close\\(\\). is invalid")
+# The channel that comes from its protocol.  The handle has no step out of turn: no second
+# send, no second receive and no end with a message under way.  A protocol that moves a
+# session gets no such channel.
+fixy_neg_compile_test(neg_sess_protocol_channel_two_sends
+  "fixy::session::SessionHandle<fixy::session::Recv<int, fixy::session::End>"
+  "has no member named .send")
+fixy_neg_compile_test(neg_sess_protocol_channel_two_receives
+  "fixy::session::SessionHandle<fixy::session::Send<int, fixy::session::End>"
+  "has no member named .recv")
+fixy_neg_compile_test(neg_sess_protocol_channel_end_with_a_message_under_way
+  "no matching function for call to .mint_forked_channel"
+  "ForkedEndpointBody<SelfBody"
+  "the required expression .std::move\\(handle\\).close\\(\\). is invalid")
+fixy_neg_compile_test(neg_sess_protocol_channel_of_a_delegation
+  "no matching function for call to .mint_forked_channel"
+  "ChannelCarriesProtocol<Proto>. .with Proto = fixy::session::Delegate"
+  "is_plain")
 # A body of a forked channel that holds a token by value, and one that
 # captures a View by reference: the linear twin and the store twin of the
 # mint refuse them at the call with their reasons, as the threads fork does.
