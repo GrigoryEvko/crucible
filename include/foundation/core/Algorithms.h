@@ -134,7 +134,7 @@ template <class IsBelow>
 // float or an id, compares its bytes as the raw form.  A short count that GCC
 // knows takes the units of a memcmp in line.  Each other count is one call of the
 // equality of the memory floor, which searches no first difference
-// (equate_bytes_out_ of foundation/core/MemoryCalls.h).  Complexity: O(n).
+// (equal_bytes_ of foundation/core/MemoryCalls.h).  Complexity: O(n).
 template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     requires std::same_as<std::remove_const_t<T>, std::remove_const_t<U>> && Equatable<std::remove_const_t<T>>
 [[nodiscard]] constexpr bool equal(View<T, LeftExtent> left, View<U, RightExtent> right) noexcept {
@@ -146,14 +146,8 @@ template <class T, std::size_t LeftExtent, class U, std::size_t RightExtent>
     Element const* const second = first_of_(detail::BaseLayerRead{}, right);
     if constexpr (CompareElement<Element>) {
         if !consteval {
-            std::size_t const size = count * sizeof(Element);
-            if (__builtin_constant_p(size) && size <= detail::kInlineEqualBytes) {
-                return __builtin_memcmp(first, second, size) == 0;
-            }
-            return ::foundation::os::detail::equate_bytes_out_(
-                       static_cast<unsigned char const*>(static_cast<void const*>(first)),
-                       static_cast<unsigned char const*>(static_cast<void const*>(second)), size)
-                .is_equal();
+            return ::foundation::os::detail::equal_bytes_<detail::kInlineEqualBytes>(first, second,
+                                                                                     count * sizeof(Element));
         }
     }
     for (std::size_t index = 0; index < count; ++index) {

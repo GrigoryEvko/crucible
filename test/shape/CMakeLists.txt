@@ -46,6 +46,9 @@ target_link_libraries(hot_frame_probes PRIVATE crucible)
 add_library(store_fence_probes OBJECT store_fences.cpp)
 target_include_directories(store_fence_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(store_fence_probes PRIVATE crucible_dialect)
+add_library(text_equal_probes OBJECT text_equal.cpp)
+target_include_directories(text_equal_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(text_equal_probes PRIVATE crucible_dialect)
 
 # The checks of the code of the optimizer.  Each one reads the code of -O2 or
 # -O3 and refuses a build at a different level, so only a release build has
@@ -102,6 +105,15 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # directory builds nothing there.
   crucible_script_test(NAME memory_store_fences
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_store_fences.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The == of two texts.  text_equal.cpp compares a text with texts of 1 to 33
+  # characters that GCC knows, with ten names in turn, and with a text that
+  # only the run knows.  The check compiles it with its own command.  It
+  # refuses a call or a loop over the characters in a compare with a known text
+  # of at most 32 characters, and it counts the instructions of each probe.  A
+  # compare with each other text is one call (test/shape/check_text_equal.py).
+  crucible_script_test(NAME text_equal_shape
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_text_equal.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The place of the C symbols of memory.  A path that runs over the end of a
   # page of code is slower, and the link order places a symbol.  The check

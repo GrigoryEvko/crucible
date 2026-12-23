@@ -45,6 +45,53 @@ void test_text_view_compares_its_characters() {
     CRUCIBLE_TEST_ASSERT(kTest, TextView{}.size() == 0);
 }
 
+// 129 characters, with no '#'.
+constexpr TextView kLongName{"the_quick_brown_fox_jumps_over_the_lazy_dog_0123456789_the_quick_brown_fox"
+                             "_jumps_over_the_lazy_dog_9876543210_and_the_dog_sleeps_"};
+constexpr std::size_t kLongCount = kLongName.size();
+
+// The same text, whose characters and count the compiler does not know.
+[[nodiscard, gnu::noipa]] TextView hide(TextView text) noexcept { return text; }
+
+// The == of known and a text of the same characters in a different buffer, in
+// the two orders, and the == of known with each text that differs from it in
+// one character or in its count.  A == that GCC expands in line for the count
+// of known stands in the function that instantiates this one.
+[[gnu::always_inline]] inline void check_equality_of(TextView known) {
+    FixedText<kLongCount + 1> same;
+    CRUCIBLE_TEST_ASSERT(kTest, same.append(known).is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, known == hide(same.view()));
+    CRUCIBLE_TEST_ASSERT(kTest, hide(same.view()) == known);
+    for (std::size_t position = 0; position < known.size(); ++position) {
+        FixedText<kLongCount + 1> changed;
+        CRUCIBLE_TEST_ASSERT(kTest, changed.append(known.prefix_up_to(position)).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, changed.append('#').is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, changed.append(known.suffix_after(position + 1)).is_ok());
+        CRUCIBLE_TEST_ASSERT(kTest, !(known == hide(changed.view())));
+        CRUCIBLE_TEST_ASSERT(kTest, !(hide(changed.view()) == known));
+        CRUCIBLE_TEST_ASSERT(kTest, !(known == hide(same.view().prefix_up_to(position))));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, same.append('#').is_ok());
+    CRUCIBLE_TEST_ASSERT(kTest, !(known == hide(same.view())));
+}
+
+// Each count from 0 to Count as a count that GCC knows.
+template <std::size_t Count>
+void check_known_counts() {
+    if constexpr (Count > 0) check_known_counts<Count - 1>();
+    check_equality_of(kLongName.prefix_up_to(Count));
+}
+
+// The == finds a difference at each position, for each count that stands in
+// line in its caller, for the next counts, and for each count that only the run
+// knows.
+void test_text_equality_finds_each_difference() {
+    check_known_counts<36>();
+    for (std::size_t count = 0; count <= kLongCount; ++count) {
+        check_equality_of(hide(kLongName.prefix_up_to(count)));
+    }
+}
+
 void test_fixed_text_starts_empty() {
     FixedText<8> const text;
     CRUCIBLE_TEST_ASSERT(kTest, text.size() == 0);
@@ -350,6 +397,7 @@ void test_absolute_path_keeps_its_slash() {
 
 int main() {
     test_text_view_compares_its_characters();
+    test_text_equality_finds_each_difference();
     test_fixed_text_starts_empty();
     test_text_view_reads_its_characters();
     test_fixed_text_loop_and_clear();

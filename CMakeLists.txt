@@ -549,11 +549,12 @@ target_link_libraries(foundation INTERFACE "$<LINK_LIBRARY:WHOLE_ARCHIVE,foundat
 # rows that the init door writes, the abort door, the raw system call
 # primitive under them, and the start-up check of the null page that the
 # start-up check of the primitive calls.  These sources call only functions
-# of the C library and the primitive, so they need no archive of the
-# toolchain.  A
-# target that compiles the base code with its own flags, and links no
-# libfoundation.a of the flags of the build, compiles this list: the timing
-# harness and the taint tests of test/ct, and the level probe of the vessel.
+# of the C library, the primitive and the equality of the memory floor, so they
+# need no archive of the toolchain.  A target that compiles the base code with its
+# own flags, and links no libfoundation.a of the flags of the build, compiles this
+# list and src/foundation/os/Memory.cpp with the flags of foundation_memory: the
+# timing harness and the taint tests of test/ct, the runtime of the model checker,
+# the kernels of test/order_proof, and the level probe of the vessel.
 set(CRUCIBLE_HANDLER_SOURCES
   ${CMAKE_SOURCE_DIR}/src/foundation/ContractHandler.cpp
   ${CMAKE_SOURCE_DIR}/src/foundation/Platform.cpp

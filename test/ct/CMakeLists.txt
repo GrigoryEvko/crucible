@@ -56,8 +56,9 @@ endif()
 # `cmake --build <dir> --target ct_dudect` and run it on an isolated core.
 # It builds with the Release optimization for this host.  It reads its
 # arguments through the argument door, so it compiles src/fixy/os/Args.cpp.
+# The memory symbols of the base have the lowest level, which each host runs.
 add_executable(ct_dudect EXCLUDE_FROM_ALL dudect.cpp ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp
-               ${CRUCIBLE_HANDLER_SOURCES})
+               ${CRUCIBLE_HANDLER_SOURCES} $<TARGET_OBJECTS:ct_call_memory_v1>)
 target_include_directories(ct_dudect PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_options(ct_dudect PRIVATE
   -O3 -march=native -DNDEBUG -fno-sanitize=all
@@ -177,11 +178,13 @@ set(CRUCIBLE_CT_TAINT_FLAGS
 # runs with no DEBUGINFOD_URLS: the property below removes the variable, and
 # the clean environment of the test launcher holds no such variable.  The
 # harness reads its arguments through the argument door, so each binary
-# compiles src/fixy/os/Args.cpp with its own flags.
+# compiles src/fixy/os/Args.cpp with its own flags.  It takes the memory symbols
+# of the base at its level, as the isolated-call tests do.
 function(ct_taint_test source opt)
   set(name ${source}_${opt})
   add_executable(${name} ${source}.cpp ${CMAKE_SOURCE_DIR}/src/fixy/check/Check.cpp
-                 ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp ${CRUCIBLE_HANDLER_SOURCES})
+                 ${CMAKE_SOURCE_DIR}/src/fixy/os/Args.cpp ${CRUCIBLE_HANDLER_SOURCES}
+                 $<TARGET_OBJECTS:ct_call_memory_v3>)
   # valgrind.h comes from outside the tree, and its client-request macros
   # hold casts of C, so its directory is a system directory: the warnings of
   # crucible_warnings stop at that header, as at each header of the toolchain.

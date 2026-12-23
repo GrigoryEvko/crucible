@@ -80,6 +80,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Cursor.h>
 #include <foundation/core/Full.h>
+#include <foundation/core/MemoryCalls.h>
 #include <foundation/reflect/EnumName.h>
 
 #include <cstddef>
@@ -135,6 +136,10 @@ template <std::size_t Capacity>
 
 template <std::size_t Capacity>
 constexpr void text_resize_(FixedText<Capacity>& text, std::size_t count) noexcept;
+
+// The largest count of characters for which the == of two texts stands in line in
+// its caller, when GCC knows the count.
+inline constexpr std::size_t kInlineTextBytes = 32;
 
 // The door of the mints and the reads of this header to the raw constructors
 // of a TextView and a CText.  This header defines it after CText.
@@ -264,9 +269,19 @@ public:
     }
 
     // Two texts are equal when they hold the same characters in the same
-    // order.  The cost is one compare for each character.
-    [[nodiscard]] friend constexpr bool operator==(TextView left, TextView right) noexcept {
+    // order.  A compare with a text of at most 32 characters whose count GCC
+    // knows, such as a literal, stands in line in the caller: a test of the
+    // counts and a compare of one or two units with constants.  Each other
+    // compare is a test of the counts and one call of the equality of the
+    // memory floor (equal_bytes_ of foundation/core/MemoryCalls.h).
+    // Complexity: linear in the count.
+    [[nodiscard, gnu::always_inline]] friend constexpr bool operator==(TextView left, TextView right) noexcept {
         if (left.size_ != right.size_) return false;
+        if !consteval {
+            // The two counts are the same here, so the one that GCC knows is the count of both.
+            std::size_t const count = __builtin_constant_p(right.size_) ? right.size_ : left.size_;
+            return ::foundation::os::detail::equal_bytes_<detail::kInlineTextBytes>(left.first_, right.first_, count);
+        }
         for (std::size_t index = 0; index < left.size_; ++index) {
             if (left.first_[index] != right.first_[index]) return false;
         }

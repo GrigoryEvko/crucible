@@ -18,13 +18,17 @@ add_library(crucible_model_no_libtsan INTERFACE)
 target_link_options(crucible_model_no_libtsan INTERFACE -fno-sanitize=all)
 
 # The runtime is a shared library, so it shares no inline function with a test.  It
-# compiles its own copy of the handler sources and of the doors that it uses, because
-# the archives of the base have the instrumentation.  -O2 makes a search faster.
+# compiles its own copy of the handler sources, of the memory symbols and of the doors
+# that it uses, because the archives of the base have the instrumentation.  -O2 makes a
+# search faster.  The memory symbols take the flags of foundation_memory.
 set(_model_door_sources
   fixy/os/CounterTrap.cpp fixy/os/Futex.cpp fixy/os/RangeSnapshot.cpp fixy/os/RawThread.cpp fixy/os/ThreadBlock.cpp
-  foundation/os/Auxiliary.cpp foundation/os/GuardedRegion.cpp)
+  foundation/os/Auxiliary.cpp foundation/os/GuardedRegion.cpp foundation/os/MemoryReport.cpp)
 list(TRANSFORM _model_door_sources PREPEND ${CMAKE_SOURCE_DIR}/src/)
-add_library(crucible_model SHARED Runtime.cpp ${CRUCIBLE_HANDLER_SOURCES} ${_model_door_sources})
+set(_model_memory ${CMAKE_SOURCE_DIR}/src/foundation/os/Memory.cpp)
+set_source_files_properties(${_model_memory} PROPERTIES
+  COMPILE_OPTIONS "-ffreestanding;-fno-tree-loop-distribute-patterns;-falign-functions=64")
+add_library(crucible_model SHARED Runtime.cpp ${CRUCIBLE_HANDLER_SOURCES} ${_model_door_sources} ${_model_memory})
 target_include_directories(crucible_model PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(crucible_model PRIVATE crucible_dialect crucible_model_no_sanitizer
                                              crucible_model_no_libtsan)

@@ -12,7 +12,8 @@
 // of AddressSanitizer.  The lean build compiles none of these checks.
 //
 // The header holds no form, so a header that most units include can call a body
-// without the compile time of foundation/core/MemoryForms.h.
+// without the compile time of foundation/core/MemoryForms.h.  equal_bytes_ chooses
+// between the units of GCC in line and the call of the equality.
 
 #include <cstddef>
 #include <cstdint>
@@ -66,5 +67,17 @@ namespace foundation::os::detail {
 // takes it.
 [[nodiscard, gnu::visibility("hidden")]] RunEquality
 equate_bytes_out_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept;
+
+// True when the size bytes at left and at right are the same.  A count that GCC
+// knows takes the units of a memcmp in line when it is at most KnownBytes, and each
+// unit of a literal is then a constant of its compare.  Each other count is one call
+// of the equality.
+template <std::size_t KnownBytes>
+[[nodiscard, gnu::always_inline]] inline bool equal_bytes_(void const* left, void const* right,
+                                                           std::size_t size) noexcept {
+    if (__builtin_constant_p(size) && size <= KnownBytes) return __builtin_memcmp(left, right, size) == 0;
+    return equate_bytes_out_(static_cast<unsigned char const*>(left), static_cast<unsigned char const*>(right), size)
+        .is_equal();
+}
 
 }  // namespace foundation::os::detail
