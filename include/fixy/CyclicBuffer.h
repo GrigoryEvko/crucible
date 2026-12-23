@@ -71,11 +71,11 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/KeyedMint.h>
+#include <foundation/core/Text.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <new>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -189,7 +189,9 @@ public:
 
     static constexpr size_type capacity = N;
 
-    static constexpr std::string_view wrapper_kind() noexcept { return "structural::CyclicBuffer"; }
+    static constexpr ::foundation::core::TextView wrapper_kind() noexcept {
+        return ::foundation::core::TextView{"structural::CyclicBuffer"};
+    }
 
 private:
     static constexpr bool is_held_ = ::foundation::core::IsKeyBrand<HolderBrand>;

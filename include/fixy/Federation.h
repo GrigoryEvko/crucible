@@ -24,6 +24,7 @@
 #include <foundation/ByteSeal.h>
 #include <foundation/Pinned.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Text.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/NumberedId.h>
@@ -32,7 +33,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -136,23 +136,10 @@ enum class AdmittanceError : std::uint8_t {
     BadMac = 6,
 };
 
-[[nodiscard]] constexpr std::string_view admittance_error_name(AdmittanceError error) noexcept {
-    switch (error) {
-        case AdmittanceError::OrgMismatch:
-            return "OrgMismatch";
-        case AdmittanceError::MissingPeerKey:
-            return "MissingPeerKey";
-        case AdmittanceError::MissingNonce:
-            return "MissingNonce";
-        case AdmittanceError::Replayed:
-            return "Replayed";
-        case AdmittanceError::NonceTooOld:
-            return "NonceTooOld";
-        case AdmittanceError::BadMac:
-            return "BadMac";
-        default:
-            return "<unknown AdmittanceError>";
-    }
+// The identifier of the error, or "<unknown AdmittanceError>" for a value that
+// no enumerator holds.
+[[nodiscard]] constexpr ::foundation::core::TextView admittance_error_name(AdmittanceError error) noexcept {
+    return ::foundation::core::enum_name_text(error);
 }
 
 // ── The message that the tag authenticates ───────────────────────────
