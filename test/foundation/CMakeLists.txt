@@ -2775,6 +2775,14 @@ foundation_neg_compile_test(neg_aligned_bytes_window_of_bool
 foundation_neg_compile_test(neg_aligned_bytes_static_windows_too_many
   "use of deleted function .void foundation::with_mut_windows"
   "with_mut_windows takes at most max_block_windows windows")
+# The door of the windows of a ViewMut takes the ViewMut by move, and no view of a
+# window leaves its frame.
+foundation_neg_compile_test(neg_view_mut_windows_of_named_bytes
+  "use of deleted function .void foundation::with_mut_windows\\(core::ViewMut<unsigned char, Outer, Extent>&, "
+  "with_mut_windows takes the ViewMut into its frame, so the bytes keep one writer")
+foundation_neg_compile_test(neg_view_mut_windows_view_leaves_frame
+  "use of deleted function .void foundation::with_mut_windows\\(core::ViewMut<unsigned char, Outer, Extent>&&, "
+  "the result of a frame door leaves the frame, so it holds no reference and no address")
 # A keyed block holds its own key (the holder key of
 # foundation/core/KeyedMint.h), and the gate of its window doors refuses a body
 # that reaches the block: a body that moves the block or opens a second frame
@@ -2792,12 +2800,6 @@ foundation_neg_compile_test(neg_core_keyed_bytes_assigned
 foundation_neg_compile_test(neg_core_keyed_bytes_owner_named_block
   "no matching function for call to .mint_keyed\\(const foundation::KeyedBytesOwner&, foundation::AlignedBytes<64, foundation::core::Alloc>&\\)."
   "keyed_bytes_owner takes the block into the keyed block: pass std::move\\(block\\)")
-# A tested window starts its elements with no check, so only the tests of the
-# static form make one: its constructor from a first byte and a count is
-# private.
-foundation_neg_compile_test(neg_aligned_bytes_tested_window_from_parts
-  "is private within this context"
-  "neg_aligned_bytes_tested_window_from_parts.cpp:11")
 # No number converts to a ByteCount or to an Alignment, so the doors of a
 # Layout refuse two bare numbers, a swapped pair, and a count of elements.  A
 # type that is only declared has no layout.
@@ -9550,7 +9552,7 @@ foundation_neg_compile_test(neg_core_arena_run_set_takes_a_run_of_another_arena
   "no matching function for call to .foundation::core::ArenaRunSet<short unsigned int, SetArena, foundation::core::RunOf<const int, 0> >::set<0>\\(foundation::core::ArenaRun<const int, OtherArena>&\\)"
   "neg_core_arena_run_set_takes_a_run_of_another_arena\\.cpp:[0-9]+:[0-9]+: error")
 foundation_neg_compile_test(neg_core_tested_window_door_forged
-  "foundation::core::TestedWindowDoor::started_run_\\(uint8_t\\*, std::size_t\\) \\[with T = int; uint8_t = unsigned char; std::size_t = long unsigned int\\]. is private within this context"
+  "foundation::core::TestedWindowDoor::started_run_\\(uint8_t\\*, foundation::ByteWindow\\) \\[with T = int; uint8_t = unsigned char\\]. is private within this context"
   "AlignedBytes\\.h:[0-9]+:[0-9]+: note: declared private here")
 foundation_neg_compile_test(neg_core_arena_array_door_forged
   "foundation::core::ArenaArrayDoor::built_run_\\(T\\*, std::size_t\\) \\[with T = int; Brand = Family; std::size_t = long unsigned int\\]. is private within this context"

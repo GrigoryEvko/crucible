@@ -622,6 +622,138 @@ void test_static_windows_agree_with_the_list() {
                             [](WindowRefusal const& refusal) noexcept { return refusal == WindowRefusal::overlap; }));
 }
 
+// Two elements whose size is not their alignment: two words, and three words, which
+// is no power of two.
+struct TwoWords final {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+};
+struct ThreeWords final {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    std::uint32_t third = 0;
+};
+[[nodiscard]] std::uint32_t first_word(std::uint32_t word) noexcept { return word; }
+[[nodiscard]] std::uint32_t first_word(TwoWords const& words) noexcept { return words.first; }
+[[nodiscard]] std::uint32_t first_word(ThreeWords const& words) noexcept { return words.first; }
+
+// The bytes of the runs of the model, and the byte of its run where the first byte
+// of a run has no alignment for a word.
+constexpr std::size_t kModelBytes = 72;
+constexpr std::size_t kLooseFirstByte = 2;
+
+// The code of the answer that the text of the door states for the windows, with no
+// use of an order: the refusal of the first window that does not fit, then overlap
+// when a byte has two holders, and else the count of the elements.
+template <class T>
+[[nodiscard]] std::size_t code_by_the_text(FixedList<ByteWindow, 3> const& windows, std::size_t first_byte) noexcept {
+    auto const refused = [](WindowRefusal refusal) noexcept {
+        return std::size_t{1000} + static_cast<std::size_t>(refusal);
+    };
+    std::size_t count = 0;
+    for (ByteWindow const& window : windows) {
+        std::size_t const start = window.start().raw();
+        std::size_t const length = window.length().raw();
+        if (start > kModelBytes || length > kModelBytes - start) return refused(WindowRefusal::outside_block);
+        if (length % sizeof(T) != 0) return refused(WindowRefusal::partial_element);
+        if ((first_byte + start) % alignof(T) != 0) return refused(WindowRefusal::misaligned);
+        count += length / sizeof(T);
+    }
+    for (std::size_t byte = 0; byte != kModelBytes; ++byte) {
+        int holders = 0;
+        for (ByteWindow const& window : windows) {
+            holders += window.start().raw() <= byte && byte - window.start().raw() < window.length().raw() ? 1 : 0;
+        }
+        if (holders > 1) return refused(WindowRefusal::overlap);
+    }
+    return count;
+}
+
+// The code of the answer of the door of a ViewMut over a run of the model.  Each
+// byte of the run holds its position, so the first word of a view names the start of
+// its window, and a view at a wrong place gives a code of its own.
+using ModelStorage = ::foundation::core::HeapArray<std::uint8_t, 64>;
+template <class T>
+[[nodiscard]] std::size_t code_of_the_door(ModelStorage& storage, FixedList<ByteWindow, 3> const& windows,
+                                           std::size_t first_byte) noexcept {
+    auto [code, back] = ::foundation::core::with_mut(std::move(storage), [&windows, first_byte](auto whole) noexcept {
+        auto run = ::foundation::core::take_window(std::move(whole), first_byte, kModelBytes)
+                       .expect("the storage holds the run at each first byte");
+        std::uint8_t position = 0;
+        for (std::uint8_t& byte : run) {
+            byte = position++;
+        }
+        auto const answer = with_mut_windows<T>(std::move(run), windows, [&windows](auto& views) noexcept {
+            std::size_t count = 0;
+            std::size_t place = 0;
+            for (auto const& view : views) {
+                std::size_t const start = windows.get(place).expect("each view has its window")->start().raw();
+                bool const is_in_place = view.get(0).match(
+                    [start](auto element) noexcept { return (first_word(*element) & 0xFFu) == start; },
+                    [] noexcept { return true; });
+                count += is_in_place ? view.size() : std::size_t{5000};
+                ++place;
+            }
+            return place == windows.size() ? count : std::size_t{6000};
+        });
+        return code_of(answer);
+    });
+    storage = std::move(back);
+    return code;
+}
+
+// The door gives the answer of the text for each list of one to three windows of a
+// set: starts and lengths inside the run, at its end, past it, and where a sum wraps
+// 64 bits.  The rising lists take the pass of the door, and each other list takes its
+// finder, so the two agree with the text and with each other.
+template <class T>
+void check_door_against_the_text(ModelStorage& storage, std::size_t first_byte) noexcept {
+    constexpr std::size_t kHalf = std::size_t{1} << 63;
+    constexpr std::size_t kLast = ~std::size_t{0} - 3;
+    FixedArray<std::size_t, 12> const starts{0, 2, 4, 8, 12, 24, 60, 64, 72, 76, kHalf, kLast};
+    FixedArray<std::size_t, 9> const lengths{0, 4, 6, 8, 12, 24, 72, kHalf, kLast};
+    auto const window_at = [&starts, &lengths](std::size_t pick) noexcept {
+        return ByteWindow{
+            side_as<Start>(ByteCount{*starts.get(pick / lengths.size()).expect("the pick names a start")}),
+            side_as<Length>(ByteCount{*lengths.get(pick % lengths.size()).expect("the pick names a length")})};
+    };
+    std::size_t const picks = starts.size() * lengths.size();
+    auto const check = [&storage, first_byte](FixedList<ByteWindow, 3> const& windows) noexcept {
+        CRUCIBLE_FATAL_INVARIANT(code_of_the_door<T>(storage, windows, first_byte)
+                                 == code_by_the_text<T>(windows, first_byte));
+    };
+    for (std::size_t first = 0; first != picks; ++first) {
+        FixedList<ByteWindow, 3> one{};
+        static_cast<void>(one.append(window_at(first)).expect("the list has room"));
+        check(one);
+        for (std::size_t second = 0; second != picks; ++second) {
+            FixedList<ByteWindow, 3> two = one;
+            static_cast<void>(two.append(window_at(second)).expect("the list has room"));
+            check(two);
+            // Each seventh pair takes a third window, so the lists of three reach each
+            // start and each length and the test stays short.
+            if ((first + second) % 7 != 0) continue;
+            for (std::size_t third = second % 5; third < picks; third += 5) {
+                FixedList<ByteWindow, 3> three = two;
+                static_cast<void>(three.append(window_at(third)).expect("the list has room"));
+                check(three);
+            }
+        }
+    }
+}
+
+void test_windows_of_a_view_agree_with_the_text() {
+    ModelStorage storage = ::foundation::core::mint_heap_array(
+        ::foundation::effects::testing::test().alloc,
+        ::foundation::core::HeapCount<std::uint8_t, 64>::constant<kModelBytes + kLooseFirstByte>(), std::uint8_t{0});
+    constexpr FixedArray<std::size_t, 2> first_bytes{0, kLooseFirstByte};
+    for (std::size_t const first_byte : first_bytes) {
+        check_door_against_the_text<std::uint32_t>(storage, first_byte);
+        check_door_against_the_text<TwoWords>(storage, first_byte);
+        check_door_against_the_text<ThreeWords>(storage, first_byte);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -641,6 +773,7 @@ int main() {
     test_keyed_windows();
     test_windows_refusals();
     test_static_windows_agree_with_the_list();
+    test_windows_of_a_view_agree_with_the_text();
 
     // A writer that leaves a byte with no write, or that gives a byte past the
     // last one, ends the process.  Each refused call runs in a child through

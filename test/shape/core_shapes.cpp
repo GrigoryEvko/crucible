@@ -1036,6 +1036,22 @@ using BrandedColumn = fixy::BrandedView<std::uint32_t const, BrandedProbeBrand>;
     return sum;
 }
 
+// A copy of each window of a named list through a function that gives its end: the
+// loop of two raw lists up to the count, with no copy of the source list.
+[[gnu::used]] void fixed_list_map_copies(fixy::FixedList<foundation::ByteWindow, 8> const& list,
+                                         fixy::FixedList<std::size_t, 8>& mapped) noexcept {
+    mapped = fixy::map_list_copies(
+        list, [](foundation::ByteWindow window) noexcept { return window.start().raw() + window.length().raw(); });
+}
+
+// The drain of a list that the caller gives up: the loop of a raw list, which reads
+// each element in its slot, with no move of the list into a frame.
+[[gnu::used]] std::uint32_t fixed_list_drain(fixy::FixedList<std::uint32_t, 64>& list) noexcept {
+    std::uint32_t sum = 0;
+    std::move(list).drain([&sum](std::uint32_t element) noexcept { sum += element; });
+    return sum;
+}
+
 // ── The bit sets and the slot map ──────────────────────────────────────────
 
 // The domains of the ids of a heap set and of the keys of a slot map, and the
@@ -1204,11 +1220,25 @@ namespace {
     return one.size() + two.size();
 }
 
+// The output windows of one op through the door of a ViewMut, for a list of a run-time
+// count.  The body adds the counts of the views, or the call gives the largest number
+// for a refused list.
+[[gnu::used]] std::size_t view_mut_lent_windows(fixy::ViewMut<std::uint8_t, ShapeRunBrand>& run,
+                                                fixy::FixedList<foundation::ByteWindow, 8> const& windows) noexcept {
+    return foundation::with_mut_windows<float>(std::move(run), windows,
+                                               [](auto& views) noexcept {
+                                                   std::size_t total = 0;
+                                                   std::move(views).drain(
+                                                       [&total](auto view) noexcept { total += view.size(); });
+                                                   return total;
+                                               })
+        .value_or(~std::size_t{0});
+}
+
 // The output windows of one op with two outputs.  The probe builds the list
 // of the two windows, so its count is two at compile time.  The door checks
-// each window against the block and compares the pair, and the body writes
-// value into the first element of each window that holds one.  The two
-// windows can swap with no change of the result.
+// the two windows in one pass, and the body writes value into the first element
+// of each window that holds one.
 [[gnu::used]] bool aligned_bytes_two_windows(foundation::AlignedBytes<64>& block, foundation::ByteWindow first,
                                              foundation::ByteWindow second, float value) noexcept {
     fixy::FixedList<foundation::ByteWindow, 2> windows{};
@@ -1225,11 +1255,9 @@ namespace {
 }
 
 // The same two output windows through the door of a static count.  The
-// FixedArray holds the two windows, so the door tests each window and the
-// one pair at a fixed position, and the body gets one ViewMut for each
+// FixedArray holds the two windows, and the body gets one ViewMut for each
 // window as an argument.  The body writes value into the first element of
-// each window that holds one.  The two windows can swap with no change of
-// the result.
+// each window that holds one.
 [[gnu::used]] bool aligned_bytes_two_windows_static(foundation::AlignedBytes<64>& block,
                                                     fixy::FixedArray<foundation::ByteWindow, 2> const& windows,
                                                     float value) noexcept {
@@ -2990,6 +3018,17 @@ struct RawSlotKey final {
     return sum;
 }
 
+[[gnu::used]] std::uint32_t fixed_list_drain_raw(RawList& list) noexcept {
+    std::size_t const count = list.count;
+    [[assume(count <= 64)]];
+    list.count = 0;
+    std::uint32_t sum = 0;
+    for (std::size_t position = 0; position != count; ++position) {
+        sum += list.slots[position];
+    }
+    return sum;
+}
+
 // The three words of a probe owner.  The release adds to the cell of the
 // family side, so the two sides do the same atomic work.
 struct RawOwnerWords final {
@@ -3045,23 +3084,42 @@ struct RawByteWindow final {
     std::size_t length;
 };
 
-// Two pointer windows of a block, with the tests of the door in its order:
-// inside the block, a whole count of floats and the first byte aligned for
-// each window, and then no byte that the two share.  Then value goes into
-// the first element of each window that holds one.
+// The bits of a start or of a length of a window of floats that one pass does not
+// admit: the top bit, so no end wraps, and the bits of a part of a float.
+constexpr std::size_t kRefusedWindowBits = (std::size_t{1} << 63) | (sizeof(float) - 1);
+
+// True when the block cannot lend the windows: the tests of each window, and then
+// each pair.  It stands out of line, as the finder of the family does.
+[[gnu::noinline]] bool raw_refuses_windows(RawBlock const& block, RawByteWindow const* windows,
+                                           std::size_t count) noexcept {
+    for (std::size_t at = 0; at != count; ++at) {
+        RawByteWindow const window = windows[at];
+        if (window.start > block.bytes || window.length > block.bytes - window.start) return true;
+        if (window.length % sizeof(float) != 0) return true;
+        if ((__builtin_bit_cast(std::uintptr_t, block.storage + window.start) & (alignof(float) - 1)) != 0) return true;
+        for (std::size_t early = 0; early != at; ++early) {
+            RawByteWindow const other = windows[early];
+            if (other.length != 0 && window.length != 0 && other.start < window.start + window.length
+                && window.start < other.start + other.length) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Two pointer windows of a block.  One pass proves two windows that rise: the second
+// one starts at or after the end of the first one, its end is inside the block, and
+// one mask holds each other test.  Else the tests out of line decide.  Then value goes
+// into the first element of each window that holds one.
 [[gnu::used]] bool aligned_bytes_two_windows_raw(RawBlock& block, RawByteWindow first, RawByteWindow second,
                                                  float value) noexcept {
     std::uint8_t* const base = block.storage;
-    if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
-    if (first.length % sizeof(float) != 0) return false;
-    if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;
-    if (second.start > block.bytes || second.length > block.bytes - second.start) return false;
-    if (second.length % sizeof(float) != 0) return false;
-    if ((__builtin_bit_cast(std::uintptr_t, base + second.start) & (alignof(float) - 1)) != 0) return false;
-    std::size_t const first_end = first.start + first.length;
-    std::size_t const second_end = second.start + second.length;
-    if (first.start < first_end && second.start < second_end && first.start < second_end && second.start < first_end) {
-        return false;
+    std::size_t const bits = first.start | first.length | second.start | second.length;
+    if (second.start < first.start + first.length || second.start + second.length > block.bytes
+        || (bits & kRefusedWindowBits) != 0) [[unlikely]] {
+        RawByteWindow const both[2] = {first, second};
+        if (raw_refuses_windows(block, both, 2)) return false;
     }
     if (first.length != 0) *static_cast<float*>(static_cast<void*>(base + first.start)) = value;
     if (second.length != 0) *static_cast<float*>(static_cast<void*>(base + second.start)) = value;
@@ -3075,20 +3133,75 @@ struct RawByteWindow final {
     RawByteWindow const& first = windows[0];
     RawByteWindow const& second = windows[1];
     std::uint8_t* const base = block.storage;
-    if (first.start > block.bytes || first.length > block.bytes - first.start) return false;
-    if (first.length % sizeof(float) != 0) return false;
-    if ((__builtin_bit_cast(std::uintptr_t, base + first.start) & (alignof(float) - 1)) != 0) return false;
-    if (second.start > block.bytes || second.length > block.bytes - second.start) return false;
-    if (second.length % sizeof(float) != 0) return false;
-    if ((__builtin_bit_cast(std::uintptr_t, base + second.start) & (alignof(float) - 1)) != 0) return false;
-    std::size_t const first_end = first.start + first.length;
-    std::size_t const second_end = second.start + second.length;
-    if (first.start < first_end && second.start < second_end && first.start < second_end && second.start < first_end) {
-        return false;
+    std::size_t const bits = first.start | first.length | second.start | second.length;
+    if (second.start < first.start + first.length || second.start + second.length > block.bytes
+        || (bits & kRefusedWindowBits) != 0) [[unlikely]] {
+        if (raw_refuses_windows(block, windows, 2)) return false;
     }
     if (first.length != 0) *static_cast<float*>(static_cast<void*>(base + first.start)) = value;
     if (second.length != 0) *static_cast<float*>(static_cast<void*>(base + second.start)) = value;
     return true;
+}
+
+// The raw form of the door of a ViewMut: the one pass over a list of windows of a
+// run-time count, the first byte and the count of the floats of each window in an array
+// of the frame, and the sum of the counts.  The run is empty after the call.
+struct RawWindows final {
+    RawByteWindow slots[8];
+    std::uint32_t count;
+};
+struct RawFloats final {
+    std::uint8_t* first;
+    std::size_t count;
+};
+
+// The ends of the windows of a raw list, in a raw list that the function gives by
+// value, as the door does.
+struct RawEnds final {
+    std::size_t slots[8];
+    std::uint32_t count;
+};
+[[gnu::used]] void fixed_list_map_copies_raw(RawWindows const& list, RawEnds& mapped) noexcept {
+    RawEnds built{};
+    RawByteWindow const* const first = list.slots;
+    std::uint32_t const count = list.count;
+    [[assume(count <= 8)]];
+    for (std::size_t position = 0; position != count; ++position) {
+        RawByteWindow const window = first[position];
+        built.slots[position] = window.start + window.length;
+    }
+    built.count = count;
+    mapped = built;
+}
+
+[[gnu::used]] std::size_t view_mut_lent_windows_raw(RawBlock& run, RawWindows const& windows) noexcept {
+    RawBlock const held = run;
+    run = RawBlock{nullptr, 0};
+    std::size_t bits = __builtin_bit_cast(std::uintptr_t, held.storage);
+    std::size_t end = 0;
+    bool is_rising = true;
+    for (std::size_t at = 0; at != windows.count; ++at) {
+        RawByteWindow const window = windows.slots[at];
+        if (window.start < end) {
+            is_rising = false;
+            break;
+        }
+        bits |= window.start | window.length;
+        end = window.start + window.length;
+    }
+    if (!is_rising || end > held.bytes || (bits & kRefusedWindowBits) != 0) [[unlikely]] {
+        if (raw_refuses_windows(held, windows.slots, windows.count)) return ~std::size_t{0};
+    }
+    RawFloats views[8]{};
+    for (std::size_t at = 0; at != windows.count; ++at) {
+        RawByteWindow const window = windows.slots[at];
+        views[at] = RawFloats{held.storage + window.start, window.length / sizeof(float)};
+    }
+    std::size_t total = 0;
+    for (std::size_t at = 0; at != windows.count; ++at) {
+        total += views[at].count;
+    }
+    return total;
 }
 
 // The raw form of an Option of a block is the two words of the block, with

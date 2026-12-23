@@ -851,6 +851,19 @@ PROBES: tuple[Probe, ...] = (
         "a loop over a FixedList is the loop of a raw pointer up to the count, with no test of the address of the list",
     ),
     Probe(
+        "fixed_list_drain",
+        "drain of a FixedList is the loop of a raw list that reads each element in its slot, with the zero count in "
+        "the list, and no element moves into a frame",
+    ),
+    Probe(
+        "fixed_list_map_copies",
+        "map_list_copies of a FixedList is the loop of two raw lists up to the count of the source, with no copy of "
+        "the source.  In a build that does not unroll the loop, the raw side compares a pointer and the family side "
+        "counts its elements in a register of its own, so the loop of the family side has one more add and the code "
+        "outside the loop has fewer instructions",
+        branches=True,
+    ),
+    Probe(
         "view_enumerate_sum", "a loop over enumerate() of a View of a fixed extent is the counted loop of a raw pointer"
     ),
     Probe(
@@ -1032,33 +1045,46 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "aligned_bytes_two_windows",
-        "with_mut_windows of two windows of a block is the raw form of two pointer windows: for each window the "
-        "compare with the bytes of the block, the test of a whole count of floats and the test of the alignment, then "
-        "the four compares of the pair and the store of the body into each window.  The block moves into the frame "
+        "with_mut_windows of two windows of a block is the raw form of two pointer windows: one pass with the compare "
+        "of the second window with the end of the first one, the compare of the last end with the block and one mask, "
+        "then the store of the body into each window.  Windows that the pass does not prove go to the finder of a "
+        "refusal, which is out of line as the raw tests are.  The block moves into the frame "
         "and back, so its two words are read, emptied and written again, and the write back tests the name of the "
-        "caller, with a call of the release door when the body put a block there.  The list of the "
-        "views lives in the frame, because the body takes it by reference, so the function takes the canary of the "
-        "stack protector.  The start of the lifetime of each window keeps the checks of start_as_array, with a "
-        "branch to the exit of CRUCIBLE_FATAL_INVARIANT, where the optimizer does not fold them into the tests of "
-        "the door.  In a unit with -fharden-compares, the compares of the door that give a value take a second test "
-        "into a trap",
+        "caller, with a call of the release door when the body put a block there.  The list of the windows and the "
+        "list of the views live in the frame, because the doors take them by reference, so the function takes the "
+        "canary of the stack protector.  In a unit with -fharden-compares, the compares of the door that give a value "
+        "take a second test into a trap",
         checks=("fatal", "stack"),
         branches=True,
-        calls=("foundation::core::detail::heap_release_storage_",),
+        calls=(
+            "foundation::core::detail::heap_release_storage_",
+            "foundation::detail::find_window_refusal_",
+        ),
+    ),
+    Probe(
+        "view_mut_lent_windows",
+        "with_mut_windows of a list of windows of the bytes of a ViewMut is the raw form of the pass over the windows, "
+        "the array of the pointers and counts of the views, and the loop of the body over it, with the refusals out of "
+        "line on each side.  The door copies no list of windows, and drain moves no list of views",
+        checks=("fatal", "stack"),
+        branches=True,
+        calls=("foundation::detail::find_window_refusal_",),
     ),
     Probe(
         "aligned_bytes_two_windows_static",
-        "with_mut_windows of a FixedArray of two windows is the raw form of two pointer windows: the tests of each "
-        "window and the four compares of the pair at fixed positions, and the store of the body into each window, "
+        "with_mut_windows of a FixedArray of two windows is the raw form of two pointer windows: the pass of the form "
+        "of a list at fixed positions, and the store of the body into each window, "
         "with no loop and no canary of the stack protector.  The block moves into the frame and back, as in the "
-        "form of a list.  The tests of each window give a tested window, whose "
-        "start of its elements has no check.  The body reads the first element through get, and the asm "
+        "form of a list.  The body reads the first element through get, and the asm "
         "statement of the start hides the pointer of the window, so the Ref of each element takes a test and a "
         "branch to a fatal path.  A window of no element takes a branch of its own, and starts no lifetime.  In a "
         "unit with -fharden-compares, the compares of the door that give a value take a second test into a trap",
         checks=("fatal",),
         branches=True,
-        calls=("foundation::core::detail::heap_release_storage_",),
+        calls=(
+            "foundation::core::detail::heap_release_storage_",
+            "foundation::detail::find_window_refusal_",
+        ),
     ),
     Probe(
         "aligned_bytes_option_is_some",

@@ -83,22 +83,25 @@
 //                   shared with a second window.  A window comes from data
 //                   outside the code, such as a memory plan, so a refused
 //                   window gives a WindowRefusal and not an end of the process.
-//                   A call takes at most max_block_windows windows, and the
-//                   check of overlap compares each pair of them
+//                   A call takes at most max_block_windows windows.  Windows
+//                   in a rising order take one pass, and only a different
+//                   order takes a compare of each pair
 //   with_mut_windows<T>(std::move(block), fixed_windows, body)
 //                   the same door over a FixedArray of N windows, for a
 //                   count that the caller knows at compile time.  body gets N
 //                   arguments, one ViewMut<T> for each window, so no array of
-//                   views lives in the frame.  The door tests each window
-//                   and each pair at a fixed position, with no loop over a
-//                   run-time count, and it gives the same refusals in the
-//                   same order
+//                   views lives in the frame.  The door does the same test
+//                   and gives the same refusals in the same order
 //   with_mut_windows<T>(std::move(maybe_block), windows, body)
 //                   the door of the form of a list over an Option of a block,
 //                   for a holder that can hold no block.  An empty Option
 //                   lends its windows as a block of no byte, so each window
 //                   that holds an element gives outside_block, and the door
 //                   gives the Option back
+//   with_mut_windows<T>(std::move(bytes), windows, body)
+//                   the door of the form of a list over a ViewMut of bytes,
+//                   for the body of a different frame door that holds the
+//                   owner.  It gives the Result alone
 //   keyed.with_mut_windows<T>(windows, body)
 //                   the two doors of a KeyedBytes, the holder of a block and
 //                   of its own key, with no key
@@ -111,6 +114,25 @@
 // that the caller made before the call stays valid in the body.  A View has no
 // brand, so it proves no difference from a window.  The windows of one call do
 // not overlap, so two ViewMuts of one call never share a byte either.
+//
+// Cost of a call
+//   The test, the views and the body stand in the frame of the caller.  A type
+//   proves these facts, so no call tests them:
+//     first byte of the block aligned for T   Align of the block, when it is at
+//                                             least the alignment of T.  A
+//                                             ViewMut proves none, and one test
+//                                             of its first byte stays
+//     room for each view                      the capacity N of the windows,
+//                                             which the list of the views has too
+//     windows that stay as they are           the gate of map_list_copies, so the
+//                                             door copies no list of windows
+//     start of the elements of a window       TestedWindowDoor, which only the
+//                                             lends call, after the test
+//   One pass over windows in a rising order proves the rest: one compare of
+//   each window with the end before it, then one compare of the last end with the
+//   block and one mask over all starts and lengths (has_rising_windows_).  Each
+//   other order takes one call out of line.  A memory plan reuses free bytes in
+//   any order, so no type of a plan states the order.
 //
 // The header also holds the fatal exit of a size that no layout holds, which a
 // SwissTableBuffer shares, and the size of one huge page.  The alignment of a huge
@@ -711,9 +733,9 @@ enum class WindowRefusal : std::uint8_t {
     overlap,  // two windows share a byte
 };
 
-// The most windows of one call of with_mut_windows.  The check of overlap
-// compares each pair of windows: at most 28 compares, which costs less than
-// a sort for the outputs of one op.
+// The most windows of one call of with_mut_windows.  For windows in no rising
+// order, the check of overlap compares each pair: at most 28 compares, which
+// costs less than a sort for the outputs of one op.
 inline constexpr std::size_t max_block_windows = 8;
 
 namespace detail {
@@ -758,13 +780,18 @@ using window_body_result_t =
         return std::type_identity<::foundation::linear::lent_result_t<Body, window_argument_t<View, Positions>...>>{};
     }(std::make_index_sequence<N>{}))::type;
 
-template <class T>
-class TestedWindow;
-
-template <class T, class Fresh, std::size_t N, class Body>
-[[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
+// The lends of the two forms of the windows (the definitions below).
+// TestedWindowDoor names them as friends, so these declarations stand before the
+// door.
+template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
+[[nodiscard]] CRUCIBLE_INLINE core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
 lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
+template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
+[[nodiscard]]
+CRUCIBLE_INLINE core::Result<core::body_value_t<window_body_result_t<Body, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
+lend_fixed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
+                    core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
 
 }  // namespace detail
 
@@ -812,6 +839,11 @@ using held_window_return_t =
     window_frame_return_t<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Brand>, N>&>,
                           core::Option<AlignedBytes<Align, Place>>>;
 
+// The result of the frame door of the windows of a ViewMut of bytes, which
+// holds no owner: the Result alone.
+template <class Body, class T, class Brand, std::size_t N>
+using lent_window_return_t = core::Result<core::body_value_t<listed_body_result_t<Body, T, Brand, N>>, WindowRefusal>;
+
 }  // namespace detail
 
 // The frame doors of the windows of a block (the definitions below).
@@ -831,7 +863,9 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh,
+                                                   detail::listed_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(AlignedBytes<Align, Place>&& block, core::FixedList<ByteWindow, N> const& windows,
                  Body&& body) noexcept;
 
@@ -842,7 +876,9 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh,
+                                                   detail::fixed_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(AlignedBytes<Align, Place>&& block, core::FixedArray<ByteWindow, N> const& windows,
                  Body&& body) noexcept;
 
@@ -854,42 +890,58 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(core::Option<AlignedBytes<Align, Place>>&& block, core::FixedList<ByteWindow, N> const& windows,
+                 Body&& body) noexcept;
+
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
+         && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
+[[nodiscard]] CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh, detail::lent_window_return_t<Body, T, Fresh, N>>
+with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
                  Body&& body) noexcept;
 
 namespace core {
 
 // The door of a tested window of a block to the raw constructors of a View
 // (the doors of the owners above this header of foundation/core/Region.h).
-// The invariant: each window that reaches the door passed the tests of one
-// window for T against the View of its block.  It lies inside the bytes of
-// the block, its bytes hold a whole count of T, and its first byte is aligned
-// for T.  So the start of the lifetime of its elements needs no second check,
-// and the View of the started elements holds live elements only.  The tested
-// window and the door of the list of windows are its friends, and a home owner
-// row of utils/rule-table.txt keeps this definition in this header.
+// The invariant: each window that reaches the door passed has_rising_windows_ or
+// find_window_refusal_ for T against the View of its block.  So the start of the
+// lifetime of its elements needs no second check, because each of the two tests
+// gives the three facts of a start:
+//   - The first byte is aligned for T.
+//   - The count of T is at most max_view_count(sizeof(T)), because the window
+//     lies inside a View, which holds at most max_view_count(1) bytes.
+//   - The first byte is not null when the window holds an element, because a
+//     View holds a pointer that is not null for each count above zero.
+// The View of the started elements then holds live elements only.  The lends of
+// the two forms of the windows are its friends, and a home owner row of
+// utils/rule-table.txt keeps this definition in this header.
 class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
-    template <class T>
-    friend class ::foundation::detail::TestedWindow;
-    template <class T, class Fresh, std::size_t N, class Body>
+    template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
     friend core::Result<::foundation::core::body_value_t<::foundation::detail::listed_body_result_t<Body, T, Fresh, N>>,
                         WindowRefusal>
     foundation::detail::lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                                              core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept;
+    template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
+    friend core::Result<
+        ::foundation::core::body_value_t<::foundation::detail::window_body_result_t<Body, ViewMut<T, Fresh>, N>>,
+        WindowRefusal>
+    foundation::detail::lend_fixed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
+                                            core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept;
 
-    // The count elements of a tested window from its first byte, after the
+    // The elements of a tested window of the block from block_first, after the
     // start of their lifetime, with no check.
     template <class T>
-    [[nodiscard]] CRUCIBLE_INLINE static View<T> started_run_(std::uint8_t* first, std::size_t count) noexcept {
-        return View<T>{lifetime::detail::start_storage_<T>(first, count), count};
-    }
-
-    // The count elements of a tested window whose lifetime a start above
-    // began.  The laundered address names the elements that the start began.
-    template <class T>
-    [[nodiscard]] CRUCIBLE_INLINE static View<T> laundered_run_(T* first, std::size_t count) noexcept {
-        return View<T>{count == 0 ? first : __builtin_launder(first), count};
+    [[nodiscard]] CRUCIBLE_INLINE static View<T> started_run_(std::uint8_t* block_first, ByteWindow window) noexcept {
+        std::size_t const count = window.length().raw() / sizeof(T);
+        return View<T>{lifetime::detail::start_storage_<T>(block_first + window.start().raw(), count), count};
     }
 };
 
@@ -901,8 +953,9 @@ class TestedWindowDoor final : ::foundation::NoObject<TestedWindowDoor> {
 // of its two window doors refuses a body that reaches it, so no second frame
 // of the windows of the block is open.  The two frame doors of the windows of
 // an AlignedBytes, the frame door of an Option of an AlignedBytes, which holds
-// the Option by move in its frame too, and the class KeyedBytes are its
-// friends.  Each door passes
+// the Option by move in its frame too, the frame door of a ViewMut of bytes, which
+// takes the one writer of the bytes out of its caller, and the class KeyedBytes are
+// its friends.  Each door passes
 // the key to the lend of its windows, which builds each ViewMut.  A home owner
 // row of utils/rule-table.txt keeps this definition in this header.
 class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameKeyDoor> {
@@ -936,6 +989,16 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
     friend auto ::foundation::with_mut_windows(core::Option<AlignedBytes<Align, Place>>&& block,
                                                core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
         -> ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align, Place>>;
+    template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer,
+              std::size_t Extent, ::foundation::brand::IsBrand Fresh>
+        requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+             && UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
+             && ::foundation::linear::LentNothrowCall<Body&&, FixedList<ViewMut<T, Fresh>, N>&>
+             && FrameResult<::foundation::linear::lent_result_t<Body&&, FixedList<ViewMut<T, Fresh>, N>&>, Fresh>
+             && ::foundation::linear::HoldsNoLinearValue<Body> && StoresNoBorrowOutside<Body>
+    friend auto ::foundation::with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes,
+                                               core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept
+        -> ::foundation::core::scope_result_t<Fresh, detail::lent_window_return_t<Body, T, Fresh, N>>;
     template <class Brand, std::size_t Align, StoragePlace Place>
         requires IsKeyBrand<Brand> && ::foundation::detail::BlockAlignment<Align>
     friend class ::foundation::KeyedBytes;
@@ -948,60 +1011,98 @@ class AlignedBytesFrameKeyDoor final : ::foundation::NoObject<AlignedBytesFrameK
 
 namespace detail {
 
-// The windows of the form of a list, each tested, then each pair, and the
-// views lent to body (the windows).  The doors of a block and of a keyed block
-// call it with the View of the bytes of the block, the brand of their frame
-// and the key of the frame doors, which only they hold.  Complexity: O(W) for
-// the windows and O(W^2) for the check of overlap, and the cost of the body.
-template <class T, class Fresh, std::size_t N, class Body>
-[[nodiscard]] core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
+// The size and the alignment of the element of the windows.  The finder of a
+// refusal takes them as values, so one function serves each element type.
+struct WindowElement final {
+    core::ByteCount size{std::size_t{1}};
+    core::ByteCount alignment{std::size_t{1}};
+};
+template <class T>
+inline constexpr WindowElement element_of_windows_{.size = core::ByteCount{sizeof(T)},
+                                                   .alignment = core::ByteCount{alignof(T)}};
+
+// The refusal of the first window that ends past the bytes, holds a part of an
+// element or starts at an address with no alignment for the element, then the
+// refusal of a pair that shares a byte, or no value for windows that the block
+// can lend.  It stands out of line in src/foundation/AlignedBytes.cpp: only a
+// refused window and a list in no rising order reach it, and in place its 150 or so
+// instructions are more than the rest of a door.  Complexity: O(W) for the windows
+// and O(W^2) for the pairs.
+[[nodiscard]] core::Option<WindowRefusal> find_window_refusal_(core::View<std::uint8_t const> bytes,
+                                                               core::View<ByteWindow const> windows,
+                                                               WindowElement element) noexcept;
+
+// True when one pass over the windows proves that the block can lend each of
+// them for T.  BlockAlign is the alignment of the first byte that the type of
+// the block proves.  The pass proves windows in a rising order, where each
+// window starts at or after the end of the window before it:
+//   - No start and no length has its top bit, so no end wraps.
+//   - The ends rise, so the end of the last window bounds each window.
+//   - Two windows in a rising order share no byte.
+//   - The first byte of the block and each start are a multiple of the
+//     alignment of T, so the first byte of each window is one too.
+// A false tells nothing: the windows can stand in a different order, and
+// find_window_refusal_ then gives the answer.  Complexity: O(W), one compare
+// of two windows for each window.
+template <class T, std::size_t BlockAlign>
+[[nodiscard]] CRUCIBLE_INLINE bool has_rising_windows_(core::View<std::uint8_t const> bytes,
+                                                       core::View<ByteWindow const> windows) noexcept {
+    // One mask tests the top bits, the alignment and the whole elements of a
+    // size that is a power of two.  For such an element that is larger than its
+    // alignment, the mask also sends a start between two multiples of the size
+    // to the finder, which admits it.
+    constexpr bool is_masked_size = core::has_single_bit(sizeof(T));
+    constexpr std::size_t top_bit = ~(~std::size_t{0} >> 1);
+    constexpr std::size_t refused_bits = top_bit | ((is_masked_size ? sizeof(T) : alignof(T)) - 1);
+    std::size_t joined = 0;
+    if constexpr (BlockAlign < alignof(T)) {
+        joined = __builtin_bit_cast(std::uintptr_t, first_of_(core::detail::BaseLayerRead{}, bytes));
+    }
+    std::size_t end = 0;
+    for (ByteWindow const& window : windows) {
+        std::size_t const start = window.start().raw();
+        std::size_t const length = window.length().raw();
+        if (start < end) {
+            return false;
+        }
+        if constexpr (!is_masked_size) {
+            if (length % sizeof(T) != 0) {
+                return false;
+            }
+        }
+        joined |= start | length;
+        end = start + length;
+    }
+    if (end > bytes.size()) {
+        return false;
+    }
+    if ((joined & refused_bits) != 0) {
+        return false;
+    }
+    return true;
+}
+
+// The windows of the form of a list, tested, and the views lent to body (the
+// windows).  The doors of a block, of a keyed block and of a ViewMut of bytes call
+// it with the View of the bytes, the brand of their frame and the key of the frame
+// doors, which only they hold.  Each window gives one view, so the list of the
+// views has the count of the windows.  The views and the call of body stand in the
+// frame of the caller, so the compiler sees the body and the windows together.
+// Complexity: the test of the windows, O(W) for the views, and the cost of body.
+template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
+[[nodiscard]] CRUCIBLE_INLINE core::Result<core::body_value_t<listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>
 lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
                      core::FixedList<ByteWindow, N> const& windows, Body&& body) noexcept {
     using Given = listed_body_result_t<Body, T, Fresh, N>;
-    using Checked = core::Result<core::View<std::uint8_t>, WindowRefusal>;
-    core::View<ByteWindow const> const asked = windows.view();
-    // The bytes of each window inside the block, or the refusal of the first
-    // window that does not fit, holds a part of an element, or starts at an
-    // address with no alignment for T.  The list of the checked windows has the
-    // count of the list of the windows, so no later loop tests a window again.
-    auto const check_window = [bytes](ByteWindow window) noexcept -> Checked {
-        CRUCIBLE_LET_ELSE(run, bytes.window(window.start().raw(), window.length().raw()),
-                          Checked{core::err(WindowRefusal::outside_block)});
-        if (run.size() % sizeof(T) != 0) [[unlikely]] {
-            return core::err(WindowRefusal::partial_element);
+    if (!has_rising_windows_<T, BlockAlign>(bytes, windows.view())) [[unlikely]] {
+        for (WindowRefusal const refusal : find_window_refusal_(bytes, windows.view(), element_of_windows_<T>)) {
+            return core::err(refusal);
         }
-        std::uint8_t* const first = first_of_(core::detail::BaseLayerRead{}, run);
-        if ((__builtin_bit_cast(std::uintptr_t, first) & (alignof(T) - 1)) != 0) [[unlikely]] {
-            return core::err(WindowRefusal::misaligned);
-        }
-        return run;
-    };
-    CRUCIBLE_TRY(checked, core::try_map_list(core::FixedList<ByteWindow, N>{windows}, check_window));
-    std::size_t outer = 0;
-    for (ByteWindow const& first_window : asked) {
-        std::size_t inner = 0;
-        for (ByteWindow const& second_window : asked) {
-            if (inner > outer && windows_overlap_(first_window, second_window)) [[unlikely]] {
-                return core::err(WindowRefusal::overlap);
-            }
-            ++inner;
-        }
-        ++outer;
     }
-    // Each window starts the lifetime of its elements in a loop of its own.
-    // The start is a barrier for the memory of the window, so a later map
-    // builds the views.  The laundered address then names the elements that
-    // the start began.  Each checked window gives one view, so the list of
-    // the views has the count of the windows.
-    for (core::View<std::uint8_t> const window : checked) {
-        static_cast<void>(lifetime::start_as_array<T>(window));
-    }
-    auto views =
-        core::map_list(static_cast<decltype(checked)&&>(checked), [&key](core::View<std::uint8_t> window) noexcept {
-            T* const first = static_cast<T*>(static_cast<void*>(first_of_(core::detail::BaseLayerRead{}, window)));
-            core::View<T> const elements = core::TestedWindowDoor::laundered_run_(first, window.size() / sizeof(T));
-            return core::ViewMut<T, Fresh>{key, elements};
-        });
+    std::uint8_t* const first = first_of_(core::detail::BaseLayerRead{}, bytes);
+    auto views = core::map_list_copies(windows, [&key, first] [[gnu::always_inline]] (ByteWindow window) noexcept {
+        return core::ViewMut<T, Fresh>{key, core::TestedWindowDoor::started_run_<T>(first, window)};
+    });
     if constexpr (std::is_void_v<Given>) {
         ::foundation::linear::call_lent(static_cast<Body&&>(body), views);
         return core::Unit{};
@@ -1022,8 +1123,8 @@ lend_listed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t>
 // window starts the lifetime of its elements of T over its bytes
 // (start_as_array of foundation/core/Array.h), so T is an implicit-lifetime
 // type throughout.  The pack refuses each explicit argument after T, so no
-// caller names the brand of the frame.  Complexity: O(W) for the windows and
-// O(W^2) for the check of overlap, with W at most max_block_windows, and the
+// caller names the brand of the frame.  Complexity: O(W) for windows in a rising
+// order, O(W^2) for each other order, with W at most max_block_windows, and the
 // cost of the body.
 template <class T, class... Refused, std::size_t N, class Body, std::size_t Align, core::StoragePlace Place,
           ::foundation::brand::IsBrand Fresh>
@@ -1033,12 +1134,14 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::listed_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh,
+                                                   detail::listed_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(AlignedBytes<Align, Place>&& block, core::FixedList<ByteWindow, N> const& windows,
                  Body&& body) noexcept {
     AlignedBytes<Align, Place> held{std::move(block)};
-    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
-                                                   static_cast<Body&&>(body)),
+    return {detail::lend_listed_windows_<T, Fresh, Align>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
+                                                          static_cast<Body&&>(body)),
             std::move(held)};
 }
 
@@ -1081,157 +1184,110 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
                               Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh, detail::held_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(core::Option<AlignedBytes<Align, Place>>&& block, core::FixedList<ByteWindow, N> const& windows,
                  Body&& body) noexcept {
-    using Held = core::Option<AlignedBytes<Align, Place>>;
-    Held taken{std::move(block)};
-    if (taken.is_none()) {
-        return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(),
-                                                       core::View<std::uint8_t>{}, windows, static_cast<Body&&>(body)),
-                Held{core::none}};
-    }
-    AlignedBytes<Align, Place> held = std::move(taken).expect("the test above found a block");
-    return {detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
-                                                   static_cast<Body&&>(body)),
-            Held::some(std::move(held))};
+    using Block = AlignedBytes<Align, Place>;
+    using Held = core::Option<Block>;
+    // An empty Option gives a block of no byte, so the frame holds one name for
+    // the two cases and calls body at one place.
+    Block held = std::move(block).match([](Block full) noexcept { return full; },
+                                        [] noexcept { return Block{detail::AlignedBytesDoor::key(), {}}; });
+    return {detail::lend_listed_windows_<T, Fresh, Align>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
+                                                          static_cast<Body&&>(body)),
+            held.size() == 0 ? Held{core::none} : Held::some(std::move(held))};
 }
+
+// The frame door of some windows of the bytes of a ViewMut (the windows).  The
+// frame of a different door lends the ViewMut, and that door holds the owner.
+// The ViewMut moves into this frame, so the bytes keep one writer: the body
+// writes them through the ViewMuts of the windows, and the name of the caller
+// has no byte after the call.  There is no owner to give back, so the door
+// gives the Result alone.  The type of the ViewMut proves no alignment, so the
+// test of the first byte stays.  Complexity: as the door of a block.
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent,
+          ::foundation::brand::IsBrand Fresh>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
+         && core::UniqueTarget<T> && lifetime::ImplicitLifetimeThroughout<T> && core::BitValid<T>
+         && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+         && core::FrameResult<::foundation::linear::lent_result_t<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>,
+                              Fresh>
+         && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
+[[nodiscard]] CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh, detail::lent_window_return_t<Body, T, Fresh, N>>
+with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
+                 Body&& body) noexcept {
+    core::View<std::uint8_t> const run = core::detail::take_run_(bytes);
+    return detail::lend_listed_windows_<T, Fresh, 1>(core::AlignedBytesFrameKeyDoor::key_(), run, windows,
+                                                     static_cast<Body&&>(body));
+}
+
+// The refused calls of the door of a ViewMut, each with its reason: a result that
+// leaves the frame, too many windows, a named ViewMut, a body that holds a linear
+// value, and an element with a bit pattern that is no value.
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent,
+          ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0) && (N <= max_block_windows) && core::UniqueTarget<T>
+             && ::foundation::linear::LentNothrowCall<Body&&, core::FixedList<core::ViewMut<T, Fresh>, N>&>
+             && (!core::FrameResult<
+                 ::foundation::linear::lent_result_t<Body &&, core::FixedList<core::ViewMut<T, Fresh>, N>&>, Fresh>)
+void with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) = delete(CRUCIBLE_FRAME_RESULT_REFUSAL);
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent>
+    requires(N > max_block_windows)
+void with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) =
+    delete("with_mut_windows takes at most max_block_windows windows, because its check of overlap compares each pair");
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent>
+void with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>& bytes, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) = delete("with_mut_windows takes the ViewMut into its frame, so the bytes keep one "
+                                            "writer: pass std::move(bytes)");
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent>
+    requires(!::foundation::linear::HoldsNoLinearValue<Body>)
+void with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+template <class T, class... Refused, std::size_t N, class Body, ::foundation::brand::IsBrand Outer, std::size_t Extent>
+    requires lifetime::ImplicitLifetimeThroughout<T> && (!core::BitValid<T>)
+              && ::foundation::linear::HoldsNoLinearValue<Body>
+void with_mut_windows(core::ViewMut<std::uint8_t, Outer, Extent>&& bytes, core::FixedList<ByteWindow, N> const& windows,
+                      Body&& body) =
+    delete("the bytes of a window hold values that no element wrote, so its element holds a value for each bit pattern "
+           "(BitValid): read a bool or an enumeration as its integer, and decode it with enum_from");
 
 // ── The windows of a static count ──────────────────────────────────────────
 
 namespace detail {
 
-// The tests of one window, in the order of the form of a list: inside the
-// block, a whole count of T, and the first byte aligned for T.  A refused
-// window writes its WindowRefusal to refusal and gives true.  Complexity:
-// O(1).
-template <class T>
-[[nodiscard]] CRUCIBLE_INLINE bool is_window_refused_(core::View<std::uint8_t> bytes, ByteWindow const& window,
-                                                      WindowRefusal& refusal) noexcept {
-    std::uint8_t* const block_first = first_of_(core::detail::BaseLayerRead{}, bytes);
-    std::size_t const start = window.start().raw();
-    // The two compares of the bound of a window, with no Option of a View.
-    if (start > bytes.size() || window.length().raw() > bytes.size() - start) [[unlikely]] {
-        refusal = WindowRefusal::outside_block;
-        return true;
-    }
-    if (window.length().raw() % sizeof(T) != 0) [[unlikely]] {
-        refusal = WindowRefusal::partial_element;
-        return true;
-    }
-    if ((__builtin_bit_cast(std::uintptr_t, block_first + start) & (alignof(T) - 1)) != 0) [[unlikely]] {
-        refusal = WindowRefusal::misaligned;
-        return true;
-    }
-    return false;
-}
-
-// True when the window at First shares a byte with a window after it.  Each
-// term with a position at or before First is false at compile time, so the
-// compiler emits only the pairs after First.  Complexity: O(N).
-template <std::size_t First, std::size_t N, std::size_t... Seconds>
-[[nodiscard]] CRUCIBLE_INLINE constexpr bool
-overlaps_a_later_window_(core::FixedArray<ByteWindow, N> const& windows,
-                         std::index_sequence<Seconds...> /*seconds*/) noexcept {
-    return (
-        false || ...
-        || (Seconds > First && windows_overlap_(windows.at(core::index<First>()), windows.at(core::index<Seconds>()))));
-}
-
-// True when two windows of the array share a byte: each pair, one time.
-// Complexity: O(N^2) compares, all at fixed positions.
-template <std::size_t N, std::size_t... Firsts>
-[[nodiscard]] CRUCIBLE_INLINE constexpr bool has_window_overlap_(core::FixedArray<ByteWindow, N> const& windows,
-                                                                 std::index_sequence<Firsts...> /*firsts*/) noexcept {
-    return (false || ... || overlaps_a_later_window_<Firsts>(windows, std::make_index_sequence<N>{}));
-}
-
-// A window of a block that passed the tests of one window for T: it is
-// inside the bytes of the block, its bytes hold a whole count of T, and its
-// first byte is aligned for T.  test is its one door, so a tested window
-// holds the three facts that a start of the lifetime of its elements needs:
-//   - The first byte is aligned for T, which the test of the alignment gives.
-//   - The count of T is at most max_view_count(sizeof(T)), because a View of
-//     the block holds at most max_view_count(1) bytes.
-//   - The first byte is not null when the window holds an element, because
-//     a View holds a pointer that is not null for each count above zero.
-// So lend starts the elements through core::TestedWindowDoor, which checks
-// nothing.  The window of no element at no address also holds the three
-// facts, so it is the default.  The type holds the first byte and the count,
-// so it costs what the two words cost.
-template <class T>
-class TestedWindow final {
-public:
-    constexpr TestedWindow() noexcept = default;
-
-    // The tests of is_window_refused_, in its order.  A window that passes
-    // them gives false and writes its tested window to tested.  A refused
-    // window gives true, writes its WindowRefusal to refusal, and leaves
-    // tested as it was.  The two words of a tested window then stay in
-    // registers, where a Result of a tested window took a slot of the
-    // frame at -O1.  Complexity: O(1).
-    [[nodiscard]] CRUCIBLE_INLINE static bool is_refused(core::View<std::uint8_t> bytes, ByteWindow const& window,
-                                                         TestedWindow& tested, WindowRefusal& refusal) noexcept {
-        if (is_window_refused_<T>(bytes, window, refusal)) [[unlikely]] {
-            return true;
-        }
-        tested = TestedWindow{first_of_(core::detail::BaseLayerRead{}, bytes) + window.start().raw(),
-                              window.length().raw() / sizeof(T)};
-        return false;
-    }
-
-    // The ViewMut of the elements of the window, with the brand of the frame.
-    // The start of their lifetime gives their View, with their values.  A
-    // window of no element starts no lifetime, so its View holds no object.
-    // The key of the frame doors comes from the frame door of the windows,
-    // so only that door lends a tested window.  Complexity: O(1).
-    template <::foundation::brand::IsBrand Fresh>
-    [[nodiscard]] CRUCIBLE_INLINE core::ViewMut<T, Fresh> lend(core::detail::FrameKey const& key) const noexcept {
-        return core::ViewMut<T, Fresh>{key, core::TestedWindowDoor::started_run_<T>(first_, count_)};
-    }
-
-private:
-    constexpr TestedWindow(std::uint8_t* first, std::size_t count) noexcept : first_{first}, count_{count} {}
-
-    std::uint8_t* first_ = nullptr;
-    std::size_t count_ = 0;
-};
-
-// The windows from Position on, each tested in order, then each pair, and
-// the tested windows lent to body (the door below).  tested holds the
-// windows before Position, which passed their tests.  A tested window goes
-// by value, so the door reads each of its two words one time, before the
-// start of the lifetime of a window hides the memory of the window from the
-// optimizer.  The door gives the key of the frame doors, which only the
-// frame doors of the windows hold.  Complexity: N - Position tests, and the
-// compares of the pairs.
-template <class T, ::foundation::brand::IsBrand Fresh, std::size_t Position, std::size_t N, class Body, class... Tested>
-[[nodiscard]] CRUCIBLE_INLINE auto
-lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
-                     core::FixedArray<ByteWindow, N> const& windows, Body&& body, Tested... tested) noexcept
-    -> core::Result<core::body_value_t<window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>, WindowRefusal> {
-    if constexpr (Position < N) {
-        TestedWindow<T> next{};
-        WindowRefusal refusal = WindowRefusal::overlap;
-        if (TestedWindow<T>::is_refused(bytes, windows.at(core::index<Position>()), next, refusal)) [[unlikely]] {
+// The windows of a static count, tested, and the views lent to body (the doors
+// below).  The test is that of the form of a list, and the compiler unrolls its loop
+// of N turns.  Each ViewMut goes to body as an argument of its own, so no array of
+// views lives in the frame.  The windows do not overlap, so the order of the starts of
+// their lifetimes does not change a byte.  Complexity: the test of the windows, and
+// the cost of body.
+template <class T, class Fresh, std::size_t BlockAlign, std::size_t N, class Body>
+[[nodiscard]]
+CRUCIBLE_INLINE core::Result<core::body_value_t<window_body_result_t<Body, core::ViewMut<T, Fresh>, N>>, WindowRefusal>
+lend_fixed_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t> bytes,
+                    core::FixedArray<ByteWindow, N> const& windows, Body&& body) noexcept {
+    using Given = window_body_result_t<Body, core::ViewMut<T, Fresh>, N>;
+    if (!has_rising_windows_<T, BlockAlign>(bytes, windows.view())) [[unlikely]] {
+        for (WindowRefusal const refusal : find_window_refusal_(bytes, windows.view(), element_of_windows_<T>)) {
             return core::err(refusal);
         }
-        return lend_tested_windows_<T, Fresh, Position + 1>(key, bytes, windows, static_cast<Body&&>(body), tested...,
-                                                            next);
+    }
+    std::uint8_t* const first = first_of_(core::detail::BaseLayerRead{}, bytes);
+    auto const lend_each = [&]<std::size_t... Positions> [[gnu::always_inline]] (
+                               std::index_sequence<Positions...> /*positions*/) noexcept -> Given {
+        return ::foundation::linear::call_lent(
+            static_cast<Body&&>(body),
+            core::ViewMut<T, Fresh>{
+                key, core::TestedWindowDoor::started_run_<T>(first, windows.at(core::index<Positions>()))}...);
+    };
+    if constexpr (std::is_void_v<Given>) {
+        lend_each(std::make_index_sequence<N>{});
+        return core::Unit{};
     } else {
-        if (has_window_overlap_(windows, std::make_index_sequence<N>{})) [[unlikely]] {
-            return core::err(WindowRefusal::overlap);
-        }
-        // Each ViewMut goes to body as an argument of its own, so no array of
-        // views lives in the frame.  The windows do not overlap, so the order
-        // of the starts of their lifetimes does not change a byte.
-        using Given = window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>;
-        if constexpr (std::is_void_v<Given>) {
-            ::foundation::linear::call_lent(static_cast<Body&&>(body), tested.template lend<Fresh>(key)...);
-            return core::Unit{};
-        } else {
-            return ::foundation::linear::call_lent(static_cast<Body&&>(body), tested.template lend<Fresh>(key)...);
-        }
+        return lend_each(std::make_index_sequence<N>{});
     }
 }
 
@@ -1239,16 +1295,13 @@ lend_tested_windows_(core::detail::FrameKey const& key, core::View<std::uint8_t>
 
 // The frame door of a static count of windows of a block (the windows).  The
 // block moves into the frame, and the door gives it back after the Result.
-// The count N is a template parameter, and the windows are a
-// FixedArray of N, so the door tests each window and each pair at a fixed
-// position, with no loop over a run-time count.  body gets N arguments, one
-// ViewMut<T, Fresh> for each window, in the order of the windows, so it
-// takes each by value or by a forwarding reference.  No array of views
-// lives in the frame.  The Result holds the result of body, or Unit for a body
-// that gives void.  The tests and the refusals are those of the form of a
-// list, in the same order: the tests of each window in order, then the
-// pairs.  Complexity: N tests and N(N-1)/2 compares, with N at most
-// max_block_windows, and the cost of the body.
+// The count N is a template parameter, and the windows are a FixedArray of N.
+// body gets N arguments, one ViewMut<T, Fresh> for each window, in the order of
+// the windows, so it takes each by value or by a forwarding reference.  No array
+// of views lives in the frame.  The Result holds the result of body, or Unit for a
+// body that gives void.  The test and the refusals are those of the form of a
+// list, in the same order: each window in order, then the pairs.  Complexity: as
+// the door of a list.
 template <class T, class... Refused, std::size_t N, class Body, std::size_t Align, core::StoragePlace Place,
           ::foundation::brand::IsBrand Fresh>
     requires(sizeof...(Refused) == 0) && (N <= max_block_windows)
@@ -1256,12 +1309,14 @@ template <class T, class... Refused, std::size_t N, class Body, std::size_t Alig
          && detail::WindowBody<Body&&, core::ViewMut<T, Fresh>, N>
          && core::FrameResult<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>, Fresh>
          && ::foundation::linear::HoldsNoLinearValue<Body> && core::StoresNoBorrowOutside<Body>
-[[nodiscard]] ::foundation::core::scope_result_t<Fresh, detail::fixed_window_return_t<Body, T, Fresh, N, Align, Place>>
+[[nodiscard]]
+CRUCIBLE_INLINE ::foundation::core::scope_result_t<Fresh,
+                                                   detail::fixed_window_return_t<Body, T, Fresh, N, Align, Place>>
 with_mut_windows(AlignedBytes<Align, Place>&& block, core::FixedArray<ByteWindow, N> const& windows,
                  Body&& body) noexcept {
     AlignedBytes<Align, Place> held{std::move(block)};
-    return {detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
-                                                      static_cast<Body&&>(body)),
+    return {detail::lend_fixed_windows_<T, Fresh, Align>(core::AlignedBytesFrameKeyDoor::key_(), held.view(), windows,
+                                                         static_cast<Body&&>(body)),
             std::move(held)};
 }
 
@@ -1379,8 +1434,8 @@ public:
     [[nodiscard]] ::foundation::core::scope_result_t<
         Fresh, core::Result<core::body_value_t<detail::listed_body_result_t<Body, T, Fresh, N>>, WindowRefusal>>
     with_mut_windows(core::FixedList<ByteWindow, N> const& windows, Body&& body) & noexcept {
-        return detail::lend_listed_windows_<T, Fresh>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
-                                                      static_cast<Body&&>(body));
+        return detail::lend_listed_windows_<T, Fresh, Align>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(),
+                                                             windows, static_cast<Body&&>(body));
     }
 
     // The frame door of a static count of windows of the block: the door of
@@ -1393,8 +1448,8 @@ public:
         Fresh, core::Result<core::body_value_t<detail::window_body_result_t<Body&&, core::ViewMut<T, Fresh>, N>>,
                             WindowRefusal>>
     with_mut_windows(core::FixedArray<ByteWindow, N> const& windows, Body&& body) & noexcept {
-        return detail::lend_tested_windows_<T, Fresh, 0>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(), windows,
-                                                         static_cast<Body&&>(body));
+        return detail::lend_fixed_windows_<T, Fresh, Align>(core::AlignedBytesFrameKeyDoor::key_(), bytes_.view(),
+                                                            windows, static_cast<Body&&>(body));
     }
 
     // A body of a frame of windows that reaches the block binds to these

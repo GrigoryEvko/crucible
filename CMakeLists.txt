@@ -444,6 +444,7 @@ target_link_libraries(crucible PUBLIC crucible_dialect)
 # clock door, the affinity door, the scheduling door and the cold code of the
 # session watch.
 add_library(foundation STATIC
+  src/foundation/AlignedBytes.cpp
   src/foundation/ContractHandler.cpp
   src/foundation/DiagRuntime.cpp
   src/foundation/IdBatch.cpp
