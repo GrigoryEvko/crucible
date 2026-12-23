@@ -30,7 +30,7 @@ struct allocation_place final {};
 // The tag is an authority, so no code makes one from nothing.  The default
 // constructor is private, and its one friend is the owner of the bare value
 // atoms in foundation/effects/Effect.h.  That owner builds the tag into a
-// context and into the trade of a spent Capability for its bare tag.  So a
+// context and into the trade of a Capability for its bare tag.  So a
 // holder of a tag got it from a context, or from a capability that a context
 // minted.  The copy stays public, so a holder can pass the tag along.
 //

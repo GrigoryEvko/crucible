@@ -2,6 +2,7 @@
 
 #include <foundation/effects/Capability.h>
 
+#include <foundation/Linear.h>
 #include <foundation/reflect/ReflectionList.h>
 
 namespace foundation::effects {
@@ -9,7 +10,7 @@ namespace foundation::effects {
 namespace detail::capability_self_test {
 
 static_assert(sizeof(Capability<Effect::Alloc, Bg>) == 1,
-              "A Capability must be 1 byte.  It holds only its state, and its source is a phantom type.");
+              "A Capability must be 1 byte.  It holds no state, and its source is a phantom type.");
 static_assert(sizeof(Capability<Effect::IO, Init>) == 1);
 static_assert(sizeof(Capability<Effect::Block, Test>) == 1);
 
@@ -87,13 +88,15 @@ static_assert(!std::is_trivially_copyable_v<Capability<Effect::Alloc, Bg>>
               "a capability with no key.");
 static_assert(std::is_trivially_destructible_v<Capability<Effect::Alloc, Bg>>,
               "The destructor of a Capability must stay trivial, so that its end costs nothing.");
-static_assert(sizeof(Capability<Effect::Alloc, Bg>) == 1,
-              "The passkey constructor must preserve the 1-byte size.  The key is empty and the "
-              "Capability holds one byte of state.");
+static_assert(std::is_empty_v<Capability<Effect::Alloc, Bg>>,
+              "A Capability holds no record of a move, so a door that takes one reads and writes no byte of it.");
 
-// A move spends its source, and a consume or a move of a spent token stops
-// a constant evaluation.  So a second use of one token is not a constant
-// expression.
+// The grade [0, 1] of a token: the rule must-consume refuses a second use of
+// it, and the end of its scope is a door.
+static_assert(::foundation::linear::is_marked_linear(^^Capability<Effect::Alloc, Bg>)
+              && ::foundation::linear::ends_at_scope_door(^^Capability<Effect::Alloc, Bg>));
+
+// A token goes through a move to one consume.
 [[nodiscard]] consteval bool spends_once_() noexcept {
     Capability<Effect::Alloc, Bg> first{mint_cap<Effect::Alloc>(testing::bg())};
     Capability<Effect::Alloc, Bg> second{std::move(first)};

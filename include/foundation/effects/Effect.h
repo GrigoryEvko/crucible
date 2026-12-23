@@ -281,7 +281,7 @@ namespace host {
 // friend.
 // An owner builds atoms, and only its friends build an owner: the three
 // contexts, which hold their atoms as fields, and extract_bare, which
-// trades a spent Capability for its bare tag.  So a holder of an atom got
+// trades a Capability for its bare tag.  So a holder of an atom got
 // it from a context, or from a capability that a context minted.
 //
 // The copy is private too, so a context hands an owner to its fields only
@@ -313,7 +313,8 @@ private:
 
 }  // namespace host
 
-// The consume spends the token, so a spent token gives no tag.  A thread
+// The door takes the token and consumes it, so a caller gets one tag for one
+// token (the grade of a Capability in foundation/effects/Capability.h).  A thread
 // atom leaves HasBareTag unsatisfied, so this drops out of the overload set
 // by substitution failure rather than by a hard error in the body.  The
 // Capability is complete where a caller holds one, which is where this

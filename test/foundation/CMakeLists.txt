@@ -1833,12 +1833,11 @@ foundation_neg_compile_test(neg_atom_owner_mints_a_context
 foundation_neg_compile_test(neg_capability_forged_by_bit_cast
   "no matching function for call to .bit_cast<foundation::effects::Capability<foundation::effects::Effect::Block, foundation::effects::Bg"
   "is_trivially_copyable_v<_To> .with _To = foundation::effects::Capability<foundation::effects::Effect::Block, foundation::effects::Bg")
-# A move spends a capability, and a second consume of the spent token fails
-# the check in its body, so the constant evaluation stops.
-foundation_neg_compile_test(neg_capability_consumed_twice
-  "non-constant condition for static assertion"
-  "foundation/contracts/Pre\\.h:[0-9]+:[0-9]+: error: .__builtin_trap\\(\\). is not a constant expression"
-  "in expansion of macro .CRUCIBLE_PRE.")
+# A capability is linear, so a call that gives one token to two parameters does
+# not compile.
+foundation_neg_compile_test(neg_capability_for_two_parameters
+  "this call gives one object to two parameters: argument 0 and argument 1 of allocate_two name token, a linear foundation::effects::Capability<foundation::effects::Effect::Alloc, foundation::effects::Bg>"
+  "the object is linear or a unique borrow, so the callee can write or move it under one name")
 foundation_neg_compile_test(neg_capability_forged_by_start_lifetime_as
   "static assertion failed"
   ".foundation::effects::Capability<foundation::effects::Effect::Block, foundation::effects::Bg.* is not an implicit-lifetime type")

@@ -11,18 +11,17 @@
 // Ownership is a separate axis.  A permission says which thread may
 // touch a resource; a capability says which kind of operation the
 // caller may perform.  A function may take both.  There is no reason
-// to nest a Capability inside a general single-consume wrapper: it
-// gives its authority one time and no more.
+// to nest a Capability inside fixy::Affine: it gives its authority one
+// time and no more.
 
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
-#include <foundation/contracts/Pre.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/Instance.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <meta>
 #include <string_view>
 #include <type_traits>
@@ -71,15 +70,20 @@ public:
 };
 
 // A token gives its authority one time.  A move hands the authority to
-// the target and spends the source, and a consume spends the token
-// itself.  A spent token is still an object, because C++ leaves a
-// moved-from object valid, so the token records that it is spent.  A
-// move or a consume of a spent token ends the process, and in a constant
-// evaluation it stops the build.  A token can end with no consume: the
-// operation that it authorized does not occur, and nothing claims that
-// it did.
+// the target, and a consume ends it.  A token can also end with no consume:
+// the operation that it authorized does not occur, and nothing claims that
+// it did.  So a token has the grade [0, 1] of
+// foundation/algebra/lattices/QttSemiring.h, and its annotations linear and
+// scope_end_door state it (foundation/Linear.h).
+//
+// C++ leaves a moved-from token a valid object, and the token holds no
+// record of the move.  The rule must-consume refuses a second use at compile
+// time on each route: by a name, through a reference parameter, through a
+// member and through a closure that runs two times.  So the token is an
+// empty class, and a function that takes one reads no byte of it.
 template <Effect Cap, class Source>
-class [[nodiscard]] Capability {
+class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]]
+                   [[= ::foundation::linear::authority{}]] Capability {
 public:
     // Holding the key is the proof of authority, and only the mint
     // factory can make one, so this is the sole route to a Capability.
@@ -89,20 +93,13 @@ public:
     Capability(Capability const&) = delete("a copy of a capability gives its authority two times");
     Capability& operator=(Capability const&) = delete("a copy of a capability gives its authority two times");
 
-    // User-provided, and not defaulted.  A defaulted move is trivial, so
-    // the token was trivially copyable and an implicit-lifetime type:
-    // std::bit_cast built a capability from a byte, and
-    // std::start_lifetime_as built one over a buffer, each with no key.
-    // With this move no constructor is trivial.  The destructor stays
-    // trivial.
-    constexpr Capability(Capability&& other) noexcept : state_{other.spend_()} {}
-
-    // The target can be live.  It then ends with no consume, as a token
-    // that goes out of scope does.
-    constexpr Capability& operator=(Capability&& other) noexcept {
-        state_ = other.spend_();
-        return *this;
-    }
+    // User-provided, and not defaulted.  A token with a trivial constructor
+    // is an implicit-lifetime type, and std::start_lifetime_as builds one over
+    // a buffer with no key.  A token with each copy and move trivial is
+    // trivially copyable, and std::bit_cast builds one from a byte.  The
+    // destructor stays trivial.
+    constexpr Capability(Capability&& /*other*/) noexcept {}
+    constexpr Capability& operator=(Capability&& /*other*/) noexcept { return *this; }
 
     ~Capability() = default;
 
@@ -112,25 +109,9 @@ public:
     // The rvalue qualifier forces the call site to write std::move(c)
     // first, which puts the consumption point in the source where a
     // reader and a grep can both find it.
-    constexpr void consume() && noexcept { static_cast<void>(spend_()); }
+    constexpr void consume() && noexcept {}
 
     [[nodiscard]] static consteval std::string_view kind_name() noexcept { return "Capability"; }
-
-private:
-    enum class State : std::uint8_t {
-        spent = 0,
-        live = 1,
-    };
-
-    // Spends a live token and gives the state that it had.  The check is in
-    // the body, so it fires in a constant evaluation too.
-    [[nodiscard]] constexpr State spend_() noexcept {
-        CRUCIBLE_PRE(state_ == State::live);
-        state_ = State::spent;
-        return State::live;
-    }
-
-    State state_{State::live};
 };
 
 template <Effect E, class Source>
@@ -204,7 +185,7 @@ template <Effect E, IsCtx Ctx>
 
 // The bare tag of an atom straight from a context, extract_bare_from_ctx, is
 // in foundation/effects/Ctx.h, because the context names it as a friend.  It
-// makes no token, so it holds no spend check.
+// makes no token.
 
 // The capability may have been minted in another scope.  This says the
 // surrounding context is still authorized for that effect.
