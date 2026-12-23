@@ -30,7 +30,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -61,6 +60,42 @@ concept ScopedEnum = std::is_scoped_enum_v<E>;
 
 namespace detail {
 
+// The parts of a name: its first character and its count of characters.  A
+// zero follows the last character.  foundation/core/Text.h makes a TextView of
+// the two parts, because a header of this layer cannot name one.
+struct NameChars final {
+    char const* first = "";
+    std::size_t size = 0;
+};
+
+// The characters of the identifier of the entity that `entity` reflects.  The
+// identifier of a reflection has a zero after its last character.  The
+// function is not a template, so each walk and each sentinel of each enum
+// share one body.  Complexity: constant.
+consteval NameChars read_identifier_chars(std::meta::info entity) {
+    auto const name = std::meta::identifier_of(entity);
+    return NameChars{name.data(), name.size()};
+}
+
+// The characters of the display string of the entity that `entity` reflects,
+// with a zero after the last one, as read_identifier_chars gives those of the
+// identifier.  Complexity: constant.
+[[nodiscard]] consteval NameChars read_display_chars(std::meta::info entity) {
+    auto const name = std::meta::display_string_of(entity);
+    return NameChars{name.data(), name.size()};
+}
+
+// True when the two names hold the same characters in the same order.  The
+// two names can swap with no change of the answer.  Complexity: linear in
+// the count of the characters.
+[[nodiscard]] consteval bool same_chars_(NameChars left, NameChars right) noexcept {
+    if (left.size != right.size) return false;
+    for (std::size_t index = 0; index < left.size; ++index) {
+        if (left.first[index] != right.first[index]) return false;
+    }
+    return true;
+}
+
 // Copies the enumerators of the enum that `enumeration` reflects into the
 // `count` slots at `target`, one slot for each of them.  The function is
 // not a template, so no translation unit can specialize the list that a
@@ -84,9 +119,8 @@ consteval void copy_enumerators(std::meta::info enumeration, std::meta::info* ta
 // Complexity: linear in the enumerators and the characters of the name.
 consteval std::size_t enumerator_position(std::meta::info enumeration, char const* first, std::size_t size) {
     const std::vector<std::meta::info> found = std::meta::enumerators_of(enumeration);
-    const std::string_view name{first, size};
     for (std::size_t index = 0; index < found.size(); ++index) {
-        if (std::meta::identifier_of(found[index]) == name) return index;
+        if (same_chars_(read_identifier_chars(found[index]), NameChars{first, size})) return index;
     }
     return found.size();
 }
@@ -97,29 +131,11 @@ template <ScopedEnum E>
     return std::meta::extract<E>(std::meta::enumerators_of(^^E)[position]);
 }
 
-// The parts of a name of this header: its first character and its count of
-// characters.  A zero follows the last character.  foundation/core/Text.h
-// makes a TextView of the two parts, because a file of the language names
-// no member of std::string_view.
-struct NameChars final {
-    char const* first = "";
-    std::size_t size = 0;
-};
-
 // The name of the enumerator that a search found, or no name.
 struct FoundName final {
     NameChars name{};
     bool is_found = false;
 };
-
-// The characters of the identifier of the entity that `entity` reflects.  The
-// identifier of a reflection has a zero after its last character.  The
-// function is not a template, so each walk and each sentinel of each enum
-// share one body.  Complexity: constant.
-consteval NameChars read_identifier_chars(std::meta::info entity) {
-    const std::string_view name = std::meta::identifier_of(entity);
-    return NameChars{name.data(), name.size()};
-}
 
 // Calls f(value, name) for each enumerator of E in declaration order, with
 // the characters of the identifier of the enumerator.  The identifier of a
@@ -306,17 +322,6 @@ template <ScopedEnum E>
 [[nodiscard]] constexpr NameChars enum_name_chars(E value) noexcept {
     NameChars const found = first_name_chars_(value);
     return found.size != 0 ? found : unknown_enum_chars<E>;
-}
-
-// True when the two names hold the same characters in the same order.  The
-// two names can swap with no change of the answer.  Complexity: linear in
-// the count of the characters.
-[[nodiscard]] consteval bool same_chars_(NameChars left, NameChars right) noexcept {
-    if (left.size != right.size) return false;
-    for (std::size_t index = 0; index < left.size; ++index) {
-        if (left.first[index] != right.first[index]) return false;
-    }
-    return true;
 }
 
 // True when the identifier of the entity that `entity` reflects spells the

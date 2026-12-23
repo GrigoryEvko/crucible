@@ -61,7 +61,8 @@
 //   value when no enumerator holds the value.  for_each_enumerator_text<E>(f)
 //   calls f with each value and the TextView of its identifier.  These forms
 //   take the characters of each name from foundation/reflect/EnumName.h.
-//   identifier_text(entity) gives the identifier of any reflected entity.
+//   identifier_text(entity) gives the identifier of any reflected entity,
+//   and display_text(entity) gives its display string.
 //   That header is on a lower layer than this one, so it cannot name a
 //   TextView itself.  Each text has static storage and a zero after its last
 //   character, so the view never dangles.  enumerator_named<E>(name) is the
@@ -615,6 +616,16 @@ template <::foundation::reflect::ScopedEnum E, char Separator>
 // compile time only.  Complexity: constant.
 [[nodiscard]] consteval TextView identifier_text(std::meta::info entity) noexcept {
     ::foundation::reflect::detail::NameChars const name = ::foundation::reflect::detail::read_identifier_chars(entity);
+    return mint_static_text(name.first, name.size);
+}
+
+// The display string of the entity that entity reflects, such as a type with
+// its scope and its template arguments.  An entity with no identifier has one
+// too.  The string has static storage, so the view never dangles.  The text is
+// for a reader and for no identity: its scope depends on the unit.  The
+// function runs at compile time only.  Complexity: constant.
+[[nodiscard]] consteval TextView display_text(std::meta::info entity) {
+    ::foundation::reflect::detail::NameChars const name = ::foundation::reflect::detail::read_display_chars(entity);
     return mint_static_text(name.first, name.size);
 }
 

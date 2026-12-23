@@ -86,11 +86,7 @@ public:
             letters_.push(*text);
     }
 
-    // A zero follows the last character of a display string, and none stands
-    // before it.
-    consteval void append_display_string(std::meta::info entity) {
-        append_until_zero(std::meta::display_string_of(entity).data());
-    }
+    consteval void append_display_string(std::meta::info entity) { append(detail::read_display_chars(entity)); }
 
     consteval void append_decimal(std::uint64_t value) {
         // The digits come from the last one back.  A number of 64 bits has at

@@ -243,6 +243,13 @@ static_assert(identifier_text(^^Carrier) == TextView{"Carrier"});
 static_assert(identifier_text(^^Carrier<int>::payload_field) == TextView{"payload_field"});
 static_assert(ends_with_zero(identifier_text(^^Lane)) && ends_with_zero(identifier_text(^^Lane::Alias)));
 
+// The display string of a type names its template arguments, and a type with no
+// identifier has one.  A zero follows the text.
+inline constexpr TextView kDisplayed = display_text(^^Carrier<int>);
+static_assert(kDisplayed.suffix_after(kDisplayed.size() - 12) == TextView{"Carrier<int>"});
+static_assert(display_text(^^int*) == TextView{"int*"});
+static_assert(ends_with_zero(kDisplayed));
+
 // The check of a literal reads a string literal in one step, and the array of a
 // braced list in a loop.  Both give the same text.
 static_assert(TextView{{'a', 'b', 'c', '\0'}} == TextView{"abc"});
