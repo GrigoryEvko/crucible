@@ -823,9 +823,12 @@ template <class Ctx>
 // background context is built from nothing here, because that is a forgery.
 // A stage with no pin does nothing, and a refused pin is tolerated.  The pin
 // is one CPU or the mask of an L3 group (place_stages).  It runs one time at
-// the start of a stage thread, so the function is cold.
+// the start of a stage thread, so it stays out of line.  It is not cold: each
+// stage thread calls it, and GCC takes a function that always calls a cold one for
+// cold code as a whole.  run_threaded_stage_ and the body of the stage in it would
+// then be code for size (test/shape/check_hot_sections.py).
 template <class Ctx>
-CRUCIBLE_COLD void pin_current_pipeline_thread_(Ctx const& ctx, StagePin const& pin) noexcept {
+CRUCIBLE_NOINLINE void pin_current_pipeline_thread_(Ctx const& ctx, StagePin const& pin) noexcept {
     if constexpr (::fixy::sched::CtxFitsRuntimeAffinity<Ctx>) {
         for (::foundation::algebra::lattices::AffinityMask const& mask : pin) {
             static_cast<void>(::fixy::sched::apply_affinity_to_mask(

@@ -111,6 +111,17 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # each block of a copy (test/shape/check_symbol_places.py).
   crucible_script_test(NAME memory_symbol_places
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_places.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The section of the hot functions of the product.  GCC puts a function that
+  # always calls a cold function into the cold section, and it compiles it for
+  # size.  The check reads the objects of the build, and it refuses a stage of
+  # the background pipeline there (test/shape/check_hot_sections.py).  A build
+  # with a profile has no such test, because its profile can place a function
+  # that ran rarely in the cold section, and that is right.
+  if(CRUCIBLE_PGO STREQUAL "off")
+    crucible_script_test(NAME hot_code_sections
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_hot_sections.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+  endif()
 endif()
 
 # The undefined flags of the base libraries.  The manuals leave some flags
