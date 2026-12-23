@@ -601,7 +601,8 @@ class ReplayOutcome(enum.IntEnum):
     # apply, or has a tensor on another device than the CPU, whose kernels a replay does not call.
     ARGUMENT_KIND = 3
     # An input that no op of depth zero made binds to no parameter, buffer or argument, an argument is left over, or a
-    # bound tensor differs from the record in its storage or its view.
+    # bound tensor differs from the record in its storage or its view.  An argument that is a tensor which the forward
+    # knows, such as a buffer of the module, gives this outcome too.
     BINDING = 4
     # The verified forward returned something other than one plain tensor that is a known value of the region.
     OUTPUT = 5
@@ -852,9 +853,9 @@ class ReplayFollow:
     A proven plan holds no copy and compares no input.
 
     The window: a change that the pins miss gives a wrong replay result for at
-    most every - 1 calls, until the next follow sees it.  The text of
-    replay_pins.py names the known gaps.  The follow then drops the plan, and
-    no replay result returns until `first` follows of a new plan pass.
+    most every - 1 calls, until the next follow sees it.  The head of
+    replay_module.cpp names the known gaps.  The follow then drops the plan,
+    and no replay result returns until `first` follows of a new plan pass.
 
     The cost: a follow costs one eager forward, one replay and one compare,
     about two times a replay.  The mean of a call then grows by about 2 /
@@ -3037,6 +3038,10 @@ class CrucibleNative:
           attention with a dropout of 0
         - a call to a function that gives another value at each call, such as
           time.time(), and a read of a flag of torch that no watch sees
+        - a call of the program to a function of the standard library, of numpy
+          or of a C extension that can read a state, such as
+          sys.getrecursionlimit(), a read of the gradient of a tensor, and an
+          import of a module by a name that the code does not hold
         - a read of a value that no watch sees, such as a list or an object
           with __slots__, and code that ran in the forward and that the pins
           did not reach
@@ -3071,6 +3076,10 @@ class CrucibleNative:
         So does a call with an argument that holds an attribute of Python
         code, such as mask.is_causal = True, because no watch sees it.  Such
         a call keeps the plan, so the next plain call replays.
+        A call whose argument is a tensor that the forward knows, such as a
+        buffer of model, runs eagerly too, because the forward can compare the
+        two with "is".  It drops the plan, so the next plain call prepares a
+        plan again.
 
         A call of model with tensor arguments only, under no_grad, while the
         Vigil replays a region, goes as follows:
@@ -3118,8 +3127,8 @@ class CrucibleNative:
         one, and models that take turns replay little.  A copy of model runs
         its own forward eagerly (SessionForward).
 
-        A few facts have no check, such as the gradient of a parameter that
-        the forward reads, or a call of print.  The head of
+        A few facts have no check, such as a constant of the module math that
+        the program replaces, or a call of print.  The head of
         replay_module.cpp lists them under "What a replay does not see".
         Read that list before you call this function.
 
@@ -3156,6 +3165,8 @@ class CrucibleNative:
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
         divergences_in_row: list[int] = [0]
+        # True once a call with a known argument ran under the trace.
+        has_traced_known: list[bool] = [False]
         # True for a plan with an op that can draw random numbers.
         can_draw: list[bool] = [False]
         # The prepares in a row that did not know the returned object.
@@ -3214,6 +3225,12 @@ class CrucibleNative:
             buffer of a subclass of torch.Tensor runs the forward eagerly with
             no trace, and replay_refusals counts it too.
 
+            A call whose argument the pins hold, such as a buffer of the
+            module, gives no plan, and replay_refusals counts it.  The first
+            such call still runs under the trace, so a forward that reads a
+            value with no watcher gets its refusal.  The later ones run with
+            no trace.
+
             A forward can call its own model, or another wrapped model.  Such
             a call inside a verify is a part of the forward that the verify
             judges, so it runs with no verify of its own.
@@ -3228,6 +3245,10 @@ class CrucibleNative:
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
                 refusals["subclass"] = refusals.get("subclass", 0) + 1
+                return run_eagerly(*args)
+            is_known_argument = pins is not None and pins.holds_any(args)
+            if is_known_argument and has_traced_known[0]:
+                refusals["known argument"] = refusals.get("known argument", 0) + 1
                 return run_eagerly(*args)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
             asked: frozenset[str] = frozenset()
@@ -3271,6 +3292,10 @@ class CrucibleNative:
             refusal = pins.refusal_of(trace, asked)
             if refusal is not None:
                 refuse(refusal)
+                return result
+            if is_known_argument:
+                has_traced_known[0] = True
+                refusals["known argument"] = refusals.get("known argument", 0) + 1
                 return result
             pins.hold_torch_constants(trace)
             prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)

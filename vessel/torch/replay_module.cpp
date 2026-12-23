@@ -30,7 +30,8 @@
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
 //       refused the call.  An argument whose class is not torch.Tensor or
 //       torch.nn.Parameter itself, that has another of the two classes than at
-//       the prepare, or that holds an attribute gives BINDING.  An error of a
+//       the prepare, that holds an attribute, or that is a pinned object
+//       itself, such as a buffer of the module, gives BINDING.  An error of a
 //       kernel gives KERNEL_ERROR and drops the plan.  While no follow proved
 //       the plan, a call whose input bytes differ from those of the prepare
 //       gives UNPROVEN and runs no op.
@@ -90,16 +91,10 @@
 //
 //   A sampled follow (ReplayFollow) finds a wrong result of these, on the
 //   calls that it follows:
-//   - A module that code takes from sys.modules or imports by a computed name.
-//   - State inside numpy, the standard library or a C extension, such as the
-//     recursion limit.
-//   - A flag of torch that the forward reads through a function with an
-//     argument.
-//   - The gradient of a parameter that the forward reads as an attribute.
-//   - The identity of an argument and a buffer of the module: a call that
-//     passes a buffer as an argument, and a forward that compares the two
-//     with "is".
-//   - Ops that an extension of C++ runs with the Crucible key excluded.
+//   - A constant of a module of torch, of numpy or of the standard library that
+//     the program replaces, such as math.pi.
+//   - A state that a function of torch or of numpy reads inside, beside the
+//     flags that the trace and the pins know.
 //
 //   No follow finds these, because the bits of the result are equal:
 //   - A side effect of the forward, such as print.  Only an eager call has it.
@@ -784,7 +779,12 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
     for (std::size_t position = 0; position < count; ++position) {
         PyObject* const argument = args[position + 1];
         at::Tensor const* const tensor = crucible::vessel::plain_tensor_of(argument);
-        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument))
+        // A forward can compare its argument with a tensor that it knows, such
+        // as a buffer, with "is", which runs no op.  So a plan stands only for
+        // calls whose arguments are no pinned object.
+        if (tensor == nullptr || crucible::vessel::has_own_attributes(argument)
+            || !holds_every((*plan_pins.get())[slot_of(handle)].objects,
+                            [argument](PinnedObject const& held) { return held.object != argument; }))
             return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_BINDING);
         tensors[position] = *tensor;
     }

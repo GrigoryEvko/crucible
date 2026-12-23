@@ -58,9 +58,8 @@ program that ran it.
     no watcher    a forward that reads a list of its config object, a config
                   object with __slots__, a global list or a module outside of
                   the tree refuses with an error that names the value
-    missed code   a forward that calls a function of a module that it imports
-                  by a computed name refuses, because the walk did not reach
-                  the code that ran
+    missed code   a forward that makes a function from a text and calls it
+                  refuses, because the walk did not reach the code that ran
     computed name a forward that computes a name for getattr replays when the
                   name gives a layer, a buffer, a number or a function, and a
                   change under the name makes the next call STALE.  The same
@@ -82,10 +81,20 @@ program that ran it.
                   of another module, a closure variable or an entry of a
                   global dict refuses, because a replay does not run the write
                   The new class and the new __dict__ of an object refuse too
-    gap           state of the standard library, such as the recursion limit,
-                  is a known gap of the pins.  A follow sees the change within
-                  every calls and logs an error that calls it a defect, and
-                  each result after it is the eager result
+    unseen state  a forward refuses that reads a state which no watch sees: the
+                  recursion limit, a setting of numpy, the context of decimal,
+                  a context variable, a flag of torch with an argument, the
+                  gradient of a parameter, a container of a library module such
+                  as sys.modules, a module under a computed name, and a
+                  function of a C extension.  A forward with functions of
+                  math, itertools and numpy that read no state replays
+    known tensor  a call whose argument is a buffer of the module, a tensor of
+                  a global or a tensor of an attribute runs eagerly, because
+                  the forward can compare the two by "is"
+    gap           a constant of the standard library that the program replaces,
+                  such as math.pi, is a known gap of the pins.  A follow sees
+                  the change within every calls and logs an error that calls it
+                  a defect, and each result after it is the eager result
     warning       the first plan of a session writes one warning to the log
     eager after   when each follow diverges, the third divergence in a row
                   sets the module eager for the rest of the session
@@ -487,12 +496,67 @@ def state_replay(body: str, setup: str) -> tuple[str, tuple[str, ...]]:
     return STATE_REPLAY.format(body=lines, setup=setup), ("the session replays: True", "the outcome is DONE: True")
 
 
-# State of the standard library is a known gap of the pins: the walk follows no
-# library, and the recursion limit of the interpreter is in no dict.
+# A module that the interpreter holds under a name of the program.
+MODULE_SETUP = """import importlib
+import types
+settings = types.ModuleType('settings')
+settings.scale = 2.0
+sys.modules['settings'] = settings
+model = Net('settings')"""
+
+# A call can pass a tensor that the forward knows by a name.  The forward
+# compares the two by "is", which runs no op.  {read} is the tensor in the
+# forward, and {given} the same tensor in the script.  The arguments of the
+# warm-up are other tensors.  A first call with other bytes proves the plan, so
+# no follow stands between the plan and the known tensor.
+KNOWN_TENSOR = PRELUDE + """
+EMPTY = torch.zeros(8, 16)
+
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("table", torch.ones(8, 16))
+        self.empty = torch.zeros(8, 16)
+
+    def forward(self, x):
+        y = self.lin(x).relu()
+        return y * 3.0 if x is {read} else y * 2.0
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    print(f"the session replays: {{wrap_and_verify(ctx, model, inputs)}}", flush=True)
+    with ctx.unrecorded(), torch.no_grad():
+        known, other = (model.lin(tensor).relu() * scale for tensor, scale in (({given}, 3.0), (inputs, 2.0)))
+    with torch.no_grad():
+        model(inputs + 1.0)
+        before = done(ctx)
+        model(inputs)
+        print(f"the proven plan replays: {{done(ctx) == before + 1}}", flush=True)
+        is_each_known = all(torch.equal(model({given}), known) for _ in range(8))
+        is_other = torch.equal(model(inputs), other)
+    print(f"each call with the known tensor gives the eager result: {{is_each_known}}", flush=True)
+    print(f"a call with another tensor gives its own result: {{is_other}}", flush=True)
+print("the child ended", flush=True)
+"""
+
+
+def known_tensor_case(read: str, given: str) -> tuple[str, tuple[str, ...]]:
+    """The case of a call whose argument is a tensor that the forward knows by a name."""
+    return KNOWN_TENSOR.format(read=read, given=given), (
+        "the session replays: True", "the proven plan replays: True",
+        "each call with the known tensor gives the eager result: True",
+        "a call with another tensor gives its own result: True")
+
+
+# A constant of a module of the standard library is a known gap of the pins: the
+# walk follows no library, and a program can put another number in its place.
 GAP = PRELUDE + """
+import math
+
 class Net(Linear):
     def forward(self, x):
-        return self.lin(x).relu() if sys.getrecursionlimit() < 5000 else self.lin(x).sigmoid()
+        return self.lin(x).relu() if math.pi > 3.0 else self.lin(x).sigmoid()
 
 model = Net().eval()
 inputs = torch.randn(8, 16)
@@ -503,7 +567,7 @@ with CrucibleNative() as ctx:
     print(f"the first plan warns one time: {len(warnings) == 1 and 'wrong tensor' in warnings[0]}", flush=True)
     with torch.no_grad():
         model(inputs)
-    sys.setrecursionlimit(5000)
+    math.pi = 3.0
     with ctx.unrecorded(), torch.no_grad():
         eager = model.lin(inputs).sigmoid()
     seen_at = None
@@ -1421,11 +1485,65 @@ CASES = {
         "return self.config['drop'](self.lin(x))", "a module outside of the tree",
         "model = Net({'drop': nn.Dropout(0.5).eval()})"),
     "code that the walk misses": state_refusal(
-        "return importlib.import_module(self.config).activate(self.lin(x))",
+        "made = {}\nexec(self.config, made)\nreturn made['activate'](self.lin(x))",
         "which the walk of its Python state did not reach",
-        "import importlib\nimport types\nactivations = types.ModuleType('activations')\n"
-        "exec('def activate(y):\\n    return y.relu()', vars(activations))\nsys.modules['activations'] = activations\n"
-        "model = Net('activations')"),
+        "model = Net('def activate(y):\\n    return y.relu()')"),
+    "module by a computed name": state_refusal(
+        "return self.lin(x) * importlib.import_module(self.config).scale",
+        "importlib.import_module, which imports a module by a name that the code does not hold", MODULE_SETUP),
+    "module by a computed import": state_refusal(
+        "return self.lin(x) * __import__(self.config).scale",
+        "builtins.__import__, which imports a module by a name that the code does not hold", MODULE_SETUP),
+    "module of sys.modules": state_refusal(
+        "return self.lin(x) * sys.modules['settings'].scale", "the forward reads sys.modules", MODULE_SETUP),
+    "module of the imported table": state_refusal(
+        "return self.lin(x) * table['settings'].scale", "the global table, which is sys.modules",
+        "from sys import modules as table\n" + MODULE_SETUP),
+    "list of a library module": state_refusal(
+        "return self.lin(x) * len(sys.argv)", "the forward reads sys.argv"),
+    "recursion limit": state_refusal(
+        "return self.lin(x) * sys.getrecursionlimit()", "sys.getrecursionlimit, which can read a state of the process"),
+    "context of decimal": state_refusal(
+        "return self.lin(x) * decimal.getcontext().prec", "getcontext, which can read a state of the process",
+        "import decimal\nmodel = Net()"),
+    "context variable": state_refusal(
+        "return self.lin(x) * SCALE.get()", "ContextVar.get, which can read a state of the process",
+        "import contextvars\nSCALE = contextvars.ContextVar('scale', default=2.0)\nmodel = Net()"),
+    "setting of numpy": state_refusal(
+        "return self.lin(x) * numpy.get_printoptions()['precision']",
+        "numpy.get_printoptions, which reads or changes a setting of numpy"),
+    "function of a C extension": state_refusal(
+        "return self.lin(x) * len(extension.counts())",
+        "_crucible_replay.counts, which is code of a C extension that no watch of a replay sees",
+        "from crucible_native import _DispatchLib\nextension = _DispatchLib().replay_module()\nmodel = Net()"),
+    # A function of Cython has a type of its own and names its module.
+    "callable of a C extension": state_refusal(
+        "return self.lin(x) * count()",
+        "_crucible_replay.Function, which is code of a C extension that no watch of a replay sees",
+        "from crucible_native import _DispatchLib\nextension = _DispatchLib().replay_module()\n"
+        "class Function:\n    __module__ = extension.__name__\n    def __call__(self):\n        return 2.0\n\n"
+        "count = Function()\nmodel = Net()"),
+    "mapping of the program": state_replay(
+        "return self.lin(x) * self.config.get('scale', 3.0)",
+        "import collections.abc\nclass Table(collections.abc.Mapping):\n    def __getitem__(self, key):\n"
+        "        return 2.0\n    def __iter__(self):\n        return iter(('scale',))\n    def __len__(self):\n"
+        "        return 1\n\nmodel = Net(Table())"),
+    "flag with an argument": state_refusal(
+        "return self.lin(x) * (3.0 if torch.get_autocast_dtype('cpu') == torch.float16 else 2.0)",
+        "torch.get_autocast_dtype"),
+    "gradient of a parameter": state_refusal(
+        "return self.lin(x) * (1.0 if self.lin.weight.grad is None else 2.0)", "the gradient of a tensor with .grad"),
+    "gradient under getattr": state_refusal(
+        "return self.lin(x) * (1.0 if getattr(self.lin.weight, 'grad') is None else 2.0)",
+        "the gradient of a tensor with .grad"),
+    "functions with no state": state_replay(
+        "scale = functools.reduce(operator.mul, itertools.chain([math.sqrt(4.0)], [float(numpy.sqrt(4.0))]))\n"
+        "names = collections.OrderedDict(a=copy.copy(scale), b=len(list(self.modules())))\n"
+        "return self.lin(x) * names['a'] + names['b'] * torch.finfo(x.dtype).eps * torch.is_tensor(x)",
+        "import collections, copy, functools, itertools, math, numpy, operator\nmodel = Net()"),
+    "buffer as an argument": known_tensor_case("self.table", "model.table"),
+    "global as an argument": known_tensor_case("EMPTY", "EMPTY"),
+    "attribute as an argument": known_tensor_case("self.empty", "model.empty"),
     "code under a computed name": state_replay(
         "return getattr(self.config, 'ACTIVATE'.lower())(self.lin(x))",
         "def make():\n    return lambda y: y.relu()\n\nmodel = Net(types.SimpleNamespace(activate=make()))"),

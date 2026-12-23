@@ -30,6 +30,11 @@ The trace (ForwardTrace)
     refuses the region only when code that ran reads its name.  A flag that a
     function of torch keeps in a global of Python gets a watch
     (ReplayPins.hold_torch_constants).
+    The walk follows no code of the standard library, of numpy and of a C
+    extension.  So the trace also keeps each call of the program to a function
+    there that can read a state (_unseen_state_of), and each import of a module
+    by a name that the code does not hold.  Such a call refuses the region, and
+    so does a read of the gradient of a tensor.
 
 The recorder (NameRecorder)
     The code of a forward does not hold a name that it computes, such as
@@ -46,6 +51,11 @@ A write of the forward refuses the region too, because a replay does not run
 it.  The replay module watches the dicts across the forward, and the pins
 compare each global, each class attribute, each closure variable and each
 object of the walk before the forward and after it (Binding, ObjectPin).
+
+Identity of an argument
+    A forward can compare its argument with a tensor that it knows, such as a
+    buffer, with "is".  The pins hold each tensor that the walk reached, and a
+    replay refuses a call whose argument is one of them.
 
 State of the thread
     A replay reads grad mode, the modes, the default element type and the keys
@@ -67,6 +77,7 @@ import collections
 import dis
 import enum
 import functools
+import importlib.machinery
 import inspect
 import logging
 import operator
@@ -75,7 +86,7 @@ import re
 import sys
 import threading
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import torch
@@ -116,6 +127,30 @@ _HELD_FLAGS = frozenset({"is_grad_enabled", "is_inference_mode_enabled", "is_aut
                          "_len_torch_dispatch_stack", "_len_torch_function_stack", "_peek_should_skip_torch_function",
                          "_get_cudnn_enabled"})
 _FLAG_MODULES = frozenset({"torch", "torch._C"})
+
+# The starts of the names of the functions of torch that read a flag.  With no
+# argument, each function of _FLAG_MODULES counts as a read of a flag.  With an
+# argument that is no tensor, only a function with such a name does, such as
+# torch.get_autocast_dtype("cpu").
+_FLAG_NAMES = ("get_", "is_", "are_", "has_", "_get_", "_is_", "_are_", "_has_")
+
+# The modules of the standard library whose functions and classes give the same
+# value for the same arguments, and the ones whose calls give no value to a
+# forward, such as logging.  A call of a program to another module of the
+# standard library can read a state of the process, such as the recursion limit
+# or the context of decimal.
+_PURE_MODULES = frozenset({
+    "abc", "base64", "binascii", "bisect", "builtins", "cmath", "collections", "collections_abc", "contextlib", "copy",
+    "dataclasses", "enum", "fractions", "functools", "hashlib", "heapq", "inspect", "itertools", "logging", "math",
+    "numbers", "operator", "re", "statistics", "string", "struct", "textwrap", "types", "typing", "typing_extensions",
+    "warnings", "weakref", "zlib"})
+# The calls of a thread and of a lock that give a forward no value of a state.
+# The walk follows the function that the thread runs.
+_THREAD_CALLS = frozenset({"Thread", "start", "join", "lock", "RLock", "__enter__", "__exit__"})
+# The functions of numpy that read or change its settings, or give a value of
+# the build.
+_NUMPY_SETTINGS = frozenset({"get_printoptions", "set_printoptions", "printoptions", "geterr", "seterr", "errstate",
+                             "geterrcall", "seterrcall", "getbufsize", "setbufsize", "show_config", "get_include"})
 
 # The guards of torch that change the dispatch keys of the thread for their
 # body.  A body with the Crucible key excluded can write a tensor in place or
@@ -168,6 +203,11 @@ _MODULE_LOOKUPS = frozenset({"get_submodule", "get_parameter", "get_buffer"})
 _NAMESPACE_FUNCTIONS = frozenset({"vars", "globals"})
 # The functions that import a module by a text.
 _MODULE_READERS = frozenset({"__import__", "import_module"})
+_IMPORTS = (builtins.__import__, importlib.import_module)
+# The containers whose content a program can change.
+_CONTAINERS = (dict, list, set, bytearray, collections.deque)
+# The names of the gradient of a tensor, which no watch of a replay sees.
+_GRADIENT_NAMES = ("grad", "_grad")
 
 # The value of a name that a namespace does not bind, and of an empty cell.
 _ABSENT = object()
@@ -443,6 +483,50 @@ def _is_library(value: Any) -> bool:
     return isinstance(name, str) and name.partition(".")[0] in _LIBRARY_ROOTS
 
 
+def _module_of(function: Any) -> str:
+    """The name of the module of a function, of a method or of a class, or an empty text when it names none."""
+    module = getattr(function, "__module__", None)
+    if module is None:
+        # A method of C names the class that defines it, or the object or the
+        # module that it is bound to.
+        owner = getattr(function, "__objclass__", None) or getattr(function, "__self__", None)
+        if inspect.ismodule(owner):
+            module = owner.__name__
+        elif owner is not None:
+            module = (owner if isinstance(owner, type) else type(owner)).__module__
+    return module if isinstance(module, str) else ""
+
+
+def _unseen_state_of(function: Any) -> str | None:
+    """What a call of a program to a function or a class can read that no watch of a replay sees, as the end of a
+    sentence, or None for a call whose result the pins hold.
+
+    The walk follows the Python code of a program and of its packages, and the
+    trace has its own rules for torch.  So three kinds stay: a function of the
+    standard library outside of _PURE_MODULES, a setting of numpy, and a
+    function of a C extension that the pins do not know.  Such an extension can
+    keep a state, and it can run ops that do not reach the Vigil.
+    """
+    module = _module_of(function)
+    # The C half of a module of the standard library has a name with an
+    # underscore, such as _functools.
+    package = module.partition(".")[0]
+    if package.lstrip("_") in _PURE_MODULES or package in ("", "torch"):
+        return None
+    name = getattr(function, "__name__", "")
+    if package == "numpy":
+        return "which reads or changes a setting of numpy" if name in _NUMPY_SETTINGS else None
+    if package in ("threading", "_thread") and name in _THREAD_CALLS:
+        return None
+    if package in sys.stdlib_module_names:
+        return "which can read a state of the process"
+    is_extension = isinstance(getattr(sys.modules.get(module), "__loader__", None),
+                              importlib.machinery.ExtensionFileLoader)
+    if is_extension or isinstance(function, _C_CALLABLES):
+        return "which is code of a C extension that no watch of a replay sees"
+    return None
+
+
 def _directory_of(module: Any) -> str:
     """The directory of a loaded module, with a separator at its end."""
     return os.path.join(os.path.dirname(os.path.realpath(module.__file__)), "")
@@ -556,7 +640,13 @@ class ForwardTrace:
         impure_call: The first call of a program to a function that gives
             another value at each call, or None
         flag_read: The first call to a function of torch that reads a flag
-            which no part of a plan holds (_HELD_FLAGS), or None
+            which no part of a plan holds (_HELD_FLAGS), or None.  A function
+            that takes an argument counts when the program calls it
+            (_FLAG_NAMES)
+        state_call: The first call of a program to a function outside of the
+            program and of torch that can read a state which no watch sees
+            (_unseen_state_of), or to an import of a module by a name that the
+            code does not hold, or None.  Its text ends a sentence
         hidden_ops: The first guard of a dispatch key (_KEY_GUARDS) or
             CrucibleNative.unrecorded, whose body can run ops that do not
             reach the Vigil, or None
@@ -564,8 +654,8 @@ class ForwardTrace:
             code object
     """
 
-    __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "hidden_ops", "torch_globals", "_tool",
-                 "_thread", "_read_ops", "_lines")
+    __slots__ = ("is_active", "codes", "host_read", "impure_call", "flag_read", "state_call", "hidden_ops",
+                 "torch_globals", "_tool", "_thread", "_read_ops", "_lines")
 
     def __init__(self, read_ops: Callable[[], int]) -> None:
         """Make a trace of no forward.  read_ops gives the count of the ops of the region that the Vigil passed."""
@@ -574,6 +664,7 @@ class ForwardTrace:
         self.host_read: Seen | None = None
         self.impure_call: Seen | None = None
         self.flag_read: Seen | None = None
+        self.state_call: Seen | None = None
         self.hidden_ops: Seen | None = None
         self.torch_globals: dict[types.CodeType, dict[str, Any]] = {}
         self._tool: int | None = None
@@ -667,9 +758,12 @@ class ForwardTrace:
             frame = frame.f_back
         return frame
 
-    def _seen(self, function: str) -> Seen:
-        """A call of a function in the frame that gave the event, with the line of the program that ran it."""
-        frame = self._program_frame(sys._getframe(2))
+    def _seen(self, function: str, depth: int = 2) -> Seen:
+        """A call of a function in the frame that gave the event, with the line of the program that ran it.
+
+        depth is the count of the frames from here to that frame.
+        """
+        frame = self._program_frame(sys._getframe(depth))
         return Seen(function, None if frame is None else place_of(frame.f_code, frame.f_lineno))
 
     def place_of_op(self, index: int) -> str | None:
@@ -683,12 +777,35 @@ class ForwardTrace:
         return sorted((code for code in self.codes if not is_library_code(code) and not _is_generated(code)),
                       key=lambda code: (code.co_filename, code.co_firstlineno, code.co_qualname))
 
+    def _keep_state_call(self, code: types.CodeType, function: Any, first: Any) -> None:
+        """Keep a call of the program to a function that can read a state which no watch sees.
+
+        A function of an extension can have a type of its own, such as one of
+        Cython.  So the module of the callable decides, and not its type.  The
+        module of an object of a class of the program is the one of the class.
+        """
+        if isinstance(function, types.MethodType):
+            function = function.__func__
+        if any(function is known for known in _IMPORTS):
+            # The walk follows a module whose name is a text of the code.
+            is_known = isinstance(first, str) and Read(ReadKind.IMPORT, first) in reads_of(code)
+            text = None if is_known else "which imports a module by a name that the code does not hold"
+        else:
+            text = _unseen_state_of(function)
+        if text is not None:
+            name = getattr(function, "__qualname__", type(function).__qualname__)
+            self.state_call = self._seen(f"{_module_of(function)}.{name}, {text}", 3)
+
     def _on_call(self, code: types.CodeType, _offset: int, function: Any, first: Any) -> None:
-        """Keep the first host read, the first impure call, the first read of a flag and the first guard of a key."""
+        """Keep the first host read, the first impure call, the first read of a flag, the first guard of a key and the
+        first call that can read another state."""
         if threading.get_ident() != self._thread:
             return
+        is_program = not is_library_code(code)
         if self.hidden_ops is None and isinstance(function, type) and function in _KEY_GUARDS:
             self.hidden_ops = self._seen(f"torch._C.{function.__name__}")
+        if self.state_call is None and is_program:
+            self._keep_state_call(code, function, first)
         if not isinstance(function, _CALLABLES):
             return
         name = function.__name__
@@ -696,17 +813,17 @@ class ForwardTrace:
         if (self.host_read is None and name in HOST_READS
                 and (isinstance(first, torch.Tensor) or isinstance(owner, torch.Tensor))):
             self.host_read = self._seen(f"Tensor.{name}")
-        if self.impure_call is None and not is_library_code(code):
-            module = getattr(function, "__module__", None)
-            if module is None and owner is not None:
-                module = (owner if isinstance(owner, type) else type(owner)).__module__
-            if isinstance(module, str) and (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
-                                            or (module == "datetime" and name in _CLOCK_METHODS)):
+        if self.impure_call is None and is_program:
+            module = _module_of(function)
+            if (module in _IMPURE_MODULES or module.startswith(_IMPURE_PACKAGE)
+                    or (module == "datetime" and name in _CLOCK_METHODS)):
                 self.impure_call = self._seen(f"{module}.{name}")
         if self.flag_read is None and isinstance(function, types.BuiltinFunctionType) and name not in _HELD_FLAGS:
+            has_argument = first is not sys.monitoring.MISSING
+            reads_flag = is_program and name.startswith(_FLAG_NAMES) and not isinstance(first, torch.Tensor)
             if isinstance(owner, torch.Generator):
                 self.flag_read = self._seen(f"torch.Generator.{name}")
-            elif first is sys.monitoring.MISSING and function.__module__ in _FLAG_MODULES:
+            elif function.__module__ in _FLAG_MODULES and (reads_flag or not has_argument):
                 self.flag_read = self._seen(f"{function.__module__}.{name}")
 
 
@@ -831,6 +948,8 @@ class _PinWalk:
         self.cells: list[tuple[str, types.CellType, Any]] = []
         # Each object whose class and whose __dict__ a replay compares.
         self.objects: dict[int, ObjectPin] = {}
+        # Each tensor that the walked code reads by a name, with its place.
+        self.tensors: dict[int, tuple[str, torch.Tensor]] = {}
         self.unwatched: list[UnwatchedState] = []
         # Each attribute name that the walked code reads.
         self.names: set[str] = set(learned)
@@ -955,8 +1074,12 @@ class _PinWalk:
             self.unwatched.append(UnwatchedState(reader, f"{place}, a module outside of the tree of the model"))
         elif isinstance(value, torch.Tensor):
             # The prepare binds the storage of a tensor, or it refuses the
-            # region.
+            # region.  A forward can also compare an argument with the tensor
+            # by "is", which runs no op.
+            self.tensors.setdefault(id(value), (place, value))
             self._hold_lazily(value, place)
+        elif value is sys.modules:
+            self.unwatched.append(UnwatchedState(reader, f"{place}, which is sys.modules"))
         elif inspect.ismodule(value):
             if not _is_library(value):
                 self._hold(value, vars(value), place)
@@ -1009,11 +1132,32 @@ class _PinWalk:
                 if _NAMESPACE_READ in reads and Read(ReadKind.GLOBAL, "globals") in reads:
                     self._follow_whole_globals(owner)
                 self._follow_imports([read for read in reads if read.kind is ReadKind.IMPORT], owner)
+                self._keep_library_tables(function, codes)
                 for value in (*(function.__defaults__ or ()), *(function.__kwdefaults__ or {}).values()):
                     self._follow(value, function.__code__, f"a default of {function.__qualname__}")
                 self._hold_lazily(function, function.__qualname__)
             self._follow_cells(function, is_library)
             function = getattr(function, "__wrapped__", None)
+
+    def _keep_library_tables(self, function: Any, codes: list[types.CodeType]) -> None:
+        """Keep each code object of a function that can read a container of a module of a library, such as
+        sys.modules or sys.argv.
+
+        The walk does not follow such a module, and a program can change what
+        its containers hold.  The code reads the module by a global or by an
+        import, and the container by an attribute.  Linear in the reads.
+        """
+        for code in codes:
+            reads = sorted(reads_of(code), key=lambda read: (read.kind.value, read.name))
+            values = [function.__globals__.get(read.name) for read in reads if read.kind is ReadKind.GLOBAL]
+            for read in reads:
+                if read.kind is ReadKind.IMPORT:
+                    values.extend(_imported_modules(read.name, function.__globals__))
+            libraries = {id(value): value for value in values if inspect.ismodule(value) and _is_library(value)}
+            names = [read.name for read in reads if read.kind is ReadKind.ATTRIBUTE]
+            self.unwatched.extend(UnwatchedState(code, f"{library.__name__}.{name}")
+                                  for library in libraries.values() for name in names
+                                  if isinstance(vars(library).get(name), _CONTAINERS))
 
     def _follow_whole_globals(self, owner: dict[str, Any]) -> None:
         """Follow each global of a function that reads globals() by a computed key."""
@@ -1177,12 +1321,16 @@ class ReplayPins:
               for owner, names in self.globals),
             *(Binding(cls.__qualname__ + ".{}", vars(cls), dict(vars(cls)), True) for cls in walk.classes))
         self.cells: tuple[tuple[str, types.CellType, Any], ...] = tuple(walk.cells)
-        # Each parameter and each buffer is a pinned object too: a new class
-        # can give it __torch_function__, which a replay does not run.
+        # Each parameter, each buffer and each tensor that the walk reached is a
+        # pinned object too.  A new class can give it __torch_function__, which
+        # a replay does not run.  And a forward can compare an argument with it
+        # by "is", so the replay module takes no pinned object as an argument.
         names = {id(tensor): name for _, name, tensor in self.owners}
-        tensors = (ObjectPin(f"the tensor {names[id(tensor)]}", tensor, type(tensor), vars(tensor))
-                   for tensor in self.bound if id(tensor) not in walk.objects)
-        self.objects: tuple[ObjectPin, ...] = (*walk.objects.values(), *tensors)
+        tensors = {id(tensor): (names[id(tensor)], tensor) for tensor in self.bound} | walk.tensors
+        self.objects: tuple[ObjectPin, ...] = (
+            *walk.objects.values(),
+            *(ObjectPin(f"the tensor {name}", tensor, type(tensor), vars(tensor))
+              for key, (name, tensor) in tensors.items() if key not in walk.objects))
 
     def pinned_state(self) -> tuple[tuple[Any, ...], ...]:
         """The state for the replay module, in the order of its PinnedPart: the watched dicts, globals, types and
@@ -1191,6 +1339,15 @@ class ReplayPins:
         cells = tuple(item for _, cell, content in self.cells for item in (cell, content))
         objects = tuple(item for pin in self.objects for item in (pin.holder, pin.cls, pin.namespace))
         return self.dicts, self.globals, self.types, self.functions, cells, objects
+
+    def holds_any(self, arguments: Iterable[Any]) -> bool:
+        """True when an argument of a call is an object of the pins, such as a buffer of the module.
+
+        The forward can compare the two with "is", so a plan of this call would
+        be wrong for a call with another tensor.  Linear in the objects.
+        """
+        holders = {id(pin.holder) for pin in self.objects}
+        return any(id(argument) in holders for argument in arguments)
 
     def hold_torch_constants(self, trace: ForwardTrace) -> None:
         """Watch each constant that a function of torch in the trace reads from its globals, such as the flag of
@@ -1264,6 +1421,8 @@ class ReplayPins:
         if trace.flag_read is not None:
             return Refusal(f"the forward calls {trace.flag_read.function}, which reads a flag of torch that no watch "
                            f"of a replay sees", trace.flag_read.place)
+        if trace.state_call is not None:
+            return Refusal(f"the forward calls {trace.state_call.function}", trace.state_call.place)
         if trace.hidden_ops is not None:
             return Refusal(f"the forward enters {trace.hidden_ops.function}, whose body can run ops that the record "
                            f"does not hold", trace.hidden_ops.place)
@@ -1282,6 +1441,10 @@ class ReplayPins:
         for name in sorted(_ENVIRONMENT_NAMES):
             if any(isinstance(reader, Read) and reader.name == name for reader in readers):
                 return Refusal("the forward reads the environment of the process", place_of_name(ran, name))
+        for name in _GRADIENT_NAMES:
+            if Read(ReadKind.ATTRIBUTE, name) in readers:
+                return Refusal(f"the forward reads the gradient of a tensor with .{name}, which no watch of a replay "
+                               f"sees", place_of_name(ran, name))
         for state in self.unwatched:
             if state.reader in readers:
                 reader = state.reader
