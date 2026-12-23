@@ -122,13 +122,13 @@ template <typename T, typename Handle>
 class carrier_consumer_pops<ChannelForm::wire, T, Handle> {
 public:
     // The oldest payload, or no value when the ring is empty.
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop() noexcept {
         return static_cast<Handle&>(*this).pop_();
     }
 
     // The oldest payload, NoItem::Empty, or NoItem::Closed after the last
     // payload of a closed channel.
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_receive() noexcept {
         return static_cast<Handle&>(*this).receive_();
     }
 };
@@ -138,11 +138,12 @@ public:
 template <typename T, typename Handle>
 class carrier_consumer_pops<ChannelForm::merge, T, Handle> {
 public:
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T>
+    try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).pop_(nondet);
     }
 
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem>
     try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
     }
@@ -354,7 +355,7 @@ public:
         // took the cell, and holds the same payload when the ring was full.
         // A full ring took no copy of the cell, so the open of the cell gives
         // the one payload back.
-        [[nodiscard, gnu::hot]] ::foundation::core::Option<value_type> try_push(value_type&& payload) noexcept {
+        [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<value_type> try_push(value_type&& payload) noexcept {
             cell_type cell = seal_(std::move(payload));
             if (cells_.try_push(cell)) [[likely]] {
                 return ::foundation::core::none;

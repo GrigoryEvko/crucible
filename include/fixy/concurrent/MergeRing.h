@@ -327,7 +327,7 @@ public:
         // The push of the holder of the lane.  It gives false when the lane is
         // full.  The lease names the one producer of its lane, so the SPSC
         // ring of the lane takes the proven push.
-        [[nodiscard, gnu::hot]] bool try_push(T const& item) noexcept {
+        [[nodiscard]] CRUCIBLE_HOT bool try_push(T const& item) noexcept {
             return ring_->lane_of_(held_lane_()).ring.try_push_proven(prove_lane_producer_(), position_, item);
         }
 

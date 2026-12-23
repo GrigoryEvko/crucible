@@ -80,6 +80,13 @@
 //     lanes closes when each lane ended: the end of a producer handle ends
 //     its lane (the end of a lane of fixy/concurrent/LaneRing.h).
 //
+// Place of a push and of a pop
+//     A push, a pop and a receive of one item are always inline.  Each one is
+//     about twenty instructions, and the reload of a full or a closed ring
+//     stands in a cold function.  So the call costs the same in a small and in
+//     a large caller.  A batch has no such mark: its copy of a run is large
+//     next to a call, and one call moves many items.
+//
 // Batches
 //     The ends of a wire and of a merge push and receive many items in one
 //     call, with the proofs of the calls of one item.  The items keep the
@@ -863,14 +870,14 @@ class consumer_pops<ChannelForm::wire, T, Handle> {
 public:
     // The oldest item, or no value when the ring is empty.  It does not tell
     // an empty ring from a closed channel: try_receive does.
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop() noexcept {
         return static_cast<Handle&>(*this).pop_();
     }
 
     // The oldest item, NoItem::Empty, or NoItem::Closed after the last item
     // of a closed channel (the end of the stream of fixy/concurrent/
     // ChannelEnd.h).
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_receive() noexcept {
         return static_cast<Handle&>(*this).receive_();
     }
 
@@ -893,13 +900,13 @@ class consumer_pops<ChannelForm::lanes, T, Handle> {
 public:
     // The next item of the merged stream, or no value while the lane of the
     // turn is empty.  It does not tell a wait from the end: try_receive does.
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop() noexcept {
         return static_cast<Handle&>(*this).pop_();
     }
 
     // The next item, NoItem::Empty while the lane of the turn is empty and
     // open, or NoItem::Closed after the last item of the last lane.
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem> try_receive() noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem> try_receive() noexcept {
         return static_cast<Handle&>(*this).receive_();
     }
 };
@@ -913,11 +920,12 @@ template <typename T, typename Handle>
 class consumer_pops<ChannelForm::merge, T, Handle> {
 public:
     // The pops of the wire form, with the tag of Nondet.
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T>
+    try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).pop_(nondet);
     }
 
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem>
     try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
     }
@@ -1042,11 +1050,12 @@ template <typename T, typename Handle>
 class consumer_pops<ChannelForm::pool, T, Handle> {
 public:
     // The pops of the merge form.
-    [[nodiscard, gnu::hot]] ::foundation::core::Option<T> try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T>
+    try_pop(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).pop_(nondet);
     }
 
-    [[nodiscard, gnu::hot]] ::foundation::core::Result<T, NoItem>
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Result<T, NoItem>
     try_receive(::foundation::effects::cap::Nondet nondet) noexcept {
         return static_cast<Handle&>(*this).receive_(nondet);
     }
@@ -1912,7 +1921,7 @@ public:
         // role, so the channel gives it the proof of the one producer of the
         // ring (the proven form of fixy/concurrent/SpscRing.h).  A producer of
         // the lanes form pushes with the proof of its lane.
-        [[nodiscard, gnu::hot]] bool try_push(T const& item) noexcept {
+        [[nodiscard]] CRUCIBLE_HOT bool try_push(T const& item) noexcept {
             return parts::push(ring_of_(), PermissionedChannel::prove_producer_(), lane_, item);
         }
 
@@ -2909,14 +2918,16 @@ public:
     }
 
     // The push of a value channel takes the value by reference to const, and
-    // the push of a channel of owners takes the owner by move.
-    [[nodiscard]] auto try_push(row_payload const& item) noexcept
+    // the push of a channel of owners takes the owner by move.  A forward of a
+    // push, a pop or a receive is always inline, so the handle adds no call to
+    // the one of its end.
+    [[nodiscard]] CRUCIBLE_HOT auto try_push(row_payload const& item) noexcept
         requires requires(End& end, row_payload const& value) { end.try_push(value); }
     {
         return End::try_push(item);
     }
 
-    [[nodiscard]] auto try_push(row_payload&& item) noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_push(row_payload&& item) noexcept
         requires(!requires(End& end, row_payload const& value) { end.try_push(value); })
              && requires(End& end, row_payload&& value) { end.try_push(static_cast<row_payload&&>(value)); }
     {
@@ -2925,7 +2936,7 @@ public:
 
     // The batch push of an end that gives it (the batches).  It drops the
     // pushed items from rest.
-    [[nodiscard]] auto try_push_batch(::foundation::core::View<row_payload const>& rest) noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_push_batch(::foundation::core::View<row_payload const>& rest) noexcept
         requires requires(End& end, ::foundation::core::View<row_payload const>& items) { end.try_push_batch(items); }
     {
         return End::try_push_batch(rest);
@@ -3019,25 +3030,25 @@ public:
     // The pop of a wire and of a lanes channel takes no tag, and the pop of a
     // merge and of a pool takes the tag of Nondet (the pops of
     // detail::consumer_pops).
-    [[nodiscard]] auto try_pop() noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_pop() noexcept
         requires requires(End& end) { end.try_pop(); }
     {
         return End::try_pop();
     }
 
-    [[nodiscard]] auto try_pop(::foundation::effects::cap::Nondet nondet) noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_pop(::foundation::effects::cap::Nondet nondet) noexcept
         requires requires(End& end, ::foundation::effects::cap::Nondet tag) { end.try_pop(tag); }
     {
         return End::try_pop(nondet);
     }
 
-    [[nodiscard]] auto try_receive() noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_receive() noexcept
         requires requires(End& end) { end.try_receive(); }
     {
         return End::try_receive();
     }
 
-    [[nodiscard]] auto try_receive(::foundation::effects::cap::Nondet nondet) noexcept
+    [[nodiscard]] CRUCIBLE_HOT auto try_receive(::foundation::effects::cap::Nondet nondet) noexcept
         requires requires(End& end, ::foundation::effects::cap::Nondet tag) { end.try_receive(tag); }
     {
         return End::try_receive(nondet);
@@ -3049,7 +3060,7 @@ public:
     template <class Body>
         requires detail::BatchBody<Body, row_payload>
               && requires(End& end, Body&& lent) { end.try_receive_batch(static_cast<Body&&>(lent)); }
-    [[nodiscard]] auto try_receive_batch(Body&& body) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT auto try_receive_batch(Body&& body) noexcept {
         return End::try_receive_batch(static_cast<Body&&>(body));
     }
 
@@ -3058,7 +3069,7 @@ public:
               && requires(End& end, ::foundation::effects::cap::Nondet tag, Body&& lent) {
                      end.try_receive_batch(tag, static_cast<Body&&>(lent));
                  }
-    [[nodiscard]] auto try_receive_batch(::foundation::effects::cap::Nondet nondet, Body&& body) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT auto try_receive_batch(::foundation::effects::cap::Nondet nondet, Body&& body) noexcept {
         return End::try_receive_batch(nondet, static_cast<Body&&>(body));
     }
 };

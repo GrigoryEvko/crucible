@@ -321,7 +321,7 @@ public:
     // ring of the lane takes the proven push.  The producers of two lanes call
     // it at the same time: each writes its own lane, and the SPSC ring of a
     // lane takes its one producer and the one consumer at once.
-    [[nodiscard, gnu::hot]] bool try_push(LaneProducer& producer, T const& item) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT bool try_push(LaneProducer& producer, T const& item) noexcept {
         return lane_of_(producer.lane()).ring.try_push_proven(prove_lane_producer_(), producer.position_, item);
     }
 
