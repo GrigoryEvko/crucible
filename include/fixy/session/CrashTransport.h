@@ -161,7 +161,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <meta>
 #include <optional>
 #include <tuple>
