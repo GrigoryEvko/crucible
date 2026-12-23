@@ -147,7 +147,12 @@
 //     a use of the borrow after that end.  The effects of the body judge the end, as
 //     they judge a later use.  One closure that captures the object by a reference
 //     that is not const and holds a borrow of it is both arguments, because its body
-//     can end the object through the capture and then read the borrow.
+//     can end the object through the capture and then read the borrow.  A borrow class
+//     counts also when its argument can write, as a walk that a fold takes by an rvalue
+//     reference and as a View of the payload of a Box that is not const.  Two borrow
+//     classes that can both write the same types at one place name two parts of one run,
+//     as the halves of a ViewMut, so they judge no pair.  A Ref of the owner is no such
+//     part, and it ends the borrow.
 //
 // Borrows through a capture
 //     A closure argument also holds each loan that its captures hold: the loans of a
@@ -1911,6 +1916,23 @@ TypeSet element_types(tree type) {
     });
     if (found.empty()) {
         found.push_back(~0U);
+    }
+    return found;
+}
+
+// The class OBJECT and each of its base classes, or none for a null class.  A base class is
+// a part of the object itself and no second object.  Complexity: the base classes.
+TypeSet object_classes(tree object) {
+    TypeSet found;
+    if (object == NULL_TREE) {
+        return found;
+    }
+    found.push_back(TYPE_UID(TYPE_MAIN_VARIANT(object)));
+    if (CLASS_TYPE_P(object) && COMPLETE_TYPE_P(object) && TYPE_BINFO(object) != NULL_TREE) {
+        tree base = NULL_TREE;
+        for (int index = 0; BINFO_BASE_ITERATE(TYPE_BINFO(object), index, base); ++index) {
+            add_types(found, object_classes(BINFO_TYPE(base)));
+        }
     }
     return found;
 }
@@ -4219,12 +4241,13 @@ private:
             case EndKind::call:
                 end.types = loan.route;
                 add_types(end.types, loan.targets);
-                // A call through a reference does not end the object itself.
+                // A call through a reference does not end the object itself, and a base
+                // class is the object itself.
                 if (type != NULL_TREE && loan.place == place && !is_rvalue_end_) {
-                    tree object = element_class(type);
-                    unsigned const id = object != NULL_TREE ? TYPE_UID(object) : 0U;
-                    if (!std::binary_search(loan.route.begin(), loan.route.end(), id)) {
-                        end.types.erase(std::remove(end.types.begin(), end.types.end(), id), end.types.end());
+                    for (unsigned const id : object_classes(element_class(type))) {
+                        if (!std::binary_search(loan.route.begin(), loan.route.end(), id)) {
+                            end.types.erase(std::remove(end.types.begin(), end.types.end(), id), end.types.end());
+                        }
                     }
                 }
                 end.elements = borrows_elements(place, loan) ? loan.types : TypeSet{};
@@ -6308,6 +6331,35 @@ private:
         }
     }
 
+    // True when the callee can end an object through END and then read it through BORROW.
+    // A borrow class, such as a View, a Ref or a walk, is a borrow also when its argument
+    // can write: the callee takes the walk by an rvalue reference, or the View comes from
+    // an owner that is not const.  A reference that can write is only a second name of the
+    // object, so it is no borrow here.  Two borrow classes that can write the same types at
+    // one place name two parts of one run, as the halves of a ViewMut, or one whole object,
+    // so neither one ends the other.  A Ref of the owner names a different place or a
+    // different type, so it ends the borrow.  HELD is the class of the argument of BORROW.
+    // When only the types take the argument for a borrow (is_guess) and the object of END
+    // can hold a HELD, the argument is an element that left the object, as an exchange
+    // gives it, and no borrow.
+    bool is_read_beside(const Binding& borrow, tree held, const Binding& end) const {
+        if (borrow.loan < 0 || !end.is_write) {
+            return false;
+        }
+        if (!borrow.is_write) {
+            return true;
+        }
+        const Loan& read = loans_[borrow.loan];
+        if (!read.is_class_borrow || (read.is_guess && can_hold_object(places_.type(end.place), held))) {
+            return false;
+        }
+        if (end.loan < 0 || end.is_capture) {
+            return true;
+        }
+        const Loan& written = loans_[end.loan];
+        return !written.is_class_borrow || read.place != written.place || read.types != written.types;
+    }
+
     // A call that gets a borrow in one argument, and a different argument that can
     // end the borrowed object (the ends beside a borrow).  One closure that captures
     // the object and holds a borrow of it is both arguments: its body can end the
@@ -6329,7 +6381,7 @@ private:
                 }
                 for (const Binding& borrow : bindings[lender]) {
                     for (const Binding& end : bindings[writer]) {
-                        if (borrow.loan >= 0 && !borrow.is_write && end.is_write
+                        if (is_read_beside(borrow, arguments[lender].held, end)
                             && places_.overlaps(loans_[borrow.loan].place, end.place)) {
                             note_end_beside(borrow, arguments[lender], lender, end, arguments[writer], writer, callee);
                         }

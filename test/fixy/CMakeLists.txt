@@ -11638,6 +11638,42 @@ fixy_neg_compile_test(neg_arm_keeps_a_view_of_a_local_in_an_object_of_the_caller
   "neg_arm_keeps_a_view_of_a_local_in_an_object_of_the_caller\\.cpp:20:[0-9]+: error: this function stores a borrow of the local rows into the object of the member function"
   "a body that this call reaches keeps the borrow in that object")
 
+# One argument of a call can end the owner of a borrow in a different argument, also when
+# the argument of the borrow can write.  The first three callees put a new Box beside a
+# View of the old one, and the third one does it through a Ref of the Box.  A walk goes
+# into its door by an rvalue reference, and the closure of the door clears the list of
+# the walk.
+fixy_neg_compile_test(neg_call_ends_the_box_beside_a_view_of_its_array
+  "neg_call_ends_the_box_beside_a_view_of_its_array\\.cpp:28:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "the borrowed object can end here, so the use reads dead storage")
+fixy_neg_compile_test(neg_call_ends_the_box_beside_a_view_of_its_columns
+  "neg_call_ends_the_box_beside_a_view_of_its_columns\\.cpp:28:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "the borrowed object can end here, so the use reads dead storage")
+fixy_neg_compile_test(neg_call_ends_the_box_through_a_ref_beside_a_view
+  "neg_call_ends_the_box_through_a_ref_beside_a_view\\.cpp:30:[0-9]+: error: this use reads a borrow of owner in an argument of the call after a call of [^ ]*( namespace[^ ]*)?replace_then_read with owner"
+  "the borrowed object can end here, so the use reads dead storage")
+fixy_neg_compile_test(neg_filter_step_clears_the_list_of_its_walk
+  "neg_filter_step_clears_the_list_of_its_walk\\.cpp:19:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_fold_step_clears_the_list_of_its_walk
+  "neg_fold_step_clears_the_list_of_its_walk\\.cpp:16:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_fold_step_clears_the_list_through_a_helper
+  "neg_fold_step_clears_the_list_through_a_helper\\.cpp:18:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_fold_step_clears_the_member_of_its_walk
+  "neg_fold_step_clears_the_member_of_its_walk\\.cpp:19:[0-9]+: error: this use reads a borrow of shelf\\.boxes in an argument of the call after a call of a closure that captures shelf"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_fold_step_takes_the_last_number_of_its_walk
+  "neg_fold_step_takes_the_last_number_of_its_walk\\.cpp:17:[0-9]+: error: this use reads a borrow of numbers in an argument of the call after a call of a closure that captures numbers"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_map_step_clears_the_list_of_its_walk
+  "neg_map_step_clears_the_list_of_its_walk\\.cpp:19:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_named_fold_step_clears_the_list_of_its_walk
+  "neg_named_fold_step_clears_the_list_of_its_walk\\.cpp:20:[0-9]+: error: this use reads a borrow of boxes in an argument of the call after a call of a closure that captures boxes"
+  "this call can end or move an element of the borrowed object")
+
 # A door that ends an element of a list or a text ends each older View of it, also
 # when an element has no end of its own and when a member function calls the door.
 fixy_neg_compile_test(neg_view_of_a_list_counts_a_taken_element

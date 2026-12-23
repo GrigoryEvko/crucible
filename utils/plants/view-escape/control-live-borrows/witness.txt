@@ -23,7 +23,13 @@
 # View that a helper reads outside a closure, and a Ref read after a lend of a
 # member of its owner read live storage too.  A View read after a lend of its
 # array, and a View read in the lend of a member of a different type, read no lent
-# element.  In the unit through a closure argument holds a borrow through
+# element.  A walk goes into a fold beside a step that appends to its run, that changes
+# a different run or that only reads its run.  A View of the payload of a Box stands
+# beside a different Box that the callee replaces, and a callee ends the elements of one
+# half of a ViewMut and reads the other half.  A callee replaces a Box through one Ref and
+# reads the new payload through a second one, an array takes back an element that an
+# exchange took out, and a closure gives the cell of a handle to a function with no body by
+# the base class of the cell.  In the unit through a closure argument holds a borrow through
 # its captures, beside an argument that gives an object, but no callee changes the
 # object of the borrow: a capture of the owner itself (31), a View of a different
 # owner (38), and a callee that only reads the owner (45).  In the unit in_place a

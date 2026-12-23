@@ -2,9 +2,12 @@
 // but no callee ends it: a closure that reads the owner, a different owner, the owner
 // by a reference to const, the owner by a reference that the callee only reads, and
 // an owner that the callee consumes and keeps.
+#include <foundation/PlantedRun.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/List.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Walk.h>
 
 #include <utility>
 
@@ -231,6 +234,148 @@ unsigned long view_beside_a_lent_member_of_another_type() noexcept {
         read();
         static_cast<void>(lent.size());
     });
+}
+
+// The argument of the borrow can write too: a walk that a door takes by an rvalue
+// reference, and a View of the payload of a Box that is not const.  No callee ends the
+// owner of the borrow.  A step appends to the run of its walk, changes a different run, or
+// only reads its own run, and a call takes an element out after the walk.  A callee
+// replaces a different array and a different Box.  Two halves of one ViewMut name two
+// parts of it, so a callee that ends the elements of one half reads the other half.
+using Run = fc::PlantedRun<int, fc::FixedList<int, 4>>;
+
+int walk_beside_a_step_that_appends(Run& run) noexcept {
+    return run.view().walk().fold(0, [&run](int total, int const& number) noexcept {
+        run.append(number);
+        return total + number;
+    });
+}
+
+int walk_beside_a_step_that_changes_a_different_run(Run& run) noexcept {
+    Run other{};
+    return run.view().walk().fold(0, [&other](int total, int const& number) noexcept {
+        other.append(number);
+        other.take_last();
+        return total + number;
+    });
+}
+
+int walk_beside_a_step_that_reads_its_run(Run& run) noexcept {
+    return run.view().walk().fold(
+        0, [&run](int total, int const& number) noexcept { return total + (run.view().size() > 1 ? number : 0); });
+}
+
+int walk_before_a_change_of_its_run(Run& run) noexcept {
+    int const sum = run.view().walk().fold(0, [](int total, int const& number) noexcept { return total + number; });
+    run.take_last();
+    return sum;
+}
+
+unsigned long view_beside_a_replaced_array() noexcept {
+    Items source{};
+    Items target{};
+    target = Items{};
+    auto const replace_and_read = [](View view, Items& items) noexcept {
+        items = Items{};
+        return view.size();
+    };
+    return replace_and_read(source.view(), target);
+}
+
+struct Row {
+    fc::FixedArray<int, 4> numbers{};
+};
+
+unsigned long replace_and_read_row(View view, fc::Box<Row>& owner, fc::Box<Row>&& next) noexcept {
+    owner = std::move(next);
+    return view.size();
+}
+
+unsigned long view_of_a_box_beside_a_replaced_box(fc::Box<Row> source, fc::Box<Row> target,
+                                                  fc::Box<Row> next) noexcept {
+    return replace_and_read_row(source->numbers.view(), target, std::move(next));
+}
+
+struct RunBrand final {};
+using Part = fc::ViewMut<Items, RunBrand>;
+
+unsigned long end_one_half_and_read_the_other(Part head, Part tail) noexcept {
+    for (Items& items : head)
+        items = Items{};
+    unsigned long total = 0;
+    for (Items const& items : tail)
+        total += items.size();
+    return total;
+}
+
+unsigned long halves_of_one_run(Part whole) noexcept {
+    auto [head, tail] = fc::split_at(std::move(whole), 1).expect("the head fits");
+    return end_one_half_and_read_the_other(std::move(head), std::move(tail));
+}
+
+// Two Refs of one Box name the whole Box, so a read through one of them sees the payload
+// that the callee put there through the other one.
+template <class Written, class Read>
+unsigned long replace_and_read_the_box(fc::Ref<fc::Box<Row>, Written> written, fc::Ref<fc::Box<Row>, Read> read,
+                                       fc::Box<Row>&& next) noexcept {
+    *written = std::move(next);
+    return (*read)->numbers.view().size();
+}
+
+unsigned long two_refs_of_one_box(fc::Box<Row> owner, fc::Box<Row> next) noexcept {
+    return replace_and_read_the_box(fc::to(owner), fc::to(owner), std::move(next));
+}
+
+// An exchange takes an element out of the array.  The element is no borrow of the array,
+// also when its class can hold a View, so the array takes it back.
+struct Task {
+    Items items{};
+    View view{};
+};
+
+void take_an_element_and_give_it_back(fc::FixedArray<Task, 4>& tasks) noexcept {
+    for (fc::Index<4> const at : tasks.indices()) {
+        Task task = tasks.exchange(at, Task{});
+        tasks.set(at, std::move(task));
+    }
+}
+
+// A handle holds a Ref of its cell, and a closure of the call gives the cell to a function
+// with no body in the unit, by the base class of the cell.  A call through a reference does
+// not end the object itself, and the base is the object itself.
+class CellCore {
+public:
+    constexpr CellCore() noexcept = default;
+    CellCore(CellCore const&) = delete("a cell stays in its place");
+    CellCore& operator=(CellCore const&) = delete("a cell stays in its place");
+    constexpr ~CellCore() noexcept {}
+    [[nodiscard]] unsigned long count() const noexcept { return count_; }
+
+private:
+    unsigned long count_ = 0;
+};
+class Cell final : public CellCore {};
+
+void report(CellCore& cell) noexcept;
+
+class Handle {
+public:
+    explicit Handle(CellCore& cell CRUCIBLE_LIFETIMEBOUND) noexcept : cell_{fc::erase_brand(fc::to(cell))} {}
+    explicit Handle(CellCore&& cell) = delete("a temporary cell ends before the handle");
+    template <class Body>
+    unsigned long branch(Body&& body) && noexcept {
+        body();
+        return cell_->count();
+    }
+
+private:
+    fc::Ref<CellCore> cell_;
+};
+
+unsigned long handle_beside_a_report_of_its_cell() noexcept {
+    Cell cell{};
+    Handle handle{cell};
+    return std::move(handle).branch([&cell]() noexcept { report(cell); });
 }
 
 }  // namespace planted
