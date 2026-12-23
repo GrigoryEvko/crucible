@@ -542,11 +542,10 @@ const HomeRow* home_row_of(tree decl) {
     return nullptr;
 }
 
-// The text of the record homed: the friend, the class and the line of its
-// home row, and the paths of the row.
+// The text of the record homed: the friend, the class of its home row, and the
+// paths of the row.
 std::string homed_text(tree entity, const HomeRow& row) {
-    std::string text =
-        qualified_name(entity) + " home " + home_class_name(row.home_class) + " line " + std::to_string(row.line);
+    std::string text = qualified_name(entity) + " home " + home_class_name(row.home_class);
     for (const std::string& path : row.paths) {
         text += " " + path;
     }

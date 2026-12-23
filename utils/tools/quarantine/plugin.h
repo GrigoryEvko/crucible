@@ -756,7 +756,6 @@ struct HomeRow {
     std::string entity;
     bool is_one_name = false;  // the entity names each namespace of that name
     std::vector<std::string> paths;
-    int line = 0;
 };
 
 // The kinds of a finding, which the table below gives.

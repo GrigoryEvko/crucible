@@ -11,7 +11,7 @@ compile vaults test/vaults.cpp sentinel=include/foundation/vaults.h definition-h
 exit vaults pass
 judge vaults
 finding vaults definition-home declared include/foundation/vaults.h:11:7 | foundation::vaults::Door
-finding vaults definition-home homed include/foundation/vaults.h:14:7 | foundation::vaults::host::Owner home owner line 6 include/foundation/owner.h
+finding vaults definition-home homed include/foundation/vaults.h:14:7 | foundation::vaults::host::Owner home owner include/foundation/owner.h
 finding vaults definition-home defined include/foundation/vaults.h:14:7 | foundation::vaults::Vault
 finding vaults definition-home defined include/foundation/vaults.h:44:7 | foundation::vaults::Keyed
 finding vaults definition-home declared include/foundation/vaults.h:51:8 | foundation::vaults::Slot template

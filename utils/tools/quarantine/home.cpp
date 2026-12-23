@@ -370,8 +370,8 @@ void add_home_finding(Kind kind, const Place& place, const std::string& entity) 
     }
 }
 
-// The rows and the files of the at-home lines of this unit: one line for each
-// row and file is sufficient for the module of the rule.
+// The entity of the row and the file of each at-home line of this unit: one
+// line for each row and file is sufficient for the module of the rule.
 std::unordered_set<std::string> at_home_keys;
 
 // One site of an entity at LOCATION: an at-home line when a path of its row
@@ -383,7 +383,7 @@ void record_site(const Home& home, location_t location) {
     }
     std::string path = read_as(place.file->relative);
     if (home.row != nullptr && row_admits(*home.row, path)) {
-        if (at_home_keys.insert(std::to_string(home.row->line) + ' ' + place.file->relative).second) {
+        if (at_home_keys.insert(home.row->entity + ' ' + place.file->relative).second) {
             add_home_finding(Kind::home_at_home, place, home.row->entity);
         }
         return;

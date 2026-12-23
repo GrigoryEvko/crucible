@@ -977,7 +977,6 @@ bool load_rule_table(const std::string& path) {
                        + std::to_string(first_line));
                 continue;
             }
-            home.line = line_number;
             table.homes.push_back(std::move(home));
         } else if (kind == "owner") {
             OwnerRow owner;

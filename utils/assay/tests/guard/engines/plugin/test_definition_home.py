@@ -54,7 +54,7 @@ def line_cases(expect: testing.Expect) -> None:
                     HEADER,
                     9,
                     definition_home.HOMED,
-                    "foundation::gates::Owner home owner line 3 include/x.h",
+                    "foundation::gates::Owner home owner include/x.h",
                 ),
             ],
         )
