@@ -52,11 +52,16 @@
 //
 // Life of a call
 //   The slot of a call is a part of the pool, one for each member and each
-//   depth.  Its pending count holds the grains of the call, and one part for
-//   each ticket in a mailbox or in the hands of a member.  A member settles
-//   its grains before it settles its ticket, so its own grains never take
-//   the count to zero while it reads the call.  The caller settles each
-//   ticket that it takes back.  The call returns when the count is zero, so
+//   depth.  Its pending count holds one part for each ticket of the call, and
+//   the caller sets it one time before the first post.  A member settles its
+//   ticket after the last grain that it took, so it steps on the line of the
+//   count one time.  The caller settles each ticket that no mailbox took, and
+//   each one that it takes back.
+//
+//   A grain needs no part of its own.  Before the caller waits, it saw each
+//   word of the call empty, and no step fills a word again.  So each grain has
+//   a taker: the caller, or a member whose ticket is a part of the count until
+//   its grains end.  The call returns when the count is zero, so
 //   each member ended its last read of the call, and only then the caller
 //   binds the next job of the slot.  A member that settles the last part
 //   wakes the caller (wake_one of fixy/concurrent/SleepRoster.h).
@@ -64,9 +69,11 @@
 // Order
 //   The caller opens each word and binds the job before the release post of
 //   a ticket, and a member reads them after the acquire take of the ticket.
-//   A take of a word is acq_rel.  A member settles its grains with acq_rel
+//   A take of a word is acq_rel.  A member settles its ticket with acq_rel
 //   after the writes of its grains, so the acquire read of a zero count sees
 //   each write of each grain of the call.
+//   test/model/test_model_range_call.cpp searches small programs for a member
+//   that still runs a grain after the call returned.
 
 #include <fixy/concurrent/CallShape.h>
 #include <fixy/concurrent/ErasedJob.h>
@@ -305,9 +312,12 @@ public:
     [[nodiscard]] bool holds(Ticket ticket) const noexcept { return word_.load_acquire() == ticket.bits_; }
 
     // The caller at the end of its call: takes its ticket back when no member
-    // took it.  True when it took the ticket back.
+    // took it.  True when it took the ticket back.  Most tickets are gone by
+    // then, so a load comes first: the loads of the mailboxes of a call overlap,
+    // and each compare-and-swap waits for its line.  No other thread posts this
+    // ticket, so a load that sees another word means that a member took it.
     [[nodiscard]] bool try_take_back(Ticket ticket) noexcept {
-        return word_.cas_acq_rel(ticket.bits_, TicketBits{}).is_ok();
+        return holds(ticket) && word_.cas_acq_rel(ticket.bits_, TicketBits{}).is_ok();
     }
 
 private:
@@ -358,32 +368,28 @@ public:
     constexpr RangeSlot() noexcept = default;
 
     // The caller: binds the job of its call with the control of the register of
-    // the caller, and counts its grains, before the post of a ticket of the
-    // call.
+    // the caller, and counts the tickets of the call, before the first post.
     template <class Body>
         requires SharedJobBody<Body, Arg>
-    void open(OpenKey const& /*key*/, Body& body, std::size_t grains,
+    void open(OpenKey const& /*key*/, Body& body, std::uint64_t tickets,
               ::foundation::os::FpControlWord const& control) noexcept {
         job_.bind(body);
         control_ = control;
-        pending_.store_release(grains);
+        pending_.store_release(tickets);
     }
 
     // A member that took a ticket of the call: the control that the job of the
     // call runs in (the mode of a job of fixy/concurrent/WorkerPool.h).
     [[nodiscard]] ::foundation::os::FpControlWord control() const noexcept { return control_; }
 
-    // The caller: counts one ticket, before its post.
-    void count_ticket() const noexcept { static_cast<void>(pending_.fetch_add_acq_rel(1)); }
-
-    // Settles parts of the call: true when they were the last parts.
-    [[nodiscard]] bool settle(std::uint64_t parts) const noexcept {
-        std::uint64_t const before = pending_.fetch_sub_acq_rel(parts);
-        CRUCIBLE_FATAL_INVARIANT(before >= parts);
-        return before == parts;
+    // Settles tickets of the call: true when they were the last ones.
+    [[nodiscard]] bool settle(std::uint64_t tickets) const noexcept {
+        std::uint64_t const before = pending_.fetch_sub_acq_rel(tickets);
+        CRUCIBLE_FATAL_INVARIANT(before >= tickets);
+        return before == tickets;
     }
 
-    // True when each part of the call settled.
+    // True when each ticket of the call settled.
     [[nodiscard]] bool is_settled() const noexcept { return pending_.load_acquire() == 0; }
 
     // A member that took a ticket of the call: runs the job of the call.

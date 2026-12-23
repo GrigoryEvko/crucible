@@ -85,11 +85,10 @@
 //   and a member that ended its own range takes whole grains from the back of
 //   each other range, so no range blocks the call: a worker that is busy and
 //   never takes its ticket leaves its range to the others, and the caller takes
-//   its ticket back.  The slot of a call is a
-//   part of the pool, one for each member and each depth, and the call returns
-//   only when each grain and each ticket settled.  A call of one range, and a
-//   call of a worker at the depth of its deque, runs the grains inline in
-//   order.
+//   its ticket back.  The slot of a call is a part of the pool, one for each
+//   member and each depth, and the call returns only when each grain ended and
+//   each ticket settled.  A call of one range, and a call of a worker at the
+//   depth of its deque, runs the grains inline in order.
 //
 // Tickets of others
 //   A ticket names its call and its range, and not the member that runs it.
@@ -946,7 +945,7 @@ public:
     // fixy/concurrent/RangeCall.h).  It opens the words and the job of the
     // call, posts the ticket of each range after range 0, runs range 0 and
     // the backs of the other ranges, takes back each ticket that no member
-    // took, and waits until each part of the call settled.  body(worker,
+    // took, and waits until each ticket of the call settled.  body(worker,
     // span) runs one time for each span that a member takes.  Complexity:
     // O(workers) for the map and the posts, and the grains.
     [[nodiscard]] std::uint32_t count_call_ranges(Worker const& self, std::size_t grains) const noexcept {
@@ -961,20 +960,14 @@ public:
         FrameDepth const depth = FrameDepth::mask(self.depth_);
         CallSlot& slot = call_slot_(self.index_, depth);
         CallWords<kMembers> const words{grains, shape.most_ranges.raw()};
-        auto job = [&words, &body, &slot](CallArg& arg) noexcept {
-            std::size_t const done = run_ranges_(words, body, arg.worker, arg.range);
-            // The ticket of the member keeps one part of the call pending, so
-            // its grains are never the last parts.
-            if (done != 0) static_cast<void>(slot.settle(done));
-        };
+        auto job = [&words, &body](CallArg& arg) noexcept { run_ranges_(words, body, arg.worker, arg.range); };
         // The pool mints the proof of the opener only here, on the thread of
         // the member of the slot, at the depth of the member.
         ::foundation::SoleWriterProof<WorkerPool, CallOpener> const proof{};
-        slot.open(typename CallSlot::OpenKey{proof}, job, grains, self.fp_control_.current());
+        slot.open(typename CallSlot::OpenKey{proof}, job, shape.most_ranges.raw() - 1, self.fp_control_.current());
         ++self.depth_;
         PostedTickets const posted = post_tickets_(self.index_, depth, shape, slot);
-        std::size_t const done = run_ranges_(words, body, self, 0);
-        if (done != 0) static_cast<void>(slot.settle(done));
+        run_ranges_(words, body, self, 0);
         take_back_tickets_(self.index_, depth, posted, slot);
         wait_call_(self, slot);
         --self.depth_;
@@ -1133,9 +1126,8 @@ private:
             }
         };
         std::uint32_t range = 1;
-        auto const visit = [ranges, &range, &refused, &slot, &post_or_keep](std::uint32_t member) noexcept {
+        auto const visit = [ranges, &range, &refused, &post_or_keep](std::uint32_t member) noexcept {
             if (range < ranges) {
-                slot.count_ticket();
                 post_or_keep(member, RangeKey::check(range).expect("a call has at most one range for each member"));
                 ++range;
             } else {
@@ -1146,7 +1138,10 @@ private:
             return range < ranges || refused.size() != 0;
         };
         visit_call_members_(caller, shape.order, visit);
-        if (refused.size() != 0) static_cast<void>(slot.settle(refused.size()));
+        // The count of the call holds a part for each range after range 0, so the
+        // caller settles each ticket that it did not post.
+        std::size_t const unposted = ranges - 1 - posted.size();
+        if (unposted != 0) static_cast<void>(slot.settle(unposted));
         if (roster_.announce_jobs()) wake_for_tickets_(caller, depth, posted);
         return posted;
     }
@@ -1252,16 +1247,14 @@ private:
 
     // The takes of one member of a call (the takes of
     // fixy/concurrent/RangeCall.h): the front of its own range, then the back
-    // of each other range, from the next range on.  Gives the count of the
-    // grains that it ran.  Complexity: the grains that it takes, and
-    // O(ranges) for the empty ranges.
+    // of each other range, from the next range on.  At its end each word of the
+    // call was empty at a read of this member.  Complexity: the grains that it
+    // takes, and O(ranges) for the empty ranges.
     template <class SpanBody>
-    [[nodiscard]] static std::size_t run_ranges_(CallWords<kMembers> const& words, SpanBody const& body, Worker& worker,
-                                                 std::uint32_t own) noexcept {
-        std::size_t done = 0;
-        auto const run = [&body, &worker, &done](GrainSpan span) noexcept {
+    static void run_ranges_(CallWords<kMembers> const& words, SpanBody const& body, Worker& worker,
+                            std::uint32_t own) noexcept {
+        auto const run = [&body, &worker](GrainSpan span) noexcept {
             ::foundation::linear::call_lent(body, worker, span);
-            done += span.grain_count();
             return true;
         };
         auto const empty = []() noexcept { return false; };
@@ -1271,7 +1264,6 @@ private:
             std::uint32_t const other = (own + step) % ranges;
             while (words.take_back(other).match(run, empty)) {}
         }
-        return done;
     }
 
     // A ticket of the mailbox of the member first, then a job of a victim,
