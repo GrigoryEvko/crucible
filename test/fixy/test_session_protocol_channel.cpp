@@ -18,6 +18,33 @@
 #include <type_traits>
 #include <utility>
 
+namespace {
+
+namespace eff = ::foundation::effects;
+namespace perm = ::foundation::permissions;
+namespace s = ::fixy::session;
+using ::foundation::core::WorkSteps;
+
+// The tags of the fork: the self side is the left child, and the peer is the right one.
+namespace fork_tags {
+struct Left;
+struct Right;
+struct Whole {
+    using permission_row = eff::Row<>;
+    using permission_split = perm::split_into<Left, Right>;
+};
+struct Left {
+    using permission_row = eff::Row<>;
+    using permission_parent = Whole;
+};
+struct Right {
+    using permission_row = eff::Row<>;
+    using permission_parent = Whole;
+};
+}  // namespace fork_tags
+
+}  // namespace
+
 namespace protocol_channel_test {
 
 // The labels of the answers.  A label has a declared name in a named namespace.
@@ -26,36 +53,14 @@ struct Refused {};
 
 namespace {
 
-namespace eff = ::foundation::effects;
-namespace perm = ::foundation::permissions;
-namespace s = ::fixy::session;
-using ::foundation::core::WorkSteps;
-
-// ── The tags of the fork ─────────────────────────────────────────────
-
-struct SelfTag;
-struct PeerTag;
-struct WholeTag {
-    using permission_row = eff::Row<>;
-    using permission_split = perm::split_into<SelfTag, PeerTag>;
-};
-struct SelfTag {
-    using permission_row = eff::Row<>;
-    using permission_parent = WholeTag;
-};
-struct PeerTag {
-    using permission_row = eff::Row<>;
-    using permission_parent = WholeTag;
-};
-
 using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 
 // Runs the two bodies over the channel of the protocol.
 template <class Proto, class SelfBody, class PeerBody>
 void run_channel(SelfBody self_body, PeerBody peer_body) {
     ForkCtx const ctx{eff::testing::bg()};
-    auto back = s::mint_forked_channel<Proto, SelfTag, PeerTag>(ctx, perm::mint_permission_root<WholeTag>(),
-                                                                std::move(self_body), std::move(peer_body));
+    auto back = s::mint_forked_channel<Proto, fork_tags::Left, fork_tags::Right>(
+        ctx, perm::mint_permission_root<fork_tags::Whole>(), std::move(self_body), std::move(peer_body));
     ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
 }
 

@@ -185,8 +185,8 @@ void pole_moves_each_word(::fixy::TestRunnerCtx const& test) {
     auto ending = s::SessionMintDoor::open_pole<s::DefaultAbandonmentPolicy>(ctx, WordLog::ProducerEnd{});
     std::move(ending).select<1>(ctx).detach(s::detach_reason::TestInstrumentation{});
     ::fixy::FixedList<bool, 8> follows{};
-    for (bool const each : {true, true, false})
-        static_cast<void>(follows.append(each).expect("the list holds eight words"));
+    for (::fixy::Index<3> const word : ::fixy::IndexRange<3>{})
+        static_cast<void>(follows.append(word.raw() != 2).expect("the list holds eight words"));
     CRUCIBLE_TEST_ASSERT(test, g_values_follow == follows);
     CRUCIBLE_TEST_ASSERT(test, take_slot() == ::fixy::some(std::uint64_t{1}));
 }
