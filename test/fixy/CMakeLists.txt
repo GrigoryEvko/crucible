@@ -7775,6 +7775,10 @@ fixy_neg_compile_test(neg_handle_proof_cell_body_stores_part
 fixy_neg_compile_test(neg_handle_proof_cell_result_borrows
   "no matching function for call to .fixy::handle::ProofCell<int, OwnerProof>::with"
   "required for the satisfaction of .ProofCellResult<")
+# A body that reaches a writer of its own cell could open the cell a second time.
+fixy_neg_compile_test(neg_handle_proof_cell_body_opens_the_cell_again
+  "no matching function for call to .fixy::handle::ProofCell<foundation::core::FixedList<foundation::core::Box<int>, 4>, OwnerProof>::with"
+  "required for the satisfaction of .ReachesNoWriterOf<")
 
 # The one-shot signal: a raise that arrives while the body runs is kept,
 # and several consumers never run two bodies for one raise.  A reset takes

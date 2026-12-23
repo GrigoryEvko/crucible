@@ -45,6 +45,18 @@
 //   foundation/core/CaptureStore.h) refuses each such store, so the door
 //   takes the check of the parts of the value only.  Each door takes an
 //   lvalue cell.
+//   A body that calls the door of its own cell again would get a second writer
+//   of the value, and it could end a part that the outer body reads.  The proof
+//   does not stop that, because the thread holds it for the whole call.  So a
+//   body that reaches a writer of a cell of this class finds no door
+//   (ReachesNoWriterOf of foundation/core/TypeWalk.h).  A const cell lends the
+//   value as const, so a body can read a const cell again.  The gate judges by
+//   type, and it reads the captures of the body.  It does not see a cell with
+//   static storage, and it does not see into an erased call that the body
+//   makes, such as a CallRef.  The owner of a cell that makes an erased call in
+//   the door closes its own routes back to the cell.  The publish stage of
+//   crucible/BackgroundThread.h makes one, the region callback, and with_owner
+//   there ends the process on the thread that holds the stage.
 //   The door has no deleted twin: the check of a synchronized class refuses
 //   a deleted member function template, because it cannot read its
 //   parameters (the doors of a synchronized class of foundation/Transfer.h).
@@ -56,6 +68,7 @@
 #include <foundation/Transfer.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/core/TypeWalk.h>
 
 #include <type_traits>
 #include <utility>
@@ -120,6 +133,7 @@ public:
     // result of body by value.  The door reads no byte of the proof.
     template <class Body>
         requires ProofCellBody<Body, T&> && holds_its_one_value_
+              && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, ProofCell>
     constexpr auto with(Proof const& /*proof*/, Body&& body) & noexcept {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), value_);
     }
@@ -128,6 +142,7 @@ public:
     // the result of body by value.
     template <class Body>
         requires ProofCellBody<Body, T const&> && holds_its_one_value_
+              && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, ProofCell>
     constexpr auto with(Proof const& /*proof*/, Body&& body) const& noexcept {
         return ::foundation::linear::call_lent(static_cast<Body&&>(body), std::as_const(value_));
     }

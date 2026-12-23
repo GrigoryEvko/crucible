@@ -1559,10 +1559,15 @@ private:
     // the region too.
     [[nodiscard]] bool sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept;
 
-    // The step of the region of a key, from its memory.  Complexity: O(M) for
-    // M marks, which are at most 2 * RegionMarks::CAP.
-    [[nodiscard]] SweepStep find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key,
-                                             RegionMemory const& memory) const noexcept;
+    // The step of the region of a key, from its memory, the key of the last
+    // published region and the queue of the regions that wait for a compile.
+    // The function reads no other part of the thread, so the body of the sweep
+    // calls it with no reach of the store.  Complexity: O(M) for M marks, which
+    // are at most 2 * RegionMarks::CAP.
+    [[nodiscard]] static SweepStep
+    find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key, RegionMemory const& memory,
+                     ::fixy::Option<RegionKey> const& last_published,
+                     UncompiledRegionQueue<PublishStage, RegionKey> const& uncompiled) noexcept;
 
     // Lists the key of a region for the next sweep, unless the list holds it.
     // A key of a region that the store released lists nothing.

@@ -969,13 +969,16 @@ void BackgroundThread::sweep_regions_(PublishStage const& stage, RegionMarks con
 }
 
 bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& marks, RegionKey key) noexcept {
-    // The body reads the owner through a reference to const, so it writes no
-    // borrow of the store into the owner (the door of fixy/handle/ProofCell.h).
-    BackgroundThread const& owner = *this;
-    return region_store_.with(stage, [&owner, &stage, &marks, key](RegionStore& store) noexcept {
+    // The body names the two parts of the thread that it reads, each as const,
+    // and not the thread.  The thread holds the store, so a body that reaches
+    // it could open the store a second time (the door of
+    // fixy/handle/ProofCell.h).
+    return region_store_.with(stage, [&last_published = std::as_const(last_published_),
+                                      &uncompiled = std::as_const(uncompiled_regions_), &stage, &marks,
+                                      key](RegionStore& store) noexcept {
         auto memory = store.get(key).expect("each listed key names a region of the store");
-        const bool is_queued = owner.uncompiled_regions_.holds(stage, memory->queued);
-        switch (owner.find_sweep_step_(stage, marks, key, *memory)) {
+        const bool is_queued = uncompiled.holds(stage, memory->queued);
+        switch (find_sweep_step_(stage, marks, key, *memory, last_published, uncompiled)) {
             case SweepStep::Keep:
                 memory->left_generation = RegionMemory::NOT_LEFT;
                 return true;
@@ -1005,16 +1008,17 @@ bool BackgroundThread::sweep_key_(PublishStage const& stage, RegionMarks const& 
     });
 }
 
-BackgroundThread::SweepStep BackgroundThread::find_sweep_step_(PublishStage const& stage, RegionMarks const& marks,
-                                                               RegionKey key,
-                                                               RegionMemory const& memory) const noexcept {
+BackgroundThread::SweepStep
+BackgroundThread::find_sweep_step_(PublishStage const& stage, RegionMarks const& marks, RegionKey key,
+                                   RegionMemory const& memory, ::fixy::Option<RegionKey> const& last_published,
+                                   UncompiledRegionQueue<PublishStage, RegionKey> const& uncompiled) noexcept {
     using Foreground = RegionMarks::Foreground;
     const auto is_key = [key](RegionKey other) noexcept { return other == key; };
-    if (last_published_.is_some_and(is_key) || marks.handed.is_some_and(is_key)) return SweepStep::Keep;
+    if (last_published.is_some_and(is_key) || marks.handed.is_some_and(is_key)) return SweepStep::Keep;
     if (marks.foreground == Foreground::Writing) return SweepStep::Wait;
     const bool has_read_foreground = marks.foreground == Foreground::Read;
     if (has_read_foreground && memory.left_generation == RegionMemory::NOT_LEFT) return SweepStep::MarkLeft;
-    if (uncompiled_regions_.holds(stage, memory.queued)) return SweepStep::Settle;
+    if (uncompiled.holds(stage, memory.queued)) return SweepStep::Settle;
     if (has_read_foreground && marks.foreground_generation <= memory.left_generation) return SweepStep::Wait;
     for (RegionWord const held : marks.held) {
         if (key.word() == held) return SweepStep::Wait;
