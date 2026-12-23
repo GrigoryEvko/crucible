@@ -169,9 +169,12 @@ set(_CRUCIBLE_PER_BUILD_PREFIXES
 # A build with no AddressSanitizer and no ThreadSanitizer picks the allocator
 # of the base with CRUCIBLE_HEAP_ON_HEARTH (cmake/HeapDoor.cmake).  Only
 # src/foundation/os/Heap.cpp reads it, so it changes the code of no other unit.
+# In such a build, each unit that links foundation also has
+# CRUCIBLE_HEAP_DOOR_INLINE.  It puts the take and the release of a Box into the
+# unit.  A unit with no link to foundation calls the door out of line.
 set(_CRUCIBLE_PER_BUILD_DEFINITIONS
   NDEBUG _GLIBCXX_ASSERTIONS _GLIBCXX_SANITIZE_VECTOR CRUCIBLE_PGO_PROFILE CRUCIBLE_QUARANTINE_ACTIVE
-  CRUCIBLE_QTT_TRACK_CONSUME CRUCIBLE_HEAP_ON_HEARTH)
+  CRUCIBLE_QTT_TRACK_CONSUME CRUCIBLE_HEAP_ON_HEARTH CRUCIBLE_HEAP_DOOR_INLINE)
 
 # Sets OUT to the code word of WORD, or to an empty string when WORD does not
 # change the code or changes with the kind of build.  A definition becomes

@@ -361,7 +361,9 @@ YES = "yes"
 LIST_SEPARATOR = ","
 # The words of a compile command that do not change the code.  An option of SEPARATE_VALUE takes the next word as
 # its value.  The define of the allocator (cmake/HeapDoor.cmake) changes the code of src/foundation/os/Heap.cpp only,
-# and no wrapper and no pair compiles that file.
+# and no wrapper and no pair compiles that file.  The define of the inline door changes where an owner with a constant
+# layout takes its block.  The pairs of a Box read the form with the call, which each build has, and the pairs
+# constant_block_take and constant_block_release read the inline form in each build.
 SEPARATE_VALUE = frozenset({"-o", "-c", "-MF", "-MT", "-MQ", "-I", "-isystem", "-iquote", "-include", "-x"})
 NOT_CODE_WORDS = frozenset({"-MD", "-MMD"})
 NOT_CODE_PREFIXES = (
@@ -382,6 +384,7 @@ NOT_CODE_PREFIXES = (
     "-isystem",
     "-iquote",
     "-DCRUCIBLE_HEAP_ON_HEARTH=",
+    "-DCRUCIBLE_HEAP_DOOR_INLINE=",
 )
 
 # ── The constants of the constant-time part ────────────────────────
@@ -1073,6 +1076,26 @@ PROBES: tuple[Probe, ...] = (
         "head, one compare with full_begin and its branch to the cold flush, the store of the block and of head.  "
         "The cold path is a call of the flush of the heap in place of the call of the raw form",
         calls=("foundation::alloc::HeapFront::flush_",),
+    ),
+    Probe(
+        "constant_block_take",
+        "the take of a constant layout in the unit of its owner is the raw pop of the bin of the class at the front "
+        "that the cell of the thread names, with one compare and one branch to the call of the raw door.  The class is "
+        "a constant, so the unit computes none",
+        calls=("foundation::core::detail::heap_take_words_",),
+    ),
+    Probe(
+        "constant_block_release",
+        "the release of a constant layout in the unit of its owner is the raw test of the window, the raw test of the "
+        "owner of the chunk and the raw push into the bin of the class, and each other case calls the raw door",
+        calls=("foundation::core::detail::heap_release_",),
+    ),
+    Probe(
+        "box_round_trip",
+        "a mint of a Box from a source of 64 bytes, a read and the end of the Box are the raw take, one copy into the "
+        "storage, the load and the raw release.  The mint builds the object in its storage, so the frame holds no "
+        "temporary, no fill comes before the copy, and no test of null follows the take",
+        calls=("foundation::core::detail::heap_take_words_", "foundation::core::detail::heap_release_"),
     ),
     Probe(
         "heap_scope_pairs",

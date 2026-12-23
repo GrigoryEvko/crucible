@@ -1231,6 +1231,38 @@ namespace {
                                        foundation::alloc::SizeClass::constant<1>(), block);
 }
 
+// The take of a constant layout in the unit of its owner: the read of the cell
+// of the thread, and the pop of the bin of the class, which is a constant.  An
+// empty bin calls the raw door.
+[[gnu::used]] std::uint8_t& constant_block_take() noexcept {
+    return *static_cast<std::uint8_t*>(foundation::core::detail::take_by_pop_(
+        foundation::alloc::Layout::of_bytes<16, 8>(), foundation::alloc::SizeClass::constant<1>()));
+}
+
+// The release of a constant layout in the unit of its owner: the read of the
+// cell, the test of the window, the test of the owner of the chunk, and the push
+// into the bin of the class.  Each other case calls the raw door.
+[[gnu::used]] void constant_block_release(std::uint8_t& block) noexcept {
+    foundation::core::detail::give_by_push_(&block, foundation::alloc::Layout::of_bytes<16, 8>(),
+                                            foundation::alloc::SizeClass::constant<1>());
+}
+
+// An object of 64 bytes that a mint copies into its Box.
+struct CopiedPayload final {
+    fixy::FixedArray<std::uint64_t, 8> words{};
+};
+
+// A mint of a Box from a source, a read of the object, and the end of the Box:
+// the call of the take, the copy of the 64 bytes into the storage, the load of
+// one word and the call of the release.  The object is built in its storage, so
+// no temporary lies in the frame, no zero comes before the copy, and no test of
+// null follows the take.
+[[gnu::used]] std::uint64_t box_round_trip(CopiedPayload const& source) noexcept {
+    fixy::Box<CopiedPayload> const box =
+        fixy::mint_box<CopiedPayload>(foundation::effects::testing::test().alloc, source);
+    return box->words.at(fixy::index<7>());
+}
+
 // A loop of pairs in the body of a scope of the heap of the thread: the read
 // of the cell, one compare with the sentinel and its branch to the cold
 // claim, then the two fast paths for each pair, with the heap in a register,
@@ -2263,10 +2295,10 @@ struct RawCycle {
 // highest bit, and the key plus one or zero for no class.
 [[gnu::used]] std::uint8_t size_class_of_bytes_raw(std::size_t bytes) noexcept {
     std::size_t const last = bytes - 1;
-    std::size_t const shift = static_cast<std::size_t>(61 - __builtin_clzll(last | 64));
+    std::size_t const shift = fixy::wrapping_narrow<std::size_t>(61 - __builtin_clzll(last | 64));
     std::size_t const key = 4 * shift + (last >> shift) - 16;
     if (key >= 64) return 0;
-    return static_cast<std::uint8_t>(key + 1);
+    return fixy::wrapping_narrow<std::uint8_t>(key + 1);
 }
 
 // The raw form of a cell of an Option of a Ref is a cell of a pointer, with
@@ -3060,12 +3092,80 @@ struct RawHeapState final {
     bin.head = next | 1;
 }
 
+// The raw form of the front of a heap: the word of the chunk map, the own entry,
+// the window and the bins, at the offsets of a HeapFront.
+struct RawFront final {
+    std::uint64_t chunk_map = 0;
+    std::uint16_t own_entry = 0;
+    unsigned char slow_path_fields[14]{};
+    std::uint64_t window_base = 0;
+    std::uint64_t window_bytes = 0;
+    unsigned char other_fields[24]{};
+    RawBinStack bins[65]{};
+};
+
+// The raw door out of line: a take that gives its storage and never null, and a
+// release with the words of the layout.
+[[nodiscard, gnu::noipa, gnu::malloc, gnu::returns_nonnull]] void* take_block(std::size_t /*bytes*/,
+                                                                              std::size_t /*alignment*/) noexcept {
+    alignas(64) static unsigned char storage[64];
+    return storage;
+}
+[[gnu::noipa]] void end_block(void* /*block*/, std::size_t /*bytes*/, std::size_t /*alignment*/) noexcept {}
+
+[[gnu::used]] std::uint64_t constant_block_take_raw() noexcept {
+    RawBinStack& bin = __builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_)->bins[1];
+    std::uint64_t const head = bin.head;
+    if (head >= bin.empty_end) [[unlikely]]
+        return __builtin_bit_cast(std::uint64_t, take_block(16, 8));
+    bin.head = head + 8;
+    return *__builtin_bit_cast(std::uint64_t*, head & ~std::uint64_t{1});
+}
+
+[[gnu::used]] void constant_block_release_raw(std::uint64_t block) noexcept {
+    RawFront& front = *__builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_);
+    if (block - front.window_base >= front.window_bytes) [[unlikely]] {
+        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        return;
+    }
+    // Another thread writes the map, so the raw form reads it with an acquire load
+    // too, which GCC folds into no compare.
+    if (__atomic_load_n(__builtin_bit_cast(std::uint16_t const*, front.chunk_map + (block >> 21) * 2), __ATOMIC_ACQUIRE)
+        != front.own_entry) [[unlikely]] {
+        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        return;
+    }
+    RawBinStack& bin = front.bins[1];
+    std::uint64_t const head = bin.head;
+    if (head <= bin.full_limit) [[unlikely]] {
+        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        return;
+    }
+    std::uint64_t const next = head - 8;
+    *__builtin_bit_cast(std::uint64_t*, next & ~std::uint64_t{1}) = block;
+    bin.head = next | 1;
+}
+
+// The raw round trip of an object of 64 bytes: a take, a memcpy, a load and a
+// release.
+struct RawCopied final {
+    std::uint64_t words[8];
+};
+
+[[gnu::used]] std::uint64_t box_round_trip_raw(RawCopied const& source) noexcept {
+    auto* const object = __builtin_bit_cast(RawCopied*, take_block(sizeof(RawCopied), alignof(RawCopied)));
+    std::memcpy(object, &source, sizeof(RawCopied));
+    std::uint64_t const word = object->words[7];
+    end_block(object, sizeof(RawCopied), alignof(RawCopied));
+    return word;
+}
+
 // The raw form of a loop of pairs on the heap of the thread: the cell read by
 // hand, the cold claim for the sentinel, and the fast paths of the heap state
 // with no scope, no brand and no block type.
 [[gnu::used]] std::uint64_t heap_scope_pairs_raw(std::uint32_t pairs) noexcept {
     foundation::alloc::HeapFront* const front = foundation::alloc::tls_heap_;
-    foundation::alloc::HeapState* heap = __builtin_bit_cast(foundation::alloc::HeapState*, front);
+    foundation::alloc::HeapState* heap = &foundation::alloc::HeapState::behind(*front);
     if (front == &foundation::alloc::sentinel_front_) [[unlikely]] {
         heap = &foundation::alloc::claim_thread_heap(foundation::effects::testing::test().alloc);
     }

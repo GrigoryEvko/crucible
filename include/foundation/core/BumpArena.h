@@ -1058,8 +1058,8 @@ concept BoxedArena = requires { typename T::brand_type; }
 // door in its heap storage, with no move.
 template <class T, class Marker>
     requires BoxedArena<T> && AllocationCapability<Marker>
-[[nodiscard]] Box<T> mint_box(Marker /*allocation*/, ArenaBlockSize block_size) noexcept {
-    return Box<T>{detail::BoxDoor::key(), detail::BoxBuild{},
+[[nodiscard]] Box<T> mint_box(Marker allocation, ArenaBlockSize block_size) noexcept {
+    return Box<T>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), detail::BoxBuild{},
                   [block_size]() noexcept { return detail::BumpArenaDoor::open<typename T::brand_type>(block_size); }};
 }
 

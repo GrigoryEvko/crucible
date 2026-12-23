@@ -18,6 +18,12 @@
 // allocator of the C library gets one call for each call of the door, and the
 // allocator of the base gets none of them.
 //
+// On the allocator of the base, the unit of an owner with a constant layout can
+// hold the pop and the push of a slot itself (the path of
+// foundation/core/Storage.h), and no wrapper sees them.  So a counted test gives
+// a Box and a Hole an object past the largest slot, for which each build calls
+// the door.
+//
 // The shared libraries of the process, such as libstdc++, call the allocator
 // with no wrapper, so the counts hold only the calls of the code that the link
 // of the test holds.  The counts hold the calls of each thread, so a test with

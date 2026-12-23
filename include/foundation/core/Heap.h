@@ -7,6 +7,8 @@
 // owners of the Region family, gets its bytes from heap_allocate_ and gives
 // them back through heap_release_.  The bodies are in
 // src/foundation/os/Heap.cpp, and one file holds each call of an allocator.
+// An owner that states the facts of its storage takes the typed door of
+// foundation/core/Storage.h, which stands before this one.
 //
 // The allocator behind the door is the allocator of the base
 // (foundation/alloc/AmbientBlock.h).  A build with AddressSanitizer or

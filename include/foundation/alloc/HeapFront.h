@@ -121,10 +121,20 @@
 //   No thread writes the sentinel front.  One thread writes the front of a
 //   heap: its owner thread, after the claim.
 //
+// Constant blocks
+//   An owner with a constant layout, such as a Box, knows its class at compile
+//   time.  So its unit holds the pop and the push of the bin itself
+//   (ConstantBlockDoor), with no call and no computation of the class.  Each
+//   other case calls the door out of line, which starts the path again.  So an
+//   empty bin, a full bin, a block of another heap, the sentinel and a refusal
+//   have one body in the program, with the same checks as for each other
+//   owner.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt, so the
 // allocation door of foundation/core/Heap.h can read the cell and the fast
 // paths.
 
+#include <foundation/NoObject.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/OwnerMap.h>
@@ -154,6 +164,10 @@ class LocalBlockDoor;
 // The door of the ambient blocks to the allocation and to the ambient free
 // (the raw doors).  foundation/alloc/AmbientBlock.h defines it.
 class AmbientBlockDoor;
+
+// The door of the owners with a constant layout to the pop and the push of a bin
+// (the constant blocks).  Its definition ends this header.
+class ConstantBlockDoor;
 
 // The testing door of the raw doors (the raw doors): foundation/heap/RawHeap.h
 // defines it, for the Test context.
@@ -241,6 +255,7 @@ private:
     friend class HeapState;
     friend class detail::LocalBlockDoor;
     friend class detail::AmbientBlockDoor;
+    friend class detail::ConstantBlockDoor;
     friend class detail::RawHeapDoor;
     friend struct detail::HeapStateDoor;
     friend struct detail::RefillDoor;
@@ -267,38 +282,56 @@ private:
     // changes no other instruction.
     template <detail::RefusedBlock Refused = detail::RefusedBlock::ends_process>
     [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
-        Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const head = bin.head;
-        if (head.word() >= bin.empty_end) [[unlikely]] {
+        if (!holds_block_(size_class)) [[unlikely]] {
             if constexpr (Refused == detail::RefusedBlock::ends_process) {
                 return refill_(size_class);
             } else {
                 return try_refill_(size_class);
             }
         }
-        bin.head = head.advanced(sizeof(AddressWord));
-        return *__builtin_bit_cast(AddressWord*, head.address());
+        return pop_(size_class);
     }
 
     // A raw word of the class back into the bin of the class (the fast paths,
     // the erased release).  The word came from allocate of this heap with the
-    // same class, and only a flush checks that.  The release sets the erased
-    // mark of the bin in the store of head, so the flush checks each block of
-    // the bin (the erased mark).  The release drops the tag byte of the word
-    // first (the tag byte of foundation/alloc/OwnerMap.h), so each bin holds
-    // words with no tag, and the window test of a flush reads the address
-    // alone.  Complexity: O(1), eight instructions with a constant class, and
-    // one more on aarch64 for the tag.  A full bin takes the flush, which sets
+    // same class, and only a flush checks that.  The release drops the tag byte
+    // of the word first (the tag byte of foundation/alloc/OwnerMap.h), so each
+    // bin holds words with no tag, and the window test of a flush reads the
+    // address alone.  Complexity: O(1), eight instructions with a constant class,
+    // and one more on aarch64 for the tag.  A full bin takes the flush, which sets
     // the mark after its sentinel test.
     [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {
         AddressWord const word = strip_tag(block);
-        Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const head = bin.head;
-        if (head.word() <= bin.full_limit) [[unlikely]] {
+        if (!has_room_(size_class)) [[unlikely]] {
             flush_(size_class, word, detail::ReleaseKind::erased);
             return;
         }
-        detail::BinHead const next = head.retreated(sizeof(AddressWord));
+        push_(size_class, word);
+    }
+
+    // The test and the step of the two fast paths, for the paths above and for
+    // the constant blocks.  A step follows its test, and GCC loads head one time
+    // for the two.
+    [[nodiscard, gnu::always_inline]] bool holds_block_(SizeClass size_class) const noexcept {
+        Bin const& bin = bins_[size_class.row().raw()];
+        return bin.head.word() < bin.empty_end;
+    }
+    [[nodiscard, gnu::always_inline]] AddressWord pop_(SizeClass size_class) noexcept {
+        Bin& bin = bins_[size_class.row().raw()];
+        detail::BinHead const head = bin.head;
+        bin.head = head.advanced(sizeof(AddressWord));
+        return *__builtin_bit_cast(AddressWord*, head.address());
+    }
+    [[nodiscard, gnu::always_inline]] bool has_room_(SizeClass size_class) const noexcept {
+        Bin const& bin = bins_[size_class.row().raw()];
+        return bin.head.word() > bin.full_limit;
+    }
+    // The push of an erased release: it sets the erased mark of the bin in the
+    // store of head, so the flush checks each block of the bin (the erased mark).
+    // The word has no tag byte.
+    [[gnu::always_inline]] void push_(SizeClass size_class, AddressWord word) noexcept {
+        Bin& bin = bins_[size_class.row().raw()];
+        detail::BinHead const next = bin.head.retreated(sizeof(AddressWord));
         *__builtin_bit_cast(AddressWord*, next.address()) = word;
         bin.head = next.with_mark(detail::BinMark::erased);
     }
@@ -384,5 +417,54 @@ CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local HeapFro
 // True for a front that no claim took: the sentinel front, and the front of a
 // HeapState that no claim started.  Each claimed heap has the entry of its id.
 [[nodiscard]] constexpr bool is_sentinel(HeapFront const& front) noexcept { return front.self() == ChunkOwner::none; }
+
+namespace detail {
+
+// The two halves of the constant blocks: the pop of a bin that holds a block,
+// and the push of a block of this heap into a bin with room.  Each half is a
+// question and a step, and the caller calls the raw door out of line when the
+// answer is no.  The functions are no templates and take no closure, because
+// almost each unit of the tree holds an owner, and a function for each type of
+// owner costs the compiler more than the code that it makes.  A home owner row of
+// utils/rule-table.txt keeps this definition in this header, and only the storage
+// door of foundation/core/Storage.h calls it.
+class ConstantBlockDoor final : ::foundation::NoObject<ConstantBlockDoor> {
+public:
+    // True when the bin of the class holds a block.  Each bin of the sentinel is
+    // empty.
+    [[nodiscard, gnu::always_inline]] static bool holds_block(HeapFront const& front, SizeClass size_class) noexcept {
+        return front.holds_block_(size_class);
+    }
+
+    // The block of a bin that holds one.
+    [[nodiscard, gnu::always_inline]] static AddressWord pop(HeapFront& front, SizeClass size_class) noexcept {
+        return front.pop_(size_class);
+    }
+
+    // True when the word is a block of this heap and the bin of the class has
+    // room.  The answer is no for an address outside the window, for a block of
+    // another heap and for a full bin, so the post, the flush and their checks
+    // stay out of line.  The first two tests are those of the ambient free
+    // (release_any of foundation/alloc/HeapState.h).  Complexity: O(1), one load
+    // of the map.
+    [[nodiscard, gnu::always_inline]] static bool takes(HeapFront const& front, SizeClass size_class,
+                                                        AddressWord word) noexcept {
+        if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(front.window_base_) >= front.window_bytes_)
+            [[unlikely]] {
+            return false;
+        }
+        if (front.chunk_map_.owner_of(word) != front.self_) [[unlikely]] {
+            return false;
+        }
+        return front.has_room_(size_class);
+    }
+
+    // The block that the bin of the class takes.
+    [[gnu::always_inline]] static void push(HeapFront& front, SizeClass size_class, AddressWord word) noexcept {
+        front.push_(size_class, word);
+    }
+};
+
+}  // namespace detail
 
 }  // namespace foundation::alloc

@@ -5787,7 +5787,7 @@ foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early_assigned
 
 foundation_neg_compile_test(neg_core_box_mint_forged_body
   "no matching function for call to .foundation::core::Box<int>::Box\\(<brace-enclosed initializer list>\\)."
-  "cannot convert .& stolen. \\(type .int\\*.\\) to type .const foundation::core::detail::BoxKey&.")
+  "candidate expects at least 2 arguments, 1 provided")
 foundation_neg_compile_test(neg_core_address_of_forged_body
   "no matching function for call to .foundation::core::Address::Address\\(<brace-enclosed initializer list>\\)."
   "candidate expects 2 arguments, 1 provided")
@@ -8992,6 +8992,17 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_moved
 foundation_neg_compile_test(neg_core_heap_pick_read_outside_its_file
   "attempt to use poisoned .CRUCIBLE_HEAP_ON_HEARTH."
   "neg_core_heap_pick_read_outside_its_file\\.cpp:9:")
+foundation_neg_compile_test(neg_core_storage_inline_door_read_outside_its_header
+  "attempt to use poisoned .CRUCIBLE_HEAP_DOOR_INLINE."
+  "neg_core_storage_inline_door_read_outside_its_header\\.cpp:9:")
+# The storage door takes the facts of its own templates only, and the right of a
+# place serves one call.
+foundation_neg_compile_test(neg_core_storage_facts_of_an_owner
+  "no matching function for call to .take_storage_<neg_storage::OwnFacts>"
+  "neg_core_storage_facts_of_an_owner\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_core_storage_right_kept
+  "constexpr foundation::core::detail::PlaceRight<Place>::PlaceRight\\(const foundation::core::detail::PlaceRight<Place>&\\) \\[with Place = foundation::core::Alloc\\]. is private within this context"
+  "neg_core_storage_right_kept\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_assigned
   "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>& foundation::core::FixedHeapArray<T, N, Align>::operator=\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")

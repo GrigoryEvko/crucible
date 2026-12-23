@@ -6,8 +6,9 @@
 #
 # The rule of the targets must accept the library foundation, a marked target
 # of test/ and each scope with no item of the rule.  It must reject the define
-# in a scope with no mark, a marked target outside test/, and a link of a marked
-# target of test/ outside test/.
+# in a scope with no mark, a marked target outside test/, a link of a marked
+# target of test/ outside test/, and the define of the inline door in each scope
+# other than the library foundation on the allocator of the base.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/HeapDoor.cmake")
 
@@ -58,6 +59,14 @@ expect("the define inside a generator expression" TRUE other FALSE
   "$<$<CONFIG:Release>:CRUCIBLE_HEAP_ON_HEARTH>" "")
 expect("a marked product target" TRUE other TRUE "CRUCIBLE_HEAP_ON_HEARTH=1" "")
 expect("a bench that links the marked target" TRUE other FALSE "-O3" "fixy;marked_library")
+expect("the library foundation that gives the inline door" FALSE foundation TRUE
+  "CRUCIBLE_HEAP_ON_HEARTH=1;CRUCIBLE_HEAP_DOOR_INLINE=1" "")
+expect("the library foundation that gives the inline door with no allocator of the base" TRUE foundation FALSE
+  "CRUCIBLE_HEAP_DOOR_INLINE=1" "")
+expect("a product target with the inline door" TRUE other FALSE "CRUCIBLE_HEAP_DOOR_INLINE=1" "foundation")
+expect("a marked target of test/ with the inline door" TRUE tests TRUE
+  "CRUCIBLE_HEAP_ON_HEARTH=1;CRUCIBLE_HEAP_DOOR_INLINE=1" "")
+expect("a test target that removes the inline door" TRUE tests FALSE "-UCRUCIBLE_HEAP_DOOR_INLINE" "foundation")
 
 if(failures)
   list(JOIN failures "\n  " text)

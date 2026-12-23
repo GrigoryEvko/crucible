@@ -20,6 +20,15 @@
 #   - A scope with no mark holds the define.
 #   - A marked target is outside test/, and it is not the library foundation.
 #   - A target outside test/ links a marked target of test/.
+#   - A scope other than the library foundation names the define of the inline
+#     door.
+#
+# The inline door: foundation/core/Storage.h puts the pop and the push of a bin
+# into a unit with CRUCIBLE_HEAP_DOOR_INLINE_DEFINE.  Only the library
+# foundation gives that define, to itself and to each target that links it, and
+# only when it has the allocator of the base.  A target that does not link
+# foundation calls the door out of line, into the arm that its program holds.
+# So no program takes a block from one allocator and gives it to the other one.
 #
 # The link guard: each link of foundation names the sign of the arm of the
 # build as a need.  Only that arm defines the symbol, so the linker takes the
@@ -38,6 +47,7 @@
 
 set(CRUCIBLE_HEAP_ON_HEARTH_DEFINE CRUCIBLE_HEAP_ON_HEARTH)
 set(CRUCIBLE_HEAP_ON_HEARTH_PROPERTY CRUCIBLE_HEAP_ON_HEARTH_TARGET)
+set(CRUCIBLE_HEAP_DOOR_INLINE_DEFINE CRUCIBLE_HEAP_DOOR_INLINE)
 set(CRUCIBLE_HEAP_DOOR_SIGN_OF_THE_BASE _ZN10foundation4core6detail22heap_door_of_the_base_Ev)
 set(CRUCIBLE_HEAP_DOOR_SIGN_OF_THE_C_LIBRARY _ZN10foundation4core6detail27heap_door_of_the_c_library_Ev)
 
@@ -63,10 +73,13 @@ endfunction()
 # puts on it, and names the sign of the arm in each link of foundation, except
 # the link of a target with the property CRUCIBLE_HAS_BASE_OF_ITS_LIBRARY.  A
 # TARGET_PROPERTY with no target reads the property of the target that links.
+# On the allocator of the base, each unit that links foundation has the inline
+# door.
 function(crucible_pick_heap_door sanitizers)
   crucible_heap_door_is_on_hearth(is_on_hearth "${sanitizers}")
   if(is_on_hearth)
     crucible_heap_on_hearth_target(foundation)
+    target_compile_definitions(foundation PUBLIC ${CRUCIBLE_HEAP_DOOR_INLINE_DEFINE}=1)
     set(sign ${CRUCIBLE_HEAP_DOOR_SIGN_OF_THE_BASE})
   else()
     set(sign ${CRUCIBLE_HEAP_DOOR_SIGN_OF_THE_C_LIBRARY})
@@ -85,8 +98,11 @@ endfunction()
 function(crucible_heap_door_error out place is_marked items links marked)
   set(error "")
   string(FIND "${items}" "${CRUCIBLE_HEAP_ON_HEARTH_DEFINE}" define_at)
+  string(FIND "${items}" "${CRUCIBLE_HEAP_DOOR_INLINE_DEFINE}" inline_at)
   if(NOT define_at EQUAL -1 AND NOT is_marked)
     set(error "holds the define ${CRUCIBLE_HEAP_ON_HEARTH_DEFINE} with no call of crucible_heap_on_hearth_target()")
+  elseif(NOT inline_at EQUAL -1 AND NOT (is_marked AND place STREQUAL "foundation"))
+    set(error "names the define ${CRUCIBLE_HEAP_DOOR_INLINE_DEFINE}, which only a link of foundation gives")
   elseif(is_marked AND place STREQUAL "other")
     set(error "calls crucible_heap_on_hearth_target() outside test/")
   elseif(NOT place STREQUAL "tests")

@@ -15,6 +15,12 @@
 //   - A child of a fork ends the spans that its parent took.
 //   - After each test, the process holds no live span.
 //   - A release that names a wrong count or a wrong address ends the process.
+//   - A Box and a Hole of 64 bytes take from the bin of their thread and give
+//     back into it, also past the blocks of a bin.  A Box that ends on another
+//     thread reaches no bin of that thread.  The door of a constant layout
+//     finds each wrong release that the plain door finds.  A build with no
+//     AddressSanitizer and no ThreadSanitizer runs these cases on the pop and
+//     the push that this unit holds (the path of foundation/core/Storage.h).
 //   - With no address space for the table of the spans, a door that can fail
 //     gives the error span_table_refused, and the plain door ends the process
 //     with a text that names the table.
@@ -23,6 +29,7 @@
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/Linear.h>
+#include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Spans.h>
 #include <foundation/core/Array.h>
@@ -352,6 +359,112 @@ void wrong_releases_end_the_process(TestRunnerCtx const& test) {
     pass(test, "  wrong_releases_end_the_process: PASSED\n");
 }
 
+// An object of 64 bytes, for a Box whose layout names a slot.
+struct SmallObject final {
+    core::FixedArray<std::uint64_t, 8> words{};
+};
+
+constexpr alloc::SizeClass kSmallClass =
+    alloc::class_for(alloc::Layout::of<SmallObject>()).expect("64 bytes have a size class");
+
+// The blocks in the bin of the class of a SmallObject on this thread.
+[[nodiscard]] std::size_t small_blocks_in_bin() noexcept {
+    return alloc::current_front().bin_blocks(kSmallClass).raw();
+}
+
+// A mint of a Box and of a Hole takes one block of the bin of this thread, and
+// the end of each one gives it back.  A Box in a Hole takes none.
+void constant_layouts_use_the_bin(TestRunnerCtx const& test) {
+    core::Box<SmallObject> const first = core::mint_box<SmallObject>(alloc_of_test());
+    std::size_t const full = small_blocks_in_bin();
+    CRUCIBLE_TEST_ASSERT(test, full != 0);
+    {
+        core::Box<SmallObject> const second = core::mint_box<SmallObject>(alloc_of_test());
+        CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() == full - 1);
+    }
+    CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() == full);
+    {
+        auto hole = core::mint_hole<sizeof(SmallObject), alignof(SmallObject)>(alloc_of_test());
+        CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() == full - 1);
+        core::Box<SmallObject> const in_hole = core::mint_box<SmallObject>(std::move(hole));
+        CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() == full - 1);
+    }
+    CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() == full);
+    pass(test, "  constant_layouts_use_the_bin: PASSED\n");
+}
+
+// More live Boxes than a bin holds, so the mints empty the bin and the ends fill
+// it.  Each Box keeps its own number, so no two hold one block.  Two rounds, so
+// the second one takes the blocks that the first one gave back.
+void boxes_past_a_bin(TestRunnerCtx const& test) {
+    constexpr std::size_t kBoxes = 3 * std::size_t{alloc::bin_capacity(kSmallClass)};
+    for (int round = 0; round < 2; ++round) {
+        core::FixedArray<core::Option<core::Box<SmallObject>>, kBoxes> boxes{};
+        for (core::Index<kBoxes> const row : core::IndexRange<kBoxes>{}) {
+            core::Box<SmallObject> box = core::mint_box<SmallObject>(alloc_of_test());
+            box->words.set(core::index<7>(), row.raw());
+            boxes.set(row, core::some(std::move(box)));
+        }
+        for (core::Index<kBoxes> const row : core::IndexRange<kBoxes>{}) {
+            core::Box<SmallObject> const box =
+                boxes.exchange(row, core::none).expect("the loop above put a Box at each row");
+            CRUCIBLE_TEST_ASSERT(test, box->words.at(core::index<7>()) == row.raw());
+        }
+        CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() <= alloc::bin_capacity(kSmallClass));
+    }
+    pass(test, "  boxes_past_a_bin: PASSED\n");
+}
+
+// A Box that ends on another thread goes to the heap of its block and into no
+// bin of this thread.
+void box_ends_on_another_thread(TestRunnerCtx const& test) {
+    core::Box<SmallObject> moved = core::mint_box<SmallObject>(alloc_of_test());
+    moved->words.set(core::index<0>(), 41);
+    std::size_t const held = small_blocks_in_bin();
+    ::fixy::BgLoadCtx const bg{::foundation::effects::testing::bg()};
+    auto const values =
+        ::fixy::thread::run_joined(bg, ::fixy::thread::ThreadOptions{}, [box = std::move(moved)]() mutable noexcept {
+            core::Box<SmallObject> const own = core::mint_box<SmallObject>(alloc_of_test());
+            std::size_t const before = small_blocks_in_bin();
+            std::uint64_t const word = box->words.at(core::index<0>());
+            { core::Box<SmallObject> const ended = std::move(box); }
+            return word + (small_blocks_in_bin() == before ? 1U : 0U);
+        }).expect("the host starts the thread of the test");
+    CRUCIBLE_TEST_ASSERT(test, values.at(::fixy::index<0>()) == 42 && small_blocks_in_bin() == held);
+    pass(test, "  box_ends_on_another_thread: PASSED\n");
+}
+
+// Gives the address at the offset of a taken block back through the door of a
+// constant layout, more times than a bin holds, so the bin gives its blocks to
+// their slabs.  The function hides the address, because GCC knows the release
+// door of the storage and refuses a second release that it sees.
+using SmallBytes = core::detail::UntypedBytes<sizeof(SmallObject), alignof(SmallObject)>;
+
+void give_many_times(std::size_t offset) noexcept {
+    std::uint8_t& first = *static_cast<std::uint8_t*>(core::detail::take_storage_<SmallBytes>(alloc_of_test()));
+    for (std::size_t time = 0; time < 2 * std::size_t{alloc::bin_capacity(kSmallClass)}; ++time) {
+        core::detail::give_storage_<SmallBytes>(&first + hidden(offset));
+    }
+}
+
+// The door of a constant layout finds each wrong release that the plain door
+// finds: a second release, an address inside a slot, and an address outside
+// the window of the heap.
+void wrong_constant_releases_end_the_process(TestRunnerCtx const& test) {
+    expect_dies(test, [] noexcept { give_many_times(0); }, core::TextView{"a second release of the block at"});
+    expect_dies(
+        test, [] noexcept { give_many_times(8); }, core::TextView{"which is not the first byte of a slot of its slab"});
+    expect_dies(
+        test,
+        [] noexcept {
+            constexpr alloc::Layout span = alloc::Layout::of_bytes<2 * kUnitBytes, 64>();
+            core::detail::give_storage_<SmallBytes>(static_cast<std::uint8_t*>(core::detail::heap_allocate_(span))
+                                                    + hidden(0));
+        },
+        core::TextView{"outside the window of the heap"});
+    pass(test, "  wrong_constant_releases_end_the_process: PASSED\n");
+}
+
 // The address space that a child can still take: room for a span of 16 MiB,
 // and none for the table of the spans.
 constexpr core::ByteCount kRoomOfOneSpan{std::size_t{64} << 20};
@@ -475,6 +588,10 @@ int main() {
     blocks_end_on_another_thread(test);
     child_ends_the_blocks_of_its_parent(test);
     wrong_releases_end_the_process(test);
+    constant_layouts_use_the_bin(test);
+    boxes_past_a_bin(test);
+    box_ends_on_another_thread(test);
+    wrong_constant_releases_end_the_process(test);
     pass(test, "test_heap_door_on_hearth: PASSED\n");
     return 0;
 }

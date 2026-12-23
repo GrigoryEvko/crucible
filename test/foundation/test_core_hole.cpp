@@ -9,6 +9,8 @@
 #include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/Array.h>
 #include <foundation/effects/Effect.h>
 
 #include <fixy/Ctx.h>
@@ -46,6 +48,10 @@ template <class T>
 // object one time and leak none.
 int live_objects = 0;
 
+// An object past the largest slot of the allocator.  Each take and each release
+// of its storage calls the door in each build, so the wrappers count them.  A
+// unit can hold the pop and the push of a smaller constant layout itself (the
+// path of foundation/core/Storage.h).
 class Counted {
 public:
     explicit Counted(std::uint64_t label) noexcept : label_{label} { ++live_objects; }
@@ -57,6 +63,7 @@ public:
 
 private:
     std::uint64_t label_ = 0;
+    ::foundation::core::FixedArray<std::uint8_t, ::foundation::alloc::kLargestSlotBytes> filler_{};
 };
 
 using CountedHole = Hole<sizeof(Counted), alignof(Counted)>;
