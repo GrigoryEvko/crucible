@@ -1,9 +1,19 @@
 # A moved linear local that moves a second time is the finding
 # double-consume, at the second consume.  The first move is a folded
 # initializer, which the event PLUGIN_FOLDED_INITIALIZER gives.
+#
+# A value of the grade [0, 1] has the annotations linear and scope_end_door.  A
+# path that never uses it gives no line.  A second use gives one on each route:
+# by its name, through a reference, through a member, and through a closure
+# that runs two times.
 
 compile twice src/twice.cpp must-consume=on
 flag twice -freflection
 exit twice pass
 judge twice
 finding twice must-consume double-consume src/twice.cpp:20:9 | planted::moved_twice: first (planted::Token)
+finding twice must-consume double-consume src/twice.cpp:42:8 | planted::used_twice: value (planted::Once)
+finding twice must-consume borrow-move-out src/twice.cpp:45:58 | planted::used_through_a_reference: value (planted::Once)
+finding twice must-consume borrow-move-out src/twice.cpp:49:39 | planted::Holder::use_the_part: this (planted::Holder*)
+finding twice must-consume closure-move-out src/twice.cpp:54:9 | planted::used_by_a_closure_twice: body (planted::used_by_a_closure_twice()::<lambda()>)
+finding twice must-consume closure-move-out src/twice.cpp:55:9 | planted::used_by_a_closure_twice: body (planted::used_by_a_closure_twice()::<lambda()>)

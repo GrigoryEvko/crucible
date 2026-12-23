@@ -8,6 +8,7 @@
 #include <foundation/effects/Row.h>
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/SharedPermission.h>
+#include <foundation/reflect/Instance.h>
 
 #include <cstddef>
 #include <memory>
@@ -113,12 +114,15 @@ static_assert(::foundation::contracts::predicate_accepts<
 static_assert(::foundation::contracts::predicate_refuses<is_already_consume_disciplined, int, void*,
                                                          std::unique_ptr<int>, detail::qtt_witness::SharedToken>());
 
-// The shape of the marker: Linear<T> is linear and Affine<T> is not, and
-// neither is trivially copyable, so std::bit_cast builds neither from
+// The marks of a grade: both wrappers are linear, so the rule must-consume
+// refuses a second use of each.  Only the end of the scope of an Affine is a
+// door.  Neither is trivially copyable, so std::bit_cast builds neither from
 // bytes.  The move assignment is a call, and the move constructor stays
 // trivial in the untracked build.
 static_assert(::foundation::linear::is_marked_linear(^^Linear<int>));
-static_assert(!::foundation::linear::is_linear_v<Affine<int>>);
+static_assert(::foundation::linear::is_marked_linear(^^Affine<int>));
+static_assert(!::foundation::linear::ends_at_scope_door(^^Linear<int>));
+static_assert(::foundation::linear::ends_at_scope_door(^^Affine<int>));
 static_assert(!std::is_trivially_copyable_v<Linear<int>>);
 static_assert(!std::is_trivially_copyable_v<Affine<int>>);
 static_assert(!std::is_trivially_move_assignable_v<Linear<int>>);
@@ -163,6 +167,7 @@ static_assert(::foundation::linear::owes_consume_at_end(^^Linear<int>));
 static_assert(!::foundation::linear::marks_own_end(^^Linear<int>));
 static_assert(!::foundation::linear::DroppableLinear<Linear<int>>);
 static_assert(!::foundation::linear::owes_consume_at_end(^^Affine<int>));
+static_assert(::foundation::linear::DroppableLinear<Affine<int>>);
 static_assert(!std::is_invocable_v<decltype(detail::qtt_end_witness::drop_probe), Linear<int>&&>);
 static_assert(!::foundation::linear::UnrunBody<detail::qtt_end_witness::LinearBody>);
 static_assert(

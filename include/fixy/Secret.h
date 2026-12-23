@@ -301,6 +301,13 @@ private:
 
     using key_ = ::foundation::algebra::grade_key<Secret>;
 
+    // The payload in its place, for transform.  A storage door: transform runs
+    // on a Secret that its caller gives up, so the callable can take a linear
+    // payload out of it.
+    [[= ::foundation::linear::moves_own_storage{}]] [[nodiscard]] constexpr T& own_payload_() noexcept {
+        return impl_.peek_mut(key_{});
+    }
+
     // Clears the payload of its Secret at the end of its scope, after the
     // return of transform has built the derived Secret.
     struct ZeroizeAtEnd_ {
@@ -446,8 +453,7 @@ public:
         ZeroizeAtEnd_ const clear_after{*this};
         return Secret<R>{::foundation::algebra::graded_from_call,
                          [this, &f]() noexcept(::foundation::linear::LentNothrowCall<F, T&&>) -> R {
-                             return ::foundation::linear::call_lent(std::forward<F>(f),
-                                                                    std::move(impl_.peek_mut(key_{})));
+                             return ::foundation::linear::call_lent(std::forward<F>(f), std::move(own_payload_()));
                          }};
     }
 

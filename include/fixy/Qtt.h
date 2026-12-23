@@ -65,13 +65,20 @@
 //     the wrapper are user-provided.  Each other T gets one bool beside it in
 //     the base tracker.
 //
-// Linear<T> carries the annotation linear of foundation/Linear.h, and
-// Affine<T> does not.  An Affine value can end with no door, so it is not
-// linear.  The friend drop() is the drop door of Linear<T>.  Linear<T> also
-// carries the annotation owes_consume, so it marks no end of its own, and the
-// generic door ::foundation::linear::drop and end_unrun_body refuse it at
-// compile time: an end there destroys a live wrapper, which the tracker
-// reports, and a build with no tracker drops the value with no report.
+// Marks of a grade
+//     Both wrappers carry the annotation linear of foundation/Linear.h, so
+//     the rule must-consume refuses a second use of each: a second consume, a
+//     read after the consume, and a move out of a borrow, a member or a
+//     closure.  The high end of both intervals is 1.  The low end tells the
+//     two apart:
+//       Linear<T>  owes its use, so it carries owes_consume.  It marks no end
+//                  of its own, and the generic door ::foundation::linear::drop
+//                  and end_unrun_body refuse it at compile time: an end there
+//                  destroys a live wrapper, which the tracker reports, and a
+//                  build with no tracker drops the value with no report.
+//       Affine<T>  owes no use, so it carries scope_end_door: the end of its
+//                  scope is a door.
+//     The friend drop() is the drop door of both.
 //
 // What the bit reads, once it is on:
 //
@@ -109,7 +116,6 @@
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Oracle.h>
 #include <foundation/core/Zeroize.h>
-#include <foundation/reflect/Instance.h>
 
 #include <concepts>
 #include <meta>
@@ -291,35 +297,28 @@ using Affine = Qtt<::foundation::algebra::lattices::QttGrade::AtMostOne, T>;
 // With the arms missing, Affine<Linear<int>> compiles in a release
 // build, and an exactly-once obligation becomes at-most-once.
 //
-// The linear marker of foundation/Linear.h is the one source of the first
-// fact.  A permission token, a loan and Linear<T> each carry the
-// annotation linear, and a class that can move and holds one of them by
-// value is linear through it.  A share is not linear, because a copy of a
-// share proves nothing more than the share.  Qtt of either grade is
-// consume-disciplined too, and one reflection query recognises every grade
-// of it.  The witnesses in the check file of this header pin both
-// recognisers in both directions, so a recogniser cannot lose its answer
-// silently.
+// The marks of foundation/Linear.h are the one source of both facts.  A
+// linear type has a use bound, and a linear type whose end of scope is no
+// door owes its use.  So a permission token, a loan and Linear<T> are already
+// linear, and a class that can move and holds one of them by value is linear
+// through it.  An Affine and a loan key end at their scope, so a Linear over
+// one of them asks for a use that the value alone does not owe.  A share is
+// not linear, because a copy of a share proves nothing more than the share.
+// The witnesses in the check file of this header pin both recognisers in both
+// directions, so a recogniser cannot lose its answer silently.
 //
-// The cv-ref strip lives inside the reflection query, so `Linear<const
-// Token>` answers as `Linear<Token>` does.
-namespace detail {
-
-// Qtt of either grade, recognised structurally.
+// The two queries strip cv and reference, so `Linear<const Token>` answers
+// as `Linear<Token>` does.
 template <typename T>
-concept IsQttInstance = ::foundation::reflect::IsInstanceOf<T, ^^Qtt>;
-
-}  // namespace detail
-
-template <typename T>
-struct is_already_linear : std::bool_constant<::foundation::linear::is_linear_type(^^T)> {};
+struct is_already_linear
+    : std::bool_constant<::foundation::linear::is_linear_type(^^T) && !::foundation::linear::ends_at_scope_door(^^T)> {
+};
 
 template <typename T>
 inline constexpr bool is_already_linear_v = is_already_linear<T>::value;
 
 template <typename T>
-struct is_already_consume_disciplined
-    : std::bool_constant<detail::IsQttInstance<T> || ::foundation::linear::is_linear_type(^^T)> {};
+struct is_already_consume_disciplined : std::bool_constant<::foundation::linear::is_linear_type(^^T)> {};
 
 template <typename T>
 inline constexpr bool is_already_consume_disciplined_v = is_already_consume_disciplined<T>::value;
@@ -348,10 +347,10 @@ template <class T, class... Args>
 // wrapper an implicit-lifetime type.
 template <auto Grade, class T>
     requires detail::IsConsumeBound<Grade>
-class CRUCIBLE_QTT_ABI [[nodiscard]]
-[[= ::foundation::linear::linear_when<Grade == ::foundation::algebra::lattices::QttGrade::One>]]
-    [[= ::foundation::linear::owes_consume_when<Grade == ::foundation::algebra::lattices::QttGrade::One>]]
-    [[= ::foundation::lifetime::no_start_over_bytes{}]] Qtt
+class CRUCIBLE_QTT_ABI
+    [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::linear::owes_consume_when<(Grade.low != 0)>]]
+                 [[= ::foundation::linear::scope_end_door_when<(Grade.low == 0)>]]
+                 [[= ::foundation::lifetime::no_start_over_bytes{}]] Qtt
     : public graded_facade<::foundation::algebra::ModalityKind::Absolute,
                            ::foundation::algebra::lattices::QttSemiring::At<Grade>, T>,
       private detail::ConsumeTracker<Grade, T> {

@@ -44,6 +44,7 @@
 #include <fixy/Secret.h>
 #include <fixy/handle/Once.h>
 #include <fixy/session/Classified.h>
+#include <foundation/Linear.h>
 #include <foundation/Quarantine.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/alloc/PageOwners.h>
@@ -214,9 +215,10 @@ enum class AffineHazard : unsigned char {
 // target, and 2 when the buffer did not hold the key before the hazard.  The
 // probe reads the buffer after a move or a transform before the end of the
 // Secret, so the clear of the end cannot hide a missing clear of the move.
-// An Affine runs the clear door of a Linear and owes no consume, so the
-// probe moves no linear value out of the buffer.
-[[nodiscard]] int affine_after(AffineHazard hazard) noexcept {
+// An Affine runs the clear door of a Linear and owes no consume.  The probe is
+// the door of the Secret: it ends the Secret in the buffer on each path, and it
+// reads the bytes that stay.
+[[= ::foundation::linear::drop_door{}]] [[nodiscard]] int affine_after(AffineHazard hazard) noexcept {
     using Carrier = ::fixy::Secret<::fixy::Affine<KeyBytes>>;
     alignas(Carrier) unsigned char storage[sizeof(Carrier)] = {};
     Carrier* const carrier = ::new(static_cast<void*>(storage)) Carrier(

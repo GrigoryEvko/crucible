@@ -112,9 +112,17 @@ struct drop_door final {};
 // The annotation of a function that ends a linear value with a reason.
 struct detach_door final {};
 
-// The annotation of a class whose destructor releases its resource.  The
-// end of the scope of a value of the class is then its named door.
+// The annotation of a class whose value can end at the end of its scope with
+// no other door: its destructor releases its resource, or its grade lets the
+// value go with no use.  The end of the scope of a value of the class is then
+// its named door.  So a linear class with this annotation has the grade [0, 1]
+// of foundation/algebra/lattices/QttSemiring.h, and a linear class without it
+// has the grade 1: the rule must-consume refuses a second use of either, and
+// it asks for the first use only of the second.
 struct scope_end_door final {};
+
+// The value of scope_end_door_when<false>: an annotation that marks nothing.
+struct no_scope_end_door final {};
 
 namespace detail {
 
@@ -243,6 +251,15 @@ inline constexpr auto owes_consume_when = owes_no_consume{};
 
 template <>
 inline constexpr auto owes_consume_when<true> = owes_consume{};
+
+// The annotation value of a class template whose instances can end at the end
+// of their scope only for some arguments, such as the grade AtMostOne of
+// fixy::Qtt.
+template <bool EndsAtScope>
+inline constexpr auto scope_end_door_when = no_scope_end_door{};
+
+template <>
+inline constexpr auto scope_end_door_when<true> = scope_end_door{};
 
 // True when the class or union carries the annotation linear.
 [[nodiscard]] consteval bool is_marked_linear(std::meta::info type) {

@@ -21,4 +21,38 @@ void moved_twice() {
     take(static_cast<Token&&>(second));
 }
 
+// A value of the grade [0, 1]: it is linear, and the end of its scope is a
+// door.  It can end with no use, and a second use is a finding on each route.
+struct [[= ::foundation::linear::linear{}]][[= ::foundation::linear::scope_end_door{}]] Once {
+    constexpr Once() noexcept = default;
+    constexpr Once(Once&&) noexcept = default;
+    constexpr Once& operator=(Once&&) noexcept { return *this; }
+    Once(const Once&) = delete;
+};
+
+Once make_once() noexcept;
+void use(Once&& value) noexcept;
+
+// The permitted case: no path uses the value.
+void never_used() { Once value = make_once(); }
+
+void used_twice() {
+    Once value = make_once();
+    use(static_cast<Once&&>(value));
+    use(static_cast<Once&&>(value));
+}
+
+void used_through_a_reference(Once& value) noexcept { use(static_cast<Once&&>(value)); }
+
+struct Holder {
+    Once part;
+    void use_the_part() noexcept { use(static_cast<Once&&>(part)); }
+};
+
+void used_by_a_closure_twice() {
+    auto body = [value = make_once()]() mutable noexcept { use(static_cast<Once&&>(value)); };
+    body();
+    body();
+}
+
 }  // namespace planted
