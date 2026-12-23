@@ -138,6 +138,19 @@
 //   to 0.83 of the time in the larger rings.  So give a ring that serves visits or
 //   batches the smallest capacity that holds a burst of its producer.
 //
+// Trip
+//   In a trip, each side waits for one item and answers with one item.  The numbers
+//   are from pairs of cores in one L3 group of an EPYC 9754, for the positions of
+//   this ring against positions in the ring.  With a pause after each empty pop and
+//   answers that take a fixed time, a trip took 174 ns against 129 ns.  A pause takes
+//   about 29 ns, so each side can win or lose whole pauses at the same place of each
+//   trip, and that row shows the place.  With answers of changing length whose work
+//   starts from the item, a trip took 232 ns against 238 ns.  When that work does not
+//   need the item, the core does it ahead, and a trip took 167 ns against 172 ns.  With
+//   no pause this ring is slower: 275 ns against 261 ns, and 236 ns against 221 ns.  The
+//   row "spsc trip" of bench/bench_thread_scaling.cpp has a pause and answers whose work
+//   starts from the item.
+//
 // Empty lines
 //   One empty line lies after the published head and one after the published
 //   tail.  The line after the head is necessary: without it, single pops against
