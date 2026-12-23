@@ -42,6 +42,7 @@ both recording paths read.
 """
 
 import contextlib
+import copyreg
 import ctypes
 import enum
 import dataclasses
@@ -52,6 +53,7 @@ import platform
 import sys
 import sysconfig
 import threading
+import types
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -717,6 +719,113 @@ FOLLOW_DIVERGENCES_TO_EAGER = 3
 # eagerly for the rest of the session.  A forward that returns a tuple returns
 # one at each call, and each verify of it would cost a traced forward.
 UNKNOWN_RESULTS_TO_EAGER = 3
+
+
+class SessionForward:
+    """The forward that a session puts into the __dict__ of a model, over the forward that the model had.
+
+    A copy of the model takes over the __dict__, and the entry of the session
+    must not go with it, because it runs the original.  copy.copy,
+    copy.deepcopy, pickle and torch.save ask copyreg for the parts of an object
+    of a class.  So the class of the model has reduce_model there while a
+    session forward stands on a model of it, and a copy gets the forward that
+    the model has outside each session.
+
+    A class with a __deepcopy__ of its own does not ask copyreg.  For a model of
+    such a class the entry is a bound method, which copy.deepcopy binds to the
+    copy.  So the function of the method knows the module that the program
+    calls, and it gives a copy to run_copy.  Each other model gets the function
+    itself, because PyTorch calls a function faster than a bound method.  A
+    __copy__ that takes over the __dict__ as it is keeps the entry, and such a
+    copy runs the original.
+
+    Attributes:
+        model: The model of the session
+        original: The forward that the model had before
+        planned: The cell of the pins of the plan of a model of enable_region_replay, None with no plan, or None for a
+            forward that replays nothing
+    """
+
+    # Each class with a session forward on a model of it: the count of these
+    # forwards, and the function that the program gave copyreg for the class,
+    # or None.
+    _classes: dict[type, tuple[int, Callable[..., Any] | None]] = {}
+
+    def __init__(self, model: "nn.Module", planned: "list[ReplayPins | None] | None" = None) -> None:
+        """Keep the forward that the model has now."""
+        self.model = model
+        self.planned = planned
+        self.original: Callable[..., Any] = model.forward
+        self._class = type(model)
+        self._prior: Any = model.__dict__.get("forward")
+        self._entry: Any = None
+
+    def install(self, forward: Any) -> None:
+        """Make the function forward the forward of the model."""
+        count, reduce_by_program = self._classes.get(self._class, (0, copyreg.dispatch_table.get(self._class)))
+        self._classes[self._class] = (count + 1, reduce_by_program)
+        copyreg.dispatch_table[self._class] = self.reduce_model
+        model = self.model
+
+        def run(module: "nn.Module", /, *args: Any, **kwargs: Any) -> Any:
+            """Run forward for the model, and the forward of outside a session for a copy of it."""
+            return forward(*args, **kwargs) if module is model else self.run_copy(module, *args, **kwargs)
+
+        run.session_forward = forward.session_forward = self
+        self._entry = forward if getattr(model, "__deepcopy__", None) is None else types.MethodType(run, model)
+        model.__dict__["forward"] = self._entry
+
+    def remove(self) -> None:
+        """Give the model its forward back.  A forward that the program put over the entry of the session stays."""
+        entries = self.model.__dict__
+        if entries.get("forward") is self._entry:
+            del entries["forward"]
+            if self._prior is not None:
+                entries["forward"] = self._prior
+        count, reduce_by_program = self._classes.pop(self._class)
+        if count > 1:
+            self._classes[self._class] = (count - 1, reduce_by_program)
+            return
+        del copyreg.dispatch_table[self._class]
+        if reduce_by_program is not None:
+            copyreg.dispatch_table[self._class] = reduce_by_program
+
+    @staticmethod
+    def forward_outside(model: "nn.Module") -> Any:
+        """The forward in the __dict__ of the model outside each session, or None when the class gives it."""
+        entry = model.__dict__.get("forward")
+        while (owner := getattr(entry, "session_forward", None)) is not None:
+            entry = owner._prior
+        return entry
+
+    @staticmethod
+    def reduce_model(model: "nn.Module") -> Any:
+        """The parts of the model for a copy and for a pickle (__reduce_ex__), with the forward of outside a session."""
+        reduce_by_program = SessionForward._classes[type(model)][1]
+        parts = model.__reduce_ex__(4) if reduce_by_program is None else reduce_by_program(model)
+        entry, outside = model.__dict__.get("forward"), SessionForward.forward_outside(model)
+        if entry is outside or not isinstance(parts, tuple) or len(parts) < 3:
+            return parts
+        state = parts[2]
+        if not isinstance(state, dict) or state.get("forward") is not entry:
+            return parts
+        kept = {name: value for name, value in state.items() if name != "forward"}
+        return *parts[:2], kept if outside is None else {**kept, "forward": outside}, *parts[3:]
+
+    def run_copy(self, module: "nn.Module", /, *args: Any, **kwargs: Any) -> Any:
+        """Run module, a copy of the model by a __deepcopy__ of its class, with the forward of outside a session.
+
+        Raises:
+            RuntimeError: If the program put a forward on the model that belongs to no module, so no copy of it is known
+        """
+        outside = self.forward_outside(self.model)
+        if outside is None:
+            return type(module).forward(module, *args, **kwargs)
+        if isinstance(outside, types.MethodType) and outside.__self__ is self.model:
+            return outside.__func__(module, *args, **kwargs)
+        raise RuntimeError(f"a copy of a model of the class {type(module).__name__} has no forward of its own: the "
+                           f"program put a forward on the model, and the class copies itself. Put the forward on the "
+                           f"copy, or copy the model outside the session")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -2673,17 +2782,17 @@ class CrucibleNative:
         self._optimizer: "optim.Optimizer | None" = None
         self._loader: Iterable[Any] | None = None
         self._device: torch.device | None = None
-        self._model_forward_disabled: bool = False
         self._tensor_backward: Callable[..., Any] | None = None
 
-        # The module whose forward runs through the active region
-        # (enable_region_replay), the forward that the wrap replaced, the
-        # count of each outcome of its replays and of its prepares, the count
-        # of each check of the wrap that sent a call to the eager path before
-        # a prepare, the reason why the module runs eagerly for the rest of
-        # the session, or None, and the cell of the pins of the plan.
-        self._replay_model: "nn.Module | None" = None
-        self._replay_prior_forward: Any = None
+        # The forwards that the session put on models: the compile mark of the
+        # attached model, and the wrap of each model of enable_region_replay.
+        self._session_forwards: list[SessionForward] = []
+        # The counts of the replays of the session, over each wrapped model:
+        # each outcome of the replays and of the prepares, and the calls that
+        # each check of the wrap sent to the eager path before a prepare.  Then
+        # the reason why the last refused model runs eagerly for the rest of
+        # the session, or None, and the cell of the pins of the last wrapped
+        # model.
         self.replay_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.prepare_outcomes: dict[ReplayOutcome, int] = {outcome: 0 for outcome in ReplayOutcome}
         self.replay_refusals: dict[str, int] = {}
@@ -2808,8 +2917,7 @@ class CrucibleNative:
         # process-wide or caller-visible, so leaving either in place would
         # change code this session no longer records.
         self._restore_tensor_backward()
-        self._restore_replay_forward()
-        self._restore_model_forward()
+        self._restore_forwards()
 
         # Remove scope hooks, and the step hook of this session alone
         self._remove_hooks()
@@ -2884,11 +2992,9 @@ class CrucibleNative:
         Else the forward checks for dynamo at each call (one dict lookup), and
         takes the mark at the first call that finds it.
         """
-        self._model_forward_disabled = True
-        if "torch._dynamo" in sys.modules:
-            model.forward = torch.compiler.disable(model.forward)
-            return
-        original = model.forward
+        entry = SessionForward(model)
+        self._session_forwards.append(entry)
+        original = entry.original
         modules = sys.modules
         marked: list[Callable[..., Any] | None] = [None]
 
@@ -2901,7 +3007,7 @@ class CrucibleNative:
                 disabled = marked[0] = torch.compiler.disable(original)
             return disabled(*args, **kwargs)
 
-        model.forward = forward
+        entry.install(torch.compiler.disable(forward) if "torch._dynamo" in modules else forward)
 
     def enable_region_replay(self, model: "nn.Module", follow: ReplayFollow = ReplayFollow()) -> None:
         """Opt model in to replays, which can return a wrong tensor with no error if the forward reads unwatched state.
@@ -3005,6 +3111,8 @@ class CrucibleNative:
         The end of the session gives model its forward back and drops the
         plan.
 
+        A copy of model runs its own forward eagerly (SessionForward).
+
         A few facts have no check, such as the gradient of a parameter that
         the forward reads, or a call of print.  The head of
         replay_module.cpp lists them under "What a replay does not see".
@@ -3022,16 +3130,19 @@ class CrucibleNative:
         replay = module.replay
         is_plain_call = module.is_plain_call
         handle_status_error = module.HandleStatusError
-        prior = model.__dict__.get("forward")
-        original = model.forward
-        outcomes = self.replay_outcomes
-        prepares = self.prepare_outcomes
-        refusals = self.replay_refusals
-        done = ReplayOutcome.DONE
         # The pins of the plan, or None with no plan.  The tests read them as
         # the oracle of the watch (ReplayPins.refusal).
         planned: list[ReplayPins | None] = [None]
         self._replay_planned = planned
+        # A second call for one model starts its replay again.
+        for old in [old for old in self._session_forwards if old.planned is not None and old.model is model]:
+            self._drop_session_forward(old)
+        entry = SessionForward(model, planned)
+        original = entry.original
+        outcomes = self.replay_outcomes
+        prepares = self.prepare_outcomes
+        refusals = self.replay_refusals
+        done = ReplayOutcome.DONE
         self.replay_refusal = None
         # The calls since the build of the plan, which the schedule of the
         # follow reads, and the divergent follows in a row.
@@ -3309,24 +3420,22 @@ class CrucibleNative:
                 return follow_call(True, *args)
             return run_after_refusal(REPLAY_OUTCOMES[result], *args)
 
-        model.forward = forward
-        self._replay_model = model
-        self._replay_prior_forward = prior
+        entry.install(forward)
+        self._session_forwards.append(entry)
 
-    def _restore_replay_forward(self) -> None:
-        """Give the model of enable_region_replay its forward back, and drop the plan of its replay."""
-        model = self._replay_model
-        if model is None:
-            return
-        self._replay_model = None
-        self._replay_planned[0] = None
-        if self._dispatch is not None and self._handle != 0:
-            self._dispatch.replay_drop(self._handle)
-        if self._replay_prior_forward is None:
-            model.__dict__.pop("forward", None)
-        else:
-            model.forward = self._replay_prior_forward
-        self._replay_prior_forward = None
+    def _drop_session_forward(self, entry: SessionForward) -> None:
+        """Give the model of entry its forward back, and drop the plan of the session when entry has one."""
+        self._session_forwards.remove(entry)
+        entry.remove()
+        if entry.planned is not None and entry.planned[0] is not None:
+            entry.planned[0] = None
+            if self._dispatch is not None and self._handle != 0:
+                self._dispatch.replay_drop(self._handle)
+
+    def _restore_forwards(self) -> None:
+        """Give each model of the session its forward back, the last wrap first, so each wrap finds its own entry."""
+        for entry in reversed(self._session_forwards.copy()):
+            self._drop_session_forward(entry)
 
     def replay_counts(self) -> dict[str, int]:
         """The counts of the replay: watched_writes, and stale_calls that a write sent eagerly, from the replay module,
@@ -3339,17 +3448,6 @@ class CrucibleNative:
         """The verdict of the Python pins of the plan (ReplayPins.refusal), the oracle of the watch, or None with no plan."""
         pins = self._replay_planned[0]
         return None if pins is None else pins.refusal()
-
-    def _restore_model_forward(self) -> None:
-        """Take the compile mark off the attached model's forward."""
-        if not self._model_forward_disabled:
-            return
-        self._model_forward_disabled = False
-        model = self._model
-        if model is not None:
-            # The mark is an instance attribute shadowing the bound method, so
-            # deleting it uncovers the class's own forward.
-            model.__dict__.pop("forward", None)
 
     def _warn_if_optimizer_phase_is_invisible(
             self, optimizer: "optim.Optimizer | None") -> None:

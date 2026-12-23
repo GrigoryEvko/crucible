@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""The forward that a session puts on a model belongs to that model alone.
+
+A session puts a forward of its own on the attached model and on each model of
+enable_region_replay (SessionForward of crucible_native.py).  A copy of a model
+takes over the __dict__ of the original, so the copy must not run that forward.
+Each case compares each result with a twin that no session knows.
+
+    copies     a deepcopy with other weights, before a plan and with one, the
+               copy of a copy, a copy of an attached model, a copy of a model
+               whose forward the program replaced or whose class copies itself,
+               and a shallow copy with another number
+    saved      pickle and torch.save write a wrapped model, and the loaded
+               model runs its own forward
+    restored   the end of the session gives each model the forward that it had
+"""
+
+from __future__ import annotations
+
+import copy
+import copyreg
+import functools
+import io
+import pickle
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch import nn
+from torch.nn import functional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import CrucibleNative, attach
+
+WIDTH = 8
+CALLS = 120
+WARM_CALLS = 24
+INPUTS = [torch.randn(4, WIDTH, generator=torch.Generator().manual_seed(100 + call)) for call in range(CALLS)]
+
+
+class Net(nn.Module):
+    """Two linear layers with a relu between them."""
+
+    def __init__(self, seed: int) -> None:
+        """Make the layers from the seed."""
+        super().__init__()
+        torch.manual_seed(seed)
+        self.first = nn.Linear(WIDTH, WIDTH)
+        self.last = nn.Linear(WIDTH, WIDTH)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layers."""
+        return self.last(functional.relu(self.first(source)))
+
+
+class ScaledNet(Net):
+    """A net with a number of its own, which a shallow copy can change alone."""
+
+    def __init__(self, seed: int) -> None:
+        """Make the layers from the seed, and a scale of one."""
+        super().__init__(seed)
+        self.scale = 1.0
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layers, and scale the result."""
+        return super().forward(source) * self.scale
+
+
+class SelfCopyingNet(Net):
+    """A net whose class copies the __dict__ itself, so no copy of it asks copyreg."""
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> SelfCopyingNet:
+        """Copy each entry of the __dict__."""
+        copied = type(self).__new__(type(self))
+        memo[id(self)] = copied
+        copied.__dict__.update({name: copy.deepcopy(value, memo) for name, value in vars(self).items()})
+        return copied
+
+
+class OuterNet(nn.Module):
+    """A net that holds another net."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        """Keep the inner net, and make one layer."""
+        super().__init__()
+        torch.manual_seed(5)
+        self.inner = inner
+        self.layer = nn.Linear(WIDTH, WIDTH)
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the inner net, and then the layer."""
+        return self.layer(self.inner(source))
+
+
+def is_right(ctx: CrucibleNative, result: torch.Tensor, twin: nn.Module, source: torch.Tensor) -> bool:
+    """True when result has the bits of the forward of the twin, which runs with no record."""
+    with ctx.unrecorded():
+        return torch.equal(result, twin(source))
+
+
+def halve(model: nn.Module) -> None:
+    """Make each weight of the model half of its value."""
+    with torch.no_grad():
+        for weight in model.parameters():
+            weight.mul_(0.5)
+
+
+def judge_copy(calls: int, copies: int = 1, is_attached: bool = False, is_patched: bool = False,
+               make: Callable[[int], Net] = Net) -> list[str]:
+    """Copy a model of a session after some calls, give the copy other weights, and compare the two models.
+
+    copies is the length of the chain of the copies.  An attached model holds
+    the compile mark, and with no call it has no replay.  A patched model has a
+    forward of the program before the session.
+    """
+    model, twin, copied_twin = make(1), make(1), make(1)
+    halve(copied_twin)
+    if is_patched:
+        for net in (model, twin, copied_twin):
+            net.forward = functools.partial(run_doubled, net)
+    problems = []
+    with attach(model) if is_attached else CrucibleNative() as ctx, torch.no_grad():
+        if not is_attached or calls:
+            ctx.enable_region_replay(model)
+        for call in range(calls):
+            model(INPUTS[call])
+            ctx.flush()
+        copied = model
+        for _ in range(copies):
+            copied = copy.deepcopy(copied)
+        halve(copied)
+        for source in INPUTS[-3:]:
+            if not is_right(ctx, copied(source), copied_twin, source):
+                problems.append("the copy gives a wrong result")
+            if not is_right(ctx, model(source), twin, source):
+                problems.append("the original gives a wrong result")
+    if not torch.equal(copied(INPUTS[0]), copied_twin(INPUTS[0])):
+        problems.append("the copy gives a wrong result after the session")
+    return problems
+
+
+def judge_shallow(is_attached: bool) -> list[str]:
+    """Take a shallow copy of a model that has a plan or the compile mark, and change a number of the copy alone."""
+    model, twin = ScaledNet(1), ScaledNet(1)
+    twin.scale = 3.0
+    with attach(model) if is_attached else CrucibleNative() as ctx, torch.no_grad():
+        if not is_attached:
+            ctx.enable_region_replay(model)
+        for call in range(WARM_CALLS):
+            model(INPUTS[call])
+            ctx.flush()
+        copied = copy.copy(model)
+        copied.scale = 3.0
+        problems = [] if is_right(ctx, copied(INPUTS[0]), twin, INPUTS[0]) else ["the copy gives a wrong result"]
+    if not torch.equal(copied(INPUTS[0]), twin(INPUTS[0])):
+        problems.append("the copy gives a wrong result after the session")
+    return problems
+
+
+def judge_outer_copy() -> list[str]:
+    """Copy a model that holds a wrapped model, and give the copy other weights."""
+    outer, twin = OuterNet(Net(1)), OuterNet(Net(1))
+    halve(twin)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(outer.inner)
+        copied = copy.deepcopy(outer)
+        halve(copied)
+        return [] if is_right(ctx, copied(INPUTS[0]), twin, INPUTS[0]) else ["the copy gives a wrong result"]
+
+
+def judge_reducer() -> list[str]:
+    """A function that the program gave copyreg for the class of a model runs in a session, and stays after it."""
+    calls = []
+
+    def reduce_by_program(model: Net) -> Any:
+        """Note the call, and give the parts of the object."""
+        calls.append(model)
+        return model.__reduce_ex__(4)
+
+    copyreg.pickle(Net, reduce_by_program)
+    try:
+        problems = judge_copy(0)
+        if not calls:
+            problems.append("the function of the program did not run")
+        if copyreg.dispatch_table.get(Net) is not reduce_by_program:
+            problems.append("the session did not give back the function of the program")
+    finally:
+        del copyreg.dispatch_table[Net]
+    if judge_copy(0) or Net in copyreg.dispatch_table:
+        problems.append("the session left a function in copyreg")
+    return problems
+
+
+def run_doubled(model: Net, source: torch.Tensor) -> torch.Tensor:
+    """Two times the forward of the class of the model: a forward that a program puts on one model."""
+    return Net.forward(model, source) * 2.0
+
+
+def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[io.BytesIO], nn.Module],
+                is_patched: bool = False) -> list[str]:
+    """Write a wrapped model that has a plan, load it, give it other weights, and compare it."""
+    model, twin = Net(1), Net(1)
+    halve(twin)
+    if is_patched:
+        for net in (model, twin):
+            net.forward = functools.partial(run_doubled, net)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(WARM_CALLS):
+            model(INPUTS[call])
+            ctx.flush()
+        data = io.BytesIO()
+        write(model, data)
+        data.seek(0)
+        loaded = read(data)
+        halve(loaded)
+        return [] if is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]) else ["the loaded model gives a wrong result"]
+
+
+def judge_restored() -> list[str]:
+    """Return a line for each model that does not get back the forward that it had before the session."""
+    patched = Net(1)
+    patched.forward = functools.partial(run_doubled, patched)
+    before = patched.forward
+    plain, attached = Net(2), Net(3)
+    names = {name: set(vars(model)) for name, model in (("plain", plain), ("attached", attached), ("patched", patched))}
+    with attach(attached) as ctx, torch.no_grad():
+        for model in (plain, attached, patched, plain):
+            ctx.enable_region_replay(model)
+    with attach(patched):
+        pass
+    problems = [] if patched.__dict__.get("forward") is before else ["the patched model lost its forward"]
+    for name, model in (("plain", plain), ("attached", attached), ("patched", patched)):
+        if set(vars(model)) != names[name]:
+            problems.append(f"the {name} model holds {sorted(set(vars(model)) ^ names[name])}")
+    return problems
+
+
+def write_pickle(model: nn.Module, data: io.BytesIO) -> None:
+    """Write the model with pickle."""
+    pickle.dump(model, data)
+
+
+CASES: dict[str, Callable[[], list[str]]] = {
+    "copy before a plan": lambda: judge_copy(0),
+    "copy with a plan": lambda: judge_copy(WARM_CALLS),
+    "copy of a copy": lambda: judge_copy(WARM_CALLS, copies=2),
+    "copy of an attached model": lambda: judge_copy(0, is_attached=True),
+    "copy of an attached model with a plan": lambda: judge_copy(WARM_CALLS, is_attached=True),
+    "copy of a patched model": lambda: judge_copy(WARM_CALLS, is_patched=True),
+    "copy of an attached patched model": lambda: judge_copy(0, is_attached=True, is_patched=True),
+    "copy of a model that copies itself": lambda: judge_copy(WARM_CALLS, make=SelfCopyingNet),
+    "copy of a model around a wrapped model": judge_outer_copy,
+    "shallow copy with a plan": lambda: judge_shallow(is_attached=False),
+    "shallow copy of an attached model": lambda: judge_shallow(is_attached=True),
+    "function of the program in copyreg": judge_reducer,
+    "pickle": lambda: judge_saved(write_pickle, pickle.load),
+    "pickle of a patched model": lambda: judge_saved(write_pickle, pickle.load, is_patched=True),
+    "torch.save": lambda: judge_saved(torch.save, functools.partial(torch.load, weights_only=False)),
+    "restored forwards": judge_restored,
+}
+
+
+def main(names: list[str]) -> int:
+    """Run the named cases, or each case, and return 0 when no case has a problem."""
+    torch.set_num_threads(1)
+    has_problem = False
+    chosen = {name: judge for name, judge in CASES.items() if not names or name in names}
+    for name, judge in chosen.items():
+        try:
+            problems = judge()
+        except (RuntimeError, pickle.PicklingError, AttributeError) as error:
+            problems = [f"raises {type(error).__name__}: {error}"]
+        for problem in dict.fromkeys(problems):
+            has_problem = True
+            print(f"  FAIL: {name}: {problem}", flush=True)
+    if not has_problem:
+        print(f"test_wrapped_models: each of the {len(chosen)} cases passed", flush=True)
+    return int(has_problem)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
