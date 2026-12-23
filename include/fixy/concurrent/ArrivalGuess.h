@@ -43,11 +43,12 @@
 //   - The side starts with a poll phase of kFirstPhase messages.  Each step of a poll waits
 //     for a chain of kPollDistance multiplies, so the count of the steps gives the arrival.
 //   - A trial of the looks follows, for one block of messages.  It starts around the mean
-//     arrival, with a distance that covers the spread of the arrivals.  It must win by a part
-//     of that spread.  When it loses, the next poll phase is twice as long, up to
-//     kLongestPhase messages.
-//   - While the looks win, the side weighs each block of them.  After some blocks it measures
-//     the polls again in a short phase, and it then goes on with the looks where it was.
+//     arrival, with a distance that covers the spread of the arrivals.
+//   - The side weighs each block of looks.  They must win by a part of the spread, because
+//     the two means scatter with it.  When they lose, the next poll phase is twice as long,
+//     up to kLongestPhase messages.
+//   - After some blocks that the looks won, the side measures the polls again in a short
+//     phase, and it then goes on with the looks where it was.
 //   A message that already waits at the first poll, as the first question often does, came at
 //   an unknown time, so it counts for no arrival.  When each message of a phase waited, the
 //   side has nothing to weigh, and it looks at once.
@@ -197,10 +198,8 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     Found found_ = Found::nothing;
     bool is_falling_ = false;
     bool is_polling_ = true;
-    // True in a short poll phase that measures again, and in the first block after a phase
-    // that the looks lost.
+    // True in a short poll phase that measures again.
     bool is_measuring_again_ = false;
-    bool is_trial_ = false;
 
     [[nodiscard]] static constexpr std::int64_t larger_(std::int64_t left, std::int64_t right) noexcept {
         return left < right ? right : left;
@@ -241,9 +240,10 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
         left_ = kBlock;
         looked_ = 0;
         is_polling_ = false;
-        is_trial_ = !is_measuring_again_;
-        is_measuring_again_ = false;
-        if (!is_trial_) return;
+        if (is_measuring_again_) {
+            is_measuring_again_ = false;
+            return;
+        }
         distance_ = smaller_(larger_(polled_.spread() / 2, kFirstDistance), kMostDistance);
         start_ = polled_.mean() - distance_ * kLooks / 2;
         ahead_ = looks_in_(kLeastLine);
@@ -253,11 +253,9 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     // arrival of the polls has nothing to compare, so it goes on with the looks.
     [[gnu::cold, gnu::noinline]] constexpr void weigh_() noexcept {
         std::int64_t const gain = polled_.is_empty() ? kMostAhead * distance_ : polled_.mean() - looked_ / kBlock;
-        std::int64_t const least_gain = is_trial_ ? polled_.spread() / 8 : 0;
-        is_trial_ = false;
         looked_ = 0;
         left_ = kBlock;
-        if (gain < least_gain) {
+        if (gain < polled_.spread() / 8) {
             most_blocks_ = kFirstBlocks;
             polled_ = PolledArrivals{};
             begin_polls_(phase_ < kLongestPhase ? 2 * phase_ : kLongestPhase);
