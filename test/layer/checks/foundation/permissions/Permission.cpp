@@ -524,13 +524,17 @@ static_assert(PermissionCombineArgs<detail::seplog_test_tag, Permission<detail::
                                     Permission<detail::seplog_test_right>>);
 static_assert(!PermissionCombineArgs<detail::seplog_test_tag, Permission<detail::seplog_test_left>>,
               "a combine takes exactly two permissions");
-static_assert(PermissionSplitNArgs<std::tuple<detail::seplog_test_left>, Permission<detail::seplog_test_tag>>);
-static_assert(PermissionSplitNArgs<std::tuple<detail::seplog_test_left>, seplog_bg_drain_ctx const&,
+using ::foundation::reflect::Pack;
+static_assert(PermissionSplitNArgs<Pack<detail::seplog_test_left>, Permission<detail::seplog_test_tag>>);
+static_assert(PermissionSplitNArgs<Pack<detail::seplog_test_left>, seplog_bg_drain_ctx const&,
                                    Permission<detail::seplog_test_tag>>);
-static_assert(!PermissionSplitNArgs<std::tuple<detail::seplog_io_tag>, seplog_hot_fg_ctx const&,
-                                    Permission<detail::seplog_test_tag>>,
-              "the context must admit every child");
-static_assert(!PermissionSplitNArgs<std::tuple<detail::seplog_test_left>, seplog_bg_drain_ctx const&>,
+static_assert(
+    !PermissionSplitNArgs<Pack<detail::seplog_io_tag>, seplog_hot_fg_ctx const&, Permission<detail::seplog_test_tag>>,
+    "the context must admit every child");
+static_assert(!PermissionSplitNArgs<split_into<detail::seplog_test_left>, seplog_bg_drain_ctx const&,
+                                    Permission<detail::seplog_test_tag, detail::seplog_roster::brand_a>>,
+              "the children of a split with a context are a Pack, and no other list");
+static_assert(!PermissionSplitNArgs<Pack<detail::seplog_test_left>, seplog_bg_drain_ctx const&>,
               "a split needs its parent permission");
 static_assert(PermissionCombineNArgs<detail::seplog_test_tag, Permission<detail::seplog_test_left>,
                                      Permission<detail::seplog_test_right>>);
@@ -546,7 +550,7 @@ static_assert(!PermissionShareArgs<Permission<detail::seplog_test_tag>, Permissi
               "a share converts exactly one token");
 static_assert(std::is_same_v<detail::perm_tags_t<seplog_bg_drain_ctx const&, Permission<detail::seplog_test_left>,
                                                  Permission<detail::seplog_test_right>>,
-                             std::tuple<detail::seplog_test_left, detail::seplog_test_right>>);
+                             Pack<detail::seplog_test_left, detail::seplog_test_right>>);
 
 // The brand agreement a combine demands: two children of one brand
 // agree, a context in front does not disturb the count, and children

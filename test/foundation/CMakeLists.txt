@@ -2007,7 +2007,7 @@ foundation_neg_compile_test(neg_permission_combine_ctx_refuses_row
 # The n-ary mints consume their tokens, so an lvalue token would stay
 # live beside what the mint returns.  The shape check refuses it.
 foundation_neg_compile_test(neg_permission_split_n_lvalue_token
-  "satisfaction of .PermissionSplitNArgs<std::tuple<[A-Za-z_]+ \\.\\.\\.>, Args \\.\\.\\.>."
+  "satisfaction of .PermissionSplitNArgs<(foundation::reflect::)?Pack<[A-Za-z_]+ \\.\\.\\.>, Args \\.\\.\\.>."
   "permission_mint_args_shaped\\(.*\\)\\(MaxCtx, NPerms, \\{\\^\\^ Args \\.\\.\\.\\}\\) \\[with MaxCtx = 1. NPerms = 1. Args = \\{foundation::permissions::Permission<<unnamed>::Whole, [^}]*>&\\}\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_permission_combine_n_lvalue_token
   "satisfaction of .PermissionCombineNArgs<Parent, Args \\.\\.\\.>."

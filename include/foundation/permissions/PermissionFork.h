@@ -61,17 +61,15 @@
 #include <foundation/diag/RowHash.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
+#include <foundation/reflect/ConstevalList.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
 #include <new>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace foundation::permissions {
 
@@ -162,9 +160,7 @@ concept PermissionForkBody =
 // throwing.  A pack of bodies whose length is not the length of the
 // children takes nothing.  The test is a function that is not a template,
 // so no translation unit can specialize it to start a body that cannot
-// take its child.  Its lists are std::vector copies.  A ReflectionList here
-// costs each includer about 17 M instructions, and a caller gives
-// reflections that are no constants.
+// take its child.
 [[nodiscard]] consteval bool each_body_takes_its_child(std::meta::info ctx, std::meta::info brand,
                                                        std::meta::info children_tuple,
                                                        std::meta::info callables_tuple) {
@@ -175,8 +171,10 @@ concept PermissionForkBody =
                          && std::meta::template_of(children_type) == (^^std::tuple)
                          && std::meta::template_of(callables_type) == (^^std::tuple);
     if (!are_tuples) return false;
-    const std::vector<std::meta::info> children = std::meta::template_arguments_of(children_type);
-    const std::vector<std::meta::info> callables = std::meta::template_arguments_of(callables_type);
+    const ::foundation::reflect::ConstevalList<std::meta::info> children =
+        ::foundation::reflect::read_template_arguments(children_type);
+    const ::foundation::reflect::ConstevalList<std::meta::info> callables =
+        ::foundation::reflect::read_template_arguments(callables_type);
     if (children.size() != callables.size()) return false;
     for (std::size_t index = 0; index < children.size(); ++index) {
         if (!std::meta::extract<bool>(
@@ -187,41 +185,21 @@ concept PermissionForkBody =
     return true;
 }
 
-// A static_assert message assembled at compile time, so one check can
-// name the arm it fires for.  The buffer is sized for the longest
-// message below; the text past the terminator is never read.
-class fork_diagnostic {
-public:
-    consteval fork_diagnostic(bool spawn, std::string_view rest) noexcept {
-        append(spawn ? "mint_permission_fork" : "mint_permission_fork_inline");
-        append(rest);
-    }
-    [[nodiscard]] consteval std::size_t size() const noexcept { return length; }
-    [[nodiscard]] consteval char const* data() const noexcept { return text.data(); }
-
-private:
-    consteval void append(std::string_view part) noexcept {
-        for (char c : part) {
-            if (length < text.size()) text[length++] = c;
-        }
-    }
-
-    std::array<char, 256> text{};
-    std::size_t length = 0;
-};
-
 // The check that each arm makes after its constraint.  The constraint of
 // each mint refuses a count mismatch and a body that cannot take its child
 // first.  The split that a fork delegates to asserts the pairwise-distinct
 // check again, and asserting it here makes the diagnostic name the arm.
 template <bool Spawn, typename... Children>
 consteval void permission_fork_check_() noexcept {
-    static_assert(tags_are_distinct({^^Children...}),
-                  fork_diagnostic(Spawn, Spawn ? ": the tags of the child regions must be distinct.  Two threads "
-                                                 "that each hold a Permission<A> alias region A, and their "
-                                                 "writes race."
-                                               : ": the tags of the child regions must be distinct.  Two bodies "
-                                                 "that each hold a Permission<A> alias region A."));
+    if constexpr (Spawn) {
+        static_assert(tags_are_distinct({^^Children...}),
+                      "mint_permission_fork: the tags of the child regions must be distinct.  Two threads that each "
+                      "hold a Permission<A> alias region A, and their writes race.");
+    } else {
+        static_assert(tags_are_distinct({^^Children...}),
+                      "mint_permission_fork_inline: the tags of the child regions must be distinct.  Two bodies "
+                      "that each hold a Permission<A> alias region A.");
+    }
 }
 
 // The type that a body of a borrow gives, void included (the value of a
@@ -418,7 +396,7 @@ mint_permission_fork_inline(Ctx const& ctx, Permission<Parent, Brand>&& parent, 
                                  detail::fork_pack_<std::decay_t<Callables>...>>;
     detail::permission_fork_check_<false, Children...>();
     auto children = mint_permission_split_n<Children...>(ctx, std::move(parent));
-    auto bodies = std::tuple<std::decay_t<Callables>...>{std::forward<Callables>(callables)...};
+    ::foundation::core::Record<std::decay_t<Callables>...> bodies{std::forward<Callables>(callables)...};
     if constexpr (std::same_as<Result, Permission<Parent, Brand>>) {
         auto& [... child] = children;
         auto& [... body] = bodies;

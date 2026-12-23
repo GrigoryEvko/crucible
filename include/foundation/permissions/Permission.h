@@ -70,9 +70,11 @@
 #include <foundation/os/ClaimRegistry.h>
 #include <foundation/permissions/FederationDoor.h>
 #include <foundation/permissions/Fwd.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/Refusal.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <concepts>
 #include <cstddef>
@@ -80,10 +82,8 @@
 #include <initializer_list>
 #include <meta>
 #include <new>
-#include <tuple>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace foundation::permissions {
 
@@ -124,12 +124,12 @@ struct NetworkBufferTag {};
 
 namespace detail {
 
-// True when no two of the tags are one type, read through their aliases.
-// Complexity: quadratic in the number of tags.
-[[nodiscard]] consteval bool tags_are_distinct_(std::vector<std::meta::info> const& tags) {
-    for (std::size_t first = 0; first < tags.size(); ++first) {
-        for (std::size_t second = first + 1; second < tags.size(); ++second) {
-            if (std::meta::dealias(tags[first]) == std::meta::dealias(tags[second])) return false;
+// True when no two of the tags from first up to last are one type, read
+// through their aliases.  Complexity: quadratic in the number of tags.
+[[nodiscard]] consteval bool tags_are_distinct_(std::meta::info const* first, std::meta::info const* last) {
+    for (; first != last; ++first) {
+        for (std::meta::info const* other = first + 1; other != last; ++other) {
+            if (std::meta::dealias(*first) == std::meta::dealias(*other)) return false;
         }
     }
     return true;
@@ -138,7 +138,7 @@ namespace detail {
 }  // namespace detail
 
 [[nodiscard]] consteval bool tags_are_distinct(std::initializer_list<std::meta::info> tags) {
-    return detail::tags_are_distinct_(std::vector<std::meta::info>(tags));
+    return detail::tags_are_distinct_(tags.begin(), tags.end());
 }
 
 // The same test over a pack, for a requires-clause.
@@ -677,14 +677,14 @@ using perm_brand_t = typename std::remove_cvref_t<A>::brand_type;
 template <std::size_t MaxCtx, std::size_t NPerms, typename... Args>
 concept MintArgs = permission_mint_args_shaped(MaxCtx, NPerms, {^^Args...});
 
-// The permission tags of Args past the leading contexts, as a tuple of
-// tags, and the row check every ctx-bound mint shares: each named tag
-// is admitted by the one context.
+// The permission tags of Args past the leading contexts, as a Pack of tags,
+// and the row check every ctx-bound mint shares: each named tag is admitted
+// by the one context.
 // Only the decltype of perm_tags_t names perm_tags_, so no call instantiates
 // its body.  The body keeps its definition in this header.
 template <typename... Args, std::size_t... Is>
 consteval auto perm_tags_(std::index_sequence<Is...>) noexcept
-    -> std::tuple<perm_tag_t<Args...[Is + leading_ctx_count({^^Args...})]>...> {
+    -> ::foundation::reflect::Pack<perm_tag_t<Args...[Is + leading_ctx_count({^^Args...})]>...> {
     return {};
 }
 
@@ -758,13 +758,14 @@ using first_perm_brand_t = perm_brand_t<Args...[leading_ctx_count({^^Args...})]>
 template <typename CtxT, typename... Tags>
 concept CtxAdmitsEach = (CtxAdmitsPermission<Tags, std::remove_cvref_t<CtxT>> && ...);
 
-// True when the tag tuple is a std::tuple and the context admits the row
-// of each of its tags.
-[[nodiscard]] consteval bool ctx_admits_each_tag_of(std::meta::info ctx, std::meta::info tag_tuple) {
-    const std::meta::info tuple = std::meta::dealias(tag_tuple);
-    if (!std::meta::has_template_arguments(tuple) || std::meta::template_of(tuple) != ^^std::tuple) return false;
+// True when the tag pack is a Pack and the context admits the row of each of
+// its tags.
+[[nodiscard]] consteval bool ctx_admits_each_tag_of(std::meta::info ctx, std::meta::info tag_pack) {
+    const std::meta::info pack = std::meta::dealias(tag_pack);
+    if (!std::meta::has_template_arguments(pack) || std::meta::template_of(pack) != ^^::foundation::reflect::Pack)
+        return false;
     const std::meta::info bare_ctx = std::meta::remove_cvref(ctx);
-    for (const std::meta::info tag : std::meta::template_arguments_of(tuple)) {
+    for (const std::meta::info tag : ::foundation::reflect::read_template_arguments(pack)) {
         if (!std::meta::extract<bool>(std::meta::substitute(^^CtxAdmitsPermission, {tag, bare_ctx}))) return false;
     }
     return true;
@@ -814,11 +815,11 @@ concept PermissionCombineArgs =
     && (detail::leading_ctx_count({^^Args...}) == 0
         || detail::CtxAdmitsEach<Args...[0], In, detail::perm_tag_t<Args...[1]>, detail::perm_tag_t<Args...[2]>>);
 
-template <typename ChildrenTuple, typename... Args>
+template <typename ChildPack, typename... Args>
 concept PermissionSplitNArgs = detail::MintArgs<1, 1, Args...>
                             && (detail::leading_ctx_count({^^Args...}) == 0
                                 || (detail::CtxAdmitsEach<Args...[0], detail::perm_tag_t<Args...[1]>>
-                                    && detail::ctx_admits_each_tag_of(^^Args...[0], ^^ChildrenTuple)));
+                                    && detail::ctx_admits_each_tag_of(^^Args...[0], ^^ChildPack)));
 
 template <typename Parent, typename... Args>
 concept PermissionCombineNArgs = detail::MintArgs<1, 0, Args...>
@@ -941,7 +942,7 @@ template <typename In, typename... Args>
         mint_permission_combine(Args&&...) noexcept;
 
 template <typename... Children, typename... Args>
-    requires PermissionSplitNArgs<std::tuple<Children...>, Args...>
+    requires PermissionSplitNArgs<::foundation::reflect::Pack<Children...>, Args...>
 [[= ::foundation::linear::detach_door{}]] [[nodiscard]] constexpr ::foundation::core::Record<
     Permission<Children, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>...>
     mint_permission_split_n(Args&&...) noexcept;
@@ -1024,7 +1025,7 @@ private:
     mint_permission_combine(Args&&...) noexcept;
 
     template <typename... Children, typename... Args>
-        requires PermissionSplitNArgs<std::tuple<Children...>, Args...>
+        requires PermissionSplitNArgs<::foundation::reflect::Pack<Children...>, Args...>
     friend constexpr ::foundation::core::Record<
         Permission<Children, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>...>
     mint_permission_split_n(Args&&...) noexcept;
@@ -1505,7 +1506,7 @@ template <typename In, typename... Args>
 }
 
 template <typename... Children, typename... Args>
-    requires PermissionSplitNArgs<std::tuple<Children...>, Args...>
+    requires PermissionSplitNArgs<::foundation::reflect::Pack<Children...>, Args...>
 [[nodiscard]] constexpr ::foundation::core::Record<Permission<
     Children, detail::perm_brand_t<Args...[sizeof...(Args) - 1]>>...> mint_permission_split_n(Args&&...) noexcept {
     using In = detail::perm_tag_t<Args...[sizeof...(Args) - 1]>;
@@ -1556,17 +1557,18 @@ struct combine_n_manifest {
     bool distinct = false;
 };
 
-// The facts about a combine of the tags of the tag tuple into the parent.
+// The facts about a combine of the tags of the tag pack into the parent.
 // A combine with a context reads no row, because its fit concept proves
 // the row of each tag.  Complexity: quadratic in the number of children,
 // for the distinct test.
-[[nodiscard]] consteval combine_n_manifest combine_n_facts(std::meta::info parent, std::meta::info tag_tuple,
+[[nodiscard]] consteval combine_n_manifest combine_n_facts(std::meta::info parent, std::meta::info tag_pack,
                                                            bool reads_rows) {
-    const std::vector<std::meta::info> children = std::meta::template_arguments_of(std::meta::dealias(tag_tuple));
-    std::vector<std::meta::info> manifest_arguments{parent};
-    manifest_arguments.insert(manifest_arguments.end(), children.begin(), children.end());
-    const std::meta::info* const first = manifest_arguments.data();
-    const std::meta::info* const last = reads_rows ? first + manifest_arguments.size() : first;
+    // The parent, and then each child.
+    ::foundation::reflect::ConstevalList<std::meta::info> manifest_arguments;
+    manifest_arguments.push(parent);
+    manifest_arguments.append(::foundation::reflect::read_template_arguments(std::meta::dealias(tag_pack)));
+    const std::meta::info* const first = manifest_arguments.begin();
+    const std::meta::info* const last = reads_rows ? manifest_arguments.end() : first;
     const rows_facts rows = rows_facts_of(first, last);
     // A row that is no Row stops the build here, at the first tag of the
     // conjunction of permission_row_empty that reads it.
@@ -1579,7 +1581,7 @@ struct combine_n_manifest {
         .rows_declared = rows.declared,
         .rows_empty = rows.empty,
         .is_split = std::meta::extract<bool>(std::meta::substitute(^^SplitsInto, manifest_arguments)),
-        .distinct = tags_are_distinct_(children),
+        .distinct = tags_are_distinct_(first + 1, manifest_arguments.end()),
     };
 }
 

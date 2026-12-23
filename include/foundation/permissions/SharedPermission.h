@@ -86,6 +86,7 @@
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Fwd.h>
 #include <foundation/permissions/Permission.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
@@ -839,21 +840,19 @@ namespace detail {
     // a linear body reads the same shape.  SharedReadBody tests the call of
     // the body with a share of the pool.  The test is a function that is not
     // a template, so no translation unit can specialize it to lend from a
-    // class that is no pool.  Its lists are std::vector copies.  A
-    // ReflectionList here costs each includer about 16 M instructions, and
-    // std::meta::substitute takes no ReflectionList.
+    // class that is no pool.
     [[nodiscard]] consteval bool with_shared_read_shaped(std::initializer_list<std::meta::info> arguments) {
-        const std::vector<std::meta::info> args(arguments);
-        const std::size_t n_ctx = leading_ctx_count(arguments);
-        if (n_ctx != 1 || args.size() != n_ctx + 2) return false;
-        const std::meta::info pool = std::meta::dealias(std::meta::remove_cvref(args[n_ctx]));
+        if (leading_ctx_count(arguments) != 1 || arguments.size() != 3) return false;
+        const std::meta::info context_argument = arguments.begin()[0];
+        const std::meta::info pool_argument = arguments.begin()[1];
+        const std::meta::info pool = std::meta::dealias(std::meta::remove_cvref(pool_argument));
         if (!std::meta::has_template_arguments(pool) || std::meta::template_of(pool) != ^^SharedPermissionPool) {
             return false;
         }
-        if (!std::meta::is_lvalue_reference_type(args[n_ctx])) return false;
-        const std::vector<std::meta::info> pool_arguments = std::meta::template_arguments_of(pool);
+        if (!std::meta::is_lvalue_reference_type(pool_argument)) return false;
         return std::meta::extract<bool>(
-            std::meta::substitute(^^PoolCtx, {pool_arguments[0], std::meta::remove_cvref(args[0])}));
+            std::meta::substitute(^^PoolCtx, {::foundation::reflect::template_argument_at(pool, 0),
+                                              std::meta::remove_cvref(context_argument)}));
     }
 
     template <typename... Args>
@@ -896,10 +895,9 @@ namespace detail {
         using Pool = shared_read_pool_t<Args...>;
         using Body = shared_read_body_t<Args...>;
         using Result = shared_read_result_t<Args...>;
-        auto forwarded = std::forward_as_tuple(std::forward<Args>(args)...);
-        Pool& pool = std::get<sizeof...(Args) - 2>(forwarded);
-        Body&& body = std::get<sizeof...(Args) - 1>(std::move(forwarded));
-        CRUCIBLE_LET_ELSE(lent, pool.lend(std::get<0>(forwarded)), unlent_shared_read_<Result>());
+        Pool& pool = args...[sizeof...(Args) - 2];
+        Body&& body = std::forward<Body>(args...[sizeof...(Args) - 1]);
+        CRUCIBLE_LET_ELSE(lent, pool.lend(args...[0]), unlent_shared_read_<Result>());
         // The guard of the lent share moves to a local, which lives until the
         // return.  The body runs in this frame, so no closure captures it.
         SharedPermissionGuard<typename Pool::tag_type, typename Pool::brand_type> const guard = std::move(lent);

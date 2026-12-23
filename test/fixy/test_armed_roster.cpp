@@ -218,12 +218,13 @@ struct foundation::contracts::armed_cell<::foundation::diag::is_diagnostic> {
     using refuses = witnesses<int, ::foundation::diag::EffectRowMismatch>;
 };
 
-// A context admits a tuple of permission tags when its row holds the row
-// of each tag.  HugePageTag carries the IO row.
-static_assert(fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<w::RegionTag>)
-              && fp::detail::ctx_admits_each_tag_of(^^w::BgIoCtx, ^^std::tuple<w::RegionTag, fp::tag::HugePageTag>));
-static_assert(!fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<fp::tag::HugePageTag>)
-              && !fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^std::tuple<w::RegionTag, fp::tag::HugePageTag>));
+// A context admits a pack of permission tags when its row holds the row of
+// each tag.  HugePageTag carries the IO row.
+using ::foundation::reflect::Pack;
+static_assert(fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^Pack<w::RegionTag>)
+              && fp::detail::ctx_admits_each_tag_of(^^w::BgIoCtx, ^^Pack<w::RegionTag, fp::tag::HugePageTag>));
+static_assert(!fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^Pack<fp::tag::HugePageTag>)
+              && !fp::detail::ctx_admits_each_tag_of(^^w::BgCtx, ^^Pack<w::RegionTag, fp::tag::HugePageTag>));
 
 // The split relation holds only for the parent and the children in the
 // order that the tags state.  It does not hold for a reversed split, for a

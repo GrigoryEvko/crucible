@@ -10,6 +10,7 @@
 #include <foundation/core/Verbs.h>
 #include <foundation/diag/RowHash.h>
 #include <foundation/permissions/Permission.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Refusal.h>
 
 #include <array>
@@ -17,7 +18,6 @@
 #include <cstdint>
 #include <meta>
 #include <type_traits>
-#include <vector>
 
 namespace foundation::permissions {
 
@@ -52,8 +52,8 @@ namespace detail {
 
 // The tags of set, the reflection of a PermSet, read through the aliases
 // of the set.
-[[nodiscard]] consteval std::vector<std::meta::info> perm_set_tags_(std::meta::info set) {
-    return std::meta::template_arguments_of(std::meta::dealias(set));
+[[nodiscard]] consteval ::foundation::reflect::ConstevalList<std::meta::info> perm_set_tags_(std::meta::info set) {
+    return ::foundation::reflect::read_template_arguments(std::meta::dealias(set));
 }
 
 // True when set, the reflection of a PermSet, names tag.
@@ -87,10 +87,9 @@ namespace detail {
 // than a rebuilt one, so it cannot differ from it in any way.
 [[nodiscard]] consteval std::meta::info perm_set_insert_(std::meta::info set, std::meta::info tag) {
     if (perm_set_names_(set, tag)) return set;
-    std::vector<std::meta::info> tags{tag};
-    for (std::meta::info member : perm_set_tags_(set)) {
-        tags.push_back(member);
-    }
+    ::foundation::reflect::ConstevalList<std::meta::info> tags;
+    tags.push(tag);
+    tags.append(perm_set_tags_(set));
     return std::meta::substitute(^^PermSet, tags);
 }
 
@@ -98,9 +97,9 @@ namespace detail {
 // other does not name, in the order set lists them.  remove and difference
 // are this one filter, with other a set of one tag or a set of many.
 [[nodiscard]] consteval std::meta::info perm_set_without_(std::meta::info set, std::meta::info other) {
-    std::vector<std::meta::info> kept;
+    ::foundation::reflect::ConstevalList<std::meta::info> kept;
     for (std::meta::info tag : perm_set_tags_(set)) {
-        if (!perm_set_names_(other, tag)) kept.push_back(tag);
+        if (!perm_set_names_(other, tag)) kept.push(tag);
     }
     return std::meta::substitute(^^PermSet, kept);
 }
@@ -128,13 +127,8 @@ namespace detail {
             u8"mint_permission_split stay disjoint along the session protocol.",
             lhs);
     }
-    std::vector<std::meta::info> tags;
-    for (std::meta::info tag : perm_set_tags_(lhs)) {
-        tags.push_back(tag);
-    }
-    for (std::meta::info tag : perm_set_tags_(rhs)) {
-        tags.push_back(tag);
-    }
+    ::foundation::reflect::ConstevalList<std::meta::info> tags = perm_set_tags_(lhs);
+    tags.append(perm_set_tags_(rhs));
     return std::meta::substitute(^^PermSet, tags);
 }
 
@@ -161,7 +155,8 @@ namespace detail {
 // handful of tags, so the quadratic form costs nothing and needs no sort
 // machinery.
 [[nodiscard]] consteval bool perm_set_equal(std::meta::info lhs, std::meta::info rhs) {
-    return detail::perm_set_tags_(lhs).size() == detail::perm_set_tags_(rhs).size()
+    using ::foundation::reflect::count_template_arguments;
+    return count_template_arguments(std::meta::dealias(lhs)) == count_template_arguments(std::meta::dealias(rhs))
         && detail::perm_set_subset_(lhs, rhs) && detail::perm_set_subset_(rhs, lhs);
 }
 
