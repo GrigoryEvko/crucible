@@ -3196,6 +3196,20 @@ The `layer` rows of the rule table give the layers of the base, from F0 floor to
 
 The `allow` rows give the headers outside the source root that each layer can include. A layer also gets the `allow` rows of each lower layer. An `allow` row with `until FAMILY` names the family of the base that replaces its header. Each include of such a header is then a finding of the kind `replace-pending:HEADER`, and the ratchet refuses a new one. Each runtime std header that a base file includes has such a row on the lowest layer that includes it. A file of the language reads no row with `until`, so such an include is an error there. The rows of F0 floor are the allowance of R2. Of `<utility>`, R2 permits only the casts, `declval` and the index sequences. Other names of `<utility>` that the base uses at this time are `std::exchange`, `std::pair`, `std::in_place`, `std::to_underlying`, `std::cmp_less`, `std::in_range` and `std::swap`. Outside the files of the language, the rule `quarantine` counts each such name with a base kind (The base kinds). The audit can make the allowance shorter. Only the owner can make it longer.
 
+The floor is the set of std headers that the language itself needs. GCC refuses each feature below when the unit does not include its header. In the end state, a base file includes no other std header:
+
+| Header | The feature that needs it |
+|---|---|
+| `<meta>` | Each query of reflection. The operator `^^` and a splice need no header |
+| `<compare>` | The operator `<=>`, whose result is a type of the header |
+| `<initializer_list>` | A loop over a braced list |
+| `<new>` | Placement `new`. The name `std::align_val_t` needs no header |
+| `<contracts>` | The parameter of the violation handler. A contract needs no header |
+| `<coroutine>` | A coroutine. No base file has one |
+| `<utility>` | `std::tuple_size` and `std::tuple_element`, which a structured binding of a class reads. Also `std::move` and `std::forward`, because three warnings of GCC and the borrow check know them by name |
+
+`<cstddef>`, `<cstdint>`, `<type_traits>` and `<concepts>` are not in the floor. Their rows stay until the base has names of its own for the integers and the traits. A trait builtin of GCC cannot stand in the signature of a function template, so the base needs a class or a variable over it.
+
 When a builtin gives a function, the base uses the builtin and not a header (R3, and rule 4 of §XV "Compile time"). A new header becomes part of an allowance only if the five conditions of plan §12 hold. The plan removes each other std header from the base. After that, no layer includes `<thread>`, `<chrono>`, `<filesystem>`, `<fstream>`, `<sstream>`, `<iostream>`, `<functional>`, `<memory>`, `<ranges>`, `<algorithm>`, `<set>`, `<map>`, `<unordered_map>`, `<mutex>`, `<any>`, `<variant>`, `<expected>`, `<optional>`, `<system_error>`, `<charconv>`, `<format>`, `<regex>`, `<cmath>`, `<source_location>` or a third-party header.
 
 The plugin gives a finding for each include that does not obey a rule of this subsection or of R4. The enforce rows of the four base directories make each such finding a compile error in each build (The plugin modes and the enforce rows). The rules `layer-boundary` and `layer-residual` read the same table, and they put the layers together into the three layers of §XVI: the rank of a project root is the lowest rank of its layers.
