@@ -11,11 +11,14 @@ crucible_native.py).  Each case runs a loop that some program could hold.
                does a loop that writes the state of its model from time to time
     advice     the ops between two calls run under unrecorded(), as the warning
                of the reason "other ops" says, and the calls replay
+    pace       the verifies of a model that gets no plan become rarer
+               (VerifyPace), and a model whose cause goes away replays again
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import sys
 from collections.abc import Callable
@@ -28,7 +31,8 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, ReplayOutcome
+from crucible_native import (CALLS_BETWEEN_VERIFIES, CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, ReplayOutcome,
+                             VerifyPace)
 
 WIDTH = 8
 SEED = 11
@@ -192,16 +196,56 @@ def judge_case(case: Case) -> list[str]:
     return problems
 
 
+def judge_pace() -> list[str]:
+    """Count the verifies of many calls with no plan, and return one line for each problem of the pace."""
+    pace = VerifyPace()
+    first, second = 1, 2
+    verified = [call for call in range(4 * CALLS_BETWEEN_VERIFIES) if pace.should_verify(first)]
+    gaps = [later - earlier for earlier, later in zip(verified, verified[1:])]
+    doubled = [2 ** power for power in range(1, 30) if 2 ** power < CALLS_BETWEEN_VERIFIES]
+    problems = []
+    if gaps[:CALLS_TO_REASON] != [1] * CALLS_TO_REASON:
+        problems.append(f"the first gaps between two verifies are {gaps[:CALLS_TO_REASON]}")
+    if gaps[CALLS_TO_REASON:CALLS_TO_REASON + len(doubled)] != doubled or max(gaps) != CALLS_BETWEEN_VERIFIES:
+        problems.append(f"the later gaps between two verifies are {gaps[CALLS_TO_REASON:]}")
+    if not pace.should_verify(second) or not pace.should_verify(second):
+        problems.append("a new region does not start the count again")
+    return problems
+
+
+def judge_return() -> list[str]:
+    """Give a model no plan for some calls, take the cause away, and wait for a replay for as many calls."""
+    torch.manual_seed(SEED)
+    model = Net().eval()
+    hook = model.first.register_forward_hook(lambda *_: None)
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        for call in range(CALLS):
+            call_plain(ctx, model, call)
+            ctx.flush()
+        verifies = ctx.replay_refusals.get("hooks", 0)
+        hook.remove()
+        for call in range(CALLS):
+            call_plain(ctx, model, call)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+    problems = [] if replays else [f"no call of {CALLS} replays after the hook is gone"]
+    if verifies > CALLS // 2:
+        problems.append(f"{verifies} of {CALLS} calls ran a verify under the hook")
+    return problems
+
+
 def main() -> int:
     """Run each case, and return 0 when no case has a problem."""
     torch.set_num_threads(1)
     has_problem = False
-    for name, case in CASES.items():
-        for problem in judge_case(case):
+    judges = {name: functools.partial(judge_case, case) for name, case in CASES.items()}
+    judges |= {"pace of the verifies": judge_pace, "cause that goes away": judge_return}
+    for name, judge in judges.items():
+        for problem in judge():
             has_problem = True
             print(f"  FAIL: {name}: {problem}", flush=True)
     if not has_problem:
-        print(f"test_eager_reasons: each of the {len(CASES)} cases passed", flush=True)
+        print(f"test_eager_reasons: each of the {len(judges)} cases passed", flush=True)
     return int(has_problem)
 
 

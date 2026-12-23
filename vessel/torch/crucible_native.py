@@ -727,6 +727,9 @@ UNKNOWN_RESULTS_TO_EAGER = 3
 CALLS_TO_REASON = 16
 CALLS_TO_NO_REGION = 1024
 
+# The most calls from one verify to the next one (VerifyPace).
+CALLS_BETWEEN_VERIFIES = 1024
+
 
 class EagerReason(NamedTuple):
     """Why a call runs eagerly: a sentence with no period, and the calls in a row of it before the log names it."""
@@ -788,28 +791,73 @@ class EagerReasons:
         """Count the reasons of the model with the class name model_name in counts."""
         self.counts = counts
         self._model_name = model_name
-        self._in_row: dict[str, int] = {}
+        # The calls in a row of all the reasons with one count to the warning
+        # (EagerReason.after), because a loop can mix two of them.
+        self._in_row: dict[int, int] = {}
         self._told: set[str] = set()
 
-    def note(self, name: str) -> None:
+    def note(self, name: str, is_verify: bool = True) -> None:
         """Count a call that runs eagerly for the reason with this name of EAGER_REASONS, and write its warning one
         time.
+
+        Args:
+            name: The name of the reason
+            is_verify: True for a reason that a verify found, so the session looks for it again at the pace of
+                VerifyPace.  False for one that each call tests
 
         Raises:
             KeyError: If EAGER_REASONS has no such name
         """
         reason = EAGER_REASONS[name]
         self.counts[name] = self.counts.get(name, 0) + 1
-        in_row = self._in_row.get(name, 0) + 1
-        self._in_row[name] = in_row
+        in_row = self._in_row.get(reason.after, 0) + 1
+        self._in_row[reason.after] = in_row
         if in_row >= reason.after and name not in self._told:
             self._told.add(name)
-            log.warning("calls of %s get no replay and run eagerly: %s (enable_region_replay)", self._model_name,
-                        reason.text)
+            pace = (f". While no plan answers a call, the session tries again less and less often, up to one time in "
+                    f"{CALLS_BETWEEN_VERIFIES} calls") if is_verify else ""
+            log.warning("calls of %s get no replay and run eagerly: %s%s (enable_region_replay)", self._model_name,
+                        reason.text, pace)
 
     def note_answered(self) -> None:
         """Start each count of calls in a row again, after a plan that answered calls."""
         self._in_row.clear()
+
+
+class VerifyPace:
+    """The calls of one model that try to get a plan (the verify of enable_region_replay).
+
+    A verify traces the forward and walks its state, which takes many times
+    the time of a small forward.  So after CALLS_TO_REASON verifies in a row
+    with no plan that answered a call, each further one waits two times as
+    many calls as the last one, up to CALLS_BETWEEN_VERIFIES.  A model whose
+    cause goes away thus replays again after at most as many calls as it ran
+    without a plan.  A new region starts the count again.
+    """
+
+    def __init__(self) -> None:
+        """Let the first calls verify."""
+        self._verifies = 0
+        self._to_skip = 0
+        self._region = 0
+
+    def should_verify(self, region: int) -> bool:
+        """Count a call with no plan under the region with this content hash, and tell whether it verifies."""
+        if region != self._region:
+            self.note_answered()
+            self._region = region
+        if self._to_skip > 0:
+            self._to_skip -= 1
+            return False
+        self._verifies += 1
+        if self._verifies > CALLS_TO_REASON:
+            self._to_skip = min(2 ** (self._verifies - CALLS_TO_REASON), CALLS_BETWEEN_VERIFIES) - 1
+        return True
+
+    def note_answered(self) -> None:
+        """Let the next calls verify again, after a plan that answered calls."""
+        self._verifies = 0
+        self._to_skip = 0
 
 
 def reason_of_mode() -> str:
@@ -3263,6 +3311,7 @@ class CrucibleNative:
         outcomes = self.replay_outcomes
         prepares = self.prepare_outcomes
         reasons = EagerReasons(type(model).__name__, self.replay_refusals)
+        pace = VerifyPace()
         done = ReplayOutcome.DONE
         self.replay_refusal = None
         # True once a refusal makes this model run eagerly for the rest of the
@@ -3294,7 +3343,7 @@ class CrucibleNative:
         def run_unplain(*args: Any) -> Any:
             """Run a call eagerly whose thread or whose arguments are not plain (is_plain_call), and note the reason."""
             if not is_refused[0]:
-                reasons.note(reason_of_arguments(args) if is_plain_call() else reason_of_mode())
+                reasons.note(reason_of_arguments(args) if is_plain_call() else reason_of_mode(), is_verify=False)
             return run_eagerly(*args)
 
         def has_generator_state(state: torch.Tensor) -> bool:
@@ -3347,13 +3396,22 @@ class CrucibleNative:
             A forward can call its own model, or another wrapped model.  Such
             a call inside a verify is a part of the forward that the verify
             judges, so it runs with no verify of its own.
+
+            After some verifies in a row that gave no gain, a call can run
+            with no verify (VerifyPace).
             """
             planned[0] = None
             if self._is_verifying:
                 return original(*args)
             if is_refused[0]:
                 return run_eagerly(*args)
+            if since_prepare[0] > follow.first + 1:
+                reasons.note_answered()
+                pace.note_answered()
+            since_prepare[0] = 0
             before = vessel.status(self._handle)
+            if before.is_compiled and not pace.should_verify(before.active_content_hash):
+                return run_eagerly(*args)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
             pins = ReplayPins(model, session_hooks, frozenset(learned)) if before.is_compiled else None
             if pins is not None and not module.has_plain_classes(*pins.bound):
@@ -3396,7 +3454,7 @@ class CrucibleNative:
                                    place_of_name(trace.program_codes(), str(key), is_write=True)))
                     return result
             if pins is None:
-                reasons.note("no region")
+                reasons.note("no region", is_verify=False)
                 return result
             if not is_one_iteration(before, vessel.status(self._handle)):
                 reasons.note("other ops")
@@ -3477,9 +3535,7 @@ class CrucibleNative:
             outcomes[outcome] += 1
             error = dispatch.last_error_text() if outcome == ReplayOutcome.KERNEL_ERROR else None
             is_plain = is_plain_call(*args)
-            if since_prepare[0] > follow.first + 1:
-                reasons.note_answered()
-            elif is_plain and outcome.name in EAGER_REASONS:
+            if is_plain and since_prepare[0] <= follow.first + 1 and outcome.name in EAGER_REASONS:
                 reasons.note(outcome.name)
             result = verify(*args) if is_plain else run_unplain(*args)
             if error is not None:
@@ -3570,7 +3626,7 @@ class CrucibleNative:
             """Replay the region through its plan for a call of tensor arguments under no_grad, else run eagerly."""
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
                 if self._handle != 0 and not is_refused[0]:
-                    reasons.note("keyword argument" if kwargs else "grad mode")
+                    reasons.note("keyword argument" if kwargs else "grad mode", is_verify=False)
                 return run_eagerly(*args, **kwargs)
             if planned[0] is None:
                 return verify(*args) if is_plain_call(*args) else run_unplain(*args)
