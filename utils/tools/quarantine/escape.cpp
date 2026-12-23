@@ -1611,6 +1611,48 @@ public:
         add_origins(object, out, depth);
     }
 
+    // The origins of a call with no declaration of its callee, as a call through a
+    // function pointer is.  No parameter of such a callee can carry a mark, so the
+    // result borrows each argument that its type can name (the origins).  Complexity:
+    // linear in the arguments, times the walk of each one.
+    void add_unknown_call_origins(tree call, std::vector<tree>& out, int depth, CallRead read) {
+        tree const function = callee_of(call);
+        tree type = function != NULL_TREE ? TREE_TYPE(function) : NULL_TREE;
+        type = type != NULL_TREE && POINTER_TYPE_P(type) ? TREE_TYPE(type) : type;
+        if (type == NULL_TREE || !FUNC_OR_METHOD_TYPE_P(type)) {
+            return;
+        }
+        tree result = TREE_TYPE(type);
+        if (read == CallRead::value && TREE_CODE(result) == REFERENCE_TYPE && can_hold_borrow(TREE_TYPE(result))) {
+            result = TREE_TYPE(result);
+        }
+        tree parameters = TYPE_ARG_TYPES(type);
+        for (int index = 0; index < argument_count(call); ++index) {
+            tree const parameter = parameters != NULL_TREE ? TREE_VALUE(parameters) : NULL_TREE;
+            parameters = parameters != NULL_TREE ? TREE_CHAIN(parameters) : NULL_TREE;
+            tree const argument = argument_at(call, index);
+            if (argument == NULL_TREE || parameter == NULL_TREE || VOID_TYPE_P(parameter)) {
+                continue;
+            }
+            if (!POINTER_TYPE_P(parameter)) {
+                if (can_hold_borrow(parameter) && could_forward(result, parameter, runs_)) {
+                    add_named_origins(argument, result, out, depth + 1);
+                }
+                continue;
+            }
+            if (TREE_CODE(parameter) == POINTER_TYPE) {
+                if (could_forward(result, parameter, runs_)) {
+                    add_origins(argument, out, depth + 1);
+                }
+                continue;
+            }
+            Lend const lend = TYPE_REF_IS_RVALUE(parameter) ? Lend::forward_only : Lend::part;
+            ObjectPlace const place =
+                TYPE_READONLY(TREE_TYPE(parameter)) ? ObjectPlace::lent_as_const : ObjectPlace::lent;
+            add_reference_argument(argument, lend, result, out, depth + 1, ByteReading::held_bytes, place);
+        }
+    }
+
     // The origins of a call (the origins).  RESULT is the type that the call
     // makes: the class of a constructor, or the return type.  A function
     // outside the base can pass a borrow on as a door of the base does, so the
@@ -1618,9 +1660,13 @@ public:
     void add_call_origins(tree call, std::vector<tree>& out, int depth, CallRead read = CallRead::value) {
         tree callee = cp_get_callee_fndecl_nofold(call);
         if (callee == NULL_TREE || TREE_CODE(callee) != FUNCTION_DECL) {
+            add_unknown_call_origins(call, out, depth, read);
             return;
         }
         int const count = argument_count(call);
+        // The call operator of a closure has no parameter that the rule asks for a mark,
+        // so its result borrows each argument, and not only the closure object.
+        bool const is_closure_call = LAMBDA_FUNCTION_P(callee);
         bool const is_constructor = DECL_CONSTRUCTOR_P(callee);
         bool const is_member = DECL_IOBJ_MEMBER_FUNCTION_P(callee) && !is_constructor;
         tree result = is_constructor ? DECL_CONTEXT(callee) : TREE_TYPE(TREE_TYPE(callee));
@@ -1675,7 +1721,8 @@ public:
             }
             bool const is_moved =
                 (index == 0 && is_rvalue_object) || (TREE_CODE(type) == REFERENCE_TYPE && TYPE_REF_IS_RVALUE(type));
-            bool const may_lend = !is_moved && !lends_no_object && (is_member ? index == 0 : !is_lend_taken);
+            bool const may_lend =
+                !is_moved && !lends_no_object && (is_closure_call || (is_member ? index == 0 : !is_lend_taken));
             Lend const lend = !may_lend ? Lend::forward_only : (is_constructor ? Lend::exact : Lend::part);
             // A door that keeps the class of its argument in its result, as
             // some(V&&) gives an Option<V>, copies the argument, so its byte

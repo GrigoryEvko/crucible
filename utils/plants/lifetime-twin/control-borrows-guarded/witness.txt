@@ -15,3 +15,10 @@ exit error pass
 compile unread_stores src/unread_stores.cpp mode=error
 flag unread_stores -freflection
 exit unread_stores pass
+
+# In the unit unknown_callees a callee with no mark gives a result that borrows no
+# parameter that a temporary can bind: a count, a View of a View by value, and a View of
+# int from a weight that holds no int.  A mark with a deleted twin guards the last one.
+compile unknown_callees src/unknown_callees.cpp mode=error
+flag unknown_callees -freflection
+exit unknown_callees pass

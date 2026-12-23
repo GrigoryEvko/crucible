@@ -1,0 +1,34 @@
+// Each function gives its parameter to a callee that carries no mark, and gives back the
+// result, which can borrow that parameter: a function by a reference, a function by a
+// pointer and a closure that a local holds.  No marker and no overload that takes an
+// rvalue guards the parameter.
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using List = fc::FixedList<int, 4>;
+using View = fc::View<int const>;
+
+inline View through_a_function(List const& list, View (&take)(List const&) noexcept) noexcept { return take(list); }
+
+inline View through_a_function_pointer(List const& list, View (*take)(List const&) noexcept) noexcept {
+    return take(list);
+}
+
+inline View through_a_closure(List const& list) noexcept {
+    auto const take = [](List const& held) noexcept { return held.view(); };
+    return take(list);
+}
+
+inline View no_view(List const&) noexcept { return View{}; }
+
+unsigned long read_all() noexcept {
+    List const list{};
+    return through_a_function(list, no_view).size() + through_a_function_pointer(list, &no_view).size()
+         + through_a_closure(list).size();
+}
+
+}  // namespace planted

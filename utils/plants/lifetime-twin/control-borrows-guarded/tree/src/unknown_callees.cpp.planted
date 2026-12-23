@@ -1,0 +1,54 @@
+// No line names the kind missing-mark: the result of a callee with no mark holds no
+// borrow, or its type cannot name the parameter, or the parameter holds the borrow and
+// goes to the callee by value, or a mark with a deleted twin guards the parameter.
+#include <foundation/Platform.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using List = fc::FixedList<int, 4>;
+using View = fc::View<int const>;
+
+struct Weight {
+    double grams = 0.0;
+};
+
+inline int count_through_a_function(List const& list, int (&count)(List const&) noexcept) noexcept {
+    return count(list);
+}
+
+inline View through_a_function_of_a_view(View view, View (&cut)(View) noexcept) noexcept { return cut(view); }
+
+inline View through_a_function_of_a_weight(Weight const& weight, View (&take)(Weight const&) noexcept) noexcept {
+    return take(weight);
+}
+
+inline int count_through_a_closure(List const& list) noexcept {
+    auto const count = [](List const& held) noexcept { return static_cast<int>(held.size()); };
+    return count(list);
+}
+
+inline View marked(List const& list CRUCIBLE_LIFETIMEBOUND, View (&take)(List const&) noexcept) noexcept {
+    return take(list);
+}
+void marked(List const&&, View (&)(List const&) noexcept) = delete("a View of a temporary list ends with the call");
+
+inline int count_of(List const& list) noexcept { return static_cast<int>(list.size()); }
+inline View same_view(View view) noexcept { return view; }
+inline View no_view(Weight const&) noexcept { return View{}; }
+inline View view_of_list(List const& list CRUCIBLE_LIFETIMEBOUND) noexcept { return list.view(); }
+void view_of_list(List const&&) = delete("a View of a temporary list ends with the full expression");
+
+int read_all() noexcept {
+    List const list{};
+    Weight const weight{};
+    return count_through_a_function(list, count_of) + count_through_a_closure(list)
+         + static_cast<int>(through_a_function_of_a_view(list.view(), same_view).size()
+                            + through_a_function_of_a_weight(weight, no_view).size()
+                            + marked(list, view_of_list).size());
+}
+
+}  // namespace planted

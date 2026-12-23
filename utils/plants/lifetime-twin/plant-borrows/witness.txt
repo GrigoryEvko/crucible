@@ -43,6 +43,16 @@ finding unread_stores lifetime-twin unmarked-store src/unread_stores.cpp:49:40 |
 finding unread_stores lifetime-twin unmarked-store src/unread_stores.cpp:51:51 | planted::Owner::keep_limits_in_an_arm() parameter 1 into this
 finding unread_stores view-escape stale-borrow src/unread_stores.cpp:67:12 | borrow of settings in owner after the end of the scope of settings
 error unread_stores src/unread_stores.cpp:67 | this use reads a borrow of settings in owner after the end of the scope of settings
+# In the unit unknown_callees the result comes from a callee that carries no mark: a
+# function by a reference (15), a function by a pointer (17) and a closure (21).  A
+# reading that stops at a call with no declaration gives no line.
+compile unknown_callees src/unknown_callees.cpp
+flag unknown_callees -freflection
+exit unknown_callees pass
+finding unknown_callees lifetime-twin missing-mark src/unknown_callees.cpp:15:44 | planted::through_a_function() parameter 1
+finding unknown_callees lifetime-twin missing-mark src/unknown_callees.cpp:17:52 | planted::through_a_function_pointer() parameter 1
+finding unknown_callees quarantine raw-function-pointer src/unknown_callees.cpp:17:65 | take
+finding unknown_callees lifetime-twin missing-mark src/unknown_callees.cpp:21:43 | planted::through_a_closure() parameter 1
 compile stores src/stores.cpp
 flag stores -freflection
 exit stores pass

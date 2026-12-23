@@ -336,6 +336,12 @@
 //     rule does not read a closure, whose call operator has no overload set,
 //     a borrow that a function of the tree outside the base makes, or a
 //     parameter by an rvalue reference.
+//     A function pointer has no parameter that can carry a mark, and a closure
+//     has none that the rule asks for.  So a call through one of them borrows
+//     each argument that its result can name, and a function that gives its
+//     parameter to such a call and returns the result needs the mark.  The units
+//     unknown_callees of the plant plant-borrows and of the control
+//     control-borrows-guarded pin these forms.
 //     A View and a Ref with a lifetime parameter, as a borrow of Rust has,
 //     would tie the result to the argument in the type, and the type check
 //     would refuse a temporary.  C++ has no such parameter, so this kind
