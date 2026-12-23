@@ -221,7 +221,6 @@
 #include <meta>
 #include <new>
 #include <type_traits>
-#include <vector>  // std::allocator, which <memory> declares too, and <memory> is a heavy header
 
 namespace fixy::session::transition {
 
@@ -423,7 +422,9 @@ namespace detail {
 // Storage for `count` elements in a constant evaluation.  An element whose
 // default constructor does nothing is alive at once, because an array new
 // of such a type initializes nothing and costs almost nothing.  Each
-// other element needs a constructor call before its first read.
+// other element needs a constructor call before its first read.  The language
+// gives a constant evaluation storage with no element only through
+// std::allocator, which <meta> declares with the std::vector of its queries.
 // release_storage_ ends the storage, and not the elements.
 template <class T>
 [[nodiscard]] consteval T* acquire_storage_(std::size_t count) {

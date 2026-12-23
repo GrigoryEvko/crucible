@@ -177,7 +177,6 @@
 #include <foundation/os/ThreadExit.h>
 #include <foundation/reflect/Mix.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -639,7 +638,7 @@ struct chain_link {
     std::uint32_t endpoint = 0;
     std::uint32_t endpoint_generation = 0;
     std::uint32_t peer = 0;
-    std::array<std::uint8_t, 4> pad{};
+    std::uint32_t pad = 0;
     std::uint64_t holder = 0;
     std::uint64_t holder_epoch = 0;
 
