@@ -1,0 +1,97 @@
+# The test of cmake/ConditionalFiles.cmake.  ctest runs it as:
+#   cmake -DWORK=<directory> -DMAKE_PROGRAM=<ninja> -P cmake/ConditionalFilesSelfTest.cmake
+#
+# The rule must take each form of a conditional, and it must take no text
+# without one.  A scratch project then calls crucible_conditional_files(), and
+# only the builds of that project run.  An edit that adds a conditional to a
+# file must configure the project again in the next build, and the file must
+# then be in the result.  An edit that adds no conditional must configure
+# nothing, and a build with no edit must do no work.
+cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake")
+
+if(NOT DEFINED WORK OR NOT DEFINED MAKE_PROGRAM)
+  message(FATAL_ERROR "ConditionalFilesSelfTest.cmake: give -DWORK=<directory> and -DMAKE_PROGRAM=<ninja>")
+endif()
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}/project")
+
+set(failures "")
+
+# Record a failure when the rule does not give EXPECTED for a file with TEXT.
+function(expect_rule label expected text)
+  file(WRITE "${WORK}/rule.h" "${text}")
+  crucible_select_conditional_files("${WORK}" selected rule.h)
+  if(expected AND selected STREQUAL "")
+    set(failures "${failures}\n  ${label}: the rule must take the file" PARENT_SCOPE)
+  elseif(NOT expected AND NOT selected STREQUAL "")
+    set(failures "${failures}\n  ${label}: the rule must not take the file" PARENT_SCOPE)
+  endif()
+endfunction()
+
+expect_rule("a conditional on a macro" TRUE "#pragma once\n#if defined(NDEBUG)\nint a;\n#endif\n")
+expect_rule("a conditional with an indent and a space" TRUE "int a;\n  #  ifdef __AVX2__\n#  endif\n")
+expect_rule("a negative conditional" TRUE "#ifndef GUARD\n#endif\n")
+expect_rule("a conditional with the digraph of the number sign" TRUE "%:if 1\n%:endif\n")
+expect_rule("a file with a list separator and a bracket before its conditional" TRUE "int a[1]; int b;\n#if 1\n#endif\n")
+expect_rule("a file with no conditional" FALSE "#pragma once\n#include <a.h>\n#define IF 1\nint if_a;\n")
+expect_rule("a file that names a macro with no conditional" FALSE "// NDEBUG\nint value = __AVX2__;\n")
+expect_rule("an empty file" FALSE "")
+
+# The scratch project.  Each configure writes one more line into configures.txt.
+file(WRITE "${WORK}/project/plain.h" "#pragma once\n")
+file(WRITE "${WORK}/project/arm.h" "#if 1\n#endif\n")
+file(WRITE "${WORK}/project/CMakeLists.txt"
+  "cmake_minimum_required(VERSION 3.25)\n"
+  "project(conditional_files_probe NONE)\n"
+  "include(\"${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake\")\n"
+  "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected plain.h arm.h)\n"
+  "file(APPEND \"\${CMAKE_CURRENT_BINARY_DIR}/configures.txt\" \"\${selected}\\n\")\n")
+
+# Build the scratch project, and record a failure when the build fails, when it
+# does not leave EXPECTED as the lines of configures.txt, or when a second
+# build does work.
+function(expect_build label expected)
+  foreach(run first second)
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" --build "${WORK}/build"
+      RESULT_VARIABLE code
+      OUTPUT_VARIABLE output
+      ERROR_VARIABLE output)
+    if(NOT code EQUAL 0)
+      set(failures "${failures}\n  ${label}: the ${run} build fails:\n${output}" PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+  if(NOT output MATCHES "no work to do")
+    set(failures "${failures}\n  ${label}: a build with no edit does work:\n${output}" PARENT_SCOPE)
+    return()
+  endif()
+  file(READ "${WORK}/build/configures.txt" configures)
+  if(NOT configures STREQUAL expected)
+    set(failures "${failures}\n  ${label}: the configures gave\n${configures}and not\n${expected}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -S "${WORK}/project" -B "${WORK}/build" -G Ninja "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}"
+  RESULT_VARIABLE code
+  OUTPUT_VARIABLE output
+  ERROR_VARIABLE output)
+if(NOT code EQUAL 0)
+  string(APPEND failures "\n  the configure of the scratch project fails:\n${output}")
+else()
+  expect_build("the first build" "arm.h\n")
+  file(WRITE "${WORK}/project/plain.h" "#pragma once\nint a;\n")
+  expect_build("an edit with no conditional" "arm.h\n")
+  file(WRITE "${WORK}/project/plain.h" "#pragma once\n#ifdef NDEBUG\nint a;\n#endif\n")
+  expect_build("an edit that adds a conditional" "arm.h\nplain.h;arm.h\n")
+  file(WRITE "${WORK}/project/arm.h" "int b;\n")
+  expect_build("an edit that removes the conditional" "arm.h\nplain.h;arm.h\nplain.h\n")
+endif()
+
+file(REMOVE_RECURSE "${WORK}")
+if(NOT failures STREQUAL "")
+  message(FATAL_ERROR "ConditionalFilesSelfTest:${failures}")
+endif()
+message(STATUS "ConditionalFilesSelfTest: the rule and the configure give the expected results")

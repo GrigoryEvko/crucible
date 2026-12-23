@@ -672,7 +672,16 @@ set_tests_properties(cmake_pin_configure_self_test assay_core_test_pins assay_se
 set_tests_properties(assay_setup_test_pins PROPERTIES
   ENVIRONMENT "ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_CTEST=${CMAKE_CTEST_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
 
-# The tests of cmake/Ccache.cmake.  Each one configures a small project.  The
+# The test of cmake/ConditionalFiles.cmake, which finds the headers with a
+# preprocessor conditional for test/layer/CMakeLists.txt.  It builds a scratch
+# project, and an edit that adds a conditional to a file must configure that
+# project again in the next build.
+crucible_script_test(NAME conditional_files_self_test
+  COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/conditional_files_self_test
+          -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P ${CMAKE_SOURCE_DIR}/cmake/ConditionalFilesSelfTest.cmake)
+set_tests_properties(conditional_files_self_test PROPERTIES LABELS "ci_guard")
+
+# The tests of cmake/Ccache.cmake.Each one configures a small project.  The
 # launcher case tries CRUCIBLE_USE_CCACHE=OFF with ccache in the environment
 # and in -D, a launcher that is not ccache, and the ccache that PATH holds.
 # The two relocation cases build one object with the plugin options of the
