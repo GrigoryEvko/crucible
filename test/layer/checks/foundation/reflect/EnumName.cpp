@@ -28,6 +28,20 @@ enum class TestFlags : std::uint8_t {
 
 using TF = TestFlags;
 
+// The comparison of two literals: the same characters, a first and a last
+// character that differs, a literal that starts with the other one, and the
+// empty literal.
+static_assert(is_same_literal("next", "next") && is_same_literal("", ""));
+static_assert(!is_same_literal("next", "text") && !is_same_literal("next", "nexT"));
+static_assert(!is_same_literal("protocol", "protocol_type") && !is_same_literal("protocol_type", "protocol"));
+static_assert(!is_same_literal("", "next") && !is_same_literal("next", ""));
+
+// The identifier of an entity has no scope.
+static_assert(::foundation::reflect::is_named(^^TestFlags, "TestFlags"));
+static_assert(::foundation::reflect::is_named(^^TestFlags::Alpha, "Alpha"));
+static_assert(!::foundation::reflect::is_named(^^TestFlags::Alpha, "AlphaBeta"));
+static_assert(!::foundation::reflect::is_named(^^TestFlags::AlphaBeta, "Alpha"));
+
 // True when an enumerator holds the value and its identifier is the text.
 [[nodiscard]] consteval bool is_named(TF value, TextView expected) noexcept {
     return enumerator_name_text(value).match([expected](TextView name) noexcept { return name == expected; },

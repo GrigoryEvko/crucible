@@ -58,6 +58,21 @@ concept ScopedEnum = std::is_scoped_enum_v<E>;
 // for each enum, with the reflection as a template parameter, adds about
 // 88 M instructions to a unit that names one enum from such a function.
 
+// True when the two string literals hold the same characters.  Complexity:
+// linear in the length of the start that they share.
+[[nodiscard]] consteval bool is_same_literal(char const* left, char const* right) noexcept {
+    for (; *left != '\0' && *left == *right; ++left, ++right) {}
+    return *left == *right;
+}
+
+// True when name, a string literal, is the identifier of the entity.  An entity
+// with no identifier ends the constant evaluation.  A walk over the members of
+// a class asks this for each member, and most names differ in an early
+// character, where the comparison stops.
+[[nodiscard]] consteval bool is_named(std::meta::info entity, char const* name) {
+    return is_same_literal(std::meta::identifier_of(entity).data(), name);
+}
+
 namespace detail {
 
 // The parts of a name: its first character and its count of characters.  A
