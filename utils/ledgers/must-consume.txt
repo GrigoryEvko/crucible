@@ -9,7 +9,7 @@ reason include/fixy/session/ | the session doors move each handle, value and tok
 reason test/ | the tests drop tokens and handles at the end of a test, consume a value two times to show the abort, and discard linear temporaries.  Some tests consume a token behind a test of its option
 bench/ | discarded-temporary | 2 | - | -
 bench/ | unconsumed | 1 | - | -
-include/fixy/concurrent/ | unconsumed | 9 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
+include/fixy/concurrent/ | unconsumed | 10 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
 include/fixy/session/ | double-consume | 2 | - | -
 include/fixy/session/ | unconsumed | 32 | - | the entity of a line names its linear type, so each type that one line of a template ends is its own line.  These lines hid the types of their instances
 include/fixy/session/ | use-after-consume | 1 | - | tokens_from_ of Flow.h moves each part of the slots out through at(), a reference helper, and the rule reads that as a move of the whole, so each later part reads as a use after a consume: the limit of the rule that also gives the double-consume rows of this directory

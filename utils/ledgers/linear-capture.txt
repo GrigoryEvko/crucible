@@ -4,6 +4,6 @@ format 1
 rule linear-capture
 reason bench/ | the benches capture the endpoints of a channel by reference in the lambda of a measured loop
 reason test/ | the tests capture tokens, parts and handles by reference in a lambda that the test calls, and one attack test shows the capture
-bench/ | reference-capture | 1 | - | -
+bench/ | reference-capture | 2 | - | the timed loops of bench_permissioned_session_handle and of the session row of bench_dialog run their body many times, so the handle lives in the caller, and the body takes it by reference and moves the stepped handle back
 test/fixy/ | reference-capture | 2 | - | -
 test/foundation/ | reference-capture | 1 | - | -
