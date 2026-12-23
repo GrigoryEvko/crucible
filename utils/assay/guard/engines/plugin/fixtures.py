@@ -77,8 +77,8 @@ Files of the fixtures
     (assay.readers.census.read_census).  Such a file is in the source root or
     in the build directory, a fixture compile reads it, and no object of all
     reads it.  The source of a fixture is no such file.  A file in the
-    directory of the argument stamps= of the plugin, a mode stamp of
-    assay.loop.stamps, is no such file too.  Each such file gives an error
+    directory of the argument stamps= of the plugin, such as a fact file or a
+    mode stamp of assay.loop.stamps, is no such file too.  Each such file gives an error
     with no kind.  Give the file a compile in all, as test/layer gives each
     header of include/, or include it from a unit of all.  A census with a
     problem gets no such check, because the problem fails the rule first.

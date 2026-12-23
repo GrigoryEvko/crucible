@@ -532,6 +532,7 @@ bool is_closed_template(tree template_decl) {
 // The home row of the class federation or owner that names the entity DECL,
 // or null (the homes).
 const HomeRow* home_row_of(tree decl) {
+    load_local_rows_of(decl);
     std::string name = qualified_name(decl);
     for (const HomeRow& row : state.table.homes) {
         if (!row.is_one_name && row.entity == name

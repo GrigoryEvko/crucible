@@ -52,16 +52,24 @@
 #   again.
 #
 # Inputs of a compile
-#   `loop stamps` (utils/assay/loop/stamps.py) runs at each configure.  It writes the
-#   facts of the rule table (facts.txt), its enforce rows (enforce.txt) and a
-#   mode stamp for each source file of a row into ${CMAKE_BINARY_DIR}/quarantine.
-#   It writes a file only when its content changes.
+#   `loop stamps` (utils/assay/loop/stamps.py) runs at each configure.  It
+#   divides the rule table into the global rows (table.txt), the local rows and
+#   the enforce rows (enforce.txt).  It writes these files, and a fact file and a
+#   mode stamp for each source file of a row, into
+#   ${CMAKE_BINARY_DIR}/quarantine.  It writes a file only when its content
+#   changes.  The plugin reads these files in place of the rule table and the
+#   ledgers, so each input of a compile is in its command or in its dependency
+#   file.
 #   - The stamp argument holds the key of the plugin, the mode, the hash of
-#     facts.txt, the threshold of the rule padded-list and the hash of the list
+#     table.txt, the threshold of the rule padded-list and the hash of the list
 #     of the headers that cannot compile alone.  A change of the plugin, of its
-#     flags, of the compiler, of a fact or of that list changes each compile
-#     line, and each object compiles again.  A change of a reason or of a
-#     comment of the rule table changes no compile line.
+#     flags, of the compiler, of a global row or of that list changes each
+#     compile line, and each object compiles again.  A change of a reason or of
+#     a comment of the rule table changes no compile line.
+#   - The plugin names the fact file of each file that a unit reads in the
+#     dependency file of the unit.  It holds the local rows that the file can
+#     use, such as the home row of a name that the file spells.  A change of a
+#     local row compiles again only the units that read one of these files.
 #   - The argument padded-list-limit is the limit of the row
 #     padded-list of utils/registry.txt (crucible_rule_limit of
 #     cmake/Guards.cmake).  The plugin gives a padded list only above it.  A
@@ -73,11 +81,20 @@
 #     a file of the mode error also holds the count rows of its directory in
 #     the ledgers of the rules with counted lines (the counted lines of
 #     plugin.cpp), and each such ledger reruns the configure.
-#   - ccache hashes enforce.txt (extra_files_to_hash), so a unit that compiles
-#     again after a change of a mode never gets the object of the old mode.
+#   - ccache runs in its depend mode (cmake/Ccache.cmake), so it takes the
+#     inputs of a unit from the dependency file.  A hit then has the same fact
+#     files and the same mode stamps as the compile that stored the object.
 #   ccache ignores the paths that the plugin arguments name, so the build
 #   directories of two work trees share the entries of the cache.  The stamp
 #   stays in the hash, and the section of each object holds it.
+#
+# Refresh of the fact files
+#   An edit of a source file can change the names that it spells.  The target
+#   quarantine_stamps runs `loop stamps --refresh`, which writes the fact file
+#   and the mode stamp of each file that changed.  Each target with a compile
+#   has it as an order-only input, so it runs before the first compile, and it
+#   makes no object old by itself.  Its dependency file names each source file
+#   and each directory, so a build with no edit does not run it.
 #
 # Kinds
 #   After each build of the plugin, the plugin writes the kinds of each rule to
@@ -120,7 +137,7 @@ option(CRUCIBLE_SYNTAX_ONLY "The units of this build directory are only parsed, 
 # that each unit includes.  kinds.def holds the rows of the kinds, and plugin.h
 # includes it.  rows_reader.cpp is the host program of the rule rows-readers,
 # and no part of the plugin.
-set(_crucible_quarantine_units plugin rule_table regions contract binding borrow include unit library owner
+set(_crucible_quarantine_units plugin rule_table stamps regions contract binding borrow include unit library owner
     declaration expression niche home specialization namespace definition body linear gate fresh_brand escape route
     live narrowing abi_boundary)
 set(_crucible_quarantine_headers plugin.h rows.h kinds.def)
@@ -342,9 +359,9 @@ if(DEFINED CRUCIBLE_NOT_STANDALONE_LIST)
 endif()
 
 string(TOLOWER "${CRUCIBLE_QUARANTINE_MODE}" _crucible_quarantine_mode)
-file(SHA256 "${_crucible_quarantine_out}/facts.txt" _crucible_quarantine_facts_hash)
+file(SHA256 "${_crucible_quarantine_out}/table.txt" _crucible_quarantine_table_hash)
 set(_crucible_quarantine_stamp_input "${_crucible_quarantine_key} ${_crucible_quarantine_mode}")
-string(APPEND _crucible_quarantine_stamp_input " ${_crucible_quarantine_facts_hash}"
+string(APPEND _crucible_quarantine_stamp_input " ${_crucible_quarantine_table_hash}"
   " padded-list-limit=${_crucible_quarantine_padded_limit} ${_crucible_quarantine_not_standalone_hash}")
 string(SHA256 _crucible_quarantine_stamp "${_crucible_quarantine_stamp_input}")
 string(SUBSTRING "${_crucible_quarantine_stamp}" 0 16 _crucible_quarantine_stamp)
@@ -363,7 +380,7 @@ set(_crucible_quarantine_flags
   "-fplugin=${CRUCIBLE_QUARANTINE_PLUGIN}"
   "${_crucible_quarantine_argument}-root=${CMAKE_SOURCE_DIR}"
   "${_crucible_quarantine_argument}-build=${CMAKE_BINARY_DIR}"
-  "${_crucible_quarantine_argument}-rules=${CRUCIBLE_RULE_TABLE}"
+  "${_crucible_quarantine_argument}-rules=${_crucible_quarantine_out}/table.txt"
   "${_crucible_quarantine_argument}-stamps=${_crucible_quarantine_out}"
   "${_crucible_quarantine_argument}-mode=${_crucible_quarantine_mode}"
   "${_crucible_quarantine_argument}-stamp=${_crucible_quarantine_stamp}"
@@ -384,15 +401,46 @@ endif()
 crucible_launcher_is_ccache("${CMAKE_CXX_COMPILER_LAUNCHER}" _crucible_quarantine_launcher_is_ccache)
 if(_crucible_quarantine_launcher_is_ccache)
   # ccache hashes the plugin path and the paths of the plugin arguments as
-  # text, and each work tree has its own.  The stamp stays in the hash, and
-  # ccache hashes the content of enforce.txt and not its path.  The stamp holds
-  # the hash of the list of the argument not-standalone.
+  # text, and each work tree has its own.  The stamp stays in the hash.  It
+  # holds the hash of table.txt and of the list of the argument
+  # not-standalone.
   list(APPEND CMAKE_CXX_COMPILER_LAUNCHER
-    "ignore_options=-fplugin=* ${_crucible_quarantine_argument}-root=* ${_crucible_quarantine_argument}-build=* ${_crucible_quarantine_argument}-rules=* ${_crucible_quarantine_argument}-stamps=* ${_crucible_quarantine_argument}-not-standalone=*"
-    "extra_files_to_hash=${_crucible_quarantine_out}/enforce.txt")
+    "ignore_options=-fplugin=* ${_crucible_quarantine_argument}-root=* ${_crucible_quarantine_argument}-build=* ${_crucible_quarantine_argument}-rules=* ${_crucible_quarantine_argument}-stamps=* ${_crucible_quarantine_argument}-not-standalone=*")
 endif()
 foreach(_crucible_quarantine_flag IN LISTS _crucible_quarantine_flags)
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${_crucible_quarantine_flag}>")
 endforeach()
+
+# The refresh of the fact files.
+set(CRUCIBLE_QUARANTINE_REFRESH "${_crucible_quarantine_out}/refresh.stamp")
+add_custom_command(OUTPUT "${CRUCIBLE_QUARANTINE_REFRESH}"
+  COMMAND "${CRUCIBLE_PYTHON3}" "${CRUCIBLE_LOOP}" stamps
+          --root "${CMAKE_SOURCE_DIR}" --rules "${CRUCIBLE_RULE_TABLE}" --out "${_crucible_quarantine_out}"
+          --build "${CMAKE_BINARY_DIR}" --refresh
+          --depfile "${CRUCIBLE_QUARANTINE_REFRESH}.d" --stamp "${CRUCIBLE_QUARANTINE_REFRESH}"
+  DEPFILE "${CRUCIBLE_QUARANTINE_REFRESH}.d"
+  COMMENT "Write the fact files of the changed source files"
+  VERBATIM)
+add_custom_target(quarantine_stamps DEPENDS "${CRUCIBLE_QUARANTINE_REFRESH}")
+
+# Give each target with a compile the refresh as an order-only input.  Complexity: linear in the directories and the
+# targets.
+function(crucible_quarantine_order_targets)
+  set(directories "${CMAKE_SOURCE_DIR}")
+  while(directories)
+    list(POP_FRONT directories directory)
+    get_property(children DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    list(APPEND directories ${children})
+    get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+      get_target_property(type ${target} TYPE)
+      if(type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+        add_dependencies(${target} quarantine_stamps)
+      endif()
+    endforeach()
+  endwhile()
+endfunction()
+
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL crucible_quarantine_order_targets)
 message(STATUS "CRUCIBLE_QUARANTINE_MODE=${CRUCIBLE_QUARANTINE_MODE}: plugin ${CRUCIBLE_QUARANTINE_PLUGIN} (stamp "
   "${_crucible_quarantine_stamp})")

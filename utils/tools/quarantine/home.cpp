@@ -213,7 +213,7 @@ struct Home {
 constexpr std::size_t kNameBitWords = 16;
 
 struct Index {
-    bool is_ready = false;
+    std::size_t row_count = 0;  // the home rows that the index holds
     // True when a row of the class combine names the canonical combine_ids.
     // With no such row, the family reads no site of the class combine.
     bool has_combine_row = false;
@@ -242,12 +242,11 @@ constexpr int kClosedTemplate = 0;
 constexpr int kLayerTemplate = 1;
 constexpr int kCrucibleTemplate = 2;
 
+// Adds each home row that the index does not hold yet.  A local row can come
+// after the first question (load_local_rows_of).
 void build_index() {
-    if (index_of_rows.is_ready) {
-        return;
-    }
-    index_of_rows.is_ready = true;
-    for (const HomeRow& row : state.table.homes) {
+    for (; index_of_rows.row_count < state.table.homes.size(); ++index_of_rows.row_count) {
+        const HomeRow& row = state.table.homes[index_of_rows.row_count];
         index_of_rows.has_combine_row = index_of_rows.has_combine_row || row.home_class == HomeClass::combine;
         (row.is_one_name ? index_of_rows.one_name : index_of_rows.qualified).emplace(row.entity, &row);
         std::size_t last = row.entity.rfind("::");
@@ -316,6 +315,8 @@ const HomeRow* own_row(tree node) {
     if (name == NULL_TREE || TREE_CODE(name) != IDENTIFIER_NODE) {
         return nullptr;
     }
+    load_local_rows_of(TYPE_P(node) ? TYPE_MAIN_DECL(node) : node);
+    build_index();
     std::size_t bit = name_bit(name);
     if ((index_of_rows.name_bits[bit / 64] & (std::uint64_t{1} << (bit % 64))) == 0
         || index_of_rows.last_names.count(name) == 0) {

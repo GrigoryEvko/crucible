@@ -408,10 +408,11 @@ struct Names {
     // The names of the allocation functions of the route raw-allocation, other
     // than the operators new.
     std::unordered_set<tree> allocators;
-    // The qualified name of the class of each witness row, and the last name
-    // of each one, which a test asks before it makes a qualified name.
-    std::unordered_set<std::string> witnessed;
+    // The last name of the class of each witness row, which a test asks before
+    // it makes a qualified name, and the count of the rows that gave them
+    // (is_witnessed).
     std::unordered_set<tree> witnessed_last_names;
+    std::size_t witness_count = 0;
     // The last name of each size-door row, which a call compares before it
     // makes a qualified name (the raw sizes).
     std::unordered_set<tree> size_door_last_names;
@@ -589,12 +590,22 @@ bool has_proof_shape(tree type, int depth) {
 }
 
 // True when a witness row of the rule table names the class TYPE.  The last
-// name answers most classes before a qualified name is made.
+// name answers most classes before a qualified name is made.  Each new local
+// row makes the set of the last names again.
 bool is_witnessed(tree main_type) {
     tree decl = TYPE_MAIN_DECL(main_type);
+    load_local_rows_of(decl);
+    if (names.witness_count != state.table.witnesses.size()) {
+        names.witness_count = state.table.witnesses.size();
+        for (const std::string& witness : state.table.witnesses) {
+            std::size_t last = witness.rfind("::");
+            names.witnessed_last_names.insert(
+                get_identifier(last == std::string::npos ? witness.c_str() : witness.c_str() + last + 2));
+        }
+    }
     tree name = decl != NULL_TREE ? DECL_NAME(decl) : NULL_TREE;
     return name != NULL_TREE && names.witnessed_last_names.count(name) != 0
-        && names.witnessed.count(qualified_name(decl)) != 0;
+        && state.table.witnesses.count(qualified_name(decl)) != 0;
 }
 
 // True when TYPE is a proof type (the proof routes).  The cache keeps the
@@ -3767,12 +3778,6 @@ void register_expressions(const char* plugin_name) {
     names.reinterpret_cast_keyword = get_identifier("reinterpret_cast");
     for (const char* allocator : {"malloc", "calloc", "realloc", "aligned_alloc"}) {
         names.allocators.insert(get_identifier(allocator));
-    }
-    for (const WitnessRow& witness : state.table.witnesses) {
-        names.witnessed.insert(witness.name);
-        std::size_t last = witness.name.rfind("::");
-        names.witnessed_last_names.insert(
-            get_identifier(last == std::string::npos ? witness.name.c_str() : witness.name.c_str() + last + 2));
     }
     for (const SizeDoorRow& row : state.table.size_doors) {
         std::size_t last = row.function.rfind("::");

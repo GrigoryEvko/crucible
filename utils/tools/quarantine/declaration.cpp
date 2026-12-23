@@ -2912,18 +2912,6 @@ std::string witness_class_name(tree type) {
     return joined;
 }
 
-// The name of each witness row of the rule table.
-const std::unordered_set<std::string>& witness_names() {
-    static const std::unordered_set<std::string> names = [] {
-        std::unordered_set<std::string> found;
-        for (const WitnessRow& row : state.table.witnesses) {
-            found.insert(row.name);
-        }
-        return found;
-    }();
-    return names;
-}
-
 // A class of a base file with a door shape and no witness row (the rule
 // witness-roster).
 void check_witness(tree type) {
@@ -2943,7 +2931,8 @@ void check_witness(tree type) {
         return;
     }
     std::string name = witness_class_name(main_type);
-    if (witness_names().count(name) == 0) {
+    load_local_rows_of(decl);
+    if (state.table.witnesses.count(name) == 0) {
         record_property(Kind::unrostered_witness, place, name);
     }
 }

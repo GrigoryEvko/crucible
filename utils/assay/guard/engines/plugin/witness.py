@@ -1454,7 +1454,11 @@ def section_cache_blind(plant: Plant) -> Cases:
 
 
 def enforce_chain(plant: Plant, name: str, is_keyed: bool) -> list[tuple[int, Outcome]]:
-    """Change the mode of app/unit.cpp between three compiles through ccache: report, error and report."""
+    """Change the mode of app/unit.cpp between three compiles through ccache: report, error and report.
+
+    With IS_KEYED, ccache runs in its depend mode, as in each build of the
+    tree (cmake/Ccache.cmake).
+    """
     from assay.loop import stamps as plugin_stamps
 
     ignored = " ".join(f"{PLUGIN_ARGUMENT}{key}=*" for key in ("root", "build", "rules", "stamps"))
@@ -1463,7 +1467,7 @@ def enforce_chain(plant: Plant, name: str, is_keyed: bool) -> list[tuple[int, Ou
     launcher = (
         "ccache",
         f"ignore_options=-fplugin=* {ignored} {CCACHE_LOG}",
-        *((f"extra_files_to_hash={stamps / 'enforce.txt'}",) if is_keyed else ()),
+        f"depend_mode={'true' if is_keyed else 'false'}",
     )
     results: list[tuple[int, Outcome]] = []
     for index, mode in enumerate(("report", "error", "report")):
@@ -1485,6 +1489,7 @@ def enforce_chain(plant: Plant, name: str, is_keyed: bool) -> list[tuple[int, Ou
             ),
             stage="c",
             has_out=False,
+            flags=("-MD", "-MF", str(plant.work / f"{name}.d")),
         )
         outcome = plant.compiler.compile(item, plant.work, launcher, cache)
         results.append((ccache_hits(cache) - before, outcome))
@@ -1508,11 +1513,11 @@ def enforce_cache_keyed(plant: Plant) -> Cases:
 
 
 def enforce_cache_blind(plant: Plant) -> Cases:
-    """The negative control: a cache that does not hash enforce.txt hits, and skips the error."""
+    """The negative control: a cache that does not read the dependency file hits, and skips the error."""
     _, (blind_hits, skipped), _ = enforce_chain(plant, "enforce-blind", is_keyed=False)
     return [
         (
-            "a cache that does not hash enforce.txt hits, and skips the error",
+            "a cache that does not read the dependency file hits, and skips the error",
             blind_hits == 1 and skipped.exit == 0,
             f"hits {blind_hits}, exit {skipped.exit}",
         )
@@ -1547,10 +1552,21 @@ def dependency_text(plant: Plant, unit: str, stage: str) -> tuple[Outcome, str]:
 
 
 def dependencies_named(plant: Plant) -> Cases:
-    """A unit names the mode stamp of each file with a finding, and enforce.txt for a file with no mode stamp."""
+    """A unit names the mode stamp of each file with a finding, and the fact file of each file that it reads.
+
+    For a file with no mode stamp it names enforce.txt, and for a file with no fact file local.txt.
+    """
     modes, stamps = plant.tree / "stamps" / "modes" / "app", plant.tree / "stamps"
     found, text = dependency_text(plant, "app/finding.cpp", "c")
     return [
+        (
+            "a unit names the fact file of each file that it reads, and local.txt for a file with none",
+            found.exit == 0
+            and all(str(stamps / "files" / "app" / name) in text for name in ("finding.cpp", "Header.h", "Clean.h"))
+            and str(stamps / "files" / "app" / "fresh.h") not in text
+            and str(stamps / "local.txt") in text,
+            text,
+        ),
         (
             "a unit names the mode stamp of each file with a finding, and enforce.txt for a file with none",
             found.exit == 0
@@ -1564,16 +1580,31 @@ def dependencies_named(plant: Plant) -> Cases:
 
 def dependencies_absent(plant: Plant) -> Cases:
     """A clean file, an opted-out finding and a unit of -fsyntax-only add no mode stamp."""
-    modes, stamps = plant.tree / "stamps" / "modes" / "app", plant.tree / "stamps"
+    modes, stamps = plant.tree / "stamps" / "modes", plant.tree / "stamps"
     found, text = dependency_text(plant, "app/finding.cpp", "c")
     opted, opted_text = dependency_text(plant, "app/opted.cpp", "c")
     syntax, syntax_text = dependency_text(plant, "app/finding.cpp", "syntax")
+
+    def names_mode(names: str) -> bool:
+        """Say if a dependency file names a mode stamp or the enforce rows."""
+        return str(modes) in names or str(stamps / "enforce.txt") in names
+
     return [
-        ("a file with no finding adds no mode stamp", found.exit == 0 and str(modes / "Clean.h") not in text, text),
-        ("an opted-out finding adds no dependency", opted.exit == 0 and str(stamps) not in opted_text, opted_text),
         (
-            "-fsyntax-only writes the dependency file before the report, so it holds no mode stamp",
-            syntax.exit == 0 and str(stamps) not in syntax_text,
+            "a file with no finding adds no mode stamp",
+            found.exit == 0 and str(modes / "app" / "Clean.h") not in text,
+            text,
+        ),
+        (
+            "an opted-out finding adds no mode stamp, and a unit with a fact file for each file does not name local.txt",
+            opted.exit == 0 and not names_mode(opted_text) and str(stamps / "local.txt") not in opted_text,
+            opted_text,
+        ),
+        (
+            "-fsyntax-only writes the dependency file before the report, so it holds each fact file and no mode stamp",
+            syntax.exit == 0
+            and str(stamps / "files" / "app" / "finding.cpp") in syntax_text
+            and not names_mode(syntax_text),
             syntax_text,
         ),
     ]
@@ -1602,23 +1633,29 @@ def build_command(build_dir: Path) -> tuple[list[str], Path, str] | None:
 def build_plant(plant: Plant, has_error_row: bool) -> Outcome | str:
     """Compile test/build_plant.cpp of the tree with the flags of an object of the build directory.
 
-    The tree is the root, and the table is the rule table of the build
-    command.  With HAS_ERROR_ROW, the table also has an enforce row of the
-    mode error for the plant.  Return the outcome, or SKIP when the call
-    gives no build directory with such a command.
+    The tree is the root, and the rows are the global rows, the local rows
+    and the enforce rows of the build (assay.loop.stamps).  With HAS_ERROR_ROW,
+    the enforce rows also have a row of the mode error for the plant.  Return
+    the outcome, or SKIP when the call gives no build directory with such a
+    command.
     """
+    from assay.loop import stamps as plugin_stamps
+
     build_dir = plant.compiler.build_dir
     found = build_command(build_dir) if build_dir is not None else None
     if found is None:
         return SKIP
     command, directory, source = found
-    rules_option, root_option = f"{PLUGIN_ARGUMENT}rules=", f"{PLUGIN_ARGUMENT}root="
-    tree_table = next((Path(word[len(rules_option) :]) for word in command if word.startswith(rules_option)), None)
-    if tree_table is None:
+    stamps_option, root_option = f"{PLUGIN_ARGUMENT}stamps=", f"{PLUGIN_ARGUMENT}root="
+    tree_stamps = next((Path(word[len(stamps_option) :]) for word in command if word.startswith(stamps_option)), None)
+    if tree_stamps is None:
         return SKIP
-    table = plant.work / f"build-rules-{int(has_error_row)}.txt"
-    table.write_text(
-        tree_table.read_text(encoding="utf-8") + (f"enforce {BUILD_PLANT} error\n" if has_error_row else ""),
+    stamps = plant.work / f"build-stamps-{int(has_error_row)}"
+    stamps.mkdir()
+    shutil.copyfile(tree_stamps / plugin_stamps.LOCAL_FILE, stamps / plugin_stamps.LOCAL_FILE)
+    (stamps / plugin_stamps.ENFORCE_FILE).write_text(
+        (tree_stamps / plugin_stamps.ENFORCE_FILE).read_text(encoding="utf-8")
+        + (f"enforce {BUILD_PLANT} error\n" if has_error_row else ""),
         encoding="utf-8",
     )
     log = plant.work / f"build-plant-{int(has_error_row)}.sarif"
@@ -1631,8 +1668,8 @@ def build_plant(plant: Plant, has_error_row: bool) -> Outcome | str:
             skip_next = True
         elif word in ("-MD", "-MMD") or word == source:
             pass
-        elif word.startswith(rules_option):
-            argv.append(f"{rules_option}{table}")
+        elif word.startswith(stamps_option):
+            argv.append(f"{stamps_option}{stamps}")
         elif word.startswith(root_option):
             argv.append(f"{root_option}{plant.tree}")
         else:

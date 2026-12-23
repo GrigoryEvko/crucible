@@ -8,6 +8,8 @@
 //         plugin.cpp       the arguments, the hooks of the unit and the report
 //         rule_table.cpp   the reader of the rule table and of the list of
 //                          the headers that cannot compile alone, on rows.h
+//         stamps.cpp       the files that the build writes for the plugin: the
+//                          local rows of each file, and its mode
 //         regions.cpp      the opt-out regions and their two pragmas
 //         library.cpp      the library entities and the admitted list
 //         owner.cpp        the family owner: each named reference of the code,
@@ -268,6 +270,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -491,8 +494,9 @@ struct FileEntry {
     std::string relative;  // empty when the file is outside the root
     std::string real;  // the real path, empty for a scratch buffer
     int layer = -1;  // the index of the layer row of a base file
-    bool is_error_mode = false;  // the enforce mode of the kinds of the file is error
-    bool is_include_error_mode = false;  // the enforce mode of the include kinds of the file is error
+    // The table holds each local row that the file can use (stamps.cpp, the
+    // local rows).
+    bool has_local_rows = false;
     // The index of the layer of the language row of a base file of the
     // language, whose allowance caps the outside includes, or -1.
     int language_layer = -1;
@@ -506,6 +510,17 @@ struct FileEntry {
     // whose door file this file is, or null (expression.cpp, the grants).
     const GrantRow* grant = nullptr;
     const GrantRow* grant_door = nullptr;
+};
+
+// The mode of a file: the enforce mode of its kinds and of its include kinds,
+// and the kinds that the ledgers count for it (mode_of).
+struct FileMode {
+    bool is_error = false;
+    bool is_include_error = false;
+    // Each kind with a count row above zero of the file or of its directory in
+    // the ledger of a counted rule, as RULE:KIND (the counted lines of
+    // plugin.cpp).
+    std::unordered_set<std::string> counted;
 };
 
 // The files that can own a place.
@@ -640,19 +655,6 @@ struct GrantRow {
     std::string alias;
     std::string enumeration;
     std::vector<std::string> doors;
-};
-
-// One witness row: a class that attests to a fact that it cannot see.  The
-// rule witness-roster reads the name of the class (declaration.cpp, the rule
-// witness-roster), and the rule proof-routes reads it as a proof type
-// (expression.cpp, the proof routes).  The writer of the negative fixtures
-// reads the header, the refusal and the expression of a forger
-// (utils/assay/loop/derive/witness_fixtures.py).
-struct WitnessRow {
-    std::string header;  // the name inside the angle brackets
-    std::string refusal;  // private, deleted or no-match
-    std::string type;  // the class as a caller spells it, with its template arguments
-    std::string name;  // the full name of the class, with no template arguments
 };
 
 // ── Rules and kinds ─────────────────────────────────────────────────────
@@ -802,8 +804,16 @@ struct RuleTable {
     std::unordered_map<std::string, HeaderCost> header_costs;  // by the name inside the angle brackets
     std::vector<CiteRow> cites;
     std::vector<GrantRow> grants;
-    std::vector<HomeRow> homes;
-    std::vector<WitnessRow> witnesses;
+    // A row keeps its address when a later local row comes (stamps.cpp).
+    std::deque<HomeRow> homes;
+    // The full name of the class of each witness row, with no template
+    // arguments.  The class attests to a fact that it cannot see.  The rule
+    // witness-roster reads the name (declaration.cpp, the rule
+    // witness-roster), and the rule proof-routes reads the class as a proof
+    // type (expression.cpp, the proof routes).  The writer of the negative
+    // fixtures reads the header, the refusal and the expression of a forger
+    // (utils/assay/loop/derive/witness_fixtures.py).
+    std::unordered_set<std::string> witnesses;
     std::vector<OwnerRow> owners;
     std::vector<std::string> syscalls;  // each name of a syscall row (owner.cpp, the claims)
     std::vector<std::string> primitives;  // the function of each primitive row (owner.cpp, the claims)
@@ -1121,11 +1131,19 @@ struct State {
     // (the sentinel).
     std::unordered_set<std::string> not_standalone_headers;
     // Each count row above zero of the ledger of each counted rule
-    // (is_counted_line_rule) under the root, as "RULE KIND DIRECTORY" (the
-    // counted lines of plugin.cpp).
-    std::unordered_set<std::string> counted_rows;
+    // (is_counted_line_rule): the kinds of each directory or file, as
+    // RULE:KIND (mode_of).
+    std::unordered_map<std::string, std::unordered_set<std::string>> counted_kinds;
     bool was_reported = false;
     RuleTable table;
+    // The local rows (stamps.cpp, the local rows): each line that the plugin
+    // read, and the layer of each file with a path of its own in a layer row
+    // or in a language row.
+    std::unordered_set<std::string> local_rows;
+    std::unordered_map<std::string, int> local_layers;
+    std::unordered_map<std::string, int> local_languages;
+    bool has_each_local_row = false;
+    bool has_file_without_rows = false;  // the unit reads a file of the build directory
 
     std::string out_dir;
     std::string stamps_dir;
@@ -1261,9 +1279,14 @@ inline bool row_holds(const std::string& path, const std::string& relative) {
     return !path.empty() && path.back() == '/' ? has_prefix(relative, path) : relative == path;
 }
 
-// The class, the layer and the enforce mode of a file of the root or of the
-// build directory.  The longest path decides.  Complexity: O(rows).
+// stamps.cpp: reads the local rows that the file ENTRY can use into the table
+// (the local rows).  The entry has its two paths, and no class yet.
+void load_local_rows(FileEntry& entry);
+
+// The class and the layer of a file of the root or of the build directory.
+// The longest path decides.  Complexity: O(rows).
 inline void classify_by_table(FileEntry& entry) {
+    load_local_rows(entry);
     std::size_t best_length = 0;
     bool is_found = false;
     for (std::size_t index = 0; index < state.table.layers.size(); ++index) {
@@ -1297,6 +1320,12 @@ inline void classify_by_table(FileEntry& entry) {
     if (!is_found) {
         entry.file_class = FileClass::unclassified;
     }
+    // A local row names the file itself, so no path is longer.
+    auto layer = state.local_layers.find(entry.relative);
+    if (layer != state.local_layers.end()) {
+        entry.file_class = FileClass::base;
+        entry.layer = layer->second;
+    }
     std::size_t language_length = 0;
     for (const LanguageRow& row : state.table.languages) {
         for (const std::string& path : row.paths) {
@@ -1307,30 +1336,10 @@ inline void classify_by_table(FileEntry& entry) {
             }
         }
     }
-    // The longest path decides each mode.  For the include kinds, a row of the
-    // scope include of the same path decides before a row of the scope all.
-    std::size_t mode_length = 0;
-    bool has_mode = false;
-    std::size_t include_length = 0;
-    bool has_include_mode = false;
-    bool is_include_row_decided = false;
-    for (const EnforceRow& row : state.table.enforces) {
-        if (!row_holds(row.path, entry.relative)) {
-            continue;
-        }
-        if (!row.is_include_scope && (!has_mode || row.path.size() > mode_length)) {
-            entry.is_error_mode = row.is_error;
-            mode_length = row.path.size();
-            has_mode = true;
-        }
-        bool is_longer = !has_include_mode || row.path.size() > include_length;
-        bool is_same_and_narrower =
-            has_include_mode && row.path.size() == include_length && row.is_include_scope && !is_include_row_decided;
-        if (is_longer || is_same_and_narrower) {
-            entry.is_include_error_mode = row.is_error;
-            include_length = row.path.size();
-            has_include_mode = true;
-            is_include_row_decided = row.is_include_scope;
+    if (entry.file_class == FileClass::base) {
+        auto language = state.local_languages.find(entry.relative);
+        if (language != state.local_languages.end()) {
+            entry.language_layer = language->second;
         }
     }
     for (const GrantRow& grant : state.table.grants) {
@@ -1859,10 +1868,30 @@ bool load_rule_table(const std::string& path);
 // an error.
 bool load_not_standalone(const std::string& path);
 // rule_table.cpp: reads the count rows of the ledger of each counted rule
-// (is_counted_line_rule) under the source root into state.counted_rows (the
+// (is_counted_line_rule) under the source root into state.counted_kinds (the
 // counted lines of plugin.cpp).  A tree with no such ledger has no row.
 // Returns false after an error.
 bool load_counted_rows();
+
+// stamps.cpp: the files that `loop stamps` writes for the plugin.
+// load_local_rows_of() reads local.txt when no file of the unit has to spell
+// the name of DECL (the local rows).  Each reader of the home rows and of the
+// witness rows calls it before a question about DECL.
+void load_local_rows_of(tree decl);
+// The mode of the file ENTRY, from its mode stamp, or from the enforce rows and
+// the count rows when it has none.
+const FileMode& mode_of(const FileEntry& entry);
+// The path of the mode stamp of the file ENTRY.
+std::string mode_stamp_of(const FileEntry& entry);
+// Adds the file at PATH to the dependency file of the unit.
+void add_dependency(const std::string& path);
+// Appends the bytes of the file at PATH to TEXT.  Returns false, with no
+// error, when the file cannot be read.
+bool read_file(const std::string& path, std::string& text);
+// The directory of a path relative to the root, with '/' at its end, as the
+// key of a ledger row (directory_of of assay.guard.engines.plugin.quarantine).
+// A file at the root has the directory "./".
+std::string directory_of(const std::string& relative);
 
 // regions.cpp: the opt-out regions.
 inline constexpr char kBeginMacro[] = "CRUCIBLE_I_KNOW_WHAT_IM_DOING";

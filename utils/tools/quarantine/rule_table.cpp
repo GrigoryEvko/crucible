@@ -646,21 +646,11 @@ constexpr const char* kSealFormat =
 // The bytes of the file at path, or false after an error.  what names the file
 // in the error, such as "the rule table".
 bool read_bytes(const std::string& path, const char* what, std::string& text) {
-    FILE* stream = fopen(path.c_str(), "rb");
-    if (stream == nullptr) {
+    if (!read_file(path, text)) {
         error("quarantine: cannot read %s %s: %m", what, path.c_str());
         return false;
     }
-    char chunk[4096];
-    for (std::size_t count = 0; (count = fread(chunk, 1, sizeof chunk, stream)) > 0;) {
-        text.append(chunk, count);
-    }
-    bool is_read = ferror(stream) == 0;
-    fclose(stream);
-    if (!is_read) {
-        error("quarantine: cannot read %s %s", what, path.c_str());
-    }
-    return is_read;
+    return true;
 }
 
 // The error of a row of the list of the headers that cannot compile alone that
@@ -961,8 +951,7 @@ bool load_rule_table(const std::string& path) {
                        + std::to_string(first_line));
                 continue;
             }
-            table.witnesses.push_back(
-                WitnessRow{args[0].substr(1, args[0].size() - 2), args[1], row.cells[0], std::move(name)});
+            table.witnesses.insert(std::move(name));
         } else if (kind == "home") {
             HomeRow home;
             std::string problem = reason.empty() ? std::string(kHomeFormat) : parse_home(args, home);
@@ -1224,7 +1213,7 @@ bool load_counted_rows() {
                 return false;
             }
             if (count > 0) {
-                state.counted_rows.insert(std::string(rule_name(rule)) + " " + row.cells[0] + " " + row.words[0]);
+                state.counted_kinds[row.words[0]].insert(std::string(rule_name(rule)) + ":" + row.cells[0]);
             }
         }
     }

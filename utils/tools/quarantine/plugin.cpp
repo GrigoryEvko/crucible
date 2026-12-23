@@ -75,7 +75,10 @@
 //                    region at the use of its begin macro
 //                    (assay.readers.sarif, the diagnostics of the plugin)
 //     out=DIR        also write the report of the unit to a file in DIR
-//     stamps=DIR     the directory of the mode stamps (the dependencies)
+//     stamps=DIR     the directory of the files that `loop stamps` writes: the
+//                    local rows, the fact files, the enforce rows and the mode
+//                    stamps (stamps.cpp).  With no such argument, the rule
+//                    table and the ledgers under the root hold each row
 //     stamp=TEXT     the head line of the section holds it; a new value makes
 //                    the build system compile again
 //     kinds=PATH     write the kinds of each rule (the rows of kinds.def) to
@@ -161,8 +164,10 @@
 //                    of a plant gives it, and no compile of the tree does
 //
 // Dependencies
-//     utils/assay/loop/stamps.py writes DIR/modes/PATH for each source file of
-//     a row of the table, with the two enforce modes of that file.  At
+//     The plugin adds the fact file of each file of the tree that the unit
+//     reads to the dependency file of the unit (stamps.cpp, the local rows).
+//     utils/assay/loop/stamps.py also writes DIR/modes/PATH for each source
+//     file of a row of the table, with the two enforce modes of that file.  At
 //     PLUGIN_FINISH_UNIT, the plugin adds the mode stamp of each file with a
 //     finding that a mode can make an error to the dependency file of the
 //     unit.  A file with no mode stamp adds DIR/enforce.txt.  A change of the
@@ -177,8 +182,8 @@
 //     the lines of each directory and kind, and a line is no error in the mode
 //     report.  But in a file of the enforce mode error, a counted line whose
 //     directory and kind have no count row in the ledger utils/ledgers/RULE.txt
-//     under the root is an error at the compile (load_counted_rows of
-//     rule_table.cpp).  So a new kind of line in such a directory, such as a
+//     under the root is an error at the compile (mode_of of stamps.cpp).  So a
+//     new kind of line in such a directory, such as a
 //     new drop in src/ where the ledger counts none, stops the compile of the
 //     developer, and a count row comes only from a deliberate write of the
 //     ledger.  A kind that the ledger keys on its file, such as ungated-body,
@@ -189,9 +194,7 @@
 //     region covers a counted line.  The mode stamp of a file of the enforce
 //     mode error holds the count rows of its directory (utils/assay/loop/
 //     stamps.py), so a change of those rows compiles again only the units with
-//     a counted line in a file of that directory.  ccache does not hash the
-//     ledgers, so a cached object can miss such an error, and the module of
-//     the rule still refuses its line.
+//     a counted line in a file of that directory.
 //
 // Section
 //     A unit that writes an object puts the report into the section
@@ -216,10 +219,6 @@
 #include "rows.h"
 
 int plugin_is_GPL_compatible;
-
-// libcpp exports deps_add_dep, and mkdeps.h, which declares it, is not one of
-// the plugin headers.
-void deps_add_dep(class mkdeps*, const char*);
 
 namespace crucible_plugin {
 
@@ -345,14 +344,6 @@ bool is_counted_line(const Finding& finding) {
     return is_family_kind(finding.kind) && !is_record_kind(finding.kind) && is_counted_line_rule(rule_of(finding.kind));
 }
 
-// The directory of a path relative to the root, with '/' at its end, as the
-// key of a ledger row (directory_of of assay.guard.engines.plugin.quarantine).
-// A file at the root has the directory "./".
-std::string directory_of(const std::string& relative) {
-    std::size_t slash = relative.rfind('/');
-    return slash == std::string::npos ? std::string("./") : relative.substr(0, slash + 1);
-}
-
 // The key of the ledger row of the counted line FINDING: its file for a kind
 // that the ledger keys on the file (is_file_keyed_kind of plugin.h), and its
 // directory for each other kind.
@@ -361,22 +352,21 @@ std::string counted_key_of(const Finding& finding) {
 }
 
 // True when the counted line FINDING is an error: its file has the enforce
-// mode error, and the ledger of its rule has no count row of its key and kind
-// (the counted lines).
+// mode error, and the ledger of its rule has no count row of its kind for the
+// file or its directory (the counted lines).
 bool is_refused_counted_line(const Finding& finding) {
-    if (!is_counted_line(finding) || finding.file == nullptr || !finding.file->is_error_mode) {
+    if (!is_counted_line(finding) || finding.file == nullptr) {
         return false;
     }
-    std::string key =
-        std::string(rule_name(rule_of(finding.kind))) + " " + kind_text(finding) + " " + counted_key_of(finding);
-    return state.counted_rows.count(key) == 0;
+    const FileMode& mode = mode_of(*finding.file);
+    std::string counted_kind = std::string(rule_name(rule_of(finding.kind))) + ":" + kind_text(finding);
+    return mode.is_error && mode.counted.count(counted_kind) == 0;
 }
 
 // The mode stamp of each file with a finding that a mode can make an error,
 // in the dependency file of the unit (the dependencies).  Complexity: O(findings).
 void add_mode_dependencies() {
-    class mkdeps* dependencies = cpp_get_deps(parse_in);
-    if (dependencies == nullptr || state.stamps_dir.empty()) {
+    if (state.stamps_dir.empty()) {
         return;
     }
     std::unordered_set<const FileEntry*> files;
@@ -388,16 +378,16 @@ void add_mode_dependencies() {
             || !files.insert(finding.file).second) {
             continue;
         }
-        std::string stamp = state.stamps_dir + "/modes/" + finding.file->relative;
+        std::string stamp = mode_stamp_of(*finding.file);
         struct stat status;
         if (::stat(stamp.c_str(), &status) == 0 && S_ISREG(status.st_mode)) {
-            deps_add_dep(dependencies, stamp.c_str());
+            add_dependency(stamp);
         } else {
             needs_enforce = true;
         }
     }
     if (needs_enforce) {
-        deps_add_dep(dependencies, (state.stamps_dir + "/enforce.txt").c_str());
+        add_dependency(state.stamps_dir + "/enforce.txt");
     }
 }
 
@@ -1443,8 +1433,8 @@ void report(bool can_add_dependencies) {
             finding.file->language_layer >= 0 && finding.pending == nullptr && rule_of_finding == Rule::quarantine;
         // An enforce row of the scope include sets the mode of the include
         // kinds only, and each other kind keeps the mode of the scope all.
-        bool is_file_error =
-            is_include_kind(finding.kind) ? finding.file->is_include_error_mode : finding.file->is_error_mode;
+        const FileMode& mode = mode_of(*finding.file);
+        bool is_file_error = is_include_kind(finding.kind) ? mode.is_include_error : mode.is_error;
         bool is_error = state.is_error_mode || is_file_error || is_language;
         // The contract rule, the unit facts, the rules specialization-home and
         // base-namespace, the escapes of a scope brand, a self-move, the end
@@ -1725,7 +1715,8 @@ int plugin_init(plugin_name_args* plugin_info, plugin_gcc_version* version) {
         error("quarantine: give the rule table with %<-fplugin-arg-%s-rules=PATH%>", state.plugin_name.c_str());
         return 1;
     }
-    if (!load_rule_table(rules_argument) || !load_counted_rows()) {
+    // With the argument stamps, mode_of() reads the count rows from the stamps.
+    if (!load_rule_table(rules_argument) || (state.stamps_dir.empty() && !load_counted_rows())) {
         return 1;
     }
     if (!not_standalone_argument.empty() && !load_not_standalone(not_standalone_argument)) {

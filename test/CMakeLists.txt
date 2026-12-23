@@ -693,6 +693,16 @@ foreach(ccache_case launcher relocation plain_relocation symlink wrapper)
   set_tests_properties(ccache_${ccache_case}_self_test PROPERTIES LABELS "ci_guard")
 endforeach()
 
+# The test of the stamps of the plugin through the cache.  It builds a small
+# project with a rule table of its own, and it changes one row of each kind.
+# Only the units that can use the row compile again, and each other unit hits,
+# also from a copy of the project at a different path.  The test takes a copy
+# of the plugin of this build.
+crucible_script_test(NAME assay_loop_test_stamp_cache
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/utils/bin/guard selftest tests.loop.test_stamp_cache)
+set_tests_properties(assay_loop_test_stamp_cache PROPERTIES LABELS "ci_guard;meta"
+  ENVIRONMENT "ASSAY_TEST_CXX=${CRUCIBLE_REAL_CXX};ASSAY_TEST_BUILD_DIR=${CMAKE_BINARY_DIR};ASSAY_TEST_CMAKE=${CMAKE_COMMAND};ASSAY_TEST_NINJA=${CMAKE_MAKE_PROGRAM}")
+
 # The witness rows.  Each type that attests to a fact that it cannot see,
 # such as a pin, a mapping, a descriptor, a permission or a context, has a
 # witness row in utils/rule-table.txt with the expression of a forger, and
