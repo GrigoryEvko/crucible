@@ -75,6 +75,8 @@
 // and call the move of the class around it.  It then writes fields with no
 // value back to memory before the call, and it warns about them
 // (-Wmaybe-uninitialized), although the move gives each field a value.
+// Each such class states the mark itself.  A marked base does not give it to
+// the moves of a class that derives from it, and no concept can read it.
 //
 // ── The word of a choice ────────────────────────────────────────────
 //
