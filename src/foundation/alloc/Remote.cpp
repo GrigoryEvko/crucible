@@ -25,6 +25,9 @@
 //   each word is a raw word of an ambient free.  Each other word goes back to
 //   its slab with the checks of each block, so a word that came to the wrong
 //   heap, a word inside a slot and a second release each end the process.
+//   The words of a full envelope lie on eight lines that the core of the
+//   producer wrote.  So the drain asks for each line of words before it reads
+//   the first word, and the lines come at the same time and not one by one.
 //   The drain stops at a missing link and returns, so it never waits for a
 //   producer.  An empty envelope becomes a spare of this heap while the heap
 //   holds fewer than kKeptEnvelopes spares.  Else it goes back to the inbox
@@ -44,6 +47,7 @@
 #include <foundation/core/Index.h>
 #include <foundation/core/IntrusiveMpscQueue.h>
 #include <foundation/core/Quantity.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Report.h>
 
 #include <cstddef>
@@ -53,6 +57,11 @@
 namespace foundation::alloc {
 
 namespace {
+
+// The words of an envelope on one cache line, and the words on its first line,
+// after the header.
+constexpr std::size_t kLineWords = 64 / sizeof(AddressWord);
+constexpr std::size_t kFirstLineWords = (64 - kEnvelopeHeaderBytes) / sizeof(AddressWord);
 
 // The fatal text of a remote free of a block whose chunk names no heap.
 [[noreturn]] CRUCIBLE_COLD void die_no_owner(AddressWord block, ChunkOwner owner) noexcept {
@@ -240,6 +249,11 @@ void HeapState::give_back_envelope_(EnvelopeLease lease, core::Option<SizeClass>
     std::size_t const count = envelope.count.raw();
     auto* const words =
         __builtin_bit_cast(AddressWord*, __builtin_bit_cast(std::uint64_t, &envelope) + kEnvelopeHeaderBytes);
+    // The first line came with the key.  Each other line that holds a word
+    // takes one prefetch.
+    for (std::size_t index = kFirstLineWords; index < count; index += kLineWords) {
+        core::prefetch<core::PrefetchAccess::read, 3>(words[index]);
+    }
     std::size_t put = 0;
     if (wanted == core::Option<SizeClass>::some(size_class)) {
         // The bin of the class is empty, and its words fill from its end down
