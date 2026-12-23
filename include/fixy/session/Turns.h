@@ -40,12 +40,10 @@
 
 #include <foundation/core/Choice.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session {
 
@@ -80,7 +78,7 @@ public:
     [[nodiscard]] constexpr MessageBound without_end() const noexcept { return none(); }
     [[nodiscard]] constexpr MessageBound larger_of(MessageBound other) const noexcept {
         if (!has_bound_ || !other.has_bound_) return none();
-        return MessageBound{std::max(count_, other.count_)};
+        return count_ < other.count_ ? other : *this;
     }
 
     [[nodiscard]] constexpr bool operator==(MessageBound const&) const noexcept = default;
@@ -108,21 +106,23 @@ struct MessageKind final {
 
 namespace detail {
 
-// The walk of a protocol for its bounds.  A binder is a loop above the position of the walk,
-// and is_in_row is true when no message of the other direction came after the walk entered
-// its body.  A row carries a word that waits for its value.  Complexity: the square of the
-// positions of the protocol, and one more walk of the body for each loop on a row.
+// The walk of a protocol for its bounds.  A binder is a loop above the position of the walk.
+// Each call that enters a loop keeps its binder in its own frame, with the binder of the loop
+// around it.  is_in_row is true when no message of the other direction came after the walk
+// entered the body.  A row carries a word that waits for its value.  Complexity: the square of
+// the positions of the protocol, and one more walk of the body for each loop on a row.
 class BoundWalk final {
     using Direction = ::fixy::session::transition::polarity;
     using Kind = ::fixy::session::transition::shape_kind;
     using Node = ::fixy::session::transition::node;
+    using Pile = ::fixy::session::transition::stack<std::meta::info>;
 
     struct Binder {
         std::meta::info body{};
         std::meta::info name{};
+        Binder const* outer = nullptr;
         bool is_in_row = false;
     };
-    using Binders = std::vector<Binder>;
 
     [[nodiscard]] static consteval Node view_of_(std::meta::info protocol) {
         return ::fixy::session::transition::decompose(protocol_registry, protocol);
@@ -136,19 +136,19 @@ class BoundWalk final {
         return keyed_value_of(keyed_step.payload) != ^^void;
     }
 
-    // The place of the binder that a back node binds: the nearest one, or the nearest one of
-    // its name.  A well-formed protocol has it.
-    [[nodiscard]] static consteval std::size_t place_of_binder_(Binders const& binders, std::meta::info name) {
-        for (std::size_t place = binders.size(); place != 0; --place)
-            if (name == std::meta::info{} || binders[place - 1].name == name) return place - 1;
+    // The binder that a back node binds: the nearest one, or the nearest one of its name.  A
+    // well-formed protocol has it.
+    [[nodiscard]] static consteval Binder binder_of_(Binder const* binder, std::meta::info name) {
+        for (; binder != nullptr; binder = binder->outer)
+            if (name == std::meta::info{} || binder->name == name) return *binder;
         ::foundation::reflect::refuse_at_compile_time(
             u8"fixy::session::diagnostic [Unbound_Continue]: a back node of the protocol has no loop", name);
-        return 0;
+        return Binder{};
     }
 
     // The longest row of messages of one direction that starts at the position.  has_word is
     // true when a word of the row waits for its value there.
-    [[nodiscard]] static consteval MessageBound row_from_(std::meta::info protocol, Binders binders,
+    [[nodiscard]] static consteval MessageBound row_from_(std::meta::info protocol, Binder const* binder,
                                                           Direction direction, bool has_word = false) {
         Node const view = view_of_(protocol);
         // A word that meets no value is a message of its own.
@@ -156,28 +156,27 @@ class BoundWalk final {
         switch (view.entry.kind) {
             case Kind::step:
                 if (view.entry.direction != direction) return MessageBound{alone};
-                if (!is_keyed_(view)) return row_from_(view.next, binders, direction).with_more(1);
-                if (has_value_(view)) return row_from_(view.next, binders, direction).with_more(alone + 1);
-                return row_from_(view.next, binders, direction, true).with_more(alone);
+                if (!is_keyed_(view)) return row_from_(view.next, binder, direction).with_more(1);
+                if (has_value_(view)) return row_from_(view.next, binder, direction).with_more(alone + 1);
+                return row_from_(view.next, binder, direction, true).with_more(alone);
             case Kind::choice: {
                 if (view.entry.direction != direction) return MessageBound{alone};
                 MessageBound longest{};
                 // The keyed step at the head of a branch brings the word of its label.
                 for (std::meta::info const branch : view.branches)
-                    longest = longest.larger_of(row_from_(branch, binders, direction, !is_keyed_(view)));
+                    longest = longest.larger_of(row_from_(branch, binder, direction, !is_keyed_(view)));
                 return longest.with_more(alone);
             }
-            case Kind::binder:
-                binders.push_back(Binder{view.next, view.binder_name, true});
-                return row_from_(view.next, binders, direction, has_word);
+            case Kind::binder: {
+                Binder const entered{view.next, view.binder_name, binder, true};
+                return row_from_(view.next, &entered, direction, has_word);
+            }
             case Kind::back: {
-                std::size_t const place = place_of_binder_(binders, view.binder_name);
+                Binder entered = binder_of_(binder, view.binder_name);
                 // The row came around the loop with no message of the other direction.
-                if (binders[place].is_in_row) return MessageBound{alone}.without_end();
-                binders[place].is_in_row = true;
-                std::meta::info const body = binders[place].body;
-                binders.resize(place + 1);
-                return row_from_(body, binders, direction, has_word);
+                if (entered.is_in_row) return MessageBound{alone}.without_end();
+                entered.is_in_row = true;
+                return row_from_(entered.body, &entered, direction, has_word);
             }
             case Kind::terminal:
                 return MessageBound{alone};
@@ -185,20 +184,20 @@ class BoundWalk final {
             case Kind::marker:
             case Kind::named:
             default:
-                return row_from_(view.next, binders, direction, has_word);
+                return row_from_(view.next, binder, direction, has_word);
         }
     }
 
     // Visits each position below one, and adds the rows that start there.
-    static consteval void visit_(std::meta::info protocol, Binders& binders, MessageBounds& bounds) {
+    static consteval void visit_(std::meta::info protocol, Binder const* binder, MessageBounds& bounds) {
         Node const view = view_of_(protocol);
-        bounds.sent = bounds.sent.larger_of(row_from_(protocol, binders, Direction::output));
-        bounds.received = bounds.received.larger_of(row_from_(protocol, binders, Direction::input));
+        bounds.sent = bounds.sent.larger_of(row_from_(protocol, binder, Direction::output));
+        bounds.received = bounds.received.larger_of(row_from_(protocol, binder, Direction::input));
         bounds.is_plain = bounds.is_plain && view.is_registered && view.entry.is_plain;
         switch (view.entry.kind) {
             case Kind::step:
                 bounds.is_plain = bounds.is_plain && !view.entry.payload_is_protocol;
-                visit_(view.next, binders, bounds);
+                visit_(view.next, binder, bounds);
                 return;
             case Kind::choice:
                 for (std::meta::info const branch : view.branches) {
@@ -206,14 +205,14 @@ class BoundWalk final {
                     bounds.is_plain =
                         bounds.is_plain
                         && ::fixy::session::transition::detail::head_of_branch(protocol_registry, branch).is_label;
-                    visit_(branch, binders, bounds);
+                    visit_(branch, binder, bounds);
                 }
                 return;
-            case Kind::binder:
-                binders.push_back(Binder{view.next, view.binder_name, false});
-                visit_(view.next, binders, bounds);
-                binders.pop_back();
+            case Kind::binder: {
+                Binder const entered{view.next, view.binder_name, binder, false};
+                visit_(view.next, &entered, bounds);
                 return;
+            }
             case Kind::back:
             case Kind::terminal:
                 return;
@@ -221,85 +220,78 @@ class BoundWalk final {
             case Kind::marker:
             case Kind::named:
             default:
-                visit_(view.next, binders, bounds);
+                visit_(view.next, binder, bounds);
         }
     }
 
     // The first step, choice or end of the protocol, also through the back nodes of the
     // loops above it.  A well-formed loop has a step or a choice in its body.
-    [[nodiscard]] static consteval Node head_of_(std::meta::info protocol, Binders binders = {}) {
-        while (true) {
-            Node const view = view_of_(protocol);
-            switch (view.entry.kind) {
-                case Kind::step:
-                case Kind::choice:
-                case Kind::terminal:
-                    return view;
-                case Kind::binder:
-                    binders.push_back(Binder{view.next, view.binder_name, false});
-                    protocol = view.next;
-                    break;
-                case Kind::back: {
-                    std::size_t const place = place_of_binder_(binders, view.binder_name);
-                    protocol = binders[place].body;
-                    binders.resize(place + 1);
-                    break;
-                }
-                case Kind::wrapper:
-                case Kind::marker:
-                case Kind::named:
-                default:
-                    protocol = view.next;
+    [[nodiscard]] static consteval Node head_of_(std::meta::info protocol, Binder const* binder = nullptr) {
+        Node const view = view_of_(protocol);
+        switch (view.entry.kind) {
+            case Kind::step:
+            case Kind::choice:
+            case Kind::terminal:
+                return view;
+            case Kind::binder: {
+                Binder const entered{view.next, view.binder_name, binder, false};
+                return head_of_(view.next, &entered);
             }
+            case Kind::back: {
+                Binder const entered = binder_of_(binder, view.binder_name);
+                return head_of_(entered.body, &entered);
+            }
+            case Kind::wrapper:
+            case Kind::marker:
+            case Kind::named:
+            default:
+                return head_of_(view.next, binder);
         }
-    }
-
-    static consteval void add_kind_(std::vector<MessageKind>& kinds, MessageKind kind) {
-        if (std::ranges::find(kinds, kind) == kinds.end()) kinds.push_back(kind);
     }
 
     // The message of a word whose sender then stands at the position: with the value of a
     // plain step of the same direction, or alone.
     [[nodiscard]] static consteval MessageKind kind_of_word_(LabelWord word, std::meta::info after,
-                                                             Binders const& binders, Direction direction) {
-        Node const head = head_of_(after, binders);
+                                                             Binder const* binder, Direction direction) {
+        Node const head = head_of_(after, binder);
         bool const joins = head.entry.kind == Kind::step && head.entry.direction == direction && !is_keyed_(head);
         return MessageKind{
             .word = word, .has_word = true, .value = joins ? std::meta::dealias(head.payload) : std::meta::info{}};
     }
 
+    // The message that starts at a step: a bare value, a word with its value, or a word.
+    [[nodiscard]] static consteval MessageKind kind_of_step_(Node const& step, Binder const* binder) {
+        if (!is_keyed_(step)) return MessageKind{.value = std::meta::dealias(step.payload)};
+        LabelWord const word = ::fixy::session::transition::wire_word_of_step(protocol_registry, step.type).value;
+        if (!has_value_(step)) return kind_of_word_(word, step.next, binder, step.entry.direction);
+        return MessageKind{.word = word, .has_word = true, .value = std::meta::dealias(keyed_value_of(step.payload))};
+    }
+
     // Adds the kinds of the messages of the direction that start at each position below one.
-    static consteval void add_kinds_(std::meta::info protocol, Binders& binders, Direction direction,
-                                     std::vector<MessageKind>& kinds) {
+    static consteval void add_kinds_(std::meta::info protocol, Binder const* binder, Direction direction, Pile& kinds) {
         Node const view = view_of_(protocol);
         switch (view.entry.kind) {
             case Kind::step:
-                if (view.entry.direction == direction && !is_keyed_(view)) {
-                    add_kind_(kinds, MessageKind{.value = std::meta::dealias(view.payload)});
-                } else if (view.entry.direction == direction) {
-                    LabelWord const word =
-                        ::fixy::session::transition::wire_word_of_step(protocol_registry, view.type).value;
-                    std::meta::info const value = std::meta::dealias(keyed_value_of(view.payload));
-                    add_kind_(kinds, has_value_(view) ? MessageKind{.word = word, .has_word = true, .value = value}
-                                                      : kind_of_word_(word, view.next, binders, direction));
-                }
-                add_kinds_(view.next, binders, direction, kinds);
+                if (view.entry.direction == direction)
+                    add_one_time(kinds, std::meta::reflect_constant(kind_of_step_(view, binder)));
+                add_kinds_(view.next, binder, direction, kinds);
                 return;
             case Kind::choice:
                 for (std::size_t index = 0; index < view.branches.size(); ++index) {
                     // The keyed step at the head of a branch gives the kind of its label.
                     if (view.entry.direction == direction && !is_keyed_(view)) {
                         LabelWord const word{static_cast<std::uint64_t>(index)};
-                        add_kind_(kinds, kind_of_word_(word, view.branches[index], binders, direction));
+                        add_one_time(kinds, std::meta::reflect_constant(
+                                                kind_of_word_(word, view.branches[index], binder, direction)));
                     }
-                    add_kinds_(view.branches[index], binders, direction, kinds);
+                    add_kinds_(view.branches[index], binder, direction, kinds);
                 }
                 return;
-            case Kind::binder:
-                binders.push_back(Binder{view.next, view.binder_name, false});
-                add_kinds_(view.next, binders, direction, kinds);
-                binders.pop_back();
+            case Kind::binder: {
+                Binder const entered{view.next, view.binder_name, binder, false};
+                add_kinds_(view.next, &entered, direction, kinds);
                 return;
+            }
             case Kind::back:
             case Kind::terminal:
                 return;
@@ -307,22 +299,25 @@ class BoundWalk final {
             case Kind::marker:
             case Kind::named:
             default:
-                add_kinds_(view.next, binders, direction, kinds);
+                add_kinds_(view.next, binder, direction, kinds);
         }
     }
 
 public:
+    // Adds the item to the pile, when the pile does not hold it.
+    static consteval void add_one_time(Pile& pile, std::meta::info item) {
+        for (std::meta::info const each : pile)
+            if (each == item) return;
+        ::fixy::session::transition::push(pile, item);
+    }
+
     [[nodiscard]] static consteval MessageBounds of(std::meta::info protocol) {
         MessageBounds bounds{};
-        Binders binders{};
-        visit_(std::meta::dealias(protocol), binders, bounds);
+        visit_(std::meta::dealias(protocol), nullptr, bounds);
         return bounds;
     }
-    [[nodiscard]] static consteval std::vector<MessageKind> kinds_of(std::meta::info protocol, Direction direction) {
-        std::vector<MessageKind> kinds{};
-        Binders binders{};
-        add_kinds_(std::meta::dealias(protocol), binders, direction, kinds);
-        return kinds;
+    static consteval void add_kinds(std::meta::info protocol, Direction direction, Pile& kinds) {
+        add_kinds_(std::meta::dealias(protocol), nullptr, direction, kinds);
     }
     [[nodiscard]] static consteval bool sends_first(std::meta::info protocol) {
         Node const head = head_of_(std::meta::dealias(protocol));
@@ -341,10 +336,14 @@ public:
     require_registered_spine(protocol);
     return BoundWalk::of(protocol);
 }
-[[nodiscard]] consteval std::vector<MessageKind> message_kinds_of(std::meta::info protocol,
-                                                                  ::fixy::session::transition::polarity direction) {
+// The kinds of the messages of a direction, each one time: the reflections of constants of
+// the type MessageKind.
+[[nodiscard]] consteval ::fixy::session::transition::static_run<std::meta::info>
+message_kinds_of(std::meta::info protocol, ::fixy::session::transition::polarity direction) {
     require_registered_spine(protocol);
-    return BoundWalk::kinds_of(protocol, direction);
+    ::fixy::session::transition::stack<std::meta::info> kinds{};
+    BoundWalk::add_kinds(protocol, direction, kinds);
+    return ::fixy::session::transition::to_static_run(kinds);
 }
 [[nodiscard]] consteval bool sends_first(std::meta::info protocol) {
     require_registered_spine(protocol);

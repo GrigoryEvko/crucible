@@ -28,22 +28,21 @@
 
 #include <fixy/session/LabelWord.h>
 #include <fixy/session/Protocol.h>
+#include <fixy/session/Registry.h>
 #include <fixy/session/Turns.h>
 
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Index.h>
 
-#include <algorithm>
-#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session {
 
@@ -112,22 +111,22 @@ public:
     }
 };
 
-// The store of a message for its value types, each one time in the list.
-[[nodiscard]] consteval std::meta::info store_of(std::vector<std::meta::info> const& values) {
-    if (values.size() == 1) return std::meta::substitute(^^OneValueStore, values);
-    std::size_t bytes = 0;
-    for (std::meta::info const value : values)
-        bytes = std::max(bytes, std::meta::size_of(value));
-    return std::meta::substitute(^^WordStore, {std::meta::reflect_constant((bytes + 7) / 8)});
+// Adds the type of the value of the kind to the types, when it has a value of a type that the
+// types do not hold.
+consteval void add_value_of(::fixy::session::transition::stack<std::meta::info>& types, MessageKind kind) {
+    if (kind.value != std::meta::info{}) BoundWalk::add_one_time(types, kind.value);
 }
 
-[[nodiscard]] consteval std::vector<std::meta::info> values_of(std::vector<MessageKind> const& kinds) {
-    std::vector<std::meta::info> values{};
-    for (MessageKind const& kind : kinds) {
-        bool const has_value = kind.value != std::meta::info{};
-        if (has_value && std::ranges::find(values, kind.value) == values.end()) values.push_back(kind.value);
-    }
-    return values;
+// The store of a message for the values of its kinds.
+template <MessageKind... Kinds>
+[[nodiscard]] consteval std::meta::info store_of() {
+    ::fixy::session::transition::stack<std::meta::info> types{};
+    (add_value_of(types, Kinds), ...);
+    if (types.top == 1) return std::meta::substitute(^^OneValueStore, types);
+    std::size_t bytes = 0;
+    for (std::meta::info const type : types)
+        bytes = ::foundation::core::max(bytes, std::meta::size_of(type));
+    return std::meta::substitute(^^WordStore, {std::meta::reflect_constant((bytes + 7) / 8)});
 }
 
 }  // namespace detail
@@ -137,7 +136,7 @@ template <MessageKind... Kinds>
 class ChannelMessage final {
     static_assert(sizeof...(Kinds) <= 64, "the kinds of one direction have one bit each in a word of 64 bits");
 
-    using Store = typename[:detail::store_of(detail::values_of({Kinds...})):];
+    using Store = typename[:detail::store_of<Kinds...>():];
     using KindIndex = ::foundation::core::Index<sizeof...(Kinds)>;
 
     static constexpr ::foundation::core::FixedArray<LabelWord, sizeof...(Kinds)> kWords{Kinds.word...};
@@ -156,6 +155,13 @@ class ChannelMessage final {
         std::uint64_t next = 1;
         ((bits |= Kinds.value == value && Kinds.has_word == has_word ? next : 0, next <<= 1), ...);
         return bits;
+    }
+    // The first kind of the bits, which name one or more.
+    [[nodiscard]] static consteval std::uint64_t first_of_(std::uint64_t bits) noexcept {
+        std::uint64_t kind = 0;
+        while ((bits >> kind & 1) == 0)
+            ++kind;
+        return kind;
     }
 
     // The kind of the bits that has the word.  The protocol of a step has each message of the
@@ -183,9 +189,9 @@ public:
     }
     template <typename T>
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_value(T const& value) noexcept {
-        constexpr std::uint64_t bits = kinds_with_(^^T, false);
-        static_assert(bits != 0, "the protocol sends no value of this type in this direction");
-        return ChannelMessage{static_cast<std::uint64_t>(std::countr_zero(bits)), value};
+        static_assert(sends_alone<T>(), "the protocol sends no value of this type in this direction");
+        constexpr std::uint64_t kind = first_of_(kinds_with_(^^T, false));
+        return ChannelMessage{kind, value};
     }
     template <typename T>
     [[nodiscard, gnu::always_inline]] static constexpr ChannelMessage of_both(LabelWord word, T const& value) noexcept {
@@ -213,15 +219,17 @@ namespace detail {
 // The type of the messages of the direction, or void (the form).
 [[nodiscard]] consteval std::meta::info message_type_of(std::meta::info protocol,
                                                         ::fixy::session::transition::polarity direction) {
-    std::vector<MessageKind> const kinds = message_kinds_of(protocol, direction);
-    std::vector<std::meta::info> const values = values_of(kinds);
-    bool const has_word = std::ranges::any_of(kinds, [](MessageKind const& kind) { return kind.has_word; });
-    if (values.empty()) return has_word ? ^^LabelWord : ^^void;
-    if (!has_word && values.size() == 1) return values.front();
-    std::vector<std::meta::info> arguments{};
-    for (MessageKind const& kind : kinds)
-        arguments.push_back(std::meta::reflect_constant(kind));
-    return std::meta::substitute(^^ChannelMessage, arguments);
+    ::fixy::session::transition::static_run<std::meta::info> const kinds = message_kinds_of(protocol, direction);
+    ::fixy::session::transition::stack<std::meta::info> types{};
+    bool has_word = false;
+    for (std::meta::info const each : kinds) {
+        MessageKind const kind = std::meta::extract<MessageKind>(each);
+        has_word = has_word || kind.has_word;
+        add_value_of(types, kind);
+    }
+    if (types.top == 0) return has_word ? ^^LabelWord : ^^void;
+    if (!has_word && types.top == 1) return types.items[0];
+    return std::meta::substitute(^^ChannelMessage, kinds);
 }
 
 }  // namespace detail

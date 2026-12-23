@@ -7,7 +7,8 @@
 #include <fixy/session/Projection.h>
 
 #include <cstddef>
-#include <vector>
+#include <meta>
+#include <type_traits>
 
 namespace fixy::session::turns_checks {
 
@@ -16,7 +17,7 @@ struct Bye {};
 
 // The bounds of the protocol are these two counts.  A count of `endless` stands for a
 // direction with no bound.
-inline constexpr std::size_t endless = static_cast<std::size_t>(-1);
+inline constexpr std::size_t endless = ~std::size_t{0};
 
 [[nodiscard]] constexpr MessageBound bound_of(std::size_t count) noexcept {
     return count == endless ? MessageBound::none() : MessageBound{count};
@@ -73,16 +74,15 @@ static_assert(is_plain_send_v<Send<int, End>> && !is_plain_send_v<Send<Labelled<
               && !is_plain_send_v<End>);
 
 // The kinds of the messages: each word with the value that travels with it.
-[[nodiscard]] consteval bool kinds_name_each_message() {
-    using Questions = Loop<Select<Send<int, Recv<bool, Continue>>, End>>;
-    std::vector<MessageKind> const sent = detail::message_kinds_of(^^Questions, transition::polarity::output);
-    std::vector<MessageKind> const received = detail::message_kinds_of(^^Questions, transition::polarity::input);
-    return sent
-            == std::vector<MessageKind>{{.word = LabelWord{0}, .has_word = true, .value = ^^int},
-                                        {.value = ^^int},
-                                        {.word = LabelWord{1}, .has_word = true}}
-        && received == std::vector<MessageKind>{{.value = ^^bool}};
-}
-static_assert(kinds_name_each_message());
+template <MessageKind...>
+struct Kinds {};
+template <typename Proto, transition::polarity Direction>
+using KindsOf = typename[:std::meta::substitute(^^Kinds, detail::message_kinds_of(^^Proto, Direction)):];
+
+using Questions = Loop<Select<Send<int, Recv<bool, Continue>>, End>>;
+static_assert(std::is_same_v<KindsOf<Questions, transition::polarity::output>,
+                             Kinds<MessageKind{.word = LabelWord{0}, .has_word = true, .value = ^^int},
+                                   MessageKind{.value = ^^int}, MessageKind{.word = LabelWord{1}, .has_word = true}>>);
+static_assert(std::is_same_v<KindsOf<Questions, transition::polarity::input>, Kinds<MessageKind{.value = ^^bool}>>);
 
 }  // namespace fixy::session::turns_checks
