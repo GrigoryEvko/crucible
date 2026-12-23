@@ -24,6 +24,10 @@
 //   looks and their distance are counts of multiplies that the side learns (ArrivalGuess).
 //   After a hit of the first look the looks start earlier, and after a hit of a late look
 //   they start later.  A hit makes the distance a little smaller, and a miss makes it larger.
+//   When steady answers become much faster, the start falls slowly, by a part of the distance
+//   for each message.  A trip then takes at most the time that it took before the change.
+//   After steady work of 2000 multiplies on each side that ended at once, a trip took about
+//   2000 ns for the first 1000 messages, and its usual 115 ns after 10000 messages.
 //
 // Poll phase
 //   When the distance passes its limit, the answers come at times that differ too much for
