@@ -86,8 +86,9 @@
 //   calls the door again, or ends the element that the first writer holds.  So
 //   a list lends no written element in place, and update gives the body a copy
 //   of the element.  A body that writes or takes many elements takes the list
-//   by move: with_mut and drain hold the list in their frame, so no other name
-//   of the list has an element.  An index at or past size() ends the process
+//   by move: with_mut holds the list in its frame, and drain does so too or
+//   leaves the list with no counted element, so no other name of the list has an
+//   element.  An index at or past size() ends the process
 //   at set, exchange and update, because no type holds the count of a list.
 //
 // Code of the caller in a value door
@@ -279,6 +280,13 @@ struct ListIndexOutside final {
 [[noreturn]] CRUCIBLE_COLD inline void report_list_changed_by_predicate_() noexcept {
     fatal("the predicate of move_to_back_if changed the FixedList that the door scans: read the element, and change "
           "the list after the door");
+}
+
+// The fatal exit of a drain whose body, or the end of whose element, changed the
+// list through a different name.
+[[noreturn]] CRUCIBLE_COLD inline void report_list_changed_by_drain_() noexcept {
+    fatal("the body of drain or the end of an element changed the FixedList that the door drains: collect the new "
+          "elements in a second list, and append them after the door");
 }
 
 // The element that a function of a list map gives for an element of T.
@@ -700,6 +708,22 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         }
     }
 
+    // True when a drain can give each element from its slot: neither the body nor
+    // an element holds a name that writes a list of this type.  An erased object
+    // could hide such a name.
+    template <class Body>
+    static constexpr bool drains_in_place_ =
+        ReachesNoErasedObject<Body> && ReachesNoWriterOf<std::remove_cvref_t<Body>, FixedList>
+        && ReachesNoErasedObject<T> && ReachesNoWriterOf<T, FixedList>;
+
+    // Ends the process when code of a caller changed the list that a drain
+    // empties.  The list counts no element in that time.
+    constexpr void require_drained_() const noexcept {
+        if (count_ != 0) [[unlikely]] {
+            detail::report_list_changed_by_drain_();
+        }
+    }
+
     // The refusal of a value by a full list: a linear value goes back to the
     // caller, and each other value ends.
     [[nodiscard]] static constexpr Full<T> refused_(T&& value) noexcept {
@@ -934,20 +958,48 @@ public:
         delete("a Ref into a temporary FixedList dangles at the end of the full expression: name the list first");
 
     // Gives each element to body by value, from the first to the last, and ends
-    // the list.  The list moves into the frame of the door, so no other name
-    // has an element while body runs.  Only an element that a holder can drop
+    // the list.  body gets each element: the door reads no result of body, so
+    // body does not end the drain early.  Only an element that a holder can drop
     // has drain(): a body that takes the element by reference would drop a
-    // linear value.  The list of the frame ends each element, so a body that
-    // takes it by reference stores no borrow outside the call
-    // (LentArmStoresNoBorrow of foundation/core/Choice.h).  Complexity:
-    // O(size()) moves and calls of body.
+    // linear value.  The door ends each element, so a body that takes it by
+    // reference stores no borrow outside the call (LentArmStoresNoBorrow of
+    // foundation/core/Choice.h).
+    //
+    // No other name has an element while body runs.  When neither body nor an
+    // element holds a name that writes a list of this type (drains_in_place_),
+    // the list counts no element from the start, and each element goes to body
+    // from its slot and then ends there.  Each other list first moves into the
+    // frame of the door, at the cost of one more move for each element, and body
+    // can then write the list that its caller names.
+    //
+    // A type does not show a list in static storage, and the quarantine plugin
+    // refuses a pair there (foundation/core/Paired.h) but not a drain of a list.  So
+    // the door compares the count after each call of body and after the end of an
+    // element that runs code, and a change ends the process.  Only a refusal of
+    // the plugin can take the place of that compare.
+    // Complexity: O(size()) moves and calls of body.
     template <class Body>
         requires DroppablePayload<T> && ::foundation::linear::LentNothrowCallTo<void, Body&, T>
               && ::foundation::linear::HoldsNoLinearValue<Body> && LentArmStoresNoBorrow<Body, T>
-    constexpr void drain(Body&& body) && noexcept {
-        FixedList held{static_cast<FixedList&&>(*this)};
-        for (std::size_t position = 0; position != held.count_; ++position) {
-            static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*held.slots_.slot(position))));
+    CRUCIBLE_INLINE constexpr void drain(Body&& body) && noexcept {
+        if constexpr (drains_in_place_<Body>) {
+            std::size_t const count = size();
+            count_ = 0;
+            for (std::size_t position = 0; position != count; ++position) {
+                static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*slots_.slot(position))));
+                require_drained_();
+                end_slot_(*slots_.slot(position));
+                if constexpr (EndRunsCode<T>) {
+                    require_drained_();
+                }
+            }
+        } else {
+            FixedList held{static_cast<FixedList&&>(*this)};
+            // The move of elements that copy as their bytes leaves the count.
+            count_ = 0;
+            for (std::size_t position = 0; position != held.count_; ++position) {
+                static_cast<void>(::foundation::linear::call_lent(body, static_cast<T&&>(*held.slots_.slot(position))));
+            }
         }
     }
     template <class Body>

@@ -357,6 +357,106 @@ void test_value_doors_end_each_element_once() {
     CRUCIBLE_TEST_ASSERT(kTest, given == 2 && ends == 5);
 }
 
+// The list that a call gives back by reference.  The rule use-after-move does not read
+// through it, so a test reads the state that a drain leaves in a named list.
+[[nodiscard]] FixedList<int, 4>& through(FixedList<int, 4>& list) noexcept { return list; }
+
+// The count of a list, and the digits that its drain gives.
+struct DrainCase final {
+    int count = 0;
+    int digits = 0;
+};
+
+// drain gives each element of a list that is not full and of a full one, in order,
+// and leaves the list empty.  A body that gives a value does not end the drain.
+void test_drain_from_the_slots() {
+    constexpr FixedArray<DrainCase, 4> cases{DrainCase{0, 0}, DrainCase{1, 1}, DrainCase{3, 123}, DrainCase{4, 1234}};
+    for (DrainCase const& expected : cases) {
+        FixedList<int, 4> list;
+        for (int value = 1; value <= expected.count; ++value) {
+            static_cast<void>(list.append(value).expect("the list has room"));
+        }
+        int digits = 0;
+        std::move(through(list)).drain([&digits](int value) noexcept {
+            digits = digits * 10 + value;
+            return false;
+        });
+        CRUCIBLE_TEST_ASSERT(kTest, digits == expected.digits && list.size() == 0);
+    }
+}
+
+// An element whose end gives storage back ends one time: in the body that takes it,
+// or in the door for a body that reads it.  A build with a sanitizer reports a block
+// that ends two times and a block that no end gives back.
+void test_drain_of_owners_ends_each_one() {
+    using ::foundation::core::Box;
+    auto const alloc = ::foundation::effects::testing::test().alloc;
+    auto const make_list = [alloc]() noexcept {
+        FixedList<Box<int>, 4> list;
+        for (int value = 1; value <= 3; ++value) {
+            static_cast<void>(list.append(::foundation::core::mint_box<int>(alloc, value)).is_ok());
+        }
+        return list;
+    };
+    int taken = 0;
+    make_list().drain([&taken](Box<int> box) noexcept { taken = taken * 10 + *box; });
+    int read = 0;
+    make_list().drain([&read](Box<int> const& box) noexcept { read = read * 10 + *box; });
+    CRUCIBLE_TEST_ASSERT(kTest, taken == 123 && read == 123);
+}
+
+// A body that holds the list by reference finds it empty and can append to it: the
+// drained elements are in the frame of the door.
+void test_drain_with_a_body_that_writes_the_list() {
+    FixedList<int, 4> list;
+    for (int value = 1; value <= 4; ++value) {
+        static_cast<void>(list.append(value).expect("the list has room"));
+    }
+    int digits = 0;
+    std::move(through(list)).drain([&list, &digits](int value) noexcept {
+        digits = digits * 10 + value;
+        if (value % 2 == 0) static_cast<void>(list.append(value * 10).expect("the list has room"));
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, digits == 1234 && list.size() == 2);
+    CRUCIBLE_TEST_ASSERT(kTest, *list.get(0).expect("the first") == 20 && *list.get(1).expect("the second") == 40);
+}
+
+// The type of a body does not show a list in static storage, so a body that changes
+// the list that the door drains ends the process.
+constinit FixedList<int, 4> drained_list{};
+void append_to_drained_list(int value) noexcept { static_cast<void>(drained_list.append(value).is_ok()); }
+void test_drain_of_a_static_list_that_its_body_changes() {
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            static_cast<void>(drained_list.append(1).expect("the list has room"));
+            static_cast<void>(drained_list.append(2).expect("the list has room"));
+            std::move(drained_list).drain([](int value) noexcept { append_to_drained_list(value); });
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: the body of drain or the end of an element changed the FixedList that the door drains"});
+}
+
+// An element that counts its ends goes to the body from its slot, and it ends there
+// one time, before the next element goes to the body.
+void test_drain_ends_an_element_before_the_next_one() {
+    int ends = 0;
+    auto const counter = ::foundation::core::to(ends);
+    using Element = Counted<std::remove_const_t<decltype(counter)>>;
+    FixedList<Element, 4> list;
+    for (int turn = 0; turn < 3; ++turn) {
+        static_cast<void>(list.append(Element{counter}).is_ok());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, ends == 0);
+    int calls = 0;
+    bool is_in_order = true;
+    std::move(list).drain([&calls, &is_in_order, &ends](Element const& element) noexcept {
+        is_in_order = is_in_order && element.is_live && ends == calls;
+        ++calls;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_in_order && calls == 3 && ends == 3);
+}
+
 // A linear element goes through exchange, remove and insert, and a full list
 // gives the value of an insert back.
 void test_value_doors_of_a_linear_list() {
@@ -604,6 +704,14 @@ void test_an_append_from_a_destructor_ends_the_process() {
             growing_list = FixedList<Growing, 4>{};
         },
         list_changed_report);
+    ::fixy::check::expect_dies(
+        kTest,
+        [] noexcept {
+            arm_growing_list();
+            std::move(growing_list).drain([](Growing const&) noexcept {});
+        },
+        ::foundation::core::TextView{
+            "foundation: fatal: the body of drain or the end of an element changed the FixedList that the door drains"});
 }
 
 // An element whose move and end are trivial and whose move assignment is
@@ -1059,6 +1167,11 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_list_agrees_with_the_model(plan);
     test_value_doors_agree_with_the_model(plan);
     test_value_doors_end_each_element_once();
+    test_drain_from_the_slots();
+    test_drain_of_owners_ends_each_one();
+    test_drain_with_a_body_that_writes_the_list();
+    test_drain_of_a_static_list_that_its_body_changes();
+    test_drain_ends_an_element_before_the_next_one();
     test_value_doors_of_a_linear_list();
     test_a_destructor_finds_a_whole_list<true>();
     test_a_destructor_finds_a_whole_list<false>();
