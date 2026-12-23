@@ -51,8 +51,8 @@ struct VdsoRecord {
 // foundation/Platform.h).  Each program and each shared library that links
 // this file holds a copy, and the dynamic linker binds each copy to one
 // object.  So a plant reaches each caller of the door.  The hook of a library
-// that the process opens later writes the same addresses again, and it
-// replaces a plant.
+// that the process opens later writes the same addresses again when it can read
+// them, and it then replaces a plant.
 CRUCIBLE_PROCESS_WIDE inline constinit VdsoRecord vdso_at_load_{};
 
 }  // namespace detail
@@ -269,11 +269,16 @@ using CpuFunction = long (*)(unsigned* cpu, unsigned* node, void* unused) noexce
 // foundation/StartOrder.h.  It comes after the step of the auxiliary vector,
 // which keeps the address of the image, and before the step of the wait
 // facts, which reads the clock.
+//
+// The hook of a library runs again at the load of the library, and it can find no
+// vDSO in a process that has one: the kernel refuses /proc/self/auxv to a process
+// that is not dumpable.  The kernel does not move the vDSO, so a miss does not
+// replace an address that an earlier hook found.
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::vdso_functions))]] void
 read_vdso_at_start() noexcept {
     VdsoAddresses const found = find_vdso_addresses();
-    detail::vdso_at_load_.getcpu.store_release(found.getcpu);
-    detail::vdso_at_load_.clock_gettime.store_release(found.clock_gettime);
+    if (found.getcpu != 0) detail::vdso_at_load_.getcpu.store_release(found.getcpu);
+    if (found.clock_gettime != 0) detail::vdso_at_load_.clock_gettime.store_release(found.clock_gettime);
 }
 
 }  // namespace

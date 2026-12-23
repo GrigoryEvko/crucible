@@ -15,8 +15,9 @@
 // The program links the same archives as the two libraries, so it is a third
 // party of each case: it shares each marked object with the libraries that it
 // loads, and a heap block crosses between it and a library.  The first case
-// shows that the report of the fallback rows of the kernel floor is one for
-// each process.  The last case is the run-time witness of the rule static-tls.
+// shows that a library keeps the vDSO clock of the process, and the second one
+// that the report of the fallback rows of the kernel floor is one for each
+// process.  The last case is the run-time witness of the rule static-tls.
 
 #include "process_wide_libraries.h"
 
@@ -31,7 +32,9 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/KernelFallbacks.h>
 #include <foundation/os/KernelFloor.h>
+#include <foundation/os/Vdso.h>
 
+#include <cstdint>
 #include <utility>
 
 namespace {
@@ -175,6 +178,28 @@ void test_one_fallback_report_for_the_process(::fixy::TestRunnerCtx const& test)
             "the init door of one library writes the report of the running kernel and spends the report of the other");
     }
     ::fixy::check::pass(test, "  test_one_fallback_report_for_the_process: PASSED\n");
+}
+
+// A library that opens in a process keeps the vDSO clock of the process.  A
+// child of the process door is not dumpable, so the kernel refuses it the
+// auxiliary vector in /proc/self/auxv, and the start-up hook of each library
+// that opens there finds no vDSO.  The program found the clock before the fork,
+// and the record of the clock is one for the process, so the child still reads
+// the clock with no system call.  A host with no vDSO clock prints one skip line.
+void test_a_library_keeps_the_vdso_clock(::fixy::TestRunnerCtx const& test) {
+    constexpr std::int32_t kClockMonotonic = 1;
+    if (::foundation::os::read_vdso_clock(kClockMonotonic).is_none()) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] the process has no vDSO clock\n");
+        return;
+    }
+    ::fixy::process::ChildReport const opened = run_with_libraries(test, [](auto const&, auto const&) noexcept {
+        bool const is_kept = ::foundation::os::read_vdso_clock(kClockMonotonic).is_some();
+        ::fixy::report(::fixy::Sink::Err, "the clock is kept: {}", is_kept);
+    });
+    if (!(opened.is_exit_with(0) && opened.output() == ::fixy::TextView{"the clock is kept: true"})) {
+        fail_claim("a library that cannot read the auxiliary vector keeps the vDSO clock of the process");
+    }
+    ::fixy::check::pass(test, "  test_a_library_keeps_the_vdso_clock: PASSED\n");
 }
 
 template <class WriterBrand, class ReaderBrand>
@@ -491,8 +516,9 @@ int main() {
                                       [] noexcept { return true; });
     };
     ::fixy::report(::fixy::Sink::Out, "test_process_wide_across_libraries:\n");
-    // The children of this case load the two libraries themselves, so it runs
-    // before this process loads them.
+    // The children of these two cases load the two libraries themselves, so they
+    // run before this process loads them.
+    if (is_selected(::fixy::TextView{"clock"})) test_a_library_keeps_the_vdso_clock(test);
     if (is_selected(::fixy::TextView{"fallbacks"})) test_one_fallback_report_for_the_process(test);
     if (is_selected(::fixy::TextView{"closes"})) test_a_closed_library_stays_loaded();
     auto run_cases = [&test, &is_selected](auto const& writer, auto const& reader) noexcept {
