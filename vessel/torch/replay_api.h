@@ -45,11 +45,25 @@ struct RefusedOp {
 
 // The handle status and the outcome of one replay entry.  For the outcomes
 // ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE of a
-// prepare, refused_op is the first op that the outcome names.
+// prepare, refused_op is the first op that the outcome names.  can_draw is true
+// for the outcome DONE of a prepare whose plan holds an op that can draw random
+// numbers, such as an attention with a dropout of 0.
 struct ReplayStatus {
     uint32_t handle_status = 0;
     uint32_t outcome = 0;
     RefusedOp refused_op{};
+    bool can_draw = false;
+    uint8_t pad0 = 0;
+    uint16_t pad1 = 0;
+    uint32_t pad2 = 0;
+};
+
+// What the followed forward did with the default generator of the CPU.  The
+// caller compares the state of the generator before the forward with the state
+// after it, and equal states give none.
+enum class ForwardDraws : uint8_t {
+    none,
+    some,
 };
 
 // What the caller does with the result of a replay.
@@ -68,11 +82,13 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten-kernels-region]: the replay
 // and the buffers bound, the tensor arguments args and the tensor returned of
 // the last followed forward.  An undefined tensor returned stands for a result
 // that is no plain tensor.  The outcome OUTPUT tells that no op of the region
-// gave the returned tensor during the watch of its outputs.  The plan keeps a
-// reference of each bound tensor.  Each outcome other than DONE leaves the
-// handle with no plan.
+// gave the returned tensor during the watch of its outputs.  draws tells what
+// that forward did with the generator, and an op that can draw gives the outcome
+// RANDOM for a forward that drew.  The plan keeps a reference of each bound
+// tensor.  Each outcome other than DONE leaves the handle with no plan.
 CRUCIBLE_API ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound,
-                                         std::span<at::Tensor const> args, at::Tensor const& returned) noexcept;
+                                         std::span<at::Tensor const> args, at::Tensor const& returned,
+                                         ForwardDraws draws) noexcept;
 
 // One forward through the plan of handle for the tensor arguments args.  With
 // the outcome DONE, result holds the tensor of the value that the followed

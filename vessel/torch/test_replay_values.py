@@ -62,6 +62,8 @@ the prepare that refuses it.  A refused forward runs eagerly.
     release             a replay frees each tensor after its last op.  An op with
                         two results gives each one to the op that reads it, and
                         a result that no op reads goes right away
+    attention           an attention with a dropout of 0 has the tag of a random
+                        op and draws nothing, so it replays, also with a mask
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
                         call through torch.vmap gives DISPATCH_STATE.  Two
                         arguments that are views of one storage replay
@@ -457,6 +459,30 @@ def use_one_result(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.tanh(order * 0.5) * 2.0 + source
 
 
+def attend(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run an attention with a dropout of 0, whose op has the tag of a random op."""
+    heads = lin(source).view(1, 2, -1, WIDTH)
+    return nn.functional.scaled_dot_product_attention(heads, heads * 2.0, heads + 1.0).reshape(source.shape)
+
+
+def attend_causally(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run an attention in which no position reads a later one."""
+    heads = lin(source).view(1, 2, -1, WIDTH)
+    return nn.functional.scaled_dot_product_attention(heads, heads * 2.0, heads, is_causal=True).reshape(source.shape)
+
+
+def attend_with_mask(lin: nn.Module, source: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Run an attention with a mask, which is an argument of the forward."""
+    heads = lin(source).view(1, 2, -1, WIDTH)
+    return nn.functional.scaled_dot_product_attention(heads, heads * 2.0, heads, attn_mask=mask).reshape(source.shape)
+
+
+def make_masks(shape: tuple[int, ...]) -> tuple[tuple[torch.Tensor, ...], tuple[torch.Tensor, ...]]:
+    """Return two pairs of an input and a mask that an attention adds to its scores."""
+    length = shape[0] // 2
+    return (torch.zeros(shape), torch.zeros(length, length)), (torch.randn(shape), torch.randn(length, length))
+
+
 def add_other(lin: nn.Module, source: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
     """Read two arguments and write none."""
     return torch.tanh(torch.exp(source) * 2.0 + 1.0) + other
@@ -597,6 +623,10 @@ CASES = {
     "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
     "both results of an op": Case(use_both_results),
     "one result of an op": Case(use_one_result),
+    "attention": Case(attend, (8, WIDTH)),
+    "attention, zeros": Case(attend, (8, WIDTH), make_zero_warm),
+    "causal attention": Case(attend_causally, (8, WIDTH)),
+    "attention with a mask": Case(attend_with_mask, (8, WIDTH), make_masks),
     "views of one storage": Case(add_other, make_inputs=make_one_storage),
     "sparse argument": Case(multiply, make_inputs=make_sparse, outcome=ReplayOutcome.BINDING),
     "quantized argument": Case(clamp_views, make_inputs=make_quantized, outcome=ReplayOutcome.BINDING),

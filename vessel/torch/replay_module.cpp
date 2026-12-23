@@ -1,12 +1,15 @@
 // The CPython module _crucible_replay: the hot entries of the replay of a
 // region (replay_api.h), called from Python with no ctypes.
 //
-//   prepare(handle, pinned, bound, args, returned) -> (int, str | None, int)
+//   prepare(handle, pinned, bound, args, returned, has_drawn)
+//           -> (int, str | None, int, bool)
 //       The plan of the replayed region of the Vigil of handle for the
 //       parameters and the buffers bound, the tensor arguments args and the
 //       object returned that the last followed forward gave.  A returned
 //       object that is no tensor of the class torch.Tensor, or that no op of
-//       the armed forward gave, gives OUTPUT.
+//       the armed forward gave, gives OUTPUT.  has_drawn tells whether that
+//       forward changed the state of the default generator of the CPU, and an
+//       op that can draw then gives RANDOM.
 //       pinned is the pinned Python state of the bound module that a replay
 //       skips, the tuple (dicts, globals, types, functions, cells, objects).
 //       With the outcome DONE, the module watches each dict of the tuple
@@ -20,7 +23,8 @@
 //       any more gives STALE and builds no plan.
 //       The second item is the name of the refused op of the outcomes
 //       ARGUMENT_KIND, HOST_READ, MUTATES_INPUT, RANDOM and DYNAMIC_SHAPE,
-//       and the third one is the index of this op in the region.
+//       and the third one is the index of this op in the region.  The last item
+//       tells whether an op of the plan can draw random numbers.
 //   replay(handle, *args) -> Tensor | int
 //       One forward through the plan: the tensor of the value that the
 //       followed forward returned, or the CRUCIBLE_REPLAY_* outcome that
@@ -556,17 +560,18 @@ template <class IsItem>
 // Watches a dict, and gives true with a Python error when the watch fails.
 [[nodiscard]] static bool fails_to_watch(PyObject* dict) { return PyDict_Watch(state.watcher, dict) != 0; }
 
-// The result of a prepare: the outcome, and the name and the index of the
-// refused op (RefusedOp).  The name is None for an outcome that names no op,
-// and for an op that no schema table names.
+// The result of a prepare: the outcome, the name and the index of the refused
+// op (RefusedOp), and whether an op of the plan can draw.  The name is None for
+// an outcome that names no op, and for an op that no schema table names.
 static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& status) {
     const auto outcome = static_cast<unsigned long>(status.outcome);
+    PyObject* const can_draw = status.can_draw ? Py_True : Py_False;
     if (status.refused_op.schema_hash.raw() != 0) {
         for (const auto& name : crucible::vessel::replay::schema_name_of(status.refused_op.schema_hash))
-            return Py_BuildValue("(ksI)", outcome, ::foundation::core::foreign_c_str(name.value()),
-                                 status.refused_op.index);
+            return Py_BuildValue("(ksIO)", outcome, ::foundation::core::foreign_c_str(name.value()),
+                                 status.refused_op.index, can_draw);
     }
-    return Py_BuildValue("(kOI)", outcome, Py_None, status.refused_op.index);
+    return Py_BuildValue("(kOIO)", outcome, Py_None, status.refused_op.index, can_draw);
 }
 
 // True when item is a pair of a dict and a frozenset: one entry of the
@@ -620,9 +625,10 @@ template <class ArgumentAt>
 }
 
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 5) {
+    if (nargs != 6 || !PyBool_Check(args[5])) {
         PyErr_SetString(PyExc_TypeError, "prepare takes a handle, the tuple of the pinned state, two tuples of "
-                                         "tensors, and the object that the forward returned");
+                                         "tensors, the object that the forward returned, and a bool that tells "
+                                         "whether the forward drew random numbers");
         return nullptr;
     }
     CrucibleHandle handle = 0;
@@ -638,7 +644,9 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         || has_item(args[3], crucible::vessel::has_own_attributes))
         return prepare_result(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_BINDING});
     const crucible::vessel::replay::ReplayStatus status =
-        crucible::vessel::replay::prepare_replay(handle, bound, call, crucible::vessel::exact_tensor_of(args[4]));
+        crucible::vessel::replay::prepare_replay(handle, bound, call, crucible::vessel::exact_tensor_of(args[4]),
+                                                 args[5] == Py_True ? crucible::vessel::replay::ForwardDraws::some
+                                                                    : crucible::vessel::replay::ForwardDraws::none);
     if (status.handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(status.handle_status);
     if (status.outcome == CRUCIBLE_REPLAY_DONE) {
         // The plan keeps the pinned state first, so a failed watch below
@@ -829,7 +837,7 @@ static void free_module(void* /*module*/) {
 
 // The methods of the module.  _PyCFunction_CAST of CPython gives a fast-call
 // function the type of the slot of a method.
-CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 10> methods{{
+CRUCIBLE_PROCESS_WIDE inline std::array<PyMethodDef, 11> methods{{
     {"prepare", _PyCFunction_CAST(prepare), METH_FASTCALL,
      "Build the plan of the active region, and watch the pinned dicts."},
     {"replay", _PyCFunction_CAST(replay), METH_FASTCALL,

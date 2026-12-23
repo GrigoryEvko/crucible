@@ -516,8 +516,12 @@ enum {
     // place, so the forward is no pure function of its inputs.  The prepare
     // gives the op.
     CRUCIBLE_REPLAY_MUTATES_INPUT = 11,
-    // An op of the region draws random numbers, so a replay draws them again.
-    // The prepare gives the op.
+    // An op of the region drew random numbers in the followed forward, so a
+    // replay would draw others.  An op that can draw and that drew nothing,
+    // such as an attention with a dropout of 0, does not give this outcome.  An
+    // op gives it too when nothing tells that it drew nothing: it takes a
+    // generator as an argument, or it ran on a device other than the CPU.  The
+    // prepare gives the op.
     CRUCIBLE_REPLAY_RANDOM = 12,
     // The sizes of an output of an op depend on the values of its inputs, as
     // for aten::nonzero.  The forward can read such a size as a Python number

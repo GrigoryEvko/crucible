@@ -617,7 +617,8 @@ class ReplayOutcome(enum.IntEnum):
     HOST_READ = 10
     # An op of the region writes an argument, a parameter or a buffer in place.
     MUTATES_INPUT = 11
-    # An op of the region draws random numbers.
+    # An op of the region drew random numbers in the verified forward, or nothing tells that it did not: it takes a
+    # generator as an argument, or it ran on a device other than the CPU.
     RANDOM = 12
     # The sizes of an output of an op depend on values, as for nonzero(), and the forward can read one as a number.
     DYNAMIC_SHAPE = 13
@@ -642,6 +643,68 @@ REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
     ReplayOutcome.DYNAMIC_SHAPE: "gives a result whose sizes depend on the values of its input, and the forward can "
                                  "read such a size as a number",
 }
+
+
+class PrepareResult(NamedTuple):
+    """The result of one prepare of a replay (_DispatchLib.replay_prepare).
+
+    Attributes:
+        outcome: The outcome of the prepare
+        refused_op: The name of the op that an outcome of REFUSED_OP_REASONS
+            refuses, such as "aten::_local_scalar_dense", or None for each
+            other outcome and for an op with no name
+        op_index: The index of the refused op in the region, or 0
+        can_draw: True for a plan with an op that can draw random numbers, such
+            as an attention with a dropout of 0
+    """
+
+    outcome: ReplayOutcome
+    refused_op: str | None
+    op_index: int
+    can_draw: bool
+
+
+def read_generator() -> torch.Tensor:
+    """Return a copy of the state of the default generator of the CPU.
+
+    PyTorch holds the lock of the generator for the read, and the read runs no
+    op, so no session records it.
+    """
+    return torch.default_generator.get_state()
+
+
+class GeneratorLoan:
+    """The default generator of the CPU across the replay of a follow.
+
+    The end of the loan puts back the state of its start, also after an error.
+    So the eager forward of the follow starts from the state of the replay.  A
+    loan that is not open does nothing.
+
+    Attributes:
+        left: The state in which the body left the generator, or None before
+            the end of the loan and for a loan that is not open
+    """
+
+    __slots__ = ("_before", "_is_open", "left")
+
+    def __init__(self, is_open: bool) -> None:
+        """Keep whether the loan is open."""
+        self._is_open = is_open
+        self._before: torch.Tensor | None = None
+        self.left: torch.Tensor | None = None
+
+    def __enter__(self) -> "GeneratorLoan":
+        """Keep the state of the generator."""
+        if self._is_open:
+            self._before = read_generator()
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        """Keep the state that the body left, and put the state of the start back."""
+        if self._before is not None:
+            self.left = read_generator()
+            torch.default_generator.set_state(self._before)
+
 
 # The sampled follows in a row that diverge before the wrap runs the module
 # eagerly for the rest of the session.  Each divergence drops the plan, so a
@@ -2355,8 +2418,8 @@ class _DispatchLib:
             self._replay_module = load_replay_module(path)
         return self._replay_module
 
-    def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...],
-                       returned: Any) -> tuple[ReplayOutcome, str | None, int]:
+    def replay_prepare(self, handle: int, pins: ReplayPins, args: tuple[Any, ...], returned: Any,
+                       has_drawn: bool) -> PrepareResult:
         """Build the plan of the replayed region for the bound tensors of pins and args, and watch the state of pins.
 
         The Vigil followed the last forward eagerly between arm and disarm of
@@ -2364,13 +2427,11 @@ class _DispatchLib:
         that forward, and the watch of the outputs holds each storage that an
         op gave.  returned is the object that this forward returned.  The plan
         gives the tensor of the same value, and an object that no op gave has
-        the outcome OUTPUT.  The module watches the dicts, the globals, the
-        types and the functions of pins, and each replay compares the
-        references of its cells and its objects.  Each outcome other than DONE
-        leaves the handle with no plan and no watch.  The name is the refused
-        op of an outcome of REFUSED_OP_REASONS, such as
-        "aten::_local_scalar_dense", and None for each other outcome.  The
-        last number is the index of this op in the region, or 0.
+        the outcome OUTPUT.  has_drawn tells whether that forward changed the
+        state of the default generator of the CPU.  The module watches the
+        dicts, the globals, the types and the functions of pins, and each
+        replay compares the references of its cells and its objects.  Each
+        outcome other than DONE leaves the handle with no plan and no watch.
 
         Raises:
             RuntimeError: If PyTorch raised an error in the build of the plan
@@ -2378,11 +2439,12 @@ class _DispatchLib:
         """
         module = self.replay_module()
         try:
-            code, name, index = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned)
+            code, name, index, can_draw = module.prepare(handle, pins.pinned_state(), tuple(pins.bound), args, returned,
+                                                         has_drawn)
         except module.HandleStatusError as error:
             check_handle_status(error.args[0], "_crucible_replay.prepare")
             raise
-        return REPLAY_OUTCOMES[code], name, index
+        return PrepareResult(REPLAY_OUTCOMES[code], name, index, can_draw)
 
     def replay_drop(self, handle: int) -> None:
         """Drop the plan of the replay of handle and its watch.
@@ -2861,7 +2923,9 @@ class CrucibleNative:
           Tensor.tolist()
         - an op that writes an argument, a parameter or a buffer, that draws
           random numbers, whose sizes depend on values, or with an argument or
-          a result that a replay cannot give (REFUSED_OP_REASONS)
+          a result that a replay cannot give (REFUSED_OP_REASONS).  An op that
+          can draw replays when the verified forward drew nothing, such as an
+          attention with a dropout of 0
         - a call to a function that gives another value at each call, such as
           time.time(), and a read of a flag of torch that no watch sees
         - a read of a value that no watch sees, such as a list or an object
@@ -2972,6 +3036,8 @@ class CrucibleNative:
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
         divergences_in_row: list[int] = [0]
+        # True for a plan with an op that can draw random numbers.
+        can_draw: list[bool] = [False]
         # The prepares in a row that did not know the returned object.
         unknown_results_in_row: list[int] = [0]
         # The names that the forward computed for getattr in its traced runs,
@@ -2986,6 +3052,11 @@ class CrucibleNative:
             if self._handle != 0:
                 dispatch.mark_forward_entry(self._handle)
             return original(*args, **kwargs)
+
+        def has_generator_state(state: torch.Tensor) -> bool:
+            """True when the default generator of the CPU is in a state of read_generator."""
+            with self.unrecorded():
+                return same_bits(read_generator(), state)
 
         def refuse(refusal: Refusal) -> None:
             """Run the module eagerly for the rest of the session, and keep and log the reason and the line.
@@ -3033,6 +3104,7 @@ class CrucibleNative:
                 return run_eagerly(*args)
             trace = ForwardTrace(lambda: vessel.status(self._handle).replay_cursor)
             asked: frozenset[str] = frozenset()
+            has_drawn = True
             if pins is None:
                 result = run_eagerly(*args)
             else:
@@ -3040,6 +3112,7 @@ class CrucibleNative:
                 if recorder is not None and not recorder.install():
                     refusals["recorder"] = refusals.get("recorder", 0) + 1
                     return run_eagerly(*args)
+                generator_before = read_generator()
                 try:
                     module.arm(self._handle, pins.dicts)
                     try:
@@ -3050,6 +3123,7 @@ class CrucibleNative:
                 finally:
                     if recorder is not None:
                         recorder.remove()
+                has_drawn = not has_generator_state(generator_before)
                 if recorder is not None:
                     asked = frozenset(recorder.names)
                     learned.update(asked)
@@ -3070,7 +3144,8 @@ class CrucibleNative:
                 refuse(refusal)
                 return result
             pins.hold_torch_constants(trace)
-            outcome, refused_op, op_index = dispatch.replay_prepare(self._handle, pins, args, result)
+            prepared = dispatch.replay_prepare(self._handle, pins, args, result, has_drawn)
+            outcome = prepared.outcome
             prepares[outcome] += 1
             if outcome == ReplayOutcome.OUTPUT:
                 unknown_results_in_row[0] += 1
@@ -3083,8 +3158,9 @@ class CrucibleNative:
                 # A region holds an op with no name in the place of an op with
                 # a tensor that no record describes, such as one of more than
                 # eight dimensions.
-                name = refused_op or "an op with a tensor that the record cannot describe"
-                refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})", trace.place_of_op(op_index)))
+                name = prepared.refused_op or "an op with a tensor that the record cannot describe"
+                refuse(Refusal(f"{name} {REFUSED_OP_REASONS[outcome]} ({outcome.name})",
+                               trace.place_of_op(prepared.op_index)))
             if outcome == done:
                 if not is_announced[0]:
                     is_announced[0] = True
@@ -3094,6 +3170,7 @@ class CrucibleNative:
                         "tensor with no error for at most %d calls, until a sampled follow finds it "
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
                 planned[0] = pins
+                can_draw[0] = prepared.can_draw
                 since_prepare[0] = 0
             return result
 
@@ -3141,9 +3218,20 @@ class CrucibleNative:
             result is the result of the call.  A divergence drops the plan,
             and after FOLLOW_DIVERGENCES_TO_EAGER of them in a row the module
             runs eagerly for the rest of the session.
+
+            A plan can hold an op that can draw random numbers, when the
+            verified forward left the generator as it was.  The eager forward
+            starts from the generator state of the replay, and it must leave
+            the state that the replay left (GeneratorLoan).  Another state
+            shows a forward that draws and then puts the state back, or
+            another thread that draws at the same time.  The module is then
+            refused.  The first follows come before each replay that answers a
+            call, so no such replay answered one.
             """
+            loan = GeneratorLoan(can_draw[0])
             try:
-                replayed = module.follow(self._handle, *args)
+                with loan:
+                    replayed = module.follow(self._handle, *args)
             except handle_status_error as error:
                 check_handle_status(error.args[0], "_crucible_replay.follow")
                 raise
@@ -3152,6 +3240,12 @@ class CrucibleNative:
             follows["follow_calls"] += 1
             before = vessel.status(self._handle)
             result = run_eagerly(*args)
+            if loan.left is not None and not has_generator_state(loan.left):
+                planned[0] = None
+                dispatch.replay_drop(self._handle)
+                refuse(Refusal("the forward draws random numbers and puts the state of the generator back, which a "
+                               "replay does not do"))
+                return result
             is_same = isinstance(result, torch.Tensor) and (
                 not before.is_compiled or is_one_iteration(before, vessel.status(self._handle)))
             if is_same:

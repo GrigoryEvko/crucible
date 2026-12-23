@@ -2332,11 +2332,53 @@ enum class OpDepth : uint8_t {
     nested,
 };
 
-// What the dispatcher tells of the operator of one op.
+// The generator that an operator can draw random numbers from.
+enum class DrawSource : uint8_t {
+    // None: the operator draws nothing, or it decomposes into other ops, and
+    // each of them has a source of its own.
+    none,
+    // The default generator of the device of its tensors.
+    default_generator,
+    // A generator among its arguments, and the record does not hold which one.
+    argument,
+};
+
+// True when the record tells that each tensor of the op is on the CPU.  An op
+// that a copy cannot hold gives false.  Linear in the records of the op.
+[[nodiscard]] static bool is_on_cpu(RecordedOpPod const& pod) noexcept {
+    if (pod.is_refused != 0) return false;
+    for (uint32_t position = 0; position < pod.num_inputs; ++position) {
+        if (pod.input_metas.at(input_index(position)).device_type != crucible::DeviceType::CPU) return false;
+    }
+    for (uint32_t position = 0; position < pod.num_outputs; ++position) {
+        if (pod.output_metas.at(output_index(position)).device_type != crucible::DeviceType::CPU) return false;
+    }
+    return true;
+}
+
+// False when the op drew no random number in the followed forward, and true
+// when it drew one or when nothing tells that it did not.  PyTorch gives a
+// source to an operator whatever its arguments are, such as an attention with
+// a dropout of 0.  The forward tells of the default generator of the CPU only.
+// So an op on another device and an op with a generator among its arguments
+// give true.  can_draw becomes true for an op with a source.  Linear in the
+// records of the op.
+//
+// The rule for another device is not tested, because the tests have only the
+// CPU and the meta device, whose tensors have no record.  It refuses, so an
+// error in it can cost speed and no bit of a result.
+[[nodiscard]] static bool draws_in_forward(RecordedOpPod const& pod, DrawSource source, ForwardDraws forward,
+                                           bool& can_draw) noexcept {
+    if (source == DrawSource::none) return false;
+    can_draw = true;
+    return source == DrawSource::argument || forward == ForwardDraws::some || !is_on_cpu(pod);
+}
+
+// What the dispatcher and the followed forward tell of one op.
 struct OperatorFacts {
     // The schema hash names an operator of the dispatcher.
     bool has_operator = false;
-    // The operator draws random numbers.
+    // The op drew random numbers in the followed forward (draws_in_forward).
     bool draws_random = false;
     // The sizes of an output depend on the values of the inputs.
     bool has_dynamic_shape = false;
@@ -2721,6 +2763,24 @@ template <class HasWarmBytes, class Refuse, class Prove, class Run>
     return run();
 }
 
+// The handle status of a replay entry: that of body(vigil), under the GIL, on
+// the thread that holds the Vigil of the handle, or the status of the refusal.
+template <class Body>
+[[nodiscard]] static uint32_t call_on_vigil(CrucibleHandle handle, Body&& body) noexcept {
+    return crucible::vessel::mint_gil_held().match(
+        [handle, &body](crucible::vessel::GilHeld /*gil*/) noexcept {
+            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
+                .match(
+                    [&body](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
+                        return body(*crucible::vessel::vigil_handles.vigil_of(held));
+                    },
+                    [](crucible::vessel::HandleRefusal refused) noexcept {
+                        return crucible::vessel::handle_code_of(refused);
+                    });
+        },
+        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[replay-calls-aten]: the replay calls the ATen kernels of a region through the dispatcher of PyTorch")
 
 // The tensors of one call of a plan by their position: first the parameters
@@ -3049,30 +3109,30 @@ struct ReplayKernels {
     return check_calls_with(region, refused_op, [](RecordedOpPod const& pod) { return can_call(pod); });
 }
 
-// True when the operator draws random numbers: it carries the tag
-// nondeterministic_seeded, or an argument of the type Generator.  An operator
-// with a kernel of CompositeImplicitAutograd decomposes into other ops, which
-// reach the Vigil as its nested ops, so its own tag says nothing: the scan
-// reads the nested ops.  Thus aten::dropout of a module in eval mode, which
-// draws nothing, replays, and its draws in train mode are a nested op, such as
+// The source of the draws of an operator: an argument of the type Generator, or
+// else the default generator for an operator with the tag
+// nondeterministic_seeded.  An operator with a kernel of
+// CompositeImplicitAutograd decomposes into other ops, which reach the Vigil
+// as its nested ops, so its own tag says nothing: the scan reads the nested
+// ops.  Thus aten::dropout of a module in eval mode, which draws nothing,
+// replays, and its draws in train mode are a nested op, such as
 // aten::native_dropout or aten::bernoulli_.  Linear in the arguments of the
 // schema.
-[[nodiscard]] static bool draws_random(c10::OperatorHandle const& handle) {
-    if (handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd)) return false;
-    if (handle.hasTag(at::Tag::nondeterministic_seeded)) return true;
+[[nodiscard]] static DrawSource draw_source_of(c10::OperatorHandle const& handle) {
+    if (handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd)) return DrawSource::none;
     for (c10::Argument const& argument : handle.schema().arguments()) {
         c10::Type const& type = *argument.real_type();
         c10::Type const& payload =
             type.kind() == c10::TypeKind::OptionalType ? *type.castRaw<c10::OptionalType>()->getElementType() : type;
-        if (payload.kind() == c10::TypeKind::GeneratorType) return true;
+        if (payload.kind() == c10::TypeKind::GeneratorType) return DrawSource::argument;
     }
-    return false;
+    return handle.hasTag(at::Tag::nondeterministic_seeded) ? DrawSource::default_generator : DrawSource::none;
 }
 
 // True when the sizes of an output of the operator depend on the values of its
 // inputs: it carries the tag dynamic_output_shape, as aten::nonzero and
 // aten::unique_dim do.  The scan reads the nested ops of an operator with a
-// kernel of CompositeImplicitAutograd, as for the draws (draws_random).
+// kernel of CompositeImplicitAutograd, as for the draws (draw_source_of).
 [[nodiscard]] static bool has_dynamic_shape(c10::OperatorHandle const& handle) {
     return handle.hasTag(at::Tag::dynamic_output_shape)
         && !handle.hasKernelForDispatchKey(c10::DispatchKey::CompositeImplicitAutograd);
@@ -3081,23 +3141,29 @@ struct ReplayKernels {
 // The outcome of one op for the scan of scan_refused_ops (refusal_of), from
 // its operator of the dispatcher.  An op with more arguments than a replay
 // reads gives ARGUMENT_KIND, because no shape tells which input it writes.
-// Linear in the arguments of its schema and its inputs.
-[[nodiscard]] static uint32_t refusal_of_op(RecordedOpPod const& pod, OpDepth depth) {
+// forward tells of the draws of the followed forward, and can_draw becomes
+// true for an op with a source of draws.  Linear in the arguments of its schema
+// and its inputs.
+[[nodiscard]] static uint32_t refusal_of_op(RecordedOpPod const& pod, OpDepth depth, ForwardDraws forward,
+                                            bool& can_draw) {
     const std::optional<c10::OperatorHandle> handle = operator_of_hash(pod.schema_hash);
     const bool has_operator = handle.has_value();
     ArgumentShapes shapes{};
     if (has_operator && !read_shapes(handle->schema(), shapes)) return CRUCIBLE_REPLAY_ARGUMENT_KIND;
+    const DrawSource source = has_operator ? draw_source_of(*handle) : DrawSource::none;
     const OperatorFacts facts{.has_operator = has_operator,
-                              .draws_random = has_operator && draws_random(*handle),
+                              .draws_random = draws_in_forward(pod, source, forward, can_draw),
                               .has_dynamic_shape = has_operator && has_dynamic_shape(*handle)};
     return refusal_of(pod, depth, facts, shapes.view());
 }
 
 // The scan of the ops of a region (scan_refused_ops_with), with the outcome
-// of each op from its operator of the dispatcher.
-[[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, RefusedOp& refused_op) {
-    return scan_refused_ops_with(region, refused_op,
-                                 [](RecordedOpPod const& pod, OpDepth depth) { return refusal_of_op(pod, depth); });
+// of each op from its operator of the dispatcher (refusal_of_op).
+[[nodiscard]] static uint32_t scan_refused_ops(CopiedRegion const& region, ForwardDraws forward, bool& can_draw,
+                                               RefusedOp& refused_op) {
+    return scan_refused_ops_with(region, refused_op, [forward, &can_draw](RecordedOpPod const& pod, OpDepth depth) {
+        return refusal_of_op(pod, depth, forward, can_draw);
+    });
 }
 
 // The kernels of the ops of a region that check_calls took, with the values
@@ -3222,6 +3288,12 @@ struct ReplayKernels {
 // compare the replay with the eager forward on the inputs of the prepare, and
 // inputs such as zeros can give equal bits for a wrong plan.  An empty list
 // marks a proven plan.
+//
+// A plan can hold an op that has a source of draws (DrawSource), such as an
+// attention with a dropout of 0.  The followed forward drew nothing, and on the
+// CPU such an op draws by its numbers and its sizes, which the plan fixes.  So a
+// replay draws nothing.  The caller of a follow measures that
+// (ReplayStatus::can_draw).
 struct ReplayPlan {
     CrucibleHandle handle = 0;
     uint64_t content_hash = 0;
@@ -3290,23 +3362,24 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 }
 
 // The plan of the active region for the tensors of one call (prepare_replay)
-// into plan, and DONE, or the outcome that refuses it.  Linear in the ops of
-// the region, the arguments of each, and the inputs times the tensors of the
-// call.
+// into plan, and DONE, or the outcome that refuses it.  draws tells of the
+// generator across the followed forward.  status takes the refused op and
+// whether an op of the plan can draw.  Linear in the ops of the region, the
+// arguments of each, and the inputs times the tensors of the call.
 [[nodiscard]] static uint32_t prepare_plan(CopiedRegion const& region, CallTensors const& block, crucible::Vigil& vigil,
                                            crucible::VigilFgCtx const& fg, ::foundation::effects::Alloc alloc,
-                                           ReplayPlan& plan, RefusedOp& refused_op) {
+                                           ForwardDraws draws, ReplayPlan& plan, ReplayStatus& status) {
     // A mode can add its own ops to the region, so the state of the thread
     // comes before the ops.
     plan.state = read_dispatch_state();
     if (!is_plain_state(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
     // An op that a replay refuses breaks the contract of the forward, so the
     // scan comes before each other check of the region.
-    const uint32_t refused = scan_refused_ops(region, refused_op);
+    const uint32_t refused = scan_refused_ops(region, draws, status.can_draw, status.refused_op);
     if (refused != CRUCIBLE_REPLAY_DONE) return refused;
-    const uint32_t slots = check_region_slots(region, refused_op);
+    const uint32_t slots = check_region_slots(region, status.refused_op);
     if (slots != CRUCIBLE_REPLAY_DONE) return slots;
-    const uint32_t calls = check_calls(region, refused_op);
+    const uint32_t calls = check_calls(region, status.refused_op);
     if (calls != CRUCIBLE_REPLAY_DONE) return calls;
     const uint32_t sources = bind_sources(region, block, vigil, fg, alloc, plan.sources);
     if (sources != CRUCIBLE_REPLAY_DONE) return sources;
@@ -3379,10 +3452,11 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 
 // The prepare of the plan of the replayed region for the tensors of the call,
 // into the plan slot of the handle.  The plan keeps a reference of each
-// bound tensor.  A refusal leaves the slot with no plan.
+// bound tensor.  A refusal leaves the slot with no plan.  prepare_plan gives the
+// parts of status.
 [[nodiscard]] static uint32_t prepare_entry(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
                                             CrucibleHandle handle, CallTensors const& block, uint64_t content_hash,
-                                            RefusedOp& refused_op) {
+                                            ForwardDraws draws, ReplayStatus& status) {
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     const ::foundation::effects::Alloc alloc = init.cap().alloc;
     if (replay_plans.size() == 0)
@@ -3399,7 +3473,7 @@ static void drop_plan(CrucibleHandle handle) noexcept {
                     .sources = {},
                     .kernels = {},
                     .warm_inputs = {}};
-    const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, plan, refused_op);
+    const uint32_t outcome = prepare_plan(region, block, vigil, fg, alloc, draws, plan, status);
     if (outcome != CRUCIBLE_REPLAY_DONE) return outcome;
     plan.kernels.bound.assign(block.bound.begin(), block.bound.end());
     plan.warm_inputs = copy_inputs(block.args);
@@ -3487,17 +3561,19 @@ template <class HashOf, class Body>
 }
 
 ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> bound, std::span<at::Tensor const> args,
-                            at::Tensor const& returned) noexcept {
-    RefusedOp refused_op{};
-    ReplayStatus status = enter_replay(
+                            at::Tensor const& returned, ForwardDraws draws) noexcept {
+    ReplayStatus prepared{};
+    const ReplayStatus status = enter_replay(
         handle, replayed_hash_of,
-        [handle, bound, args, &returned, &refused_op](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                                      uint64_t content_hash) -> uint32_t {
+        [handle, bound, args, &returned, draws, &prepared](crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                                                           uint64_t content_hash) -> uint32_t {
             return prepare_entry(vigil, fg, handle, CallTensors{.bound = bound, .args = args, .returned = returned},
-                                 content_hash, refused_op);
+                                 content_hash, draws, prepared);
         });
-    status.refused_op = refused_op;
-    return status;
+    return ReplayStatus{.handle_status = status.handle_status,
+                        .outcome = status.outcome,
+                        .refused_op = prepared.refused_op,
+                        .can_draw = prepared.can_draw};
 }
 
 ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
@@ -3514,21 +3590,12 @@ ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args,
 }
 
 uint32_t drop_replay(CrucibleHandle handle) noexcept {
-    return crucible::vessel::mint_gil_held().match(
-        [handle](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-                .match(
-                    [handle](crucible::vessel::HeldVigil /*held*/) noexcept -> uint32_t {
-                        return run_foreign_call([handle]() -> uint32_t {
-                            drop_plan(handle);
-                            return CRUCIBLE_HANDLE_LIVE;
-                        });
-                    },
-                    [](crucible::vessel::HandleRefusal refused) noexcept {
-                        return crucible::vessel::handle_code_of(refused);
-                    });
-        },
-        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+    return call_on_vigil(handle, [handle](crucible::Vigil& /*vigil*/) noexcept {
+        return run_foreign_call([handle]() -> uint32_t {
+            drop_plan(handle);
+            return CRUCIBLE_HANDLE_LIVE;
+        });
+    });
 }
 
 void drop_all_replays() noexcept {
@@ -3541,24 +3608,14 @@ bool has_plain_dispatch_state() noexcept { return is_plain_state(read_dispatch_s
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
-    return crucible::vessel::mint_gil_held().match(
-        [handle, watch](crucible::vessel::GilHeld /*gil*/) noexcept {
-            return crucible::vessel::vigil_handles.mint_held_vigil(crucible::vessel::VigilHandle{handle})
-                .match(
-                    [watch](crucible::vessel::HeldVigil held) noexcept -> uint32_t {
-                        crucible::Vigil& vigil = *crucible::vessel::vigil_handles.vigil_of(held);
-                        const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-                        if (watch == OutputWatch::on)
-                            vigil.start_output_watch(fg);
-                        else
-                            vigil.end_output_watch(fg);
-                        return CRUCIBLE_HANDLE_LIVE;
-                    },
-                    [](crucible::vessel::HandleRefusal refused) noexcept {
-                        return crucible::vessel::handle_code_of(refused);
-                    });
-        },
-        [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+    return call_on_vigil(handle, [watch](crucible::Vigil& vigil) noexcept -> uint32_t {
+        const crucible::VigilFgCtx fg = vigil.mint_producer_context();
+        if (watch == OutputWatch::on)
+            vigil.start_output_watch(fg);
+        else
+            vigil.end_output_watch(fg);
+        return CRUCIBLE_HANDLE_LIVE;
+    });
 }
 
 }  // namespace crucible::vessel::replay

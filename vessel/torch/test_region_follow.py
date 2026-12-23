@@ -17,6 +17,14 @@ program that ran it.
     nested random a forward that runs dropout in train mode refuses with
                   RANDOM through a nested op of aten::dropout, which itself
                   decomposes and draws nothing in eval mode
+    draws         an op that can draw replays when the verified forward drew
+                  nothing.  An attention with a dropout refuses, and so does
+                  one whose dropout is 0 at first and 0.1 later.  A generator
+                  of the caller refuses, because the state of the default
+                  generator tells nothing of it, and an op on the meta device
+                  refuses, because no record describes its tensors.  A forward
+                  that draws and puts the state back refuses through its trace,
+                  and without that through the first follow
     internal     relu_ on an activation writes no input, so the forward
                   replays and gives the bits of eager
     global        a forward that reads a module global replays while the
@@ -752,6 +760,100 @@ with CrucibleNative() as ctx:
 print("the child ended", flush=True)
 """
 
+# An attention draws nothing while its dropout is 0, so it replays.  The dropout
+# is a number of the module, and the module gives it another value later.  The
+# plan is then stale, and the next prepare refuses the op that draws.  Each call
+# gives the numbers that a forward outside of a session draws from its seed.
+LATER_DROPOUT = PRELUDE + """
+class Net(Linear):
+    def __init__(self):
+        super().__init__()
+        self.dropout = 0.0
+
+    def forward(self, x):
+        y = self.lin(x).view(1, 1, 8, 16)
+        return nn.functional.scaled_dot_product_attention(y, y, y, dropout_p=self.dropout)
+
+def call_seeded(seed):
+    torch.manual_seed(seed)
+    with torch.no_grad():
+        return model(inputs)
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+with CrucibleNative() as ctx:
+    wrap_and_verify(ctx, model, inputs)
+    before = done(ctx)
+    call_seeded(0)
+    print(f"the attention replays with no dropout: {done(ctx) == before + 1}", flush=True)
+    model.dropout = 0.1
+    replays, stale_before = done(ctx), stale(ctx)
+    results = []
+    for seed in range(32):
+        results.append(call_seeded(seed))
+        ctx.flush()
+    text = str(ctx.replay_refusal)
+    print(f"the new dropout is STALE one time: {stale(ctx) == stale_before + 1}", flush=True)
+    print(f"no call after it replays: {done(ctx) == replays}", flush=True)
+    print(f"the prepare refuses: {'(RANDOM)' in text and is_reported(text)} {text}", flush=True)
+eager = [call_seeded(seed) for seed in range(32)]
+print(f"the dropout draws: {not torch.equal(eager[0], eager[1])}", flush=True)
+print(f"each call gives the eager draws: {all(map(torch.equal, results, eager))}", flush=True)
+print("the child ended", flush=True)
+"""
+
+# A forward that draws and then puts the state of the generator back leaves the
+# state that it found, so the prepare takes it as a forward that drew nothing.
+# The ops of PyTorch draw through a nested op that takes a generator, and the
+# prepare refuses that one.  So the op of this case is one of an extension: it
+# has the tag of a random op, and the record holds no op under it.  The trace of
+# the forward names each Python call of a generator, so this case switches the
+# pins off.  Only the first follow is left: its replay draws and does not put
+# the state back.
+RESTORED_DRAWS = PRELUDE + """
+import replay_pins
+
+replay_pins.ReplayPins.refusal_of = lambda *_: None
+extension = torch.library.Library("extension", "DEF")
+extension.define("drop(Tensor source) -> Tensor", tags=(torch.Tag.nondeterministic_seeded,))
+
+def drop(source):
+    with torch._C._ExcludeDispatchKeyGuard(torch._C.DispatchKeySet(torch._C.DispatchKey.Crucible)):
+        return torch.native_dropout(source, 0.5, True)[0]
+
+extension.impl("drop", drop, "CPU")
+
+class Net(Linear):
+    def forward(self, x):
+        state = torch.get_rng_state()
+        y = torch.ops.extension.drop(self.lin(x))
+        torch.set_rng_state(state)
+        return y
+
+model = Net().eval()
+inputs = torch.randn(8, 16)
+state = torch.get_rng_state()
+with torch.no_grad():
+    eager = model(inputs)
+with CrucibleNative() as ctx:
+    results = []
+    ctx.enable_region_replay(model)
+    for _ in range(64):
+        with torch.no_grad():
+            results.append(model(inputs))
+        if ctx.replay_refusal is not None:
+            break
+        ctx.flush()
+    text = str(ctx.replay_refusal)
+    print(f"the prepare sees no draw: {ctx.prepare_outcomes[ReplayOutcome.DONE] == 1}", flush=True)
+    print(f"the first follow refuses: {'puts the state of the generator back' in text} {text}", flush=True)
+    follows = ctx.replay_counts()
+    print(f"no replay answers a call: {(done(ctx), follows['follow_calls']) == (0, 1)}", flush=True)
+print(f"each call gives the eager draws: {all(torch.equal(result, eager) for result in results)}", flush=True)
+print(f"the generator keeps its state: {torch.equal(torch.get_rng_state(), state)}", flush=True)
+print("the child ended", flush=True)
+"""
+
 # Ops of the script right before a follow make the Vigil diverge, so it replays
 # no region while the eager forward of the follow runs.
 FOLLOW_AFTER_OPS = PRELUDE + """
@@ -1261,6 +1363,28 @@ CASES = {
     "nested random": (REFUSAL.format(body="        return nn.functional.dropout(self.lin(x), 0.5, True)",
                                      outcome="RANDOM", op="aten::"),
                       ("the prepare refuses: True", "no replay ran: True")),
+    "attention with a dropout": (REFUSAL.format(
+        body="        y = self.lin(x).view(1, 1, 8, 16)\n"
+             "        return nn.functional.scaled_dot_product_attention(y, y, y, dropout_p=0.5)",
+        outcome="RANDOM", op="aten::"), ("the prepare refuses: True", "no replay ran: True")),
+    "generator of the caller": (REFUSAL.format(
+        body="        return self.lin(x) + torch.rand(16, generator=torch.Generator())",
+        outcome="RANDOM", op="aten::rand.generator"), ("the prepare refuses: True", "no replay ran: True")),
+    "draw on another device": (REFUSAL.format(
+        body="        y = self.lin(x)\n        torch.native_dropout(torch.empty(4, device='meta'), 0.5, True)\n"
+             "        return y",
+        outcome="ARGUMENT_KIND", op="a tensor that the record cannot describe"),
+        ("the prepare refuses: True", "no replay ran: True")),
+    "generator of the program": state_refusal(
+        "state = torch.get_rng_state()\ny = torch.native_dropout(self.lin(x), 0.5, True)[0]\n"
+        "torch.set_rng_state(state)\nreturn y", "torch.Generator.get_state"),
+    "later dropout": (LATER_DROPOUT, (
+        "the attention replays with no dropout: True", "the new dropout is STALE one time: True",
+        "no call after it replays: True", "the prepare refuses: True", "the dropout draws: True",
+        "each call gives the eager draws: True")),
+    "restored draws": (RESTORED_DRAWS, (
+        "the prepare sees no draw: True", "the first follow refuses: True", "no replay answers a call: True",
+        "each call gives the eager draws: True", "the generator keeps its state: True")),
     "internal": (INTERNAL, ("the session replays: True", "the outcome is DONE: True",
                             "the replay gives the bits of eager: True")),
     "global": (GLOBAL, ("the loop variables leave the plan live: True", "the rebound global is STALE: True",
