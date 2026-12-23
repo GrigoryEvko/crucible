@@ -14,7 +14,11 @@ files under the directory OUT:
                   name of its class.  A new expression then compiles nothing.
                   An owner row gives its rule, kind, entity, paths and
                   function, and a syscall row gives each of its names.  A
-                  size-door row gives its function and its position.
+                  size-door row gives its function and its position.  A
+                  primitive row gives its function, a deny row gives each of
+                  its names, and a region row gives its class and its paths.
+                  The plugin reads each kind of row, and each kind changes
+                  this text or the text of enforce.txt (KIND_SAMPLES).
                   The lines are sorted.  The stamp of each compile command
                   holds the hash of this file, so a change of a fact compiles
                   each unit again, and a change of a reason compiles nothing.
@@ -135,7 +139,10 @@ def facts_text(table: layer_rules.RuleTable) -> str:
         for owner in table.owners
     ]
     lines += [f"syscall {name}" for name in table.syscalls]
+    lines += [f"primitive {function}" for function in table.primitives]
+    lines += [f"deny {name}" for name in table.denied_syscalls]
     lines += [f"size-door {door.function} {door.position}" for door in table.size_doors]
+    lines += [f"region {place.region_class} {' '.join(sorted(place.paths))}" for place in table.region_places]
     return "".join(f"{line}\n" for line in sorted(lines))
 
 
@@ -285,6 +292,60 @@ def write_stamps(root: Path, rules: Path, out: Path, build: Path | None) -> tupl
     return written, remove_stale(modes_root, modes)
 
 
+# The rows of each kind of ROW_KINDS of assay.core.ruletable, for the self-test.  Each word of a row that the plugin
+# reads differs between two rows of its kind.  The rows come after the row of the layer low, and each one alone makes a
+# correct table.
+KIND_SAMPLES = {
+    "layer": ("layer high 1 include/high/", "layer top 1 include/high/", "layer high 2 include/high/",
+              "layer high 1 include/top/"),
+    "allow": ("allow low <cstdint>", "allow low <cstddef>", "allow low <cstdint> until Scalar"),
+    "door": ("door <unistd.h> src/a.cpp", "door <fcntl.h> src/a.cpp", "door <unistd.h> src/b.cpp"),
+    "admit": ("admit std::move | r", "admit std::forward | r", "admit std::move arity 1 | r",
+              "admit std::move plain-result | r", "admit std::move in include/low/ | r"),
+    "quarantine": ("quarantine app/", "quarantine lib/"),
+    "host": ("host app/ | r", "host lib/ | r"),
+    "kernel": ("kernel app/ | r", "kernel lib/ | r"),
+    "enforce": ("enforce app/ report", "enforce app/ error", "enforce lib/ report", "enforce app/ report include"),
+    "language": ("language low include/low/A.h", "language low include/low/B.h"),
+    "seal": ("seal include/low/A.h include/ledger/", "seal include/low/B.h include/ledger/",
+             "seal include/low/A.h include/book/"),
+    "heavy": ("heavy <vector> | 1 s", "heavy <map> | 1 s"),
+    "light": ("light <vector> | 1 s", "light <map> | 1 s"),
+    "cite": ("cite low::Positive positive", "cite low::Negative positive", "cite low::Positive above_zero"),
+    "grant": ("grant include/low/A.h low::calls low::Id", "grant include/low/B.h low::calls low::Id",
+              "grant include/low/A.h low::other low::Id", "grant include/low/A.h low::calls low::Number",
+              "grant include/low/A.h low::calls low::Id include/low/B.h"),
+    "home": ("home owner low::A include/low/A.h | r", "home trait low::A include/low/A.h | r",
+             "home owner low::B include/low/A.h | r", "home owner low::A include/low/B.h | r"),
+    "witness": ("witness <low/A.h> private | low::A | low::A{}", "witness <low/A.h> private | low::B | low::B{}"),
+    "owner": ("owner owners door-use low::a include/low/ | r", "owner owners testing-use low::a include/low/ | r",
+              "owner owners door-use low::b include/low/ | r", "owner owners door-use low::a include/ | r",
+              "owner owners door-use low::a include/low/ by=low::c | r"),
+    "syscall": ("syscall futex | r", "syscall poll | r"),
+    "primitive": ("primitive low::raw_syscall | r", "primitive low::raw_call | r"),
+    "deny": ("deny brk | r", "deny fork | r"),
+    "size-door": ("size-door low::check 0 | r", "size-door low::take 0 | r", "size-door low::check 1 | r"),
+    "region": ("region ABI: app/ | r", "region PROBE: app/ | r", "region ABI: lib/ | r"),
+}
+
+
+def silent_kinds() -> list[str]:
+    """Return each kind of row whose change can leave the inputs of a compile as they are.
+
+    Such a kind has no sample, or two of its samples, or a sample and a table with no row of the kind, give one text of
+    facts.txt and one text of enforce.txt.
+    """
+    layer = "layer low 0 include/low/\n"
+    silent: list[str] = []
+    for kind in layer_rules.ROW_KINDS:
+        rows = KIND_SAMPLES.get(kind, ())
+        tables = [layer_rules.parse(layer + row) for row in ("", *(f"{sample}\n" for sample in rows))]
+        texts = {facts_text(table) + "\0" + enforce_text(table) for table in tables}
+        if len(rows) < 2 or len(texts) != len(tables):
+            silent.append(kind)
+    return silent
+
+
 def self_test() -> int:
     """Run the script on planted trees and tables, and judge each output."""
     failures: list[str] = []
@@ -293,6 +354,10 @@ def self_test() -> int:
         print(f"  {'ok  ' if holds else 'FAIL'} {name}")
         if not holds:
             failures.append(name)
+
+    silent = silent_kinds()
+    expect(f"a change of a row of each kind of the rule table changes facts.txt or enforce.txt: {silent}", not silent)
+    expect("each kind of the samples is a kind of the rule table", set(KIND_SAMPLES) <= set(layer_rules.ROW_KINDS))
 
     base_table = ("# a comment\nlayer low 0 include/low/\nallow low <cstdint>\nquarantine app/\n"
                   "admit std::move arity 1 | a cast\nadmit <limits> until Scalar | limits\n"
