@@ -61,7 +61,8 @@
 //   The position of a side lives in the end that holds the side, as in
 //   fixy/concurrent/SpscRing.h.  A wire serves one dialog: each side opens one time, before
 //   the first message.  The position knows whose turn it is, and a send or a receive out of
-//   turn ends the process.  A session proves the turns at compile time
+//   turn ends the process.  A move leaves a position that has no turn, so each step with it
+//   ends the process too.  A session proves the turns at compile time
 //   (fixy/session/Turns.h).
 //
 // Size
@@ -308,7 +309,16 @@ public:
                                            "second");
         Position& operator=(Position const&) = delete("a wire of turns has one side of each role, and a copy of its "
                                                       "position is a second");
-        Position(Position&&) noexcept = default;
+        // The source keeps two counts that differ by two.  In each turn of a side its counts
+        // are equal or differ by one, so each step with the source ends the process.
+        Position(Position&& from) noexcept
+            : sent_{from.sent_},
+              heard_{from.heard_},
+              last_words_{from.last_words_},
+              guess_{from.guess_},
+              tries_{from.tries_} {
+            from.sent_ = from.heard_.next().next();
+        }
         Position& operator=(Position&&) = delete("a position belongs to one wire for its life");
         ~Position() = default;
     };
