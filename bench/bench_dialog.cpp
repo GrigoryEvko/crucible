@@ -18,6 +18,10 @@
 //   message that it heard, so no core can work ahead.  Each row starts from a value of its
 //   own, so the branch predictor cannot learn the counts of an earlier row.  N is 1, 40,
 //   100, 300 and 1000.
+//   Two more rows have a work that changes at once: each side works for 2000 multiplies in
+//   each message and then for none, and the other way.  They show how fast a side forgets and
+//   learns the time of its answers.  They give the mean trip before the change and in five
+//   windows after it.
 //
 // Places
 //   Each row runs two times: with the partner in the L3 group of the measuring thread, and
@@ -95,14 +99,17 @@ constexpr std::uint64_t kLastMessage = 0;
     return WorkSteps{((mix(message) >> 32) * range.raw()) >> 32};
 }
 
-// The next message of a side, after the work for the message that it heard.  The chain waits
-// for the message, and the result waits for the chain.  The message is odd, so it is never
-// kLastMessage.
-[[nodiscard, gnu::always_inline]] inline std::uint64_t work_for(std::uint64_t message, WorkRange range) noexcept {
+// The next message of a side, after steps multiplies of work for the message that it heard.
+// The chain waits for the message, and the result waits for the chain.  The message is odd,
+// so it is never kLastMessage.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t work_by(std::uint64_t message, WorkSteps steps) noexcept {
     WorkChain chain = WorkChain::after(message);
-    chain.wait(count_work(message, range));
+    chain.wait(steps);
     std::uint64_t const next = mix(message) ^ (message >> 29);
     return chain.with_held(next, [](std::uint64_t const& held) noexcept { return held | 1; });
+}
+[[nodiscard, gnu::always_inline]] inline std::uint64_t work_for(std::uint64_t message, WorkRange range) noexcept {
+    return work_by(message, count_work(message, range));
 }
 
 // ── The forms of a dialog ────────────────────────────────────────────
@@ -187,18 +194,19 @@ public:
 };
 
 // The whole dialog of the partner: it answers each question until the last message.
-template <Form Kind>
-void answer_all(Home<Kind>& home, WorkRange range) noexcept {
+// work(question, number) gives the answer to the question with that number, from 0 on.
+template <Form Kind, class Work>
+void answer_all(Home<Kind>& home, WorkRange range, Work const& work) noexcept {
     if constexpr (Kind == Form::Poll) {
         for (std::uint64_t number = 1;; ++number) {
             std::uint64_t const question = hear_by_line(home.wire.questions, number);
             if (question == kLastMessage) return;
-            send_by_line(home.wire.answers, number, work_for(question, range));
+            send_by_line(home.wire.answers, number, work(question, number - 1));
         }
     } else {
         typename Wire::AnswererPosition own = home.wire.open_answerer(DialogOwner::answerer<Wire>());
         std::uint64_t said = kLastMessage;
-        while (true) {
+        for (std::uint64_t number = 0;; ++number) {
             // The first question comes after no answer, so its sender did no known work.
             WorkSteps const known =
                 Kind == Form::Knows && said != kLastMessage ? count_work(said, range) : ::foundation::core::kNoWork;
@@ -207,7 +215,7 @@ void answer_all(Home<Kind>& home, WorkRange range) noexcept {
                 CRUCIBLE_SPIN_PAUSE;
             std::uint64_t const heard = std::move(question).value_or(kLastMessage);
             if (heard == kLastMessage) return;
-            said = work_for(heard, range);
+            said = work(heard, number);
             home.wire.answer_proven(DialogOwner::answerer<Wire>(), own, said);
         }
     }
@@ -270,7 +278,9 @@ template <Form Kind>
             };
             auto answer = [&home, partner, range]() noexcept {
                 bench::pin_calling_thread_to(partner).expect("the pin of the partner");
-                answer_all<Kind>(home, range);
+                answer_all<Kind>(home, range, [range](std::uint64_t question, std::uint64_t /*number*/) noexcept {
+                    return work_for(question, range);
+                });
             };
             ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
                                                  "the bare wire is the state under test",
@@ -376,6 +386,110 @@ void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place plac
     bench::add_report(reports, std::move(report));
 }
 
+// ── The work that changes ────────────────────────────────────────────
+
+constexpr std::uint64_t kBeforeChange = 4000;
+
+// Each side works for `before` multiplies in its first kBeforeChange messages, and for `after`
+// in each message after them.
+struct WorkChange final {
+    ::fixy::TextView name;
+    WorkSteps before;
+    WorkSteps after;
+
+    [[nodiscard]] WorkSteps at(std::uint64_t number) const noexcept { return number < kBeforeChange ? before : after; }
+};
+
+constexpr WorkSteps kSlowWork{std::uint64_t{2000}};
+constexpr WorkChange kWorkEnds{::fixy::TextView{"ends"}, kSlowWork, ::foundation::core::kNoWork};
+constexpr WorkChange kWorkStarts{::fixy::TextView{"starts"}, ::foundation::core::kNoWork, kSlowWork};
+
+// The messages after the change at which each window ends.
+constexpr ::fixy::FixedArray<std::uint64_t, 5> kWindowEnds{std::uint64_t{100}, std::uint64_t{300}, std::uint64_t{1000},
+                                                           std::uint64_t{3000}, std::uint64_t{12000}};
+
+// The mean time of a trip before the change, and in each window after it.
+struct ChangeTimes final {
+    double before_ns = 0;
+    ::fixy::FixedArray<double, 5> after_ns{};
+};
+
+// One round of one form with a work that changes.
+template <Form Kind>
+[[nodiscard]] ChangeTimes run_change(bench::Spread const& spread, ::fixy::CpuIndex partner, WorkChange change,
+                                     std::uint64_t first) {
+    ::fixy::CpuIndex const main_cpu = main_cpu_of(spread);
+    ::fixy::Box<Home<Kind>> box = ::fixy::mint_box<Home<Kind>>(kAlloc);
+    ChangeTimes times{};
+    box = ::fixy::with_mut(std::move(box), [main_cpu, partner, change, first, &times](Home<Kind>& home) noexcept {
+        auto measure = [&home, main_cpu, change, first, &times]() noexcept {
+            bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
+            Asker<Kind> asker{home, kRanges.at(::fixy::index<0>())};
+            std::uint64_t message = first;
+            std::uint64_t number = 0;
+            auto const time_trips = [&asker, &message, &number, change](std::uint64_t trips) noexcept {
+                std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                for (std::uint64_t each = 0; each < trips; ++each) {
+                    asker.ask(message);
+                    message = work_by(asker.hear(message), change.at(number++));
+                }
+                return static_cast<double>(bench::detail::read_monotonic_ns() - started_ns)
+                     / static_cast<double>(trips);
+            };
+            static_cast<void>(time_trips(kBeforeChange / 2));
+            times.before_ns = time_trips(kBeforeChange / 2);
+            std::uint64_t from = 0;
+            for (auto const window : kWindowEnds.indices()) {
+                times.after_ns.set(window, time_trips(kWindowEnds.at(window) - from));
+                from = kWindowEnds.at(window);
+            }
+            asker.ask(kLastMessage);
+        };
+        auto answer = [&home, partner, change]() noexcept {
+            bench::pin_calling_thread_to(partner).expect("the pin of the partner");
+            answer_all<Kind>(home, kRanges.at(::fixy::index<0>()),
+                             [change](std::uint64_t question, std::uint64_t number) noexcept {
+                                 return work_by(question, change.at(number));
+                             });
+        };
+        ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
+                                             "the bare wire is the state under test", ::fixy::thread::ThreadOptions{},
+                                             std::move(measure), std::move(answer))
+            .expect("the thread door starts the two sides of a row");
+    });
+    return times;
+}
+
+// The median over the rounds of the time that time_of gives for one round.
+template <class TimeOf>
+[[nodiscard]] double median_of(::fixy::FixedArray<ChangeTimes, kRounds> const& rounds, TimeOf const& time_of) {
+    ::fixy::FixedArray<double, kRounds> times{};
+    for (auto const round : rounds.indices())
+        times.set(round, time_of(rounds.at(round)));
+    return bench::spread_of_windows(times.view()).median;
+}
+
+// The median of the rounds of one form, before the change and in each window after it.
+template <Form Kind>
+void print_change(bench::Spread const& spread, ::fixy::CpuIndex partner, WorkChange change) {
+    ::fixy::FixedArray<ChangeTimes, kRounds> rounds{};
+    for (auto const round : rounds.indices())
+        rounds.set(round, run_change<Kind>(spread, partner, change, mix(round.raw() + 7)));
+    bench::print("    {}  before {} ns, then up to the message", ::fixy::Padded<6>{name_of(Kind)},
+                 ::fixy::Fixed<0, 5>{median_of(rounds, [](ChangeTimes const& times) { return times.before_ns; })});
+    for (auto const window : kWindowEnds.indices())
+        bench::print("  {}: {}", kWindowEnds.at(window),
+                     ::fixy::Fixed<0, 5>{
+                         median_of(rounds, [window](ChangeTimes const& times) { return times.after_ns.at(window); })});
+    bench::print("\n");
+}
+
+void run_row_of_a_change(bench::Spread const& spread, ::fixy::CpuIndex partner, WorkChange change) {
+    bench::print("  work of {} multiplies on each side that {} at once\n", kSlowWork.raw(), change.name);
+    print_change<Form::Poll>(spread, partner, change);
+    print_change<Form::Looks>(spread, partner, change);
+}
+
 void run_place(bench::Spread const& spread, Place place, Reports& reports) {
     CRUCIBLE_LET_ELSE(partner, partner_cpu_of(spread, place));
     double const load_ns = measure_line_load(main_cpu_of(spread), partner);
@@ -398,6 +512,8 @@ void run_place(bench::Spread const& spread, Place place, Reports& reports) {
         print_form(name_of(Form::Looks), looks);
         print_form(name_of(Form::Knows), knows);
     }
+    run_row_of_a_change(spread, partner, kWorkEnds);
+    run_row_of_a_change(spread, partner, kWorkStarts);
 }
 
 }  // namespace
