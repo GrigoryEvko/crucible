@@ -7,6 +7,7 @@
 //   mint_static_text(text)   the characters of a ConstevalText in static
 //                            storage, as a TextView
 //   BuildMessage{text}       a TextView as the message of a static_assert
+//   build_message(text)      a ConstevalText as the message of a static_assert
 //
 // Only a header that builds such a text includes this one.
 // foundation/core/Text.h does not include it, because most units of a build
@@ -60,5 +61,24 @@ public:
     [[nodiscard]] consteval char const* data() const noexcept { return first_; }
     [[nodiscard]] consteval std::size_t size() const noexcept { return size_; }
 };
+
+// The message of a static_assert from a text that a constant evaluation
+// builds.  The compiler evaluates the message of an assertion that holds too.
+// So a function that builds a text for a verdict gives an empty text for a
+// verdict with no fault, and an empty text takes no static storage.
+//
+// Anchor is a parameter of the template that holds the assertion, for a text
+// that does not depend on that template.  Then only a unit that instantiates
+// the template pays for the static storage (foundation/reflect/Anchor.h).  A
+// text of a verdict that depends on the template needs no anchor, and then all
+// assertions of a unit share one build_message.  Complexity: linear in the
+// length.
+//
+//   static_assert(verdict.is_admitted, build_message(refusal_text(verdict)));
+template <class Anchor = void, std::same_as<::foundation::reflect::ConstevalText> Text>
+[[nodiscard]] consteval BuildMessage build_message(Text const& text) {
+    if (text.is_empty()) return {};
+    return BuildMessage{::foundation::core::mint_static_text(text)};
+}
 
 }  // namespace foundation::core

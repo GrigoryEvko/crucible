@@ -33,6 +33,13 @@ static_assert(BuildMessage{}.size() == 0);
 static_assert(kBuilt.size() != 0, kMessage);
 static_assert(!std::is_convertible_v<TextView, BuildMessage>);
 
+// A built text gives the same message, with an anchor and without one, and an
+// empty text gives the empty message.
+static_assert(build_message(::foundation::reflect::ConstevalText{"of Named."}).data() == kMessage.data());
+static_assert(build_message<Named>(::foundation::reflect::ConstevalText{"of Named."}).data() == kMessage.data());
+static_assert(build_message(::foundation::reflect::ConstevalText{}).size() == 0);
+static_assert(build_message<Named>(::foundation::reflect::ConstevalText{}).size() == 0);
+
 }  // namespace detail::build_text_checks
 
 }  // namespace foundation::core
