@@ -4,6 +4,11 @@
 // BPF object (fixy/os/BtfExt.h), from the type records of the object to the
 // type records of the running kernel (fixy/os/Btf.h).
 //
+//   TargetRecords::order(alloc, records)
+//       the target records with their types in the order of their names, for
+//       each relocation of a load
+//   read_kernel_target_records(io, block, alloc)
+//       the same of the records of the running kernel
 //   resolve_field_offset(local, relocation, target)
 //       the byte offset of the field that the access string of a relocation
 //       of the kind byte_offset names in the local records, and the byte
@@ -70,15 +75,21 @@
 // search past one of the last two bounds gives search_too_long and never
 // no_target, so a cycle of damaged records does not read as a field that the
 // kernel lacks.  The resolver reads only records, so it allocates nothing.
+// Only the order of the target records takes storage, one time for each
+// target.
 
 #include <fixy/os/Bpf.h>
 #include <fixy/os/Btf.h>
 #include <fixy/os/BtfExt.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
+#include <foundation/os/Errno.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace fixy::btf {
 
@@ -93,6 +104,11 @@ inline constexpr std::size_t kMostAccesses = 64;
 // No struct that a compiler writes holds itself, but the records are data
 // from outside.
 inline constexpr std::uint32_t kMostSearchSteps = std::uint32_t{1} << 17U;
+
+// The most bytes of the names that the order of the target records reads, over
+// each type.  The names of a kernel are some million bytes.  Two types can
+// share one name, so the size of the records alone does not bound the read.
+inline constexpr std::uint64_t kMostNameBytes = std::uint64_t{1} << 26U;
 
 // The reason that a relocation has no field offset.
 enum class CoreRefusal : std::uint8_t {
@@ -140,11 +156,82 @@ struct FieldOffset {
 // The name of a field and of the record that holds it.
 using FieldName = ::foundation::core::FixedText<160>;
 
-// The field offsets of relocation, from local to target.  Complexity: linear
-// in the types of target for the candidates, and in the members that each
-// match reads.
+// A type of the target records, with the hash of its name before its flavor.
+struct NamedType {
+    std::uint32_t name_hash = 0;
+    TypeId id{0};
+};
+
+// The type records of a target, with its types in the order of the hashes of
+// their names.  A load resolves each relocation against the same records, and
+// this order gives the types of a name with no walk of all types.  Two types of
+// one hash stand in the order of their ids, so a search finds them in the order
+// of the records.  Only order makes one.
+class TargetRecords {
+public:
+    // records with the order of its types, with the storage of the allocation
+    // capability.  No storage gives enomem, and names of more than
+    // kMostNameBytes bytes in total give e2big.  The result is a Result of the
+    // class, so order is a template, as TypeRecords::read is.  Complexity:
+    // linear in the types and in the bytes of their names.
+    template <::foundation::core::AllocationCapability Marker>
+    [[nodiscard]] static auto order(Marker alloc, TypeRecords records) noexcept;
+
+    TargetRecords(TargetRecords&&) noexcept = default;
+    TargetRecords& operator=(TargetRecords&&) noexcept = default;
+    TargetRecords(TargetRecords const&) = delete("a TargetRecords owns the storage of its records");
+    TargetRecords& operator=(TargetRecords const&) = delete("a TargetRecords owns the storage of its records");
+    ~TargetRecords() = default;
+
+    // The type records, in the order of the ids.
+    [[nodiscard]] TypeRecords const& peek() const& noexcept { return records_; }
+    void peek() const&& = delete("the records of a temporary object end at the end of the full expression");
+
+    // The types whose name before its flavor has the hash of the bytes name, in
+    // the order of their ids.  They hold each type of that name.  Another name
+    // can have the same hash, so the caller compares the name of each one.
+    // Complexity: linear in name, and logarithmic in the types.
+    [[nodiscard]] ::foundation::core::View<NamedType const>
+    candidates(::foundation::core::View<std::uint8_t const> name) const noexcept;
+
+    // The first type of kind and name, or no value: the answer of
+    // TypeRecords::find.  Complexity: linear in name and in the types of its
+    // hash, and logarithmic in the types.
+    [[nodiscard]] ::foundation::core::Option<TypeId> find(Kind kind, ::foundation::core::TextView name) const noexcept;
+
+private:
+    explicit TargetRecords(TypeRecords&& records, ::foundation::core::HeapArray<NamedType>&& names) noexcept
+        : records_{std::move(records)}, names_{std::move(names)} {}
+
+    [[nodiscard]] static ::foundation::core::Result<::foundation::core::HeapArray<NamedType>, ::foundation::os::Errno>
+    order_names_(::foundation::core::Alloc alloc, TypeRecords const& records) noexcept;
+
+    // The types of the hash name_hash.
+    [[nodiscard]] ::foundation::core::View<NamedType const> types_of_hash_(std::uint32_t name_hash) const noexcept;
+
+    TypeRecords records_;
+    ::foundation::core::HeapArray<NamedType> names_{};
+};
+
+template <::foundation::core::AllocationCapability Marker>
+auto TargetRecords::order(Marker alloc, TypeRecords records) noexcept {
+    return order_names_(alloc, records).map([&records](::foundation::core::HeapArray<NamedType> names) noexcept {
+        return TargetRecords{std::move(records), std::move(names)};
+    });
+}
+
+// The type records of the running kernel in the order of their names.  A
+// failed read gives its error, and a failed order gives the step order.
+// Complexity: linear in the size of the file.
+[[nodiscard]] ::foundation::core::Result<TargetRecords, KernelRecordsError>
+read_kernel_target_records(::foundation::core::IO io, ::foundation::core::Block block,
+                           ::foundation::core::Alloc alloc) noexcept;
+
+// The field offsets of relocation, from local to target.  Complexity:
+// logarithmic in the types of target, linear in the types of the name of the
+// root, and in the members that each match reads.
 [[nodiscard]] ::foundation::core::Result<FieldOffset, CoreRefusal>
-resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation, TypeRecords const& target) noexcept;
+resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation, TargetRecords const& target) noexcept;
 
 // pair with offset.target in place of offset.local.  The instruction must hold
 // the local offset.  For a field of the fit zero_extends, a load or a store

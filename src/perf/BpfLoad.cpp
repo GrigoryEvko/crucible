@@ -78,7 +78,7 @@ void put_pair(::fixy::HeapArray<bpf::Instruction>& instructions, std::size_t pla
 // Writes the name of target into the load at place of instructions.  A
 // variable of the kernel gets its type in kernel.
 [[nodiscard]] Step write_use(ObjectModel const& model, ObjectProgram const& program, ObjectUse const& use,
-                             btf::TypeRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
+                             btf::TargetRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
                              PrepareText& text) noexcept {
     std::size_t const place = use.instruction.raw();
     bpf::InstructionPair const load = pair_at(instructions, place);
@@ -127,7 +127,7 @@ void put_pair(::fixy::HeapArray<bpf::Instruction>& instructions, std::size_t pla
 // at place.
 [[nodiscard]] Step write_field(ObjectModel const& model, ObjectProgram const& program,
                                btf::CoreRelocation const& relocation, std::uint32_t place,
-                               btf::TypeRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
+                               btf::TargetRecords const& kernel, ::fixy::HeapArray<bpf::Instruction>& instructions,
                                PrepareText& text) noexcept {
     btf::FieldName const field = btf::name_field(model.types, relocation).ok().value_or(btf::FieldName{});
     auto const reason_of = [](btf::CoreRefusal refusal) noexcept {
@@ -185,7 +185,7 @@ copy_records(Alloc alloc, ObjectModel const& model, ObjectProgram const& program
 // The type in kernel of the event of program: the alias btf_trace_EVENT of a
 // tracing program, and void for each other program.
 [[nodiscard]] ::fixy::Result<btf::TypeId, PrepareRefusal>
-find_event(ObjectProgram const& program, btf::TypeRecords const& kernel, PrepareText& text) noexcept {
+find_event(ObjectProgram const& program, btf::TargetRecords const& kernel, PrepareText& text) noexcept {
     if (program.type != bpf::ProgramType::tracing) return btf::TypeId{0};
     constexpr ::fixy::TextView kPrefix = "btf_trace_";
     ::fixy::FixedText<kPrefix.size() + sizeof(ModelName)> name{};
@@ -204,7 +204,7 @@ find_event(ObjectProgram const& program, btf::TypeRecords const& kernel, Prepare
 
 ::fixy::Result<PreparedProgram, PrepareRefusal> prepare_program(::foundation::effects::Alloc alloc,
                                                                 ObjectModel const& model, ProgramPlace place,
-                                                                btf::TypeRecords const& kernel,
+                                                                btf::TargetRecords const& kernel,
                                                                 PrepareText& text) noexcept {
     text.clear();
     ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program of the model");
@@ -277,6 +277,7 @@ ModelName name_refused_place(ObjectModel const& model, ObjectLoadRefusal refusal
             return model.maps.get(refusal.place).map(name_of).value_or(ModelName{});
         case LoadStep::type_records:
         case LoadStep::kernel_release:
+        case LoadStep::kernel_records:
         default:
             return ModelName{};
     }

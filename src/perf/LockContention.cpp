@@ -20,23 +20,37 @@ LockContention::LockContention(LockContention&&) noexcept = default;
 LockContention& LockContention::operator=(LockContention&&) noexcept = default;
 LockContention::~LockContention() = default;
 
-::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const& ctx,
-                                                    ::foundation::os::RootSetRef const& roots,
-                                                    LoadOptions const& options) noexcept {
+namespace {
+
+[[nodiscard]] detail::RingSpec ring_spec(LoadReports reports) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, wait-start entries fill the map to its capacity,
     // and contention data is lost silently past that point.
-    const detail::RingSpec spec{
+    return detail::RingSpec{
         .load = {.facade = "lock_contention",
                  .bytecode = detail::lock_contention_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (sys_enter_futex and sys_exit_futex), got "
                                   "fewer (kernel missing futex syscall tracepoints, or partial CAP_BPF rejection)",
-                 .reports = options.reports},
+                 .reports = reports},
         .timeline_map = "lock_timeline",
         .counter_map = "lock_wait_count",
     };
-    return detail::load_ring<LockContention>(ctx, roots, spec);
+}
+
+}  // namespace
+
+::fixy::Option<LockContention> load_lock_contention(::fixy::InitLoadCtx const& ctx,
+                                                    ::foundation::os::RootSetRef const& roots,
+                                                    LoadOptions const& options) noexcept {
+    return detail::load_ring<LockContention>(ctx, roots, ring_spec(options.reports));
+}
+
+::fixy::Option<LockContention> detail::load_lock_contention_against(::fixy::InitLoadCtx const& ctx,
+                                                                    ::foundation::os::RootSetRef const& roots,
+                                                                    KernelRef kernel,
+                                                                    LoadOptions const& options) noexcept {
+    return load_ring<LockContention>(ctx, roots, kernel, ring_spec(options.reports));
 }
 
 uint64_t LockContention::wait_count() const noexcept { return detail::ring_count(state_); }

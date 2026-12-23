@@ -188,7 +188,7 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
 // program of each event, and maps the sample ring.  False means that the
 // facade is unavailable, and the reason is already reported.
 [[nodiscard]] bool fill_state(detail::FacadeDoor::State<PmuSample>& loaded, ::fixy::InitLoadCtx const& ctx,
-                              LoadOptions const& options) noexcept {
+                              detail::KernelRecords const& kernel, LoadOptions const& options) noexcept {
     // A perf_event program needs no tracepoint probe.  The verifier does
     // not care whether the PMU exists, and the open of its event reports an
     // unavailable one.
@@ -200,7 +200,7 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
                          "blocks unprivileged use)",
         .reports = options.reports,
     };
-    if (!loaded.object.open_and_load(ctx, spec)) return false;
+    if (!loaded.object.open_and_load(ctx, kernel, spec)) return false;
 
     // A failure below is per event type rather than fatal.  A machine without
     // the IBS driver has no dynamic type, and a restrictive
@@ -228,10 +228,18 @@ attach_event(::fixy::InitLoadCtx const& ctx, detail::BpfObject<kEventLinks> cons
 }  // namespace
 
 ::fixy::Option<PmuSample> load_pmu_sample(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
-    return detail::FacadeDoor::load<PmuSample>(ctx,
-                                               [&ctx, options](detail::FacadeDoor::State<PmuSample>& state) noexcept {
-                                                   return fill_state(state, ctx, options);
-                                               });
+    using State = detail::FacadeDoor::State<PmuSample>;
+    return detail::FacadeDoor::load_alone<PmuSample>(
+        ctx, [&ctx, options](State& state, detail::KernelRecords const& kernel) noexcept {
+            return fill_state(state, ctx, kernel, options);
+        });
+}
+
+::fixy::Option<PmuSample> detail::load_pmu_sample_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+                                                          LoadOptions const& options) noexcept {
+    return FacadeDoor::load<PmuSample>(ctx, [&ctx, kernel, options](FacadeDoor::State<PmuSample>& state) noexcept {
+        return fill_state(state, ctx, *kernel, options);
+    });
 }
 
 ::fixy::mmap::SharedView<const PmuSampleEvent> PmuSample::timeline_view(this PmuSample const& self

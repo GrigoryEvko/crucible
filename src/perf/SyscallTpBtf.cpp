@@ -20,11 +20,13 @@ SyscallTpBtf::SyscallTpBtf(SyscallTpBtf&&) noexcept = default;
 SyscallTpBtf& SyscallTpBtf::operator=(SyscallTpBtf&&) noexcept = default;
 SyscallTpBtf::~SyscallTpBtf() = default;
 
-::fixy::Option<SyscallTpBtf> load_syscall_tp_btf(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
+namespace {
+
+[[nodiscard]] detail::RingSpec ring_spec(LoadReports reports) noexcept {
     // The attach is all-or-nothing.  With sys_enter attached but sys_exit
     // missing, every recorded start entry stays unconsumed until the LRU
     // hash map evicts it.
-    const detail::RingSpec spec{
+    return detail::RingSpec{
         .load = {.facade = "syscall_tp_btf",
                  .bytecode = detail::syscall_tp_btf_bpf_object(),
                  .load_advice = "(apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel < 5.5, "
@@ -32,11 +34,21 @@ SyscallTpBtf::~SyscallTpBtf() = default;
                  .min_attached = 2,
                  .attach_advice = "expected 2 tp_btf attachments (sys_enter and sys_exit), got fewer (kernel "
                                   "missing BTF for sys_enter or sys_exit, or partial CAP_BPF rejection)",
-                 .reports = options.reports},
+                 .reports = reports},
         .timeline_map = "syscall_timeline",
         .counter_map = "total_syscalls",
     };
-    return detail::load_ring<SyscallTpBtf>(ctx, spec);
+}
+
+}  // namespace
+
+::fixy::Option<SyscallTpBtf> load_syscall_tp_btf(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
+    return detail::load_ring<SyscallTpBtf>(ctx, ring_spec(options.reports));
+}
+
+::fixy::Option<SyscallTpBtf> detail::load_syscall_tp_btf_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+                                                                 LoadOptions const& options) noexcept {
+    return load_ring<SyscallTpBtf>(ctx, kernel, ring_spec(options.reports));
 }
 
 uint64_t SyscallTpBtf::total_syscalls() const noexcept { return detail::ring_count(state_); }

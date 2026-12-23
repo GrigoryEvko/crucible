@@ -32,6 +32,7 @@
 #include "skipped_test.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace {
@@ -60,7 +61,7 @@ using Errno = ::foundation::os::Errno;
 }
 
 // Resolves and patches each relocation of the object of name.
-void expect_resolved_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel) noexcept {
+void expect_resolved_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetRecords const& kernel) noexcept {
     ::crucible::test::CoreObject const object = ::crucible::test::read_core_object(bytes);
     std::size_t relocations = 0;
     std::size_t moved = 0;
@@ -99,16 +100,17 @@ void test_only_an_absent_file_skips() {
     CRUCIBLE_TEST_ASSERT(kTest, skips(Step::open, Errno::enoent) && skips(Step::open, Errno::eacces)
                                     && skips(Step::open, Errno::eperm));
     CRUCIBLE_TEST_ASSERT(kTest, !skips(Step::open, Errno::eio) && !skips(Step::read, Errno::eacces)
-                                    && !skips(Step::growth, Errno::enomem) && !skips(Step::records, Errno::enoent));
+                                    && !skips(Step::growth, Errno::enomem) && !skips(Step::records, Errno::enoent)
+                                    && !skips(Step::order, Errno::e2big));
     ::fixy::check::pass(kTest, "  test_only_an_absent_file_skips: PASSED\n");
 }
 
 // The type records of the running kernel, or no value for a host that gives
 // none, with one line that says why.  Each other error ends the test.
-[[nodiscard]] ::fixy::Option<btf::TypeRecords> kernel_records() noexcept {
+[[nodiscard]] ::fixy::Option<btf::TargetRecords> kernel_records() noexcept {
     auto const caps = kTest.cap();
-    return btf::read_kernel_type_records(caps.io, caps.block, caps.alloc)
-        .match([](btf::TypeRecords records) noexcept { return ::fixy::some(std::move(records)); },
+    return btf::read_kernel_target_records(caps.io, caps.block, caps.alloc)
+        .match([](btf::TargetRecords records) noexcept { return ::fixy::some(std::move(records)); },
                [](btf::KernelRecordsError error) noexcept {
                    ::fixy::report(::fixy::Sink::Err, "  {}: the step {} gives the errno {} and the refusal {}\n",
                                   btf::kKernelRecordsPath.view(), std::to_underlying(error.step),
@@ -116,17 +118,38 @@ void test_only_an_absent_file_skips() {
                    if (!is_host_without_records(error)) {
                        ::fixy::fatal("the reader reads the type records that the kernel gives");
                    }
-                   return ::fixy::Option<btf::TypeRecords>{};
+                   return ::fixy::Option<btf::TargetRecords>{};
                });
 }
 
-void test_each_relocation_resolves_against_the_kernel(btf::TypeRecords const& kernel) {
+// The order of the names of the kernel finds the type that the walk of all
+// types finds.  The walk is linear, so the test reads one type of each kStride
+// types, a prime.
+void test_the_order_finds_the_type_of_the_walk(btf::TargetRecords const& kernel) {
+    constexpr std::uint32_t kStride = 4001;
+    btf::TypeRecords const& records = kernel.peek();
+    std::size_t names = 0;
+    for (std::uint32_t raw = 1; raw <= records.count(); raw += kStride) {
+        btf::Type const type = records.type(btf::TypeId{raw}).expect("each id up to the count is a type");
+        ::fixy::FixedText<512> name{};
+        for (std::uint8_t const byte : records.name_bytes(type.name).expect("each type has a name in the strings")) {
+            CRUCIBLE_TEST_ASSERT(kTest, name.append(::fixy::bit_cast<char>(byte)).is_ok());
+        }
+        btf::TypeId const found = kernel.find(type.kind, name.view()).expect("the order holds each type");
+        CRUCIBLE_TEST_ASSERT(kTest, found == records.find(type.kind, name.view()).expect("the walk finds the type"));
+        if (name.size() != 0) ++names;
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, names != 0);
+    ::fixy::check::pass(kTest, "  test_the_order_finds_the_type_of_the_walk: {} names\n", names);
+}
+
+void test_each_relocation_resolves_against_the_kernel(btf::TargetRecords const& kernel) {
     CRUCIBLE_TEST_ASSERT(kTest, kernel.find(btf::Kind::structure, "task_struct").is_some());
     ::crucible::test::for_each_core_object([&kernel](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         expect_resolved_object(name, bytes, kernel);
     });
     ::fixy::check::pass(kTest, "  test_each_relocation_resolves_against_the_kernel: {} types of the kernel\n",
-                        kernel.count());
+                        kernel.peek().count());
 }
 
 }  // namespace
@@ -134,12 +157,14 @@ void test_each_relocation_resolves_against_the_kernel(btf::TypeRecords const& ke
 int main() {
     ::fixy::report(::fixy::Sink::Out, "test_bpf_core_offsets:\n");
     test_only_an_absent_file_skips();
-    ::fixy::Option<btf::TypeRecords> kernel = kernel_records();
-    if (kernel.is_none()) {
+    ::fixy::Option<btf::TargetRecords> read = kernel_records();
+    if (read.is_none()) {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the host gives the process no type records of the kernel\n");
         return ::crucible::test::kSkippedExit;
     }
-    test_each_relocation_resolves_against_the_kernel(std::move(kernel).expect("the kernel gave its records"));
+    btf::TargetRecords const kernel = std::move(read).expect("the kernel gave its records");
+    test_the_order_finds_the_type_of_the_walk(kernel);
+    test_each_relocation_resolves_against_the_kernel(kernel);
     ::fixy::check::pass(kTest, "test_bpf_core_offsets: all PASSED\n");
     return 0;
 }

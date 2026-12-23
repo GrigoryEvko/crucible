@@ -101,9 +101,9 @@ enum class LoadRights : std::uint8_t {
 
 // The type records of the running kernel.  A process with the rights of a load
 // can read them.
-[[nodiscard]] btf::TypeRecords kernel_records() noexcept {
+[[nodiscard]] perf::KernelRecords kernel_records() noexcept {
     auto const caps = eff::testing::test();
-    return btf::read_kernel_type_records(caps.io, caps.block, caps.alloc).expect("the kernel gives its type records");
+    return btf::read_kernel_target_records(caps.io, caps.block, caps.alloc).expect("the kernel gives its type records");
 }
 
 // The programs of an object that a load makes.
@@ -114,7 +114,7 @@ enum class Programs : std::uint8_t {
 
 // The load of the maps of model and of the programs that wanted names.
 [[nodiscard]] ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal>
-load(::fixy::TextView name, perf::ObjectModel model, btf::TypeRecords const& kernel, Programs wanted,
+load(::fixy::TextView name, perf::ObjectModel model, perf::KernelRecords const& kernel, Programs wanted,
      LoadText& text) noexcept {
     auto const caps = eff::testing::test();
     IoBlockCtx const ctx{caps};
@@ -132,7 +132,7 @@ struct Counts {
 };
 
 // Loads each object whose load needs rights.
-void load_each_object(LoadRights rights, btf::TypeRecords const& kernel) noexcept {
+void load_each_object(LoadRights rights, perf::KernelRecords const& kernel) noexcept {
     Counts counts{};
     LoadText text{};
     auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
@@ -170,7 +170,7 @@ template <class Key, class Value>
 
 // A load with no program gives the maps alone.  A typed borrow of a map moves
 // whole values, and a map gives no borrow of another type.
-void test_reads_typed_maps(btf::TypeRecords const& kernel) noexcept {
+void test_reads_typed_maps(perf::KernelRecords const& kernel) noexcept {
     IoBlockCtx const ctx{eff::testing::test()};
     LoadText text{};
     perf::LoadedObject const object =
@@ -210,9 +210,11 @@ void test_reads_typed_maps(btf::TypeRecords const& kernel) noexcept {
 // the object itself hold no raw tracepoint.
 void test_explains_a_refusal() {
     LoadText text{};
-    perf::ObjectModel const other = crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
+    perf::ObjectModel own = crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object());
+    perf::KernelRecords const other = btf::TargetRecords::order(eff::testing::test().alloc, std::move(own.types))
+                                          .expect("the records of an object have few names");
     ::fixy::Result<perf::LoadedObject, perf::ObjectLoadRefusal> refused =
-        load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other.types,
+        load("sched_tp_btf", crucible::test::model_of("sched_tp_btf", perf::sched_tp_btf_bpf_object()), other,
              Programs::all, text);
     CRUCIBLE_TEST_ASSERT(kTest, refused.is_err());
     perf::ObjectLoadRefusal const refusal = refused.err().expect("a refused load holds its refusal");
@@ -250,7 +252,7 @@ int main() {
         ::fixy::report(::fixy::Sink::Out, "[skipped] the process or the host lacks the rights of the run\n");
         return crucible::test::kSkippedExit;
     }
-    btf::TypeRecords const kernel = kernel_records();
+    perf::KernelRecords const kernel = kernel_records();
     load_each_object(rights, kernel);
     if (rights == LoadRights::trace) {
         test_reads_typed_maps(kernel);

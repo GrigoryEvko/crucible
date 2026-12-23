@@ -20,18 +20,31 @@ SchedSwitch::SchedSwitch(SchedSwitch&&) noexcept = default;
 SchedSwitch& SchedSwitch::operator=(SchedSwitch&&) noexcept = default;
 SchedSwitch::~SchedSwitch() = default;
 
-::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
-                                              LoadOptions const& options) noexcept {
-    const detail::RingSpec spec{
+namespace {
+
+[[nodiscard]] detail::RingSpec ring_spec(LoadReports reports) noexcept {
+    return detail::RingSpec{
         .load = {.facade = "sched_switch",
                  .bytecode = detail::sched_switch_bpf_object(),
                  .attach_advice = "no programs attached (apply CAP_BPF+CAP_PERFMON+CAP_DAC_READ_SEARCH; kernel "
                                   "missing sched_switch tracepoint)",
-                 .reports = options.reports},
+                 .reports = reports},
         .timeline_map = "sched_timeline",
         .counter_map = "cs_count",
     };
-    return detail::load_ring<SchedSwitch>(ctx, roots, spec);
+}
+
+}  // namespace
+
+::fixy::Option<SchedSwitch> load_sched_switch(::fixy::InitLoadCtx const& ctx, ::foundation::os::RootSetRef const& roots,
+                                              LoadOptions const& options) noexcept {
+    return detail::load_ring<SchedSwitch>(ctx, roots, ring_spec(options.reports));
+}
+
+::fixy::Option<SchedSwitch> detail::load_sched_switch_against(::fixy::InitLoadCtx const& ctx,
+                                                              ::foundation::os::RootSetRef const& roots,
+                                                              KernelRef kernel, LoadOptions const& options) noexcept {
+    return load_ring<SchedSwitch>(ctx, roots, kernel, ring_spec(options.reports));
 }
 
 uint64_t SchedSwitch::preemptions() const noexcept { return detail::ring_count(state_); }

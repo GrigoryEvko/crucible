@@ -46,6 +46,7 @@
 #include <fixy/os/Bpf.h>
 #include <fixy/os/BpfTypedMap.h>
 #include <fixy/os/Btf.h>
+#include <fixy/os/BtfCore.h>
 #include <fixy/os/BtfExt.h>
 #include <foundation/NoObject.h>
 #include <foundation/effects/Ctx.h>
@@ -68,17 +69,24 @@ enum class LoadStep : std::uint8_t {
     prepare,
     program,
     kernel_release,
+    kernel_records,
 };
 
 // The refusal of a load: the step, the error of the kernel, the place of the
 // map or of the program in the model, and whether log holds the whole log of
-// the kernel.  A refusal of the step prepare holds einval.
+// the kernel.  A refusal of the step prepare holds einval, and one of the step
+// kernel_records the error of the read of the type records of the kernel.
 struct ObjectLoadRefusal final {
     LoadStep step = LoadStep::type_records;
     bool is_log_whole = true;
     ::foundation::os::Errno error = ::foundation::os::Errno::einval;
     std::uint32_t place = 0;
 };
+
+// The type records of the running kernel, or the error of their read.  The read
+// takes some million bytes, so a load of more than one object reads them one
+// time and gives them to each object.  Each load refuses a failed read itself.
+using KernelRecords = ::fixy::Result<::fixy::btf::TargetRecords, ::fixy::btf::KernelRecordsError>;
 
 // What a caller gives a load beside the model.
 struct ObjectLoadOptions final {
@@ -117,11 +125,11 @@ struct PreparedProgram final {
 
 // The program at place of model for a kernel with the type records kernel.  A
 // refusal writes its reason into text.  Complexity: linear in the instructions
-// and in the records of the section, and for each relocation linear in the
+// and in the records of the section, and for each relocation logarithmic in the
 // types of kernel.
 [[nodiscard]] ::fixy::Result<PreparedProgram, PrepareRefusal>
 prepare_program(::foundation::effects::Alloc alloc, ObjectModel const& model, ProgramPlace place,
-                ::fixy::btf::TypeRecords const& kernel, PrepareText& text) noexcept;
+                ::fixy::btf::TargetRecords const& kernel, PrepareText& text) noexcept;
 
 // The constants of map with the first word first in place of their own, or no
 // value for a map of fewer than 4 bytes and for no storage.
@@ -289,7 +297,7 @@ template <::foundation::effects::IsCtx Ctx, std::size_t Capacity>
     requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] ::fixy::Result<LoadedProgram, ObjectLoadRefusal>
 load_program(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const& model, ProgramPlace place,
-             ::fixy::btf::TypeRecords const& kernel, SharedParts const& shared,
+             ::fixy::btf::TargetRecords const& kernel, SharedParts const& shared,
              ::fixy::FixedText<Capacity>& log) noexcept {
     namespace bpf = ::fixy::bpf;
     ObjectProgram const& program = *model.programs.get(place.raw()).expect("the place names a program of the model");
@@ -329,7 +337,7 @@ class LoadedObjectDoor final : ::foundation::NoObject<LoadedObjectDoor> {
     template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
         requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
     friend auto load_object(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel model,
-                            ::fixy::btf::TypeRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
+                            KernelRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
                             LoadText<Capacity>& text) noexcept -> ::fixy::Result<LoadedObject, ObjectLoadRefusal>;
 
     [[nodiscard]] static LoadedObject make_(ObjectModel model, LoadedParts parts) noexcept {
@@ -345,7 +353,7 @@ template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
     requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] ::fixy::Result<LoadedParts, ObjectLoadRefusal>
 load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const& model,
-           ::fixy::btf::TypeRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
+           ::fixy::btf::TargetRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
            ::fixy::FixedText<Capacity>& log) noexcept {
     namespace bpf = ::fixy::bpf;
     using ::foundation::os::Errno;
@@ -392,18 +400,32 @@ load_parts(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel const
 
 // Loads model into the kernel with load_parts, and gives the object that owns
 // the model and the parts.  A refused load writes the name of the place that
-// failed and the log into text.
+// failed and the log into text.  Records that did not read give the step
+// kernel_records before the first call of the kernel.
+//
+// The object holds no borrow of the kernel records.  The match of the records
+// gives only the parts, whose handles and numbers can hold no borrow, and the
+// model with its Views of the bytecode joins them outside the match.
 template <::foundation::effects::IsCtx Ctx, std::size_t Capacity, class Wants>
     requires ::fixy::bpf::CtxFitsBpfLoad<Ctx, Capacity>
 [[nodiscard]] auto load_object(Ctx const& ctx, ::foundation::effects::Alloc alloc, ObjectModel model,
-                               ::fixy::btf::TypeRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
+                               KernelRecords const& kernel, ObjectLoadOptions const& options, Wants wants,
                                LoadText<Capacity>& text) noexcept -> ::fixy::Result<LoadedObject, ObjectLoadRefusal> {
+    using Loaded = ::fixy::Result<LoadedParts, ObjectLoadRefusal>;
     text.place = ModelName{};
-    CRUCIBLE_TRY(parts, load_parts(ctx, alloc, model, kernel, options, wants, text.log)
-                            .map_err([&model, &text](ObjectLoadRefusal refusal) noexcept {
-                                text.place = name_refused_place(model, refusal);
-                                return refusal;
-                            }));
+    text.log.clear();
+    Loaded loaded = kernel.match(
+        [&ctx, alloc, &model = std::as_const(model), &options, wants,
+         &log = text.log](::fixy::btf::TargetRecords const& records) noexcept -> Loaded {
+            return load_parts(ctx, alloc, model, records, options, wants, log);
+        },
+        [](::fixy::btf::KernelRecordsError const& error) noexcept -> Loaded {
+            return ::fixy::err(ObjectLoadRefusal{.step = LoadStep::kernel_records, .error = error.error});
+        });
+    CRUCIBLE_TRY(parts, std::move(loaded).map_err([&model, &text](ObjectLoadRefusal refusal) noexcept {
+        text.place = name_refused_place(model, refusal);
+        return refusal;
+    }));
     return LoadedObjectDoor::make_(std::move(model), std::move(parts));
 }
 

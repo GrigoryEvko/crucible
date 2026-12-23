@@ -9,7 +9,10 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Format.h>
 #include <foundation/core/List.h>
+#include <foundation/core/Scalar.h>
+#include <foundation/core/Sort.h>
 #include <foundation/os/AbiRecords.h>
+#include <foundation/reflect/Mix.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -449,10 +452,134 @@ void essential_name(TypeRecords const&& records,
     return true;
 }
 
+// The hash of the bytes of a name, in words of eight bytes.  No byte of a name
+// is zero, so a short last word is no other word.
+class NameHash final {
+public:
+    void add(std::uint8_t byte) noexcept {
+        word_ = (word_ << 8U) | byte;
+        if (++held_ < sizeof(word_)) return;
+        state_ = ::foundation::reflect::combine_ids(state_, word_);
+        word_ = 0;
+        held_ = 0;
+    }
+
+    [[nodiscard]] std::uint32_t value() const noexcept {
+        return core::wrapping_narrow<std::uint32_t>(::foundation::reflect::combine_ids(state_, word_) >> 32U);
+    }
+
+private:
+    std::uint64_t state_ = 0;
+    std::uint64_t word_ = 0;
+    std::uint64_t held_ = 0;
+};
+
+[[nodiscard]] std::uint32_t hash_of_name(Bytes name) noexcept {
+    NameHash hash{};
+    for (std::uint8_t const byte : name)
+        hash.add(byte);
+    return hash.value();
+}
+
+// The hash of the part of name before its flavor, the part of the length
+// essential_length, for the bytes or the characters of a name.  Complexity: one
+// pass over name.
+template <class Name>
+[[nodiscard]] std::uint32_t hash_of_essential_name(Name const& name) noexcept {
+    NameHash whole{};
+    // The hash before the last run of underscores, and before the last flavor.
+    NameHash before_run{};
+    NameHash before_flavor{};
+    std::size_t underscores = 0;
+    bool has_other_character = false;
+    bool has_flavor = false;
+    for (auto const character : name) {
+        auto const byte = core::bit_cast<std::uint8_t>(character);
+        if (byte == '_') {
+            if (underscores == 0) before_run = whole;
+            ++underscores;
+        } else {
+            if (underscores == 3 && has_other_character) {
+                before_flavor = before_run;
+                has_flavor = true;
+            }
+            underscores = 0;
+            has_other_character = true;
+        }
+        whole.add(byte);
+    }
+    return has_flavor ? before_flavor.value() : whole.value();
+}
+
+// The order of the types of the target records: by the hash of the name, and
+// then by the id.
+[[nodiscard]] constexpr auto name_order() noexcept {
+    return core::order_by_key([](NamedType const& named) noexcept {
+        return (std::uint64_t{named.name_hash} << 32U) | std::uint64_t{named.id.raw()};
+    });
+}
+
 }  // namespace
 
+core::Result<core::HeapArray<NamedType>, os::Errno> TargetRecords::order_names_(core::Alloc alloc,
+                                                                                TypeRecords const& records) noexcept {
+    using Ordered = core::Result<core::HeapArray<NamedType>, os::Errno>;
+    core::ElementCount const count{records.count()};
+    CRUCIBLE_LET_ELSE(names, core::try_mint_heap_array(alloc, count, NamedType{}).ok(),
+                      Ordered{core::err(os::Errno::enomem)});
+    CRUCIBLE_LET_ELSE(scratch, core::try_mint_heap_array(alloc, count, NamedType{}).ok(),
+                      Ordered{core::err(os::Errno::enomem)});
+    std::uint64_t read = 0;
+    for (std::uint32_t position = 0; position < records.count(); ++position) {
+        TypeId const id{position + 1};
+        CRUCIBLE_LET_ELSE(type, records.type(id), Ordered{core::err(os::Errno::einval)});
+        Bytes const name = records.name_bytes(type.name).value_or(Bytes{});
+        read += name.size();
+        if (read > kMostNameBytes) return Ordered{core::err(os::Errno::e2big)};
+        names.set(position, NamedType{.name_hash = hash_of_essential_name(name), .id = id});
+    }
+    names = core::with_mut(std::move(names), [&scratch](auto elements) noexcept {
+        scratch = core::with_mut(std::move(scratch), [&elements](auto room) noexcept {
+            core::sort_stably(std::move(elements), std::move(room), name_order())
+                .expect("a sort by an integer key with a scratch of the same count");
+        });
+    });
+    return names;
+}
+
+core::View<NamedType const> TargetRecords::types_of_hash_(std::uint32_t name_hash) const noexcept {
+    // The id 0 is void, and no type has the largest id, because each record of a
+    // type takes more than one byte.  So the two bounds enclose the hash.
+    std::size_t const first =
+        core::find_lower_bound(names_.view(), NamedType{.name_hash = name_hash, .id = TypeId{0}}, name_order());
+    std::size_t const last = core::find_lower_bound(
+        names_.view(), NamedType{.name_hash = name_hash, .id = TypeId{core::max_of<std::uint32_t>}}, name_order());
+    return names_.view().window(first, last - first).value_or(core::View<NamedType const>{});
+}
+
+core::View<NamedType const> TargetRecords::candidates(Bytes name) const noexcept {
+    return types_of_hash_(hash_of_name(name));
+}
+
+core::Option<TypeId> TargetRecords::find(Kind kind, core::TextView name) const noexcept {
+    for (NamedType const& named : types_of_hash_(hash_of_essential_name(name))) {
+        CRUCIBLE_LET_ELSE(found, records_.type(named.id), core::none);
+        if (found.kind == kind && records_.has_name(found.name, name)) return core::Option<TypeId>::some(found.id);
+    }
+    return core::none;
+}
+
+core::Result<TargetRecords, KernelRecordsError> read_kernel_target_records(core::IO io, core::Block block,
+                                                                           core::Alloc alloc) noexcept {
+    CRUCIBLE_TRY(records, read_kernel_type_records(io, block, alloc));
+    return TargetRecords::order(alloc, std::move(records)).map_err([](os::Errno error) noexcept {
+        return KernelRecordsError{.step = KernelRecordsStep::order, .error = error};
+    });
+}
+
 core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& local, CoreRelocation const& relocation,
-                                                            TypeRecords const& target) noexcept {
+                                                            TargetRecords const& target) noexcept {
+    TypeRecords const& records = target.peek();
     if (relocation.kind != CoreKind::byte_offset) return core::err(CoreRefusal::kind_not_supported);
     CRUCIBLE_TRY(field, walk_local(local, relocation));
     if (field.bit_offset % 8 != 0) return core::err(CoreRefusal::bit_field);
@@ -464,14 +591,14 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
     core::Option<TargetField> chosen{};
     bool is_chosen = false;
     std::uint64_t chosen_bits = 0;
-    for (std::uint32_t raw = 1; raw <= target.count(); ++raw) {
-        CRUCIBLE_LET_ELSE(candidate, target.type(TypeId{raw}), core::err(CoreRefusal::no_target));
+    for (NamedType const& named : target.candidates(essential)) {
+        CRUCIBLE_LET_ELSE(candidate, records.type(named.id), core::err(CoreRefusal::no_target));
         bool const is_candidate =
-            candidate.kind == field.root.kind && has_essential_name(target, candidate.name, essential, search);
+            candidate.kind == field.root.kind && has_essential_name(records, candidate.name, essential, search);
         // The read of a name with another flavor takes steps too.
         if (is_too_long(search)) return core::err(CoreRefusal::search_too_long);
         if (!is_candidate) continue;
-        core::Option<TargetField> matched = match_candidate(local, field, target, raw, search);
+        core::Option<TargetField> matched = match_candidate(local, field, records, named.id.raw(), search);
         if (is_too_long(search)) return core::err(CoreRefusal::search_too_long);
         if (matched.is_none()) continue;
         TargetField const found = std::move(matched).expect("a match holds its field");
@@ -482,7 +609,7 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
     }
     CRUCIBLE_LET_ELSE(found, std::move(chosen), core::err(CoreRefusal::no_target));
     if (found.bit_field != 0 || found.bit_offset % 8 != 0) return core::err(CoreRefusal::bit_field);
-    CRUCIBLE_LET_ELSE(target_size, target.size_of(TypeId{found.field_type}),
+    CRUCIBLE_LET_ELSE(target_size, records.size_of(TypeId{found.field_type}),
                       core::err(CoreRefusal::access_past_the_type));
     CRUCIBLE_LET_ELSE(local_offset, core::narrow<std::uint32_t>(field.bit_offset / 8),
                       core::err(CoreRefusal::offset_past_the_word));
@@ -492,7 +619,7 @@ core::Result<FieldOffset, CoreRefusal> resolve_field_offset(TypeRecords const& l
                        .target = target_offset,
                        .local_size = local_size,
                        .target_size = target_size,
-                       .fit = fit_of_field(local, field.field_type, target, found.field_type)};
+                       .fit = fit_of_field(local, field.field_type, records, found.field_type)};
 }
 
 core::Result<::fixy::bpf::InstructionPair, CoreRefusal> patch_field_offset(::fixy::bpf::InstructionPair pair,

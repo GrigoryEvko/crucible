@@ -229,7 +229,7 @@ namespace {
 // The records that both sides relocate against: the ones of the running
 // kernel, or the ones of the file at path.
 struct Target {
-    btf::TypeRecords const& records;
+    btf::TargetRecords const& records;
     ::fixy::Option<::fixy::CText> path{};
 };
 
@@ -243,7 +243,7 @@ struct Site {
 // Compares one relocation of an object with the instructions theirs of the
 // program that holds it, and counts it.
 void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedRelocation const& placed,
-                        Instructions theirs, btf::TypeRecords const& kernel, Target const& target,
+                        Instructions theirs, btf::TargetRecords const& kernel, Target const& target,
                         Compared& counted) noexcept {
     bpf::InstructionPair const original = placed.instructions;
     btf::FieldOffset const field = btf::resolve_field_offset(local, placed.relocation, target.records)
@@ -294,7 +294,7 @@ void compare_relocation(Site const& site, btf::TypeRecords const& local, PlacedR
 
 // Compares each CO-RE relocation of the object of name with libbpf, both
 // against target.  kernel holds the records of the running kernel.
-void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TypeRecords const& kernel,
+void compare_object(::fixy::TextView name, perf::ObjectBytes bytes, btf::TargetRecords const& kernel,
                     Target const& target, Compared& total) noexcept {
     CoreObject const object = ::crucible::test::read_core_object(bytes);
     PreparedObject const prepared{bytes, target.path};
@@ -340,7 +340,7 @@ void report_compared(::fixy::TextView name, Compared const& total) noexcept {
 }
 
 // Compares each perf object against target, which name describes.
-[[nodiscard]] Compared compare_each_object(::fixy::TextView name, btf::TypeRecords const& kernel,
+[[nodiscard]] Compared compare_each_object(::fixy::TextView name, btf::TargetRecords const& kernel,
                                            Target const& target) noexcept {
     Compared total{};
     ::crucible::test::for_each_core_object([&](::fixy::TextView object, perf::ObjectBytes bytes) noexcept {
@@ -354,8 +354,9 @@ void report_compared(::fixy::TextView name, Compared const& total) noexcept {
 // directory holds for libbpf during the call.
 template <class Visit>
 void with_records(::fixy::View<std::uint8_t const> bytes, Visit visit) noexcept {
-    btf::TypeRecords const records =
-        btf::TypeRecords::read(kTest.cap().alloc, bytes).expect("the records follow the format");
+    btf::TypeRecords read = btf::TypeRecords::read(kTest.cap().alloc, bytes).expect("the records follow the format");
+    btf::TargetRecords const records =
+        btf::TargetRecords::order(kTest.cap().alloc, std::move(read)).expect("the names are the ones of a kernel");
     ::foundation::os::RootSet const roots = ::fixy::fs::mint_test_root_set(kTest, ::fixy::fs::RootPlan{});
     ::fixy::fs::TemporaryDirectory const directory = ::fixy::fs::mint_temporary_directory(kTest, roots.ref())
                                                          .expect("the test makes a temporary directory")
@@ -517,8 +518,8 @@ void write_word(::fixy::HeapArray<std::uint8_t>& bytes, std::size_t offset, std:
 
 // Calls visit(target) for a copy of kernel in layout.
 template <class Visit>
-void with_copy(btf::TypeRecords const& kernel, RecordLayout layout, Visit visit) noexcept {
-    ::fixy::HeapArray<std::uint8_t> const bytes = copied_records(kernel, layout);
+void with_copy(btf::TargetRecords const& kernel, RecordLayout layout, Visit visit) noexcept {
+    ::fixy::HeapArray<std::uint8_t> const bytes = copied_records(kernel.peek(), layout);
     with_records(bytes.view(), visit);
 }
 
@@ -527,7 +528,7 @@ void with_copy(btf::TypeRecords const& kernel, RecordLayout layout, Visit visit)
 [[nodiscard]] bool is_the_same_for_each(Compared const& total) noexcept { return total.compared == total.relocations; }
 
 // The running kernel, and the two copies that move each member.
-void test_agrees_on_the_offsets(btf::TypeRecords const& kernel) {
+void test_agrees_on_the_offsets(btf::TargetRecords const& kernel) {
     Compared const running = compare_each_object("the running kernel", kernel, Target{.records = kernel});
     CRUCIBLE_TEST_ASSERT(kTest, is_the_same_for_each(running) && running.adapted == 0);
     with_copy(kernel, RecordLayout::stretched, [&](Target const& target) noexcept {
@@ -545,7 +546,7 @@ void test_agrees_on_the_offsets(btf::TypeRecords const& kernel) {
 // The copy with members of another size holds each case: a load that both
 // adapt, a load that both refuse, and an immediate that only the resolver
 // refuses.
-void test_agrees_on_the_sizes_of_members(btf::TypeRecords const& kernel) {
+void test_agrees_on_the_sizes_of_members(btf::TargetRecords const& kernel) {
     with_copy(kernel, RecordLayout::resized_members, [&](Target const& target) noexcept {
         Compared const total = compare_each_object("resized members", kernel, target);
         CRUCIBLE_TEST_ASSERT(kTest, total.moved == total.relocations);
@@ -559,7 +560,7 @@ void test_agrees_on_the_sizes_of_members(btf::TypeRecords const& kernel) {
 // element, and both adapt the load.  sense_hub loads 4 of the 8 bytes of an
 // argument, which has no adapted form.  libbpf refuses the prepare of that
 // object, and the resolver refuses the load.
-void test_agrees_on_the_sizes_of_elements(btf::TypeRecords const& kernel) {
+void test_agrees_on_the_sizes_of_elements(btf::TargetRecords const& kernel) {
     with_copy(kernel, RecordLayout::resized_elements, [&](Target const& target) noexcept {
         Compared total{};
         compare_object("lock_contention", perf::lock_contention_bpf_object(), kernel, target, total);
@@ -587,7 +588,7 @@ void test_agrees_on_the_sizes_of_elements(btf::TypeRecords const& kernel) {
 
 // The fixed records give the known answers of the resolver, so libbpf gives
 // them too.
-void test_agrees_on_the_known_records(btf::TypeRecords const& kernel) {
+void test_agrees_on_the_known_records(btf::TargetRecords const& kernel) {
     ::crucible::test::BtfBlob const bytes = ::crucible::test::known_record_bytes();
     with_records(bytes.view(), [&](Target const& target) noexcept {
         Compared const total = compare_each_object("known records", kernel, target);
@@ -625,7 +626,7 @@ struct WholePrograms {
 // Each program that the loader prepares is the one that libbpf prepares,
 // instruction for instruction, for the running kernel.  The objects are all 35,
 // also the ones with no relocation of a field.
-void test_agrees_on_whole_programs(btf::TypeRecords const& kernel) {
+void test_agrees_on_whole_programs(btf::TargetRecords const& kernel) {
     WholePrograms counts{};
     auto const visit = [&](::fixy::TextView name, perf::ObjectBytes bytes) noexcept {
         perf::ObjectModel const model = ::crucible::test::model_of(name, bytes);
@@ -683,8 +684,8 @@ int main() {
     // An open of libbpf writes its remarks to stderr with no callback.
     ::crucible::test::silence_libbpf();
     auto const caps = kTest.cap();
-    btf::TypeRecords const kernel = btf::read_kernel_type_records(caps.io, caps.block, caps.alloc)
-                                        .expect("a kernel that loads the objects gives its type records");
+    btf::TargetRecords const kernel = btf::read_kernel_target_records(caps.io, caps.block, caps.alloc)
+                                          .expect("a kernel that loads the objects gives its type records");
     test_agrees_on_the_offsets(kernel);
     test_agrees_on_the_sizes_of_members(kernel);
     test_agrees_on_the_sizes_of_elements(kernel);

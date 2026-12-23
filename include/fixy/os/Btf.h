@@ -339,16 +339,18 @@ auto TypeRecords::read(Marker alloc, ::foundation::core::TextView text) noexcept
 }
 
 // The step of a read of the type records of the kernel that failed: the open
-// or a read of the file, the growth of its text, or the check of its records.
+// or a read of the file, the growth of its text, the check of its records, or
+// the order of their names (TargetRecords of fixy/os/BtfCore.h).
 enum class KernelRecordsStep : std::uint8_t {
     open = 1,
     read,
     growth,
     records,
+    order,
 };
 
 // The error of a read of the type records of the kernel: the step, the
-// Errno of an open or a read, and the refusal of a check.
+// Errno of an open, a read or an order, and the refusal of a check.
 struct KernelRecordsError {
     KernelRecordsStep step = KernelRecordsStep::open;
     ::foundation::os::Errno error = ::foundation::os::Errno::eio;

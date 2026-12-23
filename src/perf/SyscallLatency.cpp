@@ -20,24 +20,38 @@ SyscallLatency::SyscallLatency(SyscallLatency&&) noexcept = default;
 SyscallLatency& SyscallLatency::operator=(SyscallLatency&&) noexcept = default;
 SyscallLatency::~SyscallLatency() = default;
 
-::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const& ctx,
-                                                    ::foundation::os::RootSetRef const& roots,
-                                                    LoadOptions const& options) noexcept {
+namespace {
+
+[[nodiscard]] detail::RingSpec ring_spec(LoadReports reports) noexcept {
     // The attach is all-or-nothing.  With the enter tracepoint attached but
     // the exit one missing, every recorded start entry stays unconsumed, and
     // the facade records useless half-events until the LRU hash map evicts
     // them.
-    const detail::RingSpec spec{
+    return detail::RingSpec{
         .load = {.facade = "syscall_latency",
                  .bytecode = detail::syscall_latency_bpf_object(),
                  .min_attached = 2,
                  .attach_advice = "expected 2 tracepoint attachments (raw_syscalls/sys_enter and sys_exit), got "
                                   "fewer (kernel missing raw_syscalls tracepoints, or partial CAP_BPF rejection)",
-                 .reports = options.reports},
+                 .reports = reports},
         .timeline_map = "syscall_timeline",
         .counter_map = "total_syscalls",
     };
-    return detail::load_ring<SyscallLatency>(ctx, roots, spec);
+}
+
+}  // namespace
+
+::fixy::Option<SyscallLatency> load_syscall_latency(::fixy::InitLoadCtx const& ctx,
+                                                    ::foundation::os::RootSetRef const& roots,
+                                                    LoadOptions const& options) noexcept {
+    return detail::load_ring<SyscallLatency>(ctx, roots, ring_spec(options.reports));
+}
+
+::fixy::Option<SyscallLatency> detail::load_syscall_latency_against(::fixy::InitLoadCtx const& ctx,
+                                                                    ::foundation::os::RootSetRef const& roots,
+                                                                    KernelRef kernel,
+                                                                    LoadOptions const& options) noexcept {
+    return load_ring<SyscallLatency>(ctx, roots, kernel, ring_spec(options.reports));
 }
 
 uint64_t SyscallLatency::total_syscalls() const noexcept { return detail::ring_count(state_); }

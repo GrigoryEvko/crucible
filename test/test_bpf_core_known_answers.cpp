@@ -66,8 +66,10 @@ using AnswerIndex = ::fixy::Index<kKnownAnswers.size()>;
 // Compares each relocation of each object with its answer.
 void test_each_relocation_has_its_known_answer() {
     ::crucible::test::BtfBlob const bytes = ::crucible::test::known_record_bytes();
-    btf::TypeRecords const known =
+    btf::TypeRecords records =
         btf::TypeRecords::read(kTest.cap().alloc, bytes.view()).expect("the fixed records follow the format");
+    btf::TargetRecords const known =
+        btf::TargetRecords::order(kTest.cap().alloc, std::move(records)).expect("the fixed records have few names");
     ::fixy::FixedArray<bool, kKnownAnswers.size()> is_used{};
     std::size_t relocations = 0;
     ::crucible::test::for_each_core_object([&](::fixy::TextView name,

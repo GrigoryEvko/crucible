@@ -1,5 +1,9 @@
 #include <crucible/perf/Senses.h>
 
+#if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
+#include <crucible/perf/detail/BpfHub.h>
+#endif
+
 #include <utility>
 
 namespace crucible::perf {
@@ -50,14 +54,22 @@ Senses Senses::load_subset(::fixy::InitLoadCtx const& init, ::foundation::os::Ro
     State state{};
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
-    if (which.sense_hub) state.sense_hub = load_sense_hub(init, roots, options);
-    if (which.sched_switch) state.sched_switch = load_sched_switch(init, roots, options);
-    if (which.pmu_sample) state.pmu_sample = load_pmu_sample(init, options);
-    if (which.lock_contention) state.lock_contention = load_lock_contention(init, roots, options);
-    if (which.syscall_latency) state.syscall_latency = load_syscall_latency(init, roots, options);
-    if (which.sched_tp_btf) state.sched_tp_btf = load_sched_tp_btf(init, options);
-    if (which.syscall_tp_btf) state.syscall_tp_btf = load_syscall_tp_btf(init, options);
-    if (which.steal_clock) state.steal_clock = load_steal_clock(init, options);
+    // A mask of no facade reads no type records of the kernel.
+    if (!which.any()) return Senses{::fixy::Option<State>::some(std::move(state))};
+    detail::KernelRecords const records = detail::read_kernel_records(init);
+    detail::KernelRef const kernel = ::fixy::erase_brand(::fixy::to(records));
+    if (which.sense_hub) state.sense_hub = detail::load_sense_hub_against(init, roots, kernel, options);
+    if (which.sched_switch) state.sched_switch = detail::load_sched_switch_against(init, roots, kernel, options);
+    if (which.pmu_sample) state.pmu_sample = detail::load_pmu_sample_against(init, kernel, options);
+    if (which.lock_contention) {
+        state.lock_contention = detail::load_lock_contention_against(init, roots, kernel, options);
+    }
+    if (which.syscall_latency) {
+        state.syscall_latency = detail::load_syscall_latency_against(init, roots, kernel, options);
+    }
+    if (which.sched_tp_btf) state.sched_tp_btf = detail::load_sched_tp_btf_against(init, kernel, options);
+    if (which.syscall_tp_btf) state.syscall_tp_btf = detail::load_syscall_tp_btf_against(init, kernel, options);
+    if (which.steal_clock) state.steal_clock = detail::load_steal_clock_against(init, kernel, options);
 #else
     static_cast<void>(init);
     static_cast<void>(roots);

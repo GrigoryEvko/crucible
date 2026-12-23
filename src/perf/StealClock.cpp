@@ -29,7 +29,12 @@ StealClock::StealClock(StealClock&&) noexcept = default;
 StealClock& StealClock::operator=(StealClock&&) noexcept = default;
 StealClock::~StealClock() = default;
 
-::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
+namespace {
+
+// Loads the object against the type records of kernel.  False means that the
+// facade is unavailable, and the reason is already reported.
+[[nodiscard]] bool fill_state(detail::FacadeDoor::State<StealClock>& state, ::fixy::InitLoadCtx const& ctx,
+                              detail::KernelRecords const& kernel, LoadOptions const& options) noexcept {
     // A syscall program attaches to nothing, so the load stops after the
     // load of the object, and the facade needs no link.
     const detail::LoadSpec spec{
@@ -40,13 +45,27 @@ StealClock::~StealClock() = default;
         .min_attached = 0,
         .reports = options.reports,
     };
+    if (!state.object.open_and_load(ctx, kernel, spec)) return false;
+    if (state.object.find_program(kProgramName).is_some()) return true;
+    detail::report_unavailable(spec.reports, spec.facade, kProgramName,
+                               "program not found in object (bytecode and header out of sync; rebuild)");
+    return false;
+}
+
+}  // namespace
+
+::fixy::Option<StealClock> load_steal_clock(::fixy::InitLoadCtx const& ctx, LoadOptions const& options) noexcept {
     using State = detail::FacadeDoor::State<StealClock>;
-    return detail::FacadeDoor::load<StealClock>(ctx, [&ctx, &spec](State& state) noexcept {
-        if (!state.object.open_and_load(ctx, spec)) return false;
-        if (state.object.find_program(kProgramName).is_some()) return true;
-        detail::report_unavailable(spec.reports, spec.facade, kProgramName,
-                                   "program not found in object (bytecode and header out of sync; rebuild)");
-        return false;
+    return detail::FacadeDoor::load_alone<StealClock>(
+        ctx, [&ctx, options](State& state, detail::KernelRecords const& kernel) noexcept {
+            return fill_state(state, ctx, kernel, options);
+        });
+}
+
+::fixy::Option<StealClock> detail::load_steal_clock_against(::fixy::InitLoadCtx const& ctx, KernelRef kernel,
+                                                            LoadOptions const& options) noexcept {
+    return FacadeDoor::load<StealClock>(ctx, [&ctx, kernel, options](FacadeDoor::State<StealClock>& state) noexcept {
+        return fill_state(state, ctx, *kernel, options);
     });
 }
 
