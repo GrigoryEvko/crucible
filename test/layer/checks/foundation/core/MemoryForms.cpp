@@ -38,6 +38,35 @@ static_assert(!kMemoryProfile.checks_shadow && !kMemoryProfile.uses_masked_arms)
 static_assert(!kMemoryProfile.checks_shadow && kMemoryProfile.uses_masked_arms);
 #endif
 
+// True when the pieces of a copy of bytes cover each byte one time: each piece
+// starts where the piece before it ends, and the last one ends at the end.  Each
+// piece also starts at a multiple of its width, and none is wider than a chunk.
+[[nodiscard]] consteval bool is_covered_once(std::size_t bytes) noexcept {
+    std::size_t covered = 0;
+    for (std::size_t place = 0; place < count_copy_pieces_(bytes); ++place) {
+        CopyPiece const piece = copy_piece_at_(bytes, place);
+        if (piece.offset != covered || piece.width == 0 || piece.width > kMemoryChunkBytes) return false;
+        if (piece.offset % piece.width != 0) return false;
+        covered += piece.width;
+    }
+    return covered == bytes;
+}
+
+// Two pieces that overlap give the same bytes, so no test of the bytes sees them.
+// This check holds for each count that a copy of a constant count takes.
+[[nodiscard]] consteval bool is_each_count_covered_once() noexcept {
+    for (std::size_t bytes = 1; bytes <= 8 * kMemoryChunkBytes; ++bytes) {
+        if (!is_covered_once(bytes)) return false;
+    }
+    return true;
+}
+static_assert(is_each_count_covered_once());
+
+// The widest piece comes first: 16 and 8 bytes for 24, and 16, 8 and 4 for 28.
+static_assert(count_copy_pieces_(24) == 2 && copy_piece_at_(24, 0).width == 16 && copy_piece_at_(24, 1).width == 8);
+static_assert(count_copy_pieces_(28) == 3 && copy_piece_at_(28, 2).offset == 24 && copy_piece_at_(28, 2).width == 4);
+static_assert(count_copy_pieces_(3 * kMemoryChunkBytes) == 3);
+
 // The way of a copy of two ranges apart (way_of_copy_).  Each way gives the same
 // bytes, so no test of the bytes sees a wrong one, and this table is the check of
 // the rule.

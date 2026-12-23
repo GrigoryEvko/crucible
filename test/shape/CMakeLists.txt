@@ -41,6 +41,9 @@ target_link_libraries(spsc_pop_probes PRIVATE crucible_dialect)
 add_library(fresh_push_probes OBJECT fresh_push.cpp)
 target_include_directories(fresh_push_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fresh_push_probes PRIVATE crucible_dialect)
+add_library(constant_copy_probes OBJECT constant_copy.cpp)
+target_include_directories(constant_copy_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(constant_copy_probes PRIVATE crucible_dialect)
 add_library(hot_frame_probes OBJECT hot_frames.cpp)
 target_link_libraries(hot_frame_probes PRIVATE crucible)
 add_library(store_fence_probes OBJECT store_fences.cpp)
@@ -86,6 +89,14 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # (test/shape/check_fresh_push.py).
   crucible_script_test(NAME fresh_push_loads
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_fresh_push.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The copy of a constant count that the next copy reads.  constant_copy.cpp
+  # copies items of 24 to 56 bytes into its frame and out of it again.  The
+  # check compiles it with its own command, and it refuses two stores of a copy
+  # that share a byte.  The copy of the compiler of 28 bytes has such stores, so
+  # it is the control (test/shape/check_constant_copy.py).
+  crucible_script_test(NAME constant_copy_overlaps
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_constant_copy.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
   # path, and the check compiles it with its own command and reads the entry

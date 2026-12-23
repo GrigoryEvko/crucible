@@ -53,10 +53,12 @@
 //   as apart and that overlap.
 //
 // Body
-//   A constant count of at most eight chunks takes the units of its class in
-//   line, each load before each store, so it holds for an overlap too.  Each
-//   other call is a call of a body of foundation/core/MemoryBodies.h.
-//   Complexity: linear in the bytes.
+//   A constant count of at most eight chunks takes its pieces in line, each byte
+//   in one piece (CopyPiece of foundation/core/MemoryForms.h).  So a reader that
+//   takes the same pieces right after the copy waits for no store.  Two runs
+//   apart store each piece before they load the next one, and two runs that can
+//   overlap load each piece before the first store.  Each other call is a call of
+//   a body of foundation/core/MemoryBodies.h.  Complexity: linear in the bytes.
 //
 //   copy_short always stands in line, for a run of at most 128 bytes whose
 //   count GCC does not know, such as a push of some items into a ring.  An
@@ -253,7 +255,11 @@ template <std::size_t Bytes, RunRelation Relation, core::detail::ByteCopyElement
             return;
         } else if constexpr (Bytes <= 8 * detail::kMemoryChunkBytes) {
             detail::check_relation_<Relation>(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
-            detail::copy_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
+            if constexpr (Relation == RunRelation::apart) {
+                detail::copy_apart_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
+            } else {
+                detail::copy_constant_<Bytes>(detail::bytes_of_run_(to), detail::bytes_of_run_(from));
+            }
         } else if constexpr (Relation == RunRelation::apart) {
             detail::copy_apart_by_fact_out_(detail::bytes_of_run_(to), detail::bytes_of_run_(from), Bytes);
         } else {

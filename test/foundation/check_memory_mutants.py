@@ -58,8 +58,9 @@ Kinds of defect
     The rows stand for these kinds, each in the arms that it names:
       * An overlap that runs in the wrong direction, also in the way that two
         ranges apart take: the long copy
-      * A store before the last load of an overlap: the copy of four chunks, and
-        the copy that loads ahead, with one block less between the two
+      * A store before the last load of an overlap: the copy of four chunks, the
+        copy of a constant count, and the copy that loads ahead, with one block
+        less between the two
       * A store that the form drops: the stream loop, the copy down, the copy
         that loads ahead, the long fill, the copy of a constant count and a
         short run of words
@@ -87,8 +88,8 @@ Kinds of defect
       * A defect of the arms of x86-64-v2 only, or of aarch64
       * A defect that keeps each byte, such as a wrong stream threshold or a
         slow arm.  No check of the harness sees one.  The way of two ranges
-        apart is such a choice, and its table of
-        test/layer/checks/foundation/core/MemoryForms.cpp checks it
+        apart and the pieces of a constant count are such choices, and
+        test/layer/checks/foundation/core/MemoryForms.cpp checks both
       * A store more than 64 bytes outside a range.  It lands behind the
         guards, and only a page with no access can show it
       * A defect of the C symbols, of the start step that sets the stream
@@ -291,11 +292,18 @@ MUTANTS = (
         "    std::size_t const",
     ),
     Mutant(
-        "the copy of a constant count between two and four chunks drops the chunks in its middle",
+        "the copy of a constant count drops its last piece",
         "doors apart",
         "x86-64-v3",
-        "    } else if constexpr (Bytes > 2 * width) {\n        copy_four_(to, from, Bytes);\n",
-        "    } else if constexpr (Bytes > 2 * width) {\n        copy_two_<width>(to, from, Bytes);\n",
+        "        ++count;\n    return count;\n",
+        "        ++count;\n    return count > 1 ? count - 1 : count;\n",
+    ),
+    Mutant(
+        "the copy of a constant count stores a piece before it loads the last one",
+        "doors apart",
+        "x86-64-v3",
+        "    copy_held_pieces_<Bytes>(to, from, ",
+        "    copy_pieces_in_turn_<Bytes>(to, from, ",
     ),
     Mutant(
         "the equal compare of a constant count drops its last word",

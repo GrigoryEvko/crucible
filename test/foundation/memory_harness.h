@@ -954,13 +954,27 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
                                  .expect("a place past the edges names no count"));
 }
 
-// The copy of size bytes through the form of that constant count.  A size of no
+// The road of a copy of a constant count of at most eight chunks: the form of two
+// runs that can overlap, and copy_fixed of two runs apart, which has its own form.
+enum class ConstantRoad : std::uint8_t {
+    form,
+    apart_fixed,
+};
+
+// The copy of size bytes through a road of that constant count.  A size of no
 // form copies nothing, which the check of the bytes refuses.  Only this function
 // and the next one hold a body for each count, so the loops of the check compile
 // one time.
+template <ConstantRoad Road>
 [[gnu::noinline]] void copy_constant_count(Runs runs, std::size_t size) noexcept {
     auto const copy_when = [runs, size]<std::size_t Bytes>(std::integral_constant<std::size_t, Bytes>) noexcept {
-        if constexpr (Bytes <= 8 * kChunkBytes) {
+        if constexpr (Bytes > 8 * kChunkBytes) {
+            return;
+        } else if constexpr (Road == ConstantRoad::apart_fixed) {
+            if (size == Bytes) {
+                ::foundation::os::copy_fixed<Bytes, ::foundation::os::RunRelation::apart>(runs.target, runs.source);
+            }
+        } else {
             if (size == Bytes) forms::copy_constant_<Bytes>(runs.target, runs.source);
         }
     };
@@ -984,8 +998,9 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
     }(std::make_index_sequence<kConstantCounts>{});
 }
 
-// The copy of a constant count at each pair of kDoorOffsets, and by some shifts
-// in each direction.
+// The copy of a constant count at each pair of kDoorOffsets, and, for a road of
+// two runs that can overlap, by some shifts in each direction.
+template <ConstantRoad Road>
 [[nodiscard, gnu::no_sanitize_thread]] std::uint64_t check_constant_copy(Blocks const& blocks,
                                                                          std::size_t size) noexcept {
     std::uint64_t checks = 0;
@@ -996,7 +1011,7 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
             for (std::size_t at = 0; at < size; ++at)
                 runs.target[at] = static_cast<unsigned char>(runs.source[at] ^ 0xFFU);
             set_guards(runs.target, size);
-            copy_constant_count(runs, size);
+            copy_constant_count<Road>(runs, size);
             check_guards("copy of a constant count", runs.target, size, to_offset, from_offset);
             for (std::size_t at = 0; at < size; ++at) {
                 if (runs.target[at] != runs.source[at])
@@ -1005,6 +1020,7 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
             ++checks;
         }
     }
+    if constexpr (Road == ConstantRoad::apart_fixed) return checks;
     ::foundation::core::FixedArray<std::size_t, 8> const shifts{0, 1, 3, 8, 16, 33, size / 2, size - 1};
     std::size_t const end = 2 * (kGuard + size) + 64;
     for (std::size_t const shift : shifts) {
@@ -1013,7 +1029,8 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
             std::size_t const from_first = kGuard + (is_up ? shift : 0);
             for (std::size_t at = 0; at < end; ++at)
                 blocks.moving[at] = pattern_at(at);
-            copy_constant_count(Runs{.target = blocks.moving + to_first, .source = blocks.moving + from_first}, size);
+            copy_constant_count<Road>(Runs{.target = blocks.moving + to_first, .source = blocks.moving + from_first},
+                                      size);
             for (std::size_t at = 0; at < end; ++at) {
                 bool const is_target = at >= to_first && at < to_first + size;
                 if (blocks.moving[at] != pattern_at(is_target ? from_first + (at - to_first) : at)) {
@@ -1056,7 +1073,10 @@ inline constexpr std::size_t kConstantCounts = kEachConstantTo + kConstantEdges.
     std::uint64_t checks = 0;
     for (std::size_t place = 0; place < kConstantCounts; ++place) {
         std::size_t const size = constant_count_at(place);
-        if (size <= 8 * kChunkBytes) checks += check_constant_copy(blocks, size);
+        if (size <= 8 * kChunkBytes) {
+            checks += check_constant_copy<ConstantRoad::form>(blocks, size);
+            checks += check_constant_copy<ConstantRoad::apart_fixed>(blocks, size);
+        }
         if (size <= forms::kEqualConstantBytes) checks += check_constant_equal(blocks, size);
     }
     return checks;

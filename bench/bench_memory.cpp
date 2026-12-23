@@ -112,6 +112,20 @@
 //   Each door of such a row gives one report, such as "slow distance copy 8192 B
 //   +128 MiB glibc".  The rows have no verdict.
 //
+// Chains
+//   A caller often reads an item right after a copy stored it, as a consumer of a
+//   ring does.  A call of a row "chain copy 24 B" is one lap of 16 copies through
+//   16 slots that stand side by side.  Each copy reads the slot that the copy
+//   before it stored, so the row shows how long a reader waits for the stores.
+//   The rows of the copy read bytes that no copy stored a moment before, and they
+//   do not show it.
+//   - fixed: copy_fixed of foundation/core/MemoryRuns.h with the count in its type.
+//     No two of its stores overlap (CopyPiece of foundation/core/MemoryForms.h).
+//   - direct and glibc: the calls of a count that only the run knows.  Both store
+//     two registers that overlap at these counts, so each reader waits.
+//   The rows run with the rows of the copy.  Each door of a row gives one report,
+//   such as "chain copy 24 B fixed".  The rows have no verdict.
+//
 // Other rows of the compare and of the equality
 //   Typed data starts at a multiple of 4, 8 or 16 bytes, so the distance of its two
 //   ranges in a line is a multiple of 4.  The five pairs of offsets have no such
@@ -164,8 +178,8 @@
 // Selection
 //   `bench_memory KIND` runs the check and the rows of one kind: copy,
 //   move-up, move-down, fill, compare or equal.  `bench_memory page-copy` runs
-//   the page copies.  With no argument, the bench runs the rows of each kind and the
-//   page copies.
+//   the page copies, and `bench_memory chain` runs the chains alone.  With no
+//   argument, the bench runs the rows of each kind and the page copies.
 //
 // Level of glibc
 //   The IFUNC of glibc picks the bodies of the highest level of the host, not
@@ -561,6 +575,26 @@ struct Sampling {
     return Sampling{15, 2, 1};
 }
 
+// The chains (the head comment): the slots of a lap, and the count of the rows.
+inline constexpr std::size_t kChainSlots = 16;
+inline constexpr std::size_t kChainRowCount = 4;
+
+// The doors of a chain.
+enum class ChainDoor : std::uint8_t {
+    Fixed,
+    Direct,
+    Glibc,
+};
+inline constexpr std::size_t kChainDoorCount = 3;
+inline constexpr ::fixy::FixedArray<ChainDoor, kChainDoorCount> kChainDoors{ChainDoor::Fixed, ChainDoor::Direct,
+                                                                            ChainDoor::Glibc};
+
+[[nodiscard]] constexpr ::fixy::TextView name_of(ChainDoor door) noexcept {
+    if (door == ChainDoor::Fixed) return ::fixy::TextView{"fixed"};
+    if (door == ChainDoor::Direct) return ::fixy::TextView{"direct"};
+    return ::fixy::TextView{"glibc"};
+}
+
 // The page copies (the head comment).  A source walks through a frame, and a cold
 // target through a ring.
 inline constexpr std::size_t kHugePageBytes = std::size_t{2} << 20;
@@ -866,6 +900,57 @@ void run_page_door_once(PageDoor door, Place const place) noexcept {
                  ::foundation::core::foreign_first(blocks.held.source()), size};
 }
 
+// One lap of a chain: each copy of Bytes bytes reads the slot that the copy
+// before it stored, and the last one stores into the first slot.
+template <ChainDoor door, std::size_t Bytes>
+[[gnu::always_inline]] inline void run_lap(Place const& first) noexcept {
+    for (std::size_t slot = 0; slot < kChainSlots; ++slot) {
+        Place const step{first.to + (slot + 1) % kChainSlots * Bytes, first.to + slot * Bytes, Bytes};
+        if constexpr (door == ChainDoor::Fixed) {
+            ::foundation::os::copy_fixed<Bytes, ::foundation::os::RunRelation::apart>(step.to, step.from);
+            bench::clobber_memory();
+        } else if constexpr (door == ChainDoor::Direct) {
+            static_cast<void>(call_once<DirectCalls, Kind::Copy>(step));
+        } else {
+            static_cast<void>(call_once<GlibcCalls, Kind::Copy>(step));
+        }
+    }
+}
+
+template <std::size_t Bytes>
+[[gnu::noipa]] void run_lap_once(ChainDoor door, Place const first) noexcept {
+    if (door == ChainDoor::Fixed) return run_lap<ChainDoor::Fixed, Bytes>(first);
+    if (door == ChainDoor::Direct) return run_lap<ChainDoor::Direct, Bytes>(first);
+    run_lap<ChainDoor::Glibc, Bytes>(first);
+}
+
+// The report of the laps of one door.
+template <ChainDoor door, std::size_t Bytes>
+[[nodiscard]] bench::Report measure_lap(bench::RunName const& name, Place const first) {
+    bench::Run run{name};
+    for (::fixy::CpuIndex const core : bench::env_core())
+        static_cast<void>(run.core(core));
+    Sampling const sampling = sampling_of(kChainSlots * Bytes);
+    static_cast<void>(
+        run.samples(sampling.samples).warmup(sampling.warmup).batch(sampling.batch).max_wall_ms(kRowWallMs));
+    return run.measure([first]() noexcept { run_lap<door, Bytes>(first); });
+}
+
+template <std::size_t Bytes>
+[[nodiscard]] bench::Report measure_chain_door(ChainDoor door, bench::RunName const& name, Place const first) {
+    if (door == ChainDoor::Fixed) return measure_lap<ChainDoor::Fixed, Bytes>(name, first);
+    if (door == ChainDoor::Direct) return measure_lap<ChainDoor::Direct, Bytes>(name, first);
+    return measure_lap<ChainDoor::Glibc, Bytes>(name, first);
+}
+
+// The place of the first slot of a chain, in the target block after its room.
+[[nodiscard]] Place chain_place_of(Blocks& blocks, std::size_t size) noexcept {
+    std::size_t const held = blocks.target().size();
+    CRUCIBLE_PRE(kRoomBytes + kChainSlots * size <= held);
+    return Place{::foundation::core::foreign_first(blocks.target()) + kRoomBytes,
+                 ::foundation::core::foreign_first(blocks.target()) + kRoomBytes, size};
+}
+
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // The positions that the check of a call reads: the bytes that the call can
@@ -1024,6 +1109,27 @@ void check_kind(Blocks& blocks, std::size_t largest) noexcept {
                     }
                     ++position;
                 }
+            }
+        }
+    }
+}
+
+// One lap of each door of a chain, and the compare of each slot with the bytes
+// that the first slot had before it.  The bytes beside the slots keep theirs.
+template <std::size_t Bytes>
+[[gnu::noipa]] void check_chain(Blocks& blocks) noexcept {
+    std::size_t const end = kRoomBytes + kChainSlots * Bytes;
+    for (ChainDoor const door : kChainDoors) {
+        for (std::size_t position = kRoomBytes - kGuardBytes; position < end + kGuardBytes; ++position)
+            write_byte(blocks.target(), position, target_pattern_at(position));
+        run_lap_once<Bytes>(door, chain_place_of(blocks, Bytes));
+        for (std::size_t position = kRoomBytes - kGuardBytes; position < end + kGuardBytes; ++position) {
+            bool const is_in_slot = position >= kRoomBytes && position < end;
+            std::size_t const from = is_in_slot ? kRoomBytes + (position - kRoomBytes) % Bytes : position;
+            std::uint8_t const written = byte_at(blocks.target(), position);
+            if (written != target_pattern_at(from)) {
+                ::fixy::fatal("bench_memory: the {} chain of {} bytes wrote {} at {}, and the definition gives {}",
+                              name_of(door), Bytes, written, position, target_pattern_at(from));
             }
         }
     }
@@ -1450,7 +1556,7 @@ void judge_row(Kind kind, Spot spot, OffsetPair pair, ::fixy::topology::Megahert
 inline constexpr std::size_t kPageCopyCount = kPageSizeCount * kPageCopySizeCount * kDistanceCount * kWarmthCount;
 inline constexpr std::size_t kReadOnlyKindCount = 2;
 inline constexpr std::size_t kSideRowCount =
-    kSlowCopyCount + kReadOnlyKindCount * (kTypedCompareCount + kFirstDifferenceCount);
+    kSlowCopyCount + kChainRowCount + kReadOnlyKindCount * (kTypedCompareCount + kFirstDifferenceCount);
 using RowReports =
     ::fixy::FixedList<bench::Report, (kRowCount + kSideRowCount) * kDoorCount + kPageCopyCount * kPageDoorCount>;
 
@@ -1526,6 +1632,56 @@ void run_slow_copies(Blocks& blocks, RowReports& reports) {
             bench::format_name("slow distance copy {} B +{} MiB", copy.size, copy.distance / (std::size_t{1} << 20));
         run_side_row<Kind::Copy>(blocks, spot, copy.size, row, reports);
     }
+}
+
+// The rounds of the doors of a chain.
+struct ChainRounds {
+    DoorRounds fixed{};
+    DoorRounds direct{};
+    DoorRounds glibc{};
+};
+
+[[nodiscard]] DoorRounds& rounds_of(ChainRounds& row, ChainDoor door) noexcept {
+    if (door == ChainDoor::Fixed) return row.fixed;
+    if (door == ChainDoor::Direct) return row.direct;
+    return row.glibc;
+}
+
+// One row of the chains, after the check of its doors: five rounds of each door,
+// its line, and the report of the middle round of each door.
+template <std::size_t Bytes>
+void run_chain(Blocks& blocks, RowReports& reports) {
+    check_chain<Bytes>(blocks);
+    Place const first = chain_place_of(blocks, Bytes);
+    bench::RunName const row = bench::format_name("chain copy {} B", Bytes);
+    ChainRounds rounds{};
+    for (std::size_t round = 0; round < kRounds; ++round) {
+        for (std::size_t step = 0; step < kChainDoorCount; ++step) {
+            ChainDoor const door =
+                kChainDoors.at(::fixy::Index<kChainDoorCount>::check((round + step) % kChainDoorCount)
+                                   .expect("a rest is below its divisor"));
+            bench::RunName const name = bench::format_name("{} {}", row.view(), name_of(door));
+            record(rounds_of(rounds, door), round, measure_chain_door<Bytes>(door, name, first));
+        }
+    }
+    bench::print("{}, a lap of {} copies", row.view(), kChainSlots);
+    for (ChainDoor const door : kChainDoors) {
+        DoorRounds& found = rounds_of(rounds, door);
+        DoorSummary const summary = summary_of(found);
+        bench::print("  {} p50={} ns p99={} ns max={} ns spread={}", name_of(door), ::fixy::Fixed<2>{summary.p50},
+                     ::fixy::Fixed<2>{summary.p99}, ::fixy::Fixed<2>{summary.max}, ::fixy::Fixed<2>{summary.spread});
+        bench::add_report(
+            reports, found.reports.remove(middle_round_of(found.p50)).expect("each round of a door gave its report"));
+    }
+    bench::print("\n");
+}
+
+// The rows of the chains.
+void run_chains(Blocks& blocks, RowReports& reports) {
+    run_chain<24>(blocks, reports);
+    run_chain<40>(blocks, reports);
+    run_chain<48>(blocks, reports);
+    run_chain<56>(blocks, reports);
 }
 
 // The rows of a compare or of an equality of two equal ranges of typed data.
@@ -1674,10 +1830,12 @@ enum class Rows : std::uint8_t {
     Check,
     OneKind,
     PageCopies,
+    Chains,
 };
 
 // The selection of a run: the check alone, the rows of each kind with the page
-// copies, the rows of the one kind that the argument names, or the page copies.
+// copies, the rows of the one kind that the argument names, the page copies, or
+// the chains.
 struct Selection {
     Rows rows = Rows::Each;
     ::fixy::Option<Kind> kind{};
@@ -1686,12 +1844,13 @@ struct Selection {
 [[nodiscard]] Selection selection_of(::fixy::TextView argument) noexcept {
     if (argument == ::fixy::TextView{"check"}) return Selection{.rows = Rows::Check, .kind = ::fixy::none};
     if (argument == ::fixy::TextView{"page-copy"}) return Selection{.rows = Rows::PageCopies, .kind = ::fixy::none};
+    if (argument == ::fixy::TextView{"chain"}) return Selection{.rows = Rows::Chains, .kind = ::fixy::none};
     for (Kind const kind : kKinds) {
         if (argument == argument_of(kind)) return Selection{.rows = Rows::OneKind, .kind = ::fixy::some(kind)};
     }
     ::fixy::fatal(
-        "bench_memory: the argument is check, copy, move-up, move-down, fill, compare, equal or page-copy, or "
-        "none for each kind and the page copies");
+        "bench_memory: the argument is check, copy, move-up, move-down, fill, compare, equal, page-copy or chain, "
+        "or none for each kind and the page copies");
 }
 
 [[nodiscard]] Selection read_selection() noexcept {
@@ -1925,6 +2084,14 @@ int main() {
         bench::emit_reports_json((*page_reports).view(), bench::env_json());
         return 0;
     }
+    if (selection.rows == Rows::Chains) {
+        Blocks chain_blocks = allocate_blocks(kTestLargest);
+        ::fixy::Box<RowReports> chain_reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
+        bench::print_system_info();
+        run_chains(chain_blocks, *chain_reports);
+        bench::emit_reports_json((*chain_reports).view(), bench::env_json());
+        return 0;
+    }
 
     std::size_t const checked = is_check ? kTestLargest : kCheckLargest;
     Blocks blocks = allocate_blocks(is_check ? kTestLargest : kLargest);
@@ -1938,6 +2105,11 @@ int main() {
             check_page_copies(page_blocks);
         }
         bench::print("bench_memory: each door of each page copy gives the bytes of its definition\n");
+        check_chain<24>(blocks);
+        check_chain<40>(blocks);
+        check_chain<48>(blocks);
+        check_chain<56>(blocks);
+        bench::print("bench_memory: each door of each chain gives the bytes of its definition\n");
         check_floor_arithmetic();
         return 0;
     }
@@ -1948,6 +2120,7 @@ int main() {
     ::fixy::Box<RowReports> reports = ::fixy::mint_box<RowReports>(eff::testing::test().alloc);
     if (selection.rows == Rows::Each) run_page_copies(*reports);
     if (is_selected(selection, Kind::Copy)) run_slow_copies(blocks, *reports);
+    if (is_selected(selection, Kind::Copy)) run_chains(blocks, *reports);
     if (is_selected(selection, Kind::Copy)) run_rows<Kind::Copy>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveUp)) run_rows<Kind::MoveUp>(blocks, judge, tallies, *reports);
     if (is_selected(selection, Kind::MoveDown)) run_rows<Kind::MoveDown>(blocks, judge, tallies, *reports);

@@ -1493,7 +1493,7 @@ PROBES: tuple[Probe, ...] = (
     # the C symbol.
     Probe(
         "memory_copy_fixed",
-        "copy_fixed of a constant count takes the units of its class, each load before each store, as the inline "
+        "copy_fixed of a constant count takes its pieces in line, each load before the first store, as the inline "
         "memmove of GCC does",
     ),
     Probe(

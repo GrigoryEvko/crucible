@@ -32,6 +32,13 @@
 //   two ranges apart take the way that waits for no older store
 //   (way_of_copy_).
 //
+//   The overlap in the middle has a cost for a reader.  A load that crosses it
+//   right after the copy needs the bytes of two stores, and it waits some 12
+//   cycles on Zen 4c until both reach the cache.  A class keeps the overlap,
+//   because the program knows its count only at run time, and pieces with no
+//   overlap would take a branch for each bit of the count.  A copy of a constant
+//   count has no class.  It takes each byte in one piece (CopyPiece).
+//
 //   The compare of at most 16 bytes takes the words at the two ends.  On
 //   x86-64 a longer compare takes the mask of the bytes that differ in one
 //   vector: 16 bytes with SSE2, and 32 bytes with AVX2 and with AVX-512BW.
@@ -226,6 +233,11 @@ inline constexpr std::size_t kMemoryChunkBytes = 16;
 // access at any address.
 template <std::size_t Width>
 struct MemoryUnit;
+
+template <>
+struct MemoryUnit<1> final {
+    typedef std::uint8_t type __attribute__((aligned(1), may_alias));
+};
 
 template <>
 struct MemoryUnit<2> final {
@@ -794,27 +806,100 @@ template <StoreClass Store>
     }
 }
 
-// The copy of Bytes bytes, a constant count of at most eight chunks, also when
-// the two ranges overlap: each load comes before each store.  A count that is
-// a width of a unit takes one unit, and each other count takes the units of
-// its class.
+// The pieces of a copy of a constant count
+//   Each byte is in one piece, and the widest piece comes first: each whole
+//   chunk, then one piece for each bit of the rest.  A copy of 24 bytes takes
+//   one piece of 16 bytes and one of 8.  No two pieces overlap, because an overlap
+//   makes a reader wait.  A core forwards a load from its store buffer only when
+//   one store holds each byte of it.  A reader that takes the same bytes with
+//   the same pieces then finds each load in one store.  At an overlap, one of its
+//   loads needs the bytes of two stores, so it waits until both reach the cache.
+//
+//   A piece starts at a multiple of its width in the run.  So a field of at most
+//   one chunk that lies at a multiple of its own width is in one piece too.
+//
+//   Measures on a core of Zen 4c, at some counts from 7 to 248 bytes:
+//   - In a chain, where each copy reads what the copy before it stored, a copy
+//     with an overlap takes 19 to 31 cycles at x86-64-v3.  A copy with these
+//     pieces takes 2 to 12.
+//   - An overlap saves moves when the rest of the count has more than two bits:
+//     one for 28 bytes, and four for 63 bytes at x86-64-v4.  A copy whose bytes
+//     no load reads soon then takes up to two cycles more with these pieces.
+struct CopyPiece final {
+    std::size_t offset = 0;
+    std::size_t width = 0;
+};
+
+// The count of the pieces of a copy of bytes.
+[[nodiscard]] consteval std::size_t count_copy_pieces_(std::size_t bytes) noexcept {
+    std::size_t count = bytes / kMemoryChunkBytes;
+    for (std::size_t rest = bytes % kMemoryChunkBytes; rest != 0; rest &= rest - 1)
+        ++count;
+    return count;
+}
+
+// The piece at a place, for a place below the count of the pieces of bytes.
+[[nodiscard]] consteval CopyPiece copy_piece_at_(std::size_t bytes, std::size_t place) noexcept {
+    CopyPiece piece{};
+    for (std::size_t at = 0; at <= place; ++at) {
+        piece.offset += piece.width;
+        std::size_t const rest = bytes - piece.offset;
+        piece.width = kMemoryChunkBytes;
+        while (piece.width > rest)
+            piece.width /= 2;
+    }
+    return piece;
+}
+
+// The places of Count pieces as a pack.
+template <std::size_t... Places>
+struct CopyPlaces final {};
+template <std::size_t Count>
+using copy_places_t = CopyPlaces<__integer_pack(Count)...>;
+
+// The load and the store of the piece at a place of a copy of Bytes bytes.
+template <std::size_t Bytes, std::size_t Place>
+[[nodiscard, gnu::always_inline]] inline auto load_piece_(unsigned char const* from) noexcept {
+    constexpr CopyPiece piece = copy_piece_at_(Bytes, Place);
+    return load_unit_<piece.width>(from + piece.offset);
+}
+template <std::size_t Bytes, std::size_t Place>
+[[gnu::always_inline]] inline void
+store_piece_(unsigned char* to, typename MemoryUnit<copy_piece_at_(Bytes, Place).width>::type value) noexcept {
+    constexpr CopyPiece piece = copy_piece_at_(Bytes, Place);
+    store_unit_<piece.width>(to + piece.offset, value);
+}
+
+// The copy of the pieces at Places: with each load before the first store, and
+// with each load right before its store.
+template <std::size_t Bytes, std::size_t... Places>
+[[gnu::always_inline]] inline void copy_held_pieces_(unsigned char* to, unsigned char const* from,
+                                                     CopyPlaces<Places...>) noexcept {
+    [to] [[gnu::always_inline]] (auto const... held) noexcept {
+        (store_piece_<Bytes, Places>(to, held), ...);
+    }(load_piece_<Bytes, Places>(from)...);
+}
+template <std::size_t Bytes, std::size_t... Places>
+[[gnu::always_inline]] inline void copy_pieces_in_turn_(unsigned char* to, unsigned char const* from,
+                                                        CopyPlaces<Places...>) noexcept {
+    (store_piece_<Bytes, Places>(to, load_piece_<Bytes, Places>(from)), ...);
+}
+
+// The copy of Bytes bytes, a constant count of at most eight chunks, in its
+// pieces.  It holds also when the two ranges overlap, because each load comes
+// before the first store.
 template <std::size_t Bytes>
     requires(Bytes > 0 && Bytes <= 8 * kMemoryChunkBytes)
 [[gnu::always_inline]] inline void copy_constant_(unsigned char* to, unsigned char const* from) noexcept {
-    constexpr std::size_t width = kMemoryChunkBytes;
-    if constexpr (Bytes > 4 * width) {
-        copy_eight_(to, from, Bytes);
-    } else if constexpr (Bytes > 2 * width) {
-        copy_four_(to, from, Bytes);
-    } else if constexpr (Bytes == 1) {
-        to[0] = from[0];
-    } else if constexpr (Bytes <= width && (Bytes & (Bytes - 1)) == 0) {
-        store_unit_<Bytes>(to, load_unit_<Bytes>(from));
-    } else if constexpr (Bytes > width) {
-        copy_two_<width>(to, from, Bytes);
-    } else {
-        copy_less_than_chunk_(to, from, Bytes);
-    }
+    copy_held_pieces_<Bytes>(to, from, copy_places_t<count_copy_pieces_(Bytes)>{});
+}
+
+// The same copy of two ranges apart.  It stores each piece before it loads the
+// next one, so it holds one register at a time.
+template <std::size_t Bytes>
+    requires(Bytes > 0 && Bytes <= 8 * kMemoryChunkBytes)
+[[gnu::always_inline]] inline void copy_apart_constant_(unsigned char* to, unsigned char const* from) noexcept {
+    copy_pieces_in_turn_<Bytes>(to, from, copy_places_t<count_copy_pieces_(Bytes)>{});
 }
 
 // The most bytes of a short run.  It is at most eight chunks at each level.
