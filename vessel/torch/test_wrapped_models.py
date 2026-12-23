@@ -24,6 +24,8 @@ case compares each result with a twin that no session knows.
                with no second thread.
                The library refuses a session on a second thread, and the model
                of that thread stays as it was
+    marks      a mark with a word that is no number of 64 bits raises the
+               error of its first such word
     nested     a forward that calls its own model, and a wrapped model inside
                another wrapped model, raise no error
     restored   the end of the session gives each model the forward that it had,
@@ -414,6 +416,34 @@ def judge_marks_of_second_thread() -> list[str]:
     return problems
 
 
+def judge_words_of_a_mark() -> list[str]:
+    """Give mark_forward words that it cannot read, and look for the error of the first one.
+
+    CPython permits no read of a number while an error is set.  A second read
+    after the error of the first one would put its own error in the place of it.
+    """
+    too_large = 1 << 70
+    problems = []
+    with CrucibleNative() as ctx:
+        mark_forward = ctx._dispatch.replay_module().mark_forward
+        calls: dict[type[Exception], list[tuple[Any, ...]]] = {
+            TypeError: [("text", too_large), (ctx._handle, "text"), (ctx._handle,)],
+            OverflowError: [(too_large, "text"), (ctx._handle, too_large)],
+        }
+        for expected, words in calls.items():
+            for word in words:
+                try:
+                    status = mark_forward(*word)
+                except (TypeError, OverflowError, SystemError) as error:
+                    if type(error) is not expected:
+                        problems.append(f"the words {word} give {type(error).__name__}, not {expected.__name__}")
+                else:
+                    problems.append(f"the words {word} give the status {status}")
+        if mark_forward(ctx._handle, ForwardMark.ENTRY) != HandleStatus.LIVE:
+            problems.append("a mark after the errors is no live one")
+    return problems
+
+
 def judge_second_session() -> list[str]:
     """Attach a model on a second thread while a session lives, which the library refuses, and compare both models."""
     models, twins = (Net(1), Net(2)), (Net(1), Net(2))
@@ -532,6 +562,7 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "two models on two threads": lambda: judge_threads((1, 2)),
     "two threads with grad mode": lambda: judge_threads((1, 1), is_grad=True),
     "marks of a second thread": judge_marks_of_second_thread,
+    "words of a mark": judge_words_of_a_mark,
     "session on a second thread": judge_second_session,
     "sessions that end in the order of their start": judge_order_of_ends,
     "recursion": lambda: judge_nested(lambda: RecursiveNet(1), lambda model: (model,)),

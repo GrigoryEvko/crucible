@@ -3024,6 +3024,55 @@ template <class Value, class Answer, class Body>
     return answer;
 }
 
+// Calls the function of boxed for the kind of a step, with the own data of the
+// step.  A list of integers and a text give a function that calls its body for
+// each element.  A tensor has no value before the call, so it is empty, as an
+// absent optional is.  Linear in the elements.
+template <class Boxed>
+static void push_argument(RecordedOpPod const& pod, ArgumentStep const& step, Boxed& boxed) {
+    switch (step.kind) {
+        case StepKind::wrapped:
+            return boxed.push_wrapped(step.tag, step.value);
+        case StepKind::integer:
+            return boxed.push_integer(step.value);
+        case StepKind::floating:
+            return boxed.push_floating(::fixy::bit_cast<double>(step.value));
+        case StepKind::boolean:
+            return boxed.push_boolean(step.value != 0);
+        case StepKind::scalar:
+            return boxed.push_scalar(step.tag, step.value);
+        case StepKind::integer_list:
+            return boxed.push_integer_list([&pod, &step](auto&& body) {
+                for (uint32_t element = 0; element < step.length; ++element)
+                    body(pod.scalars.at(scalar_index(step.index + element)));
+            });
+        case StepKind::text:
+            return boxed.push_text([&step](auto&& body) {
+                const auto held = text_of_slot(step.value);
+                for (char const character : held.view())
+                    body(character);
+            });
+        case StepKind::device:
+            return boxed.push_device(device_type_of_slot(step.value), device_index_of_slot(step.value));
+        case StepKind::tensor_list:
+            return boxed.push_tensor_list(step.length);
+        case StepKind::optional_tensor_list:
+            return boxed.push_optional_tensor_list(step.length);
+        case StepKind::tensor:
+        case StepKind::none:
+        default:
+            return boxed.push_empty();
+    }
+}
+
+// Pushes each argument of an op into boxed, in the order of the schema.  Linear
+// in the arguments and their elements.
+template <class Boxed>
+static void push_arguments(RecordedOpPod const& pod, DecodedArguments const& decoded, Boxed& boxed) {
+    for (ArgumentStep const& step : decoded.steps.view())
+        push_argument(pod, step, boxed);
+}
+
 // The key of the plan of a replay: the handle of the Vigil, with its
 // generation, and the content hash of the region.
 struct PlanKey {
@@ -3309,54 +3358,49 @@ static void set_record_gate(RecordGate gate) {
     return c10::Scalar{value != 0};
 }
 
-// The boxed value of one step that holds no tensor.  The build of a wrapped
-// number calls no op of the dispatcher, so no op of the build reaches the
-// Vigil.  The kernels read the tensor and write no byte of it, so each call
-// takes the one tensor of the plan.
-[[nodiscard]] static c10::IValue boxed_value_of(RecordedOpPod const& pod, ArgumentStep const& step) {
-    switch (step.kind) {
-        case StepKind::wrapped:
-            return c10::IValue{at::native::wrapped_scalar_tensor(scalar_of(step.tag, step.value))};
-        case StepKind::integer:
-            return c10::IValue{step.value};
-        case StepKind::floating:
-            return c10::IValue{::fixy::bit_cast<double>(step.value)};
-        case StepKind::boolean:
-            return c10::IValue{step.value != 0};
-        case StepKind::scalar:
-            return c10::IValue{scalar_of(step.tag, step.value)};
-        case StepKind::integer_list: {
-            c10::List<int64_t> elements;
-            for (uint32_t element = 0; element < step.length; ++element)
-                elements.push_back(pod.scalars.at(scalar_index(step.index + element)));
-            return c10::IValue{std::move(elements)};
-        }
-        case StepKind::text: {
-            std::string text;
-            const auto held = text_of_slot(step.value);
-            for (char const character : held.view())
-                text.push_back(character);
-            return c10::IValue{std::move(text)};
-        }
-        case StepKind::device:
-            return c10::IValue{c10::Device{static_cast<c10::DeviceType>(device_type_of_slot(step.value)),
-                                           device_index_of_slot(step.value)}};
-        case StepKind::tensor_list: {
-            c10::List<at::Tensor> tensors;
-            tensors.resize(step.length);
-            return c10::IValue{std::move(tensors)};
-        }
-        case StepKind::optional_tensor_list: {
-            c10::List<std::optional<at::Tensor>> tensors;
-            tensors.resize(step.length);
-            return c10::IValue{std::move(tensors)};
-        }
-        case StepKind::tensor:
-        case StepKind::none:
-        default:
-            return c10::IValue{};
+// The boxed arguments of one op, with one value of PyTorch for each argument
+// that push_argument gives.  The build of a wrapped number calls no op of the
+// dispatcher, so no op of the build reaches the Vigil.  The kernels read the
+// tensor and write no byte of it, so each call takes the one tensor of the
+// plan.  A tensor and an absent optional are an empty value, and a list of
+// tensors holds empty tensors.
+struct BoxedArguments {
+    torch::jit::Stack values{};
+
+    void push_empty() { values.emplace_back(); }
+    void push_wrapped(uint32_t tag, int64_t value) {
+        values.emplace_back(at::native::wrapped_scalar_tensor(scalar_of(tag, value)));
     }
-}
+    void push_integer(int64_t value) { values.emplace_back(value); }
+    void push_floating(double value) { values.emplace_back(value); }
+    void push_boolean(bool value) { values.emplace_back(value); }
+    void push_scalar(uint32_t tag, int64_t value) { values.emplace_back(scalar_of(tag, value)); }
+    void push_device(int8_t type, int8_t index) {
+        values.emplace_back(c10::Device{static_cast<c10::DeviceType>(type), index});
+    }
+    template <class ForEach>
+    void push_integer_list(ForEach&& for_each) {
+        c10::List<int64_t> elements;
+        for_each([&elements](int64_t element) { elements.push_back(element); });
+        values.emplace_back(std::move(elements));
+    }
+    template <class ForEach>
+    void push_text(ForEach&& for_each) {
+        std::string text;
+        for_each([&text](char character) { text.push_back(character); });
+        values.emplace_back(std::move(text));
+    }
+    void push_tensor_list(uint32_t length) {
+        c10::List<at::Tensor> tensors;
+        tensors.resize(length);
+        values.emplace_back(std::move(tensors));
+    }
+    void push_optional_tensor_list(uint32_t length) {
+        c10::List<std::optional<at::Tensor>> tensors;
+        tensors.resize(length);
+        values.emplace_back(std::move(tensors));
+    }
+};
 
 // The kernel of one op of depth zero: its operator handle, the boxed
 // arguments built one time for a plan, with each scalar argument in its place
@@ -3508,18 +3552,17 @@ struct ReplayKernels {
             const bool is_built =
                 read_shapes(handle->schema(), shapes) && decode_arguments(pod, shapes.view(), decoded);
             CRUCIBLE_FATAL_INVARIANT(is_built);
-            OpCall call{.handle = *handle,
-                        .stack = {},
-                        .tensors = tensor_bindings_of(decoded),
-                        .elements = element_bindings_of(decoded),
-                        .num_outputs = pod.num_outputs,
-                        .gives_list = returns_tensor_list(handle->schema())};
             // A tensor takes an empty value in the stack, and a list of tensors
             // a list of empty ones.  The bindings put the tensors of each call
             // there.
-            for (ArgumentStep const& step : decoded.steps.view())
-                call.stack.push_back(boxed_value_of(pod, step));
-            return call;
+            BoxedArguments boxed{};
+            push_arguments(pod, decoded, boxed);
+            return OpCall{.handle = *handle,
+                          .stack = std::move(boxed.values),
+                          .tensors = tensor_bindings_of(decoded),
+                          .elements = element_bindings_of(decoded),
+                          .num_outputs = pod.num_outputs,
+                          .gives_list = returns_tensor_list(handle->schema())};
         });
 }
 

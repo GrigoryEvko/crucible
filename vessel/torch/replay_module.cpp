@@ -633,10 +633,13 @@ static PyObject* raise_status(uint32_t handle_status) {
     return nullptr;
 }
 
-// The handle of an argument, or a Python error.
-[[nodiscard]] static bool read_handle(PyObject* value, CrucibleHandle& handle) {
-    handle = PyLong_AsUnsignedLongLong(value);
-    return !(handle == ~CrucibleHandle{0} && PyErr_Occurred() != nullptr);
+// The handle, or the word of a mark, that an argument holds, or none with a
+// Python error.  Each caller leaves at none, because CPython permits no read of
+// an object while an error is set.
+[[nodiscard]] static ::fixy::Option<CrucibleHandle> handle_of(PyObject* value) {
+    const CrucibleHandle handle = PyLong_AsUnsignedLongLong(value);
+    return handle == ~CrucibleHandle{0} && PyErr_Occurred() != nullptr ? ::fixy::Option<CrucibleHandle>{::fixy::none}
+                                                                       : ::fixy::some(handle);
 }
 
 // The tensors of a tuple into tensors, or false with a Python error: a
@@ -667,9 +670,9 @@ template <class IsItem>
         PyErr_Format(PyExc_TypeError, "the %s come in a tuple", what);
         return false;
     }
-    const bool has_other = has_item(tuple, [&](PyObject* item) { return !is_item(item); });
-    if (has_other) PyErr_Format(PyExc_TypeError, "an item of the %s has the wrong type", what);
-    return !has_other;
+    if (!has_item(tuple, [&](PyObject* item) { return !is_item(item); })) return true;
+    PyErr_Format(PyExc_TypeError, "an item of the %s has the wrong type", what);
+    return false;
 }
 
 // True when tuple is a tuple of dicts, else false with a TypeError.
@@ -765,8 +768,8 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
         return raise_type_error("prepare takes a handle, the tuple of the pinned state, two tuples of tensors, the "
                                 "object that the forward returned, and a bool that tells whether the forward drew "
                                 "random numbers");
-    CrucibleHandle handle = 0;
-    if (!read_handle(args[0], handle) || !is_pinned_state(args[1])) return nullptr;
+    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
+    if (!is_pinned_state(args[1])) return nullptr;
     PinnedState pinned = pinned_state_of(args[1]);
     if (!holds_cells_and_sets(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
@@ -813,8 +816,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
 static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
     if (nargs < 2)
         return raise_type_error("a replay takes a handle, the pinned state of its plan and the tensors of the forward");
-    CrucibleHandle handle = 0;
-    if (!read_handle(args[0], handle)) return nullptr;
+    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
     if (state.table.gate_of(handle) != PlanGate::current) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
     if (!holds_references((*plan_pins.get())[slot_of(handle)])) {
         state.table.note_stale_call();
@@ -876,18 +878,16 @@ static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, 
 
 // mark_forward(handle, word) -> int.
 static PyObject* mark_forward(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    CrucibleHandle handle = 0;
-    CrucibleHandle word = 0;
-    if (nargs != 2 || !read_handle(args[0], handle) || !read_handle(args[1], word))
-        return raise_type_error("mark_forward takes a handle and the word of a mark");
+    if (nargs != 2) return raise_type_error("mark_forward takes a handle and the word of a mark");
+    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
+    CRUCIBLE_LET_ELSE(word, handle_of(args[1]), nullptr);
     return PyLong_FromUnsignedLong(mark_by_word(handle, word));
 }
 
 // drop(handle) -> None.
 static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     if (nargs != 1) return raise_type_error("drop takes a handle");
-    CrucibleHandle handle = 0;
-    if (!read_handle(args[0], handle)) return nullptr;
+    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
     release_watch(slot_of(handle));
     const uint32_t handle_status = crucible::vessel::replay::drop_replay(handle);
     if (handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(handle_status);
@@ -926,8 +926,8 @@ static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nar
         PyErr_SetString(PyExc_RuntimeError, "arm runs inside an armed forward: disarm the first forward before");
         return nullptr;
     }
-    CrucibleHandle handle = 0;
-    if (!read_handle(args[0], handle) || !is_dict_tuple(args[1])) return nullptr;
+    CRUCIBLE_LET_ELSE(handle, handle_of(args[0]), nullptr);
+    if (!is_dict_tuple(args[1])) return nullptr;
     const uint32_t handle_status = state.armed_outputs.start(handle);
     if (handle_status != CRUCIBLE_HANDLE_LIVE) return raise_status(handle_status);
     state.armed_dicts = Py_NewRef(args[1]);
