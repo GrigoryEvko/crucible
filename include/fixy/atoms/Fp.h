@@ -57,7 +57,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::fp {
@@ -131,10 +130,10 @@ struct mode final : atom_of<Axis::FpMode> {
 
 namespace fixy::atom::detail {
 
-using fp_atom_roster = std::tuple<fp::mode<>, fp::mode<fp::FpReassociate::UnrestrictedRewrite>,
-                                  fp::mode<fp::FpReassociate::BoundedTreeDepth>, fp::mode<fp::FpContract::Fast>,
-                                  fp::mode<::foundation::core::FpFtz::PreserveSubnormals>,
-                                  fp::mode<::foundation::core::FpDenormalInput::HonorDenormals>,
-                                  fp::mode<fp::FpContract::Fast, fp::FpReassociate::UnrestrictedRewrite>>;
+using fp_atom_roster =
+    Pack<fp::mode<>, fp::mode<fp::FpReassociate::UnrestrictedRewrite>, fp::mode<fp::FpReassociate::BoundedTreeDepth>,
+         fp::mode<fp::FpContract::Fast>, fp::mode<::foundation::core::FpFtz::PreserveSubnormals>,
+         fp::mode<::foundation::core::FpDenormalInput::HonorDenormals>,
+         fp::mode<fp::FpContract::Fast, fp::FpReassociate::UnrestrictedRewrite>>;
 
 }  // namespace fixy::atom::detail

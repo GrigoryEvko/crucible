@@ -48,7 +48,6 @@
 #include <foundation/algebra/lattices/HotPathLattice.h>
 
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::regime {
@@ -77,6 +76,6 @@ struct cold final : atom_of<Axis::Regime> {
 
 namespace fixy::atom::detail {
 
-using regime_atom_roster = std::tuple<regime::hot, regime::warm, regime::cold>;
+using regime_atom_roster = Pack<regime::hot, regime::warm, regime::cold>;
 
 }  // namespace fixy::atom::detail

@@ -23,15 +23,15 @@
 #include <foundation/algebra/lattices/QttSemiring.h>
 #include <foundation/effects/Computation.h>
 #include <foundation/effects/Row.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <concepts>
 #include <cstdint>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::canonical_order {
 
-// One tag per canonical layer.  The tuple below lists them outermost
+// One tag per canonical layer.  The Pack below lists them outermost
 // first, and it is the one place that states the order: the position of
 // a layer and the count of layers are both read from it.
 namespace layer {
@@ -50,34 +50,18 @@ struct linear {};
 struct computation {};
 }  // namespace layer
 
-using canonical_layers = std::tuple<layer::det_safe, layer::numerical_tier, layer::vendor, layer::residency_heat,
-                                    layer::cipher_tier, layer::alloc_class, layer::wait, layer::stale, layer::tagged,
-                                    layer::refined, layer::secret, layer::linear, layer::computation>;
+using canonical_layers =
+    ::foundation::reflect::Pack<layer::det_safe, layer::numerical_tier, layer::vendor, layer::residency_heat,
+                                layer::cipher_tier, layer::alloc_class, layer::wait, layer::stale, layer::tagged,
+                                layer::refined, layer::secret, layer::linear, layer::computation>;
 
-inline constexpr int kCanonicalLayerCount = static_cast<int>(std::tuple_size_v<canonical_layers>);
+inline constexpr int kCanonicalLayerCount = static_cast<int>(::foundation::reflect::pack_size_v<canonical_layers>);
 
-namespace detail {
-
-// The index of Layer in the tuple, or -1 when the tuple does not list it.
-template <typename Layer, typename Order>
-struct layer_position;
-
-template <typename Layer, typename... Layers>
-struct layer_position<Layer, std::tuple<Layers...>> {
-    static consteval int find() noexcept {
-        constexpr bool is_match[] = {std::is_same_v<Layer, Layers>...};
-        for (int index = 0; index < static_cast<int>(sizeof...(Layers)); ++index) {
-            if (is_match[index]) return index;
-        }
-        return -1;
-    }
-    static constexpr int value = find();
-};
-
-}  // namespace detail
-
+// The index of Layer in the list.  A type that the list does not hold one time
+// has no position.
 template <typename Layer>
-inline constexpr int layer_position_v = detail::layer_position<Layer, canonical_layers>::value;
+inline constexpr int layer_position_v =
+    static_cast<int>(::foundation::reflect::pack_index_of_v<Layer, canonical_layers>);
 
 // The primary template stays undefined. A canonical wrapper specializes
 // it with its position. Every other wrapper deliberately does not, which

@@ -1138,10 +1138,10 @@ fixy_neg_compile_test(neg_corpus_classified_bg_export_policy
 # a template is an entry.
 fixy_neg_compile_test(neg_corpus_entry_declared_not_joined
   "static assertion failed: fixy/Corpus\\.h: these declarations under fixy::corpus refuse nothing: fixy::corpus::forgotten_entry\\."
-  "Name each entry in the Entries tuple")
+  "Name each entry in the Entries list")
 fixy_neg_compile_test(neg_corpus_entry_in_nested_namespace
   "static assertion failed: fixy/Corpus\\.h: these declarations under fixy::corpus refuse nothing: fixy::corpus::extra::nested_entry\\."
-  "Name each entry in the Entries tuple")
+  "Name each entry in the Entries list")
 fixy_neg_compile_test(neg_corpus_entry_template
   "static assertion failed: fixy/Corpus\\.h: these declarations under fixy::corpus refuse nothing: template<int Variant> struct fixy::corpus::generated_entry\\."
   "so it refuses a class template outside fixy::corpus::detail")

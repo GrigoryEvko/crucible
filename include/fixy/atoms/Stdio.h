@@ -15,7 +15,6 @@
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::stdio {
@@ -38,7 +37,7 @@ struct write final : lifting_atom_of<Axis::Stdio, ::foundation::effects::Row<::f
 
 namespace fixy::atom::detail {
 
-using stdio_atom_roster = std::tuple<stdio::write<stdio::streams::Stderr>, stdio::write<stdio::streams::Stdout>,
-                                     stdio::write<stdio::streams::Debug>>;
+using stdio_atom_roster = Pack<stdio::write<stdio::streams::Stderr>, stdio::write<stdio::streams::Stdout>,
+                               stdio::write<stdio::streams::Debug>>;
 
 }  // namespace fixy::atom::detail

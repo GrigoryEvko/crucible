@@ -20,7 +20,6 @@
 #include <fixy/Atom.h>
 #include <fixy/Axis.h>
 
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::session {
@@ -37,6 +36,6 @@ namespace fixy::atom::detail {
 
 struct session_atom_witness_proto final {};
 
-using session_atom_roster = std::tuple<session::live_handle<session_atom_witness_proto>>;
+using session_atom_roster = Pack<session::live_handle<session_atom_witness_proto>>;
 
 }  // namespace fixy::atom::detail

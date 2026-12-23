@@ -108,7 +108,7 @@ inline constexpr std::size_t part_count = 8;
 // The atoms from index First to index End of the roster, and the axes from
 // index First to index End of the Axis enumerators.
 template <std::size_t First, std::size_t End>
-inline constexpr auto atom_range = atom_members.subspan(First, End - First);
+inline constexpr auto atom_range = atom_members.part(First, End - First);
 
 template <std::size_t First, std::size_t End>
 inline constexpr auto axis_range = axis_members.subspan(First, End - First);

@@ -24,19 +24,16 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
-#include <foundation/reflect/Anchor.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/TypeList.h>
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace fixy::atom {
 
@@ -891,22 +888,25 @@ struct refined_with final : atom_of<Axis::Refinement> {};
 
 // ── The roster walk ─────────────────────────────────────────────────
 //
-// The checks of a family read one hand list, the roster: a std::tuple of
-// the atoms the family ships, with one instantiation per parametric
-// atom.  Everything else derives from the roster by reflection.  The
-// walk below checks each member once, so a family adds an atom by
-// adding it to its roster and writes no per-atom assertion.
+// The checks of a family read one hand list, the roster: a Pack of the
+// atoms the family ships, with one instantiation per parametric atom.
+// Everything else derives from the roster by reflection.  The walk below
+// checks each member once, so a family adds an atom by adding it to its
+// roster and writes no per-atom assertion.  pack_concat_t joins rosters, so
+// a sentinel TU can walk every family as one list.
 
 namespace detail {
+
+using ::foundation::reflect::Pack;
+using ::foundation::reflect::pack_concat_t;
 
 // The members of a roster, as reflections of its template arguments.
 // The roster is dealiased first, because the reflection of an alias
 // has no template arguments of its own, and a joined roster is an
 // alias.
 template <class Roster>
-inline constexpr auto roster_members_v =
-    std::define_static_array(static_cast<::foundation::reflect::anchored_t<^^Roster, std::vector<std::meta::info>>>(
-        std::meta::template_arguments_of(std::meta::dealias(^^Roster))));
+inline constexpr ::foundation::reflect::ReflectionList roster_members_v =
+    ::foundation::reflect::reflection_list<^^Roster>(std::meta::template_arguments_of(std::meta::dealias(^^Roster)));
 
 // Reads the enum, so an axis value that is not an enumerator fails
 // here without a hand list of the enumerators.  The loop runs only when a
@@ -1037,7 +1037,7 @@ template <class Roster, class Enum>
 [[nodiscard]] consteval bool every_enumerator_has_exactly_one_atom_() noexcept {
     static constexpr ::foundation::reflect::ReflectionList enumerators =
         ::foundation::reflect::reflection_list(std::meta::enumerators_of(^^Enum));
-    std::array<std::size_t, enumerators.size()> claims{};
+    std::size_t claims[enumerators.size()]{};
     bool exact = true;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
@@ -1063,28 +1063,6 @@ template <class Roster, class Enum>
     }
     return exact;
 }
-
-// Joins rosters, so a sentinel TU can walk every family as one list.
-template <class... Rosters>
-struct roster_cat;
-
-template <>
-struct roster_cat<> {
-    using type = std::tuple<>;
-};
-
-template <class... As>
-struct roster_cat<std::tuple<As...>> {
-    using type = std::tuple<As...>;
-};
-
-template <class... As, class... Bs, class... Rest>
-struct roster_cat<std::tuple<As...>, std::tuple<Bs...>, Rest...> {
-    using type = typename roster_cat<std::tuple<As..., Bs...>, Rest...>::type;
-};
-
-template <class... Rosters>
-using roster_cat_t = typename roster_cat<Rosters...>::type;
 
 // Every atom class declared directly in Ns appears in the roster.  A
 // roster is a hand list, and a check that walks the list cannot see
@@ -1157,18 +1135,18 @@ struct atom_axis_witness_predicate final {
 // The roster of this header: every atom above, one instantiation per
 // parametric atom.
 using core_atom_roster =
-    std::tuple<affine, copy, ghost, borrow, capability_usage, with<>, with<::foundation::effects::Effect::IO>,
-               with<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO>,
-               declassify<::fixy::tags::secret_policy::AuditedLogging>, as_unclassified, as_public, as_internal,
-               as_classified, as_secret, constant_time, protocol<atom_axis_witness_proto>,
-               protocol<::fixy::pole::proto::None>, in_region<0>, from_source<atom_axis_witness_source>,
-               from_source<::fixy::tags::source::FromUser>, from_source<::fixy::tags::source::ForgePhase<'F'>>,
-               trust_assumed<0>, trust<::fixy::tags::trust::Verified>, trust<::fixy::tags::trust::Tested>,
-               trust<::fixy::tags::trust::Unverified>, trust<::fixy::tags::trust::External>,
-               repr<::fixy::pole::ReprKind::C>, cost_constant, cost_linear<1>, cost_quadratic<1>, cost_unbounded,
-               precision_f32, precision_f64, precision_higham<1>, space_bounded<1>, space_unbounded, overflow_wrap,
-               overflow_saturate, overflow_widen, mut_mutable, mut_append, mut_monotonic, reentrant, coroutine,
-               sized_at<1>, productive, version<3>, stale_to<5>, refined_with<atom_axis_witness_predicate>>;
+    Pack<affine, copy, ghost, borrow, capability_usage, with<>, with<::foundation::effects::Effect::IO>,
+         with<::foundation::effects::Effect::Bg, ::foundation::effects::Effect::IO>,
+         declassify<::fixy::tags::secret_policy::AuditedLogging>, as_unclassified, as_public, as_internal,
+         as_classified, as_secret, constant_time, protocol<atom_axis_witness_proto>,
+         protocol<::fixy::pole::proto::None>, in_region<0>, from_source<atom_axis_witness_source>,
+         from_source<::fixy::tags::source::FromUser>, from_source<::fixy::tags::source::ForgePhase<'F'>>,
+         trust_assumed<0>, trust<::fixy::tags::trust::Verified>, trust<::fixy::tags::trust::Tested>,
+         trust<::fixy::tags::trust::Unverified>, trust<::fixy::tags::trust::External>, repr<::fixy::pole::ReprKind::C>,
+         cost_constant, cost_linear<1>, cost_quadratic<1>, cost_unbounded, precision_f32, precision_f64,
+         precision_higham<1>, space_bounded<1>, space_unbounded, overflow_wrap, overflow_saturate, overflow_widen,
+         mut_mutable, mut_append, mut_monotonic, reentrant, coroutine, sized_at<1>, productive, version<3>, stale_to<5>,
+         refined_with<atom_axis_witness_predicate>>;
 
 }  // namespace detail
 

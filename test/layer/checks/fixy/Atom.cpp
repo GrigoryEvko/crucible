@@ -46,15 +46,15 @@ struct forged_rung {
 };
 struct no_rung {};
 
-static_assert(every_enumerator_has_exactly_one_atom_<std::tuple<low_rung, high_rung>, rung>());
-static_assert(!every_enumerator_has_exactly_one_atom_<std::tuple<low_rung>, rung>(), "an enumerator with no atom");
-static_assert(!every_enumerator_has_exactly_one_atom_<std::tuple<low_rung, high_rung, low_rung_again>, rung>(),
+static_assert(every_enumerator_has_exactly_one_atom_<Pack<low_rung, high_rung>, rung>());
+static_assert(!every_enumerator_has_exactly_one_atom_<Pack<low_rung>, rung>(), "an enumerator with no atom");
+static_assert(!every_enumerator_has_exactly_one_atom_<Pack<low_rung, high_rung, low_rung_again>, rung>(),
               "an enumerator with two atoms");
-static_assert(!every_enumerator_has_exactly_one_atom_<std::tuple<two_rungs, high_rung>, rung>(),
+static_assert(!every_enumerator_has_exactly_one_atom_<Pack<two_rungs, high_rung>, rung>(),
               "a member that names two enumerators");
-static_assert(!every_enumerator_has_exactly_one_atom_<std::tuple<low_rung, high_rung, forged_rung>, rung>(),
+static_assert(!every_enumerator_has_exactly_one_atom_<Pack<low_rung, high_rung, forged_rung>, rung>(),
               "a member that names a value outside the enumerators");
-static_assert(!every_enumerator_has_exactly_one_atom_<std::tuple<low_rung, high_rung, no_rung>, rung>(),
+static_assert(!every_enumerator_has_exactly_one_atom_<Pack<low_rung, high_rung, no_rung>, rung>(),
               "a member that names no enumerator");
 
 // Two enumerators that hold one value are one rung.  The member that
@@ -70,7 +70,7 @@ struct aliased_low_rung {
 struct aliased_high_rung {
     static constexpr aliased_rung grade = aliased_rung::high;
 };
-static_assert(every_enumerator_has_exactly_one_atom_<std::tuple<aliased_low_rung, aliased_high_rung>, aliased_rung>(),
+static_assert(every_enumerator_has_exactly_one_atom_<Pack<aliased_low_rung, aliased_high_rung>, aliased_rung>(),
               "a member claims each enumerator that holds its value");
 }  // namespace ladder_walk_witness
 

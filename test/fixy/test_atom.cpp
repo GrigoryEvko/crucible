@@ -20,12 +20,11 @@
 #include <foundation/effects/Row.h>
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
 #include <meta>
-#include <tuple>
 #include <type_traits>
-#include <utility>
 
 // A tag with external linkage, the positive control for the identity read.
 namespace atom_test_tags {
@@ -38,18 +37,21 @@ namespace fa = ::fixy::atom;
 namespace fad = ::fixy::atom::detail;
 namespace fe = ::foundation::effects;
 using ::fixy::Axis;
+using ::foundation::reflect::Pack;
+using ::foundation::reflect::pack_concat_t;
+using ::foundation::reflect::pack_size_v;
 
 // One roster per family, joined into one list.  The family rosters are
 // the only hand lists; everything below derives from them.
 using every_atom_roster =
-    fad::roster_cat_t<fad::core_atom_roster, fad::ctrl_atom_roster, fad::dispatch_atom_roster, fad::global_atom_roster,
-                      fad::stack_atom_roster, fad::stdio_atom_roster, fad::os_atom_roster>;
+    pack_concat_t<fad::core_atom_roster, fad::ctrl_atom_roster, fad::dispatch_atom_roster, fad::global_atom_roster,
+                  fad::stack_atom_roster, fad::stdio_atom_roster, fad::os_atom_roster>;
 
-static_assert(std::tuple_size_v<every_atom_roster>
-              == std::tuple_size_v<fad::core_atom_roster> + std::tuple_size_v<fad::ctrl_atom_roster>
-                     + std::tuple_size_v<fad::dispatch_atom_roster> + std::tuple_size_v<fad::global_atom_roster>
-                     + std::tuple_size_v<fad::stack_atom_roster> + std::tuple_size_v<fad::stdio_atom_roster>
-                     + std::tuple_size_v<fad::os_atom_roster>);
+static_assert(pack_size_v<every_atom_roster>
+              == pack_size_v<fad::core_atom_roster> + pack_size_v<fad::ctrl_atom_roster>
+                     + pack_size_v<fad::dispatch_atom_roster> + pack_size_v<fad::global_atom_roster>
+                     + pack_size_v<fad::stack_atom_roster> + pack_size_v<fad::stdio_atom_roster>
+                     + pack_size_v<fad::os_atom_roster>);
 
 // IsAtom for each family, and for the union.
 static_assert(fad::every_roster_member_is_atom_<fad::core_atom_roster>());
@@ -179,17 +181,16 @@ template <typename A>
     return !fa::IsAtom<const A> && !fa::IsAtom<volatile A> && !fa::IsAtom<A&> && !fa::IsAtom<const A&>
         && !fa::IsAtom<A&&>;
 }
-template <typename Roster, std::size_t... Index>
-[[nodiscard]] consteval bool every_qualified_atom_is_refused(std::index_sequence<Index...>) noexcept {
-    return (refuses_every_qualified_form<std::tuple_element_t<Index, Roster>>() && ...);
+template <typename... Atoms>
+[[nodiscard]] consteval bool every_qualified_atom_is_refused(Pack<Atoms...>) noexcept {
+    return (refuses_every_qualified_form<Atoms>() && ...);
 }
-static_assert(every_qualified_atom_is_refused<every_atom_roster>(
-    std::make_index_sequence<std::tuple_size_v<every_atom_roster>>{}));
+static_assert(every_qualified_atom_is_refused(every_atom_roster{}));
 
 // A roster that lists a non-atom fails the walk, so the walk is a
 // real check and not a restatement.
-static_assert(!fad::every_roster_member_is_atom_<std::tuple<fa::affine, not_final>>());
-static_assert(!fad::every_roster_member_on_axis_<std::tuple<fa::affine, fa::as_public>, Axis::Usage>());
+static_assert(!fad::every_roster_member_is_atom_<Pack<fa::affine, not_final>>());
+static_assert(!fad::every_roster_member_on_axis_<Pack<fa::affine, fa::as_public>, Axis::Usage>());
 
 // The parametric atoms keep their parameter in the type.
 static_assert(!std::is_same_v<fa::with<fe::Effect::IO>, fa::with<fe::Effect::Bg>>);

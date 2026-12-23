@@ -6,9 +6,7 @@
 #include <fixy/Atom.h>
 #include <fixy/Axis.h>
 
-#include <array>
 #include <cstddef>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::ctrl {
@@ -21,7 +19,7 @@ inline constexpr atom_seal atom_namespace_seal{};
 // two sites that state different reasons are different types.
 template <std::size_t N>
 struct rationale final {
-    std::array<char, N> data{};
+    char data[N]{};
 
     consteval rationale(const char (&literal)[N]) noexcept {
         for (std::size_t index = 0; index < N; ++index) {
@@ -86,10 +84,9 @@ namespace fixy::atom::detail {
 struct ctrl_sample_exception final {};
 
 using ctrl_atom_roster =
-    std::tuple<ctrl::throws<>, ctrl::throws<ctrl_sample_exception>, ctrl::abort<"oom unrecoverable">,
-               ctrl::longjmp_unsafe<"setjmp island">, ctrl::exit<ctrl::at_exit>, ctrl::exit<ctrl::no_cleanup>,
-               ctrl::exit<ctrl::exit_immediate>, ctrl::builtin_trap_ok, ctrl::unreachable_ok, ctrl::raises_signal,
-               ctrl::coroutine<ctrl::co_await_only>, ctrl::coroutine<ctrl::generator>,
-               ctrl::coroutine<ctrl::async_task>>;
+    Pack<ctrl::throws<>, ctrl::throws<ctrl_sample_exception>, ctrl::abort<"oom unrecoverable">,
+         ctrl::longjmp_unsafe<"setjmp island">, ctrl::exit<ctrl::at_exit>, ctrl::exit<ctrl::no_cleanup>,
+         ctrl::exit<ctrl::exit_immediate>, ctrl::builtin_trap_ok, ctrl::unreachable_ok, ctrl::raises_signal,
+         ctrl::coroutine<ctrl::co_await_only>, ctrl::coroutine<ctrl::generator>, ctrl::coroutine<ctrl::async_task>>;
 
 }  // namespace fixy::atom::detail

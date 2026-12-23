@@ -43,7 +43,6 @@
 
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -90,6 +89,6 @@ struct privileged_msr final : atom_of<Axis::HwInstruction> {
 namespace fixy::atom::detail {
 
 using hw_atom_roster =
-    std::tuple<hw::none_allowed, hw::scalar, hw::vectorizable, hw::non_deterministic_tsc, hw::privileged_msr>;
+    Pack<hw::none_allowed, hw::scalar, hw::vectorizable, hw::non_deterministic_tsc, hw::privileged_msr>;
 
 }  // namespace fixy::atom::detail

@@ -36,11 +36,9 @@
 
 #include <foundation/effects/Lift.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -148,39 +146,36 @@ struct portable final : atom_of<Axis::SimdIsa> {
 
 namespace fixy::atom::detail {
 
-using simd_atom_roster = std::tuple<simd::scalar, simd::sse2, simd::sse3, simd::ssse3, simd::sse41, simd::sse42,
-                                    simd::avx2, simd::avx512f, simd::avx512bw, simd::neon, simd::neon_fp16,
-                                    simd::neon_dot_product, simd::sve, simd::sve2, simd::portable>;
+using simd_atom_roster =
+    Pack<simd::scalar, simd::sse2, simd::sse3, simd::ssse3, simd::sse41, simd::sse42, simd::avx2, simd::avx512f,
+         simd::avx512bw, simd::neon, simd::neon_fp16, simd::neon_dot_product, simd::sve, simd::sve2, simd::portable>;
+
+struct SimdRegisterBits {
+    simd::SimdIsa isa = simd::SimdIsa::Scalar;
+    std::uint16_t bits = 0;
+};
 
 // One row for each ISA with a fixed register width, and no row for the
 // others.  The check file of this header holds that partition against
 // the enum.
-inline constexpr std::array<std::pair<simd::SimdIsa, std::uint16_t>, 12> simd_register_bits_table{{
-    {simd::SimdIsa::Scalar, 0},
-    {simd::SimdIsa::Sse2, 128},
-    {simd::SimdIsa::Sse3, 128},
-    {simd::SimdIsa::Ssse3, 128},
-    {simd::SimdIsa::Sse41, 128},
-    {simd::SimdIsa::Sse42, 128},
-    {simd::SimdIsa::Avx2, 256},
-    {simd::SimdIsa::Avx512F, 512},
-    {simd::SimdIsa::Avx512Bw, 512},
-    {simd::SimdIsa::Neon, 128},
-    {simd::SimdIsa::NeonFp16, 128},
-    {simd::SimdIsa::NeonDotProduct, 128},
-}};
+inline constexpr SimdRegisterBits simd_register_bits_table[] = {
+    {simd::SimdIsa::Scalar, 0},  {simd::SimdIsa::Sse2, 128},     {simd::SimdIsa::Sse3, 128},
+    {simd::SimdIsa::Ssse3, 128}, {simd::SimdIsa::Sse41, 128},    {simd::SimdIsa::Sse42, 128},
+    {simd::SimdIsa::Avx2, 256},  {simd::SimdIsa::Avx512F, 512},  {simd::SimdIsa::Avx512Bw, 512},
+    {simd::SimdIsa::Neon, 128},  {simd::SimdIsa::NeonFp16, 128}, {simd::SimdIsa::NeonDotProduct, 128},
+};
 
 [[nodiscard]] consteval std::size_t simd_register_bits_rows_for_(simd::SimdIsa isa) noexcept {
     std::size_t rows = 0;
-    for (const auto& row : simd_register_bits_table)
-        rows += (row.first == isa) ? 1U : 0U;
+    for (const SimdRegisterBits& row : simd_register_bits_table)
+        rows += (row.isa == isa) ? 1U : 0U;
     return rows;
 }
 
 [[nodiscard]] consteval std::uint16_t simd_register_bits_of_(simd::SimdIsa isa) noexcept {
     std::uint16_t bits = 0;
-    for (const auto& row : simd_register_bits_table)
-        if (row.first == isa) bits = row.second;
+    for (const SimdRegisterBits& row : simd_register_bits_table)
+        if (row.isa == isa) bits = row.bits;
     return bits;
 }
 

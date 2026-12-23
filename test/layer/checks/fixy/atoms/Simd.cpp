@@ -54,9 +54,9 @@ static_assert(every_roster_member_on_axis_<simd_atom_roster, Axis::SimdIsa>(),
 // A pinned rung has a real vector register, and the scalar bottom has none.
 [[nodiscard]] consteval bool register_bits_match_the_rung_() noexcept {
     bool matched = true;
-    for (const auto& row : simd_register_bits_table) {
-        const bool vector_width = row.second == 128 || row.second == 256 || row.second == 512;
-        matched = matched && (simd::is_trunk_pinned(row.first) ? vector_width : row.second == 0);
+    for (const SimdRegisterBits& row : simd_register_bits_table) {
+        const bool vector_width = row.bits == 128 || row.bits == 256 || row.bits == 512;
+        matched = matched && (simd::is_trunk_pinned(row.isa) ? vector_width : row.bits == 0);
     }
     return matched;
 }

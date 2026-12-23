@@ -6,7 +6,6 @@
 #include <foundation/reflect/ReflectionList.h>
 
 #include <meta>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -71,7 +70,7 @@ static_assert(every_row_names_a_call_(),
 // A row of the family table is the call, the family and the named reserved
 // byte, with no padding.
 static_assert(sizeof(SyscallFamilyRow) == 4);
-static_assert(syscall_family_table.size() == ::foundation::reflect::enum_count<SI>,
+static_assert(std::extent_v<decltype(syscall_family_table)> == ::foundation::reflect::enum_count<SI>,
               "fixy/atoms/Syscall.h: the table and the catalog must have the same size.");
 
 // The catalog is append-only.  A new call raises this count.
@@ -87,7 +86,7 @@ static_assert(::foundation::reflect::enum_count<SF> == 10,
 static_assert(every_family_has_exactly_one_row_(),
               "fixy/atoms/Syscall.h: an enumerator of SyscallFamily holds no row, or two rows, in "
               "syscall_family_effects_table.  Add exactly one row that states its effects.");
-static_assert(syscall_family_effects_table.size() == ::foundation::reflect::enum_count<SF>,
+static_assert(std::extent_v<decltype(syscall_family_effects_table)> == ::foundation::reflect::enum_count<SF>,
               "fixy/atoms/Syscall.h: the family table and the family chain must have the same size.");
 
 // The header names the atoms of the roster by hand.  These two lists
@@ -103,10 +102,10 @@ inline constexpr ::foundation::reflect::ReflectionList enumerated_families =
 // Declared and never defined: only the return types are read.
 template <std::size_t... Call>
 auto enumerated_call_atoms_(std::index_sequence<Call...>)
-    -> std::tuple<syscall::per<std::meta::extract<SI>(enumerated_calls[Call])>...>;
+    -> Pack<syscall::per<std::meta::extract<SI>(enumerated_calls[Call])>...>;
 template <std::size_t... Family>
 auto enumerated_family_atoms_(std::index_sequence<Family...>)
-    -> std::tuple<syscall::family<std::meta::extract<SF>(enumerated_families[Family])>...>;
+    -> Pack<syscall::family<std::meta::extract<SF>(enumerated_families[Family])>...>;
 
 static_assert(std::is_same_v<syscall_call_atom_roster,
                              decltype(enumerated_call_atoms_(std::make_index_sequence<enumerated_calls.size()>{}))>,
@@ -125,11 +124,13 @@ static_assert(every_roster_member_on_axis_<syscall_atom_roster, Axis::SyscallSur
               "fixy/atoms/Syscall.h: every system-call atom engages Axis::SyscallSurface.");
 static_assert(every_roster_member_lifts_<syscall_atom_roster>(),
               "fixy/atoms/Syscall.h: every system-call atom lifts to an effect row.");
-static_assert(std::tuple_size_v<syscall_atom_roster> == 88 + 10,
+static_assert(::foundation::reflect::pack_size_v<syscall_atom_roster> == 88 + 10,
               "fixy/atoms/Syscall.h: the roster holds one atom per call and one per family.");
-static_assert(std::is_same_v<std::tuple_element_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
-static_assert(std::is_same_v<std::tuple_element_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
-static_assert(std::is_same_v<std::tuple_element_t<88 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
+static_assert(std::is_same_v<::foundation::reflect::pack_at_t<41, syscall_atom_roster>, syscall::per<SI::bpf>>);
+static_assert(
+    std::is_same_v<::foundation::reflect::pack_at_t<49, syscall_atom_roster>, syscall::per<SI::clock_nanosleep>>);
+static_assert(
+    std::is_same_v<::foundation::reflect::pack_at_t<88 + 9, syscall_atom_roster>, syscall::family<SF::Privilege>>);
 
 // The family of a call, read off the atom, at one call per family.
 static_assert(syscall::per<SI::clock_gettime>::family == SF::VdsoOnly);

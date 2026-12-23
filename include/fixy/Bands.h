@@ -70,7 +70,6 @@
 #include <foundation/effects/Row.h>
 #include <foundation/reflect/ReflectionList.h>
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <meta>
@@ -767,7 +766,7 @@ template <std::meta::info Ns, std::meta::info EnumInfo>
         ::foundation::reflect::reflection_list(std::meta::enumerators_of(EnumInfo));
     static constexpr ::foundation::reflect::ReflectionList members =
         ::foundation::reflect::reflection_list(std::meta::members_of(Ns, std::meta::access_context::unchecked()));
-    std::array<bool, tiers.size()> is_named{};
+    bool is_named[tiers.size()]{};
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto member : members) {

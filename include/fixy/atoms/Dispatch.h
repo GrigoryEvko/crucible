@@ -8,7 +8,6 @@
 #include <fixy/Axis.h>
 
 #include <cstddef>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::dispatch {
@@ -37,7 +36,7 @@ namespace fixy::atom::detail {
 
 struct dispatch_sample_family final {};
 
-using dispatch_atom_roster = std::tuple<dispatch::indirect_call<dispatch_sample_family>, dispatch::recurses<32>,
-                                        dispatch::recurses<0>, dispatch::recurses_unbounded>;
+using dispatch_atom_roster = Pack<dispatch::indirect_call<dispatch_sample_family>, dispatch::recurses<32>,
+                                  dispatch::recurses<0>, dispatch::recurses_unbounded>;
 
 }  // namespace fixy::atom::detail

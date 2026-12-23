@@ -57,7 +57,6 @@
 #include <foundation/effects/Row.h>
 
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::sync {
@@ -127,6 +126,6 @@ struct spin_pause final : atom_of<Axis::Synchronization> {
 namespace fixy::atom::detail {
 
 using sync_atom_roster =
-    std::tuple<sync::block, sync::park, sync::acquire_wait, sync::umwait_c01, sync::bounded_spin, sync::spin_pause>;
+    Pack<sync::block, sync::park, sync::acquire_wait, sync::umwait_c01, sync::bounded_spin, sync::spin_pause>;
 
 }  // namespace fixy::atom::detail

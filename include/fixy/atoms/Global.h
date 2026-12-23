@@ -10,7 +10,6 @@
 #include <fixy/Atom.h>
 #include <fixy/Axis.h>
 
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::global {
@@ -33,6 +32,6 @@ namespace fixy::atom::detail {
 
 struct global_sample_tag final {};
 
-using global_atom_roster = std::tuple<global::singleton<global_sample_tag>, global::thread_local_<global_sample_tag>>;
+using global_atom_roster = Pack<global::singleton<global_sample_tag>, global::thread_local_<global_sample_tag>>;
 
 }  // namespace fixy::atom::detail

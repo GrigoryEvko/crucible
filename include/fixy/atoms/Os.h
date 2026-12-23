@@ -26,7 +26,6 @@
 
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::io {
@@ -289,36 +288,35 @@ namespace detail {
 struct leak_sample_rationale final {};
 
 using io_atom_roster =
-    std::tuple<io::engine<::fixy::io::engine::IoUring>, io::zerocopy<::fixy::io::zerocopy::Sendfile>,
-               io::zerocopy<::fixy::io::zerocopy::CopyFileRange>, io::ring_flag<::fixy::io::ring_flag::IoPoll>,
-               io::ring_flag<::fixy::io::ring_flag::SqPoll>, io::ring_flag<::fixy::io::ring_flag::SingleIssuer>,
-               io::ring_flag<::fixy::io::ring_flag::CoopTaskrun>, io::ring_flag<::fixy::io::ring_flag::DeferTaskrun>,
-               io::sq_entries<8>, io::cq_entries<16>>;
+    Pack<io::engine<::fixy::io::engine::IoUring>, io::zerocopy<::fixy::io::zerocopy::Sendfile>,
+         io::zerocopy<::fixy::io::zerocopy::CopyFileRange>, io::ring_flag<::fixy::io::ring_flag::IoPoll>,
+         io::ring_flag<::fixy::io::ring_flag::SqPoll>, io::ring_flag<::fixy::io::ring_flag::SingleIssuer>,
+         io::ring_flag<::fixy::io::ring_flag::CoopTaskrun>, io::ring_flag<::fixy::io::ring_flag::DeferTaskrun>,
+         io::sq_entries<8>, io::cq_entries<16>>;
 
 using fs_atom_roster =
-    std::tuple<fs::mode<::fixy::fs::open_mode::ReadOnly>, fs::mode<::fixy::fs::open_mode::WriteCreate>,
-               fs::mode<::fixy::fs::open_mode::WriteAppend>, fs::mode<::fixy::fs::open_mode::WriteTruncate>,
-               fs::mode<::fixy::fs::open_mode::ReadWrite>, fs::mode<::fixy::fs::open_mode::WriteExclusive>,
-               fs::with_flag<::fixy::fs::flag::CloseOnExec>, fs::with_flag<::fixy::fs::flag::NoFollow>,
-               fs::with_flag<::fixy::fs::flag::DataSync>, fs::with_flag<::fixy::fs::flag::FullSync>,
-               fs::with_flag<::fixy::fs::flag::Direct>, fs::durable<::fixy::fs::sync_op::None>,
-               fs::durable<::fixy::fs::sync_op::Fdatasync>, fs::durable<::fixy::fs::sync_op::Fsync>,
-               fs::durable<::fixy::fs::sync_op::FsyncParentDir>, fs::atomic_write<::fixy::fs::atomicity::None>,
-               fs::atomic_write<::fixy::fs::atomicity::Rename>,
-               fs::atomic_write<::fixy::fs::atomicity::RenameAt2NoReplace>>;
+    Pack<fs::mode<::fixy::fs::open_mode::ReadOnly>, fs::mode<::fixy::fs::open_mode::WriteCreate>,
+         fs::mode<::fixy::fs::open_mode::WriteAppend>, fs::mode<::fixy::fs::open_mode::WriteTruncate>,
+         fs::mode<::fixy::fs::open_mode::ReadWrite>, fs::mode<::fixy::fs::open_mode::WriteExclusive>,
+         fs::with_flag<::fixy::fs::flag::CloseOnExec>, fs::with_flag<::fixy::fs::flag::NoFollow>,
+         fs::with_flag<::fixy::fs::flag::DataSync>, fs::with_flag<::fixy::fs::flag::FullSync>,
+         fs::with_flag<::fixy::fs::flag::Direct>, fs::durable<::fixy::fs::sync_op::None>,
+         fs::durable<::fixy::fs::sync_op::Fdatasync>, fs::durable<::fixy::fs::sync_op::Fsync>,
+         fs::durable<::fixy::fs::sync_op::FsyncParentDir>, fs::atomic_write<::fixy::fs::atomicity::None>,
+         fs::atomic_write<::fixy::fs::atomicity::Rename>, fs::atomic_write<::fixy::fs::atomicity::RenameAt2NoReplace>>;
 
 using mmap_atom_roster =
-    std::tuple<mmap::with_prot<::fixy::mmap::prot::ReadOnly>, mmap::with_prot<::fixy::mmap::prot::WriteCopy>,
-               mmap::with_prot<::fixy::mmap::prot::ReadWrite>, mmap::with_prot<::fixy::mmap::prot::Exec>,
-               mmap::with_share<::fixy::mmap::share::Private>, mmap::with_share<::fixy::mmap::share::Shared>,
-               mmap::with_share<::fixy::mmap::share::Anonymous>, mmap::with_share<::fixy::mmap::share::Locked>,
-               mmap::with_share<::fixy::mmap::share::Populate>, mmap::with_share<::fixy::mmap::share::HugeTLB>,
-               mmap::with_share<::fixy::mmap::share::Frozen>, mmap::trusted_jit, mmap::faults_on_truncate,
-               mmap::unchanged_file>;
+    Pack<mmap::with_prot<::fixy::mmap::prot::ReadOnly>, mmap::with_prot<::fixy::mmap::prot::WriteCopy>,
+         mmap::with_prot<::fixy::mmap::prot::ReadWrite>, mmap::with_prot<::fixy::mmap::prot::Exec>,
+         mmap::with_share<::fixy::mmap::share::Private>, mmap::with_share<::fixy::mmap::share::Shared>,
+         mmap::with_share<::fixy::mmap::share::Anonymous>, mmap::with_share<::fixy::mmap::share::Locked>,
+         mmap::with_share<::fixy::mmap::share::Populate>, mmap::with_share<::fixy::mmap::share::HugeTLB>,
+         mmap::with_share<::fixy::mmap::share::Frozen>, mmap::trusted_jit, mmap::faults_on_truncate,
+         mmap::unchanged_file>;
 
-using leak_atom_roster = std::tuple<leak::resource<leak_sample_rationale>>;
+using leak_atom_roster = Pack<leak::resource<leak_sample_rationale>>;
 
-using os_atom_roster = roster_cat_t<io_atom_roster, fs_atom_roster, mmap_atom_roster, leak_atom_roster>;
+using os_atom_roster = pack_concat_t<io_atom_roster, fs_atom_roster, mmap_atom_roster, leak_atom_roster>;
 
 // The ten namespaces that the OS tags live in.  A check that walks a
 // hand list cannot see what the list omits: a tag added to one of these

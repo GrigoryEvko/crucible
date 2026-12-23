@@ -39,7 +39,6 @@
 #include <foundation/algebra/lattices/MemoryScopeLattice.h>
 
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::scope {
@@ -105,7 +104,7 @@ struct system final : atom_of<Axis::MemoryScope> {
 
 namespace fixy::atom::detail {
 
-using scope_atom_roster = std::tuple<scope::thread, scope::warp, scope::cta, scope::cluster, scope::gpu, scope::inner,
-                                     scope::outer, scope::system>;
+using scope_atom_roster =
+    Pack<scope::thread, scope::warp, scope::cta, scope::cluster, scope::gpu, scope::inner, scope::outer, scope::system>;
 
 }  // namespace fixy::atom::detail

@@ -15,7 +15,6 @@
 #include <fixy/Axis.h>
 
 #include <cstddef>
-#include <tuple>
 #include <type_traits>
 
 namespace fixy::atom::stack {
@@ -29,6 +28,6 @@ struct alloc final : atom_of<Axis::StackUse> {};
 
 namespace fixy::atom::detail {
 
-using stack_atom_roster = std::tuple<stack::alloc<64>, stack::alloc<4096>>;
+using stack_atom_roster = Pack<stack::alloc<64>, stack::alloc<4096>>;
 
 }  // namespace fixy::atom::detail

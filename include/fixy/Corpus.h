@@ -52,14 +52,13 @@
 #include <foundation/reflect/Anchor.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
-#include <utility>
 
 namespace fixy::corpus {
 
@@ -325,14 +324,14 @@ struct internal_bg_without_declassify final : ::foundation::diag::tag_base {
 
 // ---------------------------------------------------------------------
 // The corpus, in the order the walk consults it.  A binding that
-// matches more than one entry reports the first.  Its size is the
-// tuple's size and nothing else: there is no literal to keep in step.
+// matches more than one entry reports the first.  Its size is the size of
+// the list and nothing else: there is no literal to keep in step.
 
-using Entries =
-    std::tuple<classified_io_without_declassify, classified_bg_without_declassify, staleness_secret_without_declassify,
-               ghost_runtime_observable, internal_io_without_declassify, internal_bg_without_declassify>;
+using Entries = ::foundation::reflect::Pack<classified_io_without_declassify, classified_bg_without_declassify,
+                                            staleness_secret_without_declassify, ghost_runtime_observable,
+                                            internal_io_without_declassify, internal_bg_without_declassify>;
 
-inline constexpr std::size_t corpus_size = std::tuple_size_v<Entries>;
+inline constexpr std::size_t corpus_size = ::foundation::reflect::pack_size_v<Entries>;
 
 // ---------------------------------------------------------------------
 // Every entry declared under this namespace is in the corpus.
@@ -417,7 +416,7 @@ template <class Site>
     bool found = false;
     detail::append_corpus_offenders_<Site, ^^::fixy::corpus, false>(message, found);
     if (!found) return {};
-    message.append(".  Name each entry in the Entries tuple, at the place in the order where the walk must consult "
+    message.append(".  Name each entry in the Entries list, at the place in the order where the walk must consult "
                    "it.  Declare an entry as a class: the walk cannot tell whether a specialization of a class "
                    "template is an entry, so it refuses a class template outside fixy::corpus::detail.");
     return ::foundation::core::BuildMessage{::foundation::core::mint_static_text(message)};

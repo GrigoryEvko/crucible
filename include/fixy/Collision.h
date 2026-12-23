@@ -98,13 +98,12 @@
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Instance.h>
 #include <foundation/reflect/ReflectionList.h>
+#include <foundation/reflect/TypeList.h>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <meta>
-#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -447,7 +446,7 @@ struct grades {
 // its roster covers its namespace (every_atom_in_is_rostered_), so the
 // join below is the complete picture.
 
-using all_atom_roster = ::fixy::atom::detail::roster_cat_t<
+using all_atom_roster = ::foundation::reflect::pack_concat_t<
     ::fixy::atom::detail::core_atom_roster, ::fixy::atom::detail::barrier_atom_roster,
     ::fixy::atom::detail::ctrl_atom_roster, ::fixy::atom::detail::dispatch_atom_roster,
     ::fixy::atom::detail::fp_atom_roster, ::fixy::atom::detail::global_atom_roster,
@@ -467,17 +466,21 @@ namespace detail {
 // walk expands once for each member, and each question about an axis
 // reads this table, so a question instantiates no template for each
 // member.
+template <std::size_t Count>
+struct RosterAxes final {
+    Axis axes[Count]{};
+};
+
 template <class Roster>
 [[nodiscard]] consteval auto roster_axes_() noexcept {
-    static constexpr auto members = ::fixy::atom::detail::roster_members_v<Roster>;
-    std::array<Axis, members.size()> axes{};
-    Axis* const axis = axes.data();
+    static constexpr ::foundation::reflect::ReflectionList members = ::fixy::atom::detail::roster_members_v<Roster>;
+    RosterAxes<members.size()> found{};
     std::size_t place = 0;
     template for (constexpr auto entry : members) {
         using Candidate = [:entry:];
-        axis[place++] = Candidate::axis;
+        found.axes[place++] = Candidate::axis;
     }
-    return axes;
+    return found;
 }
 
 #pragma GCC diagnostic pop
@@ -488,7 +491,7 @@ inline constexpr auto roster_axes_v = roster_axes_<Roster>();
 // The population is a template parameter, so only a call reads its table.
 template <Axis A, class Population = all_atom_roster>
 [[nodiscard]] consteval bool axis_has_an_atom_() noexcept {
-    for (const Axis axis : roster_axes_v<Population>) {
+    for (const Axis axis : roster_axes_v<Population>.axes) {
         if (axis == A) return true;
     }
     return false;
@@ -510,18 +513,18 @@ inline constexpr bool axis_has_an_atom = detail::axis_has_an_atom_<A>();
 // the headers under fixy/atoms/, and each one's rules are named in the
 // corpus of fixy/collision/Codes.h.
 //
-// It is a std::array rather than a C array so it can hold zero entries.
-// A C array of length zero is ill-formed.
-inline constexpr std::array<Axis, 0> pending_axes{};
+// The axes are the arguments of a template, so the list can hold none.  An
+// array of length zero is ill-formed.
+template <Axis... Listed>
+struct AxisList final {
+    static constexpr std::size_t count = sizeof...(Listed);
+    [[nodiscard]] static consteval bool holds(Axis axis) noexcept { return ((axis == Listed) || ...); }
+};
+using pending_axes = AxisList<>;
 
-inline constexpr std::size_t pending_axis_count = pending_axes.size();
+inline constexpr std::size_t pending_axis_count = pending_axes::count;
 
-[[nodiscard]] consteval bool axis_is_pending(Axis axis) noexcept {
-    for (const Axis listed : pending_axes) {
-        if (listed == axis) return true;
-    }
-    return false;
-}
+[[nodiscard]] consteval bool axis_is_pending(Axis axis) noexcept { return pending_axes::holds(axis); }
 
 // ---------------------------------------------------------------------
 // The gate that makes a pending rule impossible to forget.

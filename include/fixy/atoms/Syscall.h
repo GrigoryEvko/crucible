@@ -55,12 +55,9 @@
 #include <foundation/effects/Lift.h>
 #include <foundation/effects/Row.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <tuple>
 #include <type_traits>
-#include <utility>
 
 namespace fixy::atom::syscall {
 
@@ -244,7 +241,7 @@ struct SyscallFamilyRow final {
 
 // One row per call.  The check file of this header requires each
 // enumerator of SyscallId to hold exactly one row.
-inline constexpr std::array<SyscallFamilyRow, 88> syscall_family_table{{
+inline constexpr SyscallFamilyRow syscall_family_table[] = {
     {sc::SyscallId::clock_gettime, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::clock_getres, sc::SyscallFamily::VdsoOnly},
     {sc::SyscallId::getcpu_vdso, sc::SyscallFamily::VdsoOnly},
@@ -370,34 +367,46 @@ inline constexpr std::array<SyscallFamilyRow, 88> syscall_family_table{{
     // CAP_SYS_ADMIN.
     {sc::SyscallId::bpf, sc::SyscallFamily::Privilege},
     {sc::SyscallId::perf_event_open, sc::SyscallFamily::Privilege},
-}};
+};
 
-// How many rows of the table name the call.  Each atom of the roster
-// evaluates this count in each includer.  A read through a pointer is the
-// cheapest read of a constant evaluation, so the loop reads the rows
-// through one.  Complexity: linear in the table.
-[[nodiscard]] consteval std::size_t syscall_rows_naming_(sc::SyscallId id) noexcept {
-    const SyscallFamilyRow* const table_rows = syscall_family_table.data();
-    const std::size_t row_count = syscall_family_table.size();
-    std::size_t rows = 0;
-    for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].call == id) ++rows;
+inline constexpr std::size_t syscall_family_row_count = sizeof(syscall_family_table) / sizeof(SyscallFamilyRow);
+
+// The table by the ordinal of the call: how many rows name the call, and the
+// family of the first of them.
+struct SyscallsByOrdinal final {
+    std::uint8_t rows[syscall_family_row_count]{};
+    sc::SyscallFamily families[syscall_family_row_count]{};
+};
+
+// One pass over the table.  The ordinals of the calls are dense from zero, so
+// a call whose ordinal is past the count of the rows has no row.  Each atom of
+// the roster reads one element of the result in each includer, and a search of
+// the table for each atom would take 15,000 steps.  Complexity: linear in the
+// table.
+[[nodiscard]] consteval SyscallsByOrdinal order_syscalls_() noexcept {
+    SyscallsByOrdinal ordered{};
+    for (const SyscallFamilyRow& row : syscall_family_table) {
+        const std::size_t ordinal = static_cast<std::size_t>(row.call);
+        if (ordinal >= syscall_family_row_count) continue;
+        if (ordered.rows[ordinal] == 0) ordered.families[ordinal] = row.family;
+        ++ordered.rows[ordinal];
     }
-    return rows;
+    return ordered;
+}
+inline constexpr SyscallsByOrdinal syscalls_by_ordinal = order_syscalls_();
+
+// How many rows of the table name the call.  Complexity: constant.
+[[nodiscard]] consteval std::size_t syscall_rows_naming_(sc::SyscallId id) noexcept {
+    const std::size_t ordinal = static_cast<std::size_t>(id);
+    return ordinal < syscall_family_row_count ? syscalls_by_ordinal.rows[ordinal] : 0;
 }
 
-// The family of a call.  The check file of this header proves that
-// every call holds exactly one row, so the loop always returns from
-// inside.  The value
-// after it is the top of the chain, the most restrictive answer, and it
-// is there only because a function must end in a return.
+// The family of a call.  The check file of this header proves that every
+// call holds exactly one row.  A value with no row gets the top of the
+// chain, the most restrictive answer.  Complexity: constant.
 [[nodiscard]] consteval sc::SyscallFamily syscall_family_of_(sc::SyscallId id) noexcept {
-    const SyscallFamilyRow* const table_rows = syscall_family_table.data();
-    const std::size_t row_count = syscall_family_table.size();
-    for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].call == id) return table_rows[place].family;
-    }
-    return sc::SyscallFamily::Privilege;
+    if (syscall_rows_naming_(id) == 0) return sc::SyscallFamily::Privilege;
+    return syscalls_by_ordinal.families[static_cast<std::size_t>(id)];
 }
 
 // The effects that a family of calls needs from its context.
@@ -406,10 +415,15 @@ struct syscall_family_effects {
     bool needs_block = true;
 };
 
+struct SyscallEffectsRow final {
+    sc::SyscallFamily family{};
+    syscall_family_effects effects{};
+};
+
 // One row per family.  The check file of this header requires each
 // enumerator of SyscallFamily to hold exactly one row, as it does for
 // the calls.
-inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>, 10> syscall_family_effects_table{{
+inline constexpr SyscallEffectsRow syscall_family_effects_table[] = {
     {sc::SyscallFamily::NoSyscall, {.needs_io = false, .needs_block = false}},
     {sc::SyscallFamily::VdsoOnly, {.needs_io = false, .needs_block = false}},
     {sc::SyscallFamily::ReadOnlyState, {.needs_io = true, .needs_block = false}},
@@ -420,17 +434,14 @@ inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>
     {sc::SyscallFamily::NetworkIo, {.needs_io = true, .needs_block = true}},
     {sc::SyscallFamily::ProcessControl, {.needs_io = true, .needs_block = true}},
     {sc::SyscallFamily::Privilege, {.needs_io = true, .needs_block = true}},
-}};
+};
 
-// How many rows of the family table name the family.  The loop reads
-// the rows through a pointer, as the count of the calls does.
-// Complexity: linear in the table.
+// How many rows of the family table name the family.  Complexity: linear in
+// the table.
 [[nodiscard]] consteval std::size_t syscall_family_rows_naming_(sc::SyscallFamily family) noexcept {
-    const std::pair<sc::SyscallFamily, syscall_family_effects>* const table_rows = syscall_family_effects_table.data();
-    const std::size_t row_count = syscall_family_effects_table.size();
     std::size_t rows = 0;
-    for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].first == family) ++rows;
+    for (const SyscallEffectsRow& row : syscall_family_effects_table) {
+        if (row.family == family) ++rows;
     }
     return rows;
 }
@@ -439,10 +450,8 @@ inline constexpr std::array<std::pair<sc::SyscallFamily, syscall_family_effects>
 // most restrictive answer, and the check file of this header refuses
 // such a family.
 [[nodiscard]] consteval syscall_family_effects syscall_family_effects_of_(sc::SyscallFamily family) noexcept {
-    const std::pair<sc::SyscallFamily, syscall_family_effects>* const table_rows = syscall_family_effects_table.data();
-    const std::size_t row_count = syscall_family_effects_table.size();
-    for (std::size_t place = 0; place < row_count; ++place) {
-        if (table_rows[place].first == family) return table_rows[place].second;
+    for (const SyscallEffectsRow& row : syscall_family_effects_table) {
+        if (row.family == family) return row.effects;
     }
     return syscall_family_effects{};
 }
@@ -603,7 +612,7 @@ namespace fixy::atom::detail {
 // instantiation of a template.  So the check file of this header walks
 // the enumerators of SyscallId and requires each to hold exactly one atom
 // of this list.  A new call with no atom here fails the build.
-using syscall_call_atom_roster = std::tuple<
+using syscall_call_atom_roster = Pack<
     syscall::per<sc::SyscallId::clock_gettime>, syscall::per<sc::SyscallId::clock_getres>,
     syscall::per<sc::SyscallId::getcpu_vdso>, syscall::per<sc::SyscallId::gettimeofday>,
     syscall::per<sc::SyscallId::getpid>, syscall::per<sc::SyscallId::getppid>, syscall::per<sc::SyscallId::getuid>,
@@ -643,14 +652,14 @@ using syscall_call_atom_roster = std::tuple<
 // Every family, in the order of the chain.  The check file holds this
 // list to the enumerators of SyscallFamily in the same way.
 using syscall_family_atom_roster =
-    std::tuple<syscall::family<sc::SyscallFamily::NoSyscall>, syscall::family<sc::SyscallFamily::VdsoOnly>,
-               syscall::family<sc::SyscallFamily::ReadOnlyState>, syscall::family<sc::SyscallFamily::FileMetadataRead>,
-               syscall::family<sc::SyscallFamily::FileMutation>, syscall::family<sc::SyscallFamily::MemoryMapping>,
-               syscall::family<sc::SyscallFamily::ThreadSync>, syscall::family<sc::SyscallFamily::NetworkIo>,
-               syscall::family<sc::SyscallFamily::ProcessControl>, syscall::family<sc::SyscallFamily::Privilege>>;
+    Pack<syscall::family<sc::SyscallFamily::NoSyscall>, syscall::family<sc::SyscallFamily::VdsoOnly>,
+         syscall::family<sc::SyscallFamily::ReadOnlyState>, syscall::family<sc::SyscallFamily::FileMetadataRead>,
+         syscall::family<sc::SyscallFamily::FileMutation>, syscall::family<sc::SyscallFamily::MemoryMapping>,
+         syscall::family<sc::SyscallFamily::ThreadSync>, syscall::family<sc::SyscallFamily::NetworkIo>,
+         syscall::family<sc::SyscallFamily::ProcessControl>, syscall::family<sc::SyscallFamily::Privilege>>;
 
 // Every call and every family.  The two lists name each atom, so an
 // includer evaluates the constraint of each atom and no reflection.
-using syscall_atom_roster = roster_cat_t<syscall_call_atom_roster, syscall_family_atom_roster>;
+using syscall_atom_roster = pack_concat_t<syscall_call_atom_roster, syscall_family_atom_roster>;
 
 }  // namespace fixy::atom::detail

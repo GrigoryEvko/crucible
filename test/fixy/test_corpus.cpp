@@ -18,7 +18,6 @@
 
 #include <cstddef>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace {
@@ -33,11 +32,11 @@ using ::foundation::core::identifier_text;
 using ::foundation::core::starts_with;
 
 // ---------------------------------------------------------------------
-// The corpus is the tuple it says it is.  The literal sits on the right
-// so the tuple, not the count, is what the assertion reads.
+// The corpus is the list it says it is.  The literal sits on the right
+// so the list, not the count, is what the assertion reads.
 
-static_assert(std::tuple_size_v<corpus::Entries> == 6);
-static_assert(corpus::corpus_size == std::tuple_size_v<corpus::Entries>);
+static_assert(::foundation::reflect::pack_size_v<corpus::Entries> == 6);
+static_assert(corpus::corpus_size == ::foundation::reflect::pack_size_v<corpus::Entries>);
 
 // Every entry declared under fixy::corpus is in the tuple, read from the
 // vantage point of this translation unit.
