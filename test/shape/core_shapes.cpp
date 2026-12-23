@@ -41,6 +41,7 @@
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/contracts/Post.h>
+#include <foundation/core/BumpArena.h>
 #include <foundation/core/CyclicCursor.h>
 #include <foundation/core/Immortal.h>
 #include <foundation/core/Keyed.h>
@@ -1295,6 +1296,24 @@ namespace {
 [[gnu::used]] void constant_block_release(std::uint8_t& block) noexcept {
     foundation::core::detail::give_by_push_(&block, foundation::alloc::Layout::of_bytes<16, 8>(),
                                             foundation::alloc::SizeClass::constant<1>());
+}
+
+// The family of the arena of the probe, and an object of two words that a make
+// builds in it.
+struct[[= ::foundation::brand::arena_family_brand{}]] ShapeArenaFamily final {};
+struct ArenaNode final {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+};
+
+// The make of one object in an arena: the load of the block and of the offset, the
+// round up to the alignment, one compare with the end of the block and its branch to
+// the cold path, the store of the offset and the two stores of the object.  Only the
+// cold path takes storage from the heap, so the right of the place reaches no hot
+// instruction.
+[[gnu::used]] ArenaNode& arena_make(foundation::core::BumpArena<ShapeArenaFamily>& arena,
+                                    foundation::core::Alloc const& alloc, std::uint64_t word) noexcept {
+    return *arena.make<ArenaNode>(alloc, word, word);
 }
 
 // An object of 64 bytes that a mint copies into its Box.
@@ -3197,6 +3216,33 @@ struct RawFront final {
     std::uint64_t const next = (head | 1) - 8;
     *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
     bin.head = next;
+}
+
+// The raw form of an arena: the first byte of the block, the offset of the next free
+// byte and the end of the block, and the cold body that gets a new block.
+struct RawArena final {
+    unsigned char* block = nullptr;
+    std::size_t offset = 0;
+    std::size_t end = 0;
+};
+
+[[nodiscard, gnu::noipa, gnu::cold, gnu::returns_nonnull]] void* raw_arena_grow(RawArena& arena, std::size_t /*bytes*/,
+                                                                                std::size_t /*alignment*/) noexcept {
+    return &arena;
+}
+
+[[gnu::used]] ArenaNode& arena_make_raw(RawArena& arena, foundation::core::Alloc const& /*alloc*/,
+                                        std::uint64_t word) noexcept {
+    std::uint64_t const base = __builtin_bit_cast(std::uint64_t, arena.block);
+    std::uint64_t const start = ((base + arena.offset + 7) & ~std::uint64_t{7}) - base;
+    void* storage = nullptr;
+    if (start + sizeof(ArenaNode) <= arena.end) [[likely]] {
+        storage = arena.block + start;
+        arena.offset = start + sizeof(ArenaNode);
+    } else {
+        storage = raw_arena_grow(arena, sizeof(ArenaNode), alignof(ArenaNode));
+    }
+    return *::new(storage) ArenaNode{word, word};
 }
 
 // The raw round trip of an object of 64 bytes: a take, a memcpy, a load and a

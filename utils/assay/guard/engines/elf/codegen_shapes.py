@@ -1129,6 +1129,13 @@ PROBES: tuple[Probe, ...] = (
         calls=("foundation::core::detail::heap_release_",),
     ),
     Probe(
+        "arena_make",
+        "the make of an object of two words in an arena is the raw bump of an offset: the load of the block and of the "
+        "offset, the round up, one compare with the end of the block and its branch to the cold path, the store of the "
+        "offset and the two stores of the object.  The right of the place of the storage reaches only the cold path",
+        calls=("foundation::core::detail::BumpArenaCore::bump_slow_",),
+    ),
+    Probe(
         "box_round_trip",
         "a mint of a Box from a source of 64 bytes, a read and the end of the Box are the raw take, one copy into the "
         "storage, the load and the raw release.  The mint builds the object in its storage, so the frame holds no "
