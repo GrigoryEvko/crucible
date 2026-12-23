@@ -30,6 +30,10 @@
 //   mark()                the mark: one AND
 //   word()                the whole word, for a compare with a limit
 //   with_mark(mark)       the address with the mark: one OR on the address
+//   with_top_mark()       the address with the mark whose bits are all one, when
+//                         an enumerator names it: one OR on the word
+//   address_under_top_mark()
+//                         the address of a word with that mark: one subtract
 //   advanced(step)        the address step bytes up, with the same mark: one
 //                         add.  The step is a multiple of the alignment
 //   retreated(step)       the address step bytes down, with the same mark:
@@ -130,6 +134,23 @@ public:
     [[nodiscard]] constexpr MarkedAddress with_mark(Mark marked) const noexcept {
         return MarkedAddress{MarkedAddressKey{},
                              address() | std::uint64_t{static_cast<std::underlying_type_t<Mark>>(marked)}};
+    }
+    // The address with the mark whose bits are all one.  No bit of another mark
+    // can stay, so the word needs no AND before the OR.
+    [[nodiscard]] constexpr MarkedAddress with_top_mark() const noexcept
+        requires(::foundation::reflect::enum_count<Mark> == mark_mask + 1)
+    {
+        return MarkedAddress{MarkedAddressKey{}, word_ | mark_mask};
+    }
+    // The address of a word whose mark has each bit one.  A compiler adds the
+    // subtract to the offset of the access, so the access needs no AND.  The check
+    // is a fatal invariant, because the push of the static library foundation calls
+    // it, and a fatal invariant imports no contract machinery.
+    [[nodiscard]] constexpr std::uint64_t address_under_top_mark() const noexcept
+        requires(::foundation::reflect::enum_count<Mark> == mark_mask + 1)
+    {
+        CRUCIBLE_FATAL_INVARIANT((word_ & mark_mask) == mark_mask);
+        return word_ - mark_mask;
     }
     [[nodiscard]] constexpr MarkedAddress advanced(std::uint64_t step) const noexcept {
         CRUCIBLE_PRE((step & mark_mask) == 0);

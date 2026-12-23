@@ -330,10 +330,12 @@ private:
     // store of head, so the flush checks each block of the bin (the erased mark).
     // The word has no tag byte.
     [[gnu::always_inline]] void push_(SizeClass size_class, AddressWord word) noexcept {
+        // The erased mark is the top mark of a BinHead, so the store of the word
+        // needs no mask: the mark is known, and the address lies below it.
         Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const next = bin.head.retreated(sizeof(AddressWord));
-        *__builtin_bit_cast(AddressWord*, next.address()) = word;
-        bin.head = next.with_mark(detail::BinMark::erased);
+        detail::BinHead const next = bin.head.with_top_mark().retreated(sizeof(AddressWord));
+        *__builtin_bit_cast(AddressWord*, next.address_under_top_mark()) = word;
+        bin.head = next;
     }
 
     // A block of a LocalBlock back into the bin of its class (the fast paths,
@@ -426,8 +428,9 @@ namespace detail {
 // answer is no.  The functions are no templates and take no closure, because
 // almost each unit of the tree holds an owner, and a function for each type of
 // owner costs the compiler more than the code that it makes.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header, and only the storage
-// door of foundation/core/Storage.h calls it.
+// utils/rule-table.txt keeps this definition in this header.  The storage door of
+// foundation/core/Storage.h calls both halves, and the raw door of
+// src/foundation/os/Heap.cpp calls the pop, with the class of a run-time size.
 class ConstantBlockDoor final : ::foundation::NoObject<ConstantBlockDoor> {
 public:
     // True when the bin of the class holds a block.  Each bin of the sentinel is

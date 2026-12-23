@@ -146,10 +146,10 @@
 //   class of each doubling is a power of two.
 //
 //   The class of bytes comes from one formula with no branch and no table:
-//     last = bytes - 1, shift = the width in bits of (last | 64), less 3,
-//     class = 4 * shift + (last >> shift) - 15
-//   The or gives each size to 128 bytes the shift 4, because the classes to
-//   128 bytes lie 16 bytes apart.  Above 128 bytes, last >> shift is 4 to 7:
+//     last = bytes - 1, top = the index of the highest bit of (last | 64),
+//     class = 4 * top + ((4 * last) >> top) - 23
+//   The or gives each size to 128 bytes the top 6, because the classes to
+//   128 bytes lie 16 bytes apart.  Above 128 bytes, (4 * last) >> top is 4 to 7:
 //   the highest bit of last and the two bits after it, which name one of the
 //   four classes of the doubling.  The class rises with the bytes, and 2 MiB
 //   has the class 64.  So one compare of the class refuses each larger size.
@@ -731,28 +731,38 @@ namespace detail {
 
 namespace detail {
 
-// The key of the smallest class whose slot holds bytes bytes, which are above
-// zero: the number of the class less one (the size classes).  A size past
-// kLargestSlotBytes gives a number of kSizeClassCount or more, which is the
-// key of no class.  Complexity: O(1), no compare.
-[[nodiscard]] constexpr std::size_t class_key_of_bytes_(std::size_t bytes) noexcept {
-    std::size_t const last = bytes - 1;
-    auto const shift = static_cast<std::size_t>(::foundation::core::bit_width(last | (kSmallClassBytes / 2)) - 3);
-    return 4 * shift + (last >> shift) - 16;
+// The class of the bytes from 0 to the byte of the index last, or none for a last
+// byte past the largest slot (the size classes).  The key is the number of the
+// class less one, and a larger size gives a key of kSizeClassCount or more.  An
+// index past 2^62 loses its two highest bits in the product, and its top alone
+// makes the key too large.  The compare refuses each key of no class, so the mask
+// changes no key.  Complexity: O(1), one compare.
+[[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_of_last_byte_(std::size_t last) noexcept {
+    // The index of the highest bit is 63 less the count of the zeros above it, and
+    // the exclusive or gives the same number in one instruction.
+    auto const top = static_cast<std::size_t>(63 ^ ::foundation::core::countl_zero(last | (kSmallClassBytes / 2)));
+    std::size_t const key = 4 * top + ((last << 2) >> top) - 24;
+    if (key >= kSizeClassCount) return ::foundation::core::none;
+    return ::foundation::core::Option<SizeClass>::some(SizeClass::of_key(SizeClassKey::mask(key)));
+}
+
+// The index of the last byte of a request that is rounded up to a whole count of
+// its alignment, a power of two.  The low bits of that byte are all one, so an or
+// sets them, and the request needs no round.  The bytes are above zero.
+// Complexity: O(1).
+[[nodiscard]] constexpr std::size_t last_byte_of_request_(std::size_t bytes, std::size_t alignment) noexcept {
+    return (bytes - 1) | (alignment - 1);
 }
 
 }  // namespace detail
 
 // The class of a layout whose bytes are a whole count of its alignment, from
 // the bytes alone (the size classes), or none past kLargestSlotBytes.  The
-// bytes are above zero.  An allocation and its release each call it with the
-// same bytes, so the two name one class.  The compare refuses each key of no
-// class, so the mask changes no key.  Complexity: O(1), one compare.
+// bytes are above zero.  A release calls it with the bytes that the allocation
+// rounded up, so the two name one class.  Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass>
 class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
-    std::size_t const key = detail::class_key_of_bytes_(bytes.raw());
-    if (key >= kSizeClassCount) return ::foundation::core::none;
-    return ::foundation::core::Option<SizeClass>::some(SizeClass::of_key(SizeClassKey::mask(key)));
+    return detail::class_of_last_byte_(bytes.raw() - 1);
 }
 
 // The bytes of the layout, rounded up to a whole count of its alignment.  The

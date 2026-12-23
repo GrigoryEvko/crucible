@@ -2295,8 +2295,8 @@ struct RawCycle {
 // highest bit, and the key plus one or zero for no class.
 [[gnu::used]] std::uint8_t size_class_of_bytes_raw(std::size_t bytes) noexcept {
     std::size_t const last = bytes - 1;
-    std::size_t const shift = fixy::wrapping_narrow<std::size_t>(61 - __builtin_clzll(last | 64));
-    std::size_t const key = 4 * shift + (last >> shift) - 16;
+    std::size_t const top = fixy::wrapping_narrow<std::size_t>(63 ^ __builtin_clzll(last | 64));
+    std::size_t const key = 4 * top + ((last << 2) >> top) - 24;
     if (key >= 64) return 0;
     return fixy::wrapping_narrow<std::uint8_t>(key + 1);
 }
@@ -3087,9 +3087,10 @@ struct RawHeapState final {
         raw_flush(heap, 1, block);
         return;
     }
-    std::uint64_t const next = head - 8;
-    *__builtin_bit_cast(std::uint64_t*, next & ~std::uint64_t{1}) = block;
-    bin.head = next | 1;
+    // The mark is set, so the address of the word lies one below the head.
+    std::uint64_t const next = (head | 1) - 8;
+    *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
+    bin.head = next;
 }
 
 // The raw form of the front of a heap: the word of the chunk map, the own entry,
@@ -3141,9 +3142,10 @@ struct RawFront final {
         end_block(__builtin_bit_cast(void*, block), 16, 8);
         return;
     }
-    std::uint64_t const next = head - 8;
-    *__builtin_bit_cast(std::uint64_t*, next & ~std::uint64_t{1}) = block;
-    bin.head = next | 1;
+    // The mark is set, so the address of the word lies one below the head.
+    std::uint64_t const next = (head | 1) - 8;
+    *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
+    bin.head = next;
 }
 
 // The raw round trip of an object of 64 bytes: a take, a memcpy, a load and a

@@ -58,6 +58,24 @@ static_assert(splits_its_word());
 }
 static_assert(steps_keep_the_mark());
 
+// The top mark of a word is the mark of its last enumerator, from each mark
+// before it, and its address reads back without a mask.  The three marks of Wide
+// name no value for the bits 11, so Wide has no top mark.
+[[nodiscard]] consteval bool takes_the_top_mark() {
+    Head const head = mint_marked_address<HeadTag, Erased>(std::uint64_t{0x1000}).expect("an even address");
+    Head const marked = head.with_mark(Erased::erased);
+    Head const down = head.with_top_mark().retreated(8);
+    return head.with_top_mark() == marked && marked.with_top_mark() == marked
+        && marked.address_under_top_mark() == marked.address() && down.address_under_top_mark() == 0xFF8
+        && down.mark() == Erased::erased;
+}
+static_assert(takes_the_top_mark());
+template <class Word>
+concept HasTopMark = requires(Word const& word) { word.with_top_mark(); };
+template <class Word>
+concept ReadsUnderTopMark = requires(Word const& word) { word.address_under_top_mark(); };
+static_assert(HasTopMark<Head> && ReadsUnderTopMark<Head> && !HasTopMark<Wide> && !ReadsUnderTopMark<Wide>);
+
 // Two domains are two types, and no word converts to a marked address.
 static_assert(!std::is_same_v<Head, MarkedAddress<OtherTag, Erased>>);
 static_assert(!std::is_convertible_v<std::uint64_t, Head>);

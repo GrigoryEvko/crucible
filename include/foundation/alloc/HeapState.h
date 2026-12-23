@@ -638,33 +638,58 @@ private:
     // word first, as release does, so the window test, the bins and the
     // envelopes read the address alone.  The sentinel front has a window of zero
     // bytes, so a front that passes the window test has a state behind it.
-    // Complexity: O(1); the window test, the owner test, then the release or the
-    // store of one word.
+    // The window test and the owner test send a block of another heap straight to
+    // its owner, and they refuse an address of no heap.  In the row alloc-test of
+    // bench_alloc_scaling they cost 2 of the 26 cycles of a take and a release of
+    // a run-time size: a probe with no test needs 23.8 cycles, and jemalloc, whose
+    // sized release makes no such test, needs 24.2.  Only a type that proves that
+    // a block never leaves its thread can go without them, as the LocalBlock of
+    // foundation/heap/HeapScope.h does.
+    // Complexity: O(1); the window test, the owner test, then the push into the
+    // bin or the store of one word.
     [[gnu::always_inline]] static void release_any(HeapFront& front, SizeClass size_class, AddressWord block) noexcept {
+        if (!try_release_any(front, size_class, block)) [[unlikely]] {
+            release_any_cold_(front, size_class, block);
+        }
+    }
+
+    // The ambient free of a word that needs no cold step: a push into a bin with
+    // room, or a store into an open envelope with room.  It gives false for each
+    // other word and changes nothing then, and the caller takes release_any, or
+    // its own cold path, for the same word.  So a door can leave its hot path with
+    // the words that it got.
+    [[nodiscard, gnu::always_inline]] static bool try_release_any(HeapFront& front, SizeClass size_class,
+                                                                  AddressWord block) noexcept {
         AddressWord const word = strip_tag(block);
         if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(front.window_base_) >= front.window_bytes_)
             [[unlikely]] {
-            front.post_and_open_(size_class, word);
-            return;
+            return false;
         }
         ChunkOwner const owner = front.chunk_map_.owner_of(word);
         if (owner == front.self_) [[likely]] {
-            front.release(size_class, word);
-            return;
+            if (!front.has_room_(size_class)) [[unlikely]] {
+                return false;
+            }
+            front.push_(size_class, word);
+            return true;
         }
         OutboxSlot& slot = behind(front).outbox_[outbox_slot_of(owner, size_class)];
         if (slot.key != envelope_key_of(owner, size_class)) [[unlikely]] {
-            front.post_and_open_(size_class, word);
-            return;
+            return false;
         }
         std::uint64_t const cursor = slot.cursor;
         if (cursor == slot.end) [[unlikely]] {
-            front.post_and_open_(size_class, word);
-            return;
+            return false;
         }
         *__builtin_bit_cast(AddressWord*, cursor) = word;
         slot.cursor = cursor + sizeof(AddressWord);
+        return true;
     }
+
+    // The cold step of the ambient free (Remote.cpp): the flush of a full bin for a
+    // block of the heap of the front, and the cold post for each other word.
+    [[gnu::cold, gnu::noinline]] static void release_any_cold_(HeapFront& front, SizeClass size_class,
+                                                               AddressWord block) noexcept;
 
 public:
     // True when the front starts the state, and the partial slab heaps after it

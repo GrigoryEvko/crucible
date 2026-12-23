@@ -31,6 +31,10 @@ static_assert(std::is_trivially_destructible_v<HeapFront> && std::is_standard_la
 // The cell of a thread is one word (the cell).
 static_assert(sizeof(tls_heap_) == 8);
 
+// The erased mark is the top mark of the head of a bin, so the push of an erased
+// release sets it with no mask.
+static_assert(detail::BinHead{}.with_top_mark().mark() == detail::BinMark::erased);
+
 // The count of the ticks is one word of 64 bits, which no process passes.
 static_assert(sizeof(HeapTick) == 8);
 

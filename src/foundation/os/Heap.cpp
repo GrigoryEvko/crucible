@@ -105,6 +105,28 @@ using Refusal = ::foundation::alloc::TakeRefusal;
     return ByteCount{(bytes + (alignment - 1)) & ~(alignment - 1)};
 }
 
+// The block of a request from the bin of its class, or none when the bin is empty
+// or the request has no class.  It is the whole hot path of the two plain takes,
+// and it writes nothing when it gives none.  So a take leaves it for its cold path
+// with the two words of the request as they came, and it needs no frame, no spill
+// and no test of a null pointer.
+[[nodiscard, gnu::always_inline]] inline Option<::foundation::alloc::AddressWord>
+pop_ready_block_(std::size_t bytes, std::size_t alignment) noexcept {
+    using Door = ::foundation::alloc::detail::ConstantBlockDoor;
+    Option<::foundation::alloc::SizeClass> const size_class = ::foundation::alloc::detail::class_of_last_byte_(
+        ::foundation::alloc::detail::last_byte_of_request_(bytes, alignment));
+    if (size_class.is_none()) [[unlikely]] {
+        return none;
+    }
+    ::foundation::alloc::SizeClass const found =
+        Option<::foundation::alloc::SizeClass>{size_class}.expect("the test above found a class");
+    ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
+    if (!Door::holds_block(front, found)) [[unlikely]] {
+        return none;
+    }
+    return Option<::foundation::alloc::AddressWord>::some(Door::pop(front, found));
+}
+
 // The storage of bytes at the alignment from the allocator of the base, or
 // null when it refuses.  The alignment of a Layout is at most 2 MiB, where
 // each block of more than 2 MiB starts, so the door tests no alignment.  Each
@@ -153,10 +175,21 @@ using Refusal = ::foundation::alloc::TakeRefusal;
     return storage;
 }
 
-// The storage of the rounded bytes back to the allocator of the base.
-[[gnu::always_inline]] inline void give_storage_(void* storage, ByteCount bytes) noexcept {
+// The cold path of a release: a full bin, a block of another heap whose envelope
+// is full or not open, a span, and an address that the allocator refuses.  It
+// starts the release again from its two words.
+[[gnu::cold, gnu::noinline]] void give_storage_cold_(void* storage, ByteCount bytes) noexcept {
     ::foundation::alloc::detail::AmbientBlockDoor::release(
         __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes);
+}
+
+// The storage of the rounded bytes back to the allocator of the base.  The hot
+// path changes nothing when it gives false, so the cold path gets the same words.
+[[gnu::always_inline]] inline void give_storage_(void* storage, ByteCount bytes) noexcept {
+    if (!::foundation::alloc::detail::AmbientBlockDoor::try_release(
+            __builtin_bit_cast(::foundation::alloc::AddressWord, storage), bytes)) [[unlikely]] {
+        give_storage_cold_(storage, bytes);
+    }
 }
 
 #else
@@ -279,6 +312,35 @@ storage_or_end_(Result<void*, Refusal> second, std::size_t bytes, std::size_t al
 // result.  Only a refusal asks a second time, for the reason.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsuggest-attribute=returns_nonnull"
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+namespace {
+
+// The cold path of the plain take: the refill of a bin, a span, the claim of a
+// heap, and the end of the process at a refusal.  It starts the take again from
+// its two words.
+[[nodiscard, gnu::cold, gnu::noinline, gnu::returns_nonnull]] void* take_cold_(std::size_t bytes,
+                                                                               std::size_t alignment) noexcept {
+    void* const storage = take_or_null_(bytes, alignment);
+    if (storage == nullptr) [[unlikely]] {
+        return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
+    }
+    return storage;
+}
+
+// The same path for the take that can fail, with a null pointer for a refusal.
+[[nodiscard, gnu::cold, gnu::noinline]] void* try_take_cold_(std::size_t bytes, std::size_t alignment) noexcept {
+    return take_or_null_(bytes, alignment);
+}
+
+}  // namespace
+
+void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
+        return __builtin_bit_cast(void*, ready);
+    }
+    return take_cold_(bytes, alignment);
+}
+#else
 void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
@@ -286,6 +348,7 @@ void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
     }
     return storage;
 }
+#endif
 
 void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
     void* const storage = take_zeroed_or_null_(bytes, alignment);
@@ -299,7 +362,14 @@ void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept
 // The bodies of the two doors that can fail: the same picks.  A refusal gives
 // a null pointer to the door of Heap.h, which then asks again for the reason.
 void* heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+#if CRUCIBLE_TAKES_FROM_THE_BASE_
+    for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
+        return __builtin_bit_cast(void*, ready);
+    }
+    return try_take_cold_(bytes, alignment);
+#else
     return take_or_null_(bytes, alignment);
+#endif
 }
 
 void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {

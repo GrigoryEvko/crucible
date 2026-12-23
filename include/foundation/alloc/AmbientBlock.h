@@ -10,6 +10,8 @@
 //   detail::AmbientBlockDoor::take_or_refusal(bytes)
 //                     the address of a block that holds the bytes, or the
 //                     TakeRefusal
+//   detail::AmbientBlockDoor::try_release(first, bytes)
+//                     true when the block went back with no cold step
 //   detail::AmbientBlockDoor::release(first, bytes)
 //                     the block back to its heap or to its span source
 //
@@ -99,6 +101,21 @@ public:
         ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
         if (size_class.is_none()) return take_block_span_(bytes);
         return take_slot_(::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
+    }
+
+    // The release of a slot that needs no cold step (try_release_any of
+    // foundation/alloc/HeapState.h).  It gives false for each other block and
+    // changes nothing then, and the caller calls release for the same block.
+    // Complexity: O(1).
+    [[nodiscard, gnu::always_inline]] static bool try_release(AddressWord first,
+                                                              ::foundation::core::ByteCount bytes) noexcept {
+        ::foundation::core::Option<SizeClass> const size_class = class_of_rounded_bytes(bytes);
+        if (size_class.is_none()) [[unlikely]] {
+            return false;
+        }
+        return HeapState::try_release_any(
+            current_front(), ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"),
+            first);
     }
 
     // The block at first back to its heap or to its span source (the release).

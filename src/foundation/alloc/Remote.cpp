@@ -227,6 +227,18 @@ struct RemoteDoor {
 
 }  // namespace detail
 
+void HeapState::release_any_cold_(HeapFront& front, SizeClass size_class, AddressWord block) noexcept {
+    AddressWord const word = strip_tag(block);
+    // An address outside the window reads no entry of the map.
+    if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(front.window_base_) < front.window_bytes_) {
+        if (front.chunk_map_.owner_of(word) == front.self_) {
+            front.release(size_class, word);
+            return;
+        }
+    }
+    front.post_and_open_(size_class, word);
+}
+
 void HeapFront::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
     if (is_sentinel(*this)) {
         HeapState::release_any(detail::claim_calling_heap_().front_, size_class, block);
