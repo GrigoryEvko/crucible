@@ -263,7 +263,9 @@ private:
     QuestionLines questions_{};
     AnswerLines answers_{};
 
-    // The position of the side that hears the messages of Heard.
+public:
+    // The position of the side that hears the messages of Heard.  A caller holds one, and only
+    // the wire makes one.
     template <class Heard, class Role>
     class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] Position final {
         using Guess = detail::ArrivalGuess<Heard::has_looks ? Heard::look_count : 1>;
@@ -290,7 +292,6 @@ private:
         ~Position() = default;
     };
 
-public:
     using AskerPosition = Position<AnswerLines, TurnAskerRole>;
     using AnswererPosition = Position<QuestionLines, TurnAnswererRole>;
 

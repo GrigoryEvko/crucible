@@ -998,6 +998,9 @@ witness <foundation/core/Saturated.h> no-match | foundation::core::Saturated<uns
 # class builds the key of its private constructor.
 witness <foundation/core/PowerOfTwo.h> no-match | foundation::core::PowerOfTwo<forge::brand, unsigned int> | foundation::core::PowerOfTwo<forge::brand, unsigned int>{forge::rvalue<unsigned int>(), forge::rvalue<unsigned int>()}
 witness <foundation/core/PowerOfTwo.h> private | foundation::core::PowerOfTwoKey | foundation::core::PowerOfTwoKey{}
+# The turn of a message of a dialog comes only from the turn before it, so no
+# caller names a turn that the lines do not hold yet.
+witness <foundation/core/TurnLines.h> private | foundation::core::TurnCount | foundation::core::TurnCount{std::uint64_t{1}}
 # A marked address comes only from mint_marked_address, which tests the
 # mark bits of the address, so no caller states a mark that no enumerator
 # names.  Only the class builds the key of its private constructor.
@@ -1326,6 +1329,10 @@ witness <fixy/concurrent/SequenceCells.h> private | fixy::concurrent::SequenceCe
 # an item a second time.
 witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition{std::uint64_t{0}, std::uint64_t{0}}
 witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition{std::uint64_t{0}, std::uint64_t{0}}
+# The position of a side of a wire of turns: only the wire makes one, for the
+# holder of the proof of the side.  A forged position would be a second one of
+# its side, and it would send over a message that the other side still reads.
+witness <fixy/concurrent/TurnWire.h> private | fixy::concurrent::TurnWire<int, int, fixy::row_discipline::turn_wire>::Position<foundation::core::TurnLines<int, foundation::core::TurnHalf::second>, fixy::concurrent::TurnAskerRole> | fixy::concurrent::TurnWire<int, int, fixy::row_discipline::turn_wire>::Position<foundation::core::TurnLines<int, foundation::core::TurnHalf::second>, fixy::concurrent::TurnAskerRole>{}
 # The producer of a lane of a ring of lanes: only the open of the lane makes
 # one, from the proof of the lane.  A forged one would be a second producer of
 # the lane, and the two would write the same cells.
