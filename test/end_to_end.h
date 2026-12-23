@@ -7,6 +7,7 @@
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/CrucibleContext.h>
+#include <crucible/ForegroundCtx.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
 #include <foundation/effects/Effect.h>

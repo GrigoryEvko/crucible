@@ -12,7 +12,7 @@
 
 #include <crucible/MetaLog.h>
 #include <crucible/TraceRing.h>
-#include <crucible/Vigil.h>
+#include <crucible/ValidatedOp.h>
 #include <fixy/Core.h>
 
 #include <fixy/Ctx.h>
