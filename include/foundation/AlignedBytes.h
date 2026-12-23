@@ -112,10 +112,10 @@
 // brand, so it proves no difference from a window.  The windows of one call do
 // not overlap, so two ViewMuts of one call never share a byte either.
 //
-// The header also holds the arithmetic of an aligned allocation, which the
-// block and SwissTableBuffer share, and the size of one huge page.  The
-// alignment of a huge page is necessary for the kernel to back a region with
-// huge pages, and not sufficient: nothing here advises the kernel.
+// The header also holds the fatal exit of a size that no layout holds, which a
+// SwissTableBuffer shares, and the size of one huge page.  The alignment of a huge
+// page is necessary for the kernel to back a region with huge pages, and not
+// sufficient: nothing here advises the kernel.
 
 #include <foundation/Linear.h>
 #include <foundation/NoObject.h>
@@ -144,14 +144,14 @@ namespace foundation {
 
 namespace detail {
 
-// The fatal exit of a size that wraps.  The text names the entry of the
+// The fatal exit of a size that wraps or that no layout holds.  The text names the entry of the
 // diagnostic catalog (foundation/diag/Catalog.h) that gives the causes and
 // the remediation.  The allocation door of foundation/core/Heap.h has the
 // fatal exit of an exhausted memory.
 [[noreturn]] CRUCIBLE_COLD inline void allocation_size_overflow_abort_(std::size_t prefix_bytes, std::size_t count,
                                                                        std::size_t element_bytes,
                                                                        std::size_t alignment) noexcept {
-    ::foundation::core::fatal("{} prefix bytes and {} elements of {} bytes, rounded to {}, do not fit in size_t.  The "
+    ::foundation::core::fatal("{} prefix bytes and {} elements of {} bytes, rounded to {}, fit in no layout.  The "
                               "catalog entry foundation::diag::AllocationSizeOverflow gives the remediation",
                               prefix_bytes, count, element_bytes, alignment);
 }
@@ -163,26 +163,6 @@ namespace detail {
     ::foundation::core::fatal("the writer of an UnwrittenBytes left {} of {} bytes with no write, and gave {} bytes "
                               "past the last one",
                               unwritten, bytes, refused);
-}
-
-// The bytes of one allocation: a prefix, then `count` elements of
-// `element_bytes` each, rounded up to the alignment.  Each step wraps on a
-// count that no real allocation has, and a wrap would hand back a block
-// smaller than asked for, so a wrap aborts.  The checks are plain code and
-// not contract clauses, so they hold under every contract evaluation
-// semantic.  SwissTableBuffer computes its size here.  Complexity: O(1).
-template <std::size_t Alignment>
-    requires(core::has_single_bit(Alignment))
-[[nodiscard]] constexpr std::size_t aligned_allocation_bytes(std::size_t prefix_bytes, std::size_t count,
-                                                             std::size_t element_bytes) noexcept {
-    std::size_t element_total = 0;
-    std::size_t total = 0;
-    const bool wraps = __builtin_mul_overflow(count, element_bytes, &element_total)
-                    || __builtin_add_overflow(prefix_bytes, element_total, &total);
-    core::Option<std::size_t> rounded = core::align_up(total, Alignment);
-    if (wraps || rounded.is_none()) [[unlikely]]
-        allocation_size_overflow_abort_(prefix_bytes, count, element_bytes, Alignment);
-    return std::move(rounded).value_or(0);
 }
 
 // The door of the two mints, and the key of the constructors of an

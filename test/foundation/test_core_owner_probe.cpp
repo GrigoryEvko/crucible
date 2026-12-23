@@ -976,7 +976,7 @@ struct SwissTableBufferProbe {
     using Owner = SwissTableBuffer<int>;
 
     static void self_move() {
-        Owner held = Owner::allocate(16);
+        Owner held = Owner::allocate(kAlloc, 16);
         move_into(held, held);
         CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[swiss-table-buffer-self-move]: a move of an object into itself through two names keeps the object")
         CRUCIBLE_FATAL_INVARIANT(held.capacity() == 16);
@@ -988,13 +988,13 @@ struct SwissTableBufferProbe {
     // Moved-from: a new value in the source is a second allocation, and the
     // ASan run finds a second release if the source kept the first one.
     static void moved_from() {
-        Owner target = Owner::allocate(16);
-        Owner source = Owner::allocate(32);
+        Owner target = Owner::allocate(kAlloc, 16);
+        Owner source = Owner::allocate(kAlloc, 32);
         target = static_cast<Owner&&>(source);
-        source = Owner::allocate(16);
+        source = Owner::allocate(kAlloc, 16);
         CRUCIBLE_FATAL_INVARIANT(target.capacity() == 32);
         Owner taken{static_cast<Owner&&>(target)};
-        target = Owner::allocate(16);
+        target = Owner::allocate(kAlloc, 16);
         CRUCIBLE_FATAL_INVARIANT(taken.capacity() == 32);
     }
 
@@ -1002,7 +1002,7 @@ struct SwissTableBufferProbe {
 
     // Empty: a moved-from SwissTableBuffer has no slot and no storage.
     static void empty() {
-        Owner source = Owner::allocate(16);
+        Owner source = Owner::allocate(kAlloc, 16);
         Owner const target{static_cast<Owner&&>(through(source))};
         CRUCIBLE_FATAL_INVARIANT(target.capacity() == 16);
         CRUCIBLE_FATAL_INVARIANT(through(source).capacity() == 0 && through(source).empty());

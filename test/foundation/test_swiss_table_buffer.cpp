@@ -20,6 +20,8 @@
 
 namespace {
 
+constexpr ::foundation::core::Alloc kAlloc = ::foundation::effects::testing::test().alloc;
+
 using PtrBuffer = ::foundation::SwissTableBuffer<const int*>;
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[layout-reads-address]: the layout test reads the address of the first element of each array of a buffer")
@@ -38,10 +40,17 @@ struct HugeSlot {
 };
 using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
 
+// A slot of 1 MiB.  At the largest capacity the slots take 2^50 bytes, a count that
+// fits in size_t and that is past the largest layout.
+struct LargeSlot {
+    ::fixy::FixedArray<unsigned char, std::size_t{1} << 20> bytes;
+};
+using LargeBuffer = ::foundation::SwissTableBuffer<LargeSlot>;
+
 // The allocation is one block of 64-byte alignment: the control bytes
 // first, the slots after them, the total rounded to 64.
 [[nodiscard]] int layout_is_one_block() {
-    PtrBuffer buffer = PtrBuffer::allocate(16);
+    PtrBuffer buffer = PtrBuffer::allocate(kAlloc, 16);
     if (!buffer || buffer.empty() || buffer.capacity() != 16) return 1;
     if (buffer.ctrl().size() != 16 || buffer.slots().size() != 16) return 5;
     const std::uintptr_t ctrl_address = address_of_first(buffer.ctrl());
@@ -56,7 +65,7 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
 // Every slot and every control byte is writable and reads back.
 [[nodiscard]] int slots_hold_values() {
     static const ::fixy::FixedArray<int, 16> anchors{};
-    PtrBuffer buffer = PtrBuffer::allocate(16);
+    PtrBuffer buffer = PtrBuffer::allocate(kAlloc, 16);
     if (buffer.capacity() != 16) return 3;
     const auto ctrl = buffer.ctrl().window<16>(0).expect("a buffer of capacity 16 holds 16 control bytes");
     const auto slots = buffer.slots().window<16>(0).expect("a buffer of capacity 16 holds 16 slots");
@@ -78,7 +87,7 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
 [[nodiscard]] int new_buffer_reads_zero() {
     static const ::fixy::FixedArray<int, 1> anchor{};
     {
-        PtrBuffer first = PtrBuffer::allocate(64);
+        PtrBuffer first = PtrBuffer::allocate(kAlloc, 64);
         const auto ctrl = first.ctrl().window<64>(0).expect("a buffer of capacity 64 holds 64 control bytes");
         const auto slots = first.slots().window<64>(0).expect("a buffer of capacity 64 holds 64 slots");
         for (const ::fixy::Index<64> i : ::fixy::IndexRange<64>{}) {
@@ -86,7 +95,7 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
             slots.at(i) = &anchor.at(::fixy::index<0>());
         }
     }
-    PtrBuffer second = PtrBuffer::allocate(64);
+    PtrBuffer second = PtrBuffer::allocate(kAlloc, 64);
     const auto ctrl = second.ctrl().window<64>(0).expect("a buffer of capacity 64 holds 64 control bytes");
     const auto slots = second.slots().window<64>(0).expect("a buffer of capacity 64 holds 64 slots");
     for (const ::fixy::Index<64> i : ::fixy::IndexRange<64>{}) {
@@ -99,13 +108,13 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
 // A move leaves the source empty, and a move assignment frees the old
 // allocation of its target before it takes the new one.
 [[nodiscard]] int move_hands_the_block_on() {
-    PtrBuffer first = PtrBuffer::allocate(32);
+    PtrBuffer first = PtrBuffer::allocate(kAlloc, 32);
     const std::uintptr_t ctrl_address = address_of_first(first.ctrl());
     PtrBuffer second{std::move(first)};
     if (first || !first.empty() || first.ctrl().size() != 0 || first.slots().size() != 0) return 1;
     if (first.alloc_bytes() != 0 || address_of_first(second.ctrl()) != ctrl_address || second.capacity() != 32)
         return 2;
-    PtrBuffer third = PtrBuffer::allocate(64);
+    PtrBuffer third = PtrBuffer::allocate(kAlloc, 64);
     third = std::move(second);
     if (second || address_of_first(third.ctrl()) != ctrl_address || third.capacity() != 32) return 3;
     third.reset();
@@ -115,7 +124,7 @@ using HugeBuffer = ::foundation::SwissTableBuffer<HugeSlot>;
 
 // Capacity zero is the empty table and allocates nothing.
 [[nodiscard]] int zero_capacity_is_empty() {
-    PtrBuffer buffer = PtrBuffer::allocate(0);
+    PtrBuffer buffer = PtrBuffer::allocate(kAlloc, 0);
     if (buffer || !buffer.empty() || buffer.ctrl().size() != 0 || buffer.alloc_bytes() != 0) return 1;
     return 0;
 }
@@ -136,23 +145,29 @@ int main() {
     // refused allocation runs in a child through expect_dies of the Check
     // family, and the capacity of 1024 is the control in the test process.
     ::fixy::check::expect_dies(
-        test, [] noexcept { (void)PtrBuffer::allocate(8); },
+        test, [] noexcept { (void)PtrBuffer::allocate(kAlloc, 8); },
         ::foundation::core::TextView{"foundation: fatal invariant failed: is_swiss_table_capacity(capacity)"});
     ::fixy::check::expect_dies(
-        test, [] noexcept { (void)PtrBuffer::allocate(48); },
+        test, [] noexcept { (void)PtrBuffer::allocate(kAlloc, 48); },
         ::foundation::core::TextView{"foundation: fatal invariant failed: is_swiss_table_capacity(capacity)"});
-    if (PtrBuffer::allocate(1024).capacity() != 1024) return 52;
+    if (PtrBuffer::allocate(kAlloc, 1024).capacity() != 1024) return 52;
     ::fixy::check::expect_dies(
-        test, [] noexcept { (void)PtrBuffer::allocate(::foundation::swiss_table_max_capacity * 2); },
+        test, [] noexcept { (void)PtrBuffer::allocate(kAlloc, ::foundation::swiss_table_max_capacity * 2); },
         ::foundation::core::TextView{"foundation: fatal invariant failed: is_swiss_table_capacity(capacity)"});
 
-    // The slot bytes fit, and the control bytes added to them wrap the size
-    // to zero.  The size check aborts before the heap sees the request.
+    // The slot bytes fit in size_t, and the control bytes added to them wrap the size
+    // to zero.  The bytes of the second table fit in size_t and in no layout.  The size
+    // check aborts before the heap sees each request.
     ::fixy::check::expect_dies(
-        test, [] noexcept { (void)HugeBuffer::allocate(::foundation::swiss_table_max_capacity); },
+        test, [] noexcept { (void)HugeBuffer::allocate(kAlloc, ::foundation::swiss_table_max_capacity); },
         ::foundation::core::TextView{
             "foundation: fatal: 1073741824 prefix bytes and 1073741824 elements of 17179869183 bytes, rounded "
-            "to 64, do not fit in size_t"});
+            "to 64, fit in no layout"});
+    ::fixy::check::expect_dies(
+        test, [] noexcept { (void)LargeBuffer::allocate(kAlloc, ::foundation::swiss_table_max_capacity); },
+        ::foundation::core::TextView{
+            "foundation: fatal: 1073741824 prefix bytes and 1073741824 elements of 1048576 bytes, rounded "
+            "to 64, fit in no layout"});
 
     return 0;
 }

@@ -2719,17 +2719,22 @@ foundation_test(test_swiss_table_buffer_ignore test_swiss_table_buffer.cpp)
 crucible_contract_ignore_target(test_swiss_table_buffer_ignore)
 
 foundation_neg_compile_test(neg_swiss_table_buffer_proof_slot
-  "template constraint failure for .template<class SlotPtr>  requires  SwissTableSlot<SlotPtr> class foundation::SwissTableBuffer."
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
   "required for the satisfaction of .ImplicitLifetimeThroughout<SlotPtr>. .with SlotPtr = <unnamed>::HoldsToken\\]")
 foundation_neg_compile_test(neg_swiss_table_buffer_overaligned_slot
-  "template constraint failure for .template<class SlotPtr>  requires  SwissTableSlot<SlotPtr> class foundation::SwissTableBuffer."
+  "template constraint failure for .template<class SlotPtr, class Place>  requires .SwissTableSlot<SlotPtr>. && .StoragePlace<Place>. class foundation::SwissTableBuffer."
   "the expression .alignof \\(SlotPtr\\) <= foundation::swiss_table_group_width \\[with SlotPtr = <unnamed>::WideSlot\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_swiss_table_buffer_copied
-  "use of deleted function .foundation::SwissTableBuffer<SlotPtr>::SwissTableBuffer\\(const foundation::SwissTableBuffer<SlotPtr>&\\) \\[with SlotPtr = const int\\*\\]."
+  "use of deleted function .foundation::SwissTableBuffer<SlotPtr, Place>::SwissTableBuffer\\(const foundation::SwissTableBuffer<SlotPtr, Place>&\\) \\[with SlotPtr = const int\\*; Place = foundation::core::Alloc\\]."
   "SwissTableBuffer is move-only")
 foundation_neg_compile_test(neg_swiss_table_buffer_view_of_temporary
-  "use of deleted function .void foundation::SwissTableBuffer<SlotPtr>::slots\\(\\) && \\[with SlotPtr = const int\\*\\]."
+  "use of deleted function .void foundation::SwissTableBuffer<SlotPtr, Place>::slots\\(\\) && \\[with SlotPtr = const int\\*; Place = foundation::core::Alloc\\]."
   "a view of a temporary SwissTableBuffer points into storage that the full expression frees")
+# A table takes its storage with the token of its place, so a call with the
+# capacity alone finds no function.
+foundation_neg_compile_test(neg_swiss_table_buffer_without_token
+  "no matching function for call to .foundation::SwissTableBuffer<const int\\*>::allocate\\(int\\)."
+  "candidate expects 2 arguments, 1 provided")
 
 # A block of bytes at an alignment of the run: the mint takes the
 # allocation capability and no other tag, and a View of a block that a

@@ -16,15 +16,17 @@
 #include <foundation/Lifetime.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Array.h>
-#include <foundation/core/Heap.h>
+#include <foundation/core/Choice.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Storage.h>
 
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace foundation {
 
@@ -55,14 +57,18 @@ namespace core::detail::owner {
 // The fields of a SwissTableBuffer: the allocation, the control bytes and the
 // slots in it, the capacity and the bytes, or nulls and zeros when it holds
 // no allocation.
-template <typename SlotPtr>
+template <typename SlotPtr, StoragePlace Place>
 struct SwissTableBufferState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
 
     // The alignment of the allocation: one cache line for the first group of
     // control bytes.
     static constexpr std::size_t alignment = 64;
+
+    // The storage of a table: the control bytes from the start, then the slots.  The
+    // take of an allocation and the give at the end of a buffer read these facts (the
+    // facts of foundation/core/Storage.h).
+    using facts = SharedRuns<Place, alignment, std::int8_t, SlotPtr>;
 
     void* backing = nullptr;
     std::int8_t* ctrl = nullptr;
@@ -74,27 +80,28 @@ struct SwissTableBufferState {
         return SwissTableBufferState{};
     }
 
-    // The layout of an allocation of bytes bytes, which are above zero.
-    [[nodiscard]] static constexpr ::foundation::alloc::Layout layout_of(std::size_t bytes) noexcept {
-        return ::foundation::alloc::mint_layout(ByteCount{bytes}, ::foundation::alloc::Alignment{alignment})
-            .expect("the allocation of a SwissTableBuffer of at least one group is a layout");
+    // The block of a SwissTableBuffer (the blocks of an owner of
+    // foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(SwissTableBufferState const& state) noexcept {
+        return HeldBlock<facts>{state.ctrl, ElementCount{state.capacity}, {state.slots}};
     }
-
-    static constexpr void release(SwissTableBufferState const& state) noexcept {
-        if (state.backing != nullptr) {
-            heap_release_(state.backing, layout_of(state.alloc_bytes));
-        }
+    [[nodiscard]] static constexpr SwissTableBufferState with_block(SwissTableBufferState const& /*state*/,
+                                                                    HeldBlock<facts> block) noexcept {
+        return SwissTableBufferState{block.first, block.first, block.others.at(index<0>()), block.count.raw(),
+                                     facts::bytes_of(block.count).raw()};
     }
 };
 
 }  // namespace core::detail::owner
 
 // The core of foundation/core/Owner.h gives the moves and the end of a
-// buffer.
-template <SwissTableSlot SlotPtr>
+// buffer.  Place is the type of the token of the allocation (the place of
+// foundation/core/Storage.h).
+template <SwissTableSlot SlotPtr, core::StoragePlace Place = core::Alloc>
 class [[nodiscard]] SwissTableBuffer final
-    : public core::OwnerCore<core::detail::owner::SwissTableBufferState<SlotPtr>, SwissTableBuffer<SlotPtr>> {
-    using State = core::detail::owner::SwissTableBufferState<SlotPtr>;
+    : public core::OwnerCore<core::detail::owner::SwissTableBufferState<SlotPtr, Place>,
+                             SwissTableBuffer<SlotPtr, Place>> {
+    using State = core::detail::owner::SwissTableBufferState<SlotPtr, Place>;
     using Core = core::OwnerCore<State, SwissTableBuffer>;
 
 public:
@@ -106,33 +113,35 @@ public:
 
     constexpr SwissTableBuffer() noexcept = default;
 
-    // A capacity off the shape misaligns the slots or passes the bound, so
-    // the check is an always-on invariant and not a contract clause, which
-    // the ignore semantic removes.  A size that wraps aborts, and so does
-    // exhaustion, because this runs where a failed allocation has no
-    // recovery.
-    [[nodiscard]] static SwissTableBuffer allocate(size_type capacity) {
+    // Takes the storage of a table with the token of its place.  A capacity off the
+    // shape misaligns the slots or passes the bound, so the check is an always-on
+    // invariant and not a contract clause, which the ignore semantic removes.  A
+    // capacity whose bytes fit in no layout ends the process, and so does exhaustion,
+    // because this runs where a failed allocation has no recovery.
+    [[nodiscard]] static SwissTableBuffer allocate(Place const& allocation, size_type capacity) noexcept {
+        using Facts = typename State::facts;
         CRUCIBLE_FATAL_INVARIANT(is_swiss_table_capacity(capacity));
         if (capacity == 0) [[unlikely]]
             return SwissTableBuffer{};
-        const size_type rounded = detail::aligned_allocation_bytes<kAlignment>(capacity, capacity, sizeof(SlotPtr));
-        void* const raw = core::detail::heap_allocate_(State::layout_of(rounded));
-        // ctrl() and slots() lend each byte of the allocation, so each control
-        // byte holds the empty marker and each other byte holds zero before a
-        // View reads it.  The zeroed door of the heap takes an alignment of 16
-        // bytes at most, and the allocation takes 64, so the buffer writes the
-        // bytes itself.  Complexity: O(capacity).
-        __builtin_memset(raw, static_cast<unsigned char>(swiss_table_empty_control), capacity);
-        __builtin_memset(static_cast<char*>(raw) + capacity, 0, rounded - capacity);
+        core::Option<typename Facts::count> rows = Facts::count::check(capacity);
+        if (rows.is_none()) [[unlikely]]
+            detail::allocation_size_overflow_abort_(capacity, capacity, sizeof(SlotPtr), State::alignment);
+        // ctrl() and slots() lend each byte of the allocation, so each control byte
+        // holds the empty marker and each other byte holds zero before a View reads it.
+        // The storage comes with zero bytes, and a large one comes from fresh pages with
+        // no write.  Complexity: O(capacity).
+        core::detail::HeldBlock<Facts> const block = core::detail::take_zeroed_storage_<Facts>(
+            allocation, std::move(rows).expect("the test above found a count of a layout"));
+        ctrl_type* const ctrl = block.first;
+        __builtin_memset(ctrl, static_cast<unsigned char>(swiss_table_empty_control), capacity);
 
         // The allocator creates the control bytes implicitly: an array of a
         // byte type is an implicit-lifetime type.  The slots start their
         // lifetime through the checked start, over the zero bytes, and the
         // state keeps the first slot that it gives.
-        ctrl_type* ctrl = static_cast<ctrl_type*>(raw);
-        slot_type* slots = lifetime::start_as_array<slot_type>(static_cast<char*>(raw) + capacity, capacity);
+        slot_type* const slots = lifetime::start_as_array<slot_type>(block.others.at(core::index<0>()), capacity);
 
-        return SwissTableBuffer{raw, ctrl, slots, capacity, rounded};
+        return SwissTableBuffer{ctrl, ctrl, slots, capacity, Facts::bytes_of(block.count).raw()};
     }
 
     SwissTableBuffer(const SwissTableBuffer&) = delete("SwissTableBuffer is move-only");
@@ -178,8 +187,6 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept { return this->state_.backing != nullptr; }
 
 private:
-    static constexpr size_type kAlignment = State::alignment;
-
     explicit SwissTableBuffer(void* backing, ctrl_type* ctrl, slot_type* slots, size_type capacity,
                               size_type alloc_bytes) noexcept
         : Core{State{backing, ctrl, slots, capacity, alloc_bytes}} {}

@@ -4,6 +4,7 @@
 // The slot concept walks each subobject of the slot type and refuses it.
 
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/effects/Effect.h>
 #include <foundation/permissions/Permission.h>
 
 namespace fp = ::foundation::permissions;
@@ -18,6 +19,6 @@ struct HoldsToken {
 }  // namespace
 
 int main() {
-    auto table = ::foundation::SwissTableBuffer<HoldsToken>::allocate(16);
+    auto table = ::foundation::SwissTableBuffer<HoldsToken>::allocate(::foundation::effects::testing::test().alloc, 16);
     return table.capacity() == 16 ? 0 : 1;
 }

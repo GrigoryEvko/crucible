@@ -18,23 +18,6 @@ namespace foundation {
 
 namespace detail::aligned_bytes_self_test {
 
-// The arithmetic of an aligned allocation: a prefix and the elements, rounded
-// up to the alignment.
-static_assert(aligned_allocation_bytes<64>(16, 16, 8) == 192, "16 prefix bytes and 16 slots of 8 bytes round to 192");
-static_assert(aligned_allocation_bytes<16>(0, 0, 8) == 0);
-static_assert(aligned_allocation_bytes<16>(0, 3, 4) == 16);
-
-// A size that wraps is not a constant expression: the abort is not constexpr.
-template <std::size_t Prefix, std::size_t Count, std::size_t ElementBytes>
-concept has_constant_size = requires {
-    typename std::integral_constant<std::size_t, aligned_allocation_bytes<64>(Prefix, Count, ElementBytes)>;
-};
-inline constexpr std::size_t max_size = ~std::size_t{0};
-static_assert(has_constant_size<0, 1, 8>);
-static_assert(!has_constant_size<0, (std::size_t{1} << 62), 8>, "count * element bytes wraps");
-static_assert(!has_constant_size<17, (std::size_t{1} << 60) - 1, 16>, "prefix + element bytes wraps");
-static_assert(!has_constant_size<0, max_size, 1>, "the round up to the alignment wraps");
-
 // The block of the checks below, at the alignment of a cache line.
 using Block = AlignedBytes<64>;
 using Unwritten = UnwrittenBytes<64>;
@@ -54,7 +37,9 @@ static_assert(!CanMintAlignedBytes<int>, "a tag other than the allocation capabi
 static_assert(aligned_block_bytes(1000, 256) == 1024 && aligned_block_bytes(1024, 256) == 1024);
 static_assert(aligned_block_bytes(3, 8) == 8);
 
-// A block whose round up to the alignment wraps is no constant expression.
+// A block whose round up to the alignment wraps is no constant expression: the abort
+// is not constexpr.
+inline constexpr std::size_t max_size = ~std::size_t{0};
 template <std::size_t Bytes, std::size_t Alignment>
 concept has_constant_block_size =
     requires { typename std::integral_constant<std::size_t, aligned_block_bytes(Bytes, Alignment)>; };

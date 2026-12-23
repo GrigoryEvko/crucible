@@ -4,6 +4,7 @@
 // The slot concept admits an alignment of 16 or less.
 
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/effects/Effect.h>
 
 namespace {
 struct alignas(32) WideSlot {
@@ -12,6 +13,6 @@ struct alignas(32) WideSlot {
 }  // namespace
 
 int main() {
-    auto table = ::foundation::SwissTableBuffer<WideSlot>::allocate(16);
+    auto table = ::foundation::SwissTableBuffer<WideSlot>::allocate(::foundation::effects::testing::test().alloc, 16);
     return table.capacity() == 16 ? 0 : 1;
 }

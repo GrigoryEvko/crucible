@@ -57,7 +57,7 @@ bool element_after_assignment() noexcept {
 }
 
 bool slot_after_reset() noexcept {
-    Table table = Table::allocate(16);
+    Table table = Table::allocate(alloc(), 16);
     auto const view = table.slots();
     table.reset();
     return *view.get(0).expect("the view holds one entry") == nullptr;
