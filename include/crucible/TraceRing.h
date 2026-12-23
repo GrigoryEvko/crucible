@@ -1099,14 +1099,16 @@ private:
         // Warm the destination of the following append while the caller is
         // still busy with its own post-append work.  One line of the depths
         // holds the depths of 32 slots, so the prefetch of that line warms
-        // the next 31 appends too.
+        // the next 31 appends too.  The prefetches ask to read, although the
+        // append writes.  A request for a line of its own costs a record 1 ns
+        // more here, and it makes no later store faster.
         const RingSlot next_slot = mask_slot_(h + 1);
-        constexpr ::fixy::PrefetchAccess write_access = ::fixy::PrefetchAccess::write;
-        slots.entries.prefetch_slot<write_access, tracering_hw::kPrefetchLocality>(next_slot);
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.meta_starts.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.scope_hashes.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.callsite_hashes.at(next_slot));
-        ::fixy::prefetch<write_access, tracering_hw::kPrefetchLocality>(slots.depths.at(next_slot));
+        constexpr ::fixy::PrefetchAccess read_access = ::fixy::PrefetchAccess::read;
+        slots.entries.prefetch_slot<read_access, tracering_hw::kPrefetchLocality>(next_slot);
+        ::fixy::prefetch<read_access, tracering_hw::kPrefetchLocality>(slots.meta_starts.at(next_slot));
+        ::fixy::prefetch<read_access, tracering_hw::kPrefetchLocality>(slots.scope_hashes.at(next_slot));
+        ::fixy::prefetch<read_access, tracering_hw::kPrefetchLocality>(slots.callsite_hashes.at(next_slot));
+        ::fixy::prefetch<read_access, tracering_hw::kPrefetchLocality>(slots.depths.at(next_slot));
     }
 };
 

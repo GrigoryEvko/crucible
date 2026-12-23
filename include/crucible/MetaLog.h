@@ -1105,8 +1105,9 @@ private:
         // the next slot.  Issuing them before the publishing store rather than
         // after gives them the whole of the caller's remaining work to
         // complete in.  The prefetch itself has no bearing on when the copy
-        // above becomes visible.
-        records_.prefetch_slot<::fixy::PrefetchAccess::write>(h + n);
+        // above becomes visible.  It asks to read, for the reason that the
+        // prefetches of the TraceRing state.
+        records_.prefetch_slot<::fixy::PrefetchAccess::read>(h + n);
 
         const MetaIndex result{h};
         // The index is the one from before the publish. The one after it
