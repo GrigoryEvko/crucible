@@ -1,0 +1,72 @@
+// A cursor replaces its own array in each call and gives a View of the new one.  A loop
+// assigns each value to one name, so each read sees only the value of the last call.  The
+// call stands in the step of a for loop, at the end of a while loop, and in the body after
+// the last read of the value.  The value is a View, or an Option of a View that a range
+// loop reads.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+#include <foundation/core/Region.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+class Rows {
+public:
+    View next() & noexcept {
+        items_ = Items{};
+        return items_.view();
+    }
+    fc::Option<View> next_or_none() & noexcept {
+        if (left_ == 0) return fc::none;
+        --left_;
+        items_ = Items{};
+        return fc::some(items_.view());
+    }
+
+private:
+    Items items_{};
+    int left_ = 3;
+};
+
+unsigned long call_in_the_step(Rows& rows) noexcept {
+    unsigned long total = 0;
+    for (View view = rows.next(); view.size() != 0; view = rows.next())
+        total += view.size();
+    return total;
+}
+
+unsigned long option_in_the_step(Rows& rows) noexcept {
+    unsigned long total = 0;
+    for (auto view = rows.next_or_none(); view.is_some(); view = rows.next_or_none())
+        for (View const read : view)
+            total += read.size();
+    return total;
+}
+
+unsigned long call_at_the_end_of_a_while_loop(Rows& rows) noexcept {
+    unsigned long total = 0;
+    auto view = rows.next_or_none();
+    while (view.is_some()) {
+        for (View const read : view)
+            total += read.size();
+        view = rows.next_or_none();
+    }
+    return total;
+}
+
+unsigned long second_call_after_the_last_read(Rows& rows) noexcept {
+    unsigned long total = 0;
+    for (auto name = rows.next_or_none(); name.is_some(); name = rows.next_or_none()) {
+        for (View const read : name)
+            total += read.size();
+        for (View const read : rows.next_or_none())
+            total += read.size();
+    }
+    return total;
+}
+
+}  // namespace planted

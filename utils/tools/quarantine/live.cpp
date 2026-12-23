@@ -314,7 +314,10 @@
 //     loan of its own, so a local that keeps the borrow of the pass before keeps
 //     its ends.  A copy of a name is a use of it, so a chain of copies across the
 //     passes gives its finding at the first copy in the second pass.  A loan ends
-//     when it ends on one path.  A local reads as
+//     when it ends on one path.  An end counts only from a path on which a name still
+//     holds the loan, when a name of the other path holds it.  So a cursor can end its old
+//     value and give the next one in one call, and the loop assigns that value to the same
+//     name: on the way back no name holds the old value.  A local reads as
 //     moved, an owner as given back, and an owner as taken out of its object, when
 //     that is so on each path.
 //
@@ -4895,6 +4898,43 @@ private:
 
     // ── The statements ──
 
+    // The loans that a local or a member holds on PATH, by the index of the loan.
+    std::vector<bool> held_loans(const FlowState& path) const {
+        std::vector<bool> found(loans_.size());
+        for (const auto* holders : {&path.loans, &path.members}) {
+            for (const auto& [holder, loans] : *holders) {
+                for (int loan : loans) {
+                    found[static_cast<std::size_t>(loan)] = true;
+                }
+            }
+        }
+        return found;
+    }
+
+    // Takes the ends of OTHER into INTO, before the join of the holders.  A use after the
+    // join reads a loan through a name of one of the two paths.  So an end of a loan that
+    // no name holds on its own path, while a name of the other path holds the loan, is an
+    // end that no use can follow (the order).  An end of a loan that no name holds on
+    // each path stays, because an argument of a call around the join can hold the loan.
+    // Complexity: linear in the loans that the two paths hold and end.
+    void join_ends(FlowState& into, const FlowState& other) const {
+        if (into.ended.empty() && other.ended.empty()) {
+            return;
+        }
+        std::vector<bool> const here = held_loans(into);
+        std::vector<bool> const there = held_loans(other);
+        for (auto ended = into.ended.begin(); ended != into.ended.end();) {
+            auto const loan = static_cast<std::size_t>(ended->first);
+            ended = there[loan] && !here[loan] ? into.ended.erase(ended) : std::next(ended);
+        }
+        for (const auto& [loan, ends] : other.ended) {
+            auto const index = static_cast<std::size_t>(loan);
+            if (there[index] || !here[index]) {
+                add_indices(into.ended[loan], ends);
+            }
+        }
+    }
+
     void join(FlowState& into, const FlowState& other) {
         if (!other.is_reachable) {
             return;
@@ -4903,6 +4943,7 @@ private:
             into = other;
             return;
         }
+        join_ends(into, other);
         for (const auto& [local, loans] : other.loans) {
             add_indices(into.loans[local], loans);
         }
@@ -4921,9 +4962,6 @@ private:
             auto found = other.names.find(name->first);
             bool const is_same = found != other.names.end() && found->second == name->second;
             name = is_same ? std::next(name) : into.names.erase(name);
-        }
-        for (const auto& [loan, ends] : other.ended) {
-            add_indices(into.ended[loan], ends);
         }
         for (const auto& [local, held] : other.held) {
             for (const HeldOwner& owner : held) {
@@ -4961,16 +4999,20 @@ private:
         }
     }
 
-    // Ends the scope of each variable of BLOCK.
+    // Ends the scope of each variable of BLOCK.  A reference and a variable of the front
+    // end, as the hidden cursor of a range loop, have no object whose end counts, but
+    // their names end too, so they hold no loan after the scope.
     void end_scope(tree block) {
         for (tree variable = BIND_EXPR_VARS(block); variable != NULL_TREE; variable = DECL_CHAIN(variable)) {
-            if (VAR_P(variable) && !TREE_STATIC(variable) && !DECL_EXTERNAL(variable) && !DECL_ARTIFICIAL(variable)
-                && DECL_NAME(variable) != NULL_TREE && TREE_CODE(TREE_TYPE(variable)) != REFERENCE_TYPE
-                && !DECL_HAS_VALUE_EXPR_P(variable)) {
+            if (!VAR_P(variable) || TREE_STATIC(variable) || DECL_EXTERNAL(variable)) {
+                continue;
+            }
+            if (!DECL_ARTIFICIAL(variable) && DECL_NAME(variable) != NULL_TREE
+                && TREE_CODE(TREE_TYPE(variable)) != REFERENCE_TYPE && !DECL_HAS_VALUE_EXPR_P(variable)) {
                 int const place = places_.root(variable);
                 end_loans(place, make_end(EndKind::scope, place), TREE_TYPE(variable), NULL_TREE);
-                state_.loans.erase(static_cast<int>(DECL_UID(variable)));
             }
+            state_.loans.erase(static_cast<int>(DECL_UID(variable)));
         }
     }
 
