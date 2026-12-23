@@ -377,9 +377,11 @@ constexpr void push_absent(Scalars& scalars, uint32_t position, uint32_t element
     scalars.push(absent_slot(position, element), crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL);
 }
 
-// Pushes the slot of an opaque argument from its fold.
+// Pushes the slot of an opaque argument from its fold.  Such an argument is
+// rare, and a cold function leaves the one copy of the push in line in the
+// branch of a plain number.
 template <class Scalars>
-constexpr void push_opaque(Scalars& scalars, uint64_t fold) noexcept {
+CRUCIBLE_COLD constexpr void push_opaque(Scalars& scalars, uint64_t fold) noexcept {
     scalars.push(opaque_slot(fold), crucible::ScalarType2::NONE, crucible::ScalarRole::STRUCTURAL);
 }
 
