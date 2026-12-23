@@ -172,8 +172,8 @@ template <std::size_t Bytes, std::size_t Align>
 void take_and_give_bytes(std::size_t given) noexcept {
     using Facts = door::UntypedBytes<Bytes, Align>;
     using State = door::owner::AlignedBytesState<1, ::foundation::core::Alloc>;
-    void* const storage = door::take_storage_<Facts>(::foundation::effects::testing::test().alloc);
-    door::OwnerBlocks::give_blocks(State{static_cast<std::uint8_t*>(storage), given});
+    ::foundation::core::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    door::OwnerBlocks::give_blocks(State{static_cast<std::uint8_t*>(door::take_storage_<Facts>(alloc)), given});
 }
 
 template <std::size_t Bytes, std::size_t Align, std::size_t GivenBytes = Bytes>

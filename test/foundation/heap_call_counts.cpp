@@ -6,6 +6,7 @@
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/Arithmetic.h>
 #include <foundation/core/Atomic.h>
 #include <foundation/core/Quantity.h>
 
@@ -143,9 +144,11 @@ void require_one_allocator(::fixy::TestRunnerCtx const& test) noexcept {
 }
 
 bool fills_its_slot(std::size_t capacity, std::size_t element_bytes) noexcept {
+    std::size_t const bytes =
+        ::foundation::core::checked_mul(capacity, element_bytes).expect("the storage of a test has a count of bytes");
     for (::foundation::alloc::SizeClass const size_class :
-         ::foundation::alloc::class_of_rounded_bytes(::foundation::core::ByteCount{capacity * element_bytes})) {
-        return (capacity + 1) * element_bytes > ::foundation::alloc::slot_bytes(size_class).raw();
+         ::foundation::alloc::class_of_rounded_bytes(::foundation::core::ByteCount{bytes})) {
+        return bytes + element_bytes > ::foundation::alloc::slot_bytes(size_class).raw();
     }
     return true;
 }

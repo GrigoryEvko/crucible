@@ -55,10 +55,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <meta>
 #include <type_traits>
-#include <vector>
+#include <utility>
 
 namespace crucible::test {
 
@@ -85,6 +84,7 @@ struct[[= ::foundation::core::secret_payload{}]] SecretSample final {
 namespace detail {
 
 namespace door = ::foundation::core::detail;
+namespace reflect = ::foundation::reflect;
 
 // What a state says about its storage.
 enum class StorageStatement : unsigned char {
@@ -110,58 +110,64 @@ inline constexpr StorageStatement storage_statement_v = read_storage_statement_<
     return std::meta::extract<StorageStatement>(std::meta::substitute(^^storage_statement_v, {state}));
 }
 
-// The samples.  The first one that fits a template is of plain words, so a state that
-// names no facts yet is read at that one alone.
-[[nodiscard]] consteval std::vector<std::vector<std::meta::info>> state_samples() {
-    std::vector<std::meta::info> const types{^^unsigned long,   ^^unsigned char, ^^void*,
-                                             ^^ThreeWordSample, ^^LineSample,    ^^SecretSample};
-    std::vector<std::size_t> const numbers{8, 64};
-    std::vector<std::vector<std::meta::info>> shapes{{}};
-    for (std::meta::info const type : types) {
-        shapes.push_back({type});
-        for (std::size_t const number : numbers) {
-            if (number < std::meta::alignment_of(type)) continue;
-            shapes.push_back({type, std::meta::reflect_constant(number)});
-            for (std::size_t const count : numbers) {
-                shapes.push_back({type, std::meta::reflect_constant(count), std::meta::reflect_constant(number)});
-            }
-        }
-        shapes.push_back({type, ^^unsigned int});
-        shapes.push_back({type, ^^unsigned char});
-    }
-    for (std::size_t const number : numbers) {
-        shapes.push_back({std::meta::reflect_constant(number)});
-        for (std::size_t const second : numbers) {
-            shapes.push_back({std::meta::reflect_constant(number), std::meta::reflect_constant(second)});
-        }
-    }
-    std::vector<std::vector<std::meta::info>> samples;
-    for (std::vector<std::meta::info> const& shape : shapes) {
-        samples.push_back(shape);
-        samples.push_back(shape);
-        samples.back().push_back(^^::foundation::core::Alloc);
-    }
-    return samples;
-}
-
 // True for a class or a class template, and false for each other member of a home.
 [[nodiscard]] consteval bool is_state(std::meta::info member) {
     if (std::meta::is_class_template(member)) return true;
     return std::meta::is_type(member) && !std::meta::is_type_alias(member) && std::meta::is_class_type(member);
 }
 
-// The instances of a member at each sample that fits it, or at the first one alone.
-[[nodiscard]] consteval std::vector<std::meta::info> instances_of(std::meta::info member, bool only_first) {
-    if (!std::meta::is_class_template(member)) return {member};
-    std::vector<std::meta::info> instances;
-    for (std::vector<std::meta::info> const& sample : state_samples()) {
-        if (!std::meta::can_substitute(member, sample)) continue;
-        std::meta::info const instance = std::meta::dealias(std::meta::substitute(member, sample));
-        bool is_known = false;
-        for (std::meta::info const earlier : instances)
-            is_known = is_known || earlier == instance;
-        if (!is_known) instances.push_back(instance);
-        if (only_first) break;
+// Adds the instance of a template at the arguments, when they fit it and no earlier
+// sample gave that instance.
+template <class... Arguments>
+consteval void add_instance(reflect::TypeNodeList& instances, std::meta::info member, Arguments... arguments) {
+    if (!std::meta::can_substitute(member, {arguments...})) return;
+    std::meta::info const instance = std::meta::dealias(std::meta::substitute(member, {arguments...}));
+    for (reflect::TypeNode const& earlier : instances)
+        if (earlier.type == instance) return;
+    instances.push_back(reflect::TypeNode{instance});
+}
+
+// Adds the instances of one sample: the arguments, and the arguments with the place Alloc.
+template <class... Arguments>
+consteval void add_sample(reflect::TypeNodeList& instances, std::meta::info member, Arguments... arguments) {
+    add_instance(instances, member, arguments...);
+    add_instance(instances, member, arguments..., ^^::foundation::core::Alloc);
+}
+
+// Adds the instances of the samples that start with the type.
+consteval void add_samples_of_type(reflect::TypeNodeList& instances, std::meta::info member, std::meta::info type) {
+    add_sample(instances, member, type);
+    for (std::size_t const number : {8UL, 64UL}) {
+        if (number < std::meta::alignment_of(type)) continue;
+        std::meta::info const last = std::meta::reflect_constant(number);
+        add_sample(instances, member, type, last);
+        add_sample(instances, member, type, std::meta::reflect_constant(8UL), last);
+        add_sample(instances, member, type, std::meta::reflect_constant(64UL), last);
+    }
+    add_sample(instances, member, type, ^^unsigned int);
+    add_sample(instances, member, type, ^^unsigned char);
+}
+
+// The instances of a member at each sample that fits it.  The first one is of plain
+// words.  A class that is no template is its own instance.
+[[nodiscard]] consteval reflect::TypeNodeList instances_of(std::meta::info member) {
+    reflect::TypeNodeList instances;
+    if (!std::meta::is_class_template(member)) {
+        instances.push_back(reflect::TypeNode{member});
+        return instances;
+    }
+    add_sample(instances, member);
+    add_samples_of_type(instances, member, ^^unsigned long);
+    add_samples_of_type(instances, member, ^^unsigned char);
+    add_samples_of_type(instances, member, ^^void*);
+    add_samples_of_type(instances, member, ^^ThreeWordSample);
+    add_samples_of_type(instances, member, ^^LineSample);
+    add_samples_of_type(instances, member, ^^SecretSample);
+    for (std::size_t const number : {8UL, 64UL}) {
+        std::meta::info const first = std::meta::reflect_constant(number);
+        add_sample(instances, member, first);
+        add_sample(instances, member, first, std::meta::reflect_constant(8UL));
+        add_sample(instances, member, first, std::meta::reflect_constant(64UL));
     }
     return instances;
 }
@@ -179,15 +185,14 @@ template <class Facts>
 // The members of a class with a value, also those of each base, such as the directory of
 // a SegmentList.  The walk of foundation/reflect/TypeComponents.h gives each base as a
 // component with no member.
-[[nodiscard]] consteval std::vector<std::meta::info> parts_of(std::meta::info type) {
-    std::vector<std::meta::info> parts;
-    for (::foundation::reflect::TypeNode const& component :
-         ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{type, true, true})) {
+[[nodiscard]] consteval reflect::TypeNodeList parts_of(std::meta::info type) {
+    reflect::TypeNodeList parts;
+    for (reflect::TypeNode const& component : reflect::member_components_of(reflect::TypeNode{type, true, true})) {
         if (component.member != std::meta::info{}) {
-            parts.push_back(component.member);
+            parts.push_back(component);
             continue;
         }
-        for (std::meta::info const part : parts_of(component.type))
+        for (reflect::TypeNode const& part : parts_of(component.type))
             parts.push_back(part);
     }
     return parts;
@@ -198,8 +203,8 @@ template <class Facts>
 template <class Holder, class Facts>
 [[nodiscard]] consteval bool covers_each_pointer() {
     bool covers = true;
-    template for (constexpr std::meta::info member : std::define_static_array(parts_of(^^Holder))) {
-        constexpr std::meta::info type = std::meta::remove_all_extents(std::meta::type_of(member));
+    template for (constexpr reflect::TypeNode part : std::define_static_array(parts_of(^^Holder))) {
+        constexpr std::meta::info type = std::meta::remove_all_extents(std::meta::type_of(part.member));
         if constexpr (std::meta::is_pointer_type(type)) {
             using Element = typename[:std::meta::remove_cv(std::meta::remove_pointer(type)):];
             if constexpr (!std::is_void_v<Element>) {
@@ -215,8 +220,8 @@ template <class Holder, class Facts>
 template <class State>
 [[nodiscard]] consteval bool is_sum_of_its_members() {
     std::size_t bytes = 0;
-    for (std::meta::info const member : parts_of(^^State)) {
-        std::meta::info const type = std::meta::dealias(std::meta::type_of(member));
+    for (reflect::TypeNode const& part : parts_of(^^State)) {
+        std::meta::info const type = std::meta::dealias(std::meta::type_of(part.member));
         if (type == ^^::foundation::core::Alloc) return false;
         if (std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^door::PlaceRight) return false;
         if (!std::meta::is_empty_type(type)) bytes += std::meta::size_of(type);
@@ -243,7 +248,7 @@ extern Element sample_object;
 template <class Facts, std::size_t... Others>
 [[nodiscard]] constexpr typename Facts::other_starts sample_starts(std::index_sequence<Others...> /*others*/) noexcept {
     return typename Facts::other_starts{
-        std::addressof(sample_object<typename Facts::template run<Others + 1>, Others + 1>)...};
+        __builtin_addressof(sample_object<typename Facts::template run<Others + 1>, Others + 1>)...};
 }
 
 // A block of the count, whose first element and whose other runs start at the sample
@@ -252,12 +257,14 @@ template <class Facts>
 [[nodiscard]] constexpr door::HeldBlock<Facts> sample_block(std::size_t count) noexcept {
     using Element = std::conditional_t<std::is_void_v<typename Facts::element>, unsigned char, typename Facts::element>;
     if constexpr (door::ConstantStorage<Facts>) {
-        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>)};
+        return door::HeldBlock<Facts>{__builtin_addressof(sample_object<Element>)};
     } else if constexpr (door::SharedStorage<Facts>) {
-        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count},
+        return door::HeldBlock<Facts>{__builtin_addressof(sample_object<Element>),
+                                      ::foundation::core::ElementCount{count},
                                       sample_starts<Facts>(std::make_index_sequence<Facts::run_count - 1>{})};
     } else {
-        return door::HeldBlock<Facts>{std::addressof(sample_object<Element>), ::foundation::core::ElementCount{count}};
+        return door::HeldBlock<Facts>{__builtin_addressof(sample_object<Element>),
+                                      ::foundation::core::ElementCount{count}};
     }
 }
 
@@ -297,49 +304,63 @@ struct StorageStateProof final {
 template <class State>
 inline constexpr bool state_proof_v = StorageStateProof<State>::holds;
 
+// What one walk of a home finds.  A template without facts at its first instance is read
+// at that one alone.
+struct HomeReading final {
+    reflect::TypeNodeList states;
+    std::size_t silent = 0;
+    std::size_t unsampled = 0;
+};
+
+template <class Members>
+[[nodiscard]] consteval HomeReading read_home(Members const& members) {
+    HomeReading reading;
+    for (std::meta::info const member : members) {
+        if (!is_state(member)) continue;
+        reflect::TypeNodeList const instances = instances_of(member);
+        if (instances.empty()) {
+            ++reading.unsampled;
+            continue;
+        }
+        StorageStatement const statement = statement_of(instances.begin()->type);
+        if (statement == StorageStatement::silent) ++reading.silent;
+        if (statement != StorageStatement::facts) continue;
+        for (reflect::TypeNode const& instance : instances)
+            reading.states.push_back(instance);
+    }
+    return reading;
+}
+
 }  // namespace detail
 
 // The states of foundation that name no facts yet.  Each owner that moves onto the
 // facts lowers the count, and no owner raises it.
 inline constexpr std::size_t kSilentStates = 0;
 
-[[nodiscard]] consteval std::vector<std::meta::info> storage_states_of(std::vector<std::meta::info> const& members) {
-    std::vector<std::meta::info> states;
-    for (std::meta::info const member : members) {
-        if (!detail::is_state(member)) continue;
-        std::vector<std::meta::info> const first = detail::instances_of(member, true);
-        if (first.empty() || detail::statement_of(first.front()) != detail::StorageStatement::facts) continue;
-        for (std::meta::info const instance : detail::instances_of(member, false))
-            states.push_back(instance);
-    }
-    return states;
+template <class Members>
+[[nodiscard]] consteval ::foundation::reflect::TypeNodeList storage_states_of(Members const& members) {
+    return detail::read_home(members).states;
 }
 
-[[nodiscard]] consteval std::size_t count_storage_states(std::vector<std::meta::info> const& members) {
-    return storage_states_of(members).size();
+template <class Members>
+[[nodiscard]] consteval std::size_t count_storage_states(Members const& members) {
+    return detail::read_home(members).states.size();
 }
 
-[[nodiscard]] consteval std::size_t count_silent_states(std::vector<std::meta::info> const& members) {
-    std::size_t silent = 0;
-    for (std::meta::info const member : members) {
-        if (!detail::is_state(member)) continue;
-        std::vector<std::meta::info> const first = detail::instances_of(member, true);
-        if (!first.empty() && detail::statement_of(first.front()) == detail::StorageStatement::silent) ++silent;
-    }
-    return silent;
+template <class Members>
+[[nodiscard]] consteval std::size_t count_silent_states(Members const& members) {
+    return detail::read_home(members).silent;
 }
 
-[[nodiscard]] consteval std::size_t count_unsampled_states(std::vector<std::meta::info> const& members) {
-    std::size_t unsampled = 0;
-    for (std::meta::info const member : members) {
-        if (detail::is_state(member) && detail::instances_of(member, true).empty()) ++unsampled;
-    }
-    return unsampled;
+template <class Members>
+[[nodiscard]] consteval std::size_t count_unsampled_states(Members const& members) {
+    return detail::read_home(members).unsampled;
 }
 
-[[nodiscard]] consteval bool proves_each_state(std::vector<std::meta::info> const& members) {
-    for (std::meta::info const state : storage_states_of(members)) {
-        if (!std::meta::extract<bool>(std::meta::substitute(^^detail::state_proof_v, {state}))) return false;
+template <class Members>
+[[nodiscard]] consteval bool proves_each_state(Members const& members) {
+    for (::foundation::reflect::TypeNode const& state : detail::read_home(members).states) {
+        if (!std::meta::extract<bool>(std::meta::substitute(^^detail::state_proof_v, {state.type}))) return false;
     }
     return true;
 }

@@ -118,7 +118,7 @@ void pass_each_count(core::Alloc const& alloc) noexcept {
 
 template <std::meta::info Home, std::size_t... Positions>
 void pass_each_state(core::Alloc const& alloc, std::index_sequence<Positions...> /*positions*/) noexcept {
-    (pass_each_count<typename[:kStates<Home>[Positions]:]>(alloc), ...);
+    (pass_each_count<typename[:kStates<Home>[Positions].type:]>(alloc), ...);
 }
 template <std::meta::info Home>
 void pass_home(core::Alloc const& alloc) noexcept {

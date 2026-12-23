@@ -1,6 +1,7 @@
 // The compile-time checks of foundation/SwissTableBuffer.h.
 
 #include <foundation/SwissTableBuffer.h>
+#include <foundation/core/Array.h>
 
 namespace foundation {
 
@@ -43,7 +44,7 @@ inline constexpr bool starts_slots_at_the_capacity = [] consteval {
     return true;
 }();
 struct alignas(swiss_table_group_width) WidestSlot final {
-    unsigned char bytes[swiss_table_group_width]{};
+    core::FixedArray<unsigned char, swiss_table_group_width> bytes{};
 };
 static_assert(StorageOf<void*>::alignment == 64 && StorageOf<void*>::bytes_of(core::ElementCount{16}).raw() == 192);
 static_assert(starts_slots_at_the_capacity<void*> && starts_slots_at_the_capacity<unsigned char>
