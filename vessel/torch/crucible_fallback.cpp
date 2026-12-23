@@ -2794,6 +2794,11 @@ struct DispatchState {
 
 // The dispatch state of the calling thread.  O(1): three reads of the thread
 // and one of the process.
+//
+// PyTorch exports no function that gives the two key sets.  So this function
+// reads its thread-local variable, and no other function of this file does.
+// libc10 opens before this library, so the read calls __tls_get_addr of the
+// dynamic loader.  A replay reads the state one time.
 [[nodiscard]] static DispatchState read_dispatch_state() {
     const c10::impl::LocalDispatchKeySet keys = c10::impl::tls_local_dispatch_key_set();
     return DispatchState{.included = keys.included_.raw_repr(),

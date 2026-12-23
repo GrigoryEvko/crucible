@@ -66,6 +66,7 @@ rule artifact-symbols
 @build/libcrucible_dispatch.so | allow | 1 | __cxa_guard_release | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_dispatch.so | allow | 1 | __gxx_personality_v0 | the adapter speaks the C++ API of PyTorch, so the boundary keeps the C++ ABI of libstdc++
 @build/libcrucible_dispatch.so | compiler-ratchet | 1 | __stack_chk_fail | the stack canary of -fstack-protector-strong: the process keeps it beside glibc
+@build/libcrucible_dispatch.so | compiler-ratchet | 1 | __tls_get_addr | the PyTorch boundary: the replay reads the key sets of the dispatcher, a thread-local variable that PyTorch exports, and no function of PyTorch gives the two sets
 @build/libcrucible_dispatch.so | libc-allow | 1 | __cxa_atexit | the registration of the destructor of a static object of the boundary, which plan section 13.4 admits
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_finalize | the start file crtbeginS.o of each shared object calls it to run the destructors of the static objects of the library at its unload
 @build/libcrucible_dispatch.so | libc-ratchet | 1 | __cxa_thread_atexit_impl | the thread exit door of the base, ThreadExit.cpp of libfoundation.a, registers the destructor of a thread-local object through it
