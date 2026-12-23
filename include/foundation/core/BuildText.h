@@ -8,6 +8,9 @@
 //                            storage, as a TextView
 //   BuildMessage{text}       a TextView as the message of a static_assert
 //   build_message(text)      a ConstevalText as the message of a static_assert
+//   message_on_refusal(is_admitted, ^^builder, {^^T})
+//                            the text of a function template as the message of
+//                            a static_assert, built only for a refusal
 //
 // Only a header that builds such a text includes this one.
 // foundation/core/Text.h does not include it, because most units of a build
@@ -19,6 +22,8 @@
 
 #include <concepts>
 #include <cstddef>
+#include <initializer_list>
+#include <meta>
 
 namespace foundation::core {
 
@@ -79,6 +84,20 @@ template <class Anchor = void, std::same_as<::foundation::reflect::ConstevalText
 [[nodiscard]] consteval BuildMessage build_message(Text const& text) {
     if (text.is_empty()) return {};
     return BuildMessage{::foundation::core::mint_static_text(text)};
+}
+
+// The message of a static_assert from the text of a function template.  Builder
+// reflects the template of a consteval function with no parameter that gives a
+// TextView, and arguments reflect its template arguments.  Only an assertion
+// that fails makes the specialization.  So a class template with many
+// instances declares no function for each of them, which costs the compiler
+// more than the text does.
+//
+//   static_assert(is_admitted, message_on_refusal(is_admitted, ^^refusal_text, {^^Payload}));
+[[nodiscard]] consteval BuildMessage message_on_refusal(bool is_admitted, std::meta::info builder,
+                                                        std::initializer_list<std::meta::info> arguments) {
+    if (is_admitted) return {};
+    return BuildMessage{std::meta::extract<TextView (*)() noexcept>(std::meta::substitute(builder, arguments))()};
 }
 
 }  // namespace foundation::core

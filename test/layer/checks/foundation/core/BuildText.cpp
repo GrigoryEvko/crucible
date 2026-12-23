@@ -40,6 +40,20 @@ static_assert(build_message<Named>(::foundation::reflect::ConstevalText{"of Name
 static_assert(build_message(::foundation::reflect::ConstevalText{}).size() == 0);
 static_assert(build_message<Named>(::foundation::reflect::ConstevalText{}).size() == 0);
 
+// The message on a refusal is the text of the builder for its arguments.  An
+// admitted assertion gives the empty message, and it makes no specialization
+// of the builder: the one for int has a body that no constant evaluation
+// passes.
+void only_a_refusal_makes_the_builder() noexcept;
+template <class Refused>
+[[nodiscard]] consteval TextView refusal_text_of() noexcept {
+    if constexpr (std::is_same_v<Refused, int>) only_a_refusal_makes_the_builder();
+    return build_static_text(identifier_text(^^Refused));
+}
+static_assert(message_on_refusal(false, ^^refusal_text_of, {^^Named}).data() == kMessage.data());
+static_assert(message_on_refusal(true, ^^refusal_text_of, {^^Named}).size() == 0);
+static_assert(message_on_refusal(true, ^^refusal_text_of, {^^int}).size() == 0);
+
 }  // namespace detail::build_text_checks
 
 }  // namespace foundation::core
