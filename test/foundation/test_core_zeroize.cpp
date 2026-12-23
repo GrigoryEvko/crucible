@@ -101,7 +101,7 @@ constexpr std::size_t kBlockBytes = 4096;
 }
 
 // A record that holds a secret: the end of its Box clears its block before
-// the block goes back (heap_release_of_ of foundation/core/Heap.h).  A read
+// the block goes back (OwnerBlocks of foundation/core/Storage.h).  A read
 // of a free block is no read that a test can make, so the test runs the clear
 // on each end under the sanitizers, and the kept clear itself is the clear of
 // zeroize_range above.  The test of the secret carriers in test/fixy reads the

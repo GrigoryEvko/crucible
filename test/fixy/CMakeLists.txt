@@ -10406,7 +10406,7 @@ fixy_test(test_os_owned_thread)
 # is the symbol of the door, so a door with another signature fails the test.
 fixy_test(test_owned_thread_secret)
 target_link_options(test_owned_thread_secret PRIVATE
-  "-Wl,--wrap=_ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE")
+  "-Wl,--wrap=_ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE")
 fixy_test(test_concurrent_permission_fork test_concurrent_permission_fork.cpp
           $<TARGET_OBJECTS:fixy_test_thread_limit>)
 fixy_test(test_core_atomic)

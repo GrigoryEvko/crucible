@@ -40,12 +40,12 @@ function(crucible_counted_heap_test name)
   target_sources(${name} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/heap_call_counts.cpp)
   target_link_libraries(${name} PRIVATE fixy)
   foreach(_door
-      _ZN10foundation4core6detail16heap_take_words_Emm
-      _ZN10foundation4core6detail23heap_take_zeroed_words_Emm
-      _ZN10foundation4core6detail20heap_try_take_words_Emm
-      _ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm
-      _ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE
-      _ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE
+      _ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+      _ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+      _ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+      _ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE
+      _ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE
+      _ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE
       malloc aligned_alloc calloc free)
     target_link_options(${name} PRIVATE "-Wl,--wrap=${_door}")
   endforeach()
@@ -4998,6 +4998,14 @@ foundation_neg_compile_test(neg_core_bump_arena_make_of_a_secret
 foundation_neg_compile_test(neg_alloc_epoch_plan_of_a_secret
   "template constraint failure for .template<class ... Planned>  requires \\(... && EpochPlanned<Planned>\\) class foundation::alloc::EpochPlan."
   "the expression .\\(... && EpochPlanned<Planned>\\) \\[with Planned = \\{KeyWord\\}\\]. evaluated to .false.")
+# The raw doors of the heap take types that only the storage door names, and the
+# members of the storage door are private.  So no code takes storage with no token.
+foundation_neg_compile_test(neg_core_raw_heap_take_with_numbers
+  "cannot convert .int. to .foundation::core::detail::RawDoorWords::Bytes."
+  "initializing argument 1 of .void\\* foundation::core::detail::heap_take_words_\\(RawDoorWords::Bytes, RawDoorWords::Alignment\\).")
+foundation_neg_compile_test(neg_core_storage_door_take_from_outside
+  "static void\\* foundation::core::detail::StorageDoor::take_by_call_\\(foundation::alloc::Layout\\)"
+  "is private within this context")
 # The arena ends no object, so make of an arena and of an epoch refuses a type
 # that holds a linear value: a linear class, and a class linear by its member.
 foundation_neg_compile_test(neg_core_bump_arena_make_linear_token

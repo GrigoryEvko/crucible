@@ -1124,8 +1124,9 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "constant_block_release",
-        "the release of a constant layout in the unit of its owner is the raw test of the window, the raw test of the "
-        "owner of the chunk and the raw push into the bin of the class, and each other case calls the raw door",
+        "the give of the state of an owner with a constant layout is the raw test that the state holds a block, the raw "
+        "test of the window, the raw test of the owner of the chunk and the raw push into the bin of the class, and "
+        "each other case calls the raw door",
         calls=("foundation::core::detail::heap_release_",),
     ),
     Probe(

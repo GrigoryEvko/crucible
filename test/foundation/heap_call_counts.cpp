@@ -44,56 +44,77 @@ void* count_give(CallCounts& counts, void* storage) noexcept {
 
 }  // namespace
 
+// The door takes private types that hold these words (RawDoorWords of
+// foundation/core/Heap.h).  Each of them passes in the registers of its words.
 extern "C" {
-void* __real__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __real__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __real__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
-                                                                         std::size_t alignment) noexcept;
-void __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept;
-void __real__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+void* __real__ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void __real__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept;
+void __real__ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE(
     void* storage, foundation::core::ByteCount bytes) noexcept;
 void* __real_malloc(std::size_t bytes) noexcept;
 void* __real_aligned_alloc(std::size_t alignment, std::size_t bytes) noexcept;
 void* __real_calloc(std::size_t count, std::size_t bytes) noexcept;
 void __real_free(void* storage) noexcept;
 
-void* __wrap__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __wrap__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept;
-void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
-                                                                         std::size_t alignment) noexcept;
-void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept;
-void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+void* __wrap__ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept;
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept;
+void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE(
     void* storage, foundation::core::ByteCount bytes) noexcept;
 void* __wrap_malloc(std::size_t bytes) noexcept;
 void* __wrap_aligned_alloc(std::size_t alignment, std::size_t bytes) noexcept;
 void* __wrap_calloc(std::size_t count, std::size_t bytes) noexcept;
 void __wrap_free(void* storage) noexcept;
 
-void* __wrap__ZN10foundation4core6detail16heap_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept {
-    return count_take(door_calls, __real__ZN10foundation4core6detail16heap_take_words_Emm(bytes, alignment));
+void* __wrap__ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(door_calls,
+                      __real__ZN10foundation4core6detail16heap_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+                          bytes, alignment));
 }
-void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(std::size_t bytes,
-                                                                     std::size_t alignment) noexcept {
-    return count_take(door_calls, __real__ZN10foundation4core6detail23heap_take_zeroed_words_Emm(bytes, alignment));
+void* __wrap__ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(
+        door_calls,
+        __real__ZN10foundation4core6detail23heap_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+            bytes, alignment));
 }
-void* __wrap__ZN10foundation4core6detail20heap_try_take_words_Emm(std::size_t bytes, std::size_t alignment) noexcept {
-    return count_take(door_calls, __real__ZN10foundation4core6detail20heap_try_take_words_Emm(bytes, alignment));
+void* __wrap__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(door_calls,
+                      __real__ZN10foundation4core6detail20heap_try_take_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+                          bytes, alignment));
 }
-void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(std::size_t bytes,
-                                                                         std::size_t alignment) noexcept {
-    return count_take(door_calls, __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_Emm(bytes, alignment));
+void* __wrap__ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+    std::size_t bytes, std::size_t alignment) noexcept {
+    return count_take(
+        door_calls,
+        __real__ZN10foundation4core6detail27heap_try_take_zeroed_words_ENS1_12RawDoorWords5BytesENS2_9AlignmentE(
+            bytes, alignment));
 }
-void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept {
-    __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(count_give(door_calls, storage), layout);
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept {
+    __real__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(count_give(door_calls, storage),
+                                                                                  layout);
 }
-void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+void __wrap__ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE(
     void* storage, foundation::core::ByteCount bytes) noexcept {
-    __real__ZN10foundation4core6detail21heap_release_storage_EPvNS0_8QuantityINS0_4unit4ByteEmEE(
+    __real__ZN10foundation4core6detail21heap_release_storage_EPvNS1_12RawDoorWords5BytesE(
         count_give(door_calls, storage), bytes);
 }
 void* __wrap_malloc(std::size_t bytes) noexcept { return count_take(c_library_calls, __real_malloc(bytes)); }

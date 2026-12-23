@@ -345,14 +345,18 @@ namespace {
 
 }  // namespace
 
-void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+void* heap_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    std::size_t const bytes = std::to_underlying(asked);
+    std::size_t const alignment = std::to_underlying(aligned);
     for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
         return __builtin_bit_cast(void*, ready);
     }
     return take_cold_(bytes, alignment);
 }
 #else
-void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+void* heap_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    std::size_t const bytes = std::to_underlying(asked);
+    std::size_t const alignment = std::to_underlying(aligned);
     void* const storage = take_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         return storage_or_end_(ask_storage_(bytes, alignment), bytes, alignment);
@@ -361,7 +365,9 @@ void* heap_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
 }
 #endif
 
-void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
+void* heap_take_zeroed_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    std::size_t const bytes = std::to_underlying(asked);
+    std::size_t const alignment = std::to_underlying(aligned);
     void* const storage = take_zeroed_or_null_(bytes, alignment);
     if (storage == nullptr) [[unlikely]] {
         return storage_or_end_(ask_zeroed_storage_(bytes, alignment), bytes, alignment);
@@ -372,7 +378,9 @@ void* heap_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept
 
 // The bodies of the two doors that can fail: the same picks.  A refusal gives
 // a null pointer to the door of Heap.h, which then asks again for the reason.
-void* heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
+void* heap_try_take_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    std::size_t const bytes = std::to_underlying(asked);
+    std::size_t const alignment = std::to_underlying(aligned);
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
     for (::foundation::alloc::AddressWord const ready : pop_ready_block_(bytes, alignment)) {
         return __builtin_bit_cast(void*, ready);
@@ -383,30 +391,35 @@ void* heap_try_take_words_(std::size_t bytes, std::size_t alignment) noexcept {
 #endif
 }
 
-void* heap_try_take_zeroed_words_(std::size_t bytes, std::size_t alignment) noexcept {
-    return take_zeroed_or_null_(bytes, alignment);
+void* heap_try_take_zeroed_words_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    return take_zeroed_or_null_(std::to_underlying(asked), std::to_underlying(aligned));
 }
 
-HeapTake heap_ask_again_(std::size_t bytes, std::size_t alignment) noexcept {
-    return ask_storage_(bytes, alignment).map_err([](Refusal refusal) noexcept { return error_of_(refusal); });
+HeapTake heap_ask_again_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    return ask_storage_(std::to_underlying(asked), std::to_underlying(aligned)).map_err([](Refusal refusal) noexcept {
+        return error_of_(refusal);
+    });
 }
 
-HeapTake heap_ask_again_zeroed_(std::size_t bytes, std::size_t alignment) noexcept {
-    return ask_zeroed_storage_(bytes, alignment).map_err([](Refusal refusal) noexcept { return error_of_(refusal); });
+HeapTake heap_ask_again_zeroed_(RawDoorWords::Bytes asked, RawDoorWords::Alignment aligned) noexcept {
+    return ask_zeroed_storage_(std::to_underlying(asked), std::to_underlying(aligned))
+        .map_err([](Refusal refusal) noexcept { return error_of_(refusal); });
 }
 
 // The bytes of a layout can end inside a step of its alignment.  The
 // allocator of the base takes them rounded up, and the allocator of the C
 // library takes the bytes that the allocation asked for (asked_bytes_).
-void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept {
+void heap_release_(void* storage, RawDoorWords::Given given) noexcept {
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
-    give_storage_(storage, ::foundation::alloc::rounded_bytes_of(layout));
+    give_storage_(storage, ::foundation::alloc::rounded_bytes_of(given.layout));
 #else
-    give_storage_(storage, ByteCount{asked_bytes_(layout.bytes().raw(), layout.alignment().value())});
+    give_storage_(storage, ByteCount{asked_bytes_(given.layout.bytes().raw(), given.layout.alignment().value())});
 #endif
 }
 
-void heap_release_storage_(void* storage, ByteCount bytes) noexcept { give_storage_(storage, bytes); }
+void heap_release_storage_(void* storage, RawDoorWords::Bytes rounded) noexcept {
+    give_storage_(storage, ByteCount{std::to_underlying(rounded)});
+}
 
 #if defined(__SANITIZE_ADDRESS__)
 

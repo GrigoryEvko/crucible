@@ -329,32 +329,34 @@ void child_ends_the_blocks_of_its_parent(TestRunnerCtx const& test) {
 // because the heap door names the release of its storage.
 [[nodiscard, gnu::noipa]] std::size_t hidden(std::size_t offset) noexcept { return offset; }
 
-// Takes a block of the layout, and gives the address at the offset of its
-// first byte back with the bytes.
-void take_and_give(alloc::Layout layout, std::size_t offset, core::ByteCount bytes) noexcept {
-    using namespace ::foundation::core::detail;
-    heap_release_storage_(static_cast<std::uint8_t*>(heap_allocate_(layout)) + hidden(offset), bytes);
+// Takes a block of the bytes at the alignment 64, and gives the address at the offset of
+// its first byte back with the count of given bytes.  The give takes the state of an
+// owner, so the state of an AlignedBytes at the alignment 1 names the address and the
+// count.
+void take_and_give(std::size_t bytes, std::size_t offset, std::size_t given) noexcept {
+    using Facts = core::detail::BoundedCount<std::uint8_t, 64>;
+    using State = core::detail::owner::AlignedBytesState<1, core::Alloc>;
+    std::uint8_t& first = *core::detail::take_storage_<Facts>(
+        alloc_of_test(), Facts::count::check(bytes).expect("the count of the test is a layout"));
+    core::detail::OwnerBlocks::give_blocks(State{&first + hidden(offset), given});
 }
 
 // A release whose bytes or whose address is wrong ends the process: a slot
 // with the count of a span, a span with the count of a slot, a span with more
 // bytes than it holds, and an address inside a span.
 void wrong_releases_end_the_process(TestRunnerCtx const& test) {
-    constexpr alloc::Layout slot = alloc::Layout::of_bytes<4096, 64>();
-    constexpr alloc::Layout span = alloc::Layout::of_bytes<2 * kUnitBytes, 64>();
-    take_and_give(slot, 0, slot.bytes());
-    take_and_give(span, 0, span.bytes());
+    constexpr std::size_t slot = 4096;
+    constexpr std::size_t span = 2 * kUnitBytes;
+    take_and_give(slot, 0, slot);
+    take_and_give(span, 0, span);
     expect_dies(
-        test, [] noexcept { take_and_give(slot, 0, core::ByteCount{2 * kUnitBytes}); },
-        core::TextView{"and no span starts there"});
+        test, [] noexcept { take_and_give(slot, 0, 2 * kUnitBytes); }, core::TextView{"and no span starts there"});
+    expect_dies(test, [] noexcept { take_and_give(span, 0, 4096); }, core::TextView{"outside the window of the heap"});
     expect_dies(
-        test, [] noexcept { take_and_give(span, 0, core::ByteCount{4096}); },
-        core::TextView{"outside the window of the heap"});
-    expect_dies(
-        test, [] noexcept { take_and_give(span, 0, core::ByteCount{3 * kUnitBytes}); },
+        test, [] noexcept { take_and_give(span, 0, 3 * kUnitBytes); },
         core::TextView{"so the count of the release is wrong"});
     expect_dies(
-        test, [] noexcept { take_and_give(span, kUnitBytes, core::ByteCount{2 * kUnitBytes}); },
+        test, [] noexcept { take_and_give(span, kUnitBytes, 2 * kUnitBytes); },
         core::TextView{"and no span starts there"});
     pass(test, "  wrong_releases_end_the_process: PASSED\n");
 }
@@ -458,9 +460,9 @@ void wrong_constant_releases_end_the_process(TestRunnerCtx const& test) {
     expect_dies(
         test,
         [] noexcept {
-            constexpr alloc::Layout span = alloc::Layout::of_bytes<2 * kUnitBytes, 64>();
+            using Span = core::detail::UntypedBytes<2 * kUnitBytes, 64>;
             core::detail::OwnerBlocks::give_blocks(
-                SmallHole{static_cast<std::uint8_t*>(core::detail::heap_allocate_(span)) + hidden(0)});
+                SmallHole{static_cast<std::uint8_t*>(core::detail::take_storage_<Span>(alloc_of_test())) + hidden(0)});
         },
         core::TextView{"outside the window of the heap"});
     pass(test, "  wrong_constant_releases_end_the_process: PASSED\n");

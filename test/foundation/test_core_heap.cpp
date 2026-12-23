@@ -39,15 +39,30 @@ using ::fixy::check::expect_dies;
 using ::foundation::core::ByteCount;
 using ::foundation::core::ElementCount;
 using ::foundation::core::TextView;
-// The two calls of the allocation door in this test.  Only the owners of the
-// base call the door, and each call here runs in a child that the door ends,
-// so no storage comes back.
-void take_storage(alloc::Layout const& layout) noexcept {
-    static_cast<void>(::foundation::core::detail::heap_allocate_(layout));
+namespace door = ::foundation::core::detail;
+
+// The facts of a run of bytes at the alignment, as those of an AlignedBytes.
+template <std::size_t Align>
+using BytesAt = door::BoundedCount<std::uint8_t, Align>;
+
+// A count of bytes at the alignment, for the takes of this test.
+template <std::size_t Align>
+[[nodiscard]] typename BytesAt<Align>::count bytes_at(std::size_t bytes) noexcept {
+    return BytesAt<Align>::count::check(bytes).expect("the count of the test is a layout");
 }
 
-void take_zeroed_storage(alloc::Layout const& layout) noexcept {
-    static_cast<void>(::foundation::core::detail::heap_allocate_zeroed_(layout));
+// The two takes of storage with no owner.  Each one runs in a child that the take ends,
+// so no storage comes back.
+template <std::size_t Align>
+void take_storage(std::size_t bytes) noexcept {
+    static_cast<void>(
+        door::take_storage_<BytesAt<Align>>(::foundation::effects::testing::test().alloc, bytes_at<Align>(bytes)));
+}
+
+template <std::size_t Align>
+void take_zeroed_storage(std::size_t bytes) noexcept {
+    static_cast<void>(door::take_zeroed_storage_<BytesAt<Align>>(::foundation::effects::testing::test().alloc,
+                                                                 bytes_at<Align>(bytes)));
 }
 
 // The error of a refused request.  A request that the door takes gives the
@@ -132,19 +147,12 @@ void test_exhausted_memory_aborts(TestRunnerCtx const& test) {
     // largest_request() is 1 TiB.  The largest layout at an alignment holds
     // one step of the alignment less, so its unaligned storage fits the bound,
     // and the limit of the child refuses each of the two.
-    alloc::Layout const huge =
-        alloc::mint_layout(ByteCount{largest_request() - 8}, alloc::Alignment{8}).expect("the largest layout");
-    alloc::Layout const huge_lines =
-        alloc::mint_layout(ByteCount{largest_request() - 64}, alloc::Alignment{64}).expect("the largest layout");
     // A request of two times the margin fails at the limit of the child.
-    alloc::Layout const past_limit =
-        alloc::mint_layout(ByteCount{2 * kChildMargin}, alloc::Alignment{16}).expect("two times the margin");
-
-    fp::ChildReport const plain = run_under_limit(test, [huge] noexcept { take_storage(huge); });
+    fp::ChildReport const plain = run_under_limit(test, [] noexcept { take_storage<8>(largest_request() - 8); });
     require_death(test, plain, TextView{"the allocator gave no storage for 1099511627768 bytes at the alignment 8"});
-    fp::ChildReport const aligned = run_under_limit(test, [huge_lines] noexcept { take_storage(huge_lines); });
+    fp::ChildReport const aligned = run_under_limit(test, [] noexcept { take_storage<64>(largest_request() - 64); });
     require_death(test, aligned, TextView{"the allocator gave no storage for 1099511627712 bytes at the alignment 64"});
-    fp::ChildReport const zeroed = run_under_limit(test, [past_limit] noexcept { take_zeroed_storage(past_limit); });
+    fp::ChildReport const zeroed = run_under_limit(test, [] noexcept { take_zeroed_storage<16>(2 * kChildMargin); });
     require_death(test, zeroed, TextView{"the allocator gave no storage for 2147483648 bytes at the alignment 16"});
 }
 
@@ -154,31 +162,41 @@ void test_exhausted_memory_aborts(TestRunnerCtx const& test) {
 // alignment: the allocator of a sanitizer refuses such a request of aligned_alloc,
 // so the door rounds it up.  A build with no sanitizer compares nothing, so the
 // wrong releases run only in a build that refuses them.
+//
+// The storage goes back through the state of an owner: the state of an AlignedBytes at
+// the alignment 1 names a count of bytes, and the state of a Hole names a layout.  Only
+// facts with a count have a zeroed take, and their count rounds up to the alignment, so
+// the zeroed storage goes back through the state of an AlignedBytes at its alignment.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-void take_and_give_bytes(alloc::Layout layout, ByteCount bytes) noexcept {
-    using namespace ::foundation::core::detail;
-    heap_release_storage_(heap_allocate_(layout), bytes);
+template <std::size_t Bytes, std::size_t Align>
+void take_and_give_bytes(std::size_t given) noexcept {
+    using Facts = door::UntypedBytes<Bytes, Align>;
+    using State = door::owner::AlignedBytesState<1, ::foundation::core::Alloc>;
+    void* const storage = door::take_storage_<Facts>(::foundation::effects::testing::test().alloc);
+    door::OwnerBlocks::give_blocks(State{static_cast<std::uint8_t*>(storage), given});
 }
 
-void take_and_give_layout(alloc::Layout layout, alloc::Layout given) noexcept {
-    using namespace ::foundation::core::detail;
-    heap_release_(heap_allocate_(layout), given);
-    heap_release_(heap_allocate_zeroed_(layout), given);
+template <std::size_t Bytes, std::size_t Align, std::size_t GivenBytes = Bytes>
+void take_and_give_layout() noexcept {
+    using Facts = door::UntypedBytes<Bytes, Align>;
+    using State = door::owner::HoleState<GivenBytes, Align, ::foundation::core::Alloc>;
+    using ZeroedState = door::owner::AlignedBytesState<Align, ::foundation::core::Alloc>;
+    ::foundation::core::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    door::OwnerBlocks::give_blocks(State{door::take_storage_<Facts>(alloc)});
+    door::OwnerBlocks::give_blocks(
+        ZeroedState{door::take_zeroed_storage_<BytesAt<Align>>(alloc, bytes_at<Align>(Bytes)), GivenBytes});
 }
 
 void test_wrong_release_bytes_abort(TestRunnerCtx const& test) {
-    constexpr alloc::Layout wide = alloc::Layout::of_bytes<4096, 64>();
-    take_and_give_bytes(wide, wide.bytes());
-    take_and_give_layout(wide, wide);
-    constexpr alloc::Layout inside_a_step = alloc::Layout::of_bytes<8, 64>();
-    take_and_give_layout(inside_a_step, inside_a_step);
-    constexpr alloc::Layout inside_a_malloc_step = alloc::Layout::of_bytes<24, 16>();
-    take_and_give_layout(inside_a_malloc_step, inside_a_malloc_step);
+    take_and_give_bytes<4096, 64>(4096);
+    take_and_give_layout<4096, 64>();
+    take_and_give_layout<8, 64>();
+    take_and_give_layout<24, 16>();
     expect_dies(
-        test, [] noexcept { take_and_give_bytes(wide, ByteCount{4095}); },
+        test, [] noexcept { take_and_give_bytes<4096, 64>(4095); },
         TextView{"the allocation door got a block of 4096 bytes back with the count of 4095 bytes"});
     expect_dies(
-        test, [] noexcept { take_and_give_layout(wide, alloc::Layout::of_bytes<4160, 64>()); },
+        test, [] noexcept { take_and_give_layout<4096, 64, 4160>(); },
         TextView{"the allocation door got a block of 4096 bytes back with the count of 4160 bytes"});
 }
 #else

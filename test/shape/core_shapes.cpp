@@ -1286,16 +1286,18 @@ namespace {
 // of the thread, and the pop of the bin of the class, which is a constant.  An
 // empty bin calls the raw door.
 [[gnu::used]] std::uint8_t& constant_block_take() noexcept {
-    return *static_cast<std::uint8_t*>(foundation::core::detail::take_by_pop_(
-        foundation::alloc::Layout::of_bytes<16, 8>(), foundation::alloc::SizeClass::constant<1>()));
+    using Facts = foundation::core::detail::UntypedBytes<16, 8>;
+    return *static_cast<std::uint8_t*>(
+        foundation::core::detail::take_storage_<Facts>(foundation::effects::testing::test().alloc));
 }
 
-// The release of a constant layout in the unit of its owner: the read of the
-// cell, the test of the window, the test of the owner of the chunk, and the push
-// into the bin of the class.  Each other case calls the raw door.
+// The release of a constant layout in the unit of its owner: the test that the
+// state holds a block, the read of the cell, the test of the window, the test of
+// the owner of the chunk, and the push into the bin of the class.  Each other case
+// calls the raw door.
 [[gnu::used]] void constant_block_release(std::uint8_t& block) noexcept {
-    foundation::core::detail::give_by_push_(&block, foundation::alloc::Layout::of_bytes<16, 8>(),
-                                            foundation::alloc::SizeClass::constant<1>());
+    using State = foundation::core::detail::owner::HoleState<16, 8, foundation::core::Alloc>;
+    foundation::core::detail::OwnerBlocks::give_blocks(State{&block});
 }
 
 // The family of the arena of the probe, and an object of two words that a make
@@ -3194,6 +3196,8 @@ struct RawFront final {
 }
 
 [[gnu::used]] void constant_block_release_raw(std::uint64_t block) noexcept {
+    // The state of an owner can hold no block, so the give tests its address.
+    if (block == 0) return;
     RawFront& front = *__builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_);
     if (block - front.window_base >= front.window_bytes) [[unlikely]] {
         end_block(__builtin_bit_cast(void*, block), 16, 8);

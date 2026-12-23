@@ -51,12 +51,12 @@ constinit Released g_released{};
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[block-that-the-door-gets]: the linker gives each release of the raw door to the test, which reads the raw bytes of the block")
 extern "C" {
-void __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept;
-void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept;
-void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void* storage,
-                                                                           foundation::alloc::Layout layout) noexcept {
+void __real__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept;
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept;
+void __wrap__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(
+    void* storage, foundation::alloc::Layout layout) noexcept {
     if (layout.bytes().raw() == g_released.watched) {
         ++g_released.blocks;
         for (std::size_t at = 0; at + sizeof(kPlain) <= layout.bytes().raw(); at += sizeof(kPlain)) {
@@ -68,7 +68,7 @@ void __wrap__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(void*
             g_released.plain_words += equal_bytes == sizeof(kPlain) ? 1U : 0U;
         }
     }
-    __real__ZN10foundation4core6detail13heap_release_EPvNS_5alloc6LayoutE(storage, layout);
+    __real__ZN10foundation4core6detail13heap_release_EPvNS1_12RawDoorWords5GivenE(storage, layout);
 }
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING

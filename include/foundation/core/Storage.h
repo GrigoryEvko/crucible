@@ -425,51 +425,134 @@ template <ConstantStorage Facts>
         "the branch of the caller found a class");
 }
 
-// The arms of the heap of the calling thread, the place Alloc.  They are no
-// templates: the layout and the class of an owner are constants at the call, and
+template <class Facts>
+struct HeldBlock;
+
+// The storage of a take that can be refused, or the reason that the heap gives none.
+template <class Facts>
+using StorageTake = Result<typename Facts::element*, ::foundation::alloc::AllocError>;
+
+// The one class that calls the raw doors of foundation/core/Heap.h, because only it
+// names their words (RawDoorWords).  Its members are private.  Its friends are the takes
+// below, which ask for the right of a place, and OwnerBlocks, which takes the state of an
+// owner.  So no code of the base gets storage with no token, and none gives back an
+// address that no state shows.
+//
+// The members are the arms of the heap of the calling thread, the place Alloc.  They are
+// no templates: the layout and the class of an owner are constants at the call, and
 // the inliner folds them.  A template would cost the compiler some functions for
 // each type of owner.
-//
-// The storage of a layout from the raw door.  It is not null: the raw door ends
-// the process at a refusal.  The tree compiles with
-// -fno-delete-null-pointer-checks, so GCC does not read returns_nonnull of that
-// door.  The fact stands here, so an owner that ends in the function of its mint
-// tests no null.
-[[nodiscard, gnu::always_inline]] inline void* take_by_call_(::foundation::alloc::Layout layout) noexcept {
-    void* const storage = heap_allocate_(layout);
-    [[assume(storage != nullptr)]];
-    return storage;
-}
+class StorageDoor final : ::foundation::NoObject<StorageDoor> {
+    template <ConstantStorage Facts>
+    friend typename Facts::element* take_storage_(PlaceRight<typename Facts::place> const& right) noexcept;
+    template <RunStorage Facts>
+    friend typename Facts::element* take_storage_(PlaceRight<typename Facts::place> const& right,
+                                                  typename Facts::count count) noexcept;
+    template <RunStorage Facts>
+    friend StorageTake<Facts> try_take_storage_(PlaceRight<typename Facts::place> const& right,
+                                                typename Facts::count count) noexcept;
+    template <RunStorage Facts>
+    friend typename Facts::element* take_zeroed_storage_(PlaceRight<typename Facts::place> const& right,
+                                                         typename Facts::count count) noexcept;
+    template <RunStorage Facts>
+    friend StorageTake<Facts> try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& right,
+                                                       typename Facts::count count) noexcept;
+    template <SharedStorage Facts>
+    friend HeldBlock<Facts> take_storage_(PlaceRight<typename Facts::place> const& right,
+                                          typename Facts::count count) noexcept;
+    template <SharedStorage Facts>
+    friend HeldBlock<Facts> take_zeroed_storage_(PlaceRight<typename Facts::place> const& right,
+                                                 typename Facts::count count) noexcept;
+    friend class OwnerBlocks;
 
-// The storage of a layout of the class: the pop of the bin of the calling thread,
-// or the raw door when the bin is empty.  No block has the address 0.
-[[nodiscard, gnu::always_inline]] inline void* take_by_pop_(::foundation::alloc::Layout layout,
+    using Bytes = RawDoorWords::Bytes;
+    using Alignment = RawDoorWords::Alignment;
+
+    // The two words of a layout.
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Bytes bytes_of_(::foundation::alloc::Layout layout) noexcept {
+        return Bytes{layout.bytes().raw()};
+    }
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr Alignment
+    alignment_of_(::foundation::alloc::Layout layout) noexcept {
+        return Alignment{layout.alignment().value()};
+    }
+
+    // The storage of a layout from the raw door.  It is not null: the raw door ends
+    // the process at a refusal.  The tree compiles with
+    // -fno-delete-null-pointer-checks, so GCC does not read returns_nonnull of that
+    // door.  The fact stands here, so an owner that ends in the function of its mint
+    // tests no null.
+    [[nodiscard]] CRUCIBLE_INLINE static void* take_by_call_(::foundation::alloc::Layout layout) noexcept {
+        void* const storage = heap_take_words_(bytes_of_(layout), alignment_of_(layout));
+        [[assume(storage != nullptr)]];
+        return storage;
+    }
+
+    // The same storage with zero in each byte.
+    [[nodiscard]] CRUCIBLE_INLINE static void* take_zeroed_(::foundation::alloc::Layout layout) noexcept {
+        void* const storage = heap_take_zeroed_words_(bytes_of_(layout), alignment_of_(layout));
+        [[assume(storage != nullptr)]];
+        return storage;
+    }
+
+    // The two takes that can be refused.  A refused take asks a second time, for the
+    // reason (heap_ask_again_ of foundation/core/Heap.h).
+    [[nodiscard]] CRUCIBLE_INLINE static HeapTake try_take_(::foundation::alloc::Layout layout) noexcept {
+        void* const storage = heap_try_take_words_(bytes_of_(layout), alignment_of_(layout));
+        if (storage == nullptr) [[unlikely]] {
+            return heap_ask_again_(bytes_of_(layout), alignment_of_(layout));
+        }
+        return HeapTake{storage};
+    }
+    [[nodiscard]] CRUCIBLE_INLINE static HeapTake try_take_zeroed_(::foundation::alloc::Layout layout) noexcept {
+        void* const storage = heap_try_take_zeroed_words_(bytes_of_(layout), alignment_of_(layout));
+        if (storage == nullptr) [[unlikely]] {
+            return heap_ask_again_zeroed_(bytes_of_(layout), alignment_of_(layout));
+        }
+        return HeapTake{storage};
+    }
+
+    // The storage of a layout of the class: the pop of the bin of the calling thread,
+    // or the raw door when the bin is empty.  No block has the address 0.
+    [[nodiscard]] CRUCIBLE_INLINE static void* take_by_pop_(::foundation::alloc::Layout layout,
                                                             ::foundation::alloc::SizeClass size_class) noexcept {
-    using Door = ::foundation::alloc::detail::ConstantBlockDoor;
-    ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
-    if (!Door::holds_block(front, size_class)) [[unlikely]] {
-        return take_by_call_(layout);
+        using Door = ::foundation::alloc::detail::ConstantBlockDoor;
+        ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
+        if (!Door::holds_block(front, size_class)) [[unlikely]] {
+            return take_by_call_(layout);
+        }
+        void* const storage = __builtin_bit_cast(void*, Door::pop(front, size_class));
+        [[assume(storage != nullptr)]];
+        return storage;
     }
-    void* const storage = __builtin_bit_cast(void*, Door::pop(front, size_class));
-    [[assume(storage != nullptr)]];
-    return storage;
-}
 
-// The block of a layout of the class back to its heap: the push of an own block
-// into a bin with room, or the raw door, which makes each check.
-[[= ::foundation::core::free_door{}]] [[gnu::always_inline]] inline void
-    give_by_push_(void* storage, ::foundation::alloc::Layout layout,
-                  ::foundation::alloc::SizeClass size_class) noexcept {
-    using Door = ::foundation::alloc::detail::ConstantBlockDoor;
-    ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
-    ::foundation::alloc::AddressWord const word =
-        ::foundation::alloc::strip_tag(__builtin_bit_cast(::foundation::alloc::AddressWord, storage));
-    if (!Door::takes(front, size_class, word)) [[unlikely]] {
-        heap_release_(storage, layout);
-        return;
+    // The block of a layout of the class back to its heap: the push of an own block
+    // into a bin with room, or the raw door, which makes each check.
+    [[= ::foundation::core::free_door{}]]
+        CRUCIBLE_INLINE static void give_by_push_(void* storage, ::foundation::alloc::Layout layout,
+                                                  ::foundation::alloc::SizeClass size_class) noexcept {
+        using Door = ::foundation::alloc::detail::ConstantBlockDoor;
+        ::foundation::alloc::HeapFront& front = ::foundation::alloc::current_front();
+        ::foundation::alloc::AddressWord const word =
+            ::foundation::alloc::strip_tag(__builtin_bit_cast(::foundation::alloc::AddressWord, storage));
+        if (!Door::takes(front, size_class, word)) [[unlikely]] {
+            give_by_call_(storage, layout);
+            return;
+        }
+        Door::push(front, size_class, word);
     }
-    Door::push(front, size_class, word);
-}
+
+    // The block of a layout, and the block of the bytes of a layout, back through the
+    // raw door.
+    [[= ::foundation::core::free_door{}]]
+        CRUCIBLE_INLINE static void give_by_call_(void* storage, ::foundation::alloc::Layout layout) noexcept {
+        heap_release_(storage, RawDoorWords::Given{layout});
+    }
+    [[= ::foundation::core::free_door{}]]
+        CRUCIBLE_INLINE static void give_bytes_(void* storage, ByteCount bytes) noexcept {
+        heap_release_storage_(storage, Bytes{bytes.raw()});
+    }
+};
 
 // The storage of a take as a pointer to the element of its facts, or to void for
 // bytes with no object.  No object lives in the storage before the owner builds one
@@ -491,9 +574,9 @@ template <ConstantStorage Facts>
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     if constexpr (inline_class_<Facts>.is_some()) {
-        return as_storage_of_<Facts>(take_by_pop_(Facts::layout, found_inline_class_<Facts>()));
+        return as_storage_of_<Facts>(StorageDoor::take_by_pop_(Facts::layout, found_inline_class_<Facts>()));
     } else {
-        return as_storage_of_<Facts>(take_by_call_(Facts::layout));
+        return as_storage_of_<Facts>(StorageDoor::take_by_call_(Facts::layout));
     }
 }
 
@@ -503,12 +586,8 @@ template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline typename Facts::element*
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    return as_storage_of_<Facts>(take_by_call_(Facts::layout_of(count)));
+    return as_storage_of_<Facts>(StorageDoor::take_by_call_(Facts::layout_of(count)));
 }
-
-// The storage of a take that can be refused, or the reason that the heap gives none.
-template <class Facts>
-using StorageTake = Result<typename Facts::element*, ::foundation::alloc::AllocError>;
 
 // The same storage, for an owner that takes a refusal as a value (the fallible doors
 // of foundation/alloc/Layout.h).
@@ -516,7 +595,7 @@ template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
 try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    CRUCIBLE_TRY(storage, try_heap_allocate_(Facts::layout_of(count)));
+    CRUCIBLE_TRY(storage, StorageDoor::try_take_(Facts::layout_of(count)));
     return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 
@@ -525,15 +604,13 @@ template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline typename Facts::element*
 take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    void* const storage = heap_allocate_zeroed_(Facts::layout_of(count));
-    [[assume(storage != nullptr)]];
-    return as_storage_of_<Facts>(storage);
+    return as_storage_of_<Facts>(StorageDoor::take_zeroed_(Facts::layout_of(count)));
 }
 template <RunStorage Facts>
 [[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
 try_take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    CRUCIBLE_TRY(storage, try_heap_allocate_zeroed_(Facts::layout_of(count)));
+    CRUCIBLE_TRY(storage, StorageDoor::try_take_zeroed_(Facts::layout_of(count)));
     return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 
@@ -551,8 +628,6 @@ CRUCIBLE_INLINE void clear_ended_(typename Facts::element* first) noexcept {
 // One block that an owner holds (the blocks of an owner).  A null first element
 // stands for no block.  The state of an owner keeps the raw word of the count of its
 // take, because it is trivially copyable, so the block gives that word.
-template <class Facts>
-struct HeldBlock;
 template <ConstantStorage Facts>
 struct HeldBlock<Facts> final {
     typename Facts::element* first = nullptr;
@@ -596,16 +671,15 @@ template <SharedStorage Facts>
 [[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    return split_runs_<Facts>(take_by_call_(Facts::layout_of(count)), count.elements(),
+    return split_runs_<Facts>(StorageDoor::take_by_call_(Facts::layout_of(count)), count.elements(),
                               std::make_index_sequence<Facts::run_count - 1>{});
 }
 template <SharedStorage Facts>
 [[nodiscard, gnu::always_inline]] inline HeldBlock<Facts>
 take_zeroed_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    void* const storage = heap_allocate_zeroed_(Facts::layout_of(count));
-    [[assume(storage != nullptr)]];
-    return split_runs_<Facts>(storage, count.elements(), std::make_index_sequence<Facts::run_count - 1>{});
+    return split_runs_<Facts>(StorageDoor::take_zeroed_(Facts::layout_of(count)), count.elements(),
+                              std::make_index_sequence<Facts::run_count - 1>{});
 }
 
 // A state that shows its one block, and a state that shows each of some blocks.  A
@@ -642,9 +716,9 @@ class OwnerBlocks final : ::foundation::NoObject<OwnerBlocks> {
         static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
         clear_ended_<Facts>(block.first);
         if constexpr (inline_class_<Facts>.is_some()) {
-            give_by_push_(static_cast<void*>(block.first), Facts::layout, found_inline_class_<Facts>());
+            StorageDoor::give_by_push_(static_cast<void*>(block.first), Facts::layout, found_inline_class_<Facts>());
         } else {
-            heap_release_(static_cast<void*>(block.first), Facts::layout);
+            StorageDoor::give_by_call_(static_cast<void*>(block.first), Facts::layout);
         }
     }
 
@@ -659,7 +733,7 @@ class OwnerBlocks final : ::foundation::NoObject<OwnerBlocks> {
         if constexpr (Facts::holds_secret) {
             zeroize_storage_(static_cast<void*>(block.first), bytes.raw());
         }
-        heap_release_storage_(static_cast<void*>(block.first), bytes);
+        StorageDoor::give_bytes_(static_cast<void*>(block.first), bytes);
     }
 
 public:

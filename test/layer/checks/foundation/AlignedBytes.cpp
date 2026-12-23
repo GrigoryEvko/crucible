@@ -119,11 +119,8 @@ static_assert(std::is_base_of_v<::foundation::core::OwnerCore<BlockState, Block>
 
 // 3. The state names the facts of its storage and has no release of its own.  The
 //    core gives the storage to heap_release_storage_ of foundation/core/Heap.h, which
-//    takes a block from each thread.  No parameter names a thread, and no parameter
-//    is a layout.
+//    takes a block from each thread.  That door has no parameter that names a thread.
 static_assert(::foundation::core::NamesItsFacts<BlockState> && !::foundation::core::ReleasesItself<BlockState>);
-static_assert(std::is_same_v<decltype(&::foundation::core::detail::heap_release_storage_),
-                             void (*)(void*, ::foundation::core::ByteCount) noexcept>);
 
 // The bytes that the give of a block of Bytes bytes names.
 template <std::size_t Align, std::size_t Bytes>
