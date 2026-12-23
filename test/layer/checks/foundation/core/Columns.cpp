@@ -138,7 +138,15 @@ static_assert(ReadsCheckRows<TakesArgument, std::size_t&>);
 static_assert(ReadsCheckRows<TakesArgument, std::size_t>);
 static_assert(ReadsCheckRows<TakesArgument, Heap const&>);
 static_assert(ReadsCheckRows<TakesArgument, HolderOfColumns const&>);
-static_assert(ReadsCheckRows<TakesArgument, Fixed&>);
+// The rows of the view form can be the rows of a FixedColumns of each capacity,
+// so a writer of one of the same types is refused too, and one of other types
+// passes.
+static_assert(ReadsCheckRows<TakesArgument, Fixed const&>);
+static_assert(ReadsCheckRows<TakesArgument, FixedColumns<8, std::uint64_t>&>);
+static_assert(!ReadsCheckRows<TakesArgument, Fixed&>);
+static_assert(!ReadsCheckRows<TakesArgument, FixedColumns<3, std::uint64_t, std::uint32_t>&>);
+static_assert(!ReadsCheckRows<HoldsColumns<Fixed>>);
+static_assert(ReadsCheckRows<HoldsColumns<Fixed const>>);
 static_assert(ReadsRows<TakesArgument, CheckBrand, Rows, Heap&>);
 static_assert(!ReadsCheckRows<TakesArgument, Heap&>);
 static_assert(!ReadsCheckRows<TakesArgument, HolderOfColumns&>);

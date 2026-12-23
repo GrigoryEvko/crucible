@@ -8091,10 +8091,13 @@ foundation_neg_compile_test(neg_core_heap_columns_try_linear_capture
 # refuses it.
 foundation_neg_compile_test(neg_core_columns_rows_body_writes_the_columns
   "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
-  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the columns")
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the types")
 foundation_neg_compile_test(neg_core_columns_rows_argument_writes_the_columns
   "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
-  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the columns")
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the types")
+foundation_neg_compile_test(neg_core_columns_rows_argument_replaces_the_box
+  "use of deleted function .void foundation::core::with_rows\\(ColumnsView<Ts ...>, Body&&, Args&& ...\\)"
+  "a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the types")
 # The owner form of with_rows reads the rows of a FixedColumns in place, so it
 # refuses temporary columns, whose rows end with the full expression.
 foundation_neg_compile_test(neg_core_fixed_columns_rows_of_a_temporary

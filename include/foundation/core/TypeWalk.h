@@ -28,8 +28,8 @@
 //                            one brand)
 //   NamesBrand               the predicate "the type names the brand"
 //   ReachesWriter            the predicate of the writer gates of a body, with
-//                            the gates HoldsNoWriterOf, ReachesNoWriterOf and
-//                            ReachesNoWriterOfEach
+//                            the gates HoldsNoWriterOf, ReachesNoWriterOf,
+//                            ReachesNoWriterOfEach and HoldsNoWriterOfEach
 //
 // Predicate
 //   A predicate is a class.  Its fields are its parameters, each a reflection.
@@ -981,5 +981,12 @@ concept ReachesNoWriterOf =
 template <class Body, class Test>
 concept ReachesNoWriterOfEach =
     detail::is_clear_named_root_<detail::ReachesWriterOfEach<Test>>(^^Body, detail::ReachesWriter::owned);
+
+// A place that is not const and that holds and reaches no writer of a holder of a
+// family: HoldsNoWriterOf for each holder type that the class Test takes.  The walk
+// starts in the region writable, so a holder in the bytes of the place is a hit.
+template <class Body, class Test>
+concept HoldsNoWriterOfEach =
+    detail::is_clear_named_root_<detail::ReachesWriterOfEach<Test>>(^^Body, detail::ReachesWriter::writable);
 
 }  // namespace foundation::core

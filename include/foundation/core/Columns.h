@@ -49,13 +49,13 @@
 //                       foundation/core/Branded.h.  A body that writes state
 //                       of its caller takes it as an argument, because the
 //                       store gate reads the captures of the body
-//   A body or an argument that reaches a writer of a HeapColumns of the types
-//   of the columns does not compile: a new storage of the columns would free
-//   the storage that the rows name.
+//   A body or an argument that reaches a writer of a HeapColumns or of a
+//   FixedColumns of the types of the columns does not compile: it could free or
+//   write the storage that the rows name.
 //   with_rows(fixed_columns, body, args...)
 //                       the owner form: the rows of the filled rows of a
 //                       FixedColumns.  A FixedColumns moves its storage to no
-//                       other object and takes no row away, so the door has no
+//                       other object and ends no element, so the door has no
 //                       gate of a writer of a HeapColumns.  A body or an
 //                       argument that reaches a writer of the FixedColumns,
 //                       also through an owner that holds it, such as a Box,
@@ -343,35 +343,54 @@ public:
     }
 };
 
+namespace detail {
+
+// The class that a pointer to a FixedColumns of the types Ts converts to, for
+// each capacity, and a pointer to no other class.  FixedColumns is final, so no
+// class derives from one.
+template <class... Ts>
+struct FixedColumnsTest final {
+    template <std::size_t N>
+    consteval FixedColumnsTest(FixedColumns<N, Ts...>*) noexcept {}
+};
+
+}  // namespace detail
+
 // A body of the rows of a scope that reaches, through its captures, no writer
-// of a HeapColumns of the types of the columns (ReachesNoWriterOf of
-// foundation/core/TypeWalk.h), and no erased object (ReachesNoErasedObject of
-// foundation/core/Frame.h).  A HeapColumns takes new storage through a move or
-// an assignment, so a writer of it in the body could free the storage that the
-// rows name.  The gate judges by type, as the read frame of a Box does: it
-// also refuses a writer of a different HeapColumns of the same types.  A
-// FixedColumns neither moves nor takes fewer rows, so its rows need no gate.
-// A body that ends the owner of a FixedColumns, such as its Box, through a
-// second name is the route of a deliberate author, and the read frame of a
-// Box refuses a writer of the Box in its body.
+// of a HeapColumns or of a FixedColumns of the types of the columns
+// (ReachesNoWriterOf and ReachesNoWriterOfEach of foundation/core/TypeWalk.h),
+// and no erased object (ReachesNoErasedObject of foundation/core/Frame.h).  A
+// HeapColumns takes new storage through a move or an assignment, so a writer
+// of it in the body could free the storage that the rows name.  A writer of a
+// FixedColumns could end the columns through their owner, such as a Box, while
+// the rows name them.  A ColumnsView does not name the capacity of its owner,
+// so the gate refuses a writer of a FixedColumns of each capacity.  The gate
+// judges by type, as the read frame of a Box does: it also refuses a writer of
+// different columns of the same types.
 template <class Body, class... Ts>
 concept ReachesNoColumnsWriter =
     ReachesNoErasedObject<Body>
-    && (!HeapColumnSet<Ts...> || ReachesNoWriterOf<std::remove_cvref_t<Body>, HeapColumns<Ts...>>);
+    && (!HeapColumnSet<Ts...> || ReachesNoWriterOf<std::remove_cvref_t<Body>, HeapColumns<Ts...>>)
+    && ReachesNoWriterOfEach<std::remove_cvref_t<Body>, detail::FixedColumnsTest<Ts...>>;
 
-// An argument of with_rows that gives the body no writer of a HeapColumns of
-// the types of the columns, and no erased object.  The body gets the argument
-// with its value category, so an argument that is not const is itself a place
-// that the body can write (HoldsNoWriterOf), and a const argument gives what
-// it reaches alone (ReachesNoWriterOf), as an argument of the read frame of a
-// Box does (GivesNoBoxWriter of foundation/core/Ref.h).
+// An argument of with_rows that gives the body no writer of a HeapColumns or of
+// a FixedColumns of the types of the columns, and no erased object.  The body
+// gets the argument with its value category, so an argument that is not const
+// is itself a place that the body can write (HoldsNoWriterOf and
+// HoldsNoWriterOfEach), and a const argument gives what it reaches alone
+// (ReachesNoWriterOf and ReachesNoWriterOfEach), as an argument of the read
+// frame of a Box does (GivesNoBoxWriter of foundation/core/Ref.h).
 template <class Arg, class... Ts>
 concept GivesNoColumnsWriter = ReachesNoErasedObject<Arg>
                             && (!HeapColumnSet<Ts...>
                                 || (std::is_const_v<std::remove_reference_t<Arg>>
                                     && ReachesNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>)
                                 || (!std::is_const_v<std::remove_reference_t<Arg>>
-                                    && HoldsNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>));
+                                    && HoldsNoWriterOf<std::remove_cvref_t<Arg>, HeapColumns<Ts...>>))
+                            && ((std::is_const_v<std::remove_reference_t<Arg>>
+                                 && ReachesNoWriterOfEach<std::remove_cvref_t<Arg>, detail::FixedColumnsTest<Ts...>>)
+                                || (!std::is_const_v<std::remove_reference_t<Arg>>
+                                    && HoldsNoWriterOfEach<std::remove_cvref_t<Arg>, detail::FixedColumnsTest<Ts...>>));
 
 // The call of a body of the rows of a scope: the body takes the rows of the
 // brand and then each argument with its value category with no throw, passes
@@ -553,9 +572,9 @@ template <class... Refused, class... Ts, class Body, class... Args,
              && (!(ReachesNoColumnsWriter<Body, Ts...> && (GivesNoColumnsWriter<Args, Ts...> && ...)))
              && ReadsRows<Body, Fresh, ColumnRows<Fresh, Ts...>, Args...>
 void with_rows(ColumnsView<Ts...> view, Body&& body, Args&&... args) =
-    delete("a body or an argument of the rows of a scope reaches a writer of a HeapColumns of the types of the "
-           "columns, or an erased object, so code in the body could give the columns new storage while the rows "
-           "name the old storage: give the body the columns as const, and write them before or after the scope");
+    delete("a body or an argument of the rows of a scope reaches a writer of a HeapColumns or of a FixedColumns of the "
+           "types of the columns, or an erased object, so code in the body could free or write the storage that the "
+           "rows name: give the body the columns as const, and write them before or after the scope");
 
 // The columns of one count on the heap: one HeapArray for each column.  The
 // mint gives each column the same count, and no door changes a count, so the
