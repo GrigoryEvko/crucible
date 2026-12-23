@@ -27,6 +27,10 @@
 //              allocator of the sanitizer behind the base and behind glibc
 //              (cmake/HeapDoor.cmake), and no time of such a build measures
 //              one of the two
+//   floor      no allocator: a take is the next bytes of a region of the
+//              thread, and a release does nothing (the floors of a row)
+//   own        the least allocator that uses a block again: a stack of
+//              addresses for each class (the floors of a row)
 //   Each pinned reference is a static library whose symbols take a prefix
 //   (bench/CMakeLists.txt), so no reference interposes the allocator of the
 //   process.  A build with no pin of a reference has no rows of it, and the
@@ -58,10 +62,47 @@
 // Base adapter
 //   A bench has no door to the detail namespace of the base, so the base
 //   goes through its owners.  Block is the block of mint_aligned_bytes,
-//   which writes no byte.  Written is a HeapArray of bytes from
-//   mint_heap_array, which writes each byte.  Constant is a Hole, the
-//   storage of a Box with no object in it.  So each row measures what a
-//   caller of the base pays for the same work.
+//   which writes no byte.  Written is the AlignedBytes that its fill gives,
+//   which writes each byte.  Constant is a Hole, the storage of a Box with no
+//   object in it.  So each row measures what a caller of the base pays for the
+//   same work.
+//
+// Shape of an op
+//   The loops of a row differ between two allocators only in the calls of the
+//   allocator, so a difference of two rows is a difference of the allocators:
+//     - The block of each allocator is two words, the address and the bytes,
+//       and an Option of it adds no word.  So the slots of a row hold the same
+//       bytes for each allocator.
+//     - A replace moves the new block into its slot and the old one out with
+//       one exchange, and no body runs while the slot is open.
+//     - The size of a request compiles into the loop from the type of its
+//       distribution.
+//     - Each phase of a row runs its ops through the one function run_ops.
+//     - Each cycle of the draws has a word of its own (the draws), so the
+//       branch predictor learns no sequence of sizes.
+//   A row of a tree with another shape is not in one series with these rows.
+//   So do not compare a time of this bench with a time from before run_ops:
+//   the slots of a reference held 32 bytes there, the draws repeated after
+//   4096 ops, and the consumer of xmalloc took one cell at a time.  Run both
+//   trees with this bench instead.
+//
+// Floors of a row
+//   The rows of the floor run the ops of larson, xmalloc and alloc-test with
+//   no allocator.  Their time is the time of the workload: the draws, the
+//   slots, the write of a block, and the cache lines that the hand-off moves
+//   between two cores.  No allocator can make a row faster than its floor.
+//   After the rows, the run prints for each row the time of one thread for
+//   one item, the time of the floor, and the rest: the part of the row that
+//   an allocator can change.  Two allocators that differ by a factor of two
+//   in that part can look level in the whole row.
+//
+//   No allocator reaches the floor, because a program needs its blocks again.
+//   The rows of own run larson and alloc-test over the least work that uses a
+//   block again, and their time is one that a real allocator can come near.
+//   They leave out the owner of a block, the return of a block to its slab
+//   and to the system, the memory of a thread that ended, and each check.
+//   A thread of own keeps each block that it releases, so a row where one
+//   thread takes and another one releases has no row of own.
 //
 // Touch of a row
 //   The allocator rows take Block, so they measure the allocator alone.  The
@@ -146,6 +187,14 @@
 //   their owner.  So a row of a tree whose cells lie one pointer away from
 //   their Mailbox is not in one series with these rows.
 //
+//   The consumer of xmalloc and of pair takes the blocks in runs of
+//   kRunCells.  It reads the mark of the last cell of the next run and waits
+//   until that cell is full.  A consumer that reads the mark of the next cell
+//   takes that line from the producer just before the producer writes it.
+//   Each cell then crosses between the two cores more than one time, and that
+//   is a cost of the ring and of no allocator.  The original xmalloc-test
+//   hands its blocks in batches of 4096, by recall.
+//
 // Threads of a row
 //   A row of N threads runs on the CPUs of the slots 0 to N - 1 of the
 //   spread of the run (the spread of a run of bench/bench_harness.h), with
@@ -164,7 +213,12 @@
 //      Run::measure three times (the resolution).  The first report gives
 //      p50, p99 and the maximum of one op.  The second and the third report
 //      time 16 and 64 ops in each sample, and give the quantiles of the
-//      mean of one op in a sample.
+//      mean of one op in a sample.  The main thread is slot 0 alone.  In a row
+//      with a ring of threads, such as larson, the blocks of its inbox come
+//      from the last slot, which can lie on another L3 group or on another
+//      socket.  So a report of such a row measures one place of the ring, and
+//      the window measures the mean of each place.  The row prints the CPU of
+//      the last slot and its place.
 //   4. The stop: each thread stops its ops and waits for each other thread.
 //      Then no thread gives a block to another one, and each thread
 //      releases each block that it holds or that its Mailbox holds.
@@ -182,6 +236,15 @@
 //   op: a slow op adds only its part of the mean.  So read the tail of one
 //   op in the first report, and a change of the p50 below 10 ns in the
 //   second and the third.
+//
+// Cycles of a report
+//   The clock of a core moves with its load, and two cores of one host can run
+//   at 2.2 and at 3.1 GHz at the same moment.  So each report reads the clock of
+//   its own core just before and just after its samples (CoreClock::measure_now
+//   of bench/bench_harness.h), and the mean of the two gives its cycles.  They
+//   are the time of the core in cycles, not a count of the hardware.  A report
+//   whose two readings differ by more than 5 % prints no cycles.  Compare two
+//   runs on two cores by the cycles and not by the ns.
 //
 // Steal of a row
 //   The steal column of /proc/stat counts, for each CPU, the time in which
@@ -213,8 +276,8 @@
 //       python3 utils/bin/loop bench --command -- BINARY jemalloc
 //
 // Arguments
-//   An argument base, jemalloc, mimalloc, snmalloc or glibc selects that
-//   allocator, and with no such argument each allocator of the build runs.
+//   An argument base, jemalloc, mimalloc, snmalloc, glibc, floor or own selects
+//   that allocator, and with no such argument each allocator of the build runs.
 //   An argument that names a row, such as larson or class, selects that row,
 //   and with no such argument each row runs.  Each number is one more count of threads
 //   after the rows of 1 and 2 threads.  With no count, the rows have 1, 2,
@@ -227,7 +290,7 @@
 //   32 to 192 threads, in a quiet window of the host, with a record for each
 //   named row (one row of one allocator takes about 10 seconds):
 //       python3 utils/bin/loop bench --scale 192 --rows larson,xmalloc bench_alloc_scaling --
-//           base mimalloc 32 64 128 192
+//           base mimalloc floor own 32 64 128 192
 //
 // Time ratios
 //   A run of more than one allocator ends with the time of the base over the
@@ -246,10 +309,14 @@
 #include <foundation/Quarantine.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/Transfer.h>
-#include <foundation/core/Keyed.h>
+#include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapState.h>
+#include <foundation/alloc/Layout.h>
+#include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Philox.h>
 #include <foundation/core/TypeParts.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/RawHeap.h>
 
 #include <array>
 #include <concepts>
@@ -293,6 +360,9 @@ constexpr std::uint64_t kItemsPerCheck = 64;
 constexpr std::uint64_t kItemsPerClock = 1024;
 // The cells of one Mailbox (the hand-off).
 constexpr std::size_t kMailboxCells = 256;
+// The cells that the consumer of a producer row takes in one run (the
+// hand-off).
+constexpr std::uint64_t kRunCells = 64;
 // The draws of one thread, which its ops read in a cycle.
 constexpr std::size_t kDraws = 4096;
 // The pages of /proc/self/statm.  The platform of the tree has pages of
@@ -333,7 +403,15 @@ enum class AllocatorKind : std::uint8_t {
     mimalloc,
     snmalloc,
     glibc,
+    floor,
+    own,
 };
+
+// True for a floor of a row, which is no allocator that a program can use
+// (the floors of a row).
+[[nodiscard]] constexpr bool is_floor(AllocatorKind kind) noexcept {
+    return kind == AllocatorKind::floor || kind == AllocatorKind::own;
+}
 
 [[nodiscard]] constexpr ::fixy::TextView name_of(AllocatorKind kind) noexcept {
     switch (kind) {
@@ -347,13 +425,17 @@ enum class AllocatorKind : std::uint8_t {
             return ::fixy::TextView{"snmalloc"};
         case AllocatorKind::glibc:
             return ::fixy::TextView{"glibc"};
+        case AllocatorKind::floor:
+            return ::fixy::TextView{"floor"};
+        case AllocatorKind::own:
+            return ::fixy::TextView{"own"};
         default:
             break;
     }
     ::fixy::unreachable();
 }
 
-constexpr std::size_t kAllocatorKinds = 5;
+constexpr std::size_t kAllocatorKinds = 7;
 
 // The rows of a run (the rows).
 enum class RowKind : std::uint8_t {
@@ -528,7 +610,7 @@ struct BaseAdapter {
     using Block = ::foundation::UnwrittenBytes<alignment_bytes(Align)>;
 
     template <BlockAlignment Align>
-    using Written = ::fixy::HeapArray<std::uint8_t, alignment_bytes(Align)>;
+    using Written = ::foundation::AlignedBytes<alignment_bytes(Align)>;
 
     template <std::size_t Size>
     using Constant = ::fixy::Hole<Size, alignment_bytes(BlockAlignment::natural)>;
@@ -556,33 +638,21 @@ struct BaseAdapter {
 
     template <BlockAlignment Align>
     [[nodiscard, gnu::always_inline]] static Written<Align> allocate_written(ByteCount bytes, Stamp stamp) noexcept {
-        return ::fixy::mint_heap_array<std::uint8_t, alignment_bytes(Align)>(
-            bench_alloc(),
-            ::fixy::HeapCount<std::uint8_t, alignment_bytes(Align)>::expect_fits(bytes.raw(),
-                                                                                 "the count of the test fits a layout"),
-            byte_of(stamp));
+        return allocate<Align>(bytes).fill(byte_of(stamp));
     }
 
-    // Writes the first byte of the block kRewrites times, through one
-    // element door that holds the whole loop, so the loop takes one check
-    // before its first write.  The barrier after each write keeps each store
-    // in the code.  Only cache-scratch writes a block again, and its blocks
-    // have the natural alignment.  The block lends its byte in place only
-    // through a holder (foundation/core/Keyed.h), so the door holds the block
-    // in a local holder for the loop and then takes it back.
+    // Writes the first byte of the block kRewrites times.  The View of the
+    // byte comes one time, so the loop takes one check before its first
+    // write.  The barrier after each write keeps each store in the code.
+    // Only cache-scratch writes a block again, and its blocks have the natural
+    // alignment.
     [[gnu::always_inline]] static void rewrite(Written<BlockAlignment::natural>& block, Stamp stamp) noexcept {
-        struct RewriteBrand final {};
-        ::foundation::core::Keyed<Written<BlockAlignment::natural>, RewriteBrand> bytes{std::move(block)};
-        bytes.with_element(
-            0,
-            [stamp] [[gnu::always_inline]] (std::uint8_t& first) noexcept {
-                for (std::uint32_t write = 0; write < kRewrites; ++write) {
-                    first = byte_of(stamp);
-                    bench::clobber_memory();
-                }
-            },
-            [] noexcept { ::fixy::fatal("a Written block holds at least 16 bytes"); });
-        block = bytes.take();
+        ::fixy::View<std::uint8_t> const bytes = block.view();
+        std::uint8_t& first = *bytes.get(0).expect("a Written block holds at least 16 bytes");
+        for (std::uint32_t write = 0; write < kRewrites; ++write) {
+            first = byte_of(stamp);
+            bench::clobber_memory();
+        }
     }
 
     template <BlockAlignment Align>
@@ -643,41 +713,39 @@ void sn_free_aligned_sized(void* ptr, std::size_t alignment, std::size_t size);
 
 namespace bench_alloc {
 
-// The block of a reference allocator: its first byte, its bytes and its
-// alignment, the three words of the block of the base.  A move leaves the
-// source with no block, and a block that ends with no release ends the
-// process, so the checks of a row see each lost block.  The block holds the
-// address of its first byte as an integer, which holds no borrow.  Each
-// access to the bytes and each call of the allocator converts it back.
-class RawBlock {
+// The block of a reference allocator and of a floor: the address of its first
+// byte and its bytes, the two words of a block of the base.  The type of the
+// block gives the alignment.  The address zero is the empty value of an
+// Option, so a slot of a row holds the same two words for each allocator
+// (the shape of an op).  A block copies by its bytes and has no end of its
+// own, so only the counts of the tally tell of a lost block or of a second
+// release (the checks).  The block holds the address as an integer, which
+// holds no borrow.  Each access to the bytes and each call of the allocator
+// converts it back.
+class RawBlock final {
 public:
-    RawBlock(void* first, ByteCount bytes, BlockAlignment alignment) noexcept
-        : first_{__builtin_bit_cast(std::uintptr_t, first)},
-          bytes_{bytes.raw()},
-          alignment_{alignment_bytes(alignment)} {}
+    RawBlock(void* first, ByteCount bytes) noexcept
+        : first_{__builtin_bit_cast(std::uintptr_t, first)}, bytes_{bytes.raw()} {}
 
-    RawBlock(RawBlock&& other) noexcept
-        : first_{std::exchange(other.first_, std::uintptr_t{0})}, bytes_{other.bytes_}, alignment_{other.alignment_} {}
-    RawBlock& operator=(RawBlock&& other) noexcept {
-        if (first_ != 0) [[unlikely]]
-            ::fixy::fatal("a block of a reference allocator took a second block before its release");
-        first_ = std::exchange(other.first_, std::uintptr_t{0});
-        bytes_ = other.bytes_;
-        alignment_ = other.alignment_;
-        return *this;
+    // The block at an address that a floor gives as a number, above zero.
+    RawBlock(std::uint64_t address, ByteCount bytes) noexcept : first_{address}, bytes_{bytes.raw()} {}
+
+    // The niche of an Option of a block (the niche protocol of
+    // foundation/core/Choice.h).
+    [[nodiscard]] static constexpr RawBlock
+    niche_empty(::foundation::core::niche_key<RawBlock> const& /*key*/) noexcept {
+        return RawBlock{};
     }
-    RawBlock(RawBlock const&) = delete("a block has one owner: a copy would release it two times");
-    RawBlock& operator=(RawBlock const&) = delete("a block has one owner: a copy would release it two times");
-
-    ~RawBlock() {
-        if (first_ != 0) [[unlikely]]
-            ::fixy::fatal("a block of {} bytes of a reference allocator ended with no release", bytes_);
+    [[nodiscard]] constexpr bool is_niche_empty(::foundation::core::niche_key<RawBlock> const& /*key*/) const noexcept {
+        return first_ == 0;
     }
 
     [[nodiscard]] ByteCount bytes() const noexcept { return ByteCount{bytes_}; }
 
-    // The first byte, which the block gives up.
-    [[nodiscard]] void* take() noexcept { return __builtin_bit_cast(void*, std::exchange(first_, std::uintptr_t{0})); }
+    // The first byte of the block, for its release, and its address as a
+    // number, for the release of a floor.
+    [[nodiscard]] void* first() const noexcept { return __builtin_bit_cast(void*, first_); }
+    [[nodiscard]] std::uint64_t address() const noexcept { return first_; }
 
     void write_each_byte(Stamp stamp) const noexcept { __builtin_memset(first_byte_(), byte_of(stamp), bytes_); }
 
@@ -695,12 +763,14 @@ public:
     }
 
 private:
+    // The empty value, which only the storage of an Option holds.
+    constexpr RawBlock() noexcept = default;
+
     // The first byte of the block, from its address.
     [[nodiscard]] std::uint8_t* first_byte_() const noexcept { return __builtin_bit_cast(std::uint8_t*, first_); }
 
     std::uintptr_t first_ = 0;
     std::size_t bytes_ = 0;
-    std::size_t alignment_ = 0;
 };
 
 [[noreturn]] CRUCIBLE_COLD inline void refuse_no_storage(AllocatorKind kind, ByteCount bytes) noexcept {
@@ -723,7 +793,7 @@ struct ReferenceAdapter {
         void* const first = Calls::template allocate<Align>(bytes.raw());
         if (first == nullptr) [[unlikely]]
             refuse_no_storage(kind, bytes);
-        return RawBlock{first, bytes, Align};
+        return RawBlock{first, bytes};
     }
 
     [[nodiscard, gnu::always_inline]] static ByteCount bytes_of(RawBlock const& block) noexcept {
@@ -732,8 +802,7 @@ struct ReferenceAdapter {
 
     template <BlockAlignment Align>
     [[gnu::always_inline]] static void release(RawBlock&& block) noexcept {
-        std::size_t const bytes = block.bytes().raw();
-        Calls::template release<Align>(block.take(), bytes);
+        Calls::template release<Align>(block.first(), block.bytes().raw());
     }
 
     template <BlockAlignment Align>
@@ -869,6 +938,170 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 namespace bench_alloc {
 
+// ── The floors ─────────────────────────────────────────────────────────
+
+// The blocks of the floor for one thread (the floors of a row): each block is
+// the next run of bytes of a region of the thread, and the region starts
+// again at its first byte after its last one.  A take is one add and one
+// mask, and a release does nothing.  So a row of the floor has the time of
+// the workload, with no allocator.
+//
+// The region is larger than the blocks of a thread that a Mailbox and the op
+// of a row hold at one time, so no two live blocks of the row xmalloc share a
+// byte.  A row with slots can hold a block longer than one turn of the
+// region.  Such a row writes no byte of a block, so its blocks are addresses
+// alone.
+class FloorThread final {
+public:
+    static constexpr AllocatorKind kind = AllocatorKind::floor;
+
+    FloorThread() noexcept
+        : region_{static_cast<std::uint64_t>(::foundation::heap::RawHeap::allocate(
+              eff::testing::test(), ::foundation::alloc::thread_heap(eff::testing::test().alloc), kRegionClass))} {}
+    ~FloorThread() {
+        ::foundation::heap::RawHeap::release_any(eff::testing::test(), ::foundation::alloc::current_heap(),
+                                                 kRegionClass, ::foundation::alloc::AddressWord{region_});
+    }
+    FloorThread(FloorThread const&) = delete("a region of the floor has one thread");
+    FloorThread& operator=(FloorThread const&) = delete("a region of the floor has one thread");
+
+    [[nodiscard, gnu::always_inline]] RawBlock take(ByteCount bytes) noexcept {
+        RawBlock const block{region_ + offset_, bytes};
+        offset_ = (offset_ + bytes.raw()) & (kRegionBytes - 1);
+        return block;
+    }
+
+    // The two sinks read the two words that each release of an allocator
+    // takes, so the row loads them, and they emit no instruction.
+    [[gnu::always_inline]] void give(RawBlock block) noexcept {
+        bench::do_not_optimize(block.address());
+        bench::do_not_optimize(block.bytes().raw());
+    }
+
+private:
+    // The bytes of the starts of the blocks, a power of two, and the bytes of
+    // the largest block of a row of the floor after them.
+    static constexpr std::size_t kRegionBytes = std::size_t{64} << 10;
+    static constexpr std::size_t kTailBytes = 1024;
+    static constexpr ::foundation::alloc::SizeClass kRegionClass =
+        ::foundation::alloc::class_for(::foundation::alloc::Layout::of_bytes<kRegionBytes + kTailBytes, 16>())
+            .expect("a region of the floor has a class");
+
+    std::uint64_t region_ = 0;
+    std::uint64_t offset_ = 0;
+};
+
+// The blocks of the row own for one thread (the floors of a row): a stack of
+// addresses for each class.  A take computes the class, compares the stack
+// with empty and takes its top.  A release computes the class, compares the
+// stack with full and puts the address on it.  An empty stack makes an
+// address that no block had, and a full stack drops one.  No row of own reads
+// or writes a byte of a block, so its addresses are numbers alone.  The two
+// functions are calls, as the calls of each allocator are.
+class OwnThread final {
+public:
+    static constexpr AllocatorKind kind = AllocatorKind::own;
+
+    OwnThread() noexcept = default;
+    OwnThread(OwnThread const&) = delete("the stacks of the row own have one thread");
+    OwnThread& operator=(OwnThread const&) = delete("the stacks of the row own have one thread");
+
+    [[nodiscard, gnu::noipa]] RawBlock take(ByteCount bytes) noexcept {
+        ClassIndex const size_class = class_of_(bytes);
+        std::uint64_t const depth = depths_.at(size_class);
+        if (depth == 0) [[unlikely]] {
+            next_address_ += kLargestBytes;
+            return RawBlock{next_address_, bytes};
+        }
+        depths_.set(size_class, depth - 1);
+        return RawBlock{words_.at(word_of_(size_class, depth - 1)), bytes};
+    }
+
+    [[gnu::noipa]] void give(RawBlock block) noexcept {
+        ClassIndex const size_class = class_of_(block.bytes());
+        std::uint64_t const depth = depths_.at(size_class);
+        if (depth == kDepth) [[unlikely]]
+            return;
+        words_.set(word_of_(size_class, depth), block.address());
+        depths_.set(size_class, depth + 1);
+    }
+
+private:
+    // The classes of the blocks to kLargestBytes, in a table of a power of
+    // two of rows, and the addresses of one stack.
+    static constexpr std::size_t kClassRows = 32;
+    static constexpr std::size_t kDepth = 2048;
+    static constexpr std::uint64_t kLargestBytes = 1024;
+    using ClassIndex = ::fixy::Index<kClassRows>;
+    using WordIndex = ::fixy::Index<kClassRows * kDepth>;
+
+    // The class of the bytes in the classes of the base, by one formula with
+    // no branch and no table: 16 bytes apart to 128, then four classes for
+    // each doubling.
+    [[nodiscard, gnu::always_inline]] static ClassIndex class_of_(ByteCount bytes) noexcept {
+        std::uint64_t const last = bytes.raw() - 1;
+        // The width is at least 7, so the shift is at least 4.
+        std::uint64_t const shift = ::fixy::bit_cast<std::uint32_t>(::fixy::bit_width(last | 64) - 3);
+        return ClassIndex::mask(shift * 4 + (last >> shift) - 15);
+    }
+
+    [[nodiscard, gnu::always_inline]] static WordIndex word_of_(ClassIndex size_class, std::uint64_t depth) noexcept {
+        return WordIndex::mask(size_class.raw() * kDepth + depth);
+    }
+
+    ::fixy::FixedArray<std::uint64_t, kClassRows> depths_{};
+    std::uint64_t next_address_ = kLargestBytes;
+    ::foundation::core::FixedHeapArray<std::uint64_t, kClassRows * kDepth> words_ =
+        ::foundation::core::mint_fixed_heap_array<std::uint64_t, kClassRows * kDepth>(bench_alloc(), std::uint64_t{0});
+};
+
+// The adapter of a floor: its blocks come from a state of each thread, which
+// lives beside the tally of the thread.
+template <class State>
+struct FloorAdapter {
+    static constexpr AllocatorKind kind = State::kind;
+    using Thread = State;
+
+    template <BlockAlignment Align>
+    using Block = RawBlock;
+    template <BlockAlignment Align>
+    using Written = RawBlock;
+
+    [[nodiscard, gnu::always_inline]] static ByteCount bytes_of(RawBlock const& block) noexcept {
+        return block.bytes();
+    }
+};
+
+// The concept of an adapter whose blocks come from a state of each thread.
+template <class A>
+concept ThreadAdapter = requires(typename A::Thread& thread, ByteCount bytes, RawBlock block) {
+    { A::kind } -> std::convertible_to<AllocatorKind>;
+    { thread.take(bytes) } noexcept -> std::same_as<RawBlock>;
+    { thread.give(block) } noexcept -> std::same_as<void>;
+};
+
+// An allocator of a row with a window: an adapter with one state for the
+// process, or a floor.
+template <class A>
+concept RowAdapter = AllocatorAdapter<A> || ThreadAdapter<A>;
+
+// The tally of a thread, with the state of a floor beside it.
+template <class State>
+struct FloorTally : Tally {
+    State thread{};
+};
+
+template <class A>
+struct TallyOfAdapter {
+    using type = Tally;
+};
+template <ThreadAdapter A>
+struct TallyOfAdapter<A> {
+    using type = FloorTally<typename A::Thread>;
+};
+template <RowAdapter A>
+using TallyOf = typename TallyOfAdapter<A>::type;
+
 // ── The tallied calls ──────────────────────────────────────────────────
 
 // Each call of an adapter in a row goes through these doors, which keep the
@@ -883,43 +1116,68 @@ namespace bench_alloc {
     tally.live_bytes -= bytes.raw();
 }
 
-template <AllocatorAdapter A, BlockAlignment Align = BlockAlignment::natural>
-[[nodiscard, gnu::always_inline]] inline BlockOf<A, Align> take_block(Tally& tally, ByteCount bytes) noexcept {
+template <RowAdapter A, BlockAlignment Align = BlockAlignment::natural>
+[[nodiscard, gnu::always_inline]] inline BlockOf<A, Align> take_block(TallyOf<A>& tally, ByteCount bytes) noexcept {
     count_take(tally, bytes);
-    return A::template allocate<Align>(bytes);
+    if constexpr (ThreadAdapter<A>) {
+        return tally.thread.take(bytes);
+    } else {
+        return A::template allocate<Align>(bytes);
+    }
 }
 
-template <AllocatorAdapter A, BlockAlignment Align = BlockAlignment::natural>
-[[gnu::always_inline]] inline void give_block(Tally& tally, BlockOf<A, Align>&& block) noexcept {
+template <RowAdapter A, BlockAlignment Align = BlockAlignment::natural>
+[[gnu::always_inline]] inline void give_block(TallyOf<A>& tally, BlockOf<A, Align>&& block) noexcept {
     count_give(tally, A::bytes_of(block));
-    A::template release<Align>(std::move(block));
+    if constexpr (ThreadAdapter<A>) {
+        tally.thread.give(block);
+    } else {
+        A::template release<Align>(std::move(block));
+    }
 }
 
-template <AllocatorAdapter A, BlockAlignment Align = BlockAlignment::natural>
-[[nodiscard, gnu::always_inline]] inline WrittenOf<A, Align> take_written(Tally& tally, ByteCount bytes,
+template <RowAdapter A, BlockAlignment Align = BlockAlignment::natural>
+[[nodiscard, gnu::always_inline]] inline WrittenOf<A, Align> take_written(TallyOf<A>& tally, ByteCount bytes,
                                                                           Stamp stamp) noexcept {
     count_take(tally, bytes);
-    return A::template allocate_written<Align>(bytes, stamp);
+    if constexpr (ThreadAdapter<A>) {
+        RawBlock const block = tally.thread.take(bytes);
+        block.write_each_byte(stamp);
+        return block;
+    } else {
+        return A::template allocate_written<Align>(bytes, stamp);
+    }
 }
 
-template <AllocatorAdapter A, BlockAlignment Align = BlockAlignment::natural>
-[[gnu::always_inline]] inline void give_written(Tally& tally, WrittenOf<A, Align>&& block, Stamp stamp) noexcept {
+template <RowAdapter A, BlockAlignment Align = BlockAlignment::natural>
+[[gnu::always_inline]] inline void give_written(TallyOf<A>& tally, WrittenOf<A, Align>&& block, Stamp stamp) noexcept {
     count_give(tally, A::bytes_of(block));
-    A::template release_written<Align>(std::move(block), stamp);
+    if constexpr (ThreadAdapter<A>) {
+        if (!block.holds_stamp(stamp)) [[unlikely]]
+            refuse_lost_stamp(A::kind, block.bytes());
+        tally.thread.give(block);
+    } else {
+        A::template release_written<Align>(std::move(block), stamp);
+    }
 }
 
 // ── The draws ──────────────────────────────────────────────────────────
 
 // The draws of one thread: kDraws words of Philox4x32 with the key of the
-// row and of the slot, which the ops of the thread read in a cycle.  The
-// draws come before the window, so no op computes a random number.
+// row and of the slot.  The ops of the thread read them in a cycle, and each
+// cycle has one more word of Philox, which the read joins to each draw with
+// an exclusive or.  So no two cycles give one sequence of slots and sizes.
+// With the same draws in each cycle, the branch predictor of the core learns
+// the sizes of a cycle, and a branch on a size costs nothing in the row that
+// costs much in a program.  An op computes no random number, apart from the
+// first op of a cycle.
 class Draws {
 public:
-    Draws(RowKind kind, bench::ThreadSlot slot) noexcept {
-        std::uint64_t const key = (std::uint64_t{static_cast<std::uint8_t>(kind)} << 32) | slot.raw();
+    Draws(RowKind kind, bench::ThreadSlot slot) noexcept
+        : key_{(std::uint64_t{static_cast<std::uint8_t>(kind)} << 32) | slot.raw()} {
         for (std::size_t block = 0; block < kDraws / 4; ++block) {
             ::foundation::core::Philox4x32::Counter const words =
-                ::foundation::core::Philox4x32::generate(std::uint64_t{block}, key);
+                ::foundation::core::Philox4x32::generate(std::uint64_t{block}, key_);
             for (::fixy::Index<4> const word : words.indices()) {
                 draws_.set(::fixy::Index<kDraws>::check(::fixy::strict_add(block * 4, word.raw()))
                                .expect("a draw lies below kDraws"),
@@ -929,42 +1187,65 @@ public:
     }
 
     [[nodiscard, gnu::always_inline]] std::uint32_t next() noexcept {
+        std::uint64_t const place = cursor_ & (kDraws - 1);
+        if (place == 0) [[unlikely]]
+            start_cycle_();
         std::uint32_t const draw =
-            draws_.at(::fixy::Index<kDraws>::check(cursor_ & (kDraws - 1)).expect("a masked cursor lies below kDraws"));
+            draws_.at(::fixy::Index<kDraws>::check(place).expect("a masked cursor lies below kDraws")) ^ cycle_word_;
         ++cursor_;
         return draw;
     }
 
 private:
+    // The word of the cycle that starts at the cursor.  Its counter lies past
+    // the counters of the draws.
+    [[gnu::cold, gnu::noinline]] void start_cycle_() noexcept {
+        ::foundation::core::Philox4x32::Counter const words =
+            ::foundation::core::Philox4x32::generate(std::uint64_t{kDraws} + cursor_ / kDraws, key_);
+        cycle_word_ = words.at(::foundation::core::index<0>());
+    }
+
     ::fixy::FixedArray<std::uint32_t, kDraws> draws_{};
     std::uint64_t cursor_ = 0;
+    std::uint64_t key_ = 0;
+    std::uint32_t cycle_word_ = 0;
+    std::uint32_t padding_ = 0;
 };
+
+// The size of a request from one draw.  Each distribution is a type, so the
+// size compiles into the loop of its row and no op calls a function for it.
 
 // A size of Low to High bytes in steps of 16, from one draw.
 template <std::size_t Low, std::size_t High>
     requires(Low % 16 == 0 && High % 16 == 0 && Low <= High && Low >= 16)
-[[nodiscard, gnu::always_inline]] inline ByteCount uniform_bytes(std::uint32_t draw) noexcept {
-    return ByteCount{Low + 16 * (draw % ((High - Low) / 16 + 1))};
-}
+struct UniformBytes {
+    [[nodiscard, gnu::always_inline]] static ByteCount of(std::uint32_t draw) noexcept {
+        return ByteCount{Low + 16 * (draw % ((High - Low) / 16 + 1))};
+    }
+};
 
 // A size of the Pareto distribution of exponent 1 to 1 KiB (alloc-test):
 // the count of trailing zeros of the draw picks a doubling from 16 bytes, so
 // each doubling holds half the blocks of the one below.
-[[nodiscard, gnu::always_inline]] inline ByteCount pareto_bytes(std::uint32_t draw) noexcept {
-    std::uint32_t const doubling = static_cast<std::uint32_t>(::fixy::countr_zero(draw | (std::uint32_t{1} << 6)));
-    if (doubling == 6) return ByteCount{1024};
-    std::size_t const low = std::size_t{16} << doubling;
-    std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
-    return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
-}
+struct ParetoBytes {
+    [[nodiscard, gnu::always_inline]] static ByteCount of(std::uint32_t draw) noexcept {
+        std::uint32_t const doubling = static_cast<std::uint32_t>(::fixy::countr_zero(draw | (std::uint32_t{1} << 6)));
+        if (doubling == 6) return ByteCount{1024};
+        std::size_t const low = std::size_t{16} << doubling;
+        std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
+        return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
+    }
+};
 
 // A size of a log-uniform distribution of 16 bytes to 16 KiB (rptest).
-[[nodiscard, gnu::always_inline]] inline ByteCount log_uniform_bytes(std::uint32_t draw) noexcept {
-    std::uint32_t const doubling = draw % 10;
-    std::size_t const low = std::size_t{16} << doubling;
-    std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
-    return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
-}
+struct LogUniformBytes {
+    [[nodiscard, gnu::always_inline]] static ByteCount of(std::uint32_t draw) noexcept {
+        std::uint32_t const doubling = draw % 10;
+        std::size_t const low = std::size_t{16} << doubling;
+        std::size_t const step = (draw >> 8) % (std::uint32_t{1} << doubling);
+        return ByteCount{::fixy::strict_add(low, ::fixy::strict_mul(std::size_t{16}, step))};
+    }
+};
 
 // ── The hand-off ───────────────────────────────────────────────────────
 
@@ -1082,6 +1363,10 @@ public:
             return taken;
         }
 
+        // True while the producer gave the cell and the consumer did not take
+        // it.
+        [[nodiscard, gnu::always_inline]] bool is_full() const noexcept { return is_full_.load_acquire(); }
+
     private:
         ::fixy::Atomic<bool> is_full_{false};
         // The bytes from the mark to the item, and from the item to the end of
@@ -1126,6 +1411,16 @@ public:
             consumer_);
         if (taken.is_some()) tail_.store_release(proof, tail + 1);
         return taken;
+    }
+
+    // True when the next kRunCells cells are full, so the next kRunCells pops
+    // each give an item.  The producer fills the cells in order, so a full
+    // cell at the end of the run comes after a full run.  The consumer reads
+    // the mark of that cell alone, which the producer writes last.
+    [[nodiscard, gnu::always_inline]] bool has_run() noexcept {
+        ::foundation::SoleWriterProof<Mailbox, pop_role_> const proof{};
+        return cells_.with_element(cell_of_(tail_.load_owned(proof) + (kRunCells - 1)),
+                                   [] [[gnu::always_inline]] (Cell & cell) noexcept { return cell.is_full(); });
     }
 
 private:
@@ -1277,22 +1572,24 @@ push_waiting(RowControl const& control, Mailbox<Item>& mailbox, Item&& item) noe
 //   mint_shared(threads)   the Shared of a row, which the main thread builds
 //   start(shared, slot, threads)   the Local of a thread, with its live set
 //   role_of(slot)          the role of a thread
-//   op(shared, local, control)     one op
+//   op(shared, local, control)     one op, or
+//   run(shared, local, control, ops)   a count of ops, for a workload that
+//                          opens the frames of its Mailboxes one time for
+//                          all of them
 //   finish(shared, local)  the release of each block of the thread, after
 //                          each thread of the row stopped
 //   kItemsPerOp            the items of one op of a producer
 //   kRow                   its RowKind
 
 // The slots of a thread that replaces random blocks, with its draws.  The
-// count of the slots is a power of two.  The slots are a holder of a
-// MaskedArray (foundation/core/Keyed.h), which lends a block in place through
-// its element door and holds the one key of its frames.  The holder of the
-// slots does not move, so the state does not move either: a workload builds
-// it in place, and its constructor runs the first fill.
-template <class Block, std::size_t Slots>
+// count of the slots is a power of two.  A replace moves a block into a slot
+// and the old block out of it through exchange_masked of a MaskedArray, so no
+// body runs while a slot is open.
+template <RowAdapter A, std::size_t Slots>
 struct SlotState {
-    // The brand of the slots.
-    struct SlotsBrand final {};
+    using Block = BlockOf<A, BlockAlignment::natural>;
+    static_assert(sizeof(::fixy::Option<Block>) == 2 * sizeof(std::uint64_t),
+                  "a slot holds the address and the bytes of a block for each allocator (the shape of an op)");
 
     // The state of a thread with its draws, its slot and the count of the
     // threads.  fill runs on the built state, so the first fill writes the
@@ -1307,70 +1604,45 @@ struct SlotState {
     SlotState(SlotState const&) = delete("the slots of a thread do not move");
     SlotState& operator=(SlotState const&) = delete("the slots of a thread do not move");
 
-    ::foundation::core::Keyed<::fixy::MaskedArray<::fixy::Option<Block>>, SlotsBrand> slots{
-        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::MaskedCount::constant<Slots>())};
+    ::fixy::MaskedArray<::fixy::Option<Block>> slots =
+        ::fixy::mint_masked_array<::fixy::Option<Block>>(bench_alloc(), ::fixy::MaskedCount::constant<Slots>());
     Draws draws;
-    Tally tally{};
+    TallyOf<A> tally{};
     bench::ThreadSlot slot{0};
     ThreadCount threads{1};
 };
 
-// The replace of a random slot: the release of its block, or its hand-off
-// to the next thread each HandOff-th op, and a new block.  The inbox of the
-// thread gives back at most four blocks of other threads in each op.  A
-// HandOff of zero gives no hand-off.
-template <AllocatorAdapter A, std::size_t Slots, std::uint32_t HandOff, class Bytes>
-[[gnu::always_inline]] inline void replace_random_slot(Mailboxes<BlockOf<A, BlockAlignment::natural>>& inboxes,
-                                                       SlotState<BlockOf<A, BlockAlignment::natural>, Slots>& state,
-                                                       Bytes const& bytes_of_draw) noexcept {
+// The replace of a random slot: a new block goes into the slot, and
+// give_old(draw, block) takes the old block of the slot, when it held one.
+// Sizes gives the bytes of the block from the draw.
+template <RowAdapter A, class Sizes, std::size_t Slots, class GiveOld>
+[[gnu::always_inline]] inline void replace_random_slot(SlotState<A, Slots>& state, GiveOld const& give_old) noexcept {
     using Block = BlockOf<A, BlockAlignment::natural>;
     std::uint32_t const draw = state.draws.next();
-    // The body captures the parts of the state that it uses, and not the
-    // state, so it does not reach the holder of the slots.
-    state.slots.with_masked(draw, [&inboxes, &tally = state.tally, own = state.slot, threads = state.threads,
-                                   &bytes_of_draw,
-                                   draw] [[gnu::always_inline]] (::fixy::Option<Block> & slot) noexcept {
-        if (slot.is_some()) {
-            Block block = std::move(slot).expect("the test above found a block");
-            bool const is_handed =
-                HandOff != 0 && threads.raw() > 1 && (draw >> 20) % (HandOff == 0 ? 1 : HandOff) == 0;
-            if (is_handed) {
-                with_mailbox_of(inboxes, next_slot(own, threads),
-                                [&tally, &block] [[gnu::always_inline]] (Mailbox<Block> & next) noexcept {
-                                    ::fixy::Option<Block> rest = next.try_push(std::move(block));
-                                    if (rest.is_some())
-                                        give_block<A>(tally, std::move(rest).expect("the test above found a block"));
-                                });
-            } else {
-                give_block<A>(tally, std::move(block));
-            }
-        }
-        slot = ::fixy::Option<Block>::some(take_block<A>(tally, bytes_of_draw(draw >> 8)));
-    });
-    if constexpr (HandOff != 0) {
-        with_mailbox_of(inboxes, state.slot, [&state] [[gnu::always_inline]] (Mailbox<Block> & own) noexcept {
-            for (std::uint32_t taken = 0; taken < 4; ++taken) {
-                ::fixy::Option<Block> received = own.try_pop();
-                if (received.is_none()) break;
-                give_block<A>(state.tally, std::move(received).expect("the test above found a block"));
-            }
+    ::fixy::Option<Block> old = state.slots.exchange_masked(
+        draw, ::fixy::Option<Block>::some(take_block<A>(state.tally, Sizes::of(draw >> 8))));
+    if (old.is_some()) give_old(draw, std::move(old).expect("the test above found a block"));
+}
+
+// The replace of a random slot whose old block goes back at once.
+template <RowAdapter A, class Sizes, std::size_t Slots>
+[[gnu::always_inline]] inline void replace_and_give(SlotState<A, Slots>& state) noexcept {
+    replace_random_slot<A, Sizes>(
+        state, [&tally = state.tally] [[gnu::always_inline]] (std::uint32_t /*draw*/,
+                                                              BlockOf<A, BlockAlignment::natural>&& block) noexcept {
+            give_block<A>(tally, std::move(block));
         });
-    }
 }
 
 // The release of each block of the slots and of the inbox of a thread.  It
 // runs after the stop, so its loop is outside each window that a row times.
-// The state lends the slots through the element door of their holder.  The
-// storage of the slots ends with the state.  Complexity: O(Slots).
-template <AllocatorAdapter A, std::size_t Slots>
-void release_slots(Mailboxes<BlockOf<A, BlockAlignment::natural>>& inboxes,
-                   SlotState<BlockOf<A, BlockAlignment::natural>, Slots>& state) noexcept {
+// The storage of the slots ends with the state.  Complexity: O(Slots).
+template <RowAdapter A, std::size_t Slots>
+void release_slots(Mailboxes<BlockOf<A, BlockAlignment::natural>>& inboxes, SlotState<A, Slots>& state) noexcept {
     using Block = BlockOf<A, BlockAlignment::natural>;
     for (std::uint64_t position = 0; position < Slots; ++position) {
-        state.slots.with_masked(position, [&tally = state.tally](::fixy::Option<Block>& slot) noexcept {
-            if (slot.is_none()) return;
-            give_block<A>(tally, std::move(slot).expect("the test above found a block"));
-        });
+        ::fixy::Option<Block> held = state.slots.exchange_masked(position, ::fixy::Option<Block>{});
+        if (held.is_some()) give_block<A>(state.tally, std::move(held).expect("the test above found a block"));
     }
     with_mailbox_of(inboxes, state.slot, [&state](Mailbox<Block>& own) noexcept {
         for (::fixy::Option<Block> received = own.try_pop(); received.is_some(); received = own.try_pop())
@@ -1379,7 +1651,7 @@ void release_slots(Mailboxes<BlockOf<A, BlockAlignment::natural>>& inboxes,
 }
 
 // larson and rptest: the replace of a random slot with a hand-off.
-template <AllocatorAdapter A, RowKind Kind, std::size_t Slots, std::uint32_t HandOff>
+template <RowAdapter A, RowKind Kind, std::size_t Slots, std::uint32_t HandOff>
 struct ReplaceWorkload {
     using Block = BlockOf<A, BlockAlignment::natural>;
     static constexpr RowKind kRow = Kind;
@@ -1388,43 +1660,61 @@ struct ReplaceWorkload {
     struct Shared {
         Mailboxes<Block> inboxes;
     };
-    using Local = SlotState<Block, Slots>;
+    using Local = SlotState<A, Slots>;
 
     [[nodiscard]] static Shared mint_shared(ThreadCount threads) noexcept {
         return Shared{.inboxes = mint_mailboxes<Block>(threads)};
     }
 
-    [[nodiscard, gnu::always_inline]] static ByteCount bytes_of_draw(std::uint32_t draw) noexcept {
-        if constexpr (Kind == RowKind::rptest) {
-            return log_uniform_bytes(draw);
-        } else {
-            return uniform_bytes<16, 1008>(draw);
-        }
-    }
+    using Sizes = std::conditional_t<Kind == RowKind::rptest, LogUniformBytes, UniformBytes<16, 1008>>;
 
     [[nodiscard]] static Local start(Shared& shared, bench::ThreadSlot slot, ThreadCount threads) noexcept {
         return Local{Draws{Kind, slot}, slot, threads, [&shared](Local& local) noexcept {
                          for (std::size_t filled = 0; filled < Slots; ++filled)
-                             replace_random_slot<A, Slots, 0>(shared.inboxes, local, bytes_of_draw);
+                             replace_and_give<A, Sizes>(local);
                      }};
     }
 
     [[nodiscard]] static Role role_of(bench::ThreadSlot /*slot*/) noexcept { return Role::producer; }
 
+    // Each HandOff-th op gives the old block of its slot to the next thread,
+    // or back when the Mailbox of that thread is full.  Each op also gives
+    // back at most four blocks of the inbox of its thread.  A row of one
+    // thread has no hand-off.
     [[gnu::always_inline]] static void op(Shared& shared, Local& local, RowControl const& /*control*/) noexcept {
-        replace_random_slot<A, Slots, HandOff>(shared.inboxes, local, bytes_of_draw);
+        replace_random_slot<A, Sizes>(local, [&inboxes = shared.inboxes, &local] [[gnu::always_inline]] (
+                                                 std::uint32_t draw, Block&& block) noexcept {
+            if (local.threads.raw() == 1 || (draw >> 20) % HandOff != 0) {
+                give_block<A>(local.tally, std::move(block));
+                return;
+            }
+            with_mailbox_of(inboxes, next_slot(local.slot, local.threads),
+                            [&tally = local.tally, &block] [[gnu::always_inline]] (Mailbox<Block> & next) noexcept {
+                                ::fixy::Option<Block> rest = next.try_push(std::move(block));
+                                if (rest.is_some())
+                                    give_block<A>(tally, std::move(rest).expect("the test above found a block"));
+                            });
+        });
+        with_mailbox_of(shared.inboxes, local.slot,
+                        [&tally = local.tally] [[gnu::always_inline]] (Mailbox<Block> & own) noexcept {
+                            for (std::uint32_t taken = 0; taken < 4; ++taken) {
+                                ::fixy::Option<Block> received = own.try_pop();
+                                if (received.is_none()) break;
+                                give_block<A>(tally, std::move(received).expect("the test above found a block"));
+                            }
+                        });
     }
 
     static void finish(Shared& shared, Local& local) noexcept { release_slots<A, Slots>(shared.inboxes, local); }
 };
 
-template <AllocatorAdapter A>
+template <RowAdapter A>
 using Larson = ReplaceWorkload<A, RowKind::larson, 1024, 16>;
 template <AllocatorAdapter A>
 using Rptest = ReplaceWorkload<A, RowKind::rptest, 512, 2>;
 
 // alloc-test: the replace of a random slot of 4096, with no hand-off.
-template <AllocatorAdapter A>
+template <RowAdapter A>
 struct AllocTest {
     using Block = BlockOf<A, BlockAlignment::natural>;
     static constexpr RowKind kRow = RowKind::alloc_test;
@@ -1434,7 +1724,7 @@ struct AllocTest {
     struct Shared {
         Mailboxes<Block> inboxes;
     };
-    using Local = SlotState<Block, kSlots>;
+    using Local = SlotState<A, kSlots>;
 
     [[nodiscard]] static Shared mint_shared(ThreadCount threads) noexcept {
         return Shared{.inboxes = mint_mailboxes<Block>(threads)};
@@ -1443,14 +1733,14 @@ struct AllocTest {
     [[nodiscard]] static Local start(Shared& shared, bench::ThreadSlot slot, ThreadCount threads) noexcept {
         return Local{Draws{kRow, slot}, slot, threads, [&shared](Local& local) noexcept {
                          for (std::size_t filled = 0; filled < kSlots; ++filled)
-                             replace_random_slot<A, kSlots, 0>(shared.inboxes, local, pareto_bytes);
+                             replace_and_give<A, ParetoBytes>(local);
                      }};
     }
 
     [[nodiscard]] static Role role_of(bench::ThreadSlot /*slot*/) noexcept { return Role::producer; }
 
-    [[gnu::always_inline]] static void op(Shared& shared, Local& local, RowControl const& /*control*/) noexcept {
-        replace_random_slot<A, kSlots, 0>(shared.inboxes, local, pareto_bytes);
+    [[gnu::always_inline]] static void op(Shared& /*shared*/, Local& local, RowControl const& /*control*/) noexcept {
+        replace_and_give<A, ParetoBytes>(local);
     }
 
     static void finish(Shared& shared, Local& local) noexcept { release_slots<A, kSlots>(shared.inboxes, local); }
@@ -1607,7 +1897,7 @@ struct SpanThreads {
 
 // xmalloc and pair: the even slot writes blocks and gives each to the odd
 // slot after it, which releases it.
-template <AllocatorAdapter A, RowKind Kind>
+template <RowAdapter A, RowKind Kind>
 struct ProducerConsumer {
     using Written = WrittenOf<A, BlockAlignment::natural>;
     static constexpr RowKind kRow = Kind;
@@ -1618,7 +1908,7 @@ struct ProducerConsumer {
     };
     struct Local {
         Draws draws;
-        Tally tally{};
+        TallyOf<A> tally{};
         bench::ThreadSlot slot{0};
     };
 
@@ -1634,37 +1924,25 @@ struct ProducerConsumer {
         return slot.raw() % 2 == 0 ? Role::producer : Role::consumer;
     }
 
-    [[nodiscard, gnu::always_inline]] static ByteCount bytes_of_draw(std::uint32_t draw) noexcept {
-        if constexpr (Kind == RowKind::pair) {
-            static_cast<void>(draw);
-            return ByteCount{64};
-        } else {
-            return uniform_bytes<16, 128>(draw);
-        }
-    }
+    // The sizes of the blocks: 64 bytes for a pair row, and 16 to 128 bytes
+    // for xmalloc.
+    using Sizes = std::conditional_t<Kind == RowKind::pair, UniformBytes<64, 64>, UniformBytes<16, 128>>;
 
-    [[gnu::always_inline]] static void op(Shared& shared, Local& local, RowControl const& control) noexcept {
+    // An op of a producer takes one block, writes it and pushes it.  An op of
+    // a consumer releases one run of the Mailbox, or waits one pause for it
+    // (the hand-off).
+    static void run(Shared& shared, Local& local, RowControl const& control, std::uint64_t ops) noexcept {
         if (role_of(local.slot) == Role::producer) {
-            bench::ThreadSlot const consumer{local.slot.raw() + 1};
-            Written block = take_written<A>(local.tally, bytes_of_draw(local.draws.next()), stamp_of(local.slot));
-            with_mailbox_of(shared.inboxes, consumer,
-                            [&control, &local, &block] [[gnu::always_inline]] (Mailbox<Written> & inbox) noexcept {
-                                ::fixy::Option<Written> rest = push_waiting(control, inbox, std::move(block));
-                                if (rest.is_some()) {
-                                    give_written<A>(local.tally, std::move(rest).expect("the test above found a block"),
-                                                    stamp_of(local.slot));
-                                }
+            with_mailbox_of(shared.inboxes, bench::ThreadSlot{local.slot.raw() + 1},
+                            [&control, &local, ops](Mailbox<Written>& inbox) noexcept {
+                                for (std::uint64_t count = 0; count < ops; ++count)
+                                    push_block(inbox, local, control);
                             });
             return;
         }
-        with_mailbox_of(shared.inboxes, local.slot, [&local] [[gnu::always_inline]] (Mailbox<Written> & own) noexcept {
-            ::fixy::Option<Written> received = own.try_pop();
-            if (received.is_none()) {
-                CRUCIBLE_SPIN_PAUSE;
-                return;
-            }
-            give_written<A>(local.tally, std::move(received).expect("the test above found a block"),
-                            stamp_of(bench::ThreadSlot{local.slot.raw() - 1}));
+        with_mailbox_of(shared.inboxes, local.slot, [&local, ops](Mailbox<Written>& own) noexcept {
+            for (std::uint64_t count = 0; count < ops; ++count)
+                release_run(own, local);
         });
     }
 
@@ -1676,9 +1954,31 @@ struct ProducerConsumer {
                 give_written<A>(local.tally, std::move(received).expect("the loop test found a block"), stamp);
         });
     }
+
+private:
+    // One op of a producer.  A block that no push took before the stop of the
+    // row goes back at once.
+    [[gnu::always_inline]] static void push_block(Mailbox<Written>& inbox, Local& local,
+                                                  RowControl const& control) noexcept {
+        Stamp const stamp = stamp_of(local.slot);
+        ::fixy::Option<Written> rest =
+            push_waiting(control, inbox, take_written<A>(local.tally, Sizes::of(local.draws.next()), stamp));
+        if (rest.is_some()) give_written<A>(local.tally, std::move(rest).expect("the test above found a block"), stamp);
+    }
+
+    // One op of a consumer.
+    [[gnu::always_inline]] static void release_run(Mailbox<Written>& own, Local& local) noexcept {
+        if (!own.has_run()) {
+            CRUCIBLE_SPIN_PAUSE;
+            return;
+        }
+        Stamp const stamp = stamp_of(bench::ThreadSlot{local.slot.raw() - 1});
+        for (std::uint64_t taken = 0; taken < kRunCells; ++taken)
+            give_written<A>(local.tally, own.try_pop().expect("the test above found a full run"), stamp);
+    }
 };
 
-template <AllocatorAdapter A>
+template <RowAdapter A>
 using Xmalloc = ProducerConsumer<A, RowKind::xmalloc>;
 template <AllocatorAdapter A>
 using Pair = ProducerConsumer<A, RowKind::pair>;
@@ -1792,6 +2092,9 @@ struct RowResult {
     // of a row).
     std::uint64_t steal_ms = 0;
     MemoryReading memory{};
+    // The CPU that feeds slot 0 in a row with a ring of threads, or none.
+    ::fixy::Option<::fixy::CpuIndex> feeder_cpu{};
+    Placement feeder_place = Placement::same_l3;
     // One report for each batch of kLatencyBatches (the resolution).
     ::fixy::FixedArray<bench::Report, kLatencyReports> latency{};
 };
@@ -1861,6 +2164,16 @@ inline void add_tally(Tally& total, Tally const& part) noexcept {
         }
     }
     return ::fixy::none;
+}
+
+// The place of a CPU as against the CPU of slot 0.  A host that tells no L3
+// group and no package gives other_socket.  Complexity: some reads of sysfs.
+[[nodiscard]] inline Placement place_beside(::fixy::CpuIndex main_cpu, ::fixy::CpuIndex cpu) noexcept {
+    if (bench::read_l3_group(main_cpu).holds(cpu)) return Placement::same_l3;
+    ::fixy::Option<std::uint64_t> const main_package = package_of(::fixy::some(main_cpu));
+    ::fixy::Option<std::uint64_t> const package = package_of(::fixy::some(cpu));
+    if (main_package.is_some() && main_package == package) return Placement::other_l3;
+    return Placement::other_socket;
 }
 
 // The CPU of the consumer of a pair row at a place, or none.
@@ -2033,6 +2346,23 @@ void stop_thread(RowControl& control, typename W::Shared& shared, typename W::Lo
         });
 }
 
+// The ops of a workload, a count of them in one loop.  Each loop that a row
+// times calls this one function: the loop of a worker, the window of the main
+// thread and each sample of a latency report.  So each phase of a row runs the
+// same code, and no phase of one allocator gets another inlining than a phase
+// of another one (the shape of an op).  The attribute noipa keeps the function
+// one: with noinline alone, GCC makes a copy of it for each constant count.
+template <class W>
+[[gnu::noipa]] void run_ops(typename W::Shared& shared, typename W::Local& local, RowControl const& control,
+                            std::uint64_t ops) noexcept {
+    if constexpr (requires { W::run(shared, local, control, ops); }) {
+        W::run(shared, local, control, ops);
+    } else {
+        for (std::uint64_t count = 0; count < ops; ++count)
+            W::op(shared, local, control);
+    }
+}
+
 // The loop of a worker: the items of each window, which it publishes with
 // its live bytes, then the ops of the latency phase until the stop.
 template <class W>
@@ -2045,8 +2375,7 @@ void run_worker(RowControl& control, typename W::Shared& shared, bench::ThreadSl
     ::fixy::FixedArray<std::uint64_t, bench::kWindows> items{};
     for (::fixy::Option<WindowIndex> window = window_of(read_phase(control)); window.is_some();
          window = window_of(read_phase(control))) {
-        for (std::uint64_t count = 0; count < kWorkerOps<W>; ++count)
-            W::op(shared, local, control);
+        run_ops<W>(shared, local, control, kWorkerOps<W>);
         for (WindowIndex const index : window)
             items.set(index, items.at(index) + counted);
     }
@@ -2064,18 +2393,17 @@ void run_worker(RowControl& control, typename W::Shared& shared, bench::ThreadSl
             line.window_live_bytes.store_release(live_bytes);
             line.is_published.store_release(true);
         });
-    while (read_phase(control) != Phase::Stop) {
-        for (std::uint64_t count = 0; count < kWorkerOps<W>; ++count)
-            W::op(shared, local, control);
-    }
+    while (read_phase(control) != Phase::Stop)
+        run_ops<W>(shared, local, control, kWorkerOps<W>);
     stop_thread<W>(control, shared, local, threads, slot);
 }
 
 // The window of the main thread (the phases of a row of
-// bench/bench_thread_scaling.cpp): it starts each window, runs the op for
-// its part of kWindowNs, and then starts the latency phase.
-template <class W, class Op>
-[[nodiscard]] Window run_window_loop(RowControl& control, Op const& op, ::fixy::CpuIndex cpu) noexcept {
+// bench/bench_thread_scaling.cpp): it starts each window, runs the ops for
+// its part of kWindowNs, and then starts the latency phase.  ops(count) runs
+// count ops.
+template <class W, class Ops>
+[[nodiscard]] Window run_window_loop(RowControl& control, Ops const& ops, ::fixy::CpuIndex cpu) noexcept {
     bench::CoreHold const hold{cpu};
     ::fixy::InitLoadCtx const startup{eff::testing::init()};
     eff::cap::Nondet const nondet = eff::testing::test().nondet;
@@ -2091,15 +2419,14 @@ template <class W, class Op>
     for (WindowIndex const index : ::fixy::IndexRange<bench::kWindows>{}) {
         control.phase.phase.store_release(phase_of(index));
         std::uint64_t end = start;
-        std::uint64_t ops = 0;
+        std::uint64_t done = 0;
         while (end - start < kWindowNs / bench::kWindows) {
-            for (std::uint64_t count = 0; count < kClockOps<W>; ++count)
-                op();
-            ops += kClockOps<W>;
+            ops(kClockOps<W>);
+            done += kClockOps<W>;
             end = now();
         }
         bench::WindowClock const window_end = bench::detail::read_window_clock();
-        window.items.set(index, ops * W::kItemsPerOp);
+        window.items.set(index, done * W::kItemsPerOp);
         window.wall_ns.set(index, end - start);
         window.lost_ns.set(index, bench::detail::lost_between(::fixy::side_as<bench::side::ReadingBefore>(window_clock),
                                                               ::fixy::side_as<bench::side::ReadingAfter>(window_end)));
@@ -2119,6 +2446,32 @@ template <class W, class Op>
     static_cast<void>(::fixy::format(name, "{} {} [{}]", name_of(allocator), name_of(row), detail)
                           .expect("the name of a report fits in 96 characters"));
     return bench::Run{name};
+}
+
+// The clock of the core cpu at this moment, in cycles of the core in one ns.
+[[nodiscard]] inline double clock_of(::fixy::CpuIndex cpu) {
+    bench::CoreHold const hold{cpu};
+    return bench::CoreClock::measure_now();
+}
+
+// The largest part by which the two clocks of a report can differ.
+inline constexpr double kMostClockChange = 0.05;
+
+// The report of measure, whose samples run on the core cpu, with the cycles of
+// its mean call from two readings of the clock of that core, before and after
+// the samples (the cycles of a report).  A report whose readings differ by more
+// than kMostClockChange has no cycles.  Complexity: the measure, and about
+// 0.4 ms for each reading.
+template <class Measure>
+[[nodiscard]] bench::Report measure_beside_clock(::fixy::CpuIndex cpu, Measure const& measure) {
+    double const before = clock_of(cpu);
+    bench::Report report = measure();
+    double const after = clock_of(cpu);
+    double const fast = ::fixy::max(before, after);
+    double const slow = ::fixy::min(before, after);
+    bool const is_steady = slow > 0.0 && fast - slow <= fast * kMostClockChange;
+    report.cycles_per_op = is_steady ? report.pct.mean * (before + after) / 2 : 0.0;
+    return report;
 }
 
 }  // namespace bench_alloc
@@ -2171,7 +2524,7 @@ namespace bench_alloc {
 // One row of a workload with a window on the first threads.count slots
 // (the phases of a row), on the control of the row.  Each worker joins
 // before the return.
-template <AllocatorAdapter A, class W>
+template <RowAdapter A, class W>
 [[nodiscard]] RowResult run_window_row_on(RowControl& control, RowPlaces const& places, ThreadCount threads,
                                           Placement placement) {
     StealTicks const steal_before = read_steal(places, threads);
@@ -2189,14 +2542,16 @@ template <AllocatorAdapter A, class W>
     while (control.ready.value.load_acquire() + 1 < threads.raw())
         CRUCIBLE_SPIN_PAUSE;
 
-    auto const op = [&shared, &local, &control] [[gnu::always_inline]] () noexcept { W::op(shared, local, control); };
-    Window const window = run_window_loop<W>(control, op, main_cpu);
+    auto const ops = [&shared, &local, &control] [[gnu::always_inline]] (std::uint64_t count) noexcept {
+        run_ops<W>(shared, local, control, count);
+    };
+    Window const window = run_window_loop<W>(control, ops, main_cpu);
     ::fixy::FixedArray<std::uint64_t, bench::kWindows> items = window.items;
     std::uint64_t live_bytes = local.tally.live_bytes;
     for (std::uint32_t slot = 1; slot < threads.raw(); ++slot) {
         ThreadLine const& line = line_of(control, bench::ThreadSlot{slot});
         while (!line.is_published.load_acquire())
-            op();
+            ops(1);
         for (WindowIndex const index : items.indices()) {
             items.set(index, items.at(index) + line.window_items.at(index).load_acquire());
         }
@@ -2222,29 +2577,38 @@ template <AllocatorAdapter A, class W>
                      .windows = bench::spread_of_windows(window_mops.view()),
                      .paused_windows = bench::detail::paused_windows_of(window.lost_ns.view(), window.pause.basis),
                      .window_pause = window.pause};
+    if constexpr (W::kRow == RowKind::larson || W::kRow == RowKind::rptest) {
+        if (threads.raw() > 1) {
+            ::fixy::CpuIndex const feeder = places.cpu_of(bench::ThreadSlot{threads.raw() - 1});
+            result.feeder_cpu = ::fixy::some(feeder);
+            result.feeder_place = place_beside(main_cpu, feeder);
+        }
+    }
     for (::fixy::Index<kLatencyReports> const report : kLatencyBatches.indices()) {
         std::size_t const batch = kLatencyBatches.at(report);
-        ::fixy::FixedText<24> ops{};
+        ::fixy::FixedText<24> batch_text{};
         if (batch == 1) {
             static_cast<void>(
-                ::fixy::format(ops, "latency of one op").expect("the ops of a report fit in 24 characters"));
+                ::fixy::format(batch_text, "latency of one op").expect("the ops of a report fit in 24 characters"));
         } else {
             static_cast<void>(
-                ::fixy::format(ops, "mean of {} ops", batch).expect("the ops of a report fit in 24 characters"));
+                ::fixy::format(batch_text, "mean of {} ops", batch).expect("the ops of a report fit in 24 characters"));
         }
         ::fixy::FixedText<64> detail{};
-        static_cast<void>(::fixy::format(detail, "{}, {} threads{}{}", ops.view(), threads.raw(),
+        static_cast<void>(::fixy::format(detail, "{}, {} threads{}{}", batch_text.view(), threads.raw(),
                                          W::kRow == RowKind::pair ? ::fixy::TextView{", "} : ::fixy::TextView{},
                                          W::kRow == RowKind::pair ? name_of(placement) : ::fixy::TextView{})
                               .expect("the detail of a report fits in 64 characters"));
-        bench::Report measured = run_of(A::kind, W::kRow, detail.view())
-                                     .core(main_cpu)
-                                     .batch(batch)
-                                     .samples(kLatencySamples)
-                                     .warmup(kLatencyWarmup)
-                                     .max_wall_ms(kLatencyMs)
-                                     .measure([&op] { op(); });
-        result.latency.set(report, std::move(measured));
+        bench::Report measured = measure_beside_clock(main_cpu, [&] {
+            return run_of(A::kind, W::kRow, detail.view())
+                .core(main_cpu)
+                .batch(1)
+                .samples(kLatencySamples)
+                .warmup(kLatencyWarmup)
+                .max_wall_ms(kLatencyMs)
+                .measure([&ops, batch] { ops(batch); });
+        });
+        result.latency.set(report, bench::per_operation(std::move(measured), ::fixy::ElementCount{batch}));
     }
     control.phase.phase.store_release(Phase::Stop);
     {
@@ -2279,7 +2643,7 @@ template <AllocatorAdapter A, class W>
 // control of the row lives on the heap, and the row runs in the frame of its
 // Box.  The result owns its reports, so it is no result of a frame: the body
 // moves it into result.
-template <AllocatorAdapter A, class W>
+template <RowAdapter A, class W>
 [[nodiscard]] RowResult run_window_row(RowPlaces const& places, ThreadCount threads, Placement placement) {
     ::fixy::Box<RowControl> boxed = ::fixy::mint_box<RowControl>(bench_alloc());
     RowResult result{};
@@ -2328,6 +2692,11 @@ void print_row(RowResult const& row, EfficiencyBase const& base) noexcept {
                    row.window_pause.own_ns() / 1000, lost_ppm / 10000, lost_ppm % 10000 / 1000, lost_ppm % 1000 / 100,
                    row.paused_windows, row.steal_ms, is_paused ? ::fixy::TextView{"  NOT VALID"} : ::fixy::TextView{});
     print_memory(row.memory);
+    for (::fixy::CpuIndex const feeder : row.feeder_cpu) {
+        ::fixy::report(::fixy::Sink::Out,
+                       "    the reports measure slot 0, whose inbox gets its blocks from cpu{}, {}\n", feeder.raw(),
+                       name_of(row.feeder_place));
+    }
     for (bench::Report const& report : row.latency)
         report.print_text();
 }
@@ -2358,7 +2727,7 @@ template <class W>
 
 // The rows of one workload with a window: one row for each count, or the
 // three places of a pair row.  Then the line of each row.
-template <AllocatorAdapter A, class W>
+template <RowAdapter A, class W>
 void run_workload_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const> counts, RunRecord& record) {
     if constexpr (row_bytes_of<W>() != 0) {
         ::fixy::report(::fixy::Sink::Out, "\n=== {} {} of {} MiB ===\n", name_of(A::kind), name_of(W::kRow),
@@ -2540,10 +2909,7 @@ struct RoundWorkload {
     // The ops of the thread of a slot in a round, with the tally of the slot.
     static void run_round_with(Shared& shared, bench::ThreadSlot slot, Tally& tally) noexcept {
         Draws draws{Kind, bench::ThreadSlot{static_cast<std::uint32_t>(slot.raw() + shared.round * kMaxThreads)}};
-        // The live blocks of the thread lend a block in place only through
-        // a holder (foundation/core/Keyed.h).
-        struct LiveBrand final {};
-        ::foundation::core::Keyed<Blocks, LiveBrand> local{make_blocks()};
+        Blocks live = make_blocks();
         if constexpr (Kind == RowKind::mstress) {
             std::uint32_t const from = static_cast<std::uint32_t>((slot.raw() + shared.round) % shared.threads.raw());
             const ::fixy::Index<2> taken_bank =
@@ -2553,12 +2919,10 @@ struct RoundWorkload {
         }
         for (std::uint32_t replace = 0; replace < kReplaces; ++replace) {
             std::uint32_t const draw = draws.next();
-            local.with_masked(draw, [&tally, draw](::fixy::Option<Block>& held) noexcept {
-                if (held.is_some()) give_block<A>(tally, std::move(held).expect("the test above found a block"));
-                held = ::fixy::Option<Block>::some(take_block<A>(tally, uniform_bytes<16, 1008>(draw >> 8)));
-            });
+            ::fixy::Option<Block> old = live.exchange_masked(
+                draw, ::fixy::Option<Block>::some(take_block<A>(tally, UniformBytes<16, 1008>::of(draw >> 8))));
+            if (old.is_some()) give_block<A>(tally, std::move(old).expect("the test above found a block"));
         }
-        Blocks live = local.take();
         if constexpr (Kind == RowKind::mstress) {
             const ::fixy::Index<2> given_bank =
                 ::fixy::Index<2>::check(shared.round % 2).expect("a round modulo two is below two");
@@ -2645,13 +3009,15 @@ void run_round_rows(bench::Spread const& spread, ::fixy::View<ThreadCount const>
                               .expect("the detail of a report fits in 64 characters"));
         bench::Report report{};
         auto const measure_rounds = [&report, &detail, &spread, main_cpu](typename Round::Shared& held) noexcept {
-            report = run_of(A::kind, Kind, detail.view())
-                         .core(main_cpu)
-                         .batch(1)
-                         .samples(kRoundSamples)
-                         .warmup(1)
-                         .max_wall_ms(kRoundMs)
-                         .measure([&held, &spread] { run_one_round<Round>(held, spread); });
+            report = measure_beside_clock(main_cpu, [&] {
+                return run_of(A::kind, Kind, detail.view())
+                    .core(main_cpu)
+                    .batch(1)
+                    .samples(kRoundSamples)
+                    .warmup(1)
+                    .max_wall_ms(kRoundMs)
+                    .measure([&held, &spread] { run_one_round<Round>(held, spread); });
+            });
         };
         shared = ::fixy::with_mut(std::move(shared), measure_rounds);
         memory.steady = read_resident();
@@ -2727,8 +3093,10 @@ constexpr std::size_t kSizeClasses = ::fixy::kSizeClassCount;
 // and releases a Constant of the size Size.
 template <ConstantAdapter A, std::size_t Size>
 [[nodiscard]] ByteCount run_class_row(::fixy::CpuIndex cpu, RunRecord& record) {
-    bench::Report report = class_run_of(A::kind, ByteCount{Size}, cpu).measure([] {
-        A::template release_constant<Size>(A::template allocate_constant<Size>());
+    bench::Report report = measure_beside_clock(cpu, [cpu] {
+        return class_run_of(A::kind, ByteCount{Size}, cpu).measure([] {
+            A::template release_constant<Size>(A::template allocate_constant<Size>());
+        });
     });
     return keep_class_report(A::kind, ByteCount{Size}, std::move(report), record);
 }
@@ -2738,8 +3106,10 @@ template <ConstantAdapter A, std::size_t Size>
 // body of the harness.
 template <AllocatorAdapter A>
 [[nodiscard]] ByteCount run_class_row(::fixy::CpuIndex cpu, RunRecord& record, ByteCount bytes) {
-    bench::Report report = class_run_of(A::kind, bytes, cpu).measure([bytes] {
-        A::template release<BlockAlignment::natural>(A::template allocate<BlockAlignment::natural>(bytes));
+    bench::Report report = measure_beside_clock(cpu, [bytes, cpu] {
+        return class_run_of(A::kind, bytes, cpu).measure([bytes] {
+            A::template release<BlockAlignment::natural>(A::template allocate<BlockAlignment::natural>(bytes));
+        });
     });
     return keep_class_report(A::kind, bytes, std::move(report), record);
 }
@@ -2776,8 +3146,8 @@ void run_span_rows(::fixy::CpuIndex cpu, RunRecord& record) {
         ::fixy::FixedText<64> detail{};
         static_cast<void>(::fixy::format(detail, "take, write and release {} MiB", mebibytes)
                               .expect("the detail of a report fits in 64 characters"));
-        bench::Report report =
-            run_of(A::kind, RowKind::span, detail.view())
+        bench::Report report = measure_beside_clock(cpu, [&] {
+            return run_of(A::kind, RowKind::span, detail.view())
                 .core(cpu)
                 .batch(1)
                 .samples(kRoundSamples)
@@ -2787,6 +3157,7 @@ void run_span_rows(::fixy::CpuIndex cpu, RunRecord& record) {
                     give_written<A, BlockAlignment::huge_page>(
                         tally, take_written<A, BlockAlignment::huge_page>(tally, bytes, stamp), stamp);
                 });
+        });
         check_tally(RowKind::span, A::kind, tally);
         memory.steady = read_resident();
         memory.end = memory.steady;
@@ -2876,6 +3247,7 @@ void run_allocator(bench::Spread const& spread, Arguments const& arguments, RunR
 // bench_alloc_scaling_ALLOCATOR.cpp (the units).
 void run_base_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 void run_glibc_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
+void run_floor_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
 void run_jemalloc_rows(bench::Spread const& spread, Arguments const& arguments, RunRecord& record);
 #endif

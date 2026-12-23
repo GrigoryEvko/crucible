@@ -68,7 +68,11 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
     auto measure_row = [&control, &memory, main_cpu, placement](auto const& push) noexcept {
         while (control.ready.value.load_acquire() < 1)
             CRUCIBLE_SPIN_PAUSE;
-        Window const window = run_window_loop<BoxPushOp>(control, push, main_cpu);
+        auto const pushes = [&push] [[gnu::always_inline]] (std::uint64_t count) noexcept {
+            for (std::uint64_t pushed = 0; pushed < count; ++pushed)
+                push();
+        };
+        Window const window = run_window_loop<BoxPushOp>(control, pushes, main_cpu);
         memory.steady = read_resident();
         ::fixy::FixedArray<double, bench::kWindows> window_mops{};
         std::uint64_t all_items = 0;
@@ -98,13 +102,15 @@ constexpr std::uint64_t kMessageStamp = 0x5354414d50424f58;
                 static_cast<void>(::fixy::format(detail, "mean of {} pushes, 2 threads, {}", batch, name_of(placement))
                                       .expect("the detail of a report fits in 64 characters"));
             }
-            bench::Report measured = run_of(AllocatorKind::base, RowKind::box_channel, detail.view())
-                                         .core(main_cpu)
-                                         .batch(batch)
-                                         .samples(kLatencySamples)
-                                         .warmup(kLatencyWarmup)
-                                         .max_wall_ms(kLatencyMs)
-                                         .measure([&push] { push(); });
+            bench::Report measured = measure_beside_clock(main_cpu, [&] {
+                return run_of(AllocatorKind::base, RowKind::box_channel, detail.view())
+                    .core(main_cpu)
+                    .batch(batch)
+                    .samples(kLatencySamples)
+                    .warmup(kLatencyWarmup)
+                    .max_wall_ms(kLatencyMs)
+                    .measure([&push] { push(); });
+            });
             result.latency.set(report, std::move(measured));
         }
         control.phase.phase.store_release(Phase::Stop);
@@ -331,17 +337,19 @@ enum class AfterTake : std::uint8_t {
 void run_reuse_report(::fixy::CpuIndex cpu, RunRecord& record, alloc::SpanSource& source, alloc::SpanRequest request,
                       ::fixy::TextView detail, AfterTake after) {
     Stamp const stamp = stamp_of(bench::kMeasuringSlot);
-    bench::Report report = run_of(AllocatorKind::base, RowKind::span_reuse, detail)
-                               .core(cpu)
-                               .batch(1)
-                               .samples(kRoundSamples)
-                               .warmup(1)
-                               .max_wall_ms(kRoundMs)
-                               .measure([&source, request, stamp, after] {
-                                   alloc::NodeSpan span = source.take(request).expect("the host gives a span");
-                                   if (after == AfterTake::write_each_byte) write_span(span, stamp);
-                                   bench::clobber_memory();
-                               });
+    bench::Report report = measure_beside_clock(cpu, [&] {
+        return run_of(AllocatorKind::base, RowKind::span_reuse, detail)
+            .core(cpu)
+            .batch(1)
+            .samples(kRoundSamples)
+            .warmup(1)
+            .max_wall_ms(kRoundMs)
+            .measure([&source, request, stamp, after] {
+                alloc::NodeSpan span = source.take(request).expect("the host gives a span");
+                if (after == AfterTake::write_each_byte) write_span(span, stamp);
+                bench::clobber_memory();
+            });
+    });
     report.print_text();
     add_summary(record, Summary{.allocator = AllocatorKind::base,
                                 .row = RowKind::span_reuse,

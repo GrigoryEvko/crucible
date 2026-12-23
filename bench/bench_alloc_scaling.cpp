@@ -26,9 +26,9 @@ namespace {
 
 // The allocator or the row that an argument names, or none.
 [[nodiscard]] ::fixy::Option<AllocatorKind> allocator_of(::fixy::TextView argument) noexcept {
-    ::fixy::FixedArray<AllocatorKind, kAllocatorKinds> const kinds{AllocatorKind::base, AllocatorKind::jemalloc,
-                                                                   AllocatorKind::mimalloc, AllocatorKind::snmalloc,
-                                                                   AllocatorKind::glibc};
+    ::fixy::FixedArray<AllocatorKind, kAllocatorKinds> const kinds{
+        AllocatorKind::base,  AllocatorKind::jemalloc, AllocatorKind::mimalloc, AllocatorKind::snmalloc,
+        AllocatorKind::glibc, AllocatorKind::floor,    AllocatorKind::own};
     for (AllocatorKind const kind : kinds) {
         if (argument == name_of(kind)) return ::fixy::some(kind);
     }
@@ -105,31 +105,80 @@ namespace {
     return result;
 }
 
-// The summary of the base with the key of a summary of a reference, or none.
-[[nodiscard]] ::fixy::Option<Summary> base_of(RunRecord const& record, Summary const& other) noexcept {
+// The summary of an allocator with the key of a summary of another one, or
+// none.  Complexity: linear in the rows.
+[[nodiscard]] ::fixy::Option<Summary> summary_of(RunRecord const& record, AllocatorKind kind,
+                                                 Summary const& other) noexcept {
     for (Summary const& summary : record.summaries) {
         bool const is_same_row = summary.row == other.row && summary.threads == other.threads
                               && summary.placement == other.placement && summary.size == other.size;
-        if (summary.allocator == AllocatorKind::base && is_same_row) return ::fixy::some(summary);
+        if (summary.allocator == kind && is_same_row) return ::fixy::some(summary);
     }
     return ::fixy::none;
+}
+
+// The threads of a row whose ops the items count: one of each pair of
+// xmalloc, and each thread of another row.
+[[nodiscard]] std::uint32_t item_threads_of(Summary const& summary) noexcept {
+    return summary.row == RowKind::xmalloc ? summary.threads.raw() / 2 : summary.threads.raw();
+}
+
+// A time or a ratio in hundredths, for the text of a row.  The hundredths of a
+// part of one are its percent.
+[[nodiscard]] std::uint64_t centi_of(double value) noexcept { return static_cast<std::uint64_t>(value * 100.0 + 0.5); }
+
+// Prints, for each row that the floor ran too, the time of one thread for one
+// item, the time of the floor, and the rest, which is the part of the
+// allocator (the floors of a row).  A row below its floor has no part of the
+// allocator, and the text says so.  Complexity: quadratic in the rows.
+void print_allocator_parts(RunRecord const& record) noexcept {
+    bool has_floor = false;
+    for (Summary const& summary : record.summaries)
+        has_floor = has_floor || summary.allocator == AllocatorKind::floor;
+    if (!has_floor) return;
+    ::fixy::report(
+        ::fixy::Sink::Out,
+        "\n=== the time of one thread for one item: the row, its floor, and the part of the allocator ===\n");
+    for (Summary const& summary : record.summaries) {
+        if (summary.allocator == AllocatorKind::floor) continue;
+        ::fixy::Option<Summary> const floor = summary_of(record, AllocatorKind::floor, summary);
+        if (floor.is_none()) continue;
+        double const threads = static_cast<double>(item_threads_of(summary));
+        double const row_ns = summary.item_ns * threads;
+        double const floor_ns = ::fixy::Option<Summary>{floor}.value_or(Summary{}).item_ns * threads;
+        std::uint64_t const row = centi_of(row_ns);
+        std::uint64_t const bound = centi_of(floor_ns);
+        ::fixy::report(::fixy::Sink::Out, "  {} {}, {} threads: {}.{}{} ns, floor {}.{}{} ns, ",
+                       name_of(summary.allocator), name_of(summary.row), summary.threads.raw(), row / 100,
+                       row % 100 / 10, row % 10, bound / 100, bound % 100 / 10, bound % 10);
+        if (row_ns <= floor_ns) {
+            ::fixy::report(::fixy::Sink::Out, "the row is not above its floor\n");
+            continue;
+        }
+        std::uint64_t const part = centi_of(row_ns - floor_ns);
+        ::fixy::report(::fixy::Sink::Out, "allocator {}.{}{} ns, {}% of the row\n", part / 100, part % 100 / 10,
+                       part % 10, centi_of((row_ns - floor_ns) / row_ns));
+    }
 }
 
 // Prints the time of the base over the time of each reference for each row
 // that the two ran (the time ratios).  Complexity: quadratic in the rows.
 void print_time_ratios(RunRecord const& record) noexcept {
+    auto const is_reference = [](Summary const& summary) noexcept {
+        return summary.allocator != AllocatorKind::base && !is_floor(summary.allocator);
+    };
     bool has_reference = false;
     for (Summary const& summary : record.summaries)
-        has_reference = has_reference || summary.allocator != AllocatorKind::base;
+        has_reference = has_reference || is_reference(summary);
     if (!has_reference) return;
     ::fixy::report(::fixy::Sink::Out,
                    "\n=== the time of the base over the time of each reference: above 1.00 the base is slower ===\n");
     for (Summary const& summary : record.summaries) {
-        if (summary.allocator == AllocatorKind::base) continue;
-        ::fixy::Option<Summary> const base = base_of(record, summary);
+        if (!is_reference(summary)) continue;
+        ::fixy::Option<Summary> const base = summary_of(record, AllocatorKind::base, summary);
         if (base.is_none() || summary.item_ns <= 0.0) continue;
         double const base_ns = ::fixy::Option<Summary>{base}.value_or(Summary{}).item_ns;
-        auto const centi_ratio = static_cast<std::uint64_t>(base_ns / summary.item_ns * 100.0 + 0.5);
+        std::uint64_t const centi_ratio = centi_of(base_ns / summary.item_ns);
         ::fixy::report(::fixy::Sink::Out, "  {} {}, {} threads, {} bytes{}{}: {}.{}{}\n", name_of(summary.allocator),
                        name_of(summary.row), summary.threads.raw(), summary.size,
                        summary.row == RowKind::pair ? ::fixy::TextView{", "} : ::fixy::TextView{},
@@ -191,6 +240,8 @@ int run_bench(::fixy::os::Args const& arguments) {
         run_snmalloc_rows(spread, selected, held);
 #endif
         run_glibc_rows(spread, selected, held);
+        run_floor_rows(spread, selected, held);
+        print_allocator_parts(held);
         print_time_ratios(held);
         bench::emit_reports_json(held.reports.view(), bench::env_json());
     });
