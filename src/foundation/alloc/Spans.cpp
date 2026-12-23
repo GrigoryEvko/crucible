@@ -17,8 +17,10 @@
 #include <foundation/core/Convert.h>
 #include <foundation/core/Fatal.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/os/Errno.h>
+#include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
 
@@ -95,6 +97,18 @@ struct NodeOfRequest final {
 
 [[nodiscard]] std::uint8_t* bytes_at(std::uintptr_t address) noexcept {
     return __builtin_bit_cast(std::uint8_t*, address);
+}
+
+// Writes zero over count bytes that a stack gave, through the caches below the
+// start of a clear of the host, and past them from the start on.  The owner
+// takes the bytes next, so the start is later than the one of a copy (the rule
+// of a clear of foundation/os/StreamStart.h).  Complexity: linear in count.
+void clear_taken_bytes(std::uint8_t* first, std::size_t count) noexcept {
+    if (count < os::memory_clear_bytes()) {
+        os::fill_run<os::StoreClass::through_caches>(first, std::uint8_t{0}, count);
+    } else {
+        os::fill_run<os::StoreClass::past_caches>(first, std::uint8_t{0}, count);
+    }
 }
 
 // The units of a span of the class.
@@ -282,7 +296,7 @@ NodeSpan SpanSource::span_of_(SpanBuilt record, core::ByteCount bytes, SpanOrigi
     std::uint8_t* const first = bytes_at(taken->first_);
     if (origin == SpanOrigin::stack) {
         os::unpoison_bytes(first, taken->mapped_bytes_.raw());
-        __builtin_memset(first, 0, bytes.raw());
+        clear_taken_bytes(first, bytes.raw());
     }
     return detail::NodeSpanDoor::make(*this, first, bytes, record);
 }

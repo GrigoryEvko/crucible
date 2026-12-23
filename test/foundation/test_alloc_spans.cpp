@@ -39,6 +39,7 @@
 #include <fixy/check/Check.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/os/MemoryLevel.h>
 #include <foundation/os/PageSource.h>
 #include <foundation/os/Poison.h>
 
@@ -227,6 +228,33 @@ void stacked_span_reads_zero(TestRunnerCtx const& test) {
     alloc::SpanCounts const counts = source.counts();
     CRUCIBLE_TEST_ASSERT(test, counts.fresh_maps == 2 && counts.stack_takes == 2);
     pass(test, "  stacked_span_reads_zero: PASSED\n");
+}
+
+// The bytes around the start of a clear past the caches: a request of one byte
+// less, which the take clears through them, of the start itself, and of the
+// start with a tail that is no whole line.  Each byte of the request reads
+// zero after the last owner wrote each byte.  A host with no start, or with one
+// past the largest request of the test, clears each request through the
+// caches, so the test takes the start of 32 MiB of a cache of 16 MiB there.
+void cleared_span_reads_zero_at_each_byte(TestRunnerCtx const& test) {
+    constexpr std::size_t kMostStart = 64 * kMiB;
+    std::size_t const host_start = os::memory_clear_bytes();
+    std::size_t const start = host_start <= kMostStart ? host_start : 32 * kMiB;
+    alloc::SpanSource source{fresh_registry()};
+    for (std::size_t const bytes : core::FixedArray<std::size_t, 3>{start - 1, start, start + 4097}) {
+        {
+            alloc::NodeSpan span = source.take(request_of(bytes)).expect("a span at the start of a clear");
+            core::fill(span.view(), std::uint8_t{0xA5});
+        }
+        alloc::SpanCounts const before = source.counts();
+        alloc::NodeSpan again = source.take(request_of(bytes)).expect("a span at the start of a clear");
+        CRUCIBLE_TEST_ASSERT(test, source.counts().stack_takes == before.stack_takes + 1);
+        std::uint8_t seen = 0;
+        for (std::uint8_t const byte : again.view())
+            seen = static_cast<std::uint8_t>(seen | byte);
+        CRUCIBLE_TEST_ASSERT(test, seen == 0 && again.view().size() == bytes);
+    }
+    pass(test, "  cleared_span_reads_zero_at_each_byte: PASSED\n");
 }
 
 void one_size_maps_one_time(TestRunnerCtx const& test) {
@@ -539,6 +567,7 @@ int main() {
     fresh_span_holds_no_huge_unit(test);
     ended_span_ends_its_proof(test);
     stacked_span_reads_zero(test);
+    cleared_span_reads_zero_at_each_byte(test);
     one_size_maps_one_time(test);
     sizes_past_the_classes(test);
     address_names_its_record(test);

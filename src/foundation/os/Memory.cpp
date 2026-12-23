@@ -46,11 +46,13 @@
 //
 // The start step memory_facts of foundation/StartOrder.h reads the vendor and
 // the cache of level 3 that CPUID names, and it writes the count from which a
-// copy of two ranges apart stores past the caches (memory_stream_bytes_ of
+// copy of two ranges apart stores past the caches (memory_starts_ of
 // MemoryForms.h, by the rule of foundation/os/StreamStart.h).  Before the step
 // the count is the largest count, so a copy of an earlier start step stores
 // through the caches, with the same bytes
-// (test/foundation/test_os_memory_start.cpp).
+// (test/foundation/test_os_memory_start.cpp).  The object also holds the count
+// of a clear, which the symbol memset does not read: the span source of the
+// allocator does (src/foundation/alloc/Spans.cpp).
 //
 // The unit compiles with -ffreestanding and -fno-tree-loop-distribute-patterns
 // (CMakeLists.txt), so GCC turns no loop of a form into a call of the symbol
@@ -71,14 +73,14 @@
 
 namespace foundation::os::detail {
 
-// The count of the start fact, with no store past the caches before the start
-// step: a copy before the step gives the same bytes.
-[[gnu::visibility("hidden")]] constinit std::size_t memory_stream_bytes_ = kNoStreamStart;
+// The start fact, with no store past the caches before the start step: a copy
+// before the step gives the same bytes.
+[[gnu::visibility("hidden")]] constinit StreamStarts memory_starts_{};
 
 namespace {
 
 // The hook of the start fact, at the start step memory_facts of
-// foundation/StartOrder.h: the start of the calling core
+// foundation/StartOrder.h: the starts of the calling core
 // (foundation/os/StreamStart.h).  A hypervisor can give the words of another
 // cache, which changes the speed of a long copy and never its bytes.  The hook
 // holds the words of CPUID in its frame, and a guard of the frame would import
@@ -88,7 +90,9 @@ namespace {
   gnu::no_stack_protector]] void
 load_memory_facts() noexcept {
 #if defined(__x86_64__)
-    __atomic_store_n(&memory_stream_bytes_, read_stream_start(), __ATOMIC_RELEASE);
+    StreamStarts const starts = read_stream_starts();
+    __atomic_store_n(&memory_starts_.copy, starts.copy, __ATOMIC_RELEASE);
+    __atomic_store_n(&memory_starts_.clear, starts.clear, __ATOMIC_RELEASE);
 #endif
 }
 

@@ -15,6 +15,10 @@
 //                                        or kNoStreamStart before its start
 //                                        step and on a core with no start
 //                                        (foundation/os/StreamStart.h)
+//   memory_clear_bytes()                 the count from which a clear of memory
+//                                        that its owner takes next stores past
+//                                        the caches, or kNoStreamStart in the
+//                                        same cases
 //   MemoryLine                           a line of eight words at an address
 //                                        that is a multiple of 64
 //   PastCacheStores                      a run of stores of lines past the
@@ -40,7 +44,12 @@ namespace foundation::os {
 // The start fact of the memory forms of the library of the caller.  One
 // acquire load.
 [[nodiscard]] inline std::size_t memory_stream_bytes() noexcept {
-    return __atomic_load_n(&detail::memory_stream_bytes_, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&detail::memory_starts_.copy, __ATOMIC_ACQUIRE);
+}
+
+// The start fact of a clear of the library of the caller.  One acquire load.
+[[nodiscard]] inline std::size_t memory_clear_bytes() noexcept {
+    return __atomic_load_n(&detail::memory_starts_.clear, __ATOMIC_ACQUIRE);
 }
 
 inline namespace CRUCIBLE_SIMD_TARGET {

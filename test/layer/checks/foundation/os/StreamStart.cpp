@@ -40,6 +40,15 @@ static_assert(stream_start_of(CpuVendor::amd, CacheFacts{}) == kNoStreamStart);
 static_assert(stream_start_of(CpuVendor::amd, CacheFacts{.bytes = ~std::uint64_t{0}, .threads = 1})
               == ~std::uint64_t{0} / 4 * 3);
 
+// A clear starts at two times the cache, whatever threads share it.  A cache
+// below the least start gives none, and neither does a product past 64 bits.
+static_assert(clear_start_of(kZen4cLevel3ForCheck) == std::size_t{32} << 20);
+static_assert(clear_start_of(CacheFacts{.bytes = 1048576, .threads = 1}) == 2097152);
+static_assert(clear_start_of(CacheFacts{.bytes = kLeastStreamStart, .threads = 1}) == 2 * kLeastStreamStart);
+static_assert(clear_start_of(CacheFacts{.bytes = kLeastStreamStart - 1, .threads = 1}) == kNoStreamStart);
+static_assert(clear_start_of(CacheFacts{}) == kNoStreamStart);
+static_assert(clear_start_of(CacheFacts{.bytes = std::uint64_t{1} << 63, .threads = 1}) == kNoStreamStart);
+
 #endif
 
 }  // namespace foundation::os

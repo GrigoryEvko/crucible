@@ -107,8 +107,9 @@ void check_profile(profiles::Profile const& profile) noexcept {
     check_cache(name, profile.processor, os::CoreCache::Level1Data, facts.level1);
     check_cache(name, profile.processor, os::CoreCache::Level2, facts.level2);
     check_cache(name, profile.processor, os::CoreCache::Level3, facts.level3);
-    check_number(name, "the start of the stores past the caches", os::decode_stream_start(profile.processor),
-                 facts.stream_start);
+    os::StreamStarts const starts = os::decode_stream_starts(profile.processor);
+    check_number(name, "the start of a copy past the caches", starts.copy, facts.stream_start);
+    check_number(name, "the start of a clear past the caches", starts.clear, facts.clear_start);
     check_counter(name, profile.processor, facts.counter_ticks);
     check_hypervisor(name, profile.processor, facts.hypervisor);
 }
@@ -136,7 +137,9 @@ void check_the_calling_core() noexcept {
     CRUCIBLE_FATAL_INVARIANT(level3 == os::decode_cache_facts(core_leaves, os::CoreCache::Level3));
     CRUCIBLE_FATAL_INVARIANT(level3.bytes == os::read_cache_bytes(os::CoreCache::Level3));
     os::CpuVendor const vendor = os::vendor_of(os::read_cpuid(0, 0));
-    CRUCIBLE_FATAL_INVARIANT(os::read_stream_start() == os::stream_start_of(vendor, level3));
+    os::StreamStarts const starts = os::read_stream_starts();
+    CRUCIBLE_FATAL_INVARIANT(starts.copy == os::stream_start_of(vendor, level3));
+    CRUCIBLE_FATAL_INVARIANT(starts.clear == os::clear_start_of(level3));
 }
 
 }  // namespace

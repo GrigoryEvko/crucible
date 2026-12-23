@@ -10,7 +10,8 @@
 // step, and it copies a block of the same count, which now stores past the
 // caches.  Each copy must give the bytes of its source.  A core with no such
 // start copies a block of 64 KiB before and after the step, through the caches
-// both times.
+// both times.  The step also writes the count of a clear, which is the largest
+// count before it and the one of the calling core after it.
 
 #include <foundation/AlignedBytes.h>
 #include <foundation/StartOrder.h>
@@ -44,10 +45,19 @@ using Block = ::foundation::AlignedBytes<64>;
 // 64 KiB for a core with no start.
 [[nodiscard]] std::size_t copy_bytes_of_core() noexcept {
 #if defined(__x86_64__)
-    std::size_t const start = ::foundation::os::read_stream_start();
+    std::size_t const start = ::foundation::os::read_stream_starts().copy;
     if (start != kNoStreamStart) return start + kPastTheCountBytes;
 #endif
     return kSmallCopyBytes;
+}
+
+// The count of a clear that the step writes: the one of the calling core.
+[[nodiscard]] std::size_t clear_bytes_of_core() noexcept {
+#if defined(__x86_64__)
+    return ::foundation::os::read_stream_starts().clear;
+#else
+    return kNoStreamStart;
+#endif
 }
 
 // True when a copy of count bytes through the C symbol memmove gives the
@@ -76,6 +86,7 @@ using Block = ::foundation::AlignedBytes<64>;
 // The record of the copy before the step.
 struct EarlyCopy final {
     std::size_t stream_bytes = 0;
+    std::size_t clear_bytes = 0;
     std::size_t copy_bytes = 0;
     bool has_source_bytes = false;
 };
@@ -87,6 +98,7 @@ constinit EarlyCopy early_copy{};
 [[gnu::constructor(::foundation::start_priority_of(::foundation::StartStep::wait_facts))]] void
 copy_before_the_memory_facts() noexcept {
     early_copy.stream_bytes = ::foundation::os::memory_stream_bytes();
+    early_copy.clear_bytes = ::foundation::os::memory_clear_bytes();
     early_copy.copy_bytes = copy_bytes_of_core();
     early_copy.has_source_bytes = copies_the_source(early_copy.copy_bytes);
 }
@@ -95,6 +107,8 @@ copy_before_the_memory_facts() noexcept {
 
 int main() {
     CRUCIBLE_FATAL_INVARIANT(early_copy.stream_bytes == kNoStreamStart);
+    CRUCIBLE_FATAL_INVARIANT(early_copy.clear_bytes == kNoStreamStart);
+    CRUCIBLE_FATAL_INVARIANT(::foundation::os::memory_clear_bytes() == clear_bytes_of_core());
     CRUCIBLE_FATAL_INVARIANT(early_copy.has_source_bytes);
     std::size_t const stream_bytes = ::foundation::os::memory_stream_bytes();
     if (early_copy.copy_bytes == kSmallCopyBytes) {

@@ -92,6 +92,19 @@ enum class StoreClass : std::uint8_t {
     past_caches,
 };
 
+// The start that no copy and no clear gets to: the one of a core that names no
+// cache of level 3, and the one before the start step memory_facts.  Each copy
+// and each clear then stores through the caches.
+inline constexpr std::size_t kNoStreamStart = ~std::size_t{0};
+
+// The starts of the stores past the caches of one core, each a count of bytes:
+// the start of a copy of two ranges apart, and the start of a clear of memory
+// that its owner takes next (the two rules of foundation/os/StreamStart.h).
+struct StreamStarts final {
+    std::size_t copy = kNoStreamStart;
+    std::size_t clear = kNoStreamStart;
+};
+
 }  // namespace foundation::os
 
 namespace foundation::os::detail {
@@ -106,16 +119,17 @@ enum class LoopStores : std::uint8_t {
     past_caches_unfenced,
 };
 
-// The count of bytes from which a copy of two ranges apart stores past the
-// caches, the start fact of the memory forms.  The vendor of the core and its
-// cache of level 3 give the count: three quarters of the cache on AMD, and one
-// half of a cache that threads share on Intel (foundation/os/StreamStart.h,
-// which states the rule and the one of glibc).  The start step memory_facts of
-// src/foundation/os/Memory.cpp writes it one time, at the load of the
-// library, and each copy reads it with an acquire load.  A copy before the
-// step reads the largest count, so it stores through the caches, which gives
-// the same bytes.  The symbol is hidden, so each library has its own copy.
-[[gnu::visibility("hidden")]] extern std::size_t memory_stream_bytes_;
+// The starts of the stores past the caches of this core, the start fact of the
+// memory forms.  The vendor of the core and its cache of level 3 give the start
+// of a copy: three quarters of the cache on AMD, and one half of a cache that
+// threads share on Intel.  The cache alone gives the start of a clear, two
+// times its bytes (foundation/os/StreamStart.h, which states the two rules and
+// the one of glibc).  The start step memory_facts of
+// src/foundation/os/Memory.cpp writes the two counts one time, at the load of
+// the library, and each copy reads its own with an acquire load.  A copy before
+// the step reads the largest count, so it stores through the caches, which
+// gives the same bytes.  The symbol is hidden, so each library has its own copy.
+[[gnu::visibility("hidden")]] extern StreamStarts memory_starts_;
 
 // The checks that the C symbols of a build make, and the arms that its forms
 // take.  Each member is a constant of the build, and each arm that reads it
@@ -746,7 +760,7 @@ template <StoreClass Store>
 // chunks.  A copy of more than eight chunks takes the stream threshold of the
 // start fact, or the one of the caller.
 [[gnu::always_inline]] inline void copy_bytes_(unsigned char* to, unsigned char const* from, std::size_t size,
-                                               std::size_t const& stream_bytes = memory_stream_bytes_) noexcept {
+                                               std::size_t const& stream_bytes = memory_starts_.copy) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     if (size < width) [[unlikely]] {
         copy_less_than_chunk_(to, from, size);
@@ -765,7 +779,7 @@ template <StoreClass Store>
 // of the class Store.
 template <StoreClass Store>
 [[gnu::always_inline]] inline void copy_apart_bytes_(unsigned char* to, unsigned char const* from, std::size_t size,
-                                                     std::size_t const& stream_bytes = memory_stream_bytes_) noexcept {
+                                                     std::size_t const& stream_bytes = memory_starts_.copy) noexcept {
     constexpr std::size_t width = kMemoryChunkBytes;
     if (size < width) [[unlikely]] {
         copy_less_than_chunk_(to, from, size);

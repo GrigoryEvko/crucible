@@ -109,7 +109,9 @@
 // Zero and poison
 //   A fresh span reads zero: the kernel gives zero pages.  A span from a
 //   stack holds the bytes of its last owner, so the take writes zero over the
-//   bytes of the request with one memset, on the thread of the take.  A span
+//   bytes of the request, on the thread of the take.  A request of two times
+//   the cache of level 3 or more is cleared past the caches, and a smaller one
+//   through them (the rule of a clear of foundation/os/StreamStart.h).  A span
 //   on a stack is poisoned for AddressSanitizer (foundation/os/Poison.h), so
 //   a read through a View of a span after its end dies with a report.
 //

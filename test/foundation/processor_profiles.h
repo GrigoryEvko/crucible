@@ -199,6 +199,7 @@ struct ExpectedFacts {
     os::CacheFacts level2{};
     os::CacheFacts level3{};
     std::size_t stream_start = os::kNoStreamStart;
+    std::size_t clear_start = os::kNoStreamStart;
     // The ticks of one millisecond, or none when CPUID gives no rate.
     core::Option<std::uint64_t> counter_ticks{};
     core::Option<ExpectedHypervisor> hypervisor{};
@@ -289,6 +290,7 @@ inline constexpr ExpectedFacts kAmdGuestFacts{
     .level2 = {.bytes = 1048576, .threads = 2},
     .level3 = {.bytes = 16777216, .threads = 16},
     .stream_start = 12582912,
+    .clear_start = 33554432,
     .hypervisor = core::some(
         ExpectedHypervisor{.kind = os::HypervisorKind::kvm, .kvm_base = 0x40000000U, .counter_kilohertz = 2246623})};
 
@@ -312,6 +314,7 @@ inline constexpr ExpectedFacts kIntelServerFacts{.level1 = {.bytes = 49152, .thr
                                                  .level2 = {.bytes = 2097152, .threads = 2},
                                                  .level3 = {.bytes = 110100480, .threads = 128},
                                                  .stream_start = 55050240,
+                                                 .clear_start = 220200960,
                                                  .counter_ticks = core::some(std::uint64_t{2350000})};
 
 // The facts of a profile that changes one fact of its base.
@@ -323,12 +326,16 @@ inline constexpr ExpectedFacts kIntelServerFacts{.level1 = {.bytes = 49152, .thr
 [[nodiscard]] constexpr ExpectedFacts with_no_caches(ExpectedFacts facts) noexcept {
     facts.level1 = facts.level2 = facts.level3 = os::CacheFacts{};
     facts.stream_start = os::kNoStreamStart;
+    facts.clear_start = os::kNoStreamStart;
     return facts;
 }
+// The facts with another cache of level 3, and with the starts of a copy and
+// of a clear that it gives.
 [[nodiscard]] constexpr ExpectedFacts with_level3(ExpectedFacts facts, os::CacheFacts level3,
-                                                  std::size_t stream_start) noexcept {
+                                                  os::StreamStarts starts) noexcept {
     facts.level3 = level3;
-    facts.stream_start = stream_start;
+    facts.stream_start = starts.copy;
+    facts.clear_start = starts.clear;
     return facts;
 }
 [[nodiscard]] constexpr ExpectedFacts with_counter(ExpectedFacts facts,
@@ -339,7 +346,8 @@ inline constexpr ExpectedFacts kIntelServerFacts{.level1 = {.bytes = 49152, .thr
 
 // An Intel core with another vendor text: CPUID then gives no rate.
 [[nodiscard]] constexpr ExpectedFacts of_vendor(std::size_t stream_start) noexcept {
-    return with_counter(with_level3(kIntelServerFacts, kIntelServerFacts.level3, stream_start), core::none);
+    os::StreamStarts const starts{.copy = stream_start, .clear = kIntelServerFacts.clear_start};
+    return with_counter(with_level3(kIntelServerFacts, kIntelServerFacts.level3, starts), core::none);
 }
 
 // An Intel core under a hypervisor: CPUID then gives no rate of the guest.
@@ -374,7 +382,8 @@ inline constexpr core::FixedArray<Profile, 61> kProfiles{
         ExpectedFacts{.level1 = kAmdGuestFacts.level1,
                       .level2 = kAmdGuestFacts.level2,
                       .level3 = kAmdGuestFacts.level3,
-                      .stream_start = kAmdGuestFacts.stream_start}},
+                      .stream_start = kAmdGuestFacts.stream_start,
+                      .clear_start = kAmdGuestFacts.clear_start}},
     Profile{"amd-monitorx", "an AMD core that offers MONITORX", kAmdGuest.with_feature(kMonitorx), kAmdGuestFacts},
     Profile{"level-1-core", "a core with no feature past x86-64 v1",
             kIntelServer.with_row({.leaf = 1, .words = {.eax = 0x000806F8U, .ebx = 0x00400800U}})
@@ -472,24 +481,24 @@ inline constexpr core::FixedArray<Profile, 61> kProfiles{
     // The cache of level 3.
     Profile{"level3-of-one-thread", "a cache of level 3 that one thread has for itself",
             intel_with_level3({.threads = 1, .ways = 15, .sets = 114688}),
-            with_level3(kIntelServerFacts, {.bytes = 110100480, .threads = 1}, kThreeQuarters)},
+            with_level3(kIntelServerFacts, {.bytes = 110100480, .threads = 1},
+                        {.copy = kThreeQuarters, .clear = kIntelServerFacts.clear_start})},
     Profile{"level3-of-64-bytes", "a hypervisor that gives one line for the cache", intel_with_level3({}),
-            with_level3(kIntelServerFacts, {.bytes = 64, .threads = 1}, os::kNoStreamStart)},
+            with_level3(kIntelServerFacts, {.bytes = 64, .threads = 1}, {})},
     Profile{"level3-of-one-byte", "a hypervisor that gives a cache with zero in each other field",
-            intel_with_level3({.line = 1}),
-            with_level3(kIntelServerFacts, {.bytes = 1, .threads = 1}, os::kNoStreamStart)},
+            intel_with_level3({.line = 1}), with_level3(kIntelServerFacts, {.bytes = 1, .threads = 1}, {})},
     Profile{"level3-of-4-kib", "a cache of level 3 that is less than each cache of level 1",
-            intel_with_level3({.sets = 64}),
-            with_level3(kIntelServerFacts, {.bytes = 4096, .threads = 1}, os::kNoStreamStart)},
+            intel_with_level3({.sets = 64}), with_level3(kIntelServerFacts, {.bytes = 4096, .threads = 1}, {})},
     Profile{"level3-of-2-to-64", "the largest count in each field, whose product does not fit 64 bits",
             intel_with_level3({.ways = 1024, .partitions = 1024, .line = 4096, .sets = std::uint64_t{1} << 32}),
-            with_level3(kIntelServerFacts, {.bytes = 0, .threads = 1}, os::kNoStreamStart)},
-    Profile{"level3-of-2-to-63", "the largest product that fits 64 bits, and a start that no copy gets to",
+            with_level3(kIntelServerFacts, {.bytes = 0, .threads = 1}, {})},
+    Profile{"level3-of-2-to-63",
+            "the largest product that fits 64 bits, a start that no copy gets to, and no start of a clear",
             intel_with_level3({.ways = 512, .partitions = 1024, .line = 4096, .sets = std::uint64_t{1} << 32}),
-            with_level3(kIntelServerFacts, {.bytes = std::uint64_t{1} << 63, .threads = 1}, 6917529027641081856U)},
+            with_level3(kIntelServerFacts, {.bytes = std::uint64_t{1} << 63, .threads = 1},
+                        {.copy = 6917529027641081856U})},
     Profile{"no-level3", "a core whose list of caches ends after level 2",
-            kIntelServer.with_row({.leaf = 4, .subleaf = 3, .words = {}}),
-            with_level3(kIntelServerFacts, {}, os::kNoStreamStart)},
+            kIntelServer.with_row({.leaf = 4, .subleaf = 3, .words = {}}), with_level3(kIntelServerFacts, {}, {})},
     Profile{
         "caches-with-no-end", "a cache leaf that gives the same cache for each subleaf",
         kIntelServer.without_leaf(4).with_row(cache_row(kEachSubleaf, {.kind = 1, .level = 1, .ways = 8, .sets = 64})),
