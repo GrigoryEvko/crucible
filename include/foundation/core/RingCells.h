@@ -128,7 +128,7 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
     // The most items of a run that a store copies in line: two lines of items.  A
     // value of more than two lines has no such run, and neither has a signal, whose
     // run copies no byte.
-    static constexpr std::size_t short_run_ = detail::SignalElement<T>       ? 0
+    static constexpr std::size_t short_run_ = detail::SignalElement<T>   ? 0
                                             : 128 / sizeof(T) < Capacity ? 128 / sizeof(T)
                                                                          : Capacity;
 
