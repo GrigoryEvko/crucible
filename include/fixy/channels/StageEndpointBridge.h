@@ -24,7 +24,6 @@
 #include <foundation/reflect/Signature.h>
 
 #include <cstddef>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -91,8 +90,6 @@ template <auto FnPtr, class... ConsumerEps, class... ProducerEps>
 struct stage_handles_match_endpoints_extended<FnPtr, EndpointPack<ConsumerEps...>, EndpointPack<ProducerEps...>> {
 private:
     using extract = StageArity<FnPtr>;
-    using consumer_tuple = std::tuple<ConsumerEps...>;
-    using producer_tuple = std::tuple<ProducerEps...>;
 
     template <class Endpoint, std::size_t I>
     static consteval bool consumer_endpoint_matches_param() noexcept {
@@ -126,13 +123,13 @@ private:
 
     template <std::size_t... Is>
     static consteval bool input_types_match(std::index_sequence<Is...>) noexcept {
-        return (consumer_endpoint_matches_param<std::tuple_element_t<Is, consumer_tuple>, Is>() && ...);
+        return (consumer_endpoint_matches_param<ConsumerEps...[Is], Is>() && ...);
     }
 
     template <std::size_t... Is>
     static consteval bool output_types_match(std::index_sequence<Is...>) noexcept {
         constexpr std::size_t offset = extract::input_count;
-        return (producer_endpoint_matches_param<std::tuple_element_t<Is, producer_tuple>, offset + Is>() && ...);
+        return (producer_endpoint_matches_param<ProducerEps...[Is], offset + Is>() && ...);
     }
 
     static consteval bool compute() noexcept {
@@ -159,30 +156,21 @@ concept StageHandlesMatchEndpointsExtended =
 
 namespace detail {
 
-template <class Tuple, class Seq>
-struct endpoint_pack_from_tuple_indices;
+// The endpoints of the pack at Offset and after it, one for each index of Seq.
+template <std::size_t Offset, class Seq, class... Endpoints>
+struct endpoint_pack_part;
 
-template <class Tuple, std::size_t... Is>
-struct endpoint_pack_from_tuple_indices<Tuple, std::index_sequence<Is...>> {
-    using type = EndpointPack<std::tuple_element_t<Is, Tuple>...>;
-};
-
-template <std::size_t Offset, class Tuple, class Seq>
-struct endpoint_pack_from_tuple_offset_indices;
-
-template <std::size_t Offset, class Tuple, std::size_t... Is>
-struct endpoint_pack_from_tuple_offset_indices<Offset, Tuple, std::index_sequence<Is...>> {
-    using type = EndpointPack<std::tuple_element_t<Offset + Is, Tuple>...>;
+template <std::size_t Offset, std::size_t... Is, class... Endpoints>
+struct endpoint_pack_part<Offset, std::index_sequence<Is...>, Endpoints...> {
+    using type = EndpointPack<Endpoints...[Offset + Is]...>;
 };
 
 template <std::size_t N, class... Endpoints>
-using endpoint_take_pack_t =
-    typename endpoint_pack_from_tuple_indices<std::tuple<Endpoints...>, std::make_index_sequence<N>>::type;
+using endpoint_take_pack_t = typename endpoint_pack_part<0, std::make_index_sequence<N>, Endpoints...>::type;
 
 template <std::size_t N, class... Endpoints>
 using endpoint_drop_pack_t =
-    typename endpoint_pack_from_tuple_offset_indices<N, std::tuple<Endpoints...>,
-                                                     std::make_index_sequence<sizeof...(Endpoints) - N>>::type;
+    typename endpoint_pack_part<N, std::make_index_sequence<sizeof...(Endpoints) - N>, Endpoints...>::type;
 
 template <auto FnPtr, class Ctx, class... Endpoints>
 struct mpmc_stage_from_endpoints_gate {
