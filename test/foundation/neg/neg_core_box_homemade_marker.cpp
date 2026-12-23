@@ -1,7 +1,7 @@
 // A marker of a test file with the member grants_allocation calls mint_box.
-// The gate of the mint takes the allocation capability Alloc and no other
-// type, so the marker does not pass, and each allocation shows the word
-// Alloc at its call site.
+// The gate of the mint takes the token of a place of storage, and only a class
+// of the base states a place.  So the marker does not pass, and each allocation
+// shows its token at its call site.
 
 #include <foundation/core/Ref.h>
 

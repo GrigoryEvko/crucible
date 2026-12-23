@@ -16,10 +16,16 @@ struct AtomOwner;
 
 namespace foundation::core {
 
+// The statement of a place of storage: an annotation on the class of its token.
+// The gate StoragePlace of foundation/core/Storage.h reads it.  It stands here, so
+// a token carries it with no include.
+struct allocation_place final {};
+
 // The allocation capability: the tag that shows an allocation at a call
 // site.  foundation/effects gives it the name cap::Alloc with an alias, and
 // the contexts Bg, Init and Test hold it, so ::foundation::effects::Alloc
-// and bg.alloc name this one type.  The tag is empty and costs nothing.
+// and bg.alloc name this one type.  The tag is empty and costs nothing.  It
+// names one place of storage, the heap of the calling thread.
 //
 // The tag is an authority, so no code makes one from nothing.  The default
 // constructor is private, and its one friend is the owner of the bare value
@@ -34,7 +40,7 @@ namespace foundation::core {
 // and std::start_lifetime_as then builds one over a buffer.  Neither route
 // meets the access check.  The explicit noexcept on each special member
 // turns a future throwing body into a compile error.
-class Alloc {
+class[[= allocation_place{}]] Alloc {
 public:
     constexpr Alloc(Alloc const&) noexcept {}
     constexpr Alloc& operator=(Alloc const&) noexcept { return *this; }

@@ -31,7 +31,7 @@ finding statics must-consume static-linear src/statics.cpp:51:19 | planted::read
 finding statics process-wide-state unmarked-static src/statics.cpp:51:19 | planted::read_statics()::holder
 finding statics must-consume static-linear src/statics.cpp:52:19 | planted::read_statics()::pinned (planted::Pinned)
 finding statics process-wide-state unmarked-static src/statics.cpp:52:19 | planted::read_statics()::pinned
-finding statics must-consume static-linear src/statics.cpp:53:43 | planted::read_statics()::boxed (foundation::core::Box<planted::Token>)
+finding statics must-consume static-linear src/statics.cpp:53:43 | planted::read_statics()::boxed (foundation::core::Box<planted::Token, foundation::core::Alloc>)
 finding statics process-wide-state unmarked-static src/statics.cpp:53:43 | planted::read_statics()::boxed
 finding statics process-wide-state loan-key-static src/statics.cpp:53:43 | planted::read_statics()::boxed
 finding statics must-consume static-linear src/statics.cpp:54:23 | planted::read_statics()::reader (planted::read_statics(Alloc)::<lambda()>)

@@ -6146,13 +6146,13 @@ fixy_neg_compile_test(neg_spsc_ends_held_ends_body_holds_a_linear_value
 # holds no linear payload.
 fixy_neg_compile_test(neg_spsc_box_channel_of_linear_payload
   "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
-  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
+  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
 # The MPSC channel of Box values, and the drain of the MPSC channel under it.
 # The tsan preset runs its producer threads and its consumer thread.
 fixy_test(test_mpsc_box_channel)
 fixy_neg_compile_test(neg_mpsc_box_channel_of_linear_payload
   "template constraint failure for .template<class T, long unsigned int Capacity, class Root, fixy::concurrent::LaneCount ?\\.\\.\\. ?Lanes>  requires  DroppableBoxPayload<T> using fixy::concurrent::box_channel_t"
-  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
+  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
 # A value of a channel and the payload of a Box channel move to another
 # thread, so each is Sendable (foundation/Transfer.h).  A raw pointer is not,
 # and neither is a payload that refers to a plain int.

@@ -574,10 +574,11 @@ struct StaticStorageBrand final {};
 template <class T>
 concept BoxPayload = std::is_object_v<T> && !std::is_array_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>;
 
-// The owner of one object on the heap (the definition below).  BoxWord names
-// it as a friend and BoxState names its type, so this declaration stands
-// before them.
-template <BoxPayload T>
+// The owner of one object in a place of storage (the definition below).  Place is
+// the type of the token of its mint (the place of foundation/core/Storage.h), and
+// Box<T> is an owner on the heap.  BoxWord names the Box as a friend and BoxState
+// names its type, so this declaration stands before them.
+template <BoxPayload T, StoragePlace Place = Alloc>
 class Box;
 
 // The cell of a word of a Box (the definition below).  RefDoor names it as a
@@ -1083,12 +1084,12 @@ template <std::size_t Size, std::size_t Align>
 concept HoleShape = ::foundation::alloc::BytesLayoutShape<Size, Align>;
 
 // Box takes a Hole in a constructor, and this header defines Hole after Box.
-template <std::size_t Size, std::size_t Align>
+template <std::size_t Size, std::size_t Align, StoragePlace Place = Alloc>
     requires HoleShape<Size, Align>
 class Hole;
 
 template <class T, class Marker, class... Args>
-concept CanMintBox = CompleteBoxPayload<T> && AllocationCapability<Marker> && std::constructible_from<T, Args&&...>;
+concept CanMintBox = CompleteBoxPayload<T> && StoragePlace<Marker> && std::constructible_from<T, Args&&...>;
 
 // A build of the object of a Box of T: a callable that gives a T as a
 // prvalue and does not throw, with the allocation capability.  The build
@@ -1098,7 +1099,7 @@ concept CanMintBox = CompleteBoxPayload<T> && AllocationCapability<Marker> && st
 // store gate.
 template <class T, class Marker, class Build>
 concept CanMintBoxBuilt =
-    CompleteBoxPayload<T> && AllocationCapability<Marker> && ArmsHoldNoLinearValue<Build>
+    CompleteBoxPayload<T> && StoragePlace<Marker> && ArmsHoldNoLinearValue<Build>
     && ::foundation::linear::LentNothrowCall<Build&&> && std::same_as<::foundation::linear::lent_result_t<Build&&>, T>;
 
 // True when a Box of T is linear: T is complete where the Box is first
@@ -1181,7 +1182,7 @@ struct BoxBuild final {};
 namespace owner {
 
 // The field of a Box: its object, or null when it holds none.
-template <BoxPayload T>
+template <BoxPayload T, StoragePlace Place>
 struct BoxState {
     using owner_state_mark = OwnerStateMark;
     // The end of a Box walks the parts of T.  When T is only declared, the walk
@@ -1189,7 +1190,7 @@ struct BoxState {
     using released_element = T;
     // The storage of a Box: the take of its mints and the give of its end read
     // these facts (the facts of foundation/core/Storage.h).
-    using facts = OneObject<T>;
+    using facts = OneObject<T, Place>;
 
     T* object = nullptr;
 
@@ -1206,7 +1207,7 @@ struct BoxState {
     static void release(BoxState const& state) noexcept {
         if constexpr (CompleteBoxPayload<T>) {
             static_assert(!::foundation::linear::is_linear_type(^^T)
-                              || ::foundation::linear::is_marked_linear(^^Box<T>),
+                              || ::foundation::linear::is_marked_linear(^^Box<T, Place>),
                           "a Box of a linear payload is linear only when a unit first names the Box where the payload "
                           "is complete: name the Box first after the definition of the payload");
             if (state.object != nullptr) {
@@ -1221,13 +1222,13 @@ struct BoxState {
 };
 
 // The field of a Hole: its storage, or null when it holds none.
-template <std::size_t Size, std::size_t Align>
+template <std::size_t Size, std::size_t Align, StoragePlace Place>
 struct HoleState {
     using owner_state_mark = OwnerStateMark;
     static constexpr bool runs_element_code = false;
     // The storage of a Hole: the take of its mint and the give of its end read
     // these facts.
-    using facts = UntypedBytes<Size, Align>;
+    using facts = UntypedBytes<Size, Align, Place>;
 
     void* storage = nullptr;
 
@@ -1243,9 +1244,6 @@ struct HoleState {
 }  // namespace owner
 
 }  // namespace detail
-
-template <BoxPayload T>
-class Box;
 
 // Word of a Box
 //
@@ -1409,7 +1407,7 @@ template <BoxPayload T, class Authority>
     requires std::is_class_v<Authority>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]]
                    [[= ::foundation::transfer::by_arguments<0>{}]] BoxWord {
-    template <BoxPayload U>
+    template <BoxPayload U, StoragePlace Place>
     friend class Box;
     friend class BoxCell<T, Authority>;
 
@@ -1582,14 +1580,14 @@ public:
 // because the assignment ends the payload that the target holds.  A Box owns
 // its object alone, so it moves between threads as its payload does
 // (foundation/Transfer.h).
-template <BoxPayload T>
+template <BoxPayload T, StoragePlace Place>
 class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= ::foundation::transfer::by_arguments{}]]
-    Box final : public OwnerCore<detail::owner::BoxState<T>, Box<T>> {
+    Box final : public OwnerCore<detail::owner::BoxState<T, Place>, Box<T, Place>> {
     static_assert(!::foundation::linear::is_loan_key_class(^^T),
                   "a Box of a LoanKey would carry the key past the frame that lent it (the dispatch brand of "
                   "foundation/core/Frame.h)");
 
-    using State = detail::owner::BoxState<T>;
+    using State = detail::owner::BoxState<T, Place>;
     using Core = OwnerCore<State, Box>;
     // The proof that the caller of a mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
@@ -1625,7 +1623,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
     // The mint of a Hole from a Box calls vacate_ through the constructor of
     // the Hole.  Hole is a class template, so no unit outside its home can
     // specialize it.
-    template <std::size_t Size, std::size_t Align>
+    template <std::size_t Size, std::size_t Align, StoragePlace HolePlace>
         requires HoleShape<Size, Align>
     friend class Hole;
 
@@ -1678,14 +1676,16 @@ public:
     // Hole is then empty, and a Hole that holds no storage ends the process
     // through fatal().  Only mint_box holds the key.  The shape of the Hole
     // is a parameter of this template, so a Box of a declared type names no
-    // size of T.
+    // size of T.  The Hole has the place of this Box, so the block goes back to
+    // the place that gave it.
     template <std::size_t Size, std::size_t Align, class... Args>
         requires CompleteBoxPayload<T> && (Size == sizeof(T)) && (Align == alignof(T))
               && std::constructible_from<T, Args&&...>
-    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align>&& hole, Args&&... args) noexcept
+    [[nodiscard]] explicit Box(detail::BoxKey const& /*key*/, Hole<Size, Align, Place>&& hole, Args&&... args) noexcept
         : Core{State{::new(std::move(hole).detach_()) T(static_cast<Args&&>(args)...)}} {
-        static_assert(detail::SameStorage<typename State::facts, typename detail::owner::HoleState<Size, Align>::facts>,
-                      "a Box gives the block of its Hole back with its own facts, so the two name one layout");
+        static_assert(
+            detail::SameStorage<typename State::facts, typename detail::owner::HoleState<Size, Align, Place>::facts>,
+            "a Box gives the block of its Hole back with its own facts, so the two name one layout");
     }
 
     // Takes the storage of T from the storage door with the right of the caller,
@@ -1707,6 +1707,7 @@ public:
     // specialization of this constructor is a specialization of Box outside
     // its home, as above.
     template <class Authority>
+        requires std::same_as<Place, Alloc>
     [[nodiscard]] explicit Box(BoxWord<T, Authority>&& word, box_word_key<Authority> const& /*key*/) noexcept
         : Core{State{claimed_(std::move(word).detach_())}} {}
 
@@ -1727,9 +1728,10 @@ public:
     // then holds no object (the word of a Box).  A Box that holds no object
     // ends the process through fatal().  The end of an authority ends the
     // object of each word that it holds with no consume, so a Box of a linear
-    // payload gives no word.
+    // payload gives no word.  A word names no place, and a claim gives a Box on the
+    // heap, so only such a Box gives a word.
     template <class Authority>
-        requires DroppableBoxPayload<T>
+        requires DroppableBoxPayload<T> && std::same_as<Place, Alloc>
     [[nodiscard]] BoxWord<T, Authority> release_to_word(box_word_key<Authority> const& /*key*/) && noexcept {
         T* const object = given_object_();
         this->state_.object = nullptr;
@@ -1820,25 +1822,26 @@ void borrow_owned(box_owner_key<Owner> const& key, Box<U> const&& box) =
 
 // The storage has the size and the alignment of T, and the destructor of
 // the Box gives it back with the same two values.  The door never gives a
-// null pointer.  An argument list that does not build a T, and a tag that
-// is not the allocation capability, fail the gate at the call.
+// null pointer.  An argument list that does not build a T, and a token that
+// names no place, fail the gate at the call.  The Box is an owner in the place of
+// its token.
 template <class T, class Marker, class... Args>
     requires CanMintBox<T, Marker, Args...>
-[[nodiscard]] Box<T> mint_box(Marker allocation, Args&&... args) noexcept {
-    return Box<T>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), static_cast<Args&&>(args)...};
+[[nodiscard]] Box<T, Marker> mint_box(Marker allocation, Args&&... args) noexcept {
+    return Box<T, Marker>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), static_cast<Args&&>(args)...};
 }
 
 // The Box of the T that build gives as a prvalue.  The guaranteed elision
 // builds the object in the storage of the Box, so a T that cannot move and
 // that only a mint makes fits a Box: the build calls the mint.  A build that
-// gives another type, or that can throw, and a tag that is not the
-// allocation capability, fail the gate at the call.
+// gives another type, or that can throw, and a token that names no place, fail
+// the gate at the call.
 template <class T, class Marker, class Build>
     requires CanMintBoxBuilt<T, Marker, Build>
-[[nodiscard]] Box<T> mint_box_built(Marker allocation, Build&& build) noexcept {
+[[nodiscard]] Box<T, Marker> mint_box_built(Marker allocation, Build&& build) noexcept {
     ::foundation::linear::lend_kept(build);
-    return Box<T>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), detail::BoxBuild{},
-                  static_cast<Build&&>(build)};
+    return Box<T, Marker>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), detail::BoxBuild{},
+                          static_cast<Build&&>(build)};
 }
 
 // A build that holds a linear value by value binds to this overload, so the
@@ -2266,16 +2269,16 @@ void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE
 // Size bytes of heap storage at the alignment Align, with no object in it.
 // The annotation no_start_over_bytes refuses a Hole to the checked lifetime
 // start, so no bytes become a Hole that frees storage that it does not own.
-template <std::size_t Size, std::size_t Align>
+template <std::size_t Size, std::size_t Align, StoragePlace Place>
     requires HoleShape<Size, Align>
 class [[nodiscard]][[= ::foundation::linear::linear{}]][[= ::foundation::lifetime::no_start_over_bytes{}]] Hole final
-    : public OwnerCore<detail::owner::HoleState<Size, Align>, Hole<Size, Align>> {
-    using State = detail::owner::HoleState<Size, Align>;
+    : public OwnerCore<detail::owner::HoleState<Size, Align, Place>, Hole<Size, Align, Place>> {
+    using State = detail::owner::HoleState<Size, Align, Place>;
     using Core = OwnerCore<State, Hole>;
     // The proof that the caller of the mint holds the token of the place.
     using Right = detail::PlaceRight<typename State::facts::place>;
 
-    template <BoxPayload T>
+    template <BoxPayload T, StoragePlace BoxPlace>
     friend class Box;
 
     // The storage of a Hole that a Box takes.  A moved-from or spent Hole
@@ -2307,8 +2310,9 @@ public:
     // its storage.  The Box is then empty.  Only mint_hole holds the key.
     template <BoxPayload T>
         requires(sizeof(T) == Size && alignof(T) == Align)
-    [[nodiscard]] explicit Hole(detail::HoleKey const& /*key*/, Box<T>&& box) noexcept : Core{State{box.vacate_()}} {
-        static_assert(detail::SameStorage<typename State::facts, typename detail::owner::BoxState<T>::facts>,
+    [[nodiscard]] explicit Hole(detail::HoleKey const& /*key*/, Box<T, Place>&& box) noexcept
+        : Core{State{box.vacate_()}} {
+        static_assert(detail::SameStorage<typename State::facts, typename detail::owner::BoxState<T, Place>::facts>,
                       "a Hole gives the block of its Box back with its own facts, so the two name one layout");
     }
 
@@ -2328,26 +2332,26 @@ public:
     [[= ::foundation::linear::drop_door{}]] void consume() && noexcept { this->reset_(); }
 };
 
-// The gate of the mint of a Hole from the allocation capability.
+// The gate of the mint of a Hole from the token of a place.
 template <std::size_t Size, std::size_t Align, class Marker>
-concept CanMintHole = HoleShape<Size, Align> && AllocationCapability<Marker>;
+concept CanMintHole = HoleShape<Size, Align> && StoragePlace<Marker>;
 
-// A Hole of new storage from the allocation door.  The door never gives a
+// A Hole of new storage from the place of the token.  The door never gives a
 // null pointer.
 template <std::size_t Size, std::size_t Align, class Marker>
     requires CanMintHole<Size, Align, Marker>
-[[nodiscard]] Hole<Size, Align> mint_hole(Marker allocation) noexcept {
-    return Hole<Size, Align>{detail::HoleDoor::key(), static_cast<Marker&&>(allocation)};
+[[nodiscard]] Hole<Size, Align, Marker> mint_hole(Marker allocation) noexcept {
+    return Hole<Size, Align, Marker>{detail::HoleDoor::key(), static_cast<Marker&&>(allocation)};
 }
 
 // A Hole of the storage of a Box that the caller gives up.  The object of
 // the Box ends, and its storage stays with no call of the door.  A Box that
 // holds no object ends the process through fatal().  The end of a linear
 // object drops it, so a Box of a linear payload gives no Hole: consume the
-// Box, and take a Hole of new storage.
-template <DroppableBoxPayload T>
-[[nodiscard]] Hole<sizeof(T), alignof(T)> mint_hole(Box<T>&& box) noexcept {
-    return Hole<sizeof(T), alignof(T)>{detail::HoleDoor::key(), std::move(box)};
+// Box, and take a Hole of new storage.  The Hole has the place of the Box.
+template <DroppableBoxPayload T, StoragePlace Place>
+[[nodiscard]] Hole<sizeof(T), alignof(T), Place> mint_hole(Box<T, Place>&& box) noexcept {
+    return Hole<sizeof(T), alignof(T), Place>{detail::HoleDoor::key(), std::move(box)};
 }
 
 // The gate of the mint of a Box in a Hole: the Hole has the exact size and
@@ -2358,11 +2362,11 @@ concept CanMintBoxInHole =
 
 // A Box of the object that the arguments build in the storage of a Hole
 // that the caller gives up.  The mint calls no allocation door, so it takes
-// no allocation capability: the mint of the Hole took it.
-template <class T, std::size_t Size, std::size_t Align, class... Args>
+// no token: the mint of the Hole took it.  The Box has the place of the Hole.
+template <class T, std::size_t Size, std::size_t Align, StoragePlace Place, class... Args>
     requires CanMintBoxInHole<T, Size, Align, Args...>
-[[nodiscard]] Box<T> mint_box(Hole<Size, Align>&& hole, Args&&... args) noexcept {
-    return Box<T>{detail::BoxDoor::key(), std::move(hole), static_cast<Args&&>(args)...};
+[[nodiscard]] Box<T, Place> mint_box(Hole<Size, Align, Place>&& hole, Args&&... args) noexcept {
+    return Box<T, Place>{detail::BoxDoor::key(), std::move(hole), static_cast<Args&&>(args)...};
 }
 
 }  // namespace foundation::core

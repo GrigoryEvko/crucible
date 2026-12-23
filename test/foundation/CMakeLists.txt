@@ -4637,7 +4637,7 @@ foundation_neg_compile_test(neg_core_identity_from_integer
 # value that owns something is refused.
 foundation_neg_compile_test(neg_core_unique_value_of_an_owner
   "template constraint failure for .template<class T>  requires  UniqueValuePayload<T> class foundation::core::UniqueValue."
-  "is_trivially_copy_constructible_v<T> \\[with T = foundation::core::Box<int>\\]. evaluated to .false.")
+  "is_trivially_copy_constructible_v<T> \\[with T = foundation::core::Box<int, foundation::core::Alloc>\\]. evaluated to .false.")
 # The empty value of a UniqueValue is a constant, so a payload whose default
 # constructor runs code of a caller is refused.
 foundation_neg_compile_test(neg_core_unique_value_payload_default_runs_code
@@ -5163,7 +5163,7 @@ foundation_neg_compile_test(neg_core_for_each_field_view
   "required for the satisfaction of .FieldWalkable<T>. \\[with T = foundation::core::View<int, ")
 foundation_neg_compile_test(neg_core_for_each_field_box
   "no matching function for call to .for_each_field\\(const foundation::core::Box<int>&"
-  "required for the satisfaction of .FieldWalkable<T>. \\[with T = foundation::core::Box<int>\\]")
+  "required for the satisfaction of .FieldWalkable<T>. \\[with T = foundation::core::Box<int, foundation::core::Alloc>\\]")
 foundation_neg_compile_test(neg_core_for_each_field_private_address
   "no matching function for call to .for_each_field\\(const .anonymous.::Cursor&"
   "required for the satisfaction of .FieldWalkable<T>. \\[with T = <unnamed>::Cursor\\]")
@@ -5414,18 +5414,18 @@ foundation_neg_compile_test(neg_core_ref_compared
 
 foundation_neg_compile_test(neg_core_box_without_allocation_marker
   "no matching function for call to .mint_box<int>\\(foundation::effects::cap::IO, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_box_homemade_marker
   "no matching function for call to .mint_box<int>\\(HomemadeMarker, int\\)."
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = HomemadeMarker\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = HomemadeMarker\\]")
 foundation_neg_compile_test(neg_core_box_not_constructible
   "no matching function for call to .mint_box<int>\\(foundation::core::Alloc, const char \\[6\\]\\)."
   ".int. is not constructible from .const char \\(&\\)\\[6\\].")
 foundation_neg_compile_test(neg_core_box_array_payload
-  "template constraint failure for .template<class T>  requires  BoxPayload<T> class foundation::core::Box."
+  "template constraint failure for .template<class T, class Place>  requires \\(BoxPayload<T>\\) && \\(StoragePlace<Place>\\) class foundation::core::Box."
   "the expression .!\\(is_array_v<T>\\) \\[with T = int\\[4\\]\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_box_copied
-  "use of deleted function .foundation::core::Box<T>::Box\\(const foundation::core::Box<T>&\\) \\[with T = int\\]."
+  "use of deleted function .foundation::core::Box<T, Place>::Box\\(const foundation::core::Box<T, Place>&\\) \\[with T = int; Place = foundation::core::Alloc\\]."
   "a Box owns its object alone: a copy would free the object two times")
 # mint_box_built takes only a build that gives the payload as a prvalue and
 # does not throw.
@@ -5496,7 +5496,7 @@ foundation_neg_compile_test(neg_core_box_word_copy_into_borrow_body
 # consume, so a Box of a linear payload gives no word.
 foundation_neg_compile_test(neg_core_box_word_of_linear_payload
   "no matching function for call to .foundation::core::Box<foundation::core::Hole<8, 8> >::release_to_word\\(foundation::core::box_word_key<Channel>\\)."
-  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
+  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
 # Only a member of the owner builds the key of the owner door of a Box, and the
 # door refuses a temporary Box.  A view of a holder that reads its private Box
 # through the door is a borrow of the holder, so stale-borrow ends it at a move
@@ -5592,18 +5592,18 @@ foundation_neg_compile_test(neg_view_escape_arena_object_read_whole_after_a_move
   "neg_view_escape_arena_object_read_whole_after_a_move\\.cpp:[0-9]+:[0-9]+: error: this use reads \\*token"
   "after a call of .*take_token with \\*token, which can move it")
 foundation_neg_compile_test(neg_core_box_borrow_of_temporary
-  "use of deleted function .T& foundation::core::Box<T>::operator\\*\\(\\) && \\[with T = int\\]."
+  "use of deleted function .T& foundation::core::Box<T, Place>::operator\\*\\(\\) && \\[with T = int; Place = foundation::core::Alloc\\]."
   "a borrow of a temporary Box dangles at the end of the full expression")
 # A Box gives no Ref of its object, so no kept Ref outlives a move or the end
 # of the Box.
 foundation_neg_compile_test(neg_core_box_gives_no_view
-  "use of deleted function .void foundation::core::Box<T>::view\\(Arguments&& ...\\) const"
+  "use of deleted function .void foundation::core::Box<T, Place>::view\\(Arguments&& ...\\) const"
   "a Box gives no Ref of its object, because a later move or end of the Box ends the object that the Ref names")
 foundation_neg_compile_test(neg_core_box_consume_lvalue
   "passing .foundation::core::Box<int>. as .this. argument discards qualifiers"
-  "in call to .T foundation::core::Box<T>::consume\\(\\) && \\[with Payload = int; T = int\\].")
+  "in call to .T foundation::core::Box<T, Place>::consume\\(\\) && \\[with Payload = int; T = int; Place = foundation::core::Alloc\\].")
 foundation_neg_compile_test(neg_core_box_consume_not_movable
-  "no matching function for call to .foundation::core::Box<Fixed>::consume\\(\\)."
+  "no matching function for call to .foundation::core::Box<Fixed, foundation::core::Alloc>::consume\\(\\)."
   "the expression .is_nothrow_move_constructible_v<Payload> \\[with Payload = Fixed\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_box_mint_of_declared_type
   "no matching function for call to .mint_box<Engine>\\(foundation::core::Alloc\\)."
@@ -5749,30 +5749,30 @@ foundation_neg_compile_test(neg_core_hole_of_const_box
   "no matching function for call to .mint_hole\\(std::remove_reference<const foundation::core::Box<long unsigned int>&>::type\\)."
   "have incompatible cv-qualifiers")
 foundation_neg_compile_test(neg_core_box_in_hole_of_other_size
-  "no matching function for call to .mint_box<uint64_t>\\(std::remove_reference<foundation::core::Hole<16, 8>&>::type, uint64_t\\)."
+  "no matching function for call to .mint_box<uint64_t>\\(std::remove_reference<foundation::core::Hole<16, 8, foundation::core::Alloc>&>::type, uint64_t\\)."
   "the expression .Size == sizeof \\(T\\) \\[with Size = 16; T = long unsigned int\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_box_in_hole_of_other_alignment
-  "no matching function for call to .mint_box<TwoWords>\\(std::remove_reference<foundation::core::Hole<8, 8>&>::type\\)."
+  "no matching function for call to .mint_box<TwoWords>\\(std::remove_reference<foundation::core::Hole<8, 8, foundation::core::Alloc>&>::type\\)."
   "the expression .Align == alignof \\(T\\) \\[with Align = 8; T = TwoWords\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_box_in_lvalue_hole
-  "no matching function for call to .mint_box<uint64_t>\\(foundation::core::Hole<8, 8>&, uint64_t\\)."
-  "cannot bind rvalue reference of type .foundation::core::Hole<8, 8>&&. to lvalue of type .foundation::core::Hole<8, 8>.")
+  "no matching function for call to .mint_box<uint64_t>\\(foundation::core::Hole<8, 8, foundation::core::Alloc>&, uint64_t\\)."
+  "cannot bind rvalue reference of type .foundation::core::Hole<8, 8, foundation::core::Alloc>&&. to lvalue of type .foundation::core::Hole<8, 8, foundation::core::Alloc>.")
 foundation_neg_compile_test(neg_core_hole_forged_box
-  "redefinition of .class foundation::core::Box<T>."
-  "previous definition of .class foundation::core::Box<T>.")
+  "redefinition of .class foundation::core::Box<T, Place>."
+  "previous definition of .class foundation::core::Box<T, Place>.")
 foundation_neg_compile_test(neg_core_hole_copied
-  "use of deleted function .foundation::core::Hole<Size, Align>::Hole\\(const foundation::core::Hole<Size, Align>&\\) \\[with long unsigned int Size = 8; long unsigned int Align = 8\\]."
+  "use of deleted function .foundation::core::Hole<Size, Align, Place>::Hole\\(const foundation::core::Hole<Size, Align, Place>&\\) \\[with long unsigned int Size = 8; long unsigned int Align = 8; Place = foundation::core::Alloc\\]."
   "a Hole owns its storage alone: a copy would free the storage two times")
 
 # A Box of a linear payload is linear.  Its assignment and the mint of a
 # Hole from it end the payload with no consume, so each of the two is
 # refused.
 foundation_neg_compile_test(neg_core_box_of_linear_payload_assigned
-  "use of deleted function .foundation::core::Box<T>& foundation::core::Box<T>::operator=\\(foundation::core::Box<T>&&\\) requires +is_linear_box<T> \\[with T = foundation::core::Hole<8, 8>\\]."
+  "use of deleted function .foundation::core::Box<T, Place>& foundation::core::Box<T, Place>::operator=\\(foundation::core::Box<T, Place>&&\\) requires +is_linear_box<T> \\[with T = foundation::core::Hole<8, 8>; Place = foundation::core::Alloc\\]."
   "an assignment ends the linear payload that the target Box holds")
 foundation_neg_compile_test(neg_core_hole_of_box_of_linear_payload
   "no matching function for call to .mint_hole\\(std::remove_reference<foundation::core::Box<foundation::core::Hole<8, 8> >&>::type\\)."
-  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8>\\]")
+  "required for the satisfaction of .DroppableBoxPayload<T>. \\[with T = foundation::core::Hole<8, 8, foundation::core::Alloc>\\]")
 # A Box that a unit first names before its linear payload is complete is not
 # linear, so its end stops the build.
 foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early
@@ -5783,7 +5783,7 @@ foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early
 # that end stops the build: the one error is the static assertion.
 foundation_neg_compile_test(neg_core_box_of_linear_payload_named_early_assigned
   "static assertion failed: a Box of a linear payload is linear only when a unit first names the Box where the payload is complete"
-  "In instantiation of .static void foundation::core::detail::owner::BoxState<T>::release\\(const foundation::core::detail::owner::BoxState<T>&\\) \\[with T = Node\\].")
+  "In instantiation of .static void foundation::core::detail::owner::BoxState<T, Place>::release\\(const foundation::core::detail::owner::BoxState<T, Place>&\\) \\[with T = Node; Place = foundation::core::Alloc\\].")
 
 foundation_neg_compile_test(neg_core_box_mint_forged_body
   "no matching function for call to .foundation::core::Box<int>::Box\\(<brace-enclosed initializer list>\\)."
@@ -7692,7 +7692,7 @@ foundation_neg_compile_test(neg_core_small_list_copied
   "use of deleted function .foundation::core::SmallList<T, Inline>::SmallList\\(const foundation::core::SmallList<T, Inline>&\\)"
   "a copy of a SmallList past its inline slots allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_small_list_owner_element
-  "no matching function for call to .mint_small_list<foundation::core::Box<int>, 2>"
+  "no matching function for call to .mint_small_list<foundation::core::Box<int, foundation::core::Alloc>, 2>"
   "is_byte_copy_or_borrow_\\(foundation::core::CopyKind\\)\\(Kind\\) \\[with Kind = foundation::core::CopyKind::not_byte_copy\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_small_list_no_inline_slot
   "no matching function for call to .mint_small_list<int, 0>"
@@ -8995,8 +8995,11 @@ foundation_neg_compile_test(neg_core_heap_pick_read_outside_its_file
 foundation_neg_compile_test(neg_core_storage_inline_door_read_outside_its_header
   "attempt to use poisoned .CRUCIBLE_HEAP_DOOR_INLINE."
   "neg_core_storage_inline_door_read_outside_its_header\\.cpp:9:")
-# The storage door takes the facts of its own templates only, and the right of a
-# place serves one call.
+# A place of storage is a class of the base.  The storage door takes the facts of
+# its own templates only, and the right of a place serves one call.
+foundation_neg_compile_test(neg_core_storage_place_outside_the_base
+  "no matching function for call to .mint_box<int>\\(neg_storage::OwnPlace, int\\)."
+  "neg_core_storage_place_outside_the_base\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_storage_facts_of_an_owner
   "no matching function for call to .take_storage_<neg_storage::OwnFacts>"
   "neg_core_storage_facts_of_an_owner\\.cpp:[0-9]+:[0-9]+: error:")
@@ -9401,7 +9404,7 @@ foundation_neg_compile_test(neg_core_owner_core_thief_on_base_state
   "template constraint failure for .template<class State, class Owner>  requires \\(OwnerState<State>\\) && \\(OwnerOfTheBase<Owner>\\) class foundation::core::OwnerCore."
   "required for the satisfaction of .OwnerOfTheBase<Owner>. \\[with Owner = crucible::probe::Thief\\]")
 foundation_neg_compile_test(neg_core_owner_core_thief_names_base_owner
-  "OwnerRunKey foundation::core::OwnerCore<State, Owner>::run_key_\\(\\) \\[with State = foundation::core::detail::owner::BoxState<int>; Owner = foundation::core::Box<int>\\]. is private within this context"
+  "OwnerRunKey foundation::core::OwnerCore<State, Owner>::run_key_\\(\\) \\[with State = foundation::core::detail::owner::BoxState<int, foundation::core::Alloc>; Owner = foundation::core::Box<int>\\]. is private within this context"
   "declared private here")
 foundation_neg_compile_test(neg_core_owner_core_thief_builds_core
   "foundation::core::OwnerCore<State, Owner>::.*OwnerCore.*\\(\\) .*is private within this context"

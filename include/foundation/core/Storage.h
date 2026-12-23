@@ -9,6 +9,7 @@
 //   BoundedCount<T, Align>         the facts of a count of the run time, which a
 //                                  SlotCount of foundation/alloc/Layout.h bounds
 //   UntypedBytes<Bytes, Align>     the facts of storage with no object in it
+//   StoragePlace<Place>            the gate of the token of a place (the place)
 //   SameStorage<Facts, Other>      true when the two name one constant layout
 //   PlaceRight<Place>              the proof of one take that its caller holds the
 //                                  token of the place
@@ -44,7 +45,9 @@
 //   storage with no capability.  A give asks for none: a destructor has no token,
 //   and a release needs no authority.  It reads the type of the place alone.
 //   Alloc of foundation/core/AllocTag.h is the one place: the heap of the calling
-//   thread.  It is an empty type, so no owner holds a byte for its place.
+//   thread.  It is an empty type, so no owner holds a byte for its place.  A take
+//   and a give name their place with a static assertion, so a place with no arm in
+//   this header does not fall through to the heap.
 //
 //   An owner writes PlaceRight<typename Facts::place> in the signature of its
 //   constructor and passes it to the take.  So an owner of another place writes the
@@ -84,6 +87,7 @@
 // The door is in namespace detail, as the raw door is: code outside the base gets
 // storage only from an owner of the base.
 
+#include <foundation/Brand.h>
 #include <foundation/ByteSeal.h>
 #include <foundation/Platform.h>
 #include <foundation/alloc/HeapFront.h>
@@ -91,6 +95,8 @@
 #include <foundation/core/AllocTag.h>
 #include <foundation/core/Heap.h>
 #include <foundation/core/Zeroize.h>
+#include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Members.h>
 
 #include <concepts>
 #include <cstddef>
@@ -98,6 +104,42 @@
 #include <meta>
 #include <type_traits>
 #include <utility>
+
+namespace foundation::core {
+
+namespace detail {
+
+// True when the class is a class of the base that states one place of storage.
+// Complexity: linear in the annotations of the class.
+template <class Place>
+[[nodiscard]] consteval bool states_place_() noexcept {
+    return ::foundation::reflect::is_class_of_the_base_(^^Place)
+        && ::foundation::reflect::typed_annotations_of(^^Place, ^^allocation_place).count == 1;
+}
+
+}  // namespace detail
+
+// The class of a token that names a place of storage (the place): a class of the
+// base with the annotation allocation_place{}, a brand, and the handle of its
+// takes in storage_handle().  It is not trivially copyable, so std::bit_cast
+// builds no token.  Without the demand for the handle, a place with a state that
+// forgets it would have an empty right, with no message.
+template <class Place>
+concept StatedPlace = std::is_class_v<Place> && !std::is_trivially_copyable_v<Place>
+                   && std::is_nothrow_move_constructible_v<Place> && ::foundation::brand::HasBrand<Place>
+                   && requires(Place const& token) { token.storage_handle(); } && detail::states_place_<Place>();
+
+// The gate of a mint that gives an owner in the place of its token.  Alloc comes
+// first, so a mint on the heap runs no query of reflection.
+//
+// This gate is wider than AllocationCapability, and that one stays Alloc alone.  A
+// mint moves from the capability to this gate in the change that gives its owner a
+// place.  With a wider capability, a mint that knows no place would take the token
+// of an arena and give an owner of the heap, with no message.
+template <class Place>
+concept StoragePlace = AllocationCapability<Place> || StatedPlace<Place>;
+
+}  // namespace foundation::core
 
 namespace foundation::core::detail {
 
@@ -111,18 +153,6 @@ inline constexpr bool kIsHeapDoorInline = false;
 #endif
 #undef CRUCIBLE_HEAP_DOOR_INLINE
 #pragma GCC poison CRUCIBLE_HEAP_DOOR_INLINE
-
-// The type of a place: the type of the token that a take asks for (the place).
-// Alloc is the one place.
-//
-// A second place widens this concept and not AllocationCapability.  The mints of
-// the owners ask for AllocationCapability, so a mint that knows no other place
-// refuses its token.  With a wider capability, such a mint would give an owner of
-// the heap for the token of an arena, with no message.  A place with a state names
-// its handle in storage_handle() (PlaceRight below), so the wider concept asks each
-// place other than Alloc for that member.
-template <class Place>
-concept StoragePlace = AllocationCapability<Place>;
 
 // The handle of a place with no state.  The seal closes the two routes over bytes,
 // as each handle does.
@@ -333,6 +363,7 @@ template <ConstantStorage Facts>
 template <ConstantStorage Facts>
 [[nodiscard, gnu::always_inline]] inline void*
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     if constexpr (inline_class_<Facts>.is_some()) {
         return take_by_pop_(Facts::layout, found_inline_class_<Facts>());
     } else {
@@ -344,6 +375,7 @@ take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
 template <BoundedStorage Facts>
 [[nodiscard, gnu::always_inline]] inline void* take_storage_(PlaceRight<typename Facts::place> const& /*right*/,
                                                              typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     return take_by_call_(Facts::layout_of(count));
 }
 
@@ -364,6 +396,7 @@ CRUCIBLE_INLINE void clear_ended_(typename Facts::element* first) noexcept {
 // that holds a secret.
 template <ConstantStorage Facts>
 CRUCIBLE_INLINE void give_storage_(typename Facts::element* first) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
     clear_ended_<Facts>(first);
     if constexpr (inline_class_<Facts>.is_some()) {
         give_by_push_(static_cast<void*>(first), Facts::layout, found_inline_class_<Facts>());
@@ -377,6 +410,7 @@ CRUCIBLE_INLINE void give_storage_(typename Facts::element* first) noexcept {
 // comes as that word.  The clear of a secret covers the bytes of the layout.
 template <BoundedStorage Facts>
 CRUCIBLE_INLINE void give_storage_(typename Facts::element* first, ElementCount count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
     ByteCount const bytes = Facts::bytes_of(count);
     if constexpr (Facts::holds_secret) {
         zeroize_storage_(static_cast<void*>(first), bytes.raw());

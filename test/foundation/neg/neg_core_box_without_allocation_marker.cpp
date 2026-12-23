@@ -1,6 +1,6 @@
-// mint_box takes the allocation capability first, so each heap allocation
-// shows at its call site.  The IO capability is not the allocation
-// capability, and the gate of the mint refuses it.
+// mint_box takes the token of a place of storage first, so each allocation
+// shows at its call site.  The IO capability is not a place, and the gate of
+// the mint refuses it.
 
 #include <foundation/core/Ref.h>
 #include <foundation/effects/Effect.h>

@@ -2,6 +2,8 @@
 
 #include <foundation/core/Storage.h>
 
+#include <foundation/Brand.h>
+#include <foundation/ByteSeal.h>
 #include <foundation/alloc/Layout.h>
 
 #include <concepts>
@@ -39,8 +41,41 @@ static_assert(ConstantStorage<OneObject<Record>> && !BoundedStorage<OneObject<Re
 static_assert(ConstantStorage<ConstantCount<int, 3>> && ConstantStorage<UntypedBytes<8, 8>>);
 static_assert(BoundedStorage<Bounded> && !ConstantStorage<Bounded>);
 
-// A place is the allocation token, and no other type.
+// Alloc is a place, and its class states it too, so its short cut in the gate
+// gives the answer that the statement gives.
+static_assert(StoragePlace<Alloc> && states_place_<Alloc>());
+static_assert(!StoragePlace<int> && !StoragePlace<Record> && !StoragePlace<Alloc const>);
 static_assert(!ConstantStorage<OneObject<Record, int>> && !BoundedStorage<BoundedCount<int, 8, int>>);
+
+// The handle of a place with a state: one word, with a seal and a trivial copy.
+class WordHandle final {
+public:
+    explicit WordHandle(std::uint64_t word) noexcept : word_{word} {}
+
+private:
+    std::uint64_t word_ = 0;
+    [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
+};
+
+// Two classes of the base with the statement and a brand.  The first one names its
+// handle, so it is a place, and its right is one word.  The second one forgets the
+// handle, so it is no place.  Neither one opens a mint that asks for the
+// allocation capability.
+class[[= allocation_place{}]] PlaceWithState {
+public:
+    using brand_type = ::foundation::brand::DefaultBrand;
+    PlaceWithState(PlaceWithState const&) noexcept {}
+    [[nodiscard]] WordHandle storage_handle() const noexcept { return WordHandle{1}; }
+};
+class[[= allocation_place{}]] PlaceWithNoHandle {
+public:
+    using brand_type = ::foundation::brand::DefaultBrand;
+    PlaceWithNoHandle(PlaceWithNoHandle const&) noexcept {}
+};
+static_assert(StoragePlace<PlaceWithState> && !StoragePlace<PlaceWithNoHandle>);
+static_assert(!AllocationCapability<PlaceWithState>);
+static_assert(sizeof(PlaceRight<PlaceWithState>) == sizeof(std::uint64_t));
+static_assert(!SameStorage<OneObject<Record, PlaceWithState>, OneObject<Record>>);
 
 // A class that an owner writes itself is no facts, although it has each member.
 // This one gives back 72 bytes, the class 5, for the 128 bytes, the class 8, that
@@ -94,11 +129,11 @@ static_assert(inline_class_<UntypedBytes<::foundation::alloc::kLargestSlotBytes 
 // count where the facts have one.  Bytes with no object hold no secret.
 template <class Facts, class... Arguments>
 concept Takes = requires(Arguments const&... arguments) {
-    { take_storage_<Facts>(arguments...) } noexcept -> std::same_as<void*>;
+    { ::foundation::core::detail::take_storage_<Facts>(arguments...) } noexcept -> std::same_as<void*>;
 };
 template <class Facts, class... Arguments>
 concept Gives = requires(Arguments... arguments) {
-    { give_storage_<Facts>(arguments...) } noexcept -> std::same_as<void>;
+    { ::foundation::core::detail::give_storage_<Facts>(arguments...) } noexcept -> std::same_as<void>;
 };
 static_assert(Takes<OneObject<Record>, Alloc> && !Takes<OneObject<Record>> && !Takes<OneObject<Record>, int>);
 static_assert(Takes<Bounded, Alloc, Bounded::count>);

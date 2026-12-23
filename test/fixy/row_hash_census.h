@@ -1201,6 +1201,8 @@ inline constexpr StatedZero kZeros[] = {
      "the position of a loop over an Option: it lives inside the loop, and it is never a value in a signature"},
     {^^::foundation::core::OwnerStateMark,
      "the marker of an owner state: a member type that opts a state in to the owner core, and never a value"},
+    {^^::foundation::core::allocation_place,
+     "the statement of a place of storage: an annotation on the class of its token, and never a value"},
     {^^::foundation::core::OwnerHomes,
      "the list of the home namespaces of a roster of owner states: it lives at compile time, and holds nothing"},
     {^^::foundation::core::OwnerCore,

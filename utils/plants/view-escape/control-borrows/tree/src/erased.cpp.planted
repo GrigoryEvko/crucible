@@ -22,7 +22,7 @@ fc::Option<fc::RunAddress> take_from_a_local_option() noexcept {
     return local.take();
 }
 
-using HeldState = fc::detail::owner::HoleState<8, 8>;
+using HeldState = fc::detail::owner::HoleState<8, 8, fc::Alloc>;
 
 HeldState refill(HeldState& state) noexcept;
 
