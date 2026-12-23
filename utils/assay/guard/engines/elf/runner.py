@@ -16,12 +16,14 @@ Build
         directory.  The code model gives each fragment of the role libraries
         of an executable, a shared library or a module.  A word -lNAME stays
         as it is, a path becomes absolute, and each other flag goes
-      * The linked artifacts of the target all: each executable, shared
-        library and module with its file in the inputs of all.  The code
-        model gives each one, and `ninja -t inputs all` gives the inputs.
-        Each one comes as a LinkedArtifact with the type of its target.  It
-        also holds the first directory of its source directory, or an empty
-        text for the source root
+      * The linked artifacts of the targets of the context: each executable,
+        shared library and module with its file in the inputs of one of
+        them.  The code model gives each one, and `ninja -t inputs TARGET`
+        gives the inputs.  The target is all, or each target that the call
+        names, for a build that made only those targets.  Each one comes as
+        a LinkedArtifact with the type of its target.  It also holds the
+        first directory of its source directory, or an empty text for the
+        source root
       * The objects of a target, from `ninja -t inputs TARGET`
       * The compile database (assay.readers.compdb)
       * A variable of the CMake cache.
@@ -121,6 +123,8 @@ LIBRARY_FLAG = "-l"
 COMPILER_ENTRY = "CMAKE_CXX_COMPILER"
 MANIFEST = "plant.txt"
 PLANTED = "planted"
+# The targets whose linked artifacts a context reads with no other word.
+ALL_TARGETS = ("all",)
 # The words of each compile of a library unit of a plant.  -ffunction-sections puts each function in a section of
 # its own, as each build of the tree does.
 FLAGS = ("-std=c++17", "-O1", "-ffunction-sections")
@@ -155,7 +159,7 @@ def toolchain_prefix(compiler: str) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class LinkedArtifact:
-    """One linked artifact of the target all (the build).
+    """One linked artifact of the targets of a context (the build).
 
     `directory` is the first directory of the source directory of its target, or an empty text for the source root.
     `path` is its file, and `target_type` is the type of its target in the code model: EXECUTABLE, SHARED_LIBRARY or
@@ -220,7 +224,7 @@ class ElfContext:
     """The build that the rules of the engine elf read: the root of the tree, the build directory and its facts.
 
     The context reads each fact one time, on its first use (the build).  A planted build gives each fact, and then no
-    build directory is necessary.
+    build directory is necessary.  `targets` names the targets whose linked artifacts the context reads.
     """
 
     __slots__ = (
@@ -236,13 +240,21 @@ class ElfContext:
         "build_dir",
         "planted",
         "root",
+        "targets",
     )
 
-    def __init__(self, root: Path, build_dir: Path | None = None, planted: PlantedBuild | None = None) -> None:
-        """Keep the root, the build directory, and a planted build."""
+    def __init__(
+        self,
+        root: Path,
+        build_dir: Path | None = None,
+        planted: PlantedBuild | None = None,
+        targets: Sequence[str] = ALL_TARGETS,
+    ) -> None:
+        """Keep the root, the build directory, a planted build, and the targets."""
         self.root = root
         self.build_dir = build_dir
         self.planted = planted
+        self.targets = tuple(targets)
         self._model: cmake.CodeModel | None = None
         self._kind: str | None = None if planted is None else planted.kind
         self._compiler: str | None = None if planted is None else planted.compiler
@@ -377,24 +389,27 @@ class ElfContext:
         return self._links
 
     def linked_artifacts(self) -> tuple[LinkedArtifact, ...]:
-        """Return each linked artifact of the target all (the build).
+        """Return each linked artifact of the targets of the context (the build).
 
         The items come in the sequence of their paths.  Complexity: one run of
-        `ninja -t inputs all`, and linear in the targets of the code model.
+        `ninja -t inputs` for each target of the context, and linear in the
+        targets of the code model.
 
         Raises:
             NotApplicable: If the call gives no build directory, or the generator of the build is not Ninja
-            BuildError: If the code model or the inputs of all cannot be read, or a target has no source directory in
-                the source root
+            BuildError: If the code model or the inputs of a target cannot be read, or a target has no source
+                directory in the source root
         """
         if self._linked is None:
             directory = self.directory()
-            try:
-                inputs = {os.path.normpath(directory / name) for name in ninja.inputs(directory, "all")}
-            except ninja.NotNinja as reason:
-                raise NotApplicable(str(reason)) from None
-            except ninja.NinjaError as problem:
-                raise BuildError(f"ninja does not give the inputs of the target all: {problem}") from None
+            inputs: set[str] = set()
+            for name in self.targets:
+                try:
+                    inputs.update(os.path.normpath(directory / item) for item in ninja.inputs(directory, name))
+                except ninja.NotNinja as reason:
+                    raise NotApplicable(str(reason)) from None
+                except ninja.NinjaError as problem:
+                    raise BuildError(f"ninja does not give the inputs of the target {name}: {problem}") from None
             model = self.code_model()
             source = Path(model.source).resolve()
             found: list[LinkedArtifact] = []
@@ -685,10 +700,17 @@ def run_rule(rule: rule_registry.Rule, context: ElfContext, warnings_dir: Path |
 
 
 def run(
-    rules: Sequence[rule_registry.Rule], root: Path, build_dir: Path | None, warnings_dir: Path | None
+    rules: Sequence[rule_registry.Rule],
+    root: Path,
+    build_dir: Path | None,
+    warnings_dir: Path | None,
+    targets: Sequence[str] = ALL_TARGETS,
 ) -> list[int]:
-    """Run the rules on one context, and give the status of each.  The call then reads each fact one time."""
-    context = ElfContext(root, build_dir)
+    """Run the rules on one context, and give the status of each.  The call then reads each fact one time.
+
+    `targets` names the targets whose linked artifacts the rules read (the build).
+    """
+    context = ElfContext(root, build_dir, targets=targets)
     return [run_rule(rule, context, warnings_dir) for rule in rules]
 
 

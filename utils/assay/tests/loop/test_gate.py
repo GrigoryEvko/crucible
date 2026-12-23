@@ -363,10 +363,11 @@ if words[0] == "check":
         sys.exit(1)
     if mode == "vessel-unread" and words[2] == "static-tls":
         sys.exit(77)
-    if words[2] in ("artifact-symbols", "static-tls"):
-        sys.exit(0)
     if "--target" in words:
         sys.exit(0)
+    if words[2] == "static-tls":
+        print("static-tls: the build has not made each library of all.  The rule does not apply")
+        sys.exit(77)
     if mode == "parse-falls":
         shown = ["git", "show", "HEAD:utils/ledgers/door-unit.txt"]
         if "| 1 |" in subprocess.run(shown, capture_output=True, text=True, check=False).stdout:
@@ -3477,14 +3478,17 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         targets = " ".join(gate.VESSEL_TARGETS)
         checked_lines = sorted(read.splitlines())
         holds = clean.is_accepted and checked_lines == [
+            f"artifact-symbols {targets}",
             f"door-unit {targets}",
             f"lifetime-twin {targets}",
             f"narrowing-cast {targets}",
             f"quarantine {targets}",
+            f"static-tls {targets}",
         ]
         label = (
-            f"a clean vessel build passes the check of lifetime-twin and of the counted rules door-unit, "
-            f"narrowing-cast and quarantine over the vessel targets: {read!r}, {clean.problems}"
+            f"a clean vessel build, which makes no other library of all, passes the check of lifetime-twin, of the "
+            f"counted rules door-unit, narrowing-cast and quarantine, and of the two rules of the libraries, each over "
+            f"the vessel targets: {read!r}, {clean.problems}"
         )
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         found, printed = checked("vessel-finding")
@@ -3520,10 +3524,10 @@ def vessel_check_cases(expect: testing.Expect) -> None:
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
         unread, printed = checked("vessel-unread")
         holds = not unread.is_accepted and any(
-            problem.startswith("vessel: the rule static-tls reads no library of the build")
+            problem.startswith("vessel: the rule static-tls reads no object of crucible_vessel and crucible_dispatch")
             for problem in unread.problems
         )
-        label = f"a rule that reads no library of the vessel build rejects the commit: {unread.problems}"
+        label = f"a rule that reads no library of the vessel targets rejects the commit: {unread.problems}"
         expect(label if holds else f"{label}.  The output of the gate:\n{printed}", holds)
 
 

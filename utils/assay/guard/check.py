@@ -21,9 +21,11 @@ read the sections of the objects of the build one time
 (assay.guard.engines.plugin.runner, the sections).  --target names the
 targets whose objects they read, in place of the target all, for a build
 that made only those targets, such as the build of the vessel in the
-landing gate.  Only a plugin rule takes it.  The elf rules of one call
-read each fact of the build one time (assay.guard.engines.elf.runner, the
-build).  A plugin rule or an elf rule with no --build-dir is a usage error.
+landing gate.  An elf rule takes it too, and it then reads the linked
+libraries and programs of those targets.  No other rule takes it.  The elf
+rules of one call read each fact of the build one time
+(assay.guard.engines.elf.runner, the build).  A plugin rule or an elf rule
+with no --build-dir is a usage error.
 The build rules of one call read each input of the build one time
 (assay.guard.engines.buildsys.runner, the context).  --path names the paths
 that a build rule reads, and the run then judges only their ledger rows (the
@@ -69,7 +71,7 @@ USAGE = ("usage: guard check --rule ID [ARG]...  |  guard check [--rule ID]... [
 # The engines with a runner at this time.
 RUNNERS = (rule_registry.Engine.META, rule_registry.Engine.TSAST, rule_registry.Engine.PLUGIN,
            rule_registry.Engine.ELF, rule_registry.Engine.BUILD)
-# The engines of the rules that read the objects of a build.
+# The engines of the rules that read the objects of a build.  Their rules take the targets of --target too.
 BUILD_ENGINES = (rule_registry.Engine.PLUGIN, rule_registry.Engine.ELF)
 # The engines of the rules that can read a part of their files (the parts of assay.guard.engines.meta.runner).
 PART_ENGINES = (rule_registry.Engine.TSAST,)
@@ -194,8 +196,8 @@ def main(argv: list[str]) -> int:
             and any(rule.engine not in PATH_ENGINES for rule in chosen):
         chosen = "only a rule of the engine build or plugin reads the paths of --path"
     if not isinstance(chosen, str) and options.targets \
-            and any(rule.engine != rule_registry.Engine.PLUGIN for rule in chosen):
-        chosen = "only a rule of the engine plugin reads the objects of the targets of --target"
+            and any(rule.engine not in BUILD_ENGINES for rule in chosen):
+        chosen = "only a rule of the engine plugin or elf reads the targets of --target"
     if not isinstance(chosen, str) and options.build_dir is None \
             and any(rule.engine in BUILD_ENGINES for rule in chosen):
         chosen = "a rule of the engine plugin or elf reads the objects of a build: give --build-dir DIR"
@@ -228,7 +230,8 @@ def main(argv: list[str]) -> int:
     if elf_rules:
         from assay.guard.engines.elf import runner as elf_runner
 
-        statuses += elf_runner.run(elf_rules, root, build_dir, options.warnings_dir)
+        linked_targets = tuple(options.targets) or elf_runner.ALL_TARGETS
+        statuses += elf_runner.run(elf_rules, root, build_dir, options.warnings_dir, linked_targets)
     build_rules = [rule for rule in chosen if rule.engine == rule_registry.Engine.BUILD]
     if build_rules:
         from assay.guard.engines.buildsys import runner as build_runner
