@@ -49,6 +49,17 @@ concept readable_at = requires { typename std::integral_constant<std::meta::info
 static_assert(readable_at<2>);
 static_assert(!readable_at<3>, "a read at the count of a list is no constant expression");
 
+// A part holds its count of reflections from its first place.  The part at the
+// end of the list is empty.  A part that ends past the count is no constant
+// expression, and a sum of the place and the count that wraps is none either.
+static_assert(kKinds.part(1, 2).size() == 2 && kKinds.part(1, 2)[0] == ^^Kind::second);
+static_assert(kKinds.part(0, 3).size() == 3 && kKinds.part(1, 2)[1] == ^^Kind::third);
+static_assert(kKinds.part(3, 0).is_empty() && kNone.part(0, 0).is_empty());
+template <std::size_t First, std::size_t Count>
+concept has_part = requires { typename std::integral_constant<std::size_t, kKinds.part(First, Count).size()>; };
+static_assert(has_part<1, 2> && !has_part<1, 3> && !has_part<4, 0>);
+static_assert(!has_part<2, static_cast<std::size_t>(-1)>);
+
 // The walk of an expansion statement gives each reflection one time.
 consteval unsigned sum_of_kinds() {
     unsigned total = 0;

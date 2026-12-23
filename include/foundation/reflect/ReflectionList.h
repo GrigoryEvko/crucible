@@ -10,6 +10,7 @@
 //   list.size()                 the count of the reflections
 //   list.is_empty()             true when the list holds no reflection
 //   list[index]                 the reflection at index, below the count
+//   list.part(first, count)     the count reflections from the place first
 //   template for (constexpr std::meta::info item : list)
 //                               walks each reflection in the order of the range
 //
@@ -108,6 +109,14 @@ public:
     [[nodiscard]] consteval std::meta::info operator[](std::size_t index) const noexcept {
         if (index >= size_) detail::reflection_list_read_past_its_count();
         return first_[index];
+    }
+
+    // The `count` reflections from the place `first`, as a list of the same
+    // static storage.  A part that ends past the count is no constant
+    // expression.
+    [[nodiscard]] consteval ReflectionList part(std::size_t first, std::size_t count) const noexcept {
+        if (first > size_ || count > size_ - first) detail::reflection_list_read_past_its_count();
+        return ReflectionList{first_ + first, count};
     }
 
     [[nodiscard]] consteval ReflectionCursor begin() const noexcept { return ReflectionCursor{first_}; }
