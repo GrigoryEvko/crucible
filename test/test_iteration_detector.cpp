@@ -823,6 +823,249 @@ void test_a_restart_keeps_the_source_of_marks() {
     ::fixy::check::pass(kTest, "  test_a_restart_keeps_marks:      PASSED\n");
 }
 
+// How a forward of a loop of forwards ends for the detector.
+enum class ForwardExit : std::uint8_t {
+    // An exit after the last op.
+    Whole,
+    // An exit after an error, or after an op that the stream does not hold.
+    Broken,
+    // No exit: grad mode is on, or the queue of the marks lost it.
+    Missing,
+};
+
+// Whether the entry of a forward of a loop reaches the detector.
+enum class ForwardEntry : std::uint8_t {
+    Given,
+    Lost,
+};
+
+// A stream of forwards with the ops of the program between them.  It gives the
+// detector the marks and the ops as the detect stage does: an op between two
+// forwards goes to no check().
+class ForwardLoop {
+public:
+    using ModelNumber = IterationDetector::ModelNumber;
+
+    // Runs a forward, and gives the length of the iteration that its exit
+    // reports, or 0.  A boundary that an op of the forward reports adds to
+    // boundaries.
+    uint32_t run_forward(::fixy::View<Op const> body, ForwardExit exit = ForwardExit::Whole,
+                         ForwardEntry entry = ForwardEntry::Given, ModelNumber model = ModelNumber{0}) {
+        if (entry == ForwardEntry::Given) detector.note_mark(MarkKind::forward_entry, next_op_, next_op_);
+        for (const Op op : body)
+            give_op(op);
+        if (exit == ForwardExit::Missing) return 0;
+        const bool is_iteration =
+            detector.end_forward({.length = ::fixy::narrow<uint32_t>(body.size()).expect("a body of some ops"),
+                                  .model = model,
+                                  .is_whole = exit == ForwardExit::Whole,
+                                  .pad = {}});
+        if (!is_iteration) return 0;
+        CRUCIBLE_TEST_ASSERT(kTest, detector.boundary_source() == BoundarySource::forward_mark);
+        return detector.last_completed_len;
+    }
+
+    // Runs count ops of the program that no earlier op equals.
+    void run_other_ops(uint32_t count) {
+        for (uint32_t op = 0; op < count; ++op)
+            give_op(Op{0xF0000 + next_op_, 0xF0});
+    }
+
+    void give_op(Op op) {
+        const uint64_t op_index = next_op_++;
+        if (detector.is_between_forwards()) return;
+        if (detector.check(kAlloc, SchemaHash{op.schema}, ShapeHash{op.shape}))
+            static_cast<void>(
+                boundaries.append(Boundary{op_index, detector.last_completed_len, detector.boundary_source()})
+                    .expect("the boundaries of one feed fit kBoundaryCapacity"));
+    }
+
+    // The absolute index of the next op of the stream.
+    [[nodiscard]] uint64_t next_op() const { return next_op_; }
+
+    IterationDetector detector{};
+    Boundaries boundaries{};
+
+private:
+    uint64_t next_op_ = 0;
+};
+
+// The exits of the forwards cut the iterations: from the second forward on,
+// each exit reports the forward, although the ops between two forwards change
+// each time.  No op reports a boundary of its own, and the detector keeps no
+// op of the program between two forwards.
+void test_exits_cut_the_forwards() {
+    const auto body = marked_mlp_body();
+    ForwardLoop loop{};
+    for (uint32_t call = 0; call < 40; ++call) {
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == (call == 0 ? 0u : kMlpOps));
+        const uint64_t held = loop.detector.pos_;
+        loop.run_other_ops(call % 7);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.detector.pos_ == held && loop.detector.oldest_claimable() == held);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.detector.source() == BoundarySource::forward_mark);
+    ::fixy::check::pass(kTest, "  test_exits_cut_the_forwards:     PASSED\n");
+}
+
+// A forward of fewer than K ops is an iteration too.
+void test_exits_cut_short_forwards() {
+    const auto mlp = marked_mlp_body();
+    for (uint32_t length = 1; length <= K; ++length) {
+        const auto body = mlp.view().window(0, length).expect("a window of the MLP");
+        ForwardLoop loop{};
+        for (uint32_t call = 0; call < 12; ++call) {
+            CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body) == (call == 0 ? 0u : length));
+            loop.run_other_ops(3);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_exits_cut_short_forwards:   PASSED\n");
+}
+
+// Two sizes that take turns each give an iteration, because the detector
+// compares a forward with the newest FORWARDS_HELD ones.  Forwards that differ
+// in their last op alone, and forwards of two models with the same ops, are no
+// iteration.
+void test_exits_compare_forwards_of_one_model() {
+    const auto first = marked_mlp_body();
+    ::fixy::FixedList<Op, kMlpOps> second{};
+    for (const Op op : first)
+        static_cast<void>(second.append(Op{op.schema, op.shape ^ 0x51}).expect("the MLP has 46 ops"));
+    ForwardLoop turns{};
+    for (uint32_t call = 0; call < 20; ++call) {
+        const auto body = call % 2 == 0 ? first.view() : second.view();
+        CRUCIBLE_TEST_ASSERT(kTest, turns.run_forward(body) == (call < 2 ? 0u : kMlpOps));
+        turns.run_other_ops(2);
+    }
+
+    ForwardLoop never{};
+    for (uint64_t call = 0; call < 20; ++call) {
+        ::fixy::FixedList<Op, kMlpOps> other_end{};
+        for (const Op op : first.view().window(0, kMlpOps - 1).expect("the ops before the last one"))
+            static_cast<void>(other_end.append(op).expect("the MLP has 46 ops"));
+        static_cast<void>(other_end.append(Op{0x7000 + call, 0x70}).expect("the MLP has 46 ops"));
+        CRUCIBLE_TEST_ASSERT(kTest, never.run_forward(other_end.view()) == 0);
+    }
+
+    using ModelNumber = ForwardLoop::ModelNumber;
+    ForwardLoop models{};
+    const auto run_model = [&models, &first](ModelNumber model) {
+        return models.run_forward(first.view(), ForwardExit::Whole, ForwardEntry::Given, model);
+    };
+    CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{0}) == 0 && run_model(ModelNumber{1}) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, run_model(ModelNumber{0}) == kMlpOps && run_model(ModelNumber{1}) == kMlpOps);
+    ::fixy::check::pass(kTest, "  test_exits_compare_forwards:     PASSED\n");
+}
+
+// A forward that ended with an error, one whose entry was lost and one whose
+// exit was lost give no iteration, and no later exit joins the ops of two
+// forwards.  Whole forwards after them give their iteration again.
+void test_a_broken_forward_and_a_lost_mark_join_nothing() {
+    const auto body = marked_mlp_body();
+    ForwardLoop loop{};
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+    for (uint32_t round = 0; round < 3; ++round) {
+        loop.run_other_ops(4);
+        const auto half = body.view().window(0, 20).expect("the first ops of the MLP");
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(half, ForwardExit::Broken) == 0);
+        loop.run_other_ops(4);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+        loop.run_other_ops(4);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view(), ForwardExit::Whole, ForwardEntry::Lost) == 0);
+        loop.run_other_ops(4);
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+
+    // The exit of one forward is lost, and so is the entry of the next one:
+    // the exit after them would name the ops of both.
+    loop.run_other_ops(4);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view(), ForwardExit::Missing) == 0);
+    loop.run_other_ops(4);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view(), ForwardExit::Whole, ForwardEntry::Lost) == 0);
+    loop.run_other_ops(4);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+
+    // The exit of one forward is lost alone.
+    loop.run_other_ops(4);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view(), ForwardExit::Missing) == 0);
+    loop.run_other_ops(4);
+    static_cast<void>(loop.run_forward(body.view()));
+    loop.run_other_ops(4);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+    ::fixy::check::pass(kTest, "  test_broken_and_lost_marks:      PASSED\n");
+}
+
+// A forward with grad mode on has no exit, and its iteration goes on through
+// the backward.  The forward marks cut such iterations as they do with no exit
+// before them, also after forwards that had an exit.
+void test_forwards_with_no_exit_go_on_to_the_next_entry() {
+    const auto body = marked_mlp_body();
+    ForwardLoop loop{};
+    for (uint32_t call = 0; call < 4; ++call) {
+        static_cast<void>(loop.run_forward(body.view()));
+        loop.run_other_ops(3);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+    for (uint32_t step = 0; step < 8; ++step) {
+        static_cast<void>(loop.run_forward(body.view(), ForwardExit::Missing));
+        for (uint64_t backward = 0; backward < 10; ++backward)
+            loop.give_op(Op{0xB00 + backward, 0xB0});
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 6);
+    for (const Boundary& boundary : loop.boundaries)
+        CRUCIBLE_TEST_ASSERT(kTest, boundary.length == kMlpOps + 10 && boundary.source == BoundarySource::forward_mark);
+    ::fixy::check::pass(kTest, "  test_forwards_with_no_exit:      PASSED\n");
+}
+
+// The iteration marks of an optimizer are the stronger source: a forward with
+// an exit inside a training iteration cuts nothing, and each boundary is one
+// whole iteration.  When the steps stop, the exits cut the forwards.
+void test_iteration_marks_are_stronger_than_exits() {
+    const auto body = marked_mlp_body();
+    ForwardLoop loop{};
+    for (uint32_t step = 0; step < 8; ++step) {
+        loop.detector.note_mark(MarkKind::iteration_entry, loop.next_op(), loop.next_op());
+        loop.give_op(Op{0xE00, 0xE0 ^ kIterationBit});
+        CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == 0);
+        for (uint64_t backward = 0; backward < 10; ++backward)
+            loop.give_op(Op{0xB00 + backward, 0xB0});
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 6);
+    for (const Boundary& boundary : loop.boundaries)
+        CRUCIBLE_TEST_ASSERT(kTest,
+                             boundary.length == kMlpOps + 11 && boundary.source == BoundarySource::iteration_mark);
+    uint32_t forwards = 0;
+    for (uint32_t call = 0; call < 10; ++call) {
+        forwards += loop.run_forward(body.view()) == kMlpOps ? 1u : 0u;
+        loop.run_other_ops(3);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, forwards >= 5 && loop.boundaries.size() <= 7);
+    ::fixy::check::pass(kTest, "  test_iteration_marks_stronger:   PASSED\n");
+}
+
+// A restart inside a forward loses its entry, so its exit gives no iteration.
+// The next forward starts the search again.
+void test_a_restart_inside_a_forward_gives_no_iteration() {
+    const auto body = marked_mlp_body();
+    ForwardLoop loop{};
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+    loop.detector.note_mark(MarkKind::forward_entry, loop.next_op(), loop.next_op());
+    loop.give_op(op_at(body.view(), BodyOffset{0}));
+    loop.detector.restart_after_divergence(kDivergentOp);
+    const auto rest = body.view().window(2, kMlpOps - 2).expect("the ops after the divergent one");
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(rest, ForwardExit::Broken, ForwardEntry::Lost) == 0);
+    loop.run_other_ops(5);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.run_forward(body.view()) == kMlpOps);
+    CRUCIBLE_TEST_ASSERT(kTest, loop.boundaries.size() == 0);
+    ::fixy::check::pass(kTest, "  test_a_restart_inside_forward:   PASSED\n");
+}
+
 void test_refuted_period_survives_divergence_restart() {
     // What the runtime does: the detector accepts the layer square, the
     // foreground replays it, diverges at the head layer and restarts the
@@ -1340,6 +1583,13 @@ int main() {
     test_marked_iterations_of_other_lengths();
     test_a_source_that_stops_falls_back();
     test_a_restart_keeps_the_source_of_marks();
+    test_exits_cut_the_forwards();
+    test_exits_cut_short_forwards();
+    test_exits_compare_forwards_of_one_model();
+    test_a_broken_forward_and_a_lost_mark_join_nothing();
+    test_forwards_with_no_exit_go_on_to_the_next_entry();
+    test_iteration_marks_are_stronger_than_exits();
+    test_a_restart_inside_a_forward_gives_no_iteration();
     test_refuted_period_survives_divergence_restart();
     test_divergence_after_a_second_period_refutes_nothing();
     test_gap_in_the_recording_does_not_refute();
@@ -1358,6 +1608,6 @@ int main() {
     test_reset_clears_everything();
     test_each_growth_gives_each_ring_the_capacity();
     test_typestate_witness_minting();
-    ::fixy::check::pass(kTest, "test_iteration_detector: 32 groups, all passed\n");
+    ::fixy::check::pass(kTest, "test_iteration_detector: 39 groups, all passed\n");
     return 0;
 }

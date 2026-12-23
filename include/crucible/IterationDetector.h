@@ -88,6 +88,24 @@ namespace crucible {
 //   never aligns a region of it at the wrong copy.  A marked period is a fact
 //   of the program, so no divergence refutes it.
 //
+// The exit of a forward
+//   The front end can also mark the exit of a forward (end_forward).  Then an
+//   iteration is one forward, from its entry to its exit, and the ops that
+//   the program runs between two forwards, such as a loss, are part of no
+//   iteration.  The caller gives them to no check() (is_between_forwards), so
+//   the history holds the forwards alone.  At an exit the detector compares
+//   the forward with the newest FORWARDS_HELD forwards of the same model, and
+//   an equal one proves the iteration.  So two models that take turns, and
+//   two sizes that take turns, each get an iteration.  A forward of fewer
+//   than K ops is one too, because its entry and its exit name its place.
+//
+//   A forward with no exit, such as one whose iteration goes on through a
+//   backward, ends that mode: the detector then takes the forward marks as
+//   the text above says.  An iteration mark ends it too, and while the
+//   iteration marks are live no exit cuts.  An exit names a forward only when
+//   the detector holds its entry and each of its ops, so a mark that the
+//   queue of the marks lost never joins two forwards.
+//
 // A body of opaque ops alone (kOpaqueOpSchema of crucible/Types.h) is no
 // period.  Each refused op of one depth gives one key, so a run of refused
 // ops, such as a warm-up, is a run of one key, and its squares would report a
@@ -167,6 +185,26 @@ struct IterationDetector {
     enum class MarkKind : uint8_t {
         forward_entry = 0,
         iteration_entry = 1,
+    };
+
+    // The newest forwards with an exit that the detector compares with the
+    // next one.
+    static constexpr uint32_t FORWARDS_HELD = 8;
+
+    // The number of a wrapped model of the front end.  Two forwards of two
+    // models are never one iteration.
+    enum class ModelNumber : uint8_t {
+    };
+
+    // The exit of a forward.  The length is the count of the ops of the
+    // forward in the recorded stream.  is_whole is false for a forward that
+    // ended with an error, and for one with an op that the stream does not
+    // hold, such as an op of a replayed region.
+    struct ForwardEnd {
+        uint32_t length = 0;
+        ModelNumber model{};
+        bool is_whole = false;
+        ::fixy::FixedArray<uint8_t, 2> pad{};
     };
 
     // The source of a boundary, from the weakest to the strongest.
@@ -284,6 +322,43 @@ struct IterationDetector {
         ::fixy::FixedArray<uint8_t, 6> pad_{};
     };
 
+    // The newest whole forwards with an exit: the place of each one in the
+    // history, in the order of their exits.
+    class ForwardTrack {
+    public:
+        struct Forward {
+            uint64_t begin = 0;
+            uint32_t length = 0;
+            ModelNumber model{};
+            ::fixy::FixedArray<uint8_t, 3> pad{};
+        };
+
+        // Adds a forward after the newest one, in the place of the oldest one
+        // when the track is full.  O(1).
+        void add(Forward const& forward) noexcept {
+            forwards_.set(Slot::check(next_).expect("the next slot of the forwards is below FORWARDS_HELD"), forward);
+            next_ = (next_ + 1) % FORWARDS_HELD;
+            if (count_ < FORWARDS_HELD) ++count_;
+        }
+
+        // The held forward that is age forwards older than the newest one.
+        [[nodiscard]] Forward at_age(uint32_t age) const noexcept {
+            CRUCIBLE_PRE(age < count_);
+            return forwards_.at(Slot::check((next_ + FORWARDS_HELD - 1 - age) % FORWARDS_HELD)
+                                    .expect("a slot modulo FORWARDS_HELD is below FORWARDS_HELD"));
+        }
+
+        [[nodiscard]] uint32_t count() const noexcept { return count_; }
+
+        void clear() noexcept { *this = ForwardTrack{}; }
+
+    private:
+        using Slot = ::fixy::Index<FORWARDS_HELD>;
+        ::fixy::FixedArray<Forward, FORWARDS_HELD> forwards_{};
+        uint32_t count_ = 0;
+        uint32_t next_ = 0;
+    };
+
     // True while a period is accepted.
     bool confirmed = false;
 
@@ -323,6 +398,12 @@ struct IterationDetector {
     // because the producer runs ahead of the detector.
     MarkTrack forward_marks_{};
     MarkTrack iteration_marks_{};
+
+    // The forwards that their exits ended (end_forward), whether an exit cuts
+    // the iterations now, and whether the program is between two forwards.
+    ForwardTrack forwards_{};
+    bool cuts_forwards_ = false;
+    bool is_between_forwards_ = false;
 
     // The source whose boundaries the detector takes, and the source of the
     // newest boundary that it reported.
@@ -402,6 +483,8 @@ struct IterationDetector {
     // complete, or for the predicted boundary of an accepted period, and each
     // test that ends names the next one (try_marked_boundary_).
     void note_mark(MarkKind kind, uint64_t next_op, uint64_t entry) noexcept {
+        if (kind == MarkKind::iteration_entry || (cuts_forwards_ && !is_between_forwards_)) stop_cutting_forwards_();
+        is_between_forwards_ = false;
         const uint64_t behind = next_op > entry ? next_op - entry : 0;
         if (behind > pos_) return;
         const uint64_t mark = entry >= next_op ? pos_ + (entry - next_op) : pos_ - behind;
@@ -414,9 +497,60 @@ struct IterationDetector {
             drop_period_();
             next_boundary_ = kNoBoundary;
         }
-        if (source != source_ || mark + K <= pos_) return;
+        if (source != source_ || mark + K <= pos_ || cuts_forwards_) return;
         if (next_boundary_ == kNoBoundary) next_boundary_ = mark;
     }
+
+    // The exit of a forward, after the last op of it and before the next op of
+    // the stream.  Reports whether the forward is an iteration: the ops from
+    // its entry to the newest op.  Then last_completed_len holds its length,
+    // and no op after it belongs to it.
+    //
+    // The front end marks the entry of the forward first.  The forward is an
+    // iteration when it is whole, when the history holds each of its ops, and
+    // when it equals one of the held forwards of its model.  After the exit the
+    // program is between two forwards until the next entry.
+    //
+    // Complexity: O(FORWARDS_HELD) fingerprint compares, and a compare of the
+    // keys only for a forward whose fingerprint is equal, which is almost
+    // surely the equal forward.  So forwards that differ in the last op alone
+    // cost FORWARDS_HELD fingerprints, whatever their length is.
+    [[nodiscard]] bool end_forward(ForwardEnd end) noexcept {
+        if (is_live_(iteration_marks_)) return false;
+        const bool has_entry = !is_between_forwards_ && forward_marks_.count() != 0;
+        const uint64_t begin = has_entry ? forward_marks_.at_age(0) : pos_;
+        if (!cuts_forwards_) {
+            cuts_forwards_ = true;
+            source_ = BoundarySource::forward_mark;
+            next_boundary_ = kNoBoundary;
+            drop_period_();
+        }
+        is_between_forwards_ = true;
+        if (!has_entry || !end.is_whole || end.length == 0 || begin + end.length != pos_) return false;
+        const ForwardTrack::Forward ended{.begin = begin, .length = end.length, .model = end.model, .pad = {}};
+        const bool is_repeated = has_real_op_since_(begin) && equals_held_forward_(ended);
+        forwards_.add(ended);
+        trim_(forwards_.at_age(forwards_.count() - 1).begin);
+        if (!is_repeated) return false;
+        confirmed = true;
+        phase_is_unique = true;
+        period_ = end.length;
+        period_body_sum_ = history_.window_sum(begin, pos_);
+        period_root_ = period_;
+        period_root_sum_ = period_body_sum_;
+        current_period_reported_ = true;
+        ++periods_reported_;
+        boundary_source_ = BoundarySource::forward_mark;
+        last_completed_len = end.length;
+        ops_since_boundary.reset_under_quiescence(0u);
+        boundaries_detected.bump();
+        return true;
+    }
+
+    // True from the exit of a forward to the next entry, while the exits cut
+    // the iterations.  The ops of that time are part of no iteration, so the
+    // caller gives none of them to check().
+    [[nodiscard]] bool is_between_forwards() const noexcept { return is_between_forwards_; }
 
     // The source of the newest boundary that check() reported.
     [[nodiscard]] BoundarySource boundary_source() const noexcept { return boundary_source_; }
@@ -437,7 +571,12 @@ struct IterationDetector {
     // iteration from an earlier held mark of its kind, so each held mark of
     // the history bounds the result too.  A change to the rule that accepts a
     // period must change this function too.  O(MARKS_HELD).
+    //
+    // While the exits cut the iterations, only the forward that runs now can
+    // become an iteration, so its entry is the oldest op.
     [[nodiscard]] uint64_t oldest_claimable() const noexcept {
+        if (cuts_forwards_)
+            return is_between_forwards_ || forward_marks_.count() == 0 ? pos_ : forward_marks_.at_age(0);
         const uint64_t newest_start = pos_ > K ? pos_ - K : 0;
         uint64_t oldest = newest_start > base_ ? base_ + (newest_start - base_) / 2 : base_;
         if (period_ != 0 && next_boundary_ != kNoBoundary) oldest = ::fixy::min(oldest, next_boundary_ - period_);
@@ -458,6 +597,8 @@ struct IterationDetector {
         restart_();
         forward_marks_ = MarkTrack{};
         iteration_marks_ = MarkTrack{};
+        cuts_forwards_ = false;
+        is_between_forwards_ = false;
         source_ = BoundarySource::periodicity;
         boundary_source_ = BoundarySource::periodicity;
         refuted_count_ = 0;
@@ -966,8 +1107,11 @@ private:
         // The positions of the marks name the old history.  The source stays:
         // while its marks keep their rate, the search of periods takes no
         // boundary from a stream that its marks cut (strongest_live_source_).
+        // The program stays inside a forward or between two forwards, and a
+        // forward whose entry is gone gives no iteration.
         forward_marks_.forget_positions();
         iteration_marks_.forget_positions();
+        forwards_.clear();
         last_real_op_end_ = 0;
         next_boundary_ = kNoBoundary;
         base_ = 0;
@@ -1248,10 +1392,43 @@ private:
         return since <= bound;
     }
 
+    // The exits of the forwards have no gap that ends them: the ops between two
+    // forwards are no part of the history, so its length tells nothing.
     [[nodiscard]] BoundarySource strongest_live_source_() const noexcept {
         if (is_live_(iteration_marks_)) return BoundarySource::iteration_mark;
-        if (is_live_(forward_marks_)) return BoundarySource::forward_mark;
+        if (cuts_forwards_ || is_live_(forward_marks_)) return BoundarySource::forward_mark;
         return BoundarySource::periodicity;
+    }
+
+    // True when one of the held forwards of the model of ended has the same
+    // keys, the newest one first.  O(FORWARDS_HELD) fingerprint compares, and
+    // O(length) for the equal one.
+    [[nodiscard]] bool equals_held_forward_(ForwardTrack::Forward const& ended) const noexcept {
+        for (uint32_t age = 0; age < forwards_.count(); ++age) {
+            const ForwardTrack::Forward held = forwards_.at_age(age);
+            if (held.begin < base_) return false;
+            if (held.model == ended.model && held.length == ended.length
+                && history_.windows_equal(held.begin, ended.begin, ended.length))
+                return true;
+        }
+        return false;
+    }
+
+    // The exits cut no iteration from here on: a forward had no exit, or an
+    // iteration mark came.  The caller held no op between two forwards, so of
+    // the marks only the entry of a forward that still runs stays, whose ops
+    // the caller holds.
+    void stop_cutting_forwards_() noexcept {
+        if (!cuts_forwards_) return;
+        const bool has_open_forward = !is_between_forwards_ && forward_marks_.count() != 0;
+        const uint64_t entry = has_open_forward ? forward_marks_.at_age(0) : 0;
+        cuts_forwards_ = false;
+        is_between_forwards_ = false;
+        forwards_.clear();
+        forward_marks_.forget_positions();
+        if (has_open_forward) forward_marks_.add(entry);
+        drop_period_();
+        next_boundary_ = kNoBoundary;
     }
 
     void drop_period_() noexcept {
