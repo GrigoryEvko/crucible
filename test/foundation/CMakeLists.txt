@@ -9634,8 +9634,10 @@ foundation_neg_compile_test(neg_core_fixed_array_enumerate_of_temporary
 # The file door reads a file of /proc into a FixedText, gives the error of
 # the open and of the read, and closes each descriptor.  A PathText refuses
 # an append that does not fit and a zero byte.  The kernel floor judges each
-# kind of release text.
+# kind of release text.  qemu user mode drops OPENAT2_REGULAR with no error,
+# and the test expects the open of a directory only under the emulator.
 foundation_test(test_os_floor)
+crucible_test_reads_emulator(test_os_floor)
 
 # The doors of a directory listing: the walk of crafted records of
 # getdents64 and each check of a record, the listing of /proc/self with the

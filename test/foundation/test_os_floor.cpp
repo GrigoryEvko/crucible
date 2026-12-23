@@ -62,9 +62,16 @@ void test_gives_the_error_of_the_open() {
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
 }
 
+// True when the test runs under the emulator of a cross build, qemu user mode
+// (test/foundation/CMakeLists.txt sets the definition).
+constexpr bool kIsUnderEmulator = CRUCIBLE_TEST_UNDER_EMULATOR != 0;
+
 // A kernel with OPENAT2_REGULAR refuses a directory in the open with EFTYPE.
 // On an older kernel the directory opens, and its read gives EISDIR: the door
-// closes the descriptor and gives the error of the read.
+// closes the descriptor and gives the error of the read.  qemu user mode gives
+// the program the release of the host, and it drops OPENAT2_REGULAR with no
+// error.  So the test admits the answer of an older kernel under the emulator
+// too, and a kernel must give the answer of its release.
 void test_gives_the_error_of_the_read() {
     core::FixedText<8> text;
     os::Errno const expected =
@@ -73,7 +80,10 @@ void test_gives_the_error_of_the_read() {
             : os::Errno::eisdir;
     bool const is_directory =
         os::read_file(kTest.io, kTest.block, "/proc", text)
-            .match([](core::Unit) { return false; }, [expected](os::Errno error) { return error == expected; });
+            .match([](core::Unit) { return false; },
+                   [expected](os::Errno error) {
+                       return error == expected || (kIsUnderEmulator && error == os::Errno::eisdir);
+                   });
     CRUCIBLE_FATAL_INVARIANT(is_directory);
     CRUCIBLE_FATAL_INVARIANT(text.size() == 0);
 }

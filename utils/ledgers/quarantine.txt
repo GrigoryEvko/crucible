@@ -197,8 +197,8 @@ include/crucible/perf/detail/ | opted-out | 44 | ABI[libbpf-objects-maps] | the 
 include/crucible/perf/detail/ | region | 1 | ABI[bpf-map] | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 1 | ABI[libbpf-objects-maps] | the libbpf adapter of crucible/perf/detail/BpfLoader.h and the BPF object of BpfHub.h hold the objects, maps, programs, links and names of libbpf, which libbpf gives as raw pointers of C, and the print callback of libbpf, which takes a printf format with a va_list
 include/crucible/perf/detail/ | region | 1 | ABI[libbpf-opened-descriptor] | libbpf gives the descriptor of a BPF map as a raw int, and map_foreign_region is the door that maps a descriptor that a C library opened
-include/fixy/ | base-std-entity | 185 | - | -
-include/fixy/ | base-std-object | 72 | - | -
+include/fixy/ | base-std-entity | 160 | - | -
+include/fixy/ | base-std-object | 40 | - | -
 include/fixy/ | replace-pending:<array> | 4 | - | -
 include/fixy/ | replace-pending:<bit> | 1 | - | -
 include/fixy/ | replace-pending:<expected> | 2 | - | -
@@ -206,21 +206,14 @@ include/fixy/ | replace-pending:<functional> | 1 | - | -
 include/fixy/ | replace-pending:<limits> | 2 | - | -
 include/fixy/ | replace-pending:<optional> | 3 | - | -
 include/fixy/ | replace-pending:<span> | 2 | - | -
-include/fixy/ | replace-pending:<string> | 4 | - | -
-include/fixy/ | replace-pending:<string_view> | 6 | - | -
+include/fixy/ | replace-pending:<string_view> | 2 | - | -
 include/fixy/ | replace-pending:<tuple> | 3 | - | -
-include/fixy/ | replace-pending:<vector> | 5 | - | -
+include/fixy/ | replace-pending:<vector> | 4 | - | -
 include/fixy/atoms/ | base-std-entity | 45 | - | -
 include/fixy/atoms/ | base-std-object | 8 | - | -
 include/fixy/atoms/ | replace-pending:<array> | 3 | - | -
 include/fixy/atoms/ | replace-pending:<tuple> | 16 | - | -
-include/fixy/channels/ | base-std-object | 1 | - | -
-include/fixy/channels/ | replace-pending:<string_view> | 1 | - | -
-include/fixy/collision/ | base-std-entity | 37 | - | -
-include/fixy/collision/ | base-std-object | 35 | - | -
-include/fixy/collision/ | replace-pending:<array> | 1 | - | -
-include/fixy/collision/ | replace-pending:<string> | 1 | - | -
-include/fixy/collision/ | replace-pending:<string_view> | 1 | - | -
+include/fixy/collision/ | base-std-entity | 2 | - | -
 include/fixy/concurrent/ | base-std-entity | 70 | - | -
 include/fixy/concurrent/ | base-std-object | 17 | - | -
 include/fixy/concurrent/ | replace-pending:<array> | 3 | - | -
@@ -234,21 +227,18 @@ include/fixy/concurrent/ | replace-pending:<vector> | 2 | - | -
 include/fixy/os/ | base-std-entity | 7 | - | -
 include/fixy/os/ | replace-pending:<climits> | 1 | - | -
 include/fixy/os/ | replace-pending:<limits> | 1 | - | -
-include/fixy/session/ | base-std-entity | 293 | - | -
-include/fixy/session/ | base-std-object | 105 | - | -
+include/fixy/session/ | base-std-entity | 152 | - | -
+include/fixy/session/ | base-std-object | 23 | - | -
 include/fixy/session/ | replace-pending:<any> | 1 | - | -
 include/fixy/session/ | replace-pending:<array> | 3 | - | -
 include/fixy/session/ | replace-pending:<bit> | 1 | - | -
-include/fixy/session/ | replace-pending:<cstdlib> | 1 | - | -
 include/fixy/session/ | replace-pending:<expected> | 1 | - | -
 include/fixy/session/ | replace-pending:<functional> | 4 | - | -
 include/fixy/session/ | replace-pending:<limits> | 1 | - | -
-include/fixy/session/ | replace-pending:<optional> | 3 | - | -
-include/fixy/session/ | replace-pending:<span> | 5 | - | -
-include/fixy/session/ | replace-pending:<string> | 6 | - | -
-include/fixy/session/ | replace-pending:<string_view> | 10 | - | -
+include/fixy/session/ | replace-pending:<optional> | 2 | - | -
+include/fixy/session/ | replace-pending:<span> | 2 | - | -
 include/fixy/session/ | replace-pending:<tuple> | 6 | - | -
-include/fixy/session/ | replace-pending:<vector> | 8 | - | -
+include/fixy/session/ | replace-pending:<vector> | 2 | - | -
 include/foundation/ | base-c-library-call | 4 | - | -
 include/foundation/ | base-std-entity | 17 | - | -
 include/foundation/ | base-std-object | 3 | - | -
@@ -285,17 +275,15 @@ include/foundation/effects/ | replace-pending:<bit> | 1 | - | -
 include/foundation/effects/ | replace-pending:<string_view> | 2 | - | -
 include/foundation/effects/ | replace-pending:<vector> | 3 | - | code that reads reflections has no other type: std::meta::template_arguments_of gives a std::vector of std::meta::info, and std::meta::substitute takes such a range. Row.h walks the arguments of a row in AtomSet::add_atoms_of (7 entities of one range-for) and builds a row with std::vector::push_back in AtomSet::row (the decision of 2026-11-29 on the row algebra)
 include/foundation/permissions/ | base-std-entity | 111 | - | -
-include/foundation/permissions/ | base-std-object | 29 | - | -
+include/foundation/permissions/ | base-std-object | 28 | - | -
 include/foundation/permissions/ | replace-pending:<array> | 2 | - | -
-include/foundation/permissions/ | replace-pending:<string_view> | 2 | - | -
+include/foundation/permissions/ | replace-pending:<string_view> | 1 | - | -
 include/foundation/permissions/ | replace-pending:<tuple> | 2 | - | -
 include/foundation/permissions/ | replace-pending:<vector> | 3 | - | -
-include/foundation/reflect/ | base-std-entity | 119 | - | -
-include/foundation/reflect/ | base-std-object | 42 | - | -
+include/foundation/reflect/ | base-std-entity | 103 | - | -
+include/foundation/reflect/ | base-std-object | 12 | - | -
 include/foundation/reflect/ | replace-pending:<array> | 3 | - | -
 include/foundation/reflect/ | replace-pending:<bit> | 1 | - | -
-include/foundation/reflect/ | replace-pending:<string> | 3 | - | -
-include/foundation/reflect/ | replace-pending:<string_view> | 5 | - | -
 include/foundation/reflect/ | replace-pending:<tuple> | 1 | - | -
 include/foundation/reflect/ | replace-pending:<vector> | 2 | - | -
 src/foundation/ | base-std-entity | 7 | - | -
@@ -482,7 +470,7 @@ test/fixy/ | opted-out | 2 | PROBE[kept-borrow-fails-closed-beside] | the kind s
 test/fixy/ | opted-out | 3 | PROBE[limit-of-the-host] | A probe of raw behavior of the host: the test sets a limit of the address space through setrlimit of the C library, to find a host that ignores the limit, such as qemu-user, with no door of the base (the owner decision of 2026-12-21)
 test/fixy/ | opted-out | 9 | PROBE[makes-change-signal] | test_os_write_pipe_signal installs a seccomp filter in a child, so that each change of the signal mask fails.  No door of the base installs a filter, and only the raw prctl of the C library does.
 test/fixy/ | opted-out | 28 | PROBE[makes-memory-files] | -
-test/fixy/ | opted-out | 22 | PROBE[maps-raw-descriptor] | test_os_locked_mmap_foreign gives the mint of a locked mapping a raw descriptor, as a C library does, makes a BPF array, discards a page with no test in a child, and filters the system calls of a child, and no door of the base does these four
+test/fixy/ | opted-out | 14 | PROBE[maps-raw-descriptor] | test_os_locked_mmap_foreign gives the mint of a locked mapping a raw descriptor, as a C library does, makes a BPF array, discards a page with no test in a child, and filters the system calls of a child, and no door of the base does these four
 test/fixy/ | opted-out | 5 | PROBE[memmove-write-race] | Two raw copies into one block with no order test the check of the memory forms under ThreadSanitizer, because each thread door of the base checks that a body shares no plain buffer.
 test/fixy/ | opted-out | 2 | PROBE[move-assignment-refuses] | the kind stale-borrow of the rule view-escape makes each read of a borrow of a Handle after an assignment, a departure or a split of the Handle a compile error, and the tests of the generation read such a borrow to show that each door gives ebadf
 test/fixy/ | opted-out | 2 | PROBE[move-assignment-session] | the kind two-names of the rule view-escape makes each call that gives one linear object or one unique view to two parameters a compile error, and the kind moved-use makes the use after that call a compile error, so a test of such a call stands in a PROBE region
@@ -661,8 +649,8 @@ test/fixy/ | region | 1 | PROBE[version-holder] | An oracle of the run-time orde
 test/fixy/ | region | 1 | PROBE[write-fp-register] | the owner decision of 2026-11-15: the death test of a write of the FP register from outside the base calls fesetround of the C library, because the write of the base is private to FpScope
 test/fixy/ | replace-pending:<limits> | 20 | - | -
 test/fixy/ | replace-pending:std::bit_cast | 12 | - | -
-test/fixy/ | std-entity | 1689 | - | -
-test/fixy/ | std-object | 569 | - | -
+test/fixy/ | std-entity | 1667 | - | -
+test/fixy/ | std-object | 566 | - | -
 test/fixy/neg/ | c-array-object | 25 | - | -
 test/fixy/neg/ | c-library-call | 2 | - | -
 test/fixy/neg/ | detail-use | 367 | - | each fixture uses a private name of the base for its probe, such as a check, a private constructor, the context witness, the state of an owner core in the witness of the core, or a name of fixy::mmap::detail that a gate of a map reads: the classes region_gates_, atom_parts_ and modifier_parts_, the list region_modifiers and the function region_modifiers_of_, which the six fixtures neg_os_mmap_forged_region_gate, neg_os_mmap_forged_file_region_gate, neg_os_mmap_forged_pack_prot, neg_os_mmap_forged_pack_share, neg_os_mmap_forged_pack_modifier and neg_os_mmap_forged_pack_modifier_list name because an explicit specialization names what it forges. The three fixtures neg_sess_loop_frame_* name the loop frame of fixy::session::detail and its rebind, because the frame is the form that they refuse, and the two witness fixtures of the traced child and the syscall stop name the ptrace key of fixy::process::detail that their constructors take, and the witness fixture of the owner door futex key names that key of fixy::spin::detail, and the witness fixture of MappingReleaseKey names that source of the key of munmap of fixy::mmap::detail, and the witness fixture of ShutDownKey names that source of the key of shutdown of fixy::net::detail, because the direct construction of each of the three sources is the form that it refuses. The witness fixture of EpochCore names that core of the epoch arenas of foundation::alloc::detail, because its direct construction is the form that it refuses. The fixture neg_sess_ctx_with_session_body_mints_its_own_brand names the bg witness of the fixtures and brand_ctx_t of fixy::session::detail, because it forges a first handle under the brand of its own body.  The fixture neg_os_fs_link_takes_no_text names the link floor link_beneath_ of fixy::fs::detail, because a call of the floor with a text in place of an EntryName is the form that it refuses
@@ -1098,7 +1086,7 @@ test/foundation/ | region | 1 | PROBE[walk-extract-gate] | -
 test/foundation/ | region | 1 | PROBE[walk-protocol-family] | -
 test/foundation/ | region | 1 | PROBE[watched-list] | An oracle of the run-time order of foundation/core/Owner.h: the code of an element reaches its owner through a static on purpose.  The kind loan-key-static refuses such a static outside a PROBE region.  The arm gate of a borrow match refuses a capture of the owner, so each death test of a lend count reaches its owner through a static, one test for each run-time check
 test/foundation/ | region | 1 | PROBE[write-read-only-byte] | The test writes into a byte that the region refuses to lend, and it reads the segmentation fault of the child.  No door of the base gives such a byte.
-test/foundation/ | std-entity | 118 | - | -
+test/foundation/ | std-entity | 115 | - | -
 test/foundation/ | std-object | 28 | - | -
 test/foundation/neg/ | c-array-object | 21 | - | -
 test/foundation/neg/ | c-library-call | 2 | - | -
@@ -1240,12 +1228,10 @@ test/layer/checks/crucible/topology/ | enum-cast | 1 | - | a cast of a number in
 test/layer/checks/fixy/ | c-array-object | 1 | - | -
 test/layer/checks/fixy/ | enum-cast | 1 | - | a cast of a number into an enumeration with enumerators that a test makes on purpose: the kind enum-cast of the plugin counts each one
 test/layer/checks/fixy/ | raw-pointer-object | 8 | - | -
-test/layer/checks/fixy/ | std-entity | 68 | - | -
-test/layer/checks/fixy/ | std-object | 5 | - | -
+test/layer/checks/fixy/ | std-entity | 61 | - | -
+test/layer/checks/fixy/ | std-object | 3 | - | -
 test/layer/checks/fixy/atoms/ | std-entity | 15 | - | -
 test/layer/checks/fixy/atoms/ | std-object | 3 | - | -
-test/layer/checks/fixy/collision/ | std-entity | 16 | - | -
-test/layer/checks/fixy/collision/ | std-object | 7 | - | -
 test/layer/checks/fixy/concurrent/ | c-array-object | 3 | - | -
 test/layer/checks/fixy/concurrent/ | raw-pointer-object | 2 | - | -
 test/layer/checks/fixy/fp/ | std-entity | 2 | - | -
@@ -1280,7 +1266,7 @@ test/layer/checks/foundation/reflect/ | opted-out | 7 | PROBE[layout-digest-read
 test/layer/checks/foundation/reflect/ | raw-function-pointer | 3 | - | -
 test/layer/checks/foundation/reflect/ | raw-pointer-object | 5 | - | -
 test/layer/checks/foundation/reflect/ | region | 1 | PROBE[layout-digest-reads] | the layout note of the vessel declares the C entries of the dispatch library, its host tool reads the layout of the C structs that ctypes mirrors, and the check of the layout digest reads a raw pointer, a C array and an entry with C linkage
-test/layer/checks/foundation/reflect/ | std-entity | 36 | - | -
+test/layer/checks/foundation/reflect/ | std-entity | 32 | - | -
 test/layer/checks/foundation/reflect/ | std-object | 10 | - | -
 test/model/ | opted-out | 63 | ABI[linker-wraps] | the option --wrap of the linker gives a function of the C library or of the base the name of a second one, and a wrap has the raw signature of the function that it takes the place of
 test/model/ | opted-out | 15 | ABI[model-host] | the loader gives the parts of the program as raw addresses, popen gives the output of a command, and the switch of a stack is assembly

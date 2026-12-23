@@ -63,7 +63,7 @@ test/ | sign-change | 65 | - | the tests build bit patterns, all-ones values and
 test/ | width-cut | 87 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/ct/ | width-cut | 7 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | float-to-integer | 2 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
-test/fixy/ | sign-change | 102 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
+test/fixy/ | sign-change | 101 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/fixy/ | width-cut | 166 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | sign-change | 121 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle
 test/foundation/ | width-cut | 527 | - | the tests build bit patterns, all-ones values and values out of range on purpose, and compare the result of a cast with an oracle

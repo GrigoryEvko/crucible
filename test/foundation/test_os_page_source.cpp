@@ -267,6 +267,11 @@ void test_commit_and_decommit(::fixy::TestRunnerCtx const& test) {
 // reads zero again.  On an older kernel the decommit gives the refusal with
 // einval, and the range keeps its bytes.  The process does not end on either
 // kernel.  The lock of one page fits below the default RLIMIT_MEMLOCK.
+//
+// qemu user mode answers each advice that it does not know with success, and it
+// gives none of them to the kernel.  MADV_DONTNEED_LOCKED is such an advice, so
+// under the emulator the decommit reports it, and the range keeps its bytes.
+// Then the test prints one skip line.
 void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
     os::Reservation reservation = reserve_or_end(ByteCount{host_page_bytes()}, os::ReserveAlignment::page);
     os::CommittedRange const committed = commit_whole(reservation);
@@ -281,7 +286,14 @@ void test_decommit_of_a_locked_range(::fixy::TestRunnerCtx const& test) {
         os::judge_flag(os::KernelFlag::advise_dont_need_locked, os::running_kernel()) == os::FlagVerdict::admitted;
     if (has_locked_advice) {
         CRUCIBLE_TEST_ASSERT(test, gives_kind(released, os::PurgeKind::dont_need_locked));
-        CRUCIBLE_TEST_ASSERT(test, reads_zero(reservation.bytes_of(committed)));
+        bool const is_emulated =
+            CRUCIBLE_TEST_UNDER_EMULATOR != 0 && holds_each_page(reservation.bytes_of(committed), 0x6b);
+        if (is_emulated) {
+            ::fixy::report(::fixy::Sink::Out,
+                           "[skipped] qemu-user answers MADV_DONTNEED_LOCKED with success and drops no frame\n");
+        } else {
+            CRUCIBLE_TEST_ASSERT(test, reads_zero(reservation.bytes_of(committed)));
+        }
     } else {
         CRUCIBLE_TEST_ASSERT(test, released.err().is_some_and([](os::DecommitRefusal const& refusal) noexcept {
             return refusal.error == os::Errno::einval;
@@ -386,7 +398,10 @@ namespace {
 // mode takes the advice and faults in no page, so the test reads no answer
 // under the emulator.
 void test_refused_populate_gives_its_errno(::fixy::TestRunnerCtx const& test) {
-    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user takes MADV_POPULATE_WRITE and faults in no page\n");
+        return;
+    }
     os::Reservation reservation = reserve_or_end(ByteCount{kMebibyte}, os::ReserveAlignment::page);
     os::CommittedRange const committed = commit_whole(reservation);
     CRUCIBLE_TEST_ASSERT(test, make_read_only(reservation.bytes_of(committed)));
@@ -407,7 +422,10 @@ void test_refused_populate_gives_its_errno(::fixy::TestRunnerCtx const& test) {
 // process cannot write would end the process by SIGSEGV, so the test runs
 // the populate in a child, and the child ends with the text of the answer.
 void test_refused_populate_touches_no_page(::fixy::TestRunnerCtx const& test) {
-    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) return;
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR != 0) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user refuses no populate, so none falls back to a touch\n");
+        return;
+    }
     if (os::judge_flag(os::KernelFlag::advise_populate_write, os::running_kernel()) != os::FlagVerdict::admitted) {
         return;
     }
@@ -467,12 +485,17 @@ void test_huge_pages_change_no_byte(::fixy::TestRunnerCtx const& test) {
 }
 
 // A process that refuses THP gets einval for each collapse, and the door
-// then gives the base pages, the fallback of a kernel below 6.1.
+// then gives the base pages, the fallback of a kernel below 6.1.  qemu user mode
+// refuses the THP options of prctl with einval, so the case does not run there.
 void test_refused_collapse_gives_base_pages(::fixy::TestRunnerCtx const& test) {
-    pages::ThpSetting const first =
-        pages::exchange_thp_setting(kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>,
-                                    pages::ThpSetting::refused)
-            .expect("the process refuses THP");
+    ::fixy::Result<pages::ThpSetting, os::Errno> exchanged = pages::exchange_thp_setting(
+        kStartup, crucible::test::door_key_v<crucible::test::DoorCall::prctl>, pages::ThpSetting::refused);
+    if (CRUCIBLE_TEST_UNDER_EMULATOR != 0 && exchanged.is_err()) {
+        CRUCIBLE_TEST_ASSERT(test, std::move(exchanged).err() == ::fixy::some(os::Errno::einval));
+        ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user refuses the THP options of prctl\n");
+        return;
+    }
+    pages::ThpSetting const first = std::move(exchanged).expect("the process refuses THP");
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kMebibyte}, os::ReserveAlignment::huge_page);
     os::CommittedRange const committed = commit_whole(reservation);
     write_each_page(reservation.bytes_of(committed), 0x42);
@@ -839,13 +862,30 @@ void test_end_of_a_large_reservation_writes_no_shadow(::fixy::TestRunnerCtx cons
 // Writes that a test of a census skips, because the kernel has no
 // PAGEMAP_SCAN and makes no proof of it.
 void skip_census() noexcept {
-    ::fixy::report(::fixy::Sink::Err, "[skipped] the census: the kernel is older than 6.7 and has no PAGEMAP_SCAN\n");
+    ::fixy::report(::fixy::Sink::Err,
+                   "[skipped] the census: no PAGEMAP_SCAN, as in a kernel before 6.7 or qemu-user\n");
 }
 
 // Writes that a test of a booking skips, because the kernel makes no proof of
 // the floor of a booking.
 void skip_booking() noexcept {
-    ::fixy::report(::fixy::Sink::Err, "[skipped] the booking: the kernel is older than 6.10\n");
+    ::fixy::report(::fixy::Sink::Err, "[skipped] the booking: the kernel is older than 6.10, or it is qemu-user\n");
+}
+
+// The release that judges the proof of a census: the release of the kernel.
+// qemu user mode gives the program the release of the host, but it has no
+// PAGEMAP_SCAN, and it refuses the ioctl with enotty.  Then the release is one
+// that lacks the row.
+[[nodiscard]] os::KernelVersion release_of_census(::fixy::TestRunnerCtx const& test) {
+    os::KernelVersion const running = os::running_kernel();
+    if constexpr (CRUCIBLE_TEST_UNDER_EMULATOR == 0) return running;
+    CRUCIBLE_LET_ELSE(scan, os::mint_flag_admitted<os::KernelFlag::pagemap_scan>(running), running);
+    os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
+    os::Reservation reservation = reserve_or_end(kHugePageBytes, os::ReserveAlignment::huge_page);
+    os::CommittedRange const committed = commit_whole(reservation);
+    bool const is_refused = reservation.census(test.cap().io, test.cap().block, set.ref(), committed, scan)
+                                .is_err_and([](os::Errno error) noexcept { return error == os::Errno::enotty; });
+    return is_refused ? os::KernelVersion{.major = 6, .minor = 6, .patch = 0} : running;
 }
 
 // A booking of units at a placement, with the tags of the test and the
@@ -861,7 +901,8 @@ void skip_booking() noexcept {
 // the census of a range that is not whole units, or of too many units, gives
 // einval.
 void test_census_reads_each_unit(::fixy::TestRunnerCtx const& test) {
-    CRUCIBLE_LET_ELSE(scan, os::mint_flag_admitted<os::KernelFlag::pagemap_scan>(os::running_kernel()), skip_census());
+    CRUCIBLE_LET_ELSE(scan, os::mint_flag_admitted<os::KernelFlag::pagemap_scan>(release_of_census(test)),
+                      skip_census());
     os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
     os::RootSetRef const roots = set.ref();
     os::Reservation reservation = reserve_or_end(ByteCount{4 * kHugePageBytes.raw()}, os::ReserveAlignment::huge_page);
@@ -994,7 +1035,7 @@ void test_wipe_on_fork_region_reads_zero_in_a_child(::fixy::TestRunnerCtx const&
 void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::MappingRecord;
     constexpr std::size_t kSpanBytes = 4 * kHugePageBytes.raw();
-    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(release_of_census(test)), skip_booking());
     os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
     os::BookedSpan span = book_or_end(test, set.ref(), floor, os::SpanUnits::constant<4>(), os::Placement::unknown());
     CRUCIBLE_TEST_ASSERT(test, span.range().size().raw() == kSpanBytes);
@@ -1027,7 +1068,7 @@ void test_booking_gives_a_whole_span(::fixy::TestRunnerCtx const& test) {
 // placement on a kernel with no NUMA.  A node that the host does not have
 // gives the unknown placement.
 void test_booking_keeps_its_placement(::fixy::TestRunnerCtx const& test) {
-    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(release_of_census(test)), skip_booking());
     os::Placement const node_zero = os::Placement::on_node(os::NumaNodeId::constant<0>());
     os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
     os::RootSetRef const roots = set.ref();
@@ -1060,7 +1101,9 @@ void test_booking_arm_of_each_floor(::fixy::TestRunnerCtx const& test) {
 
 // The reader of the advice sees each advice of a reservation, and a booking
 // leaves its span advised MADV_NOHUGEPAGE, so no later fault of the span
-// compacts.
+// compacts.  qemu user mode answers the two advices with success and gives none
+// to the kernel, so the reader sees no advice there, and the test prints one skip
+// line.
 void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     using ::crucible::test::advice_of_mapping;
     using ::crucible::test::MappingAdvice;
@@ -1070,11 +1113,15 @@ void test_booking_advises_no_huge_page(::fixy::TestRunnerCtx const& test) {
     std::uint64_t const plain_first = plain.address_of(whole);
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::none);
     CRUCIBLE_TEST_ASSERT(test, plain.advise_huge(whole) == os::HugePageAdvice::advised);
+    if (CRUCIBLE_TEST_UNDER_EMULATOR != 0 && advice_of_mapping(test, plain_first) == MappingAdvice::none) {
+        ::fixy::report(::fixy::Sink::Out, "[skipped] qemu-user gives no advice of huge pages to the kernel\n");
+        return;
+    }
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::huge);
     CRUCIBLE_TEST_ASSERT(test, plain.advise_no_huge(whole) == os::HugePageAdvice::advised);
     CRUCIBLE_TEST_ASSERT(test, advice_of_mapping(test, plain_first) == MappingAdvice::no_huge);
 
-    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(os::running_kernel()), skip_booking());
+    CRUCIBLE_LET_ELSE(floor, os::booking_floor_of(release_of_census(test)), skip_booking());
     os::RootSet const set = ::fixy::fs::mint_test_root_set(test, ::fixy::fs::RootPlan{});
     os::BookedSpan const span =
         book_or_end(test, set.ref(), floor, os::SpanUnits::constant<2>(), os::Placement::unknown());
