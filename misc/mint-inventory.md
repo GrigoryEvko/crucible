@@ -398,7 +398,7 @@ that the axis does not apply to the row.
 | `mint_box(foundation::core::Hole<T0_1, T0_2, T0_3>&&, T0_4&& ...)` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 72 |
 | `mint_box_built` | `include/foundation/core/Ref.h` | Y | - | Y | Y | token | · | HS14: 3 |
 | `mint_branded_scope` | `include/foundation/core/Branded.h` | Y | Y | Y | Y | token | · | HS14: 20 |
-| `mint_bump_arena` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 49 |
+| `mint_bump_arena` | `include/foundation/core/BumpArena.h` | Y | - | Y | Y | token | · | HS14: 50 |
 | `mint_c_text` | `include/foundation/core/Text.h` | Y | Y | Y | · | token | · | HS14: 3 |
 | `mint_checked_segments` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 2 |
 | `mint_erased_address` | `include/foundation/core/CallRef.h` | Y | Y | Y | Y | token | · | HS14: 15 |
@@ -414,7 +414,7 @@ that the axis does not apply to the row.
 | `mint_grain_range` | `include/foundation/core/Reduce.h` | Y | Y | Y | Y | token | · | HS14: 3 |
 | `mint_grow_text` | `include/foundation/core/Grow.h` | Y | Y | Y | · | token | · | HS14: 7 |
 | `mint_heap_array` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 77 |
-| `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_1>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
+| `mint_heap_array_copy(T0_2, const foundation::core::HeapArray<T0_0, T0_1, T0_2>&)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_copy(T0_2, std::type_identity_t<foundation::core::View<const T0_0, 18446744073709551615> >)` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 2 |
 | `mint_heap_array_with` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 8 |
 | `mint_heap_array_written` | `include/foundation/core/Array.h` | Y | - | Y | Y | token | · | HS14: 5 |

@@ -358,7 +358,7 @@ fixy_neg_compile_test(neg_mutation_append_only_write_through_subscript
   "binding reference of type .int&. to .const int. discards qualifiers"
   "neg_mutation_append_only_write_through_subscript\\.cpp:10:")
 fixy_neg_compile_test(neg_mutation_append_only_write_through_peek
-  "assignment of read-only location .\\(& log\\.fixy::AppendOnly<int>::peek\\(\\)\\)->foundation::core::SegmentList<int>::get"
+  "assignment of read-only location .\\(& log\\.fixy::AppendOnly<int>::peek\\(\\)\\)->foundation::core::SegmentList<int, foundation::core::Alloc>::get"
   "neg_mutation_append_only_write_through_peek\\.cpp:10:")
 fixy_neg_compile_test(neg_mutation_append_only_append_in_make
   "use of deleted function .constexpr void foundation::core::admit_arm\\(const Receiver&"

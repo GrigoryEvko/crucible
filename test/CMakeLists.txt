@@ -5480,7 +5480,7 @@ crucible_neg_compile_test(neg_crucible_context_nested_output_views
   "no matching function for call to .crucible::PoolBlock::PoolBlock\\("
   "no matching function for call to .foundation::core::Paired<crucible::PoolBlock, crucible::PoolSlots>::with_owner_out\\("
   "no matching function for call to .foundation::core::Result<foundation::core::FixedList<foundation::ByteWindow, 8>, crucible::OutputRefusal>::and_then\\("
-  "no matching function for call to .foundation::core::OneOf<foundation::AlignedBytes<2097152>, foundation::AlignedBytes<256> >::"
+  "no matching function for call to .foundation::core::OneOf<foundation::AlignedBytes<2097152, foundation::core::Alloc>, foundation::AlignedBytes<256, foundation::core::Alloc> >::"
   "StoresNoBorrowOutside")
 
 # A caller registers the address of an external slot only through the door
