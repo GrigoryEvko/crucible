@@ -246,7 +246,7 @@ test/fixy/test_atom.cpp | detail-use | 1 | (anonymous namespace)::every_atom_axi
 test/fixy/test_atom.cpp | detail-use | 1 | (anonymous namespace)::every_atom_axis_is_an_enumerator(): fixy::atom::detail | tests the roster and lift helpers of the atoms
 test/fixy/test_atom.cpp | detail-use | 1 | (anonymous namespace)::every_atom_constructs_at_runtime(): fixy::atom::detail | tests the roster and lift helpers of the atoms
 test/fixy/test_atom.cpp | detail-use | 4 | (anonymous namespace)::every_forgery_is_refused_at_runtime(): fixy::atom::detail | tests the roster and lift helpers of the atoms
-test/fixy/test_atom.cpp | detail-use | 59 | namespace-scope: fixy::atom::detail | tests the roster and lift helpers of the atoms
+test/fixy/test_atom.cpp | detail-use | 58 | namespace-scope: fixy::atom::detail | tests the roster and lift helpers of the atoms
 test/fixy/test_cheat_probe.cpp | unchecked-use | admit | algebra_declares_a_decoupling_template(): std::meta::access_context::unchecked | walks the algebra namespace to prove that no cheat is admitted
 test/fixy/test_child_process.cpp | detail-use | 5 | (anonymous namespace)::probe_judges_each_error(const fixy::TestRunnerCtx&): fixy::process::detail | gives the map of the probe each error of the open, because a test cannot make the kernel give eperm or emfile at will
 test/fixy/test_collision.cpp | detail-use | 10 | namespace-scope: fixy::collision::detail | tests each collision predicate on its own

@@ -3,12 +3,10 @@
 format 1
 rule brand-escape
 reason bench/ | the benches mint the root of a channel in a helper, name a branded type in an alias of the unit, and hold branded handles in a rig or in std::optional
-reason include/fixy/session/ | the crash transport returns the payload that the read of its caller gives, and a token in that payload has the brand of the root of the caller
 reason src/ | the background pipeline mints the root of each channel in a helper, and the class of the pipeline names each branded channel type in an alias
 reason test/ | the tests mint the root of a channel in a helper, name a branded type in an alias of the unit, and hold branded handles in std::optional
 bench/ | escaped-alias | 5 | - | -
 bench/ | escaped-return | 8 | - | -
-include/fixy/session/ | escaped-return | 1 | - | -
 include/foundation/ | escaped-return | 1 | - | the lent door returns the result of a body inside the scope of the door that made the brand, and the door returns it under its own brand, where the rule reads the escape
 src/ | escaped-alias | 4 | - | -
 src/ | escaped-return | 4 | - | -

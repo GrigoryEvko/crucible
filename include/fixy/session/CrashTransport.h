@@ -683,6 +683,12 @@ template <typename Position, typename Peer, typename Sender, typename Read, type
 // found nothing, so it is outlined and cold, as wait_for_arrival of
 // fixy/session/Transport.h is.  The mark stays for a receiver that waits at
 // each step, because a round trip takes 239 ticks with it and 278 without it.
+//
+// The first read comes before the first pause.  Both orders were measured on
+// one EPYC 9754 host with no run of record, and the means of a round trip
+// differ by at most 19 ticks.  Only the p99 of a wait with no tracked endpoint,
+// with no work at the other side, was lower with the pause first: 630 ticks
+// against 833.  With work of up to 200 multiplies there it was higher.
 template <typename Position, typename Peer, typename Sender, typename Read, typename Resource,
           typename Payload = ::foundation::linear::lent_result_t<Read&, Resource&>>
 [[nodiscard]] [[gnu::cold, gnu::noinline]] Payload wait_for_payload(Read& read, Resource& resource,
