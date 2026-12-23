@@ -231,7 +231,7 @@ static_assert(std::is_same_v<fixy::MinLength<5, std::span<int>>, Refined<fixy::l
 static_assert(std::is_same_v<fixy::WithinRange<0, 100, int>, Refined<fixy::in_range<0, 100>, int>>);
 static_assert(CheckedMintable<fixy::length_ge<5>, std::span<int>>);
 static_assert(!CheckedMintable<fixy::length_ge<5>, int>);
-static_assert(!CheckedMintable<fixy::length_ge<5>, fixy::NonEmptySpan<int>>);
+static_assert(!CheckedMintable<fixy::length_ge<5>, fixy::NonEmptyView<int>>);
 static_assert(CheckedMintable<fixy::exact_size<3>, std::array<int, 3>>);
 static_assert(!CheckedMintable<fixy::exact_size<3>, int>);
 static_assert(CheckedMintable<fixy::in_range<0, 100>, int>);
@@ -372,9 +372,10 @@ int check_value_paths() {
     Refined<lo_set, TwoWords> wrapped = fixy::mint_refined<lo_set>(words);
     if (!(wrapped.value() == words)) return 15;
 
-    std::array<int, 3> arr{1, 2, 3};
-    fixy::NonEmptySpan<int> span = fixy::mint_refined<fixy::length_ge<std::size_t{1}>>(std::span<int>{arr});
-    if (span.value().size() != 3) return 16;
+    fixy::FixedArray<int, 3> const numbers{1, 2, 3};
+    fixy::View<int const> const whole = numbers.view();
+    fixy::NonEmptyView<int const> elements = fixy::mint_refined<fixy::length_ge<std::size_t{1}>>(whole);
+    if (elements.value().size() != 3) return 16;
 
     int* target = &seed;
     fixy::NonNull<int*> non_null = fixy::mint_refined<fixy::non_null>(target);

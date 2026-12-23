@@ -4,6 +4,9 @@
 
 #include <fixy/Ctx.h>
 
+#include <array>
+#include <span>
+
 namespace fixy {
 
 namespace detail {
@@ -93,7 +96,7 @@ template <class... Ws>
 static_assert(all_collapse_to_value<
               Refined<positive, int>, Refined<non_null, void*>, Refined<power_of_two, std::size_t>,
               Refined<aligned<64>, void*>, Refined<bounded_above<1024u>, int>, Refined<in_range<0, 100>, int>,
-              Refined<length_ge<1>, void*>, NonZero<int>, NonEmpty<std::span<int>>, NonEmptySpan<int>,
+              Refined<length_ge<1>, void*>, NonZero<int>, NonEmpty<std::span<int>>, NonEmptyView<int>,
               SealedRefined<positive, int>, SealedRefined<non_null, void*>,
               Refined<all_of<positive, bounded_above<1024>>, int>, Refined<any_of<positive, non_zero>, int>,
               Refined<negate<positive>, int>, Refined<implies<positive, non_zero>, int>, AlignedTo<64, void*>,

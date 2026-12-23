@@ -41,6 +41,7 @@
 #include <foundation/algebra/GradedTrait.h>
 #include <foundation/algebra/lattices/BoolLattice.h>
 #include <foundation/contracts/Pre.h>
+#include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
@@ -50,7 +51,6 @@
 #include <concepts>
 #include <cstddef>
 #include <meta>
-#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -467,11 +467,11 @@ using NonEmpty = Refined<non_empty, T>;
 
 // This uses length_ge<1> rather than non_empty because length_ge
 // participates in the implication relation of fixy/PredicateImplies.h, so a
-// non-empty span strengthens to a longer-minimum one without being
+// view with a longer minimum is a non-empty view without being
 // re-validated.  non_empty stays useful for a container whose size is
-// not cheap to compute, which a span's is.
+// not cheap to compute, which a view's is.
 template <typename T>
-using NonEmptySpan = Refined<length_ge<std::size_t{1}>, std::span<T>>;
+using NonEmptyView = Refined<length_ge<std::size_t{1}>, ::foundation::core::View<T>>;
 
 // N of zero is permitted here as a degenerate any-length alias,
 // because the underlying predicate is vacuous at zero. The implication
