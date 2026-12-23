@@ -36,6 +36,9 @@ target_link_libraries(core_shape_probes PRIVATE crucible_dialect)
 add_library(spsc_pop_probes OBJECT spsc_pop.cpp)
 target_include_directories(spsc_pop_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(spsc_pop_probes PRIVATE crucible_dialect)
+add_library(fresh_push_probes OBJECT fresh_push.cpp)
+target_include_directories(fresh_push_probes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fresh_push_probes PRIVATE crucible_dialect)
 add_library(hot_frame_probes OBJECT hot_frames.cpp)
 target_link_libraries(hot_frame_probes PRIVATE crucible)
 add_library(store_fence_probes OBJECT store_fences.cpp)
@@ -70,6 +73,14 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # so the control must call it (test/shape/check_spsc_pop.py).
   crucible_script_test(NAME spsc_empty_pop_loop
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_spsc_pop.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+
+  # The push of an item that its caller built right before.  fresh_push.cpp
+  # builds items of 32 bytes with members of 8 and of 4 bytes and pushes them.
+  # The check compiles it with its own command, and it refuses a load of the
+  # item that is wider than the stores of its members
+  # (test/shape/check_fresh_push.py).
+  crucible_script_test(NAME fresh_push_loads
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_fresh_push.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 
   # The frames of the hot paths.  hot_frames.cpp holds one probe for each hot
   # path, and the check compiles it with its own command and reads the entry

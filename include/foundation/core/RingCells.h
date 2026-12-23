@@ -28,6 +28,9 @@
 // foundation/core/MemoryRuns.h).  A call of memcpy costs a push of some items more
 // than its stores, and it forces the position of the push out of its registers.
 //
+// A store of one value copies it part by part (foundation/core/FreshCopy.h), because a
+// push often stores a value that its caller built a moment before.
+//
 // A run holds at most Capacity items, because a run of more items would
 // write a cell two times.  The run doors end the process for a longer run,
 // in each build.
@@ -50,6 +53,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/CopyElement.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/FreshCopy.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Region.h>
@@ -83,6 +87,21 @@ concept IsCellKind = is_cell_kind_(Kind, IsSignal);
 template <class T>
 concept RingCellValue = detail::IsCellKind<copy_kind_v<T>, detail::SignalElement<T>> && !std::is_array_v<T>;
 
+namespace detail {
+
+// The store of one value into a cell of a ring.  The caller of a push can have built the
+// value a moment before, so it copies part by part (foundation/core/FreshCopy.h).
+template <RingCellValue T>
+[[gnu::always_inline]] inline void store_cell_(T* cell, T const& value) noexcept {
+    if constexpr (SignalElement<T>) {
+        *cell = value;
+    } else {
+        copy_fresh_value_(cell, value);
+    }
+}
+
+}  // namespace detail
+
 // The value of a cell that a ring lends in place: a cell value that holds no
 // address.  A body can copy each cell that it reads.  A copy of a value that
 // hands an address on, such as the word of a Box, would be a second holder of
@@ -108,7 +127,7 @@ public:
 
     // Writes the cell.  The protocol of the ring orders the write before the
     // read of a reader.
-    void store(T const& value) noexcept { value_ = value; }
+    void store(T const& value) noexcept { detail::store_cell_(__builtin_addressof(value_), value); }
 
     // Reads the cell.
     [[nodiscard]] T load() const noexcept { return value_; }
@@ -144,7 +163,7 @@ public:
     RingCells() noexcept = default;
 
     // Writes the cell of index.
-    void store(Index<Capacity> index, T const& value) noexcept { cells_[index.raw()] = value; }
+    void store(Index<Capacity> index, T const& value) noexcept { detail::store_cell_(&cells_[index.raw()], value); }
 
     // Reads the cell of index.
     [[nodiscard]] T load(Index<Capacity> index) const noexcept { return cells_[index.raw()]; }

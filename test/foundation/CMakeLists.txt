@@ -7202,6 +7202,8 @@ foundation_test(test_core_lend_count)
 # The plain cells of a ring: a cell gives back its store, a run wraps at the
 # end of the cells, and a run longer than the cells ends the process.
 foundation_test(test_core_ring_cells)
+# The copy of a value part by part, for each shape of a type that its walk knows.
+foundation_test(test_core_fresh_copy)
 foundation_neg_compile_test(neg_core_lend_count_lend_of_temporary
   "use of deleted function .foundation::core::LendCount<Word, Step>::Lend foundation::core::LendCount<Word, Step>::lend\\(\\) &&"
   "a lend of a temporary LendCount counts in an object that the full expression ends")
