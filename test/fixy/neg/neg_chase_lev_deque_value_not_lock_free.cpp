@@ -4,14 +4,14 @@
 // storage of its own instead.
 
 #include <fixy/concurrent/ChaseLevDeque.h>
+#include <foundation/core/Array.h>
 
-#include <array>
 #include <cstdint>
 
 namespace {
 
 struct WideValue {
-    std::array<std::uint64_t, 8> words;
+    foundation::core::FixedArray<std::uint64_t, 8> words;
 };
 
 }  // namespace

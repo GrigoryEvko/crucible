@@ -3,12 +3,13 @@
 // source made that way could stamp any version its bytes spell.
 
 #include <fixy/EpochVersioned.h>
+#include <foundation/core/Array.h>
 
-#include <array>
 #include <bit>
 #include <cstddef>
 
 int main() {
-    auto const source = std::bit_cast<fixy::VersionSource>(std::array<std::byte, sizeof(fixy::VersionSource)>{});
+    using Bytes = foundation::core::FixedArray<std::byte, sizeof(fixy::VersionSource)>;
+    auto const source = std::bit_cast<fixy::VersionSource>(Bytes{});
     return static_cast<int>(source.stamp().epoch().raw());
 }
