@@ -4214,6 +4214,13 @@ public:
     //   door has no proof of a refusal.  So the end of a full Option of a
     //   linear payload ends the process, in each build.  An empty one holds no payload to
     //   end.  A droppable payload keeps the end of its payload.
+    //
+    // Place of the end
+    //   The end has no mark that puts it into its caller, and it stays so, as the
+    //   end of an owning sum does.  It holds the test of the lends, the test of the
+    //   flag and the whole end of the payload.  For a payload such as a Box of a large
+    //   object that is some hundred bytes at each place where an Option ends, and one
+    //   call is the better choice.
     constexpr ~OptionSlot() {
         static_assert(sizeof(OptionSlot) == head_size_ + tail_count_,
                       "the tail of the flag of an owning Option fills the slot up to its end");

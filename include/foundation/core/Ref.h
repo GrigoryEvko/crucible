@@ -1774,8 +1774,16 @@ public:
     // member read of a node that holds this Box, which is still open.  A Box
     // that a unit names early is thus not linear, and the end of its object
     // stops the build when the payload is linear.
-    [[nodiscard]] Box(Box&&) noexcept = default;
-    Box& operator=(Box&&) noexcept
+    //
+    // The moves and the end are always inline, as the mint is.  With no mark, GCC
+    // makes each of them a call in a large caller, and the Box then lives in
+    // memory.  The end holds a test, the end of the object and the push of its
+    // block.  The end of the object has no mark of its own, so the end of a large
+    // object is a call.  The end of an Option or of a Result of a Box has no mark
+    // either: it is large next to a call.
+    [[nodiscard, gnu::always_inline]] Box(Box&&) noexcept = default;
+    [[gnu::always_inline]] ~Box() = default;
+    [[gnu::always_inline]] Box& operator=(Box&&) noexcept
         requires(!is_linear_box<T>)
     = default;
     Box& operator=(Box&&)
@@ -1850,10 +1858,11 @@ void borrow_owned(box_owner_key<Owner> const& key, Box<U> const&& box) =
 // the Box gives it back with the same two values.  The door never gives a
 // null pointer.  An argument list that does not build a T, and a token that
 // names no place, fail the gate at the call.  The Box is an owner in the place of
-// its token.
+// its token.  The mint is always inline: the arguments then go into the object
+// in registers, and not through the stack of a call.
 template <class T, class Marker, class... Args>
     requires CanMintBox<T, Marker, Args...>
-[[nodiscard]] Box<T, Marker> mint_box(Marker allocation, Args&&... args) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE Box<T, Marker> mint_box(Marker allocation, Args&&... args) noexcept {
     return Box<T, Marker>{detail::BoxDoor::key(), static_cast<Marker&&>(allocation), static_cast<Args&&>(args)...};
 }
 
