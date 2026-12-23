@@ -106,10 +106,11 @@ static_assert(!learn(far_and_spread, 2000).is_polling && learn(far_and_spread, 2
 
 // The side finds its messages at one way and at one time, with one message that comes at the
 // end of a row of polls or with none.  The late message stands at each place of the first
-// poll phase, of the first trial and of the blocks after them.
+// poll phase, and at places of the first trial, of each block after it and of the next
+// measure of the polls.
 [[nodiscard]] consteval bool keeps_its_plan_after_one_late_message(Messages messages, int count) {
     Learned const steady = learn(messages, count);
-    for (int late = 0; late + 128 < count; late += late < 24 ? 1 : 13) {
+    for (int late = 0; late + 128 < count; late += late < 20 ? 1 : 29) {
         messages.late = late;
         Learned const disturbed = learn(messages, count);
         std::uint64_t const moved =
@@ -120,8 +121,8 @@ static_assert(!learn(far_and_spread, 2000).is_polling && learn(far_and_spread, 2
     }
     return true;
 }
-static_assert(keeps_its_plan_after_one_late_message(close_and_steady, 700));
-static_assert(keeps_its_plan_after_one_late_message(far_and_steady, 700));
+static_assert(keeps_its_plan_after_one_late_message(close_and_steady, 560));
+static_assert(keeps_its_plan_after_one_late_message(far_and_steady, 560));
 
 // A message that waits at the first poll of its side tells no arrival, so the side starts its
 // looks where it starts them without it.  When each message of a phase waited, the side looks

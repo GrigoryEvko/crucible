@@ -116,10 +116,11 @@ public:
     [[nodiscard]] constexpr std::int64_t spread() const noexcept { return spread_; }
 
     // Adds an arrival.  One that stands further from the mean than four spreads, half of the
-    // mean and room counts as one that stands there (one very late message).
+    // mean and room counts as one that stands there (one very late message).  The first arrival
+    // has no mean to stand near, so a second one far below it takes its place.
     constexpr void add(std::int64_t arrival, std::int64_t room) noexcept {
         if (count_ < kMostCount) ++count_;
-        if (count_ == 1) {
+        if (count_ == 1 || (count_ == 2 && arrival < mean_ / 4)) {
             mean_ = arrival;
             spread_ = 0;
             return;
