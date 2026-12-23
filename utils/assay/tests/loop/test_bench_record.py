@@ -155,6 +155,22 @@ def judgment_cases(expect: testing.Expect) -> None:
         and quiet_fenced.reasons == ()
         and len(quiet_fenced.notes) == 1,
     )
+    missed = report(indirect_branches=1000, indirect_misses=667, mispredicted_calls=1)
+    marked = bench_record.judgment_of(0, (missed,), {224: 0.0}, 2.0)
+    unmarked = bench_record.judgment_of(0, (report(indirect_branches=1000, indirect_misses=5),), {224: 0.0}, 2.0)
+    expect(
+        f"a report with mispredicted calls gives a note and stays valid, and one under the bound gives none: {marked}",
+        marked.reasons == ()
+        and marked.drops == {}
+        and marked.notes
+        == (
+            (
+                "the processor mispredicted 66.7 % of the indirect branches of the report push, so its time holds the "
+                "branch predictor"
+            ),
+        )
+        and unmarked == bench_record.Judgment(()),
+    )
     window_cases(expect)
 
 

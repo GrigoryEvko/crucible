@@ -403,6 +403,12 @@ def judgment_of(
         for report in reports
         if report.is_window_judged and (report.is_stolen or report.is_paused) and report.name not in drops
     ]
+    notes += [
+        f"the processor mispredicted {report.indirect_misses / report.indirect_branches * 100:.1f} % of the indirect "
+        f"branches of the report {report.name}, so its time holds the branch predictor"
+        for report in reports
+        if report.mispredicted_calls > 0 and report.indirect_branches > 0
+    ]
     return Judgment(tuple(reasons), tuple(notes), drops)
 
 

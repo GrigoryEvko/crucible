@@ -85,6 +85,12 @@ Report
     parts of a million.  A compare takes two runs with two ticks as two kinds
     of run, and it refuses two shares that are too far apart.
 
+    The fields indirect_branches and indirect_misses count the indirect
+    branches of the measuring thread over the sampled loop, and those that the
+    processor mispredicted.  mispredicted_calls is 1 for a row whose share of
+    them is over the bound of the harness (the indirect branches of
+    bench/bench_harness.h).  A host with no such counter gives zeros.
+
 `guard selftest tests.readers.test_bench` does a test of the module.
 """
 
@@ -126,6 +132,9 @@ OPTIONAL_NUMBERS = (
     "stolen",
     "steal_unknown_windows",
     "lost_share_ppm",
+    "indirect_branches",
+    "indirect_misses",
+    "mispredicted_calls",
 )
 # The optional text field of the host profile of a run, and empty when the report does not give it (the report).
 HOST_PROFILE = "host_profile"
@@ -191,6 +200,9 @@ class Report:
     stolen: float = 0.0
     steal_unknown_windows: float = 0.0
     lost_share_ppm: float = 0.0
+    indirect_branches: float = 0.0
+    indirect_misses: float = 0.0
+    mispredicted_calls: float = 0.0
     # The fields after the marker take a keyword only, so no list of numbers fills the text of the profile.
     _: KW_ONLY
     host_profile: str = ""

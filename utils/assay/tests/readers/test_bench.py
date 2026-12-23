@@ -115,6 +115,15 @@ def read_cases(expect: testing.Expect) -> None:
         and (first.tick, first.lost_share_ppm) == (bench_reader.TICK_PERIODIC, 5400.0)
         and (second.tick, second.lost_share_ppm) == ("", 0.0),
     )
+    counted = json.dumps([dict(REPORT, indirect_branches=1000, indirect_misses=670, mispredicted_calls=1), REPORT])
+    first, second = bench_reader.reports(f"{bench_reader.MARKER}\n{counted}\n") or (None, None)
+    expect(
+        "a report gives its indirect branches with their mark, and a report of a host with no counter gives zeros",
+        first is not None
+        and second is not None
+        and (first.indirect_branches, first.indirect_misses, first.mispredicted_calls) == (1000.0, 670.0, 1.0)
+        and (second.indirect_branches, second.indirect_misses, second.mispredicted_calls) == (0.0, 0.0, 0.0),
+    )
 
 
 def refusal_cases(expect: testing.Expect) -> None:
