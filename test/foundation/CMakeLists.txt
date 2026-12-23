@@ -4516,9 +4516,9 @@ foundation_neg_compile_test(neg_core_node_lease_of_a_member_that_is_no_link
   "neg_core_node_lease_of_a_member_that_is_no_link\\.cpp:[0-9]+:[0-9]+: error:")
 # The raw doors of a heap: private to the door of a HeapScope and to the
 # testing door, which takes the Test context.
-foundation_neg_compile_test(neg_heap_state_allocate_outside_its_doors
-  "foundation::alloc::AddressWord foundation::alloc::HeapState::allocate\\(foundation::alloc::SizeClass\\).* is private within this context"
-  "neg_heap_state_allocate_outside_its_doors\\.cpp:[0-9]+:[0-9]+: error:")
+foundation_neg_compile_test(neg_heap_front_allocate_outside_its_doors
+  "foundation::alloc::AddressWord foundation::alloc::HeapFront::allocate\\(foundation::alloc::SizeClass\\).* is private within this context"
+  "neg_heap_front_allocate_outside_its_doors\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_raw_heap_with_a_background_context
   "cannot convert .foundation::effects::Bg. to .const foundation::effects::Test&."
   "neg_raw_heap_with_a_background_context\\.cpp:[0-9]+:[0-9]+: error:")

@@ -6,7 +6,7 @@ Claims
     refill  take_slots_ of src/foundation/alloc/Refill.cpp takes one free
             slot of a bitmap word in each turn of its inner loop, with one
             compare for each branch (the fast paths of
-            foundation/alloc/HeapState.h).  -fharden-compares turns a
+            foundation/alloc/HeapFront.h).  -fharden-compares turns a
             compound condition such as "taken < count && bits != 0" into
             set-on-condition values with a second test of each: 26
             instructions and four setcc for each block at x86-64-v3.  So the
@@ -23,7 +23,7 @@ Claims
             foundation/alloc/Metadata.h), so the loop holds at most
             FLUSH_BLOCK_MULTIPLIES multiplies.  give_back_stretches_ has two
             instances, one for each set of checks of a block (the erased mark
-            of foundation/alloc/HeapState.h), and each holds these claims.  The
+            of foundation/alloc/HeapFront.h), and each holds these claims.  The
             other walk, give_back_steps_, reads the records of the slab for
             each block, so it has no such claim.
 

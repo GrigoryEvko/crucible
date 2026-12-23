@@ -183,7 +183,7 @@
 //
 // Writers of an entry
 //   One thread writes the entry of a chunk in the chunk map (the map read of
-//   foundation/alloc/ChunkMap.h), and the types hold that rule.  The write
+//   foundation/alloc/OwnerMap.h), and the types hold that rule.  The write
 //   door of a Window is private, and its one caller is the chunk source.
 //   start_chunk takes the linear claim of the chunk, which one thread holds,
 //   and set_owner and release_chunk take the OwnedChunk, which only the start

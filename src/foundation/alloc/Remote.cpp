@@ -119,14 +119,16 @@ struct RemoteDoor {
     }
 
     // True when the outbox of the heap holds an open envelope: one load.
-    [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept { return heap.open_envelopes_ != 0; }
+    [[nodiscard]] static bool has_open_envelope(HeapState const& heap) noexcept {
+        return heap.front_.open_envelopes_ != 0;
+    }
 
     // Posts the open envelope of the slot of the heap to the inbox of its
     // owner, and leaves the slot with no envelope.  The heap counts one open
     // envelope less.  Complexity: O(1), one exchange.
     static void post_slot(HeapState& heap, OutboxSlot& slot) noexcept {
-        CRUCIBLE_FATAL_INVARIANT(heap.open_envelopes_ != 0);
-        --heap.open_envelopes_;
+        CRUCIBLE_FATAL_INVARIANT(heap.front_.open_envelopes_ != 0);
+        --heap.front_.open_envelopes_;
         EnvelopeBuilt const built = slot.envelope.built().expect("an open slot links its envelope");
         Envelope& opened = *envelope_view_().at(built);
         // The envelope of an open slot is in no inbox, and the slot is its
@@ -136,7 +138,7 @@ struct RemoteDoor {
         envelope->count = EnvelopeWords{core::narrow<std::uint16_t>((slot.cursor - first) / sizeof(AddressWord))
                                             .expect("an envelope holds at most kEnvelopeBlocks words")};
         envelope->key = slot.key;
-        envelope->origin = heap.self_;
+        envelope->origin = heap.self();
         ChunkOwner const owner = owner_of_key(slot.key);
         slot = OutboxSlot{};
         if (is_sealed_heap_(owner)) [[unlikely]] {
@@ -211,7 +213,8 @@ struct RemoteDoor {
     // with the key none and no word (the return).  An origin that a repair
     // after a fork sealed takes no return, so the heap keeps the envelope.
     static void keep_or_return(HeapState& heap, EnvelopeLease envelope) noexcept {
-        if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self_ || is_sealed_heap_(envelope->origin)) {
+        if (heap.spare_count_ < kKeptEnvelopes || envelope->origin == heap.self()
+            || is_sealed_heap_(envelope->origin)) {
             keep_spare(heap, static_cast<EnvelopeLease&&>(envelope));
             return;
         }
@@ -224,19 +227,23 @@ struct RemoteDoor {
 
 }  // namespace detail
 
-void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
+void HeapFront::post_and_open_(SizeClass size_class, AddressWord block) noexcept {
     if (is_sentinel(*this)) {
-        detail::claim_calling_heap_().release_any(size_class, block);
+        HeapState::release_any(detail::claim_calling_heap_().front_, size_class, block);
         return;
     }
+    HeapState::behind(*this).post_block_(size_class, block);
+}
+
+void HeapState::post_block_(SizeClass size_class, AddressWord block) noexcept {
     // A child of a fork with no hook repairs before its first post, so the
     // post knows the sealed heaps.
     detail::repair_after_fork_();
     count_slow_path_(core::none);
-    if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) {
-        die_outside_window(block, self_);
+    if (static_cast<std::uint64_t>(block) - static_cast<std::uint64_t>(front_.window_base_) >= front_.window_bytes_) {
+        die_outside_window(block, self());
     }
-    ChunkOwner const owner = chunk_map_.owner_of(block);
+    ChunkOwner const owner = chunk_map().owner_of(block);
     if (heap_of(owner).is_none()) die_no_owner(block, owner);
     OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
     if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
@@ -249,7 +256,7 @@ void HeapState::post_and_open_(SizeClass size_class, AddressWord block) noexcept
     slot.end = first + std::uint64_t{words.raw()} * sizeof(AddressWord);
     slot.key = envelope_key_of(owner, size_class);
     slot.envelope = EnvelopeLink{fresh};
-    ++open_envelopes_;
+    ++front_.open_envelopes_;
     if (words == EnvelopeWords{std::uint16_t{1}}) detail::RemoteDoor::post_slot(*this, slot);
 }
 
@@ -259,13 +266,13 @@ void HeapState::flush_outbox() noexcept {
     for (OutboxSlot& slot : outbox_) {
         if (!slot.key.is_none()) detail::RemoteDoor::post_slot(*this, slot);
     }
-    CRUCIBLE_FATAL_INVARIANT(open_envelopes_ == 0);
+    CRUCIBLE_FATAL_INVARIANT(front_.open_envelopes_ == 0);
 }
 
 void HeapState::tick_(core::Option<SizeClass> active) noexcept {
     // The tick posts first, so the give-back can keep the spares that the posts
     // need next.
-    if (open_envelopes_ != 0) flush_outbox();
+    if (front_.open_envelopes_ != 0) flush_outbox();
     give_back_all_waiting_();
     shrink_idle_bins_();
     active_classes_.clear();
@@ -298,7 +305,7 @@ void HeapState::give_back_envelope_(EnvelopeLease lease) noexcept {
 void HeapState::fill_from_envelope_(EnvelopeLease lease, SizeClass size_class, std::size_t& filled) noexcept {
     // The bin of the class is empty, and its words fill from its end down to the
     // half of the bin, as a refill does, so the next releases find room.
-    Bin const& bin = bins_[size_class.row().raw()];
+    HeapFront::Bin const& bin = front_.bins_[size_class.row().raw()];
     std::size_t const room = half_of_(bin) - filled;
     std::size_t const count = lease->count.raw();
     AddressWord* const words = fetch_words_of(*lease, count);
@@ -351,7 +358,7 @@ core::ElementCount HeapState::sort_inbox_(core::Option<SizeClass> wanted) noexce
 }
 
 core::ElementCount HeapState::fill_from_waiting_(SizeClass size_class) noexcept {
-    std::size_t const half = half_of_(bins_[size_class.row().raw()]);
+    std::size_t const half = half_of_(front_.bins_[size_class.row().raw()]);
     std::size_t filled = 0;
     EnvelopeLink& front = waiting_[size_class.row().raw()];
     while (!front.is_none()) {

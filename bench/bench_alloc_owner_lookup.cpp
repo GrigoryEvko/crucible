@@ -1,5 +1,5 @@
 // The cost of the owner read of the allocator of the base
-// (foundation/alloc/ChunkMap.h, the map read) against the lookups of the
+// (foundation/alloc/OwnerMap.h, the map read) against the lookups of the
 // metadata of a block in the pinned references.
 //
 // Rows

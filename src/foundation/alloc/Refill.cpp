@@ -1,5 +1,5 @@
 // The cold bodies of the refill of a heap of the allocator of the base (the
-// fast paths of foundation/alloc/HeapState.h): the refill of an empty bin,
+// refill and the flush of foundation/alloc/HeapState.h): the refill of an empty bin,
 // the start of a slab, the take of a large run, the give-back of the empty
 // chunks, and the census of the testing door.  The take and the give-back of
 // a chunk are doors of the window in src/foundation/alloc/Root.cpp.  This
@@ -212,15 +212,16 @@ namespace detail {
 // changes a word of the heap, so a refusal leaves the heap as it was.
 struct RefillDoor {
     // One block of the class from the heap of the calling thread: from its
-    // bin, or through a refill.  heap is the heap of the calling thread.
-    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> take(HeapState& heap, SizeClass size_class) noexcept {
-        if (is_sentinel(heap)) {
+    // bin, or through a refill.  front is the front of the calling thread.
+    [[nodiscard]] static core::Result<AddressWord, TakeRefusal> take(HeapFront& front, SizeClass size_class) noexcept {
+        if (is_sentinel(front)) {
             CRUCIBLE_TRY(claimed, try_claim_calling_heap_());
             static_cast<void>(claimed);
-            return take(current_heap(), size_class);
+            return take(current_front(), size_class);
         }
-        HeapState::Bin const& bin = heap.bins_[size_class.row().raw()];
-        if (bin.head.word() < bin.empty_end) return heap.allocate(size_class);
+        HeapState& heap = HeapState::behind(front);
+        HeapFront::Bin const& bin = front.bins_[size_class.row().raw()];
+        if (bin.head.word() < bin.empty_end) return front.allocate(size_class);
         core::Option<TakeRefusal> refused = core::none;
         AddressWord const block = refill(heap, size_class, [&refused](TakeRefusal refusal) noexcept {
             refused = core::some(refusal);
@@ -234,12 +235,12 @@ struct RefillDoor {
     // sentinel, whose thread claims its heap first.  A refusal gives the
     // result of refused, which is the end of the process or the address 0.
     template <class Refused>
-    [[nodiscard, gnu::always_inline]] static AddressWord take_or(HeapState& heap, SizeClass size_class,
+    [[nodiscard, gnu::always_inline]] static AddressWord take_or(HeapFront& front, SizeClass size_class,
                                                                  Refused const& refused) noexcept {
-        if (is_sentinel(heap)) [[unlikely]] {
-            return take(heap, size_class).match([](AddressWord block) noexcept { return block; }, refused);
+        if (is_sentinel(front)) [[unlikely]] {
+            return take(front, size_class).match([](AddressWord block) noexcept { return block; }, refused);
         }
-        return refill(heap, size_class, refused);
+        return refill(HeapState::behind(front), size_class, refused);
     }
 
     // The refill of the empty bin of the class of a claimed heap: half a bin
@@ -256,7 +257,7 @@ struct RefillDoor {
         repair_after_fork_();
         heap.count_slow_path_(core::Option<SizeClass>::some(size_class));
         ClaimedHeap const claimed = heap.claimed_();
-        HeapState::Bin& bin = heap.bins_[size_class.row().raw()];
+        HeapFront::Bin& bin = heap.front_.bins_[size_class.row().raw()];
         // A bin holds at least two addresses, so the half is at least one.
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - BinHead::mark_mask);
@@ -267,7 +268,7 @@ struct RefillDoor {
         if (from_envelopes != 0) {
             AddressWord* const top = empty_end - from_envelopes;
             bin.head = head_after(top).with_mark(BinMark::erased);
-            ++heap.envelope_refills_;
+            ++heap.front_.envelope_refills_;
             return *top;
         }
         auto const wanted = static_cast<std::size_t>(empty_end - full_begin) / 2;
@@ -341,7 +342,7 @@ private:
         // before it come last.
         std::size_t next = kFirstSlots.slots[size_class.row().raw()];
         if (next != 0 && next < taken.raw()) {
-            std::uint64_t const base = slab_first_byte(heap.window_base_, slab);
+            std::uint64_t const base = slab_first_byte(heap.front_.window_base_, slab);
             std::uint64_t const bytes = slot_facts_of(size_class).slot_bytes;
             for (std::size_t index = 0; index < taken.raw(); ++index) {
                 first[index] = AddressWord{base + next * bytes};
@@ -395,7 +396,7 @@ private:
         SlabBuilt const run = ChunkVoucher::slab_of(heap.chunk_records_, chunk_built, start)
                                   .expect("a chunk of large runs has the record of each unit built");
         heap.slab_records_.at(run)->set_size_class(size_class);
-        return AddressWord{slab_first_byte(heap.window_base_, run)};
+        return AddressWord{slab_first_byte(heap.front_.window_base_, run)};
     }
 
     // A fresh chunk of large runs with each unit free, in the slab heap of
@@ -403,7 +404,7 @@ private:
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_large_chunk(HeapState& heap,
                                                                                 ClaimedHeap const& claimed) noexcept {
         CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
-        ++heap.chunks_taken_;
+        ++heap.front_.chunks_taken_;
         // Each record of the units starts in zero bytes: the class zero at
         // each unit, and no link at the unit 0.
         for (UnitIndex const unit : core::IndexRange<kUnitsPerChunk>{}) {
@@ -446,23 +447,22 @@ private:
     // chunk when the chunk of the heap has no unit left.
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_small_unit(HeapState& heap,
                                                                                ClaimedHeap const& claimed) noexcept {
-        if (heap.small_units_ == kUnitsPerChunk) {
+        if (heap.front_.small_units_ == kUnitsPerChunk) {
             CRUCIBLE_TRY(fresh, claim_window_chunk_(claimed));
-            heap.small_chunk_ = fresh.chunk();
-            heap.small_units_ = 0;
-            ++heap.chunks_taken_;
+            heap.front_.small_chunk_ = fresh.chunk();
+            heap.front_.small_units_ = 0;
+            ++heap.front_.chunks_taken_;
         }
         UnitIndex const unit =
-            UnitIndex::check(heap.small_units_).expect("the units of a chunk of small slabs lie below 32");
-        ++heap.small_units_;
+            UnitIndex::check(heap.front_.small_units_).expect("the units of a chunk of small slabs lie below 32");
+        ++heap.front_.small_units_;
         // The owner check of the chunk gives its OwnedChunk again: one read of
         // the map on the start of a slab.
-        AddressWord const first_byte{static_cast<std::uint64_t>(heap.window_base_)
-                                     + (std::uint64_t{heap.small_chunk_.raw()} << kChunkShift)};
+        AddressWord const first_byte{static_cast<std::uint64_t>(heap.front_.window_base_)
+                                     + (std::uint64_t{heap.front_.small_chunk_.raw()} << kChunkShift)};
         OwnedChunk const chunk =
-            heap.chunk_map_
-                .owned_chunk_of(first_byte, heap.window_base_,
-                                heap_of(heap.self_).expect("a heap that starts a slab has the entry of a heap"))
+            OwnedChunk::check(heap.chunk_map(), first_byte, heap.front_.window_base_,
+                              heap_of(heap.self()).expect("a heap that starts a slab has the entry of a heap"))
                 .expect("the heap owns its chunk of small slabs");
         return start_window_slab_(claimed, chunk, unit);
     }
@@ -471,23 +471,23 @@ private:
     [[nodiscard]] static core::Result<SlabBuilt, TakeRefusal> start_medium_chunk(HeapState& heap,
                                                                                  ClaimedHeap const& claimed) noexcept {
         CRUCIBLE_TRY(chunk, claim_window_chunk_(claimed));
-        ++heap.chunks_taken_;
+        ++heap.front_.chunks_taken_;
         return start_window_slab_(claimed, chunk, kFirstUnit);
     }
 };
 
 core::Result<AddressWord, TakeRefusal> take_slot_(SizeClass size_class) noexcept {
-    return RefillDoor::take(current_heap(), size_class);
+    return RefillDoor::take(current_front(), size_class);
 }
 
 }  // namespace detail
 
-AddressWord HeapState::refill_(SizeClass size_class) noexcept {
+AddressWord HeapFront::refill_(SizeClass size_class) noexcept {
     return detail::RefillDoor::take_or(*this, size_class,
                                        [](TakeRefusal refusal) noexcept -> AddressWord { die_take_refused(refusal); });
 }
 
-AddressWord HeapState::try_refill_(SizeClass size_class) noexcept {
+AddressWord HeapFront::try_refill_(SizeClass size_class) noexcept {
     return detail::RefillDoor::take_or(*this, size_class, [](TakeRefusal) noexcept { return AddressWord{0}; });
 }
 
@@ -508,10 +508,11 @@ void HeapState::file_large_chunk_(SlabBuilt chunk, UnitMap before, UnitMap after
 }
 
 core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
-    HeapId const self_id = heap_of(self_).expect("a claimed heap has the entry of a heap");
-    auto const chunk_at = [this, self_id](SlabBuilt slab) noexcept {
+    HeapId const self_id = heap_of(self()).expect("a claimed heap has the entry of a heap");
+    AddressWord const window_base = front_.window_base_;
+    auto const chunk_at = [this, window_base, self_id](SlabBuilt slab) noexcept {
         return core::Option<OwnedChunk>::some(
-            chunk_map_.owned_chunk_of(AddressWord{slab_first_byte(window_base_, slab)}, window_base_, self_id)
+            OwnedChunk::check(chunk_map(), AddressWord{slab_first_byte(window_base, slab)}, window_base, self_id)
                 .expect("the heap owns the chunk of each of its slabs"));
     };
     auto const is_before = [](SlabLink left, SlabLink right) noexcept {
@@ -549,7 +550,7 @@ core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
         if (!is_chunk_empty) continue;
         // The units of the chunk that no slab took go with it, so the next
         // small slab starts a chunk.
-        if (chunk.index().raw() == small_chunk_.raw()) small_units_ = kUnitsPerChunk;
+        if (chunk.index().raw() == front_.small_chunk_.raw()) front_.small_units_ = kUnitsPerChunk;
         return chunk_at(lowest);
     }
     SlabHeap& whole = is_before(empty_medium_.min(), empty_large.min()) ? empty_medium_ : empty_large;
@@ -568,7 +569,7 @@ core::Option<OwnedChunk> HeapState::take_empty_chunk_(SlabHeap& kept) noexcept {
 core::ElementCount HeapState::take_slots_(SizeClass size_class, SlabBuilt slab, AddressWord* first,
                                           core::NonZeroCount wanted) noexcept {
     auto const meta = slab_records_.at(slab);
-    std::uint64_t const base = slab_first_byte(window_base_, slab);
+    std::uint64_t const base = slab_first_byte(front_.window_base_, slab);
     std::uint64_t const slot = detail::slot_facts_of(size_class).slot_bytes;
     std::uint64_t summary = static_cast<std::uint64_t>(meta->summary());
     std::size_t const count = wanted.raw();
@@ -615,7 +616,8 @@ HeapCensus HeapState::census() const noexcept {
     HeapCensus counts{};
     if (is_sentinel(*this)) return counts;
     std::size_t const claimed = detail::claimed_window_chunks_(claimed_()).raw();
-    HeapId const self_id = heap_of(self_).expect("a heap past the sentinel has the entry of a heap");
+    HeapId const self_id = heap_of(self()).expect("a heap past the sentinel has the entry of a heap");
+    AddressWord const window_base = front_.window_base_;
     std::size_t chunks = 0;
     std::size_t slabs = 0;
     std::size_t taken = 0;
@@ -631,8 +633,8 @@ HeapCensus HeapState::census() const noexcept {
     for (std::size_t raw = 0; raw < claimed; ++raw) {
         ChunkIndex const index{static_cast<std::uint32_t>(raw)};
         if (is_guard_chunk(index)) continue;
-        AddressWord const first_byte{static_cast<std::uint64_t>(window_base_) + (std::uint64_t{raw} << kChunkShift)};
-        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(first_byte, window_base_, self_id);
+        AddressWord const first_byte{static_cast<std::uint64_t>(window_base) + (std::uint64_t{raw} << kChunkShift)};
+        core::Option<OwnedChunk> owned = OwnedChunk::check(chunk_map(), first_byte, window_base, self_id);
         if (owned.is_none()) continue;
         OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         ++chunks;
@@ -675,7 +677,7 @@ HeapCensus HeapState::census() const noexcept {
     std::size_t binned = 0;
     std::size_t erased_bins = 0;
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
-        Bin const& bin = bins_[SizeClass::of_key(key).row().raw()];
+        HeapFront::Bin const& bin = front_.bins_[SizeClass::of_key(key).row().raw()];
         detail::BinHead const head = bin.head;
         binned += (bin.empty_end - head.address()) / sizeof(AddressWord);
         if (head.mark() == detail::BinMark::erased) ++erased_bins;
@@ -693,7 +695,7 @@ HeapCensus HeapState::census() const noexcept {
     counts.taken_slots_ = core::ElementCount{taken};
     counts.binned_blocks_ = core::ElementCount{binned};
     counts.erased_bins_ = core::ElementCount{erased_bins};
-    counts.envelope_refills_ = core::ElementCount{envelope_refills_};
+    counts.envelope_refills_ = core::ElementCount{front_.envelope_refills_};
     std::size_t waiting = 0;
     for (EnvelopeLink const& front : waiting_) {
         EnvelopeLink link = front;
@@ -705,8 +707,8 @@ HeapCensus HeapState::census() const noexcept {
         }
     }
     counts.waiting_blocks_ = core::ElementCount{waiting};
-    counts.open_envelopes_ = core::ElementCount{open_envelopes_};
-    counts.ticks_ = ticks_;
+    counts.open_envelopes_ = core::ElementCount{front_.open_envelopes_};
+    counts.ticks_ = ticks();
     std::size_t keyed = 0;
     for (OutboxSlot const& slot : outbox_) {
         if (!slot.key.is_none()) ++keyed;

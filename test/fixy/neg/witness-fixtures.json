@@ -3357,7 +3357,7 @@
     },
     {
       "type": "foundation::alloc::BiasedChunkMap",
-      "header": "foundation/alloc/ChunkMap.h"
+      "header": "foundation/alloc/OwnerMap.h"
     },
     {
       "type": "foundation::alloc::WindowRecord",

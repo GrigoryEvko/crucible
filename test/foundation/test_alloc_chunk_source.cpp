@@ -161,8 +161,9 @@ void eight_threads_claim_each_chunk_once(TestRunnerCtx const& test) {
         }
         bool const is_thread_entry = entry != alloc::ChunkOwner::none && static_cast<std::uint16_t>(entry) <= 8;
         if (is_thread_entry) ++owned;
-        core::Option<alloc::OwnedChunk> checked = record.chunk_map().owned_chunk_of(
-            first_byte, record.base(), alloc::heap_of(entry).value_or(alloc::HeapId{alloc::kLastHeapId}));
+        core::Option<alloc::OwnedChunk> checked =
+            alloc::OwnedChunk::check(record.chunk_map(), first_byte, record.base(),
+                                     alloc::heap_of(entry).value_or(alloc::HeapId{alloc::kLastHeapId}));
         if (checked.is_none()) {
             is_each_record_owned = false;
             continue;
@@ -253,8 +254,9 @@ void owner_gives_its_chunk_to_another_heap(TestRunnerCtx const& test) {
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(inside) == alloc::owner_entry_of(new_heap));
     CRUCIBLE_TEST_ASSERT(test, source.chunk_view().at(alloc::ChunkVoucher::chunk_of(started))->owner()
                                    == alloc::owner_entry_of(new_heap));
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), new_heap).is_some());
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), old_heap).is_none());
+    alloc::BiasedChunkMap const map = record.chunk_map();
+    CRUCIBLE_TEST_ASSERT(test, alloc::OwnedChunk::check(map, inside, record.base(), new_heap).is_some());
+    CRUCIBLE_TEST_ASSERT(test, alloc::OwnedChunk::check(map, inside, record.base(), old_heap).is_none());
     alloc::ChunkIndex const next{chunk.raw() + 1};
     CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owner_of(record.address_of(next)) == alloc::ChunkOwner::none);
     pass(test, "  owner_gives_its_chunk_to_another_heap: PASSED\n");
@@ -273,10 +275,11 @@ void chunk_starts_one_time(TestRunnerCtx const& test) {
     alloc::OwnedChunk const started = source.start_chunk(std::move(claim), alloc::owner_entry_of(heap));
     alloc::WindowRecord const record = source.record();
     alloc::AddressWord const inside{static_cast<std::uint64_t>(record.address_of(chunk)) + 4096};
+    alloc::BiasedChunkMap const map = record.chunk_map();
     alloc::OwnedChunk const checked =
-        record.chunk_map().owned_chunk_of(inside, record.base(), heap).expect("the entry names the heap");
+        alloc::OwnedChunk::check(map, inside, record.base(), heap).expect("the entry names the heap");
     CRUCIBLE_TEST_ASSERT(test, started.chunk() == chunk && checked.chunk() == chunk);
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), other).is_none());
+    CRUCIBLE_TEST_ASSERT(test, alloc::OwnedChunk::check(map, inside, record.base(), other).is_none());
     // A start of a chunk builds no record of a unit.  A start of a slab
     // builds the record of its unit alone, in zero bytes.
     alloc::ChunkView const chunks = source.chunk_view();

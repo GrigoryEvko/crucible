@@ -240,7 +240,7 @@ void moved_block_releases(TestRunnerCtx const& test) {
 // class 4 and one block.
 constexpr std::size_t kMostWords = 256;
 
-// The erased mark of a bin (the erased mark of foundation/alloc/HeapState.h):
+// The erased mark of a bin (the erased mark of foundation/alloc/HeapFront.h):
 // a local release sets no mark, an erased release sets it, the refill of the
 // empty bin clears it, and a flush of the bins clears it.
 void erased_mark_follows_the_releases(TestRunnerCtx const& test) {

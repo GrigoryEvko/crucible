@@ -1,5 +1,5 @@
-// The fast paths of the heap state of the allocator of the base
-// (foundation/alloc/HeapState.h, the fast paths) on one core, against the
+// The fast paths of the heap front of the allocator of the base
+// (foundation/alloc/HeapFront.h, the fast paths) on one core, against the
 // pinned mimalloc and jemalloc, with the speed of light of the core, and the
 // two measures of the heap table that the owner asked for.
 //

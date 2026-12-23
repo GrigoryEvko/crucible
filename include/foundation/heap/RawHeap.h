@@ -1,7 +1,7 @@
 #pragma once
 
 // The testing door of the raw doors of a heap of the allocator of the base
-// (the raw doors of foundation/alloc/HeapState.h).
+// (the raw doors of foundation/alloc/HeapFront.h).
 //
 //   RawHeap::allocate(test, heap, c)       one block of the class c from the
 //                                          bin of the class, as a raw word
@@ -18,7 +18,7 @@
 //   rule owners refuses that door in a unit that ships.  So code that ships
 //   reaches the raw doors only through a HeapScope of
 //   foundation/heap/HeapScope.h (neg_raw_heap_with_a_background_context,
-//   neg_heap_state_allocate_outside_its_doors).
+//   neg_heap_front_allocate_outside_its_doors).
 //
 // This header is in the layer F1_rest of utils/rule-table.txt, above
 // foundation/effects.
@@ -46,15 +46,15 @@ class RawHeapDoor final : ::foundation::NoObject<RawHeapDoor> {
     friend class ::foundation::heap::RawHeap;
 
     [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapState& heap, SizeClass size_class) noexcept {
-        return heap.allocate(size_class);
+        return heap.front_.allocate(size_class);
     }
 
     [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
-        heap.release(size_class, block);
+        heap.front_.release(size_class, block);
     }
 
     [[gnu::always_inline]] static void release_any_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
-        heap.release_any(size_class, block);
+        HeapState::release_any(heap.front_, size_class, block);
     }
 };
 
@@ -67,7 +67,7 @@ namespace foundation::heap {
 class RawHeap final : ::foundation::NoObject<RawHeap> {
 public:
     // One block of the class from the bin of the class (the fast paths of
-    // foundation/alloc/HeapState.h).  Complexity: O(1).
+    // foundation/alloc/HeapFront.h).  Complexity: O(1).
     [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord
     allocate(::foundation::effects::Test const& test, ::foundation::alloc::HeapState& heap,
              ::foundation::alloc::SizeClass size_class) noexcept {

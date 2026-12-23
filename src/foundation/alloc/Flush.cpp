@@ -1,5 +1,5 @@
-// The bodies of the flush of a heap of the allocator of the base (the fast
-// paths of foundation/alloc/HeapState.h): the flush of a full bin, the
+// The bodies of the flush of a heap of the allocator of the base (the refill
+// and the flush of foundation/alloc/HeapState.h): the flush of a full bin, the
 // give-back of a run of blocks to their slabs with each check, the give-back
 // of large runs to their chunks, and the flush of each bin of the testing
 // door.  This file holds no variable.
@@ -37,7 +37,7 @@
 //
 //   A bin with no erased mark holds only blocks of the local release, whose
 //   type proves the first byte of a slot and one release (the erased mark of
-//   foundation/alloc/HeapState.h).  Its give-back runs the instance
+//   foundation/alloc/HeapFront.h).  Its give-back runs the instance
 //   each_slab, with no multiply check of the slot start and no test of the
 //   bit before it sets it.  The checks of the window, the chunk and the
 //   class of each slab stay, and so does the compare that finds the end of a
@@ -127,23 +127,27 @@ constexpr UnitIndex kFirstUnit{core::StaticIndex<0>{}};
 
 }  // namespace
 
-void HeapState::flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
+void HeapFront::flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
     if (is_sentinel(*this)) {
-        HeapState& heap = detail::claim_calling_heap_();
+        HeapFront& front = detail::claim_calling_heap_().front_;
         if (kind == detail::ReleaseKind::erased) {
-            heap.release(size_class, block);
+            front.release(size_class, block);
         } else {
-            heap.release_local_(size_class, block);
+            front.release_local_(size_class, block);
         }
         return;
     }
+    HeapState::behind(*this).flush_bin_(size_class, block, kind);
+}
+
+void HeapState::flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept {
     // A child of a fork with no hook repairs before its first drain.
     detail::repair_after_fork_();
     count_slow_path_(core::Option<SizeClass>::some(size_class));
     // The envelopes of the inbox go to the lists of their classes, so the inbox
     // stays short for the next refill (the waiting envelopes).
     static_cast<void>(sort_linked_inbox_(core::none));
-    Bin& bin = bins_[size_class.row().raw()];
+    HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
     auto* const full_begin = __builtin_bit_cast(AddressWord*, bin.full_limit - detail::BinHead::mark_mask);
     auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
     auto const capacity = static_cast<std::size_t>(empty_end - full_begin);
@@ -170,7 +174,7 @@ void HeapState::shrink_idle_bins_() noexcept {
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
         if (active_classes_.test(key)) continue;
         SizeClass const size_class = SizeClass::of_key(key);
-        Bin& bin = bins_[size_class.row().raw()];
+        HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
         auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         std::size_t const count =
@@ -199,7 +203,7 @@ void HeapState::flush_bins() noexcept {
     give_back_all_waiting_();
     for (SizeClassKey const key : core::IndexRange<kSizeClassCount>{}) {
         SizeClass const size_class = SizeClass::of_key(key);
-        Bin& bin = bins_[size_class.row().raw()];
+        HeapFront::Bin& bin = front_.bins_[size_class.row().raw()];
         auto* const top = __builtin_bit_cast(AddressWord*, bin.head.address());
         auto* const empty_end = __builtin_bit_cast(AddressWord*, bin.empty_end);
         auto const count = static_cast<std::size_t>(empty_end - top);
@@ -294,13 +298,13 @@ struct detail::GiveBackDoor::RunFacts final {
             .slots = slots,
             .is_small = slab_kind_of(size_class) == SlabKind::small,
             .slot_span = std::uint64_t{slots.slab_slots} * slots.slot_bytes,
-            .window_base = static_cast<std::uint64_t>(heap.window_base_),
-            .window_bytes = heap.window_bytes_,
+            .window_base = static_cast<std::uint64_t>(heap.front_.window_base_),
+            .window_bytes = heap.front_.window_bytes_,
             .slab_records = heap.slab_records_,
             .chunk_records = heap.chunk_records_,
-            .chunk_map = heap.chunk_map_,
-            .self = heap.self_,
-            .self_id = heap_of(heap.self_).expect("a heap that gives blocks back has the entry of a heap"),
+            .chunk_map = heap.chunk_map(),
+            .self = heap.self(),
+            .self_id = heap_of(heap.self()).expect("a heap that gives blocks back has the entry of a heap"),
         };
     }
 
@@ -315,7 +319,7 @@ struct detail::GiveBackDoor::RunFacts final {
         // The owner check of the chunk gives the OwnedChunk, which names the
         // built records of the chunk (the owned chunk of
         // foundation/alloc/ChunkMap.h).
-        core::Option<OwnedChunk> owned = chunk_map.owned_chunk_of(block, AddressWord{window_base}, self_id);
+        core::Option<OwnedChunk> owned = OwnedChunk::check(chunk_map, block, AddressWord{window_base}, self_id);
         if (owned.is_none()) [[unlikely]] {
             die_foreign_chunk(BadRelease{block, self, size_class}, chunk_map.owner_of(block));
         }
@@ -478,18 +482,18 @@ void detail::GiveBackDoor::give_back_steps_(HeapState& heap, SizeClass size_clas
 
 void HeapState::give_back_large_(SizeClass size_class, AddressWord const* first, core::ElementCount count) noexcept {
     std::uint32_t const units = large_run_units(size_class);
-    auto const window_base = static_cast<std::uint64_t>(window_base_);
-    HeapId const self_id = heap_of(self_).expect("a heap that gives blocks back has the entry of a heap");
+    auto const window_base = static_cast<std::uint64_t>(front_.window_base_);
+    HeapId const self_id = heap_of(self()).expect("a heap that gives blocks back has the entry of a heap");
     for (std::size_t index = 0; index < count.raw(); ++index) {
         AddressWord const block = first[index];
-        BadRelease const release{block, self_, size_class};
+        BadRelease const release{block, self(), size_class};
         std::uint64_t const offset = static_cast<std::uint64_t>(block) - window_base;
-        if (offset >= window_bytes_) [[unlikely]] {
+        if (offset >= front_.window_bytes_) [[unlikely]] {
             die_outside_window(release);
         }
-        core::Option<OwnedChunk> owned = chunk_map_.owned_chunk_of(block, window_base_, self_id);
+        core::Option<OwnedChunk> owned = OwnedChunk::check(chunk_map(), block, front_.window_base_, self_id);
         if (owned.is_none()) [[unlikely]] {
-            die_foreign_chunk(release, chunk_map_.owner_of(block));
+            die_foreign_chunk(release, chunk_map().owner_of(block));
         }
         OwnedChunk const chunk = std::move(owned).expect("the test above found a chunk of the heap");
         // A run starts at the first byte of a unit.

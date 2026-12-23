@@ -153,8 +153,9 @@ void take_starts_a_new_life(TestRunnerCtx const& test) {
                          meta->built_units() == alloc::BuiltUnits{} && source.chunk_view().check(old_life).is_none());
     alloc::WindowRecord const record = source.record();
     alloc::AddressWord const inside = inside_of(source, owned.chunk());
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), new_heap).is_some());
-    CRUCIBLE_TEST_ASSERT(test, record.chunk_map().owned_chunk_of(inside, record.base(), old_heap).is_none());
+    alloc::BiasedChunkMap const map = record.chunk_map();
+    CRUCIBLE_TEST_ASSERT(test, alloc::OwnedChunk::check(map, inside, record.base(), new_heap).is_some());
+    CRUCIBLE_TEST_ASSERT(test, alloc::OwnedChunk::check(map, inside, record.base(), old_heap).is_none());
     alloc::SlabBuilt const again = source.start_slab(taken, unit);
     CRUCIBLE_TEST_ASSERT(test, alloc::ChunkVoucher::chunk_of(again) == chunk_built);
     CRUCIBLE_TEST_ASSERT(test, source.take_dirty_chunk(kNodeZero, alloc::owner_entry_of(new_heap)).is_none());

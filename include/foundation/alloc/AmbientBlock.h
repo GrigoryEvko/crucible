@@ -88,7 +88,7 @@ public:
         if (size_class.is_none()) [[unlikely]] {
             return try_take_block_span_(bytes);
         }
-        return current_heap().allocate<RefusedBlock::gives_null>(
+        return current_front().allocate<RefusedBlock::gives_null>(
             ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"));
     }
 
@@ -110,8 +110,9 @@ public:
             give_block_span_(first, bytes);
             return;
         }
-        current_heap().release_any(
-            ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"), first);
+        HeapState::release_any(current_front(),
+                               ::foundation::core::Option<SizeClass>{size_class}.expect("the test above found a class"),
+                               first);
     }
 };
 

@@ -135,8 +135,8 @@ class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
 
 namespace foundation::alloc::detail {
 
-// The door of a HeapScope to the fast paths of a HeapState (the raw doors
-// and the erased mark of foundation/alloc/HeapState.h).  Its members are
+// The door of a HeapScope to the fast paths of a heap (the raw doors and the
+// erased mark of foundation/alloc/HeapFront.h).  Its members are
 // private, and HeapScope is its one friend.  The invariant: a HeapScope
 // gives each word of an allocation as a LocalBlock of its brand, and gives
 // back only the address of a LocalBlock of its brand, which an allocation of
@@ -151,12 +151,12 @@ class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
 
     // One block of the class from the bin of the class.
     [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapState& heap, SizeClass size_class) noexcept {
-        return heap.allocate(size_class);
+        return heap.front_.allocate(size_class);
     }
 
     // The block back into the bin of its class, with no erased mark.
     [[gnu::always_inline]] static void release_(HeapState& heap, SizeClass size_class, AddressWord block) noexcept {
-        heap.release_local_(size_class, block);
+        heap.front_.release_local_(size_class, block);
     }
 };
 
@@ -243,7 +243,7 @@ public:
     // the ignore semantic.  It comes after the store into the bin, so a loop of
     // pairs keeps head in a register, and no code reads the bin before it.  The
     // test also stays after an inlined allocation.  A bin holds no word 0 in
-    // code that ships (the raw doors of foundation/alloc/HeapState.h), so the
+    // code that ships (the raw doors of foundation/alloc/HeapFront.h), so the
     // test reads only the block that a move emptied.  The release is the local release, which
     // sets no erased mark (LocalBlockDoor), so a flush of a bin of blocks of
     // scopes skips the checks of each block.  Complexity: O(1), the seven

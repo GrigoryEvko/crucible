@@ -3064,8 +3064,9 @@ struct RawHeapState final {
 // hand, the cold claim for the sentinel, and the fast paths of the heap state
 // with no scope, no brand and no block type.
 [[gnu::used]] std::uint64_t heap_scope_pairs_raw(std::uint32_t pairs) noexcept {
-    foundation::alloc::HeapState* heap = foundation::alloc::tls_heap_;
-    if (heap == &foundation::alloc::sentinel_heap_) [[unlikely]] {
+    foundation::alloc::HeapFront* const front = foundation::alloc::tls_heap_;
+    foundation::alloc::HeapState* heap = __builtin_bit_cast(foundation::alloc::HeapState*, front);
+    if (front == &foundation::alloc::sentinel_front_) [[unlikely]] {
         heap = &foundation::alloc::claim_thread_heap(foundation::effects::testing::test().alloc);
     }
     std::uint64_t sum = 0;

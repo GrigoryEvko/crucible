@@ -191,7 +191,7 @@ void Window::write_owner_(ChunkIndex chunk, ChunkOwner owner) noexcept {
     std::uint64_t const map = static_cast<std::uint64_t>(record_.region_base()) + layout_.map_offset().raw();
     std::uint64_t const entry = map + std::uint64_t{chunk.raw()} * sizeof(ChunkOwner);
     // The entry is an Atomic<ChunkOwner> cell, so a census of another heap
-    // can read it at the same time (the map read of ChunkMap.h).
+    // can read it at the same time (the map read of OwnerMap.h).
     __builtin_bit_cast(core::Atomic<ChunkOwner>*, entry)->store_release(owner);
 }
 

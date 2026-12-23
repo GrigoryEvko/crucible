@@ -11,6 +11,7 @@
 #include <crucible/SchemaTable.h>
 #include <crucible/warden/Registry.h>
 #include <foundation/alloc/ChunkMap.h>
+#include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/HeapState.h>
 #include <foundation/alloc/Root.h>
 #include <foundation/effects/Effect.h>
@@ -34,7 +35,7 @@ template <std::size_t Count>
 ObjectKey own_object_key(unsigned index) noexcept {
     using ::fixy::mint_address_key;
     return key_at(
-        ::fixy::FixedArray<::fixy::AddressKey, 7>{
+        ::fixy::FixedArray<::fixy::AddressKey, 8>{
             mint_address_key(&crucible::detail::static_ckernel_table_),
             mint_address_key(crucible::global_ckernel_table().value()),
             mint_address_key(&crucible::global_schema_table()),
@@ -42,6 +43,7 @@ ObjectKey own_object_key(unsigned index) noexcept {
             mint_address_key(&crucible::warden::HotRegionRegistry::instance()),
             mint_address_key(&::foundation::alloc::alloc_root_),
             mint_address_key(&::foundation::alloc::sentinel_heap_),
+            mint_address_key(&::foundation::alloc::sentinel_front_),
         },
         index);
 }

@@ -31,7 +31,9 @@
 //   time in each library.  So the allocator keeps no state in a source file.
 //   Each mutable word is reachable from four objects, each inline, constinit
 //   and CRUCIBLE_PROCESS_WIDE: alloc_root_ and tls_heap_end_ of this header,
-//   and sentinel_heap_ and tls_heap_ of foundation/alloc/HeapState.h.
+//   sentinel_heap_ of foundation/alloc/HeapState.h, and tls_heap_ of
+//   foundation/alloc/HeapFront.h.  sentinel_front_, beside the cell, has the
+//   same three marks, and no thread writes it.
 //
 //   The root starts as zero bytes.  Its first use initializes it behind one
 //   state word: the first thread moves the word from empty to starting, and

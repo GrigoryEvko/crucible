@@ -1,24 +1,21 @@
 #pragma once
 
-// The state of a heap of the allocator of the base, its bins and its fast
-// paths, the sentinel heap, and the cell of each thread that names its heap
-// (the cell).
+// The state of a heap of the allocator of the base: its slabs, its envelopes
+// and its life, behind the front of foundation/alloc/HeapFront.h, which holds
+// its bins, its fast paths and the cell of each thread.
 //
-//   HeapState          the state of one heap: the biased chunk map of its
-//                      window, the owner entry of its own chunks, a bin for
-//                      each class, and the slab heaps of its slabs, on cache
-//                      lines of its own
-//   heap.allocate(c)   one block of the class c from its bin (the fast paths),
-//                      a raw door (the raw doors)
-//   heap.release(c, b) the block b of the class c back into its bin, a raw
-//                      door
+//   HeapState          the state of one heap: its front, the slab heaps of its
+//                      slabs, its outbox and its inbox, on cache lines of its
+//                      own
+//   heap.release_any(c, b)
+//                      the block b of the class c back to the heap of its chunk
+//                      (the ambient free), a raw door
 //   heap.census()      the counts of the chunks, slabs and blocks of the heap
 //                      (the census, a testing door)
 //   heap.flush_bins()  gives each block of each bin back to its slab
-//   sentinel_heap_     the heap of a thread before its claim (the sentinel)
-//   tls_heap_          the cell of each thread: the address of its heap
-//   current_heap()     the heap of the calling thread: one read of the cell
-//   is_sentinel(heap)  true for the sentinel heap
+//   sentinel_heap_     the state of a thread before its claim (the sentinel
+//                      heap)
+//   current_heap()     the heap of the calling thread, or sentinel_heap_
 //   claim_thread_heap(alloc)
 //                      the heap of the calling thread after its claim, with
 //                      the allocation capability
@@ -26,44 +23,7 @@
 //   ClaimedHeap        the proof that a heap is claimed, not the sentinel:
 //                      each chunk path and each window door takes it
 //
-// Bins
-//   A bin is a stack of the addresses of free blocks of one class: three
-//   addresses of the bin stacks of the heap.  The stack of a bin is the run
-//   [full_begin, empty_end), and its blocks are the run [head, empty_end).
-//   An allocation takes the block at head and moves head up.  A release
-//   moves head down and writes the block there.  So the bin is empty when
-//   head is empty_end, and full when head is full_begin.  The bin keeps
-//   full_begin + 1 (full_limit) and its mark in bit 0 of head (the erased
-//   mark below), so the bin is empty when head is at or past empty_end, and
-//   full when head is at or below full_limit, with and without the mark.  A
-//   bin holds bin_capacity(c) addresses (foundation/alloc/Layout.h): 128 for
-//   each class to 128 bytes, then the slots of 16 KiB, and at least two.  The
-//   stacks of the classes 1 to 64 hold 1,720 addresses, 13,760 bytes.  The
-//   words of a stack are AddressWords: no path reads through one.
-//
-// Erased mark
-//   release() takes a raw word that no type proves: the erased release of a
-//   door of a raw pointer, and of the tests of the engine.  The typed door of
-//   foundation/heap/HeapScope.h gives back only a LocalBlock through the
-//   local release: a block of the bin of its class from the heap of its
-//   scope, at the first byte of its slot, released one time.  So each bin
-//   holds a mark, true while the bin can hold a word of the erased release:
-//   bit 0 of head, which no address of a word has.  The erased release sets
-//   it with an or in the store of head that each release makes, so the mark
-//   costs no store.  The price is one and on each path that reads or writes
-//   a word through head.  A full bin of the erased release sets the mark in
-//   the flush, after its test of the sentinel, so no thread writes a byte of
-//   the sentinel.  A store of a mark byte on each erased release costs more:
-//   the warm release went from 1.75 to 2.45 cycles.  The flush of a bin
-//   with no mark skips the two checks of each block, the first byte of a
-//   slot and the second release, and it keeps the checks of the window, the
-//   chunk and the class of each slab.  A flush keeps the newer half of the
-//   bin, which can still hold a word of the erased release, so it keeps the
-//   mark.  The refill runs on an empty bin, so it clears the mark, and so
-//   does flush_bins.  A bad word of the erased release that an allocation
-//   takes out of the bin before a flush escapes each check, as without the
-//   mark, and so does its later release through the typed door.
-//
+// Bin stacks
 //   The bin stacks sit in the slot of the heap in the heap table, after the
 //   HeapState (the decision of 2026-11-20): the tail of the record of the
 //   slot, whose first byte RecordView::tail_of of foundation/alloc/Records.h
@@ -72,32 +32,7 @@
 //   the stacks stay the zero pages of the kernel until the first refill or
 //   release of their class.
 //
-// Raw doors
-//   allocate, release and release_any take and give raw words.  They are
-//   private: only the door of a HeapScope (LocalBlockDoor), the door of the
-//   ambient blocks (foundation/alloc/AmbientBlock.h), the testing door of
-//   foundation/heap/RawHeap.h and the cold bodies of the engine reach them.
-//   The scope gives each word as a LocalBlock and takes back only a LocalBlock
-//   of its brand.  The ambient door takes back only the block of an owner of
-//   the base.  So in code that ships, a bin holds only the words of a refill,
-//   of LocalBlocks and of the owners, and no block has the address 0.
-//   The release of a LocalBlock keeps its test of a block that a move
-//   emptied, because the rule must-consume counts such a use and the
-//   compiler takes it.  The tests of the engine put bad raw words into a bin
-//   through the testing door, which takes the Test context.
-//
-// Fast paths
-//   Each fast path is inline, with one compare for each branch, because
-//   -fharden-compares doubles a compound condition (design 6, PF2):
-//     allocate  load head, compare it with empty_end, branch to the cold
-//               refill, add 8, store head, clear the mark of head, load the
-//               block
-//     release   load head, compare it with full_limit, branch to the cold
-//               flush, subtract 8, clear the mark, store the block there,
-//               store head.  The erased release sets the mark in that head
-//   No fast path takes an atomic, a lock or a system call.  The class of a
-//   typed door is a constant, so the offset of its bin folds into each load.
-//
+// Refill and flush
 //   The refill of an empty bin takes half a bin: from the partial slab of
 //   the class with the lowest address, by a scan of its summary word and its
 //   bitmap words with tzcnt and blsr, then from the next one, then from a
@@ -232,32 +167,20 @@
 //   The slow paths record the active classes in active_classes_, and the
 //   fast paths record nothing, so they do not change.
 //
-// Cell
-//   tls_heap_ is a thread_local with the initial-exec model and constinit, so
-//   a read is the load of its offset and one load through the thread pointer,
-//   with no call of an init function of the TLS.  Its start value is the
-//   address of the sentinel.  CRUCIBLE_PROCESS_WIDE makes the cell and the
-//   sentinel one object for the process, so each shared library that holds
-//   this header reads the same cell and the same sentinel on a thread.
-//   test/test_process_wide_across_libraries.cpp holds the start value in two
-//   libraries.  The cell adds 8 bytes to the static TLS of each library.
-//
-// Sentinel
-//   The sentinel starts as the value-initialized state, which is no zero
-//   image: the units of the small chunk read full and the inbox names its
-//   stub.  It has no chunk map, the owner entry none, which no chunk holds,
-//   and three zero words in each bin, so each bin is empty and full at once.
-//   The first allocation and the first release of a thread thus take a cold
-//   path, with no test of null on a fast path,
-//   and the cold path claims a heap and runs the call again on it.  The init
-//   of the root writes the chunk map of the host window into the sentinel
-//   before it gives out the first block, because the free of a block reads
-//   the map through the heap of the thread, and the first call of a thread
-//   can be a free.
+// Sentinel heap
+//   The cell of a thread before its claim names the sentinel front of
+//   foundation/alloc/HeapFront.h, which has no state behind it.  So
+//   current_heap() gives such a thread the sentinel heap: one HeapState in the
+//   value-initialized form, which is no zero image, because the units of the
+//   small chunk read full and the inbox names its stub.  Its front has the entry
+//   none and empty bins, so each door of it takes the cold path of the sentinel
+//   front.  The init of the root writes the chunk map of the host window into
+//   the sentinel heap before it gives out the first block, so a thread with no
+//   heap can read the owner of a block through current_heap().
 //
 //   One thread writes a HeapState: its owner thread, after the claim.  The
-//   init of the root writes the map of the sentinel one time, before a thread
-//   can read it.
+//   init of the root writes the map of the sentinel heap one time, before a
+//   thread can read it.
 //
 // Life of a heap
 //   A thread claims a heap at its first allocation or free, or at its start
@@ -273,25 +196,30 @@
 //   open, because the scope can still hand out blocks of the heap.  Else it
 //   posts the open envelopes, gives each block of each bin back, drains the
 //   inbox, gives its empty chunks to the chunk source (the empty chunks),
-//   frees holder_ with release order, writes the sentinel into the cell, and
-//   puts the heap on the orphan stack of its node.  The orphan keeps each
+//   frees holder_ with release order, writes the sentinel front into the cell,
+//   and puts the heap on the orphan stack of its node.  The orphan keeps each
 //   chunk with a live block, its slabs, its spare envelopes and its inbox.  A
 //   remote free into it waits in the inbox for the next claim, which drains
 //   it.  So the heap table holds at most one heap for each live thread, and
 //   65,534 live threads, not 65,534 threads in the life of the process.
 //
+//   An object of the thread can end after the detach, such as a thread_local
+//   object that is older than the claim.  A take or a release of its destructor
+//   finds the sentinel front in the cell, so it claims a heap one more time.
+//   That claim registers the exit hook again, and the hook detaches the heap.
+//
 // This header is in the layer F0_primitives of utils/rule-table.txt, and it
-// includes nothing above foundation/alloc/SlabHeap.h, so the allocation door
-// of foundation/core/Heap.h can read the cell and the fast paths.  The door
-// layer foundation/alloc/Root.h holds the root, and
-// src/foundation/alloc/Root.cpp holds the claim and the four doors of the
-// window.  src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp
-// hold the cold bodies.
+// includes nothing above foundation/alloc/SlabHeap.h.  The door layer
+// foundation/alloc/Root.h holds the root, and src/foundation/alloc/Root.cpp
+// holds the claim and the four doors of the window.
+// src/foundation/alloc/Refill.cpp and src/foundation/alloc/Flush.cpp hold the
+// cold bodies.
 
 #include <foundation/Platform.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/Envelope.h>
+#include <foundation/alloc/HeapFront.h>
 #include <foundation/alloc/Layout.h>
 #include <foundation/alloc/Metadata.h>
 #include <foundation/alloc/Records.h>
@@ -302,17 +230,13 @@
 #include <foundation/core/BitSet.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/LendCount.h>
-#include <foundation/core/MarkedAddress.h>
 #include <foundation/core/NonZeroCount.h>
 #include <foundation/core/Quantity.h>
-#include <foundation/core/Stamp.h>
 
 #include <cstddef>
 #include <cstdint>
 
 namespace foundation::alloc {
-
-class HeapState;
 
 namespace detail {
 
@@ -339,10 +263,6 @@ struct HeapSlotTag final {
     static constexpr std::uint64_t stride = kHeapSlotBytes;
     using voucher = detail::HeapSlotVoucher;
 };
-
-// The clock of the ticks of a heap: the count of its slow paths (the ticks).
-struct HeapTickTag final {};
-using HeapTick = ::foundation::core::Stamp<HeapTickTag, std::uint64_t>;
 
 // The last class whose envelopes wait for a refill, the class of 1 KiB (the
 // waiting envelopes).
@@ -459,26 +379,6 @@ namespace detail {
 // defines it.
 struct HeapStateDoor;
 
-// The door of a HeapScope to the fast paths of a HeapState (the raw doors):
-// the allocation of a LocalBlock and its local release (the erased mark).
-// The typed door of foundation/heap/HeapScope.h defines it.
-class LocalBlockDoor;
-
-// The door of the ambient blocks to the allocation and to the ambient free of
-// a HeapState (the raw doors).  foundation/alloc/AmbientBlock.h defines it.
-class AmbientBlockDoor;
-
-// The testing door of the raw doors of a HeapState (the raw doors):
-// foundation/heap/RawHeap.h defines it, for the Test context.
-class RawHeapDoor;
-
-// The kind of a release that reaches the flush of a full bin (the erased
-// mark): a local release sets no mark, and an erased release sets it.
-enum class ReleaseKind : std::uint8_t {
-    local,
-    erased,
-};
-
 // The checks of a give-back of a run (the erased mark): each_slab checks the
 // window, the chunk and the class of each slab, and each_block also checks
 // the first byte of a slot and the second release of each block.
@@ -490,21 +390,6 @@ enum class BlockChecks : std::uint8_t {
 // The give-back of a run of the flush, with one instance for each value of
 // BlockChecks: src/foundation/alloc/Flush.cpp defines it.
 struct GiveBackDoor;
-
-// The mark of the head of a bin (the erased mark): erased while the bin can
-// hold a word of the erased release.
-enum class BinMark : std::uint8_t {
-    none,
-    erased,
-};
-
-// The domain of the head of a bin.
-struct BinHeadTag final {};
-
-// The head of a bin: the address of its next word, with the erased mark in
-// bit 0.  The words of a stack are 8 bytes, so no address of a word has the
-// bit.
-using BinHead = ::foundation::core::MarkedAddress<BinHeadTag, BinMark>;
 
 // The cold bodies of the remote free (the remote free):
 // src/foundation/alloc/Remote.cpp defines it.
@@ -537,14 +422,6 @@ struct RemoteDoor;
 // src/foundation/alloc/Refill.cpp defines it.  A refusal has the type
 // TakeRefusal of the door layer, so this header declares none of them.
 struct RefillDoor;
-
-// What an allocation does when the allocator refuses the block (the fast
-// paths): end the process with the text of the refusal, or give the address
-// 0, which no block has.
-enum class RefusedBlock : std::uint8_t {
-    ends_process,
-    gives_null,
-};
 
 // The first word of the stack of each class in the bin stacks, and the count
 // of the words of each stack before it, at the index of the class.  Index 0
@@ -676,34 +553,35 @@ private:
     HeapTick ticks_{};
 };
 
-// The state of one heap (the cell).  The map word is at offset 0 and the own
-// entry at offset 8, the shape of the free test of the design probe.  A state
-// lives at its place, so it does not copy or move.  Only the thread that
-// holds it writes it, apart from the HeapInbox, which other threads reach
-// through the root (the life of a heap).  The class states no thread_bound:
-// the sentinel is one HeapState of static storage that each thread reads.
+// The state of one heap, behind its front (foundation/alloc/HeapFront.h).  The
+// front is the first member, so it lies at offset 0 of the slot of the heap, and
+// the cell of the thread names it.  A state lives at its place, so it does not
+// copy or move.  Only the thread that holds it writes it, apart from the
+// HeapInbox, which other threads reach through the root (the life of a heap).
+// The class states no thread_bound: the sentinel heap is one HeapState of static
+// storage that each thread reads.
 class alignas(64) HeapState final {
 public:
     constexpr HeapState() noexcept = default;
     HeapState(HeapState const&) = delete("a heap state lives at its place: the cell of a thread names it");
     HeapState& operator=(HeapState const&) = delete("a heap state lives at its place");
 
-    // The biased chunk map of the window of the heap: a copy of the map of
-    // the window record, so a free reads no root.
-    [[nodiscard]] constexpr BiasedChunkMap chunk_map() const noexcept { return chunk_map_; }
+    // The state behind the front of a claimed heap.  Such a front is the first
+    // member of its HeapState, and the class has a standard layout, so the two
+    // have one address and the word of the one names the other.  The sentinel
+    // front has no state behind it, so each caller tests it first: by its
+    // address, by its entry none, or by its window of zero bytes.  Complexity:
+    // O(1), no instruction.
+    [[nodiscard, gnu::always_inline]] static HeapState& behind(HeapFront& front) noexcept {
+        return *__builtin_bit_cast(HeapState*, &front);
+    }
 
-    // The owner entry of the chunks of this heap, or none for the sentinel.
-    [[nodiscard]] constexpr ChunkOwner self() const noexcept { return self_; }
-
-    // The slow paths of the heap since its first claim (the ticks).  Only the
-    // owner thread reads it.  Complexity: one load.
-    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return ticks_; }
-
-    // The blocks in the bin of the class (the bins).  Only the owner thread
-    // reads it.  Complexity: two loads and one subtraction.
+    // The facts of the front (foundation/alloc/HeapFront.h).
+    [[nodiscard]] constexpr BiasedChunkMap chunk_map() const noexcept { return front_.chunk_map(); }
+    [[nodiscard]] constexpr ChunkOwner self() const noexcept { return front_.self(); }
+    [[nodiscard]] constexpr HeapTick ticks() const noexcept { return front_.ticks(); }
     [[nodiscard]] ::foundation::core::ElementCount bin_blocks(SizeClass size_class) const noexcept {
-        Bin const& bin = bins_[size_class.row().raw()];
-        return ::foundation::core::ElementCount{(bin.empty_end - bin.head.address()) / sizeof(AddressWord)};
+        return front_.bin_blocks(size_class);
     }
 
     // Posts each open envelope of the outbox to the inbox of its owner, so
@@ -733,6 +611,8 @@ public:
     [[nodiscard]] constexpr bool has_open_scope() const noexcept { return scope_lends_.is_lent(); }
 
 private:
+    // The cold bodies of the front call the bodies of its state.
+    friend class HeapFront;
     friend struct detail::HeapOrphanLink;
     friend struct detail::HeapStateDoor;
     friend class detail::LocalBlockDoor;
@@ -742,60 +622,10 @@ private:
     friend struct detail::RefillDoor;
     friend struct detail::RemoteDoor;
 
-    // The raw doors (the raw doors): the allocation of a raw word, its erased
-    // release, and the ambient free.  Only the door of a HeapScope
-    // (LocalBlockDoor), the door of the ambient blocks (AmbientBlockDoor) and
-    // the testing door of foundation/heap/RawHeap.h reach them, and the cold
-    // bodies of the engine.  So in code that ships, a bin holds only the words
-    // of a refill, of the LocalBlocks of a scope and of the owners of the
-    // base, and no block has the address 0.
-
-    // One block of a class with a slab, from the bin of the class (the fast
-    // paths).  Complexity: O(1), seven instructions with a constant class.  An
-    // empty bin takes the cold refill.  The type of the class proves its row,
-    // so the subscript needs no check.  Refused names what a refusal of the
-    // refill does.  It chooses the refill that the cold branch calls, and it
-    // changes no other instruction.
-    template <detail::RefusedBlock Refused = detail::RefusedBlock::ends_process>
-    [[nodiscard, gnu::always_inline]] AddressWord allocate(SizeClass size_class) noexcept {
-        Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const head = bin.head;
-        if (head.word() >= bin.empty_end) [[unlikely]] {
-            if constexpr (Refused == detail::RefusedBlock::ends_process) {
-                return refill_(size_class);
-            } else {
-                return try_refill_(size_class);
-            }
-        }
-        bin.head = head.advanced(sizeof(AddressWord));
-        return *__builtin_bit_cast(AddressWord*, head.address());
-    }
-
-    // A raw word of the class back into the bin of the class (the fast paths,
-    // the erased release).  The word came from allocate of this heap with the
-    // same class, and only a flush checks that.  The release sets the erased
-    // mark of the bin in the store of head, so the flush checks each block of
-    // the bin (the erased mark).  The release drops the tag byte of the word
-    // first (the tag byte of foundation/alloc/ChunkMap.h), so each bin holds
-    // words with no tag, and the window test of a flush reads the address
-    // alone.  Complexity: O(1), eight instructions with a constant class, and
-    // one more on aarch64 for the tag.  A full bin takes the flush, which sets
-    // the mark after its sentinel test.
-    [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {
-        AddressWord const word = strip_tag(block);
-        Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const head = bin.head;
-        if (head.word() <= bin.full_limit) [[unlikely]] {
-            flush_(size_class, word, detail::ReleaseKind::erased);
-            return;
-        }
-        detail::BinHead const next = head.retreated(sizeof(AddressWord));
-        *__builtin_bit_cast(AddressWord*, next.address()) = word;
-        bin.head = next.with_mark(detail::BinMark::erased);
-    }
-
-    // A raw word of the class back to the heap of its chunk (the ambient
-    // free).  A block of this heap goes to the bin through release.  A block
+    // The ambient free, a raw door (the raw doors of
+    // foundation/alloc/HeapFront.h): a raw word of the class back to the heap of
+    // its chunk, from the thread of the front.  A block of the heap of the front
+    // goes to its bin through release.  A block
     // of another heap goes into the open envelope of (owner, class) in the
     // outbox, and never touches the block.  A slot of another key and a full
     // envelope take the cold post, which sends the open envelope to the inbox
@@ -806,27 +636,30 @@ private:
     // no foreign address reaches a bin, where the next allocation of its
     // class would give it to a new owner.  The free drops the tag byte of the
     // word first, as release does, so the window test, the bins and the
-    // envelopes read the address alone.  Complexity: O(1); the window test,
-    // the owner test, then the release or the store of one word.
-    [[gnu::always_inline]] void release_any(SizeClass size_class, AddressWord block) noexcept {
+    // envelopes read the address alone.  The sentinel front has a window of zero
+    // bytes, so a front that passes the window test has a state behind it.
+    // Complexity: O(1); the window test, the owner test, then the release or the
+    // store of one word.
+    [[gnu::always_inline]] static void release_any(HeapFront& front, SizeClass size_class, AddressWord block) noexcept {
         AddressWord const word = strip_tag(block);
-        if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(window_base_) >= window_bytes_) [[unlikely]] {
-            post_and_open_(size_class, word);
+        if (static_cast<std::uint64_t>(word) - static_cast<std::uint64_t>(front.window_base_) >= front.window_bytes_)
+            [[unlikely]] {
+            front.post_and_open_(size_class, word);
             return;
         }
-        ChunkOwner const owner = chunk_map_.owner_of(word);
-        if (owner == self_) [[likely]] {
-            release(size_class, word);
+        ChunkOwner const owner = front.chunk_map_.owner_of(word);
+        if (owner == front.self_) [[likely]] {
+            front.release(size_class, word);
             return;
         }
-        OutboxSlot& slot = outbox_[outbox_slot_of(owner, size_class)];
+        OutboxSlot& slot = behind(front).outbox_[outbox_slot_of(owner, size_class)];
         if (slot.key != envelope_key_of(owner, size_class)) [[unlikely]] {
-            post_and_open_(size_class, word);
+            front.post_and_open_(size_class, word);
             return;
         }
         std::uint64_t const cursor = slot.cursor;
         if (cursor == slot.end) [[unlikely]] {
-            post_and_open_(size_class, word);
+            front.post_and_open_(size_class, word);
             return;
         }
         *__builtin_bit_cast(AddressWord*, cursor) = word;
@@ -834,21 +667,31 @@ private:
     }
 
 public:
-    // True when the own entry is at offset 8, after the map word, the bins
-    // start at the second line and the outbox starts a line: the places of
-    // the design probe.  NamedBytes of foundation/reflect/NamedBytes.h in the
-    // check file of this header names each byte of the state.
+    // True when the front starts the state, and the partial slab heaps after it
+    // fill the bytes to a cache line, where the outbox starts.  The check file of
+    // foundation/alloc/HeapFront.h holds the shape of the front.  NamedBytes of
+    // foundation/reflect/NamedBytes.h in the check file of this header names each
+    // byte of the state.
     [[nodiscard]] static consteval bool has_probe_shape() noexcept {
-        return offsetof(HeapState, self_) == 8 && offsetof(HeapState, bins_) == 64 && sizeof(Bin) == 24
-            && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
+        return offsetof(HeapState, front_) == 0 && offsetof(HeapState, outbox_) % 64 == 0 && sizeof(OutboxSlot) == 32;
+    }
+
+    // True when a pointer to the front of a state and a pointer to the state turn
+    // into each other by a cast, which is the fact that behind() reads.  The
+    // language gives it to the first member of a class with a standard layout, and
+    // an offset of zero alone does not.
+    [[nodiscard]] static consteval bool front_names_its_state() noexcept {
+        return __builtin_is_pointer_interconvertible_with_class(&HeapState::front_);
     }
 
 private:
-    // The cold post of the ambient free (Remote.cpp): claims a heap for the
-    // sentinel, else posts the open envelope of the slot of (owner, class),
-    // opens an envelope of the key and writes the block into it.  An envelope
-    // of a class with one word (envelope_words_of) posts at once.
-    [[gnu::cold, gnu::noinline]] void post_and_open_(SizeClass size_class, AddressWord block) noexcept;
+    // The post of a block of another heap into this claimed heap (Remote.cpp):
+    // the body of post_and_open_ of the front after its test of the sentinel.
+    void post_block_(SizeClass size_class, AddressWord block) noexcept;
+
+    // The flush of the full bin of the class of this claimed heap (Flush.cpp):
+    // the body of flush_ of the front after its test of the sentinel.
+    void flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
 
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
     // (the ticks).  Each slow path of a claimed heap calls it first.
@@ -857,8 +700,8 @@ private:
     // in the period of the tick.  A post names no class.
     void count_slow_path_(::foundation::core::Option<SizeClass> active) noexcept {
         note_active_(active);
-        ticks_ = ticks_.advanced(std::uint64_t{1});
-        if (ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
+        front_.ticks_ = front_.ticks_.advanced(std::uint64_t{1});
+        if (front_.ticks_.word() % kHeapTickPeriod == 0) [[unlikely]] {
             tick_(active);
         }
     }
@@ -970,52 +813,6 @@ private:
     // heap.  Complexity: O(n) for n words of the inbox.
     void reset_inbox_after_fork_() noexcept;
 
-    // One bin (the bins): three addresses of the bin stacks.  head is a
-    // BinHead: the address of the next word, with the erased mark in its bit
-    // 0, which no address of a word holds.  full_limit is full_begin plus the
-    // mark mask of a BinHead, so the test of a full bin holds with and
-    // without the mark.  The three words of a new bin are zero, so it is
-    // empty and full at once, and it has no mark.
-    struct Bin final {
-        detail::BinHead head{};
-        std::uint64_t empty_end = 0;
-        std::uint64_t full_limit = 0;
-    };
-
-    // A block of a LocalBlock back into the bin of its class (the fast paths,
-    // the local release).  The type of the block proves each check of a
-    // flush that the erased mark names, so the release keeps the mark as it
-    // is.  Only LocalBlockDoor calls it.  Complexity: O(1), seven
-    // instructions with a constant class.
-    [[gnu::always_inline]] void release_local_(SizeClass size_class, AddressWord block) noexcept {
-        Bin& bin = bins_[size_class.row().raw()];
-        detail::BinHead const head = bin.head;
-        if (head.word() <= bin.full_limit) [[unlikely]] {
-            flush_(size_class, block, detail::ReleaseKind::local);
-            return;
-        }
-        detail::BinHead const next = head.retreated(sizeof(AddressWord));
-        *__builtin_bit_cast(AddressWord*, next.address()) = block;
-        bin.head = next;
-    }
-
-    // The cold body of an empty bin: claims a heap for the sentinel, or
-    // takes half a bin from the slabs of the class (Refill.cpp).  The bin is
-    // empty, so the refill clears its mark.  A refusal of the root, of the
-    // heap table or of a chunk ends the process in refill_, and gives the
-    // address 0 in try_refill_.
-    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord refill_(SizeClass size_class) noexcept;
-    [[nodiscard, gnu::cold, gnu::noinline]] AddressWord try_refill_(SizeClass size_class) noexcept;
-
-    // The body of a full bin: claims a heap for the sentinel, or gives back
-    // the older half of the bin and pushes the block (Flush.cpp).  The mark
-    // of the bin chooses the checks of the give-back, and an erased release
-    // sets the mark after it.  A stream of releases runs it once for each
-    // half bin, so it is speed code with no cold mark: a cold body is code for
-    // size, and its copy of the newer half takes two branches for each word.
-    // The fast path calls it on an unlikely branch.
-    [[gnu::noinline]] void flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
-
     // Takes up to wanted free slots of the partial slab of the class,
     // lowest first, into the words from first, and gives the count.  The
     // type of wanted proves at least one, so each turn of its loops takes one
@@ -1028,8 +825,8 @@ private:
     // owner entry, which the sentinel does not pass.  Each caller tests the
     // sentinel first, so the check never fails in correct code.
     [[nodiscard]] ClaimedHeap claimed_() const noexcept {
-        CRUCIBLE_FATAL_INVARIANT(self_ != ChunkOwner::none);
-        return ClaimedHeap{self_};
+        CRUCIBLE_FATAL_INVARIANT(self() != ChunkOwner::none);
+        return ClaimedHeap{self()};
     }
 
     // Gives the count blocks of the class from first back to their slabs or
@@ -1042,13 +839,13 @@ private:
 
     // The checks of a give-back of the bin: each_block while it has the
     // erased mark.
-    [[nodiscard]] static detail::BlockChecks checks_of_(Bin const& bin) noexcept {
+    [[nodiscard]] static detail::BlockChecks checks_of_(HeapFront::Bin const& bin) noexcept {
         return bin.head.mark() == detail::BinMark::erased ? detail::BlockChecks::each_block
                                                           : detail::BlockChecks::each_slab;
     }
 
     // Half of the words of the bin: the words of a refill.
-    [[nodiscard]] static std::size_t half_of_(Bin const& bin) noexcept {
+    [[nodiscard]] static std::size_t half_of_(HeapFront::Bin const& bin) noexcept {
         return (bin.empty_end - (bin.full_limit - detail::BinHead::mark_mask)) / sizeof(AddressWord) / 2;
     }
 
@@ -1073,29 +870,12 @@ private:
     void give_back_large_(SizeClass size_class, AddressWord const* first,
                           ::foundation::core::ElementCount count) noexcept;
 
-    BiasedChunkMap chunk_map_{};
-    ChunkOwner self_{ChunkOwner::none};
-    std::uint16_t self_padding_{0};
-    // The units of the chunk of small slabs that a slab took.  A new heap
-    // has no such chunk, so its count is full.
-    std::uint32_t small_units_{kUnitsPerChunk};
-    ChunkIndex small_chunk_{0};
-    std::uint32_t chunks_taken_{0};
-    // A copy of the base and of the bytes of the window, and the views of
-    // its slab records and of its chunk records, so a flush reads no root.
-    AddressWord window_base_{};
-    std::uint64_t window_bytes_{0};
-    SlabView slab_records_{};
-    ChunkView chunk_records_{};
-    // The classes with a refill or a flush of their bin in the period of the
-    // tick: the bit of class c is c - 1 (the ticks).
-    ActiveClasses active_classes_{};
-    // The bin of each class, at the index of the class.  Index 0 names no
-    // class.
-    Bin bins_[kSizeClassCount + 1]{};
+    // The words of the fast paths.  The first member, so a front and its state
+    // have one address (behind).
+    HeapFront front_{};
     // The partial slabs of each class with a slab, at the index of the class
     // (the slab heap of foundation/alloc/SlabHeap.h).  The row fills the
-    // bytes from the end of the bins to the outbox, so the outbox starts at
+    // bytes from the end of the front to the outbox, so the outbox starts at
     // offset 2048.  The other slab heaps lie after the hot fields.
     SlabHeapRow<kLastMediumClass + 1> partial_ = slab_heap_row<kFirstPartialHeap, kLastMediumClass + 1>();
     // The open envelopes of the remote frees of this heap, at the slot of
@@ -1104,20 +884,21 @@ private:
     // The envelopes that other heaps post to this heap.  Only the owner
     // takes, and any thread pushes.
     HeapInbox inbox_{};
+    // The views of the slab records and of the chunk records of the window, so a
+    // refill and a flush read no root.  They start the cache line of the fields
+    // that each slow path reads.
+    SlabView slab_records_{};
+    ChunkView chunk_records_{};
+    // The classes with a refill or a flush of their bin in the period of the
+    // tick: the bit of class c is c - 1 (the ticks).
+    ActiveClasses active_classes_{};
     // The head of the spare list of this heap: the link to the first spare
     // envelope, or none, and a tag (the envelope table of
     // foundation/alloc/Envelope.h).  Each spare links the next one.
     SpareHead spare_head_{};
-    // The refills that an envelope of the inbox served with no bitmap work
-    // (the census).
-    std::uint64_t envelope_refills_ = 0;
     // The envelopes in the spare list.
     SpareEnvelopes spare_count_{std::uint32_t{0}};
     std::uint32_t spare_count_padding_ = 0;
-    // The slots of the outbox that hold an open envelope, so a flush of an
-    // outbox with none open is one load (foundation/alloc/Outbox.h).
-    std::uint32_t open_envelopes_ = 0;
-    std::uint32_t open_envelopes_padding_ = 0;
     // The thread that holds the heap, or no thread for the sentinel and for
     // an orphan (the life of a heap).  Only the holder stores, and it stores
     // only its own identity.
@@ -1131,8 +912,6 @@ private:
     // The open HeapScopes of the heap (lend_to_scope).
     ::foundation::core::LendCount<std::uint32_t> scope_lends_{};
     std::uint32_t life_padding_ = 0;
-    // The slow paths of the heap since its claim (the ticks).
-    HeapTick ticks_{};
     // The empty slabs of each slab kind (the slab heap of
     // foundation/alloc/SlabHeap.h).
     SlabHeap empty_small_{kEmptySmallHeap};
@@ -1161,17 +940,23 @@ struct HeapOrphanLink final {
 
 }  // namespace detail
 
-// The heap of each thread before its claim (the sentinel).
+// The state of each thread before its claim (the sentinel heap).
 CRUCIBLE_PROCESS_WIDE inline constinit HeapState sentinel_heap_{};
 
-// The cell of each thread (the cell).
-CRUCIBLE_PROCESS_WIDE CRUCIBLE_THREAD_CELL inline constinit thread_local HeapState* tls_heap_ = &sentinel_heap_;
+// The heap of the calling thread: the sentinel heap before its claim and after
+// the end of its heap.  Complexity: O(1), one read of the cell and one compare.
+// A door that only takes or releases a block reads current_front() of
+// foundation/alloc/HeapFront.h, with no compare.
+[[nodiscard, gnu::always_inline]] inline HeapState& current_heap() noexcept {
+    HeapFront& front = current_front();
+    if (&front == &sentinel_front_) [[unlikely]] {
+        return sentinel_heap_;
+    }
+    return HeapState::behind(front);
+}
 
-// The heap of the calling thread: the sentinel before its claim.
-// Complexity: O(1), one read of the cell.
-[[nodiscard, gnu::always_inline]] inline HeapState& current_heap() noexcept { return *tls_heap_; }
-
-[[nodiscard]] inline bool is_sentinel(HeapState const& heap) noexcept { return &heap == &sentinel_heap_; }
+// True for the sentinel heap, and for each HeapState that no claim started.
+[[nodiscard]] inline bool is_sentinel(HeapState const& heap) noexcept { return heap.self() == ChunkOwner::none; }
 
 namespace detail {
 
@@ -1224,11 +1009,11 @@ claim_thread_heap(::foundation::core::Alloc const& capability) noexcept {
 // Complexity: O(1).
 [[nodiscard, gnu::always_inline]] inline HeapState& thread_heap(::foundation::core::Alloc const& capability) noexcept {
     static_cast<void>(capability);
-    HeapState& heap = current_heap();
-    if (is_sentinel(heap)) [[unlikely]] {
+    HeapFront& front = current_front();
+    if (&front == &sentinel_front_) [[unlikely]] {
         return detail::claim_calling_heap_();
     }
-    return heap;
+    return HeapState::behind(front);
 }
 
 }  // namespace foundation::alloc

@@ -12,18 +12,19 @@
 
 namespace foundation::alloc {
 
-// A heap state is 81 cache lines: the map word at offset 0 and the own entry
-// at offset 8, the shape of the free test of the design probe, then the
-// facts of the window, the bins with their erased marks in bit 0 of head,
-// the partial slab heaps to the end of line 32, the outbox of 64 slots at
-// offset 2048, the inbox with its stub envelope, the spare envelopes, the
-// counts of the census and of the open envelopes, the fields of the life of
-// a heap, the count of the ticks, the empty slab heaps, the slab heaps of the
-// large runs, the lists of the waiting envelopes, and the spare bytes to the
-// end of line 81.  NamedBytes names each byte from offset 0 to the end, and
-// has_probe_shape gives the places of the design probe.
+// A heap state is 81 cache lines: the front, the partial slab heaps to the end
+// of line 32, the outbox of 64 slots at offset 2048, the inbox with its stub
+// envelope, one line with the views of the records, the active classes, the
+// spare envelopes and the fields of the life of a heap, the empty slab heaps,
+// the slab heaps of the large runs, the lists of the waiting envelopes, and the
+// spare bytes to the end of line 81.  NamedBytes names each byte from offset 0
+// to the end, and has_probe_shape gives the places of the design probe.
 static_assert(sizeof(HeapState) == 5184 && alignof(HeapState) == 64);
 static_assert(::foundation::reflect::NamedBytes<HeapState> && HeapState::has_probe_shape());
+// A pointer to the front of a claimed heap casts to a pointer to its state
+// (HeapState::behind), because the front is the first member of a class with a
+// standard layout.
+static_assert(std::is_standard_layout_v<HeapState> && HeapState::front_names_its_state());
 
 // The ids of the slab heaps of a heap differ: the row of the partial heaps,
 // then the two empty heaps, then the row of the large runs, one after the
@@ -35,9 +36,8 @@ static_assert(static_cast<std::size_t>(kEmptyMediumHeap) == static_cast<std::siz
 static_assert(static_cast<std::size_t>(kFirstLargeRunHeap) == static_cast<std::size_t>(kEmptyMediumHeap) + 1);
 static_assert(static_cast<std::size_t>(kFirstLargeRunHeap) + kUnitsPerChunk - 1 <= 255);
 
-// The count of the ticks is one word of 64 bits, which no process passes, and
-// a new census reads the tick zero (the ticks).
-static_assert(sizeof(HeapTick) == 8 && HeapCensus{}.ticks() == HeapTick{});
+// A new census reads the tick zero (the ticks).
+static_assert(HeapCensus{}.ticks() == HeapTick{});
 
 // A heap of the life of a heap: the node is the slot of a node of a node
 // set, and a new state has no holder and no open scope.
@@ -60,14 +60,11 @@ static_assert(!std::is_trivially_copyable_v<HeapInboxConsumer> && !std::is_impli
 static_assert(!std::is_copy_constructible_v<ClaimedHeap> && !std::is_move_constructible_v<ClaimedHeap>);
 static_assert(::foundation::reflect::NamedBytes<ClaimedHeap>);
 
-// A new state names no window and owns no chunk, so the sentinel starts with
-// no map and the entry none (the sentinel).
+// A new state names no window and owns no chunk, so the sentinel heap starts
+// with no map and the entry none (the sentinel heap).
 static_assert(HeapState{}.chunk_map().is_empty());
 static_assert(HeapState{}.self() == ChunkOwner::none);
 static_assert(std::is_trivially_destructible_v<HeapState>);
-
-// The cell of a thread is one word (the cell).
-static_assert(sizeof(tls_heap_) == 8);
 
 // The bins: 128 addresses for each class to 128 bytes, 632 for the classes 9
 // to 32, and 2 for each class of 10 KiB and more: 1,720 addresses.

@@ -1065,14 +1065,14 @@ PROBES: tuple[Probe, ...] = (
         "the allocation of a constant class from the bin of a heap is the raw pop of a stack of words: the load of "
         "head, one compare with empty_end and its branch to the cold refill, the load of the block and the store of "
         "head.  The cold path is a call of the refill of the heap in place of the call of the raw form",
-        calls=("foundation::alloc::HeapState::refill_",),
+        calls=("foundation::alloc::HeapFront::refill_",),
     ),
     Probe(
         "heap_release",
         "the release of a constant class into the bin of a heap is the raw push of a stack of words: the load of "
         "head, one compare with full_begin and its branch to the cold flush, the store of the block and of head.  "
         "The cold path is a call of the flush of the heap in place of the call of the raw form",
-        calls=("foundation::alloc::HeapState::flush_",),
+        calls=("foundation::alloc::HeapFront::flush_",),
     ),
     Probe(
         "heap_scope_pairs",

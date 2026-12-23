@@ -40,27 +40,33 @@
 namespace foundation::alloc::detail {
 
 struct HeapStateDoor {
-    static void set_chunk_map(HeapState& heap, BiasedChunkMap chunk_map) noexcept { heap.chunk_map_ = chunk_map; }
+    static void set_chunk_map(HeapState& heap, BiasedChunkMap chunk_map) noexcept {
+        heap.front_.chunk_map_ = chunk_map;
+    }
+
+    // The front of a heap, which the cell of its thread names.
+    [[nodiscard]] static HeapFront& front_of(HeapState& heap) noexcept { return heap.front_; }
 
     // Writes the state of a heap that the heap table built in its slot, with
     // the facts of its window and the three addresses of each bin into the
-    // bin stacks in the tail of the slot (the bins of
+    // bin stacks in the tail of the slot (the bin stacks of
     // foundation/alloc/HeapState.h).  It writes the HeapState, and no word of
     // the stacks.
     static void start(RecordView<HeapState, HeapSlotTag> slots, Built<HeapState, HeapSlotTag> slot, HeapId id,
                       ChunkSource const& source, HeapNode node) noexcept {
         auto const heap = slots.at(slot);
         WindowRecord const record = source.record();
-        heap->chunk_map_ = record.chunk_map();
-        heap->self_ = owner_entry_of(id);
+        HeapFront& front = heap->front_;
+        front.chunk_map_ = record.chunk_map();
+        front.self_ = owner_entry_of(id);
+        front.window_base_ = record.base();
+        front.window_bytes_ = record.length().raw();
         heap->node_ = node;
-        heap->window_base_ = record.base();
-        heap->window_bytes_ = record.length().raw();
         heap->slab_records_ = source.slab_view();
         heap->chunk_records_ = source.chunk_view();
         std::uint64_t const stacks = slots.tail_of(slot);
         for (std::uint32_t value = 1; value <= kSizeClassCount; ++value) {
-            HeapState::Bin& bin = heap->bins_[value];
+            HeapFront::Bin& bin = front.bins_[value];
             bin.full_limit = stacks + std::uint64_t{detail::kBinStacks.first[value]} * sizeof(AddressWord)
                            + detail::BinHead::mark_mask;
             bin.empty_end = stacks + std::uint64_t{detail::kBinStacks.first[value + 1]} * sizeof(AddressWord);
@@ -75,7 +81,7 @@ struct HeapStateDoor {
         if (!heap.holder_.try_claim_by_caller()) {
             core::fatal("foundation: a claim took the heap {} while a thread held it, so the orphan stacks of the "
                         "allocator hold a heap that no detach freed",
-                        std::uint32_t{static_cast<std::uint16_t>(heap.self_)});
+                        std::uint32_t{static_cast<std::uint16_t>(heap.self())});
         }
     }
 
@@ -102,7 +108,7 @@ struct HeapStateDoor {
 
     [[nodiscard]] static HeapNode node_of(HeapState const& heap) noexcept { return heap.node_; }
 
-    [[nodiscard]] static ChunkOwner owner_entry(HeapState const& heap) noexcept { return heap.self_; }
+    [[nodiscard]] static ChunkOwner owner_entry(HeapState const& heap) noexcept { return heap.self(); }
 
     // The inbox of a heap, the one part that another thread reaches.
     [[nodiscard]] static HeapInbox& inbox_of(HeapState& heap) noexcept { return heap.inbox_; }
@@ -443,7 +449,7 @@ struct RootDoor {
         static_cast<void>(root.live_heaps_.fetch_add_acq_rel(1));
         // The cell of the thread names the slot of its heap, which the heap
         // table keeps for the life of the process.
-        tls_heap_ = &heap;
+        tls_heap_ = &HeapStateDoor::front_of(heap);
         // A fresh heap has no chunk and an empty inbox, so both steps then
         // read a few words and end.
         HeapStateDoor::settle_orphan(heap, *root.host_source_.get());
@@ -458,7 +464,7 @@ struct RootDoor {
         HeapState& heap = current_heap();
         if (is_sentinel(heap)) return;
         HeapStateDoor::free_holder(heap, *root.host_source_.get());
-        tls_heap_ = &sentinel_heap_;
+        tls_heap_ = &sentinel_front_;
         static_cast<void>(root.live_heaps_.fetch_sub_acq_rel(1));
         root.orphans_.push(root.heap_slots_.get()->view(), os::NumaNodeId{HeapStateDoor::node_of(heap)},
                            HeapSlotVoucher::built_of(HeapStateDoor::owner_entry(heap)));

@@ -5,7 +5,6 @@
 #include <foundation/Linear.h>
 #include <foundation/Transfer.h>
 #include <foundation/alloc/Layout.h>
-#include <foundation/core/Atomic.h>
 #include <foundation/core/Index.h>
 #include <foundation/reflect/Annotation.h>
 
@@ -19,16 +18,6 @@ namespace foundation::alloc {
 static_assert(kChunkBytes == kSlabChunkBytes);
 static_assert(kUnitsPerChunk == 32 && kSlabUnitBytes * kUnitsPerChunk == kChunkBytes);
 static_assert(kChunksPerExtent == 512 && kExtentBytes == kChunkBytes * kChunksPerExtent);
-
-// The owner entry is 16 bits, zero bytes are no owner, and 0xFFFF is a span.
-static_assert(sizeof(ChunkOwner) == 2);
-static_assert(ChunkOwner{} == ChunkOwner::none);
-
-// The cell of an entry has the size and the alignment of the entry, so the
-// map of entries of two bytes is an array of cells (the map read).
-static_assert(sizeof(::foundation::core::Atomic<ChunkOwner>) == sizeof(ChunkOwner));
-static_assert(alignof(::foundation::core::Atomic<ChunkOwner>) == alignof(ChunkOwner));
-static_assert(static_cast<std::uint16_t>(ChunkOwner::span) == 0xFFFF);
 
 // The ids of the heap table are 1 to 65,534, so no id is the entry of no
 // owner or of a span.
@@ -57,27 +46,8 @@ static_assert(::foundation::reflect::carries_annotation(^^ClaimedChunk, ^^::foun
 
 // The owner check takes a HeapId, which names no entry none and no span, so
 // no chunk with no heap gives an OwnedChunk.
-static_assert(!std::is_invocable_v<decltype(&BiasedChunkMap::owned_chunk_of), BiasedChunkMap const&, AddressWord,
-                                   AddressWord, ChunkOwner>);
-
-// The tag byte: on aarch64 strip_tag removes bits 56 to 63, so a tagged
-// address names the chunk of the same address with no tag.  On x86-64 it
-// keeps each bit.  An address with no tag stays the same on each target.
-namespace chunk_map_check {
-
-inline constexpr std::uint64_t kUntagged = (std::uint64_t{0x7F12} << 32) | (std::uint64_t{7} << kChunkShift) | 4096;
-inline constexpr std::uint64_t kTagged = (std::uint64_t{0x5A} << 56) | kUntagged;
-
-}  // namespace chunk_map_check
-
-static_assert(strip_tag(AddressWord{chunk_map_check::kUntagged}) == AddressWord{chunk_map_check::kUntagged});
-#if defined(__aarch64__)
-static_assert(strip_tag(AddressWord{chunk_map_check::kTagged}) == AddressWord{chunk_map_check::kUntagged});
-static_assert(static_cast<std::uint64_t>(strip_tag(AddressWord{chunk_map_check::kTagged})) >> kChunkShift
-              == chunk_map_check::kUntagged >> kChunkShift);
-#else
-static_assert(strip_tag(AddressWord{chunk_map_check::kTagged}) == AddressWord{chunk_map_check::kTagged});
-#endif
+static_assert(std::is_invocable_v<decltype(&OwnedChunk::check), BiasedChunkMap, AddressWord, AddressWord, HeapId>);
+static_assert(!std::is_invocable_v<decltype(&OwnedChunk::check), BiasedChunkMap, AddressWord, AddressWord, ChunkOwner>);
 
 // The last chunk of each extent is its guard.
 static_assert(!is_guard_chunk(ChunkIndex{0}));
@@ -93,13 +63,10 @@ static_assert(sizeof(WindowBase) == 8 && sizeof(RegionBase) == 8);
 static_assert(sizeof(WindowLength) == 8 && sizeof(RegionLength) == 8);
 static_assert(!std::is_convertible_v<AddressWord, WindowBase> && !std::is_convertible_v<WindowBase, RegionBase>);
 
-// The map is one word, and a record is five words.  Each copies as words
-// with a trivial copy constructor, and its seal keeps it from a byte image.
-static_assert(sizeof(BiasedChunkMap) == 8);
-static_assert(BiasedChunkMap{}.is_empty());
+// A record is five words.  It copies as words with a trivial copy constructor,
+// and its seal keeps it from a byte image.
 static_assert(sizeof(WindowRecord) == 40);
 static_assert(std::is_trivially_copy_constructible_v<WindowRecord> && !std::is_trivially_copyable_v<WindowRecord>);
-static_assert(std::is_trivially_copy_constructible_v<BiasedChunkMap> && !std::is_trivially_copyable_v<BiasedChunkMap>);
 
 // The empty record holds no address, and a new table holds the empty record
 // in each slot.

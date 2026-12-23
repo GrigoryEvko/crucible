@@ -226,7 +226,7 @@ void new_map_reads_no_owner(TestRunnerCtx const& test) {
     pass(test, "  new_map_reads_no_owner: PASSED\n");
 }
 
-// The tag byte of foundation/alloc/ChunkMap.h: on aarch64 an address with a
+// The tag byte of foundation/alloc/OwnerMap.h: on aarch64 an address with a
 // tag in its top byte reads the chunk and the owner of the same address with
 // no tag.  On x86-64 the same word lies outside the window, and the checked
 // read refuses it.
