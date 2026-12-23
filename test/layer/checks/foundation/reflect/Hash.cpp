@@ -3,16 +3,28 @@
 #include <foundation/reflect/Hash.h>
 
 #include <foundation/Quarantine.h>
+#include <foundation/core/Text.h>
 
 namespace foundation::reflect {
 
 namespace detail::stable_name_self_test {
 
-static_assert(!stable_name(^^int).empty());
-static_assert(!stable_name(^^float).empty());
-static_assert(!stable_name(^^void).empty());
-static_assert(stable_name(^^int).ends_with("int"));
-static_assert(stable_name(^^float).ends_with("float"));
+// True when the text ends with the characters of wanted.
+[[nodiscard]] consteval bool ends_with(ConstevalList<char> const& text, ::foundation::core::TextView wanted) {
+    if (text.size() < wanted.size()) return false;
+    std::size_t index = text.size() - wanted.size();
+    for (char const letter : wanted) {
+        if (text.begin()[index] != letter) return false;
+        ++index;
+    }
+    return true;
+}
+
+static_assert(!stable_name(^^int).is_empty());
+static_assert(!stable_name(^^float).is_empty());
+static_assert(!stable_name(^^void).is_empty());
+static_assert(ends_with(stable_name(^^int), "int"));
+static_assert(ends_with(stable_name(^^float), "float"));
 
 static_assert(stable_type_id(^^int) != stable_type_id(^^float));
 static_assert(stable_type_id(^^int) != stable_type_id(^^double));
@@ -71,6 +83,24 @@ static_assert(std::is_same_v<canonicalize_pack_t<char, short, int, long>, canoni
 
 static_assert(std::is_same_v<canonicalize_pack_t<int, int>, std::tuple<int, int>>);
 
+// The order reads each character of a name as an unsigned byte, so a character
+// with the high bit stands after each ASCII character, also where a char has a
+// sign.  A name stands before each longer name that starts with it, and no name
+// stands before itself.
+[[nodiscard]] consteval bool stands_before(::foundation::core::TextView left, ::foundation::core::TextView right) {
+    ConstevalList<char> left_name;
+    ConstevalList<char> right_name;
+    for (char const letter : left)
+        left_name.push(letter);
+    for (char const letter : right)
+        right_name.push(letter);
+    return detail::is_before_(left_name, right_name);
+}
+static_assert(stands_before("Cafe", "Caf\xC3\xA9") && !stands_before("Caf\xC3\xA9", "Cafe"));
+static_assert(stands_before("Caf\xC3\xA8", "Caf\xC3\xA9") && !stands_before("Caf\xC3\xA9", "Caf\xC3\xA8"));
+static_assert(stands_before("Caf", "Cafe") && !stands_before("Cafe", "Caf"));
+static_assert(!stands_before("Cafe", "Cafe"));
+
 namespace fn_test {
 inline void f0() noexcept {}
 inline void f1(int) noexcept {}
@@ -101,11 +131,24 @@ static_assert(stable_function_id(^^function_key<&fn_test::f0>) != 0);
 // The function id is the id of the type of the function.
 static_assert(stable_function_id(^^function_key<&fn_test::f1>) == stable_type_id(^^void(int) noexcept));
 
+// The search of a part in a printed name: at the start, in the middle, at the
+// end, the whole name, a part that is longer than the name, and a part that the
+// name holds only in the start.
+template <typename T>
+struct SearchedHolder {};
+static_assert(detail::holds_part(detail::read_display_chars(^^int*), "int")
+              && detail::holds_part(detail::read_display_chars(^^int*), "*"));
+static_assert(detail::holds_part(detail::read_display_chars(^^SearchedHolder<int>), "er<i")
+              && detail::holds_part(detail::read_display_chars(^^int), "int"));
+static_assert(!detail::holds_part(detail::read_display_chars(^^int), "int*")
+              && !detail::holds_part(detail::read_display_chars(^^int*), "in*"));
+static_assert(!detail::holds_part(detail::read_display_chars(^^int), "float"));
+
 // The empty string consumes no bytes, so the digest is the offset basis.
-static_assert(detail::fnv1a_64("") == detail::FNV1A_OFFSET_BASIS);
+static_assert(detail::fnv1a_64({"", 0}) == detail::FNV1A_OFFSET_BASIS);
 
 constexpr std::uint64_t expected_fnv_a = (detail::FNV1A_OFFSET_BASIS ^ 0x61ULL) * detail::FNV1A_PRIME;
-static_assert(detail::fnv1a_64("a") == expected_fnv_a);
+static_assert(detail::fnv1a_64({"a", 1}) == expected_fnv_a);
 
 constexpr std::uint64_t expected_fnv_ab = []() consteval {
     std::uint64_t h = detail::FNV1A_OFFSET_BASIS;
@@ -113,11 +156,28 @@ constexpr std::uint64_t expected_fnv_ab = []() consteval {
     h = (h ^ 0x62ULL) * detail::FNV1A_PRIME;
     return h;
 }();
-static_assert(detail::fnv1a_64("ab") == expected_fnv_ab);
+static_assert(detail::fnv1a_64({"ab", 2}) == expected_fnv_ab);
+
+// The digest reads a character with the high bit as its unsigned byte.
+static_assert(detail::fnv1a_64({"\xC3", 1}) == (detail::FNV1A_OFFSET_BASIS ^ 0xC3ULL) * detail::FNV1A_PRIME);
 
 // Swapping the two stages produces different digests, so the order of
-// composition is pinned here.
-static_assert(detail::hash_name("test") == fmix64(detail::fnv1a_64("test")));
+// composition is pinned here.  The digest of a name and its suffix is the
+// digest of the joined text.
+static_assert(detail::hash_name({"test", 4}) == fmix64(detail::fnv1a_64({"test", 4})));
+static_assert(detail::hash_name({"te", 2}, {"st", 2}) == detail::hash_name({"test", 4}));
+static_assert(detail::hash_name({"te", 2}, {"st", 2}) != detail::hash_name({"st", 2}, {"te", 2}));
+
+// The id of a type is the hash of its stable name, for a name with a suffix and
+// for a name with none.
+[[nodiscard]] consteval bool hashes_the_stable_name(std::meta::info type) {
+    ConstevalList<char> const name = stable_name(type);
+    return stable_type_id(type) == detail::hash_name({name.begin(), name.size()});
+}
+template <auto Value>
+struct WithValue {};
+static_assert(hashes_the_stable_name(^^int) && hashes_the_stable_name(^^WithValue<7>));
+static_assert(!detail::stable_suffix_of(^^WithValue<7>).is_empty() && detail::stable_suffix_of(^^int).is_empty());
 
 static_assert(combine_ids(1, 2) != combine_ids(2, 1));
 

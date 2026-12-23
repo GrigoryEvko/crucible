@@ -29,17 +29,17 @@
 
 #pragma once
 
+#include <foundation/reflect/ConstevalList.h>
+#include <foundation/reflect/EnumName.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/Mix.h>
-#include <foundation/reflect/Refusal.h>
+#include <foundation/reflect/RefusalParts.h>
 #include <foundation/reflect/TypeComponents.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -58,10 +58,12 @@ namespace detail {
 inline constexpr std::uint64_t FNV1A_OFFSET_BASIS = 0xcbf29ce484222325ULL;
 inline constexpr std::uint64_t FNV1A_PRIME = 0x00000100000001b3ULL;
 
-[[nodiscard]] consteval std::uint64_t fnv1a_64(std::string_view s) noexcept {
-    const char* const bytes = s.data();
-    const std::size_t length = s.size();
-    std::uint64_t h = FNV1A_OFFSET_BASIS;
+// The digest of the text after the digest `h` of the characters before it.  So
+// the digest of two texts, one after the other, is the digest of the joined
+// text, and no caller joins them.
+[[nodiscard]] consteval std::uint64_t fnv1a_64(NameChars text, std::uint64_t h = FNV1A_OFFSET_BASIS) noexcept {
+    const char* const bytes = text.first;
+    const std::size_t length = text.size;
     for (std::size_t index = 0; index < length; ++index) {
         h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[index]));
         h *= FNV1A_PRIME;
@@ -70,8 +72,33 @@ inline constexpr std::uint64_t FNV1A_PRIME = 0x00000100000001b3ULL;
 }
 
 // FNV-1a alone leaves the high bits weakly mixed, so the finalizer runs
-// over the digest before any caller sees it.
-[[nodiscard]] consteval std::uint64_t hash_name(std::string_view s) noexcept { return fmix64(fnv1a_64(s)); }
+// over the digest before any caller sees it.  The name is the text `name` with
+// the text `suffix` after it.
+[[nodiscard]] consteval std::uint64_t hash_name(NameChars name, NameChars suffix = {}) noexcept {
+    return fmix64(fnv1a_64(suffix, fnv1a_64(name)));
+}
+
+// Puts the display string of an entity after the last character of a text.  A
+// text of this header is a list of its characters, and not a ConstevalText:
+// nearly each unit of a build reads this header, and
+// foundation/reflect/ConstevalText.h costs a unit about 8 M instructions of the
+// compiler more.  Complexity: linear in the length of the name.
+consteval void append_name_(ConstevalList<char>& text, std::meta::info entity) {
+    const NameChars name = read_display_chars(entity);
+    for (std::size_t index = 0; index < name.size; ++index)
+        text.push(name.first[index]);
+}
+
+// True when a printed name holds the characters of part, one after the other.
+// The compiler folds __builtin_strstr of two constant strings in one step,
+// where a loop costs about 1.5 M instructions for a name of 60 characters.
+// The text is one that read_display_chars or read_identifier_chars gives.  For
+// a text that is no constant string, or for a hit on the first character of a
+// string of std::define_static_string, the call is no constant expression.  So
+// the evaluation stops there, and it gives no wrong answer.
+[[nodiscard]] consteval bool holds_part(NameChars text, char const* part) {
+    return __builtin_strstr(text.first, part) != nullptr;
+}
 
 }  // namespace detail
 
@@ -210,24 +237,23 @@ struct identity_verdict {
 // a template, so no translation unit can specialize it and let a mark
 // through the identity walk.  Complexity: the length of the text times
 // the number of marks.
-[[nodiscard]] consteval bool prints_one_of(std::string_view text, const char* const* marks,
-                                           std::size_t count) noexcept {
+[[nodiscard]] consteval bool prints_one_of(NameChars text, const char* const* marks, std::size_t count) noexcept {
     for (std::size_t index = 0; index < count; ++index) {
-        if (text.find(marks[index]) != std::string_view::npos) return true;
+        if (holds_part(text, marks[index])) return true;
     }
     return false;
 }
 
 // True when the printed text carries a mark that GCC gives only to an
 // entity with no declared name or with internal linkage.
-[[nodiscard]] consteval bool prints_a_mark_of_no_identity(std::string_view text) noexcept {
+[[nodiscard]] consteval bool prints_a_mark_of_no_identity(NameChars text) noexcept {
     constexpr const char* marks[] = {"<lambda", "<unnamed", "{anonymous}"};
     return prints_one_of(text, marks, sizeof(marks) / sizeof(marks[0]));
 }
 
 // True when the printed value carries a NaN, which GCC prints without its
 // payload, so two different NaNs print one text.
-[[nodiscard]] consteval bool prints_a_nan(std::string_view text) noexcept {
+[[nodiscard]] consteval bool prints_a_nan(NameChars text) noexcept {
     constexpr const char* marks[] = {"+QNaN", "-QNaN", "+SNaN", "-SNaN"};
     return prints_one_of(text, marks, sizeof(marks) / sizeof(marks[0]));
 }
@@ -235,12 +261,13 @@ struct identity_verdict {
 // The walk takes an optional sink for the suffix of the stable name.
 // When one is given, the walk appends, in the order it meets them, the
 // type of each value that prints without it.
-[[nodiscard]] consteval identity_verdict identity_of_type(std::meta::info type, std::string* suffix = nullptr);
+[[nodiscard]] consteval identity_verdict identity_of_type(std::meta::info type, ConstevalList<char>* suffix = nullptr);
 
 // Append " =type" for a value whose print does not name its type.
-consteval void append_value_type(std::string& suffix, std::meta::info type) {
-    suffix += " =";
-    suffix += std::meta::display_string_of(type);
+consteval void append_value_type(ConstevalList<char>& suffix, std::meta::info type) {
+    suffix.push(' ');
+    suffix.push('=');
+    append_name_(suffix, type);
 }
 
 // True when a value of this type can print without its type, such as a
@@ -302,12 +329,12 @@ template <class Visit>
     return any_part_(type, [](std::meta::info part) consteval { return carries_a_union(std::meta::type_of(part)); });
 }
 
-[[nodiscard]] consteval identity_verdict identity_of_function(std::meta::info function, std::string* suffix);
+[[nodiscard]] consteval identity_verdict identity_of_function(std::meta::info function, ConstevalList<char>* suffix);
 
 // The entity that a reflection names.  A reflection that names no
 // declared entity, such as an object or a base, cannot be read, so the
 // walk refuses it.
-[[nodiscard]] consteval identity_verdict identity_of_reflection(std::meta::info named, std::string* suffix);
+[[nodiscard]] consteval identity_verdict identity_of_reflection(std::meta::info named, ConstevalList<char>* suffix);
 
 // The scopes that enclose an entity, up to the global namespace.  An
 // enclosing class is walked as a type, so a class declared inside a
@@ -316,7 +343,8 @@ template <class Visit>
 // chain encloses a local entity, which has no identity.  Complexity:
 // linear in the depth of the scope chain, plus the walk of each
 // enclosing class.
-[[nodiscard]] consteval identity_verdict identity_of_scope(std::meta::info scope, std::string* suffix = nullptr) {
+[[nodiscard]] consteval identity_verdict identity_of_scope(std::meta::info scope,
+                                                           ConstevalList<char>* suffix = nullptr) {
     while (true) {
         if (std::meta::is_type(scope)) return identity_of_type(scope, suffix);
         if (scope == ^^::) return {};
@@ -331,7 +359,7 @@ template <class Visit>
 
 // The scopes that enclose a declared entity.  An entity that a function
 // body declares is refused, and the verdict names the entity.
-[[nodiscard]] consteval identity_verdict identity_of_enclosing(std::meta::info entity, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_enclosing(std::meta::info entity, ConstevalList<char>* suffix) {
     const std::meta::info scope = std::meta::parent_of(entity);
     if (std::meta::is_function(scope)) return {identity_fault::function_local, entity};
     return identity_of_scope(scope, suffix);
@@ -340,12 +368,12 @@ template <class Visit>
 // Each template argument of a class or a function specialization.
 // Complexity: linear in the number of arguments, plus the walk of each.
 [[nodiscard]] consteval identity_verdict identity_of_template_arguments(std::meta::info specialization,
-                                                                        std::string* suffix);
+                                                                        ConstevalList<char>* suffix);
 
 // A function entity: its linkage and its name, then its template
 // arguments and its scopes.  A static invoker of a closure has the
 // closure as its parent, so the scope walk refuses it.
-[[nodiscard]] consteval identity_verdict identity_of_function(std::meta::info function, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_function(std::meta::info function, ConstevalList<char>* suffix) {
     if (std::meta::has_internal_linkage(function)) return {identity_fault::internal_linkage, function};
     if (!std::meta::has_identifier(function)) return {identity_fault::no_declared_name, function};
     if (std::meta::has_template_arguments(function)) {
@@ -358,11 +386,11 @@ template <class Visit>
 // A template argument that is a value: its type, then what the value
 // names.  Complexity: linear in the walk of the type, plus the members
 // of a class value.
-[[nodiscard]] consteval identity_verdict identity_of_value(std::meta::info argument, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_value(std::meta::info argument, ConstevalList<char>* suffix) {
     const std::meta::info type = std::meta::dealias(std::meta::remove_cv(std::meta::type_of(argument)));
     const identity_verdict of_type = identity_of_type(type, suffix);
     if (of_type.fault != identity_fault::none) return of_type;
-    if (carries_a_union(type) || prints_a_nan(std::meta::display_string_of(argument))) {
+    if (carries_a_union(type) || prints_a_nan(read_display_chars(argument))) {
         return {identity_fault::ambiguous_value, argument};
     }
     if (suffix != nullptr && prints_without_its_type(type)) append_value_type(*suffix, type);
@@ -381,7 +409,7 @@ template <class Visit>
     if ((std::meta::is_class_type(type) || std::meta::is_union_type(type)) && carries_unreadable_part(type)) {
         return {identity_fault::unreadable_argument, argument};
     }
-    if (prints_a_mark_of_no_identity(std::meta::display_string_of(argument))) {
+    if (prints_a_mark_of_no_identity(read_display_chars(argument))) {
         return {identity_fault::no_declared_name, argument};
     }
     return {};
@@ -400,11 +428,12 @@ template <class Visit>
     if (!std::meta::is_const(type) || !(std::meta::is_class_type(bare) || std::meta::is_union_type(bare))) {
         return false;
     }
-    const std::string_view printed = std::meta::display_string_of(object);
-    const std::string_view type_name = std::meta::display_string_of(bare);
-    if (!printed.starts_with(type_name) || printed.size() == type_name.size()) return false;
-    const char after_type = printed[type_name.size()];
+    const NameChars printed = read_display_chars(object);
+    const NameChars type_name = read_display_chars(bare);
+    if (printed.size <= type_name.size) return false;
+    const char after_type = printed.first[type_name.size];
     if (after_type != '{' && after_type != '(') return false;
+    if (!same_chars_(NameChars{printed.first, type_name.size}, type_name)) return false;
     return std::meta::constant_of(object) == object;
 }
 
@@ -412,12 +441,12 @@ template <class Visit>
 // a class value and is read as one.  Any other object is named by a
 // reference, prints the name of its variable, and no query reads it back
 // to that variable, so the walk refuses it.
-[[nodiscard]] consteval identity_verdict identity_of_object(std::meta::info object, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_object(std::meta::info object, ConstevalList<char>* suffix) {
     if (is_template_parameter_object(object)) return identity_of_value(object, suffix);
     return {identity_fault::object_address, object};
 }
 
-[[nodiscard]] consteval identity_verdict identity_of_reflection(std::meta::info named, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_reflection(std::meta::info named, ConstevalList<char>* suffix) {
     if (named == std::meta::info{}) return {};
     if (std::meta::is_type(named)) return identity_of_type(named, suffix);
     if (std::meta::is_function(named)) return identity_of_function(named, suffix);
@@ -436,7 +465,7 @@ template <class Visit>
 
 // The walk over one type.  Complexity: linear in the number of nodes of
 // the type, counting template arguments and enclosing classes.
-[[nodiscard]] consteval identity_verdict identity_of_type(std::meta::info type, std::string* suffix) {
+[[nodiscard]] consteval identity_verdict identity_of_type(std::meta::info type, ConstevalList<char>* suffix) {
     type = std::meta::dealias(type);
     if (std::meta::is_reference_type(type)) return identity_of_type(std::meta::remove_reference(type), suffix);
     if (std::meta::is_pointer_type(type)) return identity_of_type(std::meta::remove_pointer(type), suffix);
@@ -469,14 +498,14 @@ template <class Visit>
         if (std::meta::has_internal_linkage(type)) return {identity_fault::internal_linkage, type};
         return identity_of_enclosing(type, suffix);
     }
-    if (prints_a_mark_of_no_identity(std::meta::display_string_of(type))) {
+    if (prints_a_mark_of_no_identity(read_display_chars(type))) {
         return {identity_fault::no_declared_name, type};
     }
     return {};
 }
 
 [[nodiscard]] consteval identity_verdict identity_of_template_arguments(std::meta::info specialization,
-                                                                        std::string* suffix) {
+                                                                        ConstevalList<char>* suffix) {
     for (const std::meta::info argument : std::meta::template_arguments_of(specialization)) {
         identity_verdict verdict{};
         if (std::meta::is_type(argument)) {
@@ -499,8 +528,9 @@ template <class Visit>
     return {};
 }
 
-// The reason of a refusal, for each kind of fault.
-[[nodiscard]] consteval std::string_view identity_refusal_reason(identity_fault fault) noexcept {
+// The reason of a refusal, for each kind of fault.  It stands after the name of
+// the part of the type.
+[[nodiscard]] consteval RefusalPart identity_refusal_reason(identity_fault fault) {
     if (fault == identity_fault::no_declared_name) {
         return " has no declared name.  A closure type, an unnamed class, an unnamed union and an unnamed "
                "enumeration print a name that is not a function of the entity: GCC prints a closure from its "
@@ -534,15 +564,12 @@ template <class Visit>
            "with no such part, or name a type.";
 }
 
-// The refusal text for a type that has no identity.  Built only when
-// the verdict is a fault.  No check reads the text.
-[[nodiscard]] consteval std::string identity_refusal(std::meta::info type, identity_verdict verdict) {
-    std::string text{"foundation::reflect: a stable id refuses the type "};
-    text += std::meta::display_string_of(type);
-    text += ", because its part ";
-    text += std::meta::display_string_of(verdict.culprit);
-    text += identity_refusal_reason(verdict.fault);
-    return text;
+// Ends the evaluation with the refusal of a type that has no identity.  Only a
+// verdict with a fault comes here.
+[[noreturn]] consteval void refuse_identity_(std::meta::info type, identity_verdict verdict) {
+    refuse_with_parts({"foundation::reflect: a stable id refuses the type ", type, ", because its part ",
+                       verdict.culprit, identity_refusal_reason(verdict.fault)},
+                      verdict.culprit);
 }
 
 }  // namespace detail
@@ -582,25 +609,40 @@ concept HasStableFunctionIdentity =
 // constant evaluation, and the diagnostic prints the refusal text, which
 // names the part of the type that has no identity.
 
+namespace detail {
+
+// The suffix of the stable name of a type: the type of each value argument that
+// prints without it.  A type with no identity stops the evaluation here, so no
+// caller reads the name of such a type.  The type is read through its aliases
+// before the call.
+[[nodiscard]] consteval ConstevalList<char> stable_suffix_of(std::meta::info type) {
+    ConstevalList<char> suffix;
+    const identity_verdict verdict = identity_of_type(type, &suffix);
+    if (verdict.fault != identity_fault::none) refuse_identity_(type, verdict);
+    return suffix;
+}
+
+}  // namespace detail
+
 // The printed name that feeds each id of a type: the name of the type,
 // read through its aliases, and the type of each value argument that
 // prints without it.  The text lives only during the constant evaluation
 // that reads it.
-[[nodiscard]] consteval std::string stable_name(std::meta::info type) {
+[[nodiscard]] consteval ConstevalList<char> stable_name(std::meta::info type) {
     type = std::meta::dealias(type);
-    // The walk writes the suffix, and the printed name goes in front of it.
-    std::string name;
-    const detail::identity_verdict verdict = detail::identity_of_type(type, &name);
-    if (verdict.fault != detail::identity_fault::none) {
-        refuse_at_compile_time(detail::identity_refusal(type, verdict), verdict.culprit);
-    }
-    name.insert(0, std::meta::display_string_of(type));
+    const ConstevalList<char> suffix = detail::stable_suffix_of(type);
+    ConstevalList<char> name;
+    detail::append_name_(name, type);
+    name.append(suffix);
     return name;
 }
 
-// The id of a type: the hash of its stable name.
+// The id of a type: the hash of its stable name.  The hash reads the two parts
+// of the name one after the other, so the id joins no text.
 [[nodiscard]] consteval std::uint64_t stable_type_id(std::meta::info type) {
-    return detail::hash_name(stable_name(type));
+    type = std::meta::dealias(type);
+    const ConstevalList<char> suffix = detail::stable_suffix_of(type);
+    return detail::hash_name(detail::read_display_chars(type), detail::NameChars{suffix.begin(), suffix.size()});
 }
 
 // Sorting by name collapses two packs that differ only in order to one
@@ -608,18 +650,33 @@ concept HasStableFunctionIdentity =
 
 namespace detail {
 
+// True when the left text stands before the right one: the first character that
+// differs is smaller as an unsigned byte, or the left text is the start of the
+// right one.  The mask gives the byte of a character, so the order is the same
+// on a target where a char has a sign and on one where it has none.
+// Complexity: the length of the shorter text.
+[[nodiscard]] consteval bool is_before_(const ConstevalList<char>& left, const ConstevalList<char>& right) noexcept {
+    const char* const left_bytes = left.begin();
+    const char* const right_bytes = right.begin();
+    for (std::size_t index = 0; index < left.size() && index < right.size(); ++index) {
+        if (left_bytes[index] == right_bytes[index]) continue;
+        return (left_bytes[index] & 0xFF) < (right_bytes[index] & 0xFF);
+    }
+    return left.size() < right.size();
+}
+
 // The sort is quadratic. Packs reaching here hold a few dozen elements
 // at most, and the whole sort runs at compile time.
 template <typename... Ts>
 [[nodiscard]] consteval auto sort_indices_by_stable_name() noexcept {
     constexpr std::size_t N = sizeof...(Ts);
-    std::array<std::string, N> const names{stable_name(^^Ts)...};
+    ConstevalList<char> const names[N] = {stable_name(^^Ts)...};
     std::array<std::size_t, N> indices{};
     for (std::size_t i = 0; i < N; ++i)
         indices[i] = i;
     for (std::size_t i = 0; i < N; ++i) {
         for (std::size_t j = i + 1; j < N; ++j) {
-            if (names[indices[j]] < names[indices[i]]) {
+            if (is_before_(names[indices[j]], names[indices[i]])) {
                 std::size_t const tmp = indices[i];
                 indices[i] = indices[j];
                 indices[j] = tmp;
@@ -689,7 +746,7 @@ using canonicalize_pack_t = typename canonicalize_pack<Ts...>::type;
                                u8"differs between translation units.  Name a function with external linkage.",
                                key);
     }
-    return detail::hash_name(std::meta::display_string_of(detail::pointer_of_key(key)));
+    return detail::hash_name(detail::read_display_chars(detail::pointer_of_key(key)));
 }
 
 // ── The layout digest ────────────────────────────────────────────────
@@ -788,7 +845,7 @@ inline constexpr std::uint64_t layout_name_id = has_stable_identity(Type) ? stab
         state = combine_ids(state, static_cast<std::uint64_t>(std::meta::offset_of(part).total_bits()));
         if (!is_base) {
             state = combine_ids(state, std::meta::is_bit_field(part) ? std::meta::bit_size_of(part) : 0);
-            state = combine_ids(state, std::meta::has_identifier(part) ? hash_name(std::meta::identifier_of(part))
+            state = combine_ids(state, std::meta::has_identifier(part) ? hash_name(read_identifier_chars(part))
                                                                        : layout_mark_no_name);
         }
         state = fold_layout(state, std::meta::type_of(part));
@@ -820,8 +877,9 @@ namespace detail {
 // text of prefix: a C entry of a library.
 template <std::size_t Size>
 [[nodiscard]] consteval bool is_c_entry_named(std::meta::info member, char const (&prefix)[Size]) {
-    return std::meta::is_function(member) && std::meta::has_c_language_linkage(member)
-        && std::meta::identifier_of(member).starts_with({prefix, Size - 1});
+    if (!std::meta::is_function(member) || !std::meta::has_c_language_linkage(member)) return false;
+    const NameChars name = read_identifier_chars(member);
+    return name.size >= Size - 1 && same_chars_(NameChars{name.first, Size - 1}, NameChars{prefix, Size - 1});
 }
 
 }  // namespace detail
@@ -839,7 +897,7 @@ template <std::meta::info Scope, std::size_t Size>
         find_member(Scope, std::meta::access_context::current(), [&state, &prefix](std::meta::info member) {
             if (!detail::is_c_entry_named(member, prefix)) return false;
             state = combine_ids(state, detail::layout_mark_entry);
-            state = combine_ids(state, detail::hash_name(std::meta::identifier_of(member)));
+            state = combine_ids(state, detail::hash_name(detail::read_identifier_chars(member)));
             state = combine_ids(state, detail::layout_name_of(std::meta::type_of(member)));
             return false;
         }));
