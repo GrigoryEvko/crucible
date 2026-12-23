@@ -671,15 +671,15 @@ void BackgroundThread::DetectState::drop_unclaimable_ops(DetectStage const& /*st
 ::fixy::Option<::fixy::Box<BgBuildWork>>
 BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /*stage*/,
                                                             ::foundation::effects::Alloc alloc, MetaLogConsumerView log,
-                                                            StreamPoint reset_point) {
+                                                            StreamPoint reset_point, uint32_t ops_past) {
     uint32_t total = static_cast<uint32_t>(pending_ops.size());
     const uint32_t iter_len = detector.last_completed_len;
 
-    const uint32_t warmup = ::fixy::saturating_sub(::fixy::saturating_sub(total, IterationDetector::K), iter_len);
+    const uint32_t warmup = ::fixy::saturating_sub(::fixy::saturating_sub(total, ops_past), iter_len);
     pending_ops.drop_oldest(warmup);
     total = ::fixy::saturating_sub(total, warmup);
 
-    const uint32_t completed_len = ::fixy::saturating_sub(total, IterationDetector::K);
+    const uint32_t completed_len = ::fixy::saturating_sub(total, ops_past);
 
     ::fixy::Option<::fixy::Box<BgBuildWork>> built{::fixy::none};
     if (completed_len > 0) {
@@ -725,9 +725,16 @@ BackgroundThread::DetectState::prepare_iteration_build_work(DetectStage const& /
         }));
     }
 
-    // The last K ops begin the next iteration, and the ring keeps them.
+    // The ops past the iteration begin the next one, and the ring keeps them.
     pending_ops.drop_oldest(completed_len);
     return built;
+}
+
+void BackgroundThread::DetectState::skip_op(DetectStage const& stage, MetaLogConsumerView log,
+                                            TraceRing::Entry const& entry, MetaIndex meta_start) noexcept {
+    static_cast<void>(take_record_start(stage, entry, meta_start));
+    static_cast<void>(take_tail(stage, log));
+    drop_unclaimable_ops(stage);
 }
 
 // The detect stage reads the request before the op at its point, because the
@@ -1193,20 +1200,33 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                                                                                    Output& sink) noexcept {
         // A waiting receive gives an error only at the end of the stream, so the drop of the error loses nothing.
         CRUCIBLE_LET_ELSE(batch, detail::bg_pipeline::receive_for_stage(ctx, input, can_spin), StageStep::End);
-        const auto detect_rows = [&stage, &ctx, alloc, log,
-                                  can_spin](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
-                                            BoundarySources& sources, DetectState& state, Output& output) noexcept {
+        // The iteration that the detector reports, with ops_past held ops after
+        // it, goes to the build stage.
+        const auto push_iteration = [&stage, &ctx, alloc, log, can_spin](ResetCells& reset,
+                                                                         ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                                                         BoundarySources& sources, DetectState& state,
+                                                                         Output& output, uint32_t ops_past) noexcept {
+            (void)iterations.bump();
+            sources.bump(state.detector.boundary_source());
+            detail::bg_pipeline::push_some(
+                ctx, output,
+                state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage), ops_past),
+                can_spin);
+        };
+        const auto detect_rows = [&stage, &push_iteration, alloc,
+                                  log](auto rows, ResetCells& reset, ::fixy::AtomicMonotonic<uint32_t>& iterations,
+                                       BoundarySources& sources, DetectState& state, Output& output) noexcept {
             for (const auto row : rows.rows()) {
                 TraceRing::Entry const& entry = rows.at(::fixy::index<0>(), row);
                 MetaIndex const meta_start = rows.at(::fixy::index<1>(), row);
                 reset.apply_due(stage, state);
-                IterationDetector& detector = state.detector;
-                const uint64_t next_op = state.stream_ops;
-                reset.take_due_marks(state.marks_read, next_op,
-                                     [&detector, next_op](IterationDetector::MarkKind kind, uint64_t point) noexcept {
-                                         detector.note_mark(kind, next_op, point);
-                                     });
+                if (reset.give_due_marks(state.marks_read, state.stream_ops, state.detector, DueMarks::all))
+                    push_iteration(reset, iterations, sources, state, output, 0);
                 ++state.stream_ops;
+                if (state.detector.is_between_forwards()) {
+                    state.skip_op(stage, log, entry, meta_start);
+                    continue;
+                }
 
                 state.pending_ops.push(
                     alloc, entry,
@@ -1216,14 +1236,8 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
                     rows.at(::fixy::index<2>(), row), rows.at(::fixy::index<3>(), row),
                     rows.at(::fixy::index<4>(), row));
 
-                if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash)) {
-                    (void)iterations.bump();
-                    sources.bump(state.detector.boundary_source());
-                    detail::bg_pipeline::push_some(
-                        ctx, output,
-                        state.prepare_iteration_build_work(stage, alloc, log, reset.applied_by_detect_stage(stage)),
-                        can_spin);
-                }
+                if (state.detector.check(alloc, entry.schema_hash, entry.shape_hash))
+                    push_iteration(reset, iterations, sources, state, output, IterationDetector::K);
                 state.drop_unclaimable_ops(stage);
             }
             // The columns hold at most BATCH_SIZE rows, so the count fits 32
@@ -1238,8 +1252,12 @@ void BackgroundThread::Pipeline::DetectIterationFn(Input&& in, Output&& out, Pip
             },
             owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink);
         // A reset at the end of the batch applies now, so the detector holds
-        // no ops of the trace that diverged while it waits for the next op.
+        // no ops of the trace that diverged while it waits for the next op.  The
+        // exit of a forward at the end of the batch applies too, so its region
+        // waits for no op after the forward.
         owner.reset_.apply_due(stage, detect);
+        if (owner.reset_.give_due_marks(detect.marks_read, detect.stream_ops, detect.detector, DueMarks::exits))
+            push_iteration(owner.reset_, owner.iterations_completed, owner.boundary_sources, detect, sink, 0);
 
         // The snapshot goes out before the commit marker, so a flush that
         // reads the marker reads this snapshot or a later one.

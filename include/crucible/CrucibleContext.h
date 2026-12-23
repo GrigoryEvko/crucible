@@ -328,7 +328,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
             table_->region_of(source).expect("the source of an activation holds a lease of the table of the context");
         CRUCIBLE_LET_ELSE(plan, region->plan.option(), ::fixy::err(ActivationRefusal::no_plan));
 
-        if (plan_.is_some()) stop_replay_();
+        if (plan_.is_some() || is_paused_) stop_replay_();
         if (pool_.init(allocation_, *plan).is_err()) [[unlikely]]
             return refuse_storage_();
         hold_guard_(source);
@@ -371,6 +371,29 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
         deactivate();
         return true;
     }
+
+    // Stops the replay between two iterations, and keeps the region of the
+    // guard, its pool and its external reads.  The context records until
+    // resume, which replays the region from its first op.  An iteration that
+    // did not end is abandoned.  An activation and a deactivation end the
+    // pause.  The context replays a region at the call.  O(1).
+    void pause() noexcept {
+        CRUCIBLE_PRE(plan_.is_some());
+        engine_.reset();
+        plan_ = ::fixy::none;
+        is_paused_ = true;
+    }
+
+    // Goes on with the replay of a paused region.  A context with no pause
+    // stays as it is.  O(1).
+    void resume() noexcept {
+        if (!is_paused_) return;
+        plan_ = active_region_node_().plan.option();
+        is_paused_ = false;
+    }
+
+    // True from a pause to the next resume, activation or deactivation.
+    [[nodiscard]] bool is_paused() const noexcept { return is_paused_; }
 
 private:
     // The brand of the key of this context (the key of a context).  It is
@@ -426,12 +449,14 @@ public:
 
     // The storage that an external slot of the active plan holds: the
     // storage that the last live op that read the slot bound to it
-    // (bind_external_reads).  No value while the context records, for an id
-    // outside the plan or of a pooled slot, and for an external slot that no
-    // live op bound yet.  A mutable name only, as for read_slot_address.
-    // Complexity: O(1).
+    // (bind_external_reads).  A pause keeps each slot, so the read then gives
+    // the storages of the last iteration.  No value while the context records,
+    // for an id outside the plan or of a pooled slot, and for an external slot
+    // that no live op bound yet.  A mutable name only, as for
+    // read_slot_address.  Complexity: O(1).
     [[nodiscard]] ::fixy::Option<TensorData> read_external_data(SlotId sid) & {
-        for (const DagRef<MemoryPlan const>& plan : plan_) {
+        const ::fixy::Option<DagRef<MemoryPlan const>> held = is_paused_ ? active_region_node_().plan.option() : plan_;
+        for (const DagRef<MemoryPlan const>& plan : held) {
             if (external_slot_(plan->slots.view(), sid).is_none()) return ::fixy::none;
             return pool_.slot_data(sid, pool_.initialized_view_());
         }
@@ -893,6 +918,7 @@ private:
     // then.
     void stop_replay_() {
         plan_ = ::fixy::none;
+        is_paused_ = false;
         drop_external_reads_();
         engine_.clear_();
         pool_.destroy();
@@ -1093,7 +1119,11 @@ private:
     // records, and from a change of the active region to the next list.
     ::fixy::HeapArray<ExternalRead> external_reads_{};  // 16 bytes, offset 72
     uint32_t next_external_read_ = 0;  // offset 88
-    [[maybe_unused]] ::fixy::FixedArray<uint8_t, 4> cursor_pad_{};
+    // True while the replay of the region of the guard stands between two
+    // iterations (pause).  The context then holds no plan, so each reader of
+    // the mode sees a context that records.
+    bool is_paused_ = false;  // offset 92
+    [[maybe_unused]] ::fixy::FixedArray<uint8_t, 3> cursor_pad_{};
     // The table of leases of the foreground that the constructor received.
     // The guard holds its lease there, and only the doors of activation, of a
     // switch and of a deactivation read the table.

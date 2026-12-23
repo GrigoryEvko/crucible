@@ -303,6 +303,18 @@ enum class EntryMarks : uint8_t {
     return ::fixy::enum_from_field<EntryMarks, 2>(::fixy::bit_cast<uint8_t>(left) | ::fixy::bit_cast<uint8_t>(right));
 }
 
+// The marks of marks without those of mark.
+[[nodiscard]] constexpr EntryMarks removed_marks(EntryMarks marks, EntryMarks mark) noexcept {
+    return ::fixy::enum_from_field<EntryMarks, 2>(::fixy::bit_cast<uint8_t>(marks)
+                                                  & (3u ^ ::fixy::bit_cast<uint8_t>(mark)));
+}
+
+// How a forward of the front end left its wrapped module.
+enum class ForwardExit : uint8_t {
+    returned = 0,
+    raised = 1,
+};
+
 // True when marks holds each mark of mark.
 [[nodiscard]] constexpr bool holds_marks(EntryMarks marks, EntryMarks mark) noexcept {
     return (::fixy::bit_cast<uint8_t>(marks) & ::fixy::bit_cast<uint8_t>(mark)) == ::fixy::bit_cast<uint8_t>(mark);

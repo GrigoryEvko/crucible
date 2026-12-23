@@ -1,0 +1,258 @@
+// The entry and the exit of a forward of test_vigil_dispatch: a region is one
+// forward, and the ops of the program between two forwards go to the ring and
+// touch no region.  Each forward ends with a flush, so no test depends on the
+// speed of the background thread.
+
+#include "vigil_dispatch.h"
+
+#include <crucible/Vigil.h>
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <foundation/effects/Effect.h>
+#include "vigil_harness.h"
+
+#include <cstdint>
+
+using namespace crucible;
+
+namespace test_vigil_dispatch {
+
+namespace {
+
+// Whether the front end marks the exits of its forwards.
+enum class Exits : uint8_t {
+    Marked,
+    Unmarked,
+};
+
+// A program that calls a wrapped module: forwards of make_op, and other ops
+// between them.  It gives each op its marks first, as the front end does.
+class Program {
+public:
+    Vigil vigil = crucible::mint_vigil(::fixy::InitLoadCtx{::foundation::effects::testing::init()}, {});
+
+    // Runs the first count ops of a forward, and gives how many of them
+    // replayed.
+    uint32_t run_forward(uint32_t count = NUM_OPS, ForwardExit exit = ForwardExit::returned,
+                         Exits exits = Exits::Marked) {
+        vigil.mark_forward_entry(context());
+        uint32_t compiled = 0;
+        for (uint32_t position = 0; position < count; ++position)
+            compiled += give(forward_op(position)).is_compiled() ? 1u : 0u;
+        ++iteration_;
+        if (exits == Exits::Marked) vigil.mark_forward_exit(context(), IterationDetector::ModelNumber{0}, exit);
+        flush();
+        return compiled;
+    }
+
+    // Runs count ops that no earlier op equals, and gives how many of them went
+    // to the ring.
+    uint64_t run_other_ops(uint32_t count) {
+        const uint64_t before = vigil.ring_total_produced();
+        for (uint32_t op = 0; op < count; ++op) {
+            OpData other = make_op(iteration_, 0);
+            other.entry.schema_hash = SchemaHash{0xE000 + other_ops_++};
+            CRUCIBLE_TEST_ASSERT(kTest, give(other).is_record());
+        }
+        flush();
+        return vigil.ring_total_produced() - before;
+    }
+
+    // Runs the same ops after each forward, such as the ones of a loss.
+    void run_loss(uint32_t count) {
+        for (uint32_t op = 0; op < count; ++op) {
+            OpData loss = make_op(iteration_, op % NUM_OPS);
+            loss.entry.schema_hash = SchemaHash{0xF000 + op};
+            (void)give(loss);
+        }
+        flush();
+    }
+
+    // The count of the ops of the newest region, or 0 with no region.
+    [[nodiscard]] uint32_t region_ops() {
+        return vigil.with_active_region(context(), [](RegionNode const& region) noexcept { return region.num_ops(); })
+            .value_or(0);
+    }
+
+    // True when the first input of the region, which no op of it makes, has the
+    // storage that the last forward gave it.
+    [[nodiscard]] bool has_external_storage() {
+        const SlotId slot = vigil
+                                .with_active_region(context(),
+                                                    [](RegionNode const& region) noexcept {
+                                                        return *region.op_at(0).input_slot_ids().get(0).expect(
+                                                            "the first op reads one tensor");
+                                                    })
+                                .expect("a region follows some forwards");
+        return vigil.read_external_data(context(), slot).is_some();
+    }
+
+    [[nodiscard]] VigilFgCtx context() { return vigil.mint_producer_context(); }
+
+private:
+    // Op position of the forward.  The first one reads a tensor of the caller.
+    [[nodiscard]] OpData forward_op(uint32_t position) const {
+        OpData op = make_op(iteration_, position);
+        if (position != 0) return op;
+        const TensorMeta output = op.metas.at(::fixy::index<0>());
+        op.metas = {make_meta(fake_ptr(iteration_, NUM_OPS)), output};
+        op.entry.num_inputs = 1;
+        op.n_metas = 2;
+        return op;
+    }
+
+    [[nodiscard]] DispatchResult give(OpData const& op) {
+        (void)vigil.take_entry_marks(context());
+        return crucible::test::dispatch_synthetic(vigil, op.entry, op.metas, op.n_metas);
+    }
+
+    void flush() { CRUCIBLE_TEST_ASSERT(kTest, vigil.flush(kTest).is_ok()); }
+
+    uint32_t iteration_ = 0;
+    uint64_t other_ops_ = 0;
+};
+
+}  // namespace
+
+// The region of a loop is the forward alone, although the ops after it change
+// each time.  From the fourth forward on each op replays.  Each other op goes
+// to the ring, and none of them is a divergence.
+void test_a_region_is_one_forward() {
+    Program program{};
+    for (uint32_t call = 0; call < 12; ++call) {
+        const uint32_t compiled = program.run_forward();
+        if (call >= 4) CRUCIBLE_TEST_ASSERT(kTest, compiled == NUM_OPS);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_other_ops(call % 5) == call % 5);
+        if (call >= 4) CRUCIBLE_TEST_ASSERT(kTest, program.vigil.is_compiled());
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.compiled_iterations() >= 8);
+    ::fixy::check::pass(kTest, "  test_a_region_is_one_forward: PASSED\n");
+}
+
+// A forward of fewer ops than an alignment reads replays too.
+void test_a_region_of_one_op_is_one_forward() {
+    for (const uint32_t count : ::fixy::FixedArray<uint32_t, 2>{1u, 3u}) {
+        Program program{};
+        uint32_t compiled = 0;
+        for (uint32_t call = 0; call < 10; ++call) {
+            compiled = program.run_forward(count);
+            (void)program.run_other_ops(2);
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, compiled == count && program.region_ops() == count);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0);
+    }
+    ::fixy::check::pass(kTest, "  test_a_region_of_one_op_is_one_forward: PASSED\n");
+}
+
+// A forward that raises in the middle leaves its region at the first op.  The
+// next whole forward replays each op, and nothing diverged.
+void test_a_forward_that_raises_keeps_its_region() {
+    Program program{};
+    for (uint32_t call = 0; call < 5; ++call)
+        (void)program.run_forward();
+    for (uint32_t round = 0; round < 3; ++round) {
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_forward(3, ForwardExit::raised) == 3);
+        CRUCIBLE_TEST_ASSERT(kTest, program.vigil.replay_cursor(program.context()) == 0);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_other_ops(2) == 2);
+        CRUCIBLE_TEST_ASSERT(kTest, program.run_forward() == NUM_OPS);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.region_ops() == NUM_OPS);
+    ::fixy::check::pass(kTest, "  test_a_forward_that_raises_keeps_its_region: PASSED\n");
+}
+
+// A region that holds a forward and the ops after it, as a session with no
+// exits publishes it, goes to the cache at the first exit.  The region of the
+// forward alone follows, and it replays.
+void test_a_region_past_the_exit_gives_way() {
+    Program program{};
+    for (uint32_t call = 0; call < 8; ++call) {
+        (void)program.run_forward(NUM_OPS, ForwardExit::returned, Exits::Unmarked);
+        program.run_loss(4);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS + 4 && program.vigil.is_compiled());
+    uint32_t compiled = 0;
+    for (uint32_t call = 0; call < 8; ++call) {
+        compiled = program.run_forward();
+        program.run_loss(4);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS && compiled == NUM_OPS);
+    ::fixy::check::pass(kTest, "  test_a_region_past_the_exit_gives_way: PASSED\n");
+}
+
+// A training iteration holds a forward with an exit, such as the one of a
+// frozen model.  The region is the whole iteration of the step marks, and the
+// exit does not stop its replay.
+void test_an_exit_inside_a_training_iteration_replays_on() {
+    Program program{};
+    uint32_t compiled = 0;
+    for (uint32_t step = 0; step < 8; ++step) {
+        program.vigil.mark_iteration_entry(program.context());
+        compiled = program.run_forward();
+        program.run_loss(6);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS + 6 && compiled == NUM_OPS);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.diverged_count() == 0 && program.vigil.compiled_iterations() >= 3);
+    ::fixy::check::pass(kTest, "  test_an_exit_inside_a_training_iteration_replays_on: PASSED\n");
+}
+
+// A training iteration runs the ops of a student, the forward of a teacher with
+// an exit, and the ops of a loss.  The background cuts an iteration at the first
+// op of the next one, so its region comes in the middle of an iteration.  The
+// exit of the teacher does not end the alignment there: else the ring holds the
+// ops after the exit alone, and they look like a whole iteration.  The student
+// is a wrapped module too in some runs, and its forward has a backward, so it
+// has no exit.  The teacher runs one or two times.  Then an evaluation loop
+// follows, and its region is one forward again.
+void test_a_teacher_leaves_its_iteration_whole() {
+    for (const uint32_t teacher_calls : ::fixy::FixedArray<uint32_t, 2>{1u, 2u}) {
+        for (const bool is_student_wrapped : ::fixy::FixedArray<bool, 2>{false, true}) {
+            Program program{};
+            const uint32_t iteration_ops = 8 + 6 + teacher_calls * NUM_OPS;
+            for (uint32_t step = 0; step < 16; ++step) {
+                program.vigil.mark_iteration_entry(program.context());
+                if (is_student_wrapped) program.vigil.mark_forward_entry(program.context());
+                program.run_loss(2);
+                program.run_loss(6);
+                for (uint32_t call = 0; call < teacher_calls; ++call)
+                    (void)program.run_forward();
+                program.run_loss(6);
+                const uint32_t ops = program.region_ops();
+                CRUCIBLE_TEST_ASSERT(kTest, ops == 0 || ops == iteration_ops);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == iteration_ops && program.vigil.is_compiled());
+            CRUCIBLE_TEST_ASSERT(kTest, program.vigil.compiled_iterations() >= 8);
+            uint32_t compiled = 0;
+            for (uint32_t call = 0; call < 100; ++call) {
+                compiled = program.run_forward();
+                (void)program.run_other_ops(2);
+            }
+            CRUCIBLE_TEST_ASSERT(kTest, program.region_ops() == NUM_OPS && compiled == NUM_OPS);
+        }
+    }
+    ::fixy::check::pass(kTest, "  test_a_teacher_leaves_its_iteration_whole: PASSED\n");
+}
+
+// A pause keeps the storage of each external slot, which the front end reads
+// after a forward to build a plan of it.  Then the eager word of the front end
+// changes between two forwards.  The paused region was cut under the old word,
+// so it does not go on, and the forwards record a region under the new word.
+void test_a_change_of_the_eager_word_ends_a_pause() {
+    Program program{};
+    for (uint32_t call = 0; call < 5; ++call)
+        (void)program.run_forward();
+    (void)program.run_other_ops(2);
+    CRUCIBLE_TEST_ASSERT(kTest, program.vigil.is_compiled() && program.has_external_storage());
+    program.vigil.observe_eager_numerics(program.context(), EagerNumerics{.bits = 1});
+    CRUCIBLE_TEST_ASSERT(kTest, !program.vigil.is_compiled() && !program.has_external_storage());
+    CRUCIBLE_TEST_ASSERT(kTest, program.run_forward() == 0);
+    uint32_t compiled = 0;
+    for (uint32_t call = 0; call < 5; ++call)
+        compiled = program.run_forward();
+    CRUCIBLE_TEST_ASSERT(kTest, compiled == NUM_OPS);
+    ::fixy::check::pass(kTest, "  test_a_change_of_the_eager_word_ends_a_pause: PASSED\n");
+}
+
+}  // namespace test_vigil_dispatch

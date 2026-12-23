@@ -1340,7 +1340,7 @@ private:
         uint64_t stream_ops = 0;
 
         // The count of the marks of the queue of the marks that the detect
-        // stage gave to the detector (ResetCells::take_due_marks).
+        // stage gave to the detector (ResetCells::give_due_marks).
         uint64_t marks_read = 0;
 
         // The count of ops in the history of the detector (Stopped).
@@ -1394,14 +1394,21 @@ private:
         // The detect stage calls this at each iteration boundary that the
         // detector reports.  It drops the held ops before the iteration,
         // copies the completed iteration into a work item with the point of
-        // the last applied reset, and keeps the last K ops, which begin the
-        // next iteration.  The work item and its buffers take the allocation
-        // capability of the detect stage.  It gives no work item when the
-        // iteration is empty.  The work copies the tail of each op that has
-        // one from the log, which holds each tail of a held op.
+        // the last applied reset, and keeps the last ops_past ops, which begin
+        // the next iteration: K for a boundary that check() reports, and 0 for
+        // the exit of a forward.  The work item and its buffers take the
+        // allocation capability of the detect stage.  It gives no work item
+        // when the iteration is empty.  The work copies the tail of each op
+        // that has one from the log, which holds each tail of a held op.
         [[nodiscard]] ::fixy::Option<::fixy::Box<BgBuildWork>>
         prepare_iteration_build_work(DetectStage const& stage, ::foundation::effects::Alloc alloc,
-                                     MetaLogConsumerView log, StreamPoint reset_point);
+                                     MetaLogConsumerView log, StreamPoint reset_point, uint32_t ops_past);
+
+        // Reads an op between two forwards, which is part of no iteration
+        // (IterationDetector::is_between_forwards): moves the cursors past its
+        // records and its tail, and holds nothing of it.
+        void skip_op(DetectStage const& stage, MetaLogConsumerView log, TraceRing::Entry const& entry,
+                     MetaIndex meta_start) noexcept;
 
         // The detect stage calls this after each op.  It drops the held ops
         // before IterationDetector::oldest_claimable(), because no future
@@ -1798,6 +1805,17 @@ public:
         reset_.note_mark(kind, ops_before);
     }
 
+    // The exit of a forward at a stream point: the count of the ops that the
+    // producer put into the trace ring before the exit.  It goes through the
+    // same queue, so the detector gets the entries and the exits in the order
+    // of the program (IterationDetector::end_forward).  The detect stage takes
+    // an exit at the end of a batch of ops.  An exit that comes after the batch
+    // of its last op waits for the next op, so a flush covers the ops of a
+    // forward but not its exit, and the region can come one forward later.
+    void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
+        reset_.note_exit(end, ops_before);
+    }
+
     [[nodiscard]] StreamPoint requested_reset() const noexcept { return reset_.requested(); }
 
     // The op of the last restart request.
@@ -1807,6 +1825,13 @@ public:
     [[nodiscard]] StreamPoint applied_reset() const noexcept { return reset_.applied(); }
 
 private:
+    // The due marks that a read of the queue of the marks takes
+    // (ResetCells::give_due_marks).
+    enum class DueMarks : uint8_t {
+        all,
+        exits,
+    };
+
     // The cells of the reset protocol, and the doors of the protocol.  Each
     // cell has one writer:
     //   - requested_: the point of the last request.  The producer writes it
@@ -1850,41 +1875,60 @@ private:
         // Stopped handle.
         void set_numerics(FoldableNumericsHash numerics) const noexcept { numerics_.store_release(numerics.value()); }
 
-        // Puts a mark into the queue: the point in the high bits of the word
-        // of its slot, and the kind in bit 0.  The slot write is a release,
-        // and the count advances after it, so a reader that sees the count
-        // sees the slot.  The producer is the one writer.  O(1).
+        // Puts the mark of an entry into the queue (write_mark_).
         void note_mark(IterationDetector::MarkKind kind, uint64_t ops_before) const noexcept {
-            const uint64_t written = marks_written_.get();
-            const uint64_t word = (ops_before << 1) | uint64_t{::fixy::bit_cast<uint8_t>(kind)};
-            marks_.with_element(slot_of_(written),
-                                [word](::fixy::Atomic<uint64_t>& slot) noexcept { slot.store_release(word); });
-            (void)marks_written_.try_advance(written + 1);
+            write_mark_((ops_before << 2) | uint64_t{::fixy::bit_cast<uint8_t>(kind)}, 0);
         }
 
-        // Gives visit each mark of the queue past read whose point is at most
-        // next_op, in the order of the marks, and moves read past it.  A mark
-        // past next_op stays for a later op, so the detector gets each mark
-        // when the op at its point is the next op.  The slot read is an
-        // acquire.  A producer MARKS_QUEUED marks ahead writes the slot of a
-        // mark that the read did not take, so the read skips each mark that
-        // the count shows as written over.  O(the marks it gives).
-        template <class Visit>
-        void take_due_marks(uint64_t& read, uint64_t next_op, Visit&& visit) const noexcept {
+        // Puts the mark of an exit into the queue (write_mark_).  The second
+        // word holds the end of the forward, so an exit names its forward with
+        // no other mark.
+        void note_exit(IterationDetector::ForwardEnd end, uint64_t ops_before) const noexcept {
+            const uint64_t model = ::fixy::bit_cast<uint8_t>(end.model);
+            write_mark_((ops_before << 2) | kExitBit,
+                        uint64_t{end.length} | (model << 32) | (uint64_t{end.is_whole ? 1u : 0u} << 40));
+        }
+
+        // Gives the marks of the queue past read whose point is at most
+        // next_op to the detector, in the order of the marks, and moves read
+        // past them.  A mark past next_op stays for a later op, so the detector
+        // gets each mark when the op at its point is the next op.  Gives true
+        // when one of them is the exit of a forward that is an iteration.  Such
+        // a forward has an op, so at most one ends at one point.  With
+        // DueMarks::exits the walk stops at the first entry: a reset at the
+        // point of an entry comes before the entry, so the entry waits for its
+        // op.
+        //
+        // Each read of a word is an acquire.  A producer MARKS_QUEUED marks
+        // ahead writes the slot of a mark that the read did not take, so the
+        // read skips each mark that the count shows as written over.  O(the
+        // marks it gives).
+        [[nodiscard]] bool give_due_marks(uint64_t& read, uint64_t next_op, IterationDetector& detector,
+                                          DueMarks due) const noexcept {
+            bool has_iteration = false;
             uint64_t written = marks_written_.get();
             while (read < written) {
                 if (written - read > MARKS_QUEUED) read = written - MARKS_QUEUED;
-                const uint64_t word = marks_.with_element(
-                    slot_of_(read), [](::fixy::Atomic<uint64_t>& slot) noexcept { return slot.load_acquire(); });
+                const MarkWords mark = marks_.with_element(slot_of_(read), [](MarkSlotWords& slot) noexcept {
+                    return MarkWords{.point = slot.point.load_acquire(), .end = slot.end.load_acquire()};
+                });
                 written = marks_written_.get();
                 if (written >= read + MARKS_QUEUED) {
                     ++read;
                     continue;
                 }
-                if ((word >> 1) > next_op) return;
-                visit(::fixy::enum_from_field<IterationDetector::MarkKind, 1>(word), word >> 1);
+                const uint64_t point = mark.point >> 2;
+                const bool is_exit = (mark.point & kExitBit) != 0;
+                if (point > next_op || (due == DueMarks::exits && !is_exit)) return has_iteration;
+                if (!is_exit) {
+                    detector.note_mark(::fixy::enum_from_field<IterationDetector::MarkKind, 1>(mark.point), next_op,
+                                       point);
+                } else if (detector.end_forward(end_of_(mark.end))) {
+                    has_iteration = true;
+                }
                 ++read;
             }
+            return has_iteration;
         }
 
         [[nodiscard]] StreamPoint requested() const noexcept { return requested_.get(); }
@@ -1924,7 +1968,44 @@ private:
         [[nodiscard]] static MarkSlot slot_of_(uint64_t mark) noexcept {
             return MarkSlot::check(mark % MARKS_QUEUED).expect("a mark modulo MARKS_QUEUED is below MARKS_QUEUED");
         }
-        mutable ::fixy::FixedArray<::fixy::Atomic<uint64_t>, MARKS_QUEUED> marks_{};
+
+        // The two words of one mark.  The point stands in the high bits of the
+        // first word, bit 1 is set for an exit, and bit 0 is the kind of an
+        // entry.  The second word holds the end of a forward for an exit: its
+        // length in the low 32 bits, the number of its model in the next 8
+        // bits, and whether it is whole in the bit after them.
+        struct MarkSlotWords {
+            ::fixy::Atomic<uint64_t> point{0};
+            ::fixy::Atomic<uint64_t> end{0};
+        };
+        // The two words of a slot as one read gives them.
+        struct MarkWords {
+            uint64_t point = 0;
+            uint64_t end = 0;
+        };
+        static constexpr uint64_t kExitBit = 2;
+
+        [[nodiscard]] static IterationDetector::ForwardEnd end_of_(uint64_t word) noexcept {
+            return IterationDetector::ForwardEnd{
+                .length = ::fixy::wrapping_narrow<uint32_t>(word),
+                .model = IterationDetector::ModelNumber{::fixy::wrapping_narrow<uint8_t>(word >> 32)},
+                .is_whole = ((word >> 40) & 1) != 0,
+                .pad = {}};
+        }
+
+        // Writes the two words of the next slot, each with a release, and then
+        // advances the count, so a reader that sees the count sees the slot.
+        // The producer is the one writer.  O(1).
+        void write_mark_(uint64_t point, uint64_t end) const noexcept {
+            const uint64_t written = marks_written_.get();
+            marks_.with_element(slot_of_(written), [point, end](MarkSlotWords& slot) noexcept {
+                slot.point.store_release(point);
+                slot.end.store_release(end);
+            });
+            (void)marks_written_.try_advance(written + 1);
+        }
+
+        mutable ::fixy::FixedArray<MarkSlotWords, MARKS_QUEUED> marks_{};
         mutable ::fixy::AtomicMonotonic<uint64_t> marks_written_ = ::fixy::mint_atomic_monotonic<uint64_t>(uint64_t{0});
         struct AppliedWriter final {};
         ::fixy::AtomicMonotonic<StreamPoint, ::fixy::SoleWriterProof<DetectStage, AppliedWriter>> applied_ =

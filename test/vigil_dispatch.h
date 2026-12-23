@@ -73,6 +73,15 @@ void test_alignment_continues_inside_the_matched_ops();
 void test_alignment_ends_after_its_bound();
 void test_alignment_bound_returns_to_replay();
 
+// The entry and the exit of a forward (test_vigil_dispatch_exits.cpp).
+void test_a_region_is_one_forward();
+void test_a_region_of_one_op_is_one_forward();
+void test_a_forward_that_raises_keeps_its_region();
+void test_a_region_past_the_exit_gives_way();
+void test_an_exit_inside_a_training_iteration_replays_on();
+void test_a_teacher_leaves_its_iteration_whole();
+void test_a_change_of_the_eager_word_ends_a_pause();
+
 // The pool behind the compiled iterations (test_vigil_dispatch_pool.cpp).
 void test_dispatch_data_flow();
 void test_dispatch_pool_bounds();

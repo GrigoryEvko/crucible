@@ -149,6 +149,7 @@ static_assert(sizeof(DispatchResult) == 8);
 
 #include "test_vigil_dispatch_alignment.cpp"
 #include "test_vigil_dispatch_built.cpp"
+#include "test_vigil_dispatch_exits.cpp"
 #include "test_vigil_dispatch_pool.cpp"
 #include "test_vigil_dispatch_pure.cpp"
 #include "test_vigil_dispatch_pure_recovery.cpp"
@@ -179,6 +180,13 @@ int main() {
     test_alignment_continues_inside_the_matched_ops();
     test_alignment_ends_after_its_bound();
     test_alignment_bound_returns_to_replay();
+    test_a_region_is_one_forward();
+    test_a_region_of_one_op_is_one_forward();
+    test_a_forward_that_raises_keeps_its_region();
+    test_a_region_past_the_exit_gives_way();
+    test_an_exit_inside_a_training_iteration_replays_on();
+    test_a_teacher_leaves_its_iteration_whole();
+    test_a_change_of_the_eager_word_ends_a_pause();
     test_dispatch_data_flow();
     test_dispatch_pool_bounds();
     test_dispatch_pure_matches_dispatch_op();
