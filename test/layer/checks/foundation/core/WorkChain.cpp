@@ -32,7 +32,7 @@ struct ReadsObject final {
     [[nodiscard]] std::uint64_t operator()(std::uint64_t const& held) const noexcept { return held; }
 };
 struct LeaksObject final {
-    [[nodiscard]] auto operator()(std::uint64_t const& held) const noexcept { return ::foundation::core::to(held); }
+    [[nodiscard]] Ref<std::uint64_t const> operator()(std::uint64_t const& held) const noexcept;
 };
 struct[[= ::foundation::linear::linear{}]] LinearReader final {
     LinearReader() = default;
