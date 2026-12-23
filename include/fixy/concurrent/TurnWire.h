@@ -35,12 +35,16 @@
 //
 // Time of a trip
 //   The estimate of a trip is two loads of a line that the other core wrote, and the work of
-//   both sides.  Inside one L3 group of an EPYC 9754, a trip with known work of 0 to 39, 99,
-//   299 or 999 multiplies took from 7 % less to 3 % more than the estimate.  With no work it
-//   took from the estimate to 8 % more, because the load moves by 10 % with the start of the
-//   program.  With unknown work a trip took 21 to 38 % less than with a poll at 0 to 39 and 0
-//   to 99 multiplies, and at most 1.3 % more at 0 to 299 and 0 to 999.  Between two L3 groups
-//   it took 27 to 51 % less than with a poll up to 0 to 299 multiplies.
+//   both sides.  The numbers are the means of three runs of bench/bench_dialog.cpp on an EPYC
+//   9754.  The work of each side changes from message to message, and each range starts at 0.
+//     - Known work, one L3 group: from 6 % less to 5 % more than the estimate, with no work and
+//       with each range up to 999 multiplies.
+//     - Unknown work, one L3 group, against a poll: 21 to 39 % less up to 99 multiplies, 7 to 9 %
+//       less up to 199, and 1 to 5 % less for the wider ranges up to 999.
+//     - Unknown work, two L3 groups, against a poll: 27 to 49 % less up to 299 multiplies, 11 to
+//       13 % less up to 599, and 2 to 3 % less up to 999.
+//   Where the looks and the polls are close, a side takes a part of its messages by polls.  In
+//   one L3 group this part is 39 to 51 % up to 199 multiplies, and 95 % up to 599.
 //
 // Waits
 //   A receive looks for a bounded time and gives no value when no message came.  The chain
@@ -73,8 +77,8 @@
 //   bytes and 142 for 56 bytes.  A larger item needs more stores, 271 instructions for 120
 //   bytes, so its send is a check of the turn and a call.  With 72 and 120 bytes, a trip with
 //   the call took 4 % less to 6 % more time than a trip with the send in place.  A receive is
-//   a check of the turn and a call too.  In place, its looks take 399 instructions at each
-//   site, and 16 sites would fill most of the first instruction cache.  A side that hears
+//   a check of the turn and a call too.  The call has 435 instructions for 8 bytes, so 16
+//   sites with it in place would fill most of the first instruction cache.  A side that hears
 //   nearly always waits for a line, so the call hides in that wait.  A trip with the call took
 //   2.5 ns more when no side worked, and 2 to 4 % less with 0 to 39 multiplies of work.
 //

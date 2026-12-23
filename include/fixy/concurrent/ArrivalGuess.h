@@ -66,6 +66,11 @@
 //   place one time at half of its start.  If the message is there, the start falls to that
 //   time, and the next message gets a glance too.  If it is not there, nothing changes.  A
 //   glance costs at most one trip more, for one message of kRowOfHits.
+//   bench/bench_dialog.cpp has a row for this: steady work of 2000 multiplies on each side ends
+//   at once.  In three runs on an EPYC 9754, a trip inside one L3 group then took 207 to 354 ns
+//   over the messages 100 to 300, and its usual 85 to 96 ns after them.  Between two L3 groups it
+//   took 383 to 1571 ns there, 245 to 300 ns over the messages 300 to 1000, and its usual 250 to
+//   260 ns after them.
 //
 // Place of the learning
 //   A receive only keeps how it found its message.  The next receive learns from it before
