@@ -4,9 +4,14 @@
 
 #include <foundation/Brand.h>
 #include <foundation/Linear.h>
+#include <foundation/Transfer.h>
 #include <foundation/alloc/Layout.h>
+#include <foundation/core/AllocTag.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Ref.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/ScopeMint.h>
+#include <foundation/core/Storage.h>
 #include <foundation/permissions/Permission.h>
 
 #include <type_traits>
@@ -37,6 +42,33 @@ static_assert(!linear::DroppableLinear<heap_scope_check::Block>);
 // A move empties the source, so it is not trivial.
 static_assert(!std::is_trivially_move_constructible_v<heap_scope_check::Block>
               && !std::is_trivially_move_assignable_v<heap_scope_check::Block>);
+
+// The place of a scope opens the mints of a placed owner and no mint that asks for
+// the allocation capability.  Its right is one word.
+using Place = HeapPlace<heap_scope_check::Brand>;
+static_assert(core::StoragePlace<Place> && !core::AllocationCapability<Place>);
+static_assert(sizeof(core::detail::PlaceRight<Place>) == sizeof(void*));
+static_assert(!std::is_default_constructible_v<Place> && !std::is_trivially_copyable_v<Place>);
+
+// A local box is one address, as a Box of the heap.  It stays on its thread, and so
+// does each value that holds or names one: an Option, a Hole of its block, and a
+// const reference.  A Box of the heap with the same object moves.
+using LocalInt = LocalBox<int, heap_scope_check::Brand>;
+static_assert(sizeof(LocalInt) == sizeof(void*) && std::is_nothrow_move_constructible_v<LocalInt>);
+static_assert(!std::is_copy_constructible_v<LocalInt>);
+static_assert(transfer::Sendable<core::Box<int>> && !transfer::Sendable<LocalInt>);
+static_assert(!transfer::Sendable<core::Option<LocalInt>>);
+static_assert(!transfer::Sendable<core::Hole<sizeof(int), alignof(int), Place>>);
+static_assert(!transfer::Shareable<LocalInt> && !transfer::Sendable<Place>);
+
+// The brand of the scope is a part of the type of the box.  So no local box converts
+// to a Box of the heap or to a box of a different scope, or back.
+struct OtherBrand final {};
+static_assert(!std::is_constructible_v<core::Box<int>, LocalInt> && !std::is_constructible_v<LocalInt, core::Box<int>>);
+static_assert(!std::is_constructible_v<LocalInt, LocalBox<int, OtherBrand>>);
+static_assert(!std::is_assignable_v<LocalInt&, LocalBox<int, OtherBrand>>);
+static_assert(!core::LeavesScope<LocalInt, heap_scope_check::Brand>);
+static_assert(!core::LeavesScope<core::Option<LocalInt>, heap_scope_check::Brand>);
 
 // A scope lives in the frame of its mint: it does not copy or move.
 static_assert(!std::is_copy_constructible_v<heap_scope_check::Scope>);

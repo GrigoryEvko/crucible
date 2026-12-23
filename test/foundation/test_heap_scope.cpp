@@ -10,6 +10,8 @@
 //     refill of the empty bin and a flush of the bins clear it.
 //   - In a child process, a bad word of the erased release among local blocks
 //     survives the flush that keeps it, and the next flush ends the process.
+//   - In a child process of a build with AddressSanitizer, a local box that a region
+//     ends by hand gives a report at its second release.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -325,6 +327,38 @@ void erased_word_among_local_blocks_dies_at_a_flush(TestRunnerCtx const& test) {
     pass(test, "  erased_word_among_local_blocks_dies_at_a_flush: PASSED\n");
 }
 
+// The types of a local box give each block back one time, and only an opt-out region
+// ends a box a second time.  A build with AddressSanitizer takes and gives the block
+// of a place through the raw doors, so its allocator reports the second release and
+// ends the child.  No build without a sanitizer finds it (the local box of
+// foundation/heap/HeapScope.h), so the test runs only where the report comes.
+#if defined(__SANITIZE_ADDRESS__)
+void second_end_of_a_local_box_is_reported(TestRunnerCtx const& test) {
+    auto child =
+        ::fixy::process::spawn_child(test, [] noexcept {
+            static_cast<void>(
+                heap::mint_heap_scope(::foundation::effects::testing::test().alloc, [](auto& scope) noexcept -> int {
+                    auto box = ::fixy::mint_box<int>(scope.place(), 7);
+                    using Local = decltype(box);
+                    CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[local-box-ends-two-times]: the region ends a box by hand, so its frame ends it again")
+                    box.~Local();
+                    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
+                    return 0;
+                }));
+        }).expect("the test starts a child");
+    ::fixy::process::ChildReport const report =
+        ::fixy::process::wait(std::move(child)).expect("the test waits for its child");
+    bool const is_reported =
+        !report.is_exit_with(0)
+        && ::fixy::find(report.output(), ::fixy::TextView{"SUMMARY: AddressSanitizer: double-free"}).is_some();
+    if (!is_reported) {
+        ::fixy::report(::fixy::Sink::Err, "the child ended with no report, and it wrote: {}\n", report.output());
+    }
+    CRUCIBLE_TEST_ASSERT(test, is_reported);
+    pass(test, "  second_end_of_a_local_box_is_reported: PASSED\n");
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -336,6 +370,9 @@ int main() {
     block_at_address_zero_ends_the_process(test);
     erased_mark_follows_the_releases(test);
     erased_word_among_local_blocks_dies_at_a_flush(test);
+#if defined(__SANITIZE_ADDRESS__)
+    second_end_of_a_local_box_is_reported(test);
+#endif
     pass(test, "test_heap_scope: PASSED\n");
     return 0;
 }

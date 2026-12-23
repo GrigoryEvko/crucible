@@ -1011,6 +1011,7 @@ test/foundation/ | region | 1 | PROBE[holds-plain] | -
 test/foundation/ | region | 1 | PROBE[identity-walk-reads] | -
 test/foundation/ | region | 1 | PROBE[layout-reads-address] | the layout test of the SwissTableBuffer reads the address of the first element of each array as an integer, and no type of the base gives the address of a View as an integer
 test/foundation/ | region | 1 | PROBE[list] | An oracle of the run-time order of foundation/core/Owner.h: the code of an element reaches its owner through a static on purpose.  The kind loan-key-static refuses such a static outside a PROBE region.  The arm gate of a borrow match refuses a capture of the owner, so each death test of a lend count reaches its owner through a static, one test for each run-time check
+test/foundation/ | region | 1 | PROBE[local-box-ends-two-times] | The test ends a local box by hand in a child process, so that its frame ends it a second time.  AddressSanitizer must report the double free.
 test/foundation/ | region | 1 | PROBE[main-attack-carries-view-out] | -
 test/foundation/ | region | 1 | PROBE[main-identity-walk-reads-pointer] | -
 test/foundation/ | region | 1 | PROBE[main-raw-read-past-count-poison] | three poison tests (of GrowText, SegmentList and SmallList) read a slot past the count through a raw address under AddressSanitizer, so they test the poison of their owner, and the store check of the frame doors refuses each safe route to such a slot

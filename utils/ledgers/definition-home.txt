@@ -17,5 +17,6 @@ include/foundation/alloc/ | friend | 1 | - | HeapFront.h declares HeapState, and
 include/foundation/core/ | elsewhere | 1 | - | -
 include/foundation/diag/ | undefined | 2 | - | each deduction of a statement of an identity and of a pointer to member is declared and never defined, because only an unevaluated decltype reads its return type
 include/foundation/effects/ | elsewhere | 5 | - | the owner doors of Effect.h name the thread source in their return type, and foundation/effects/Ctx.h defines it, as it defines Ctx
+include/foundation/heap/ | friend | 1 | - | HeapScope.h befriends PlaceDoor of core/Storage.h, the one door that takes a block from a place and gives it back.  HeapScope.h includes the definition of PlaceDoor through core/Ref.h, so no unit can give it a second body.
 include/foundation/permissions/ | elsewhere | 2 | - | -
 include/foundation/reflect/ | undefined | 1 | - | each deduction of a statement of an identity and of a pointer to member is declared and never defined, because only an unevaluated decltype reads its return type

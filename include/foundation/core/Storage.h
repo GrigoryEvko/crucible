@@ -82,10 +82,16 @@
 //   the token, which the mint of the owner got from its caller, so no owner takes
 //   storage with no capability.  A give asks for none: a destructor has no token,
 //   and a release needs no authority.  It reads the type of the place alone.
-//   Alloc of foundation/core/AllocTag.h is the one place: the heap of the calling
-//   thread.  It is an empty type, so no owner holds a byte for its place.  A take
-//   and a give name their place with a static assertion, so a place with no arm in
-//   this header does not fall through to the heap.
+//   Two places exist.  Alloc of foundation/core/AllocTag.h is the heap, whose
+//   blocks each thread can give back.  HeapPlace of foundation/heap/HeapScope.h is
+//   the heap of an open scope, whose blocks only its thread gives back, inside the
+//   scope.  A place is a parameter of the facts, so no owner holds a byte for it.
+//
+//   The arms of Alloc stand in this header.  Each other place holds its take and its
+//   give in the class of its token, and PlaceDoor calls them.  HeapPlace is a part of
+//   the heap, so it holds only the bin of the scope, and the arms of Alloc serve each
+//   layout with no inline class for it.  A take of a count of the run time has only the
+//   arm of Alloc, and a static assertion refuses each other place there.
 //
 //   An owner writes PlaceRight<typename Facts::place> in the signature of its
 //   constructor and passes it to the take.  So an owner of another place writes the
@@ -577,17 +583,60 @@ template <class Facts>
     return static_cast<typename Facts::element*>(storage);
 }
 
+// A place whose storage is a part of the heap: Alloc, and a place that names Alloc as
+// the place of its other blocks.  Such a place serves only the layouts of a bin, and
+// the arms of Alloc serve each other layout for it.
+template <class Place>
+concept PartOfTheHeap =
+    AllocationCapability<Place> || requires { requires AllocationCapability<typename Place::other_blocks_place>; };
+
+// True when the class of the place serves the take and the give of the facts.  The two
+// read this one constant, so a block goes back through the arm that gave it.  A place
+// that is no part of the heap serves each layout itself, so none falls through to the
+// heap.
+template <ConstantStorage Facts>
+inline constexpr bool is_served_by_its_place_ =
+    !AllocationCapability<typename Facts::place>
+    && (inline_class_<Facts>.is_some() || !PartOfTheHeap<typename Facts::place>);
+
+// The door to the storage of a place other than Alloc.  The class of the token of
+// such a place is in a header above this one, and it holds the take and the give of
+// its storage as two private functions:
+//   place_take_<Facts>(handle)    the storage of the facts, which is not null
+//   place_give_<Facts>(storage)   the storage of the facts back
+// This door is their one caller, and the take and the give below are its two
+// callers.  So no code reaches the storage of a place past the clear of a secret.
+// A give gets no handle, because a destructor has no token: a place whose give needs
+// one proves it in its own class.
+class PlaceDoor final : ::foundation::NoObject<PlaceDoor> {
+    template <ConstantStorage Facts>
+    friend typename Facts::element* take_storage_(PlaceRight<typename Facts::place> const& right) noexcept;
+    friend class OwnerBlocks;
+
+    template <ConstantStorage Facts>
+    [[nodiscard, gnu::always_inline]] static void*
+    take_(typename PlaceRight<typename Facts::place>::handle_type const& handle) noexcept {
+        void* const storage = Facts::place::template place_take_<Facts>(handle);
+        [[assume(storage != nullptr)]];
+        return storage;
+    }
+    template <ConstantStorage Facts>
+    [[= ::foundation::core::free_door{}]] [[gnu::always_inline]] static void give_(void* storage) noexcept {
+        Facts::place::template place_give_<Facts>(storage);
+    }
+};
+
 // Gives the storage of the constant layout of the facts.  The bytes hold no value
-// until the caller writes them, and the result is not null.  A second place gets
-// an arm of its own here, which reads the handle of the right.  A place that can
-// refuse has no arm here: its takes give an error of the place, through a door of
-// its own (the next step).  Complexity: O(1), eleven instructions before a block
-// of the bin.
+// until the caller writes them, and the result is not null.  A place other than
+// Alloc gives it from the handle of the right (PlaceDoor).  A place that can refuse
+// has no arm here: its takes give an error of the place, through a door of its own
+// (the next step).  Complexity: O(1), eleven instructions before a block of the bin.
 template <ConstantStorage Facts>
 [[nodiscard, gnu::always_inline]] inline typename Facts::element*
-take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
-    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    if constexpr (inline_class_<Facts>.is_some()) {
+take_storage_([[maybe_unused]] PlaceRight<typename Facts::place> const& right) noexcept {
+    if constexpr (is_served_by_its_place_<Facts>) {
+        return as_storage_of_<Facts>(PlaceDoor::take_<Facts>(right.handle()));
+    } else if constexpr (inline_class_<Facts>.is_some()) {
         return as_storage_of_<Facts>(StorageDoor::take_by_pop_(Facts::layout, found_inline_class_<Facts>()));
     } else {
         return as_storage_of_<Facts>(StorageDoor::take_by_call_(Facts::layout));
@@ -727,9 +776,10 @@ class OwnerBlocks final : ::foundation::NoObject<OwnerBlocks> {
     // compares before the push, and one memset for an element that holds a secret.
     template <ConstantStorage Facts>
     CRUCIBLE_INLINE static void give_(HeldBlock<Facts> block) noexcept {
-        static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this give");
         clear_ended_<Facts>(block.first);
-        if constexpr (inline_class_<Facts>.is_some()) {
+        if constexpr (is_served_by_its_place_<Facts>) {
+            PlaceDoor::give_<Facts>(static_cast<void*>(block.first));
+        } else if constexpr (inline_class_<Facts>.is_some()) {
             StorageDoor::give_by_push_(static_cast<void*>(block.first), Facts::layout, found_inline_class_<Facts>());
         } else {
             StorageDoor::give_by_call_(static_cast<void*>(block.first), Facts::layout);

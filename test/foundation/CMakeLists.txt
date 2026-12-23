@@ -4576,8 +4576,8 @@ foundation_neg_compile_test(neg_heap_scope_class_out_of_range
   "no matching function for call to .foundation::alloc::SizeClass::constant<65>\\(\\)."
   "neg_heap_scope_class_out_of_range\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_heap_scope_result_names_brand
-  "required for the satisfaction of .LeavesScope<"
-  "neg_heap_scope_result_names_brand\\.cpp:[0-9]+:[0-9]+: error:")
+  "neg_heap_scope_result_names_brand\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "the result of the body holds a box, a block or the place of the scope, and each of them ends with the scope")
 foundation_neg_compile_test(neg_heap_scope_body_can_throw
   "the expression .__is_nothrow_invocable\\(Callee, Arguments \\.\\.\\.\\) \\[with Callee = main::._anon_[0-9]+&&; Arguments = \\{foundation::heap::HeapScope<foundation::heap::._anon_[0-9]+>&\\}\\]. evaluated to .false."
   "neg_heap_scope_body_can_throw\\.cpp:[0-9]+:[0-9]+: error:")
@@ -4591,8 +4591,35 @@ foundation_neg_compile_test(neg_heap_scope_block_in_static
   "KeepsBlock::operator\\(\\): kept"
   "holds a linear value, and the end of the process or of the thread ends it with no consume")
 foundation_neg_compile_test(neg_heap_scope_block_in_returned_closure
-  "no matching function for call to .mint_heap_scope\\(const foundation::core::Alloc&, .anonymous.::ReturnsClosure\\)."
-  "required for the satisfaction of .LeavesScope<")
+  "neg_heap_scope_block_in_returned_closure\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "the result of the body holds a box, a block or the place of the scope, and each of them ends with the scope")
+# A box in the place of a heap scope ends on the thread of the scope and before the
+# scope: each fixture takes one route out, and one gate refuses it.
+foundation_neg_compile_test(neg_heap_scope_box_in_result
+  "neg_heap_scope_box_in_result\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "the result of the body holds a box, a block or the place of the scope, and each of them ends with the scope")
+foundation_neg_compile_test(neg_heap_scope_box_in_returned_closure
+  "neg_heap_scope_box_in_returned_closure\\.cpp:[0-9]+:[0-9]+: error: use of deleted function"
+  "the result of the body holds a box, a block or the place of the scope, and each of them ends with the scope")
+foundation_neg_compile_test(neg_heap_scope_box_in_static
+  "an object of static or thread storage duration holds a value of a scope brand, so the value outlives the call of its mint"
+  "KeepsBox::operator\\(\\): kept"
+  "an object of static or thread storage duration holds a borrow that names no object of static storage")
+foundation_neg_compile_test(neg_heap_scope_box_on_other_thread
+  "run_joined: the body captures .box. .field __box, type foundation::core::Box<int, foundation::heap::HeapPlace<"
+  "The value moves to another thread, and its type is not Sendable")
+foundation_neg_compile_test(neg_heap_scope_box_lent_to_thread
+  "run_joined: the body captures .box. .field __box, type foundation::core::Box<int, foundation::heap::HeapPlace<"
+  "The body uses it on another thread through a borrow that is not const, and its type is not Sendable")
+foundation_neg_compile_test(neg_heap_scope_box_into_outer_scope
+  "neg_heap_scope_box_into_outer_scope\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, Other>&&\\)"
+  "no Box of a different place goes into this one, and each heap scope is a place of its own")
+foundation_neg_compile_test(neg_heap_scope_box_into_heap_box
+  "neg_heap_scope_box_into_heap_box\\.cpp:[0-9]+:[0-9]+: error: use of deleted function .foundation::core::Box<T, Place>::Box\\(foundation::core::Box<T, Other>&&\\)"
+  "no Box of a different place goes into this one, and each heap scope is a place of its own")
+foundation_neg_compile_test(neg_heap_scope_box_behind_call_ref
+  "a CallRef erases the type of its callable, so the rule brand-escape cannot read a scope brand"
+  "neg_heap_scope_box_behind_call_ref\\.cpp:[0-9]+:[0-9]+: error:")
 # The scope mint of foundation/permissions/Permission.h: it refuses the erased
 # brand and a tag with an effect row, also from the door of the tag, and the
 # key of a tag does not build outside the door that the tag names.
@@ -5676,22 +5703,22 @@ foundation_neg_compile_test(neg_core_box_frame_named
   "neg_core_box_frame_named\\.cpp:12:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Owner&&, Body&&\\)"
   "with_mut takes the Box into its frame and gives it back")
 foundation_neg_compile_test(neg_core_box_frame_borrow_result
-  "neg_core_box_frame_borrow_result\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
+  "neg_core_box_frame_borrow_result\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&\\)"
   "the result of a frame door leaves the frame, so it holds no reference and no address")
 # A body of a frame door or of a read frame of a Box, and the build of
 # mint_box_built, that holds a linear value by value binds to the linear twin
 # of the door (LinearBody of foundation/core/DoorGates.h).
 foundation_neg_compile_test(neg_core_box_frame_body_holds_a_linear_value
-  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_box_frame_with_arguments_holds_a_linear_value
-  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&, Args&& \\.\\.\\.\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_box_read_body_holds_a_linear_value
-  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_box_read_with_arguments_holds_a_linear_value
-  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
   "the body holds a linear value by value, and the door calls it with no consume")
 foundation_neg_compile_test(neg_core_box_built_holds_a_linear_value
   "use of deleted function .void foundation::core::mint_box_built\\(Marker, Build&&\\)"
@@ -5700,16 +5727,16 @@ foundation_neg_compile_test(neg_core_box_built_holds_a_linear_value
 # object in a capture binds to the store twin of the door (StoringBody of
 # foundation/core/DoorGates.h).
 foundation_neg_compile_test(neg_core_box_frame_body_keeps_a_ref
-  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\)"
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_frame_with_arguments_keeps_a_ref
-  "use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+  "use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_read_body_keeps_a_ref
-  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_read_with_arguments_keeps_a_ref
-  "use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_box_frame_hole_of_lent
   "use of deleted function .constexpr void foundation::core::call_arm\\(const Receiver&"
@@ -5718,15 +5745,15 @@ foundation_neg_compile_test(neg_core_box_frame_hole_of_lent
 # no borrow, and the rule borrow-match refuses a body that consumes the Box or
 # gives its storage to a Hole while the reference lives.
 foundation_neg_compile_test(neg_core_box_read_borrow_result
-  "neg_core_box_read_borrow_result\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "neg_core_box_read_borrow_result\\.cpp:13:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "the result of the read frame of a Box holds no reference and no address")
 # A body that captures the Box by a reference that is not const reaches a
 # writer of it, so the gate of the captures refuses the call first.
 foundation_neg_compile_test(neg_core_box_read_consume_in_body
-  "neg_core_box_read_consume_in_body\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "neg_core_box_read_consume_in_body\\.cpp:15:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 foundation_neg_compile_test(neg_core_box_read_hole_of_lent
-  "neg_core_box_read_hole_of_lent\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "neg_core_box_read_hole_of_lent\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 # A body that reaches a static Box with no capture passes the gate of the
 # captures of the read frame, and the rule borrow-match refuses its move of
@@ -5741,28 +5768,28 @@ foundation_neg_compile_test(neg_core_box_read_hole_of_static_box
 # captures, an erased object, or an argument of the door does not compile:
 # each one compiles with no gate and reads freed storage.
 foundation_neg_compile_test(neg_core_box_read_nested_closure
-  "neg_core_box_read_nested_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "neg_core_box_read_nested_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 foundation_neg_compile_test(neg_core_box_read_erased_closure
-  "neg_core_box_read_erased_closure\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&\\)"
+  "neg_core_box_read_erased_closure\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame, or an erased object")
 foundation_neg_compile_test(neg_core_box_read_argument_box
-  "neg_core_box_read_argument_box\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "neg_core_box_read_argument_box\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 foundation_neg_compile_test(neg_core_box_read_argument_closure
-  "neg_core_box_read_argument_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T>&, Body&&, Args&& \\.\\.\\.\\)"
+  "neg_core_box_read_argument_closure\\.cpp:16:[0-9]+: error: use of deleted function .void foundation::core::with_view\\(const Box<T, Place>&, Body&&, Args&& \\.\\.\\.\\)"
   "a body of the read frame of a Box reaches a writer of a Box of the type of the frame")
 # A Box of a linear payload has no frame door, as an Option of a linear
 # payload has none: the body could move the object out and leave the Box full.
 foundation_neg_compile_test(neg_core_box_frame_linear_payload
-  "neg_core_box_frame_linear_payload\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&\\) .with T = Hole<8, 8>"
+  "neg_core_box_frame_linear_payload\\.cpp:17:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&\\) .with T = Hole<8, 8>"
   "a Box of a linear payload has no frame door")
 # The frame of a Box with arguments refuses an argument that is a writer of a
 # Box of the type of the frame: a Box that is not const, and a closure that
 # captures such a Box (GivesNoBoxWriter of foundation/core/Ref.h).
 foreach(_frame_argument box closure)
   foundation_neg_compile_test(neg_core_box_frame_argument_${_frame_argument}
-    "neg_core_box_frame_argument_${_frame_argument}\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T>&&, Body&&, Args&& \\.\\.\\.\\)"
+    "neg_core_box_frame_argument_${_frame_argument}\\.cpp:18:[0-9]+: error: use of deleted function .void foundation::core::with_mut\\(Box<T, Place>&&, Body&&, Args&& \\.\\.\\.\\)"
     "an argument of a frame door is a writer of an object of the type of the receiver")
 endforeach()
 

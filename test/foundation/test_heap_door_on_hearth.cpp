@@ -21,6 +21,9 @@
 //     finds each wrong release that the plain door finds.  A build with no
 //     AddressSanitizer and no ThreadSanitizer runs these cases on the pop and
 //     the push that this unit holds (the path of foundation/core/Storage.h).
+//   - A Box in the place of a HeapScope does the same, also past the blocks of a
+//     bin and with an object past the largest slot, and a box of an outer scope
+//     ends in an inner one.
 //   - With no address space for the table of the spans, a door that can fail
 //     gives the error span_table_refused, and the plain door ends the process
 //     with a text that names the table.
@@ -47,11 +50,13 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/algebra/lattices/AffinityLattice.h>
 #include <foundation/effects/Effect.h>
+#include <foundation/heap/HeapScope.h>
 
 #include "limited_child.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -436,6 +441,65 @@ void box_ends_on_another_thread(TestRunnerCtx const& test) {
     pass(test, "  box_ends_on_another_thread: PASSED\n");
 }
 
+// An object past the largest slot, which each place takes from the raw door.
+struct LargeObject {
+    core::FixedArray<std::uint8_t, kUnitBytes + 1> bytes;
+};
+
+// A Box in the place of a scope takes one block of the bin of this thread, and its
+// end gives it back.  A move takes none, a Hole keeps the block of its Box, and a
+// box of an outer scope ends in an inner one.
+void local_boxes_use_the_bin(TestRunnerCtx const& test) {
+    core::Box<SmallObject> const first = core::mint_box<SmallObject>(alloc_of_test());
+    std::size_t const full = small_blocks_in_bin();
+    CRUCIBLE_TEST_ASSERT(test, full != 0);
+    bool const is_sound = ::foundation::heap::mint_heap_scope(alloc_of_test(), [full](auto& scope) noexcept {
+        auto box = core::mint_box<SmallObject>(scope.place());
+        box->words.set(core::index<7>(), 41);
+        auto moved = std::move(box);
+        bool const takes_one = small_blocks_in_bin() == full - 1 && moved->words.at(core::index<7>()) == 41;
+        auto hole = core::mint_hole(std::move(moved));
+        auto again = core::mint_box<SmallObject>(std::move(hole));
+        again->words.set(core::index<7>(), 42);
+        bool const keeps_one = small_blocks_in_bin() == full - 1;
+        std::uint64_t const word = ::foundation::heap::mint_heap_scope(alloc_of_test(), [&again](auto& inner) noexcept {
+            auto const own = core::mint_box<SmallObject>(inner.place());
+            auto const ended = std::move(again);
+            return own->words.at(core::index<7>()) + ended->words.at(core::index<7>());
+        });
+        return takes_one && keeps_one && word == 42 && small_blocks_in_bin() == full;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound && small_blocks_in_bin() == full);
+    pass(test, "  local_boxes_use_the_bin: PASSED\n");
+}
+
+// More boxes of a scope at one time than a bin holds: the takes refill the bin, the
+// ends flush it, and each box keeps its own word.  An object past the largest slot
+// is a span, which goes back at the end of its box.
+void local_boxes_past_a_bin(TestRunnerCtx const& test) {
+    std::uint64_t const spans = live_spans();
+    bool const is_sound = ::foundation::heap::mint_heap_scope(alloc_of_test(), [spans](auto& scope) noexcept {
+        using Local =
+            ::foundation::heap::LocalBox<SmallObject, typename std::remove_cvref_t<decltype(scope)>::brand_type>;
+        constexpr std::size_t kLocalBoxes = 2 * std::size_t{alloc::bin_capacity(kSmallClass)};
+        core::FixedList<Local, kLocalBoxes> boxes{};
+        while (boxes.size() < kLocalBoxes) {
+            Local box = core::mint_box<SmallObject>(scope.place());
+            box->words.set(core::index<7>(), boxes.size());
+            static_cast<void>(boxes.append(std::move(box)).expect("the loop tests for room"));
+        }
+        std::size_t found = 0;
+        for (Local const& box : boxes.view()) {
+            found += box->words.at(core::index<7>()) == found ? 1U : 0U;
+        }
+        auto const large = core::mint_box<LargeObject>(scope.place());
+        return found == boxes.size() && live_spans() == spans + 1 && large->bytes.at(core::index<kUnitBytes>()) == 0;
+    });
+    CRUCIBLE_TEST_ASSERT(test, is_sound && live_spans() == spans);
+    CRUCIBLE_TEST_ASSERT(test, small_blocks_in_bin() <= alloc::bin_capacity(kSmallClass));
+    pass(test, "  local_boxes_past_a_bin: PASSED\n");
+}
+
 // Gives the address at the offset of a taken block back through the door of a
 // constant layout, more times than a bin holds, so the bin gives its blocks to
 // their slabs.  The door takes the state of an owner, so the state of a Hole names
@@ -594,6 +658,8 @@ int main() {
     constant_layouts_use_the_bin(test);
     boxes_past_a_bin(test);
     box_ends_on_another_thread(test);
+    local_boxes_use_the_bin(test);
+    local_boxes_past_a_bin(test);
     wrong_constant_releases_end_the_process(test);
     pass(test, "test_heap_door_on_hearth: PASSED\n");
     return 0;

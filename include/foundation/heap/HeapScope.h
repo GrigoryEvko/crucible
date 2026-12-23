@@ -1,10 +1,41 @@
 #pragma once
 
-// The typed testing door of the allocator of the base: a scope of the heap of
-// the calling thread, and the blocks of a constant class that it gives (THE
-// SCOPE).
+// A scope of the heap of the calling thread, with the local boxes that end in it
+// and the blocks of a constant class that it gives (the scope).
 //
-//   heap_tag::Owner                  the tag of the permission of the owner
+// When to use it
+//   Open a scope for many small objects that one thread makes and ends inside one
+//   call, such as the tables and the nodes of a temporary search.  Each box can end
+//   at a time of its own, and its end runs the destructor of its object:
+//
+//     mint_heap_scope(bg.alloc, [](auto& scope) noexcept {
+//         auto table = mint_box<Table>(scope.place());
+//         ...
+//     });
+//
+//   test/fixy/test_heap_scope_use.cpp holds a whole function that does so, with
+//   with_mut and with_view.  Code outside the base includes fixy/HeapScope.h.
+//
+//   Take a different door for:
+//     - An object that goes to another thread, into a channel or out of the call.
+//       Mint a Box with the allocation capability (foundation/core/Ref.h).
+//     - Objects that end together and whose ends run no code.  Take an arena
+//       (foundation/core/BumpArena.h, foundation/alloc/EpochArena.h).
+//     - One large block, or a run with a count of the run time.  Take a HeapArray
+//       (foundation/core/Array.h).
+//     - One object that fits the frame.  Keep it as a value in the frame.
+//   Keep a scope short.  A thread keeps its heap while a scope is open, so do not
+//   open one for the life of a thread.
+//
+//   Gain: an object of 64 bytes, from its take to its release, takes 2.8 ns in an
+//   open scope and 3.6 ns as a Box of the heap.  The copy of the object and the loop
+//   are 1.1 ns of each.  A new scope for each 8 objects takes 2.9 ns for an object.
+//   The rows hearth and scope of bench/bench_alloc_objects.cpp measure it.
+//   Limit: the record path gains nothing, because only 33 of its 12,415 takes in a
+//   record phase of a transformer end on their own thread.
+//
+// Names
+//   heap_tag::Owner                 the tag of the permission of the owner
 //                                    thread of a heap
 //   mint_heap_scope(capability, body)
 //                                    calls body with the HeapScope of the heap
@@ -20,6 +51,12 @@
 //   LocalBlock<Class, Brand>         one block of the class from the heap of
 //                                    the scope: linear, not sendable, and
 //                                    ended only by the release
+//   scope.place()                    the HeapPlace<Brand> of the scope, which a
+//                                    mint of an owner takes in place of the
+//                                    allocation capability
+//   LocalBox<T, Brand>               a Box whose storage is in that place, as
+//                                    mint_box<T>(scope.place(), arguments...)
+//                                    gives it (the local box)
 //
 // Scope
 //   mint_heap_scope is a scope mint: its last template parameter is the scope
@@ -49,9 +86,50 @@
 //   heap as its template argument, a SizeClass of foundation/alloc/Layout.h,
 //   whose type holds 1 to 64 (neg_heap_scope_class_out_of_range): a slab
 //   serves the classes 1 to 52, and the large runs serve the classes 53 to
-//   64.  The scope
-//   handle of the allocator extends this door on the same handle: make<T>, a
-//   LocalBox, send and adopt.
+//   64.
+//
+// Local box
+//   The end of a Box of the heap reads the owner entry of the chunk of its block,
+//   because a different thread can end the Box.  The end of a LocalBox reads none:
+//   it pushes the block into the bin of the heap that the cell of the calling
+//   thread names.  That push is right when three facts hold at the end of the box:
+//     1. The thread that ends the box minted it.  HeapPlace states not_sendable{}
+//        and not_shareable{}, and a Box has these facts of its arguments
+//        (foundation/Transfer.h).  So no door of a thread, of a pool or of a
+//        channel takes the box, or a value that holds or names it
+//        (neg_heap_scope_box_on_other_thread, neg_heap_scope_box_lent_to_thread).
+//     2. The thread still has the heap of its mint.  The brand keeps the box in
+//        the call of the mint of the scope, as it keeps a block: in no result
+//        (neg_heap_scope_box_in_result), in no capture of a result
+//        (neg_heap_scope_box_in_returned_closure), in no static or thread_local
+//        object (neg_heap_scope_box_in_static), and behind no erased call
+//        (neg_heap_scope_box_behind_call_ref).  During that call the lend of the
+//        scope is open.
+//     3. The block goes back one time, with the class of its take.  The Box is the
+//        one owner, a move empties the source, and the take and the give read one
+//        name of the facts (foundation/core/Storage.h).
+//   So the end needs no test of the thread, of the scope or of the owner.
+//
+//   A box of an outer scope can end in an inner scope, because the scopes of a
+//   thread name one heap.  A box of an inner scope does not go into a box of an
+//   outer one (neg_heap_scope_box_into_outer_scope), nor into a Box of the heap
+//   (neg_heap_scope_box_into_heap_box).
+//
+//   Three things are outside the types:
+//     - The static and thread_local objects.  The rules brand-escape and view-escape
+//       of the plugin refuse them, and no type does.
+//     - The doors that take a heap off its thread.  Each one asks for the open lend:
+//       a detach ends the process then, in each build (lend_to_scope of
+//       foundation/alloc/HeapState.h).
+//     - An opt-out region, which can copy the bytes of a box or end its object by
+//       hand.  A build with a sanitizer takes and gives each block of a place through
+//       the raw doors, and AddressSanitizer reports a second release there
+//       (second_end_of_a_local_box_is_reported of test/foundation/test_heap_scope.cpp).
+//       ThreadSanitizer ends the process there with the line "CHECK failed:
+//       sanitizer_allocator_secondary.h" of its own allocator, which means the same
+//       second release and no defect of the tool.  In a build with no sanitizer
+//       nothing finds it: the release sets no erased mark, so a flush does not check
+//       the block.
 //
 //   A block is a number that no path reads through.  address() gives it to a
 //   test, which reads the offsets of the layout.  An assignment of a block
@@ -73,6 +151,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/core/Storage.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 
@@ -108,6 +187,8 @@ struct Owner final {
 
 template <::foundation::brand::IsBrand Brand>
 class HeapScope;
+template <::foundation::brand::IsBrand Brand>
+class HeapPlace;
 
 }  // namespace foundation::heap
 
@@ -123,8 +204,10 @@ namespace foundation::core {
 class HeapScopeRefDoor final : ::foundation::NoObject<HeapScopeRefDoor> {
     template <::foundation::brand::IsBrand Brand>
     friend class ::foundation::heap::HeapScope;
+    template <::foundation::brand::IsBrand Brand>
+    friend class ::foundation::heap::HeapPlace;
 
-    // The heap of a scope, as a Ref of the scope brand.
+    // The heap of a scope, or its front, as a Ref of the scope brand.
     template <::foundation::brand::IsBrand Brand, RefTarget T>
     [[nodiscard]] CRUCIBLE_INLINE static constexpr Ref<T, Brand> lend_(T& object) noexcept {
         return detail::RefDoor::lend<Brand>(object);
@@ -148,6 +231,23 @@ namespace foundation::alloc::detail {
 class LocalBlockDoor final : ::foundation::NoObject<LocalBlockDoor> {
     template <::foundation::brand::IsBrand Brand>
     friend class ::foundation::heap::HeapScope;
+    template <::foundation::brand::IsBrand Brand>
+    friend class ::foundation::heap::HeapPlace;
+
+    // The front of the heap, for the handle of a place.
+    [[nodiscard, gnu::always_inline]] static HeapFront& front_of_(HeapState& heap) noexcept { return heap.front_; }
+
+    // One block of the class from the bin of the class of a place.
+    [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapFront& front, SizeClass size_class) noexcept {
+        return front.allocate(size_class);
+    }
+
+    // The block of a place back into the bin of its class, in the heap that the
+    // cell of the calling thread names, with no read of its owner entry and with no
+    // erased mark.
+    [[gnu::always_inline]] static void release_own_(SizeClass size_class, AddressWord block) noexcept {
+        current_front().release_local_(size_class, block);
+    }
 
     // One block of the class from the bin of the class.
     [[nodiscard, gnu::always_inline]] static AddressWord allocate_(HeapState& heap, SizeClass size_class) noexcept {
@@ -213,6 +313,61 @@ private:
     [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 };
 
+// The place of the storage of an open scope, which place() of the scope gives (the
+// local box).  A copy names the same scope, so a mint takes the place by value.
+template <::foundation::brand::IsBrand Brand>
+class [[nodiscard]][[= ::foundation::core::allocation_place{}]][[= ::foundation::transfer::not_sendable{}]]
+                   [[= ::foundation::transfer::not_shareable{}]] HeapPlace final {
+public:
+    using brand_type = Brand;
+    // The scope serves the layouts of its bins, and the heap serves each other layout:
+    // one past the largest slot, and each one of a build with the allocator of a
+    // sanitizer (PartOfTheHeap of foundation/core/Storage.h).
+    using other_blocks_place = ::foundation::core::Alloc;
+
+    constexpr HeapPlace(HeapPlace const& other) noexcept : front_{other.front_} {}
+    HeapPlace& operator=(HeapPlace const&) = delete("a place names the heap of one scope");
+    ~HeapPlace() = default;
+
+    // The front of the heap of the scope, whose doors are private.
+    [[nodiscard]] constexpr ::foundation::core::Ref<::foundation::alloc::HeapFront, Brand>
+    storage_handle() const noexcept {
+        return front_;
+    }
+
+private:
+    friend class HeapScope<Brand>;
+    friend class ::foundation::core::detail::PlaceDoor;
+
+    using Front = ::foundation::core::Ref<::foundation::alloc::HeapFront, Brand>;
+    using Door = ::foundation::alloc::detail::LocalBlockDoor;
+
+    explicit HeapPlace(::foundation::alloc::HeapState& heap) noexcept
+        : front_{::foundation::core::HeapScopeRefDoor::lend_<Brand>(Door::front_of_(heap))} {}
+
+    // The storage of the facts from the bin of the class.  Complexity: O(1), seven
+    // instructions before a block of the bin.
+    template <::foundation::core::detail::ConstantStorage Facts>
+    [[nodiscard, gnu::always_inline]] static void* place_take_(Front const& front) noexcept {
+        return __builtin_bit_cast(void*,
+                                  Door::allocate_(*front, ::foundation::core::detail::found_inline_class_<Facts>()));
+    }
+    // The storage of the facts back into the bin of the calling thread, with no read
+    // of its owner entry (the three facts of the local box).  Complexity: O(1), the
+    // read of the cell and seven instructions into a bin with room.
+    template <::foundation::core::detail::ConstantStorage Facts>
+    [[= ::foundation::core::free_door{}]] [[gnu::always_inline]] static void place_give_(void* storage) noexcept {
+        Door::release_own_(::foundation::core::detail::found_inline_class_<Facts>(),
+                           __builtin_bit_cast(::foundation::alloc::AddressWord, storage));
+    }
+
+    Front front_;
+};
+
+// A Box in the place of a scope (the local box).
+template <class T, ::foundation::brand::IsBrand Brand>
+using LocalBox = ::foundation::core::Box<T, HeapPlace<Brand>>;
+
 // The scope of the heap of the calling thread (the scope).  The scope cannot
 // move, and its destructor is the door that ends the permission it holds.
 template <::foundation::brand::IsBrand Brand>
@@ -262,6 +417,14 @@ public:
     template <::foundation::alloc::SizeClass Class>
     void release(LocalBlock<Class, Brand>&) = delete("the release takes the block that the caller gives up: pass it "
                                                      "with std::move");
+
+    // The place of an owner that ends in the scope: a mint of an owner takes it in
+    // place of the allocation capability.
+    [[nodiscard]] HeapPlace<Brand> place(this HeapScope const& self CRUCIBLE_LIFETIMEBOUND) noexcept {
+        return HeapPlace<Brand>{*self.heap_};
+    }
+    void place(this HeapScope const&& self) =
+        delete("the place of a temporary scope names a heap after the scope ended: take it from the scope of the body");
 
     // The counts of the heap of the scope (the census of
     // foundation/alloc/HeapState.h).
@@ -363,5 +526,17 @@ template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRU
              && ::foundation::linear::LentCall<Body&&, HeapScope<Fresh>&>
              && (!::foundation::core::StoresNoBorrowOutside<Body>)
 void mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+
+// A body whose result holds a value of the scope brand binds to this overload, so the
+// refusal gives its reason (LeavesScope of foundation/core/ScopeMint.h).
+template <class... Refused, class Body, ::foundation::brand::IsBrand Fresh = CRUCIBLE_SCOPE_BRAND>
+    requires(sizeof...(Refused) == 0)
+             && ::foundation::linear::HoldsNoLinearValue<Body> && ::foundation::core::StoresNoBorrowOutside<Body>
+             && ::foundation::linear::LentNothrowCall<Body&&, HeapScope<Fresh>&>
+             && (!::foundation::core::LeavesScope<::foundation::linear::lent_result_t<Body &&, HeapScope<Fresh>&>,
+                                                  Fresh>)
+void mint_heap_scope(::foundation::core::Alloc const& capability, Body&& body) =
+    delete("the result of the body holds a box, a block or the place of the scope, and each of them ends with the "
+           "scope: give a plain value, or mint a Box with the allocation capability when the object must live longer");
 
 }  // namespace foundation::heap

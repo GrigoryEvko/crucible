@@ -1174,6 +1174,8 @@ witness <foundation/SlotCell.h> private | foundation::SlotOffset<int> | foundati
 # A heap scope names the heap of the thread of its mint, and it holds the
 # permission of the owner.  Only mint_heap_scope builds one.
 witness <foundation/heap/HeapScope.h> private | foundation::heap::HeapScope<forge::brand> | foundation::heap::HeapScope<forge::brand>{forge::lvalue<foundation::alloc::HeapState>(), forge::rvalue<foundation::permissions::Permission<foundation::heap::heap_tag::Owner, forge::brand>>()}
+# A place names the heap of the open scope that gave it.  Only the scope builds one.
+witness <foundation/heap/HeapScope.h> private | foundation::heap::HeapPlace<forge::brand> | foundation::heap::HeapPlace<forge::brand>{forge::lvalue<foundation::alloc::HeapState>()}
 witness <foundation/effects/Effect.h> private | foundation::effects::host::AtomOwner | foundation::effects::host::AtomOwner{}
 
 # -- Permissions -----------------------------------------------------

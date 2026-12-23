@@ -1794,6 +1794,17 @@ public:
     Box(Box const&) = delete("a Box owns its object alone: a copy would free the object two times");
     Box& operator=(Box const&) = delete("a Box owns its object alone: a copy would free the object two times");
 
+    // A Box of a different place binds to this constructor, so the refusal gives its
+    // reason.  An assignment of such a Box converts through it, so it gives the same
+    // reason with no operator of its own.  The names of two scope brands read the same
+    // in a message of the compiler.
+    template <StoragePlace Other>
+        requires(!std::same_as<Other, Place>)
+    Box(Box<T, Other>&&) = delete(
+        "a Box gives its storage back to the place that gave it, so no Box of a different place goes into this one, and "
+        "each heap scope is a place of its own: mint the object in the place of this Box, or move the object out with "
+        "consume");
+
     [[nodiscard]] T& operator*() & noexcept { return *held_(); }
     [[nodiscard]] T const& operator*() const& noexcept { return *held_(); }
     [[nodiscard]] T* operator->() & noexcept { return held_(); }
@@ -1963,20 +1974,20 @@ concept BoxFrameCallableWith =
 // before the body runs, so no argument names it there.  The write frame states
 // the same gate, so each frame door of a Box has one type rule, as the arm
 // gate has.
-template <class Arg, class T>
-concept GivesNoBoxWriter = GivesNoWriterOf<Arg, Box<T>>;
+template <class Arg, class T, class Place = Alloc>
+concept GivesNoBoxWriter = GivesNoWriterOf<Arg, Box<T, Place>>;
 
 // The body of the frame door of a Box of T with arguments: the gates of
 // BoxFrameBody, with the arguments after the object, and the gate of each
 // argument (GivesNoBoxWriter).
-template <class Body, class T, class... Args>
+template <class Body, class T, class Place, class... Args>
 concept BoxFrameBodyWith =
-    BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body> && (GivesNoBoxWriter<Args, T> && ...);
+    BoxFrameCallableWith<Body, T, Args...> && FrameGates<Body> && (GivesNoBoxWriter<Args, T, Place> && ...);
 
 // The type that the frame door of a Box of T with arguments gives back.
-template <class Body, class T, class... Args>
+template <class Body, class T, class Place, class... Args>
 using box_frame_return_with_t =
-    detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, T&, Args...>, Box<T>>;
+    detail::frame_return_t<::foundation::linear::lent_result_t<Body&&, T&, Args...>, Box<T, Place>>;
 
 // A body whose result does not leave the frame: the refused twin of the door
 // binds to it.  It holds no linear value by value (ArmsHoldNoLinearValue of
@@ -2000,19 +2011,20 @@ template <class Body, class T>
 concept StoringBoxFrameBody = StoringBody<Body> && BoxFrameCallable<Body, T>;
 
 // The type that the frame door of a Box of T gives back for a body.
-template <class Body, class T>
-using box_frame_return_t = detail::frame_return_t<detail::body_result_t<Body&&, T&>, Box<T>>;
+template <class Body, class T, class Place>
+using box_frame_return_t = detail::frame_return_t<detail::body_result_t<Body&&, T&>, Box<T, Place>>;
 
 // The frame door of a Box (the definition below).  BoxFrameKeyDoor names it
 // as a friend, so this declaration stands before the door.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires DroppableBoxPayload<T> && BoxFrameBody<Body, T>
-[[nodiscard]] box_frame_return_t<Body, T> with_mut(Box<T>&& box, Body&& body) noexcept;
+[[nodiscard]] box_frame_return_t<Body, T, Place> with_mut(Box<T, Place>&& box, Body&& body) noexcept;
 
 // The frame door of a Box with arguments (the definition below).
-template <BoxPayload T, class Body, class... Args>
-    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Args...>
-[[nodiscard]] box_frame_return_with_t<Body, T, Args...> with_mut(Box<T>&& box, Body&& body, Args&&... args) noexcept;
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Place, Args...>
+[[nodiscard]] box_frame_return_with_t<Body, T, Place, Args...> with_mut(Box<T, Place>&& box, Body&& body,
+                                                                        Args&&... args) noexcept;
 
 // The door of the frame door of a Box to the key of the frame doors (the
 // doors of the owners above foundation/core/Frame.h).  Its one member is
@@ -2021,13 +2033,14 @@ template <BoxPayload T, class Body, class... Args>
 // frame, and the Box owns that object alone.  A home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class BoxFrameKeyDoor final : ::foundation::NoObject<BoxFrameKeyDoor> {
-    template <BoxPayload T, class Body>
+    template <BoxPayload T, StoragePlace Place, class Body>
         requires DroppableBoxPayload<T> && BoxFrameBody<Body, T>
-    friend auto ::foundation::core::with_mut(Box<T>&& box, Body&& body) noexcept -> box_frame_return_t<Body, T>;
-    template <BoxPayload T, class Body, class... Args>
-        requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Args...>
-    friend auto ::foundation::core::with_mut(Box<T>&& box, Body&& body, Args&&... args) noexcept
-        -> box_frame_return_with_t<Body, T, Args...>;
+    friend auto ::foundation::core::with_mut(Box<T, Place>&& box, Body&& body) noexcept
+        -> box_frame_return_t<Body, T, Place>;
+    template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+        requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Place, Args...>
+    friend auto ::foundation::core::with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) noexcept
+        -> box_frame_return_with_t<Body, T, Place, Args...>;
 
     // The key of the frame doors, for the object of a Box in the frame.
     [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
@@ -2035,47 +2048,47 @@ class BoxFrameKeyDoor final : ::foundation::NoObject<BoxFrameKeyDoor> {
 
 // The frame door of a Box (the frame of a Box).  Complexity: O(1), and the
 // cost of the body.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires DroppableBoxPayload<T> && BoxFrameBody<Body, T>
-[[= ::foundation::linear::borrow_match{}]] [[nodiscard]] box_frame_return_t<Body, T> with_mut(Box<T>&& box,
-                                                                                              Body&& body) noexcept {
+[[= ::foundation::linear::borrow_match{}]] [[nodiscard]] box_frame_return_t<Body, T, Place>
+    with_mut(Box<T, Place>&& box, Body&& body) noexcept {
     using Given = detail::body_result_t<Body&&, T&>;
     // The test of the object comes before the move, so no fatal path stands
     // between the move in and the move out, and the optimizer can drop the
     // store of the moved-from Box when the body does not read it.
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
-    Box<T> held{std::move(box)};
+    Box<T, Place> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
         ::foundation::core::call_arm(held, static_cast<Body&&>(body), object);
         return held;
     } else {
-        return detail::frame_return_t<Given, Box<T>>{
+        return detail::frame_return_t<Given, Box<T, Place>>{
             ::foundation::core::call_arm(held, static_cast<Body&&>(body), object), std::move(held)};
     }
 }
 
 // A body whose result holds a borrow binds to this overload, so the refusal
 // gives its reason.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires DroppableBoxPayload<T> && RefusedBoxFrameBody<Body, T>
-void with_mut(Box<T>&& box, Body&& body) =
+void with_mut(Box<T, Place>&& box, Body&& body) =
     delete("the result of a frame door leaves the frame, so it holds no reference and no address: give a plain value");
 
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires DroppableBoxPayload<T> && LinearBoxBody<Body, T&>
-void with_mut(Box<T>&& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_mut(Box<T, Place>&& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires DroppableBoxPayload<T> && StoringBoxFrameBody<Body, T>
-void with_mut(Box<T>&& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+void with_mut(Box<T, Place>&& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A linear object leaves a Box only through consume.  A body could move it
 // out through the reference and leave the Box full of a moved-from value,
 // and a later consume would give that value out again.  So a Box of a linear
 // payload has no frame door, as an Option of a linear payload has none.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires CompleteBoxPayload<T> && (!DroppableBoxPayload<T>)
-void with_mut(Box<T>&& box, Body&& body) =
+void with_mut(Box<T, Place>&& box, Body&& body) =
     delete("a Box of a linear payload has no frame door, because the body could move the object out and leave the Box "
            "full: take the object out with consume");
 
@@ -2112,18 +2125,18 @@ void with_mut(Owner&& box, Body&& body) = delete(
 // The frame door of a Box with arguments.  The door calls the body exactly
 // once, and a Box with no object ends the process before the call.
 // Complexity: O(1), and the cost of the body.
-template <BoxPayload T, class Body, class... Args>
-    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Args...>
-[[= ::foundation::linear::borrow_match{}]] [[nodiscard]] box_frame_return_with_t<Body, T, Args...>
-    with_mut(Box<T>&& box, Body&& body, Args&&... args) noexcept {
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+    requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameBodyWith<Body, T, Place, Args...>
+[[= ::foundation::linear::borrow_match{}]] [[nodiscard]] box_frame_return_with_t<Body, T, Place, Args...>
+    with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) noexcept {
     using Given = ::foundation::linear::lent_result_t<Body&&, T&, Args...>;
     T& object = frame_object_(BoxFrameKeyDoor::key_(), box);
-    Box<T> held{std::move(box)};
+    Box<T, Place> held{std::move(box)};
     if constexpr (std::is_void_v<Given>) {
         ::foundation::core::call_arm(held, static_cast<Body&&>(body), object, static_cast<Args&&>(args)...);
         return held;
     } else {
-        return detail::frame_return_t<Given, Box<T>>{
+        return detail::frame_return_t<Given, Box<T, Place>>{
             ::foundation::core::call_arm(held, static_cast<Body&&>(body), object, static_cast<Args&&>(args)...),
             std::move(held)};
     }
@@ -2132,30 +2145,30 @@ template <BoxPayload T, class Body, class... Args>
 // An argument that is a writer of a Box of the type of the frame, or that
 // reaches an erased object, binds to this overload, so the refusal gives its
 // reason (GivesNoBoxWriter).
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && BoxFrameCallableWith<Body, T, Args...>
-              && FrameGates<Body> && (!(GivesNoBoxWriter<Args, T> && ...))
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
+              && FrameGates<Body> && (!(GivesNoBoxWriter<Args, T, Place> && ...))
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_ARGUMENT_WRITER_REFUSAL);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...>
               && ::foundation::linear::LentNothrowCall<Body&&, T&, Args...> && (!BoxFrameCallableWith<Body, T, Args...>)
               && ArmsHoldNoLinearValue<Body>
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) =
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) =
     delete("the result of a frame door leaves the frame, so it holds no reference and no address: give a plain value");
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires DroppableBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
               && BoxFrameCallableWith<Body, T, Args...>
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && (!DroppableBoxPayload<T>) && BoxFrameArguments<Args...>
-void with_mut(Box<T>&& box, Body&& body, Args&&... args) =
+void with_mut(Box<T, Place>&& box, Body&& body, Args&&... args) =
     delete("a Box of a linear payload has no frame door, because the body could move the object out and leave the Box "
            "full: take the object out with consume");
 
@@ -2184,8 +2197,8 @@ void with_mut(Owner&& box, Body&& body, Args&&... args) = delete(
 //     the body holds.  No capture reaches an erased object, such as a CallRef,
 //     because the walk reads nothing behind it.  Each argument of the form
 //     with arguments passes the same gate (GivesNoBoxWriter).  The gate judges
-//     by type, so it also refuses a writer of a different Box of T: give the
-//     body such a Box through a const reference.
+//     by type, so it also refuses a writer of a different Box of T in the same
+//     place: give the body such a Box through a const reference.
 //   - The annotation borrow_match: the rule borrow-match refuses a body that
 //     assigns, moves or consumes the name of the Box, such as a consume or a
 //     mint_hole of a static Box that the body names with no capture.
@@ -2211,45 +2224,45 @@ concept BoxReadBody = BoxReadCallable<Body, T> && FrameGates<Body>;
 // A body of the read frame of a Box of T that reaches, through its captures,
 // no writer of a Box of T (ReachesNoWriterOf of foundation/core/TypeWalk.h)
 // and no erased object (ReachesNoErasedObject of foundation/core/Frame.h).
-template <class Body, class T>
-concept ReachesNoBoxWriter = ReachesNoWriterOf<std::remove_cvref_t<Body>, Box<T>> && ReachesNoErasedObject<Body>;
+template <class Body, class T, class Place = Alloc>
+concept ReachesNoBoxWriter = ReachesNoWriterOf<std::remove_cvref_t<Body>, Box<T, Place>> && ReachesNoErasedObject<Body>;
 
 // The read frame of a Box (the read frame of a Box).  The result holds no
 // borrow, so the deduced type of a value is the result of the body.
 // Complexity: O(1), and the cost of the body.
-template <BoxPayload T, class Body>
-    requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T>
-[[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body) noexcept {
+template <BoxPayload T, StoragePlace Place, class Body>
+    requires CompleteBoxPayload<T> && BoxReadBody<Body, T> && ReachesNoBoxWriter<Body, T, Place>
+[[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T, Place> const& box, Body&& body) noexcept {
     return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box);
 }
 
 // A body that reaches a writer of a Box of T, or an erased object, binds to
 // this overload, so the refusal gives its reason.  The test of the reach
 // comes first, so the twin reads no call of a body that passes it.
-template <BoxPayload T, class Body>
-    requires CompleteBoxPayload<T> && (!ReachesNoBoxWriter<Body, T>) && BoxReadBody<Body, T>
-void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
+template <BoxPayload T, StoragePlace Place, class Body>
+    requires CompleteBoxPayload<T> && (!ReachesNoBoxWriter<Body, T, Place>) && BoxReadBody<Body, T>
+void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
 // A body whose result holds a borrow binds to this overload, so the refusal
 // gives its reason.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires CompleteBoxPayload<T> && ::foundation::linear::LentNothrowCall<Body&&, T const&>
               && (!BoxReadCallable<Body, T>) && ArmsHoldNoLinearValue<Body>
-void with_view(Box<T> const& box, Body&& body) =
+void with_view(Box<T, Place> const& box, Body&& body) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
 
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires CompleteBoxPayload<T> && LinearBoxBody<Body, T const&>
-void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A body whose result leaves the frame, and that stores a borrow outside the
 // frame, binds to this overload, so the refusal gives its reason (StoringBody
 // of foundation/core/DoorGates.h).  A body whose result holds a borrow binds
 // to the result twin alone.
-template <BoxPayload T, class Body>
+template <BoxPayload T, StoragePlace Place, class Body>
     requires CompleteBoxPayload<T> && StoringBody<Body> && BoxReadCallable<Body, T>
-void with_view(Box<T> const& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+void with_view(Box<T, Place> const& box, Body&& body) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // A callable that takes the object of a Box of T as T const& and then each
 // argument with its value category with no throw, and that gives void or a
@@ -2269,37 +2282,38 @@ concept BoxReadBodyWith = BoxReadCallableWith<Body, T, Args...> && FrameGates<Bo
 // value category.  The door calls the body exactly once, and a Box with no
 // object ends the process before the call.  Complexity: O(1), and the cost
 // of the body.
-template <class Body, class T, class... Args>
-concept ReachesNoBoxWriterWith = ReachesNoBoxWriter<Body, T> && (GivesNoBoxWriter<Args, T> && ...);
+template <class Body, class T, class Place, class... Args>
+concept ReachesNoBoxWriterWith = ReachesNoBoxWriter<Body, T, Place> && (GivesNoBoxWriter<Args, T, Place> && ...);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && BoxReadBodyWith<Body, T, Args...>
-          && ReachesNoBoxWriterWith<Body, T, Args...>
-[[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T> const& box, Body&& body, Args&&... args) noexcept {
+          && ReachesNoBoxWriterWith<Body, T, Place, Args...>
+[[= ::foundation::linear::borrow_match{}]] auto with_view(Box<T, Place> const& box, Body&& body,
+                                                          Args&&... args) noexcept {
     return ::foundation::core::call_arm(box, static_cast<Body&&>(body), *box, static_cast<Args&&>(args)...);
 }
 
-template <BoxPayload T, class Body, class... Args>
-    requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && (!ReachesNoBoxWriterWith<Body, T, Args...>)
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
+    requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && (!ReachesNoBoxWriterWith<Body, T, Place, Args...>)
               && BoxReadBodyWith<Body, T, Args...>
-void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
+void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_BOX_WRITER_BODY_REFUSAL);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...>
               && ::foundation::linear::LentNothrowCall<Body&&, T const&, Args...>
               && (!BoxReadCallableWith<Body, T, Args...>) && ArmsHoldNoLinearValue<Body>
-void with_view(Box<T> const& box, Body&& body, Args&&... args) =
+void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) =
     delete("the result of the read frame of a Box holds no reference and no address, because a later move or end of "
            "the Box ends the object: give a plain value");
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && LinearBody<Body>
-void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
+void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
-template <BoxPayload T, class Body, class... Args>
+template <BoxPayload T, StoragePlace Place, class Body, class... Args>
     requires CompleteBoxPayload<T> && BoxFrameArguments<Args...> && StoringBody<Body>
               && BoxReadCallableWith<Body, T, Args...>
-void with_view(Box<T> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
+void with_view(Box<T, Place> const& box, Body&& body, Args&&... args) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 
 // Size bytes of heap storage at the alignment Align, with no object in it.
 // The annotation no_start_over_bytes refuses a Hole to the checked lifetime
