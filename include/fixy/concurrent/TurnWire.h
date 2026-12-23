@@ -31,22 +31,26 @@
 //   poll waits for a chain of kPollDistance multiplies, so the count of the steps gives the
 //   arrival.  The limit is a part of the least arrival of the last poll phase.  A message
 //   that already waits at the first poll, as the first question often does, came at an
-//   unknown time, so it does not count for the least arrival.  A side needs no fact of the
-//   host: no length of a pause and no length of a trip.  Each failed try of the looks makes
-//   the next poll phase twice as long, up to kLongestPhase messages.  So a wire whose answers
-//   never come at a steady time costs what a poll costs.
+//   unknown time, so it counts for no arrival.  When each message of a phase waited, the side
+//   looks at once.  A side needs no fact of the host: no length of a pause and no length of a
+//   trip.  Each failed try of the looks makes the next poll phase twice as long, up to
+//   kLongestPhase messages.  So a wire whose answers never come at a steady time costs what a
+//   poll costs.
 //
 // Known work
 //   A side can know how much work its question costs the other side, such as from a cost
 //   function in the type of the handler.  It gives that count of multiplies with the
 //   receive, and it then learns only the time of the trip.  A wrong count costs time.  It
-//   never changes a value.
+//   never changes a value.  A look saves a part of one trip, so it is worth nothing after a
+//   long work.  With more than kMostKnownWork multiplies, a receive reads the poll place one
+//   time, and the side learns nothing from that message.
 //
 // Waits
-//   A receive looks for a bounded time, at most kMostPolls steps of the poll, and gives no
-//   value when no message came.  Each later call for the same message reads the poll place
-//   one time.  So the caller waits as it waits on each other channel: with the spin budget
-//   and the park of its wait engine.
+//   A receive looks for a bounded time and gives no value when no message came.  The chain
+//   before its first look has at most kMostKnownWork multiplies, about 3 us, and a row of
+//   polls has the same length.  The looks after the chain take at most a third more.  Each
+//   later call for the same message reads the poll place one time.  So the caller waits as it
+//   waits on each other channel: with the spin budget and the park of its wait engine.
 //
 // Same values on each run
 //   What a side learned decides only when it looks.  It lives in the position of the side,
@@ -67,10 +71,11 @@
 //   all sets of that cache.  A send makes nine stores of the item and nine of its turn.
 //
 // Place of the code
-//   A send stands in its caller, with 57 instructions for an item of 8 bytes.  A receive is
-//   a test of the turn and a call.  In place, its looks take 399 instructions at each site,
-//   and 16 sites would fill most of the first instruction cache.  A side that hears nearly
-//   always waits for a line, so the call hides in that wait.  The call costs about 1 ns for
+//   A send stands in its caller, with 57 instructions for an item of 8 bytes, 142 for 56
+//   bytes and 271 for 120 bytes.  A receive is a test of the turn and a call.  In place, its
+//   looks take 399 instructions at each site, and 16 sites would fill most of the first
+//   instruction cache.  A side that hears nearly always waits for a line, so the call hides
+//   in that wait.  The call costs about 1 ns for
 //   each receive when no side works at all.  With 0 to 39 multiplies of work on each side, a
 //   trip with the call takes 2 to 4 % less time.
 //
@@ -119,8 +124,13 @@ namespace detail {
 
 using ::foundation::core::WorkSteps;
 
-// The multiplies of one step of the poll of a poll phase.
+// The multiplies of one step of the poll of a poll phase, and the steps of one receive, at
+// most.
 inline constexpr WorkSteps kPollDistance{std::uint64_t{8}};
+inline constexpr std::uint64_t kMostPolls = 400;
+// The multiplies of a row of polls, and of the chain before the first look, at most (the
+// waits).
+inline constexpr WorkSteps kLongestWait{kMostPolls * kPollDistance.raw()};
 
 // When a side looks for the next message (time with no clock).  The times are counts of
 // multiplies from the last send of the side, in parts of 1 / kOne.  LookCount is the count
@@ -129,16 +139,18 @@ template <std::size_t LookCount>
 class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     static constexpr std::int64_t kOne = 256;
     static constexpr std::int64_t kLeastDistance = 8 * kOne;
-    static constexpr std::int64_t kFarthestArrival = 4000 * kOne;
+    // Looks that stand further apart find a message later than a poll does.
+    static constexpr std::int64_t kMostDistance = 128 * kOne;
     static constexpr std::int32_t kFirstPhase = 16;
     static constexpr std::int32_t kLongestPhase = 4096;
     static constexpr std::int64_t kLooks = static_cast<std::int64_t>(LookCount);
 
     std::int64_t start_ = 0;
     std::int64_t distance_ = 0;
-    // The mean arrival of the poll phase, and the least arrival that it measured.
+    // The arrivals that the poll phase measured: their mean, the least one and their count.
     std::int64_t mean_ = 0;
-    std::int64_t least_ = kFarthestArrival;
+    std::int64_t least_ = 0;
+    std::int32_t measured_ = 0;
     std::int32_t polls_left_ = kFirstPhase;
     std::int32_t phase_ = kFirstPhase;
 
@@ -148,8 +160,9 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     [[nodiscard]] static constexpr std::int64_t smaller_(std::int64_t left, std::int64_t right) noexcept {
         return left < right ? left : right;
     }
+    // The time of a count of multiplies, at most kLongestWait.
     [[nodiscard]] static constexpr std::int64_t scaled_(WorkSteps steps) noexcept {
-        std::uint64_t const most = static_cast<std::uint64_t>(kFarthestArrival / kOne) * 1024;
+        std::uint64_t const most = kLongestWait.raw();
         return static_cast<std::int64_t>(steps.raw() < most ? steps.raw() : most) * kOne;
     }
 
@@ -159,26 +172,33 @@ public:
     // True in a poll phase.
     [[nodiscard]] constexpr bool is_polling() const noexcept { return polls_left_ > 0; }
 
-    // The multiplies from the last send to the first look, and from look to look.
+    // The multiplies from the last send to the first look, at most kLongestWait, and from look
+    // to look.
     [[nodiscard]] constexpr WorkSteps start_after(WorkSteps known) const noexcept {
-        return WorkSteps{static_cast<std::uint64_t>(larger_(start_ + scaled_(known), 0) / kOne)};
+        std::int64_t const start = smaller_(larger_(start_ + scaled_(known), 0), scaled_(kLongestWait));
+        return WorkSteps{static_cast<std::uint64_t>(start / kOne)};
     }
     [[nodiscard]] constexpr WorkSteps distance() const noexcept {
         return WorkSteps{static_cast<std::uint64_t>(distance_ / kOne)};
     }
 
-    // A message of a poll phase came at the step of the poll.
+    // A message of a poll phase came at the step of the poll.  At the step 0 it waited
+    // already, so it measures no arrival.
     constexpr void note_poll(std::uint64_t step, WorkSteps known) noexcept {
-        std::int64_t const seen = smaller_(scaled_(WorkSteps{step * kPollDistance.raw()}), kFarthestArrival);
-        std::int64_t const arrival = seen - scaled_(known);
-        if (step != 0) least_ = smaller_(least_, arrival);
-        mean_ += (arrival - mean_) / (polls_left_ > kFirstPhase - 4 ? 2 : 8);
-        if (--polls_left_ == 0) {
-            // A phase that measured no arrival gives the least limit.
-            if (least_ == kFarthestArrival) least_ = 0;
-            distance_ = kLeastDistance * 3 / 2;
-            start_ = mean_ - distance_ * kLooks / 2;
+        if (step != 0) {
+            std::int64_t const arrival = scaled_(WorkSteps{step * kPollDistance.raw()}) - scaled_(known);
+            least_ = measured_ == 0 ? arrival : smaller_(least_, arrival);
+            mean_ = measured_ == 0 ? arrival : mean_ + (arrival - mean_) / (measured_ < 4 ? 2 : 8);
+            ++measured_;
         }
+        if (--polls_left_ != 0) return;
+        // Each message waited, so the side looks at once, with the least limit.
+        if (measured_ == 0) {
+            least_ = 0;
+            mean_ = 0;
+        }
+        distance_ = kLeastDistance * 3 / 2;
+        start_ = mean_ - distance_ * kLooks / 2;
     }
 
     // The look at found the message.
@@ -192,11 +212,10 @@ public:
     constexpr void note_miss() noexcept {
         start_ += distance_ * 6 / 64;
         distance_ += distance_ / 8;
-        if (distance_ <= larger_(2 * kLeastDistance, least_ / 4)) return;
+        if (distance_ <= smaller_(larger_(2 * kLeastDistance, least_ / 4), kMostDistance)) return;
         phase_ = phase_ < kLongestPhase ? phase_ * 2 : kLongestPhase;
         polls_left_ = phase_;
-        least_ = kFarthestArrival;
-        mean_ = start_ + distance_ * kLooks / 2;
+        measured_ = 0;
     }
 };
 
@@ -242,15 +261,16 @@ public:
     // The most messages under way in each direction.
     static constexpr std::size_t channel_capacity = 1;
 
-    // The steps of the poll of one receive, at most (the waits).
-    static constexpr std::uint64_t kMostPolls = 400;
+    // The most work that a receive waits out before its first look (the known work).
+    static constexpr ::foundation::core::WorkSteps kMostKnownWork = detail::kLongestWait;
 
 private:
     // The test of a look comes after the start of this many later looks, so the tests hold
     // back no look.
     static constexpr std::size_t kLooksBefore = 3;
     // The calls after a missed look at which the message still counts as one that the looks
-    // nearly met.  A later message comes from a side that lost its core.
+    // nearly met.  A later message comes from a side that lost its core, or after a long work,
+    // and it teaches nothing.
     static constexpr std::uint32_t kNearTries = 100;
 
     // The two directions take different halves of their places, so one dialog spreads over all
@@ -276,7 +296,8 @@ public:
         // with them.
         std::uint64_t last_words_ = 0;
         Guess guess_{};
-        // The calls of the receive for the message that this side waits for.
+        // The calls of the receive for the message that this side waits for.  From kNearTries
+        // on, that message teaches nothing.
         std::uint32_t tries_ = 0;
 
         Position() noexcept = default;
@@ -351,6 +372,8 @@ private:
     template <class Lines, class Side>
     [[nodiscard, gnu::hot, gnu::noinline]] static ::foundation::core::Option<typename Lines::value_type>
     hear_(Lines const& lines, Side& own, ::foundation::core::WorkSteps known) noexcept {
+        if (known.raw() > kMostKnownWork.raw()) [[unlikely]]
+            own.tries_ = kNearTries;
         if (own.tries_ != 0) [[unlikely]]
             return hear_late_(lines, own, known);
         TurnCount const turn = own.heard_.next();
@@ -408,7 +431,7 @@ private:
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
     poll_by_chain_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
         WorkChain chain = WorkChain::after(own.last_words_);
-        for (std::uint64_t step = 0; step < kMostPolls; ++step) {
+        for (std::uint64_t step = 0; step < detail::kMostPolls; ++step) {
             auto item = lines.poll_after(turn, chain);
             if (item.is_some()) {
                 if constexpr (Lines::has_looks) own.guess_.note_poll(step, known);
@@ -430,10 +453,12 @@ private:
             return item;
         }
         if constexpr (Lines::has_looks) {
-            if (own.guess_.is_polling()) {
-                own.guess_.note_poll(kMostPolls, known);
-            } else if (own.tries_ < kNearTries) {
-                own.guess_.note_miss();
+            if (own.tries_ < kNearTries) {
+                if (own.guess_.is_polling()) {
+                    own.guess_.note_poll(detail::kMostPolls, known);
+                } else {
+                    own.guess_.note_miss();
+                }
             }
         }
         own.heard_ = turn;

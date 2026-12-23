@@ -82,4 +82,24 @@ static_assert(misses_before_a_poll(1) < misses_before_a_poll(50));
 }
 static_assert(misses_after_a_second_phase() == misses_before_a_poll(50));
 
+// The multiplies before the first look, after a first poll phase in which `waiting` messages
+// waited already and each other one came at the step 50.
+[[nodiscard]] consteval std::uint64_t start_of_the_looks(int waiting, ::foundation::core::WorkSteps known) {
+    detail::ArrivalGuess<8> guess{};
+    for (int message = 0; guess.is_polling(); ++message)
+        guess.note_poll(message < waiting ? 0 : 50, ::foundation::core::kNoWork);
+    return guess.start_after(known).raw();
+}
+
+// A message that waited tells no time, so the looks start where they start without it.  When
+// each message waited, the side looks at once.
+static_assert(start_of_the_looks(5, ::foundation::core::kNoWork) == start_of_the_looks(0, ::foundation::core::kNoWork));
+static_assert(start_of_the_looks(0, ::foundation::core::kNoWork) > 0);
+static_assert(start_of_the_looks(16, ::foundation::core::kNoWork) == 0);
+
+// No count of a caller makes the chain before the first look longer than its bound.
+static_assert(start_of_the_looks(0, ::foundation::core::WorkSteps{std::uint64_t{1000000}})
+              == Wire::kMostKnownWork.raw());
+static_assert(start_of_the_looks(0, ::foundation::core::WorkSteps{~std::uint64_t{0}}) == Wire::kMostKnownWork.raw());
+
 }  // namespace fixy::concurrent::turn_wire_checks

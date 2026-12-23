@@ -10,6 +10,9 @@
 // and with a wrong one.  A side then learns other times in each case, and the last number
 // must be the same.
 //
+// A side can state a work of a million multiplies, and it still hears a message that is there
+// at its first call.
+//
 // The last tests show that a send or a receive out of turn ends the process.
 
 #include <fixy/Core.h>
@@ -158,6 +161,29 @@ void test_the_values_of_a_dialog() {
     }
 }
 
+// One thread runs both sides, and each side states a work of a million multiplies or more.  A
+// receive with no message gives none, a receive whose message is there gives it at the first
+// call, and the side goes on with small counts after it.
+void test_a_long_known_work() {
+    NumberWire wire{cc::single_wire};
+    NumberWire::AskerPosition asker = wire.open_asker(WireOwner::asker<NumberWire>());
+    NumberWire::AnswererPosition answerer = wire.open_answerer(WireOwner::answerer<NumberWire>());
+    for (std::uint64_t number = 0; number < 4000; ++number) {
+        WorkSteps const known = number % 4 == 3 ? ::foundation::core::kNoWork
+                              : number % 4 == 2 ? WorkSteps{~std::uint64_t{0}}
+                                                : WorkSteps{std::uint64_t{1000000}};
+        if (number % 8 == 1)
+            CRUCIBLE_TEST_ASSERT(
+                kTest, wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer, known).is_none());
+        wire.ask_proven(WireOwner::asker<NumberWire>(), asker, number);
+        CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer, known)
+                                        == ::fixy::some(number));
+        wire.answer_proven(WireOwner::answerer<NumberWire>(), answerer, ~number);
+        CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), asker, known)
+                                        == ::fixy::some(~number));
+    }
+}
+
 // One thread runs both sides of each wire of a row.  Each wire carries numbers of its own, so
 // a message that comes from another wire shows.
 void test_a_row_of_wires() {
@@ -231,6 +257,7 @@ void test_a_step_out_of_turn_ends_the_process() {
 int main() {
     foundation_test::for_each_ring_item([]<class Kind>() { test_a_kind_on_one_thread<Kind>(); });
     test_the_values_of_a_dialog();
+    test_a_long_known_work();
     test_a_row_of_wires();
     test_a_step_out_of_turn_ends_the_process();
     return 0;
