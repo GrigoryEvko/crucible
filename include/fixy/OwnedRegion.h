@@ -49,7 +49,6 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/reflect/Instance.h>
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <meta>
@@ -399,23 +398,21 @@ private:
         [[maybe_unused]] Disjoint<Tag, Brand, SplitName, sizeof...(Is)> spent{std::move(witness)};
         // Each shard gives up its base and its count here, so no shard in
         // the consumed Record keeps its bytes beside the rebuilt whole.
-        std::array<State, sizeof...(Is)> const taken{shards.at(::foundation::core::index<Is>()).take_state_()...};
-        std::array<T*, sizeof...(Is)> const bases{taken[Is].base...};
-        std::array<std::size_t, sizeof...(Is)> const counts{taken[Is].count...};
+        State const taken[] = {shards.at(::foundation::core::index<Is>()).take_state_()...};
         // Shard 0 starts at offset 0, so its base is the whole's base.
         // Each shard starts where the one before it ends.  A shard that was
         // moved out of the Record is empty at a null base, so it breaks the
         // chain.  The oracle holds the rebuilt span to exactly the storage
         // of the shards that were consumed.  Complexity: one comparison per
         // shard.
-        T* const base = bases[0];
+        T* const base = taken[0].base;
         T* next = base;
         bool contiguous = true;
         std::size_t total = 0;
-        for (std::size_t index = 0; index < sizeof...(Is); ++index) {
-            contiguous = contiguous && bases[index] == next;
-            next = bases[index] + counts[index];
-            total += counts[index];
+        for (State const& shard : taken) {
+            contiguous = contiguous && shard.base == next;
+            next = shard.base + shard.count;
+            total += shard.count;
         }
         if constexpr (::foundation::has_test_oracles) {
             CRUCIBLE_FATAL_INVARIANT(contiguous);
