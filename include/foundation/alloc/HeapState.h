@@ -715,8 +715,11 @@ private:
     void post_block_(SizeClass size_class, AddressWord block) noexcept;
 
     // The flush of the full bin of the class of this claimed heap (Flush.cpp):
-    // the body of flush_ of the front after its test of the sentinel.
-    void flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
+    // the body of flush_ of the front after its test of the sentinel.  A stream of
+    // releases runs it once for each half bin, so it is speed code with no cold
+    // mark, and it stays a function of its own: in the cold flush_ it would be code
+    // for size, whose copy of the newer half takes two branches for each word.
+    [[gnu::noinline]] void flush_bin_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
 
     // Counts one slow path, and runs the tick at each kHeapTickPeriod-th one
     // (the ticks).  Each slow path of a claimed heap calls it first.
@@ -1002,8 +1005,11 @@ namespace detail {
 // a fork of the C library, and each slow path of a heap runs it, so a fork
 // with no hook repairs at the first slow path of the child.  It reads the
 // canary and returns when the canary is live, before the init, and after the
-// repair of this process.  src/foundation/alloc/Root.cpp holds the body.
-[[gnu::cold, gnu::noinline]] void repair_after_fork_() noexcept;
+// repair of this process.  src/foundation/alloc/Root.cpp holds the body.  The
+// function is not cold: GCC takes each function that always calls a cold one for
+// cold code too, and the flush of a full bin and the post of a block would then
+// be code for size.
+[[gnu::noinline]] void repair_after_fork_() noexcept;
 
 // True when a repair after a fork sealed the heap of the entry: its thread is
 // not in this process, so no drain takes an envelope from its inbox (the

@@ -370,11 +370,11 @@ private:
     // The body of a full bin: claims a heap for the sentinel, or gives back
     // the older half of the bin and pushes the block (Flush.cpp).  The mark
     // of the bin chooses the checks of the give-back, and an erased release
-    // sets the mark after it.  A stream of releases runs it once for each
-    // half bin, so it is speed code with no cold mark: a cold body is code for
-    // size, and its copy of the newer half takes two branches for each word.
-    // The fast path calls it on an unlikely branch.
-    [[gnu::noinline]] void flush_(SizeClass size_class, AddressWord block, detail::ReleaseKind kind) noexcept;
+    // sets the mark after it.  It is cold, so the call of each release stands in
+    // the cold part of its caller.  It holds the test of the sentinel alone, and
+    // flush_bin_ of foundation/alloc/HeapState.h holds the give-back.
+    [[gnu::cold, gnu::noinline]] void flush_(SizeClass size_class, AddressWord block,
+                                             detail::ReleaseKind kind) noexcept;
 
     // The cold post of the ambient free (Remote.cpp): claims a heap for the
     // sentinel, else posts the open envelope of the slot of (owner, class),
