@@ -327,9 +327,13 @@ void a_negative_descriptor_gives_the_exclusive_back() {
     });
 }
 
+// Whether the mint of a mapping of shared memory passes its test of the kernel.
+[[nodiscard]] bool has_kernel_the_advice();
+
 // The refusal of a memory file of hugetlbfs: the cause huge_page_file, einval,
-// no mapping, and the exclusive, which then maps sealed memory.  Shares holds
-// the share and its licence.
+// no mapping, and the exclusive, which then maps sealed memory.  A kernel that
+// has no advice for the test refuses each map, so the exclusive maps nothing
+// there.  Shares holds the share and its licence.
 template <class... Shares>
 void expect_huge_page_refusal(mmap::ForeignDescriptor huge) {
     auto refused = mmap::mint_locked_mmap_foreign<ReadOnly, Shares...>(
@@ -346,6 +350,10 @@ void expect_huge_page_refusal(mmap::ForeignDescriptor huge) {
         },
         []() noexcept { return false; });
     CRUCIBLE_TEST_ASSERT(kTest, !has_mapping);
+    if (!has_kernel_the_advice()) {
+        ::foundation::linear::drop(std::move(exclusive));
+        return;
+    }
     auto memory = ::fixy::fs::mint_sealed_memory(kCtx, ::fixy::fs::FileOffset{std::int64_t{kPageBytes}})
                       .expect("sealed memory of one page")
                       .consume();
