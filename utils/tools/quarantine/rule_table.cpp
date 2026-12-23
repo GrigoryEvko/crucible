@@ -966,7 +966,8 @@ bool load_rule_table(const std::string& path) {
                        + std::to_string(first_line));
                 continue;
             }
-            table.homes.push_back(std::move(home));
+            std::string entity = home.entity;
+            table.homes.emplace(std::move(entity), std::move(home));
         } else if (kind == "owner") {
             OwnerRow owner;
             std::string problem = reason.empty() ? std::string(kOwnerFormat) : parse_owner(args, owner);
@@ -1213,7 +1214,7 @@ bool load_counted_rows() {
                 return false;
             }
             if (count > 0) {
-                state.counted_kinds[row.words[0]].insert(std::string(rule_name(rule)) + ":" + row.cells[0]);
+                add_counted_kind(row.words[0], std::string(rule_name(rule)) + ":" + row.cells[0]);
             }
         }
     }

@@ -245,12 +245,15 @@ constexpr int kCrucibleTemplate = 2;
 // Adds each home row that the index does not hold yet.  A local row can come
 // after the first question (load_local_rows_of).
 void build_index() {
-    for (; index_of_rows.row_count < state.table.homes.size(); ++index_of_rows.row_count) {
-        const HomeRow& row = state.table.homes[index_of_rows.row_count];
+    if (index_of_rows.row_count == state.table.homes.size()) {
+        return;
+    }
+    index_of_rows.row_count = state.table.homes.size();
+    for (const auto& [entity, row] : state.table.homes) {
         index_of_rows.has_combine_row = index_of_rows.has_combine_row || row.home_class == HomeClass::combine;
-        (row.is_one_name ? index_of_rows.one_name : index_of_rows.qualified).emplace(row.entity, &row);
-        std::size_t last = row.entity.rfind("::");
-        std::string name = last == std::string::npos ? row.entity : row.entity.substr(last + 2);
+        (row.is_one_name ? index_of_rows.one_name : index_of_rows.qualified).emplace(entity, &row);
+        std::size_t last = entity.rfind("::");
+        std::string name = last == std::string::npos ? entity : entity.substr(last + 2);
         tree identifier = get_identifier(name.c_str());
         index_of_rows.last_names.insert(identifier);
         std::size_t bit = name_bit(identifier);

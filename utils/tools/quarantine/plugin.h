@@ -270,7 +270,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -804,8 +803,9 @@ struct RuleTable {
     std::unordered_map<std::string, HeaderCost> header_costs;  // by the name inside the angle brackets
     std::vector<CiteRow> cites;
     std::vector<GrantRow> grants;
-    // A row keeps its address when a later local row comes (stamps.cpp).
-    std::deque<HomeRow> homes;
+    // Each home row by its entity.  A row keeps its address when a later local
+    // row comes (stamps.cpp).
+    std::unordered_map<std::string, HomeRow> homes;
     // The full name of the class of each witness row, with no template
     // arguments.  The class attests to a fact that it cannot see.  The rule
     // witness-roster reads the name (declaration.cpp, the rule
@@ -1130,20 +1130,8 @@ struct State {
     // names, relative to the root, such as include/crucible/ledger/ProbeSupport.h
     // (the sentinel).
     std::unordered_set<std::string> not_standalone_headers;
-    // Each count row above zero of the ledger of each counted rule
-    // (is_counted_line_rule): the kinds of each directory or file, as
-    // RULE:KIND (mode_of).
-    std::unordered_map<std::string, std::unordered_set<std::string>> counted_kinds;
     bool was_reported = false;
     RuleTable table;
-    // The local rows (stamps.cpp, the local rows): each line that the plugin
-    // read, and the layer of each file with a path of its own in a layer row
-    // or in a language row.
-    std::unordered_set<std::string> local_rows;
-    std::unordered_map<std::string, int> local_layers;
-    std::unordered_map<std::string, int> local_languages;
-    bool has_each_local_row = false;
-    bool has_file_without_rows = false;  // the unit reads a file of the build directory
 
     std::string out_dir;
     std::string stamps_dir;
@@ -1279,9 +1267,13 @@ inline bool row_holds(const std::string& path, const std::string& relative) {
     return !path.empty() && path.back() == '/' ? has_prefix(relative, path) : relative == path;
 }
 
-// stamps.cpp: reads the local rows that the file ENTRY can use into the table
-// (the local rows).  The entry has its two paths, and no class yet.
+// stamps.cpp: load_local_rows() reads the local rows that the file ENTRY can use
+// into the table (the local rows).  The entry has its two paths, and no class
+// yet.  set_local_layers() gives the entry the layer of the local layer row
+// and of the local language row of the file.  Such a row names the file itself,
+// so no path of a global row is longer.
 void load_local_rows(FileEntry& entry);
+void set_local_layers(FileEntry& entry);
 
 // The class and the layer of a file of the root or of the build directory.
 // The longest path decides.  Complexity: O(rows).
@@ -1320,12 +1312,6 @@ inline void classify_by_table(FileEntry& entry) {
     if (!is_found) {
         entry.file_class = FileClass::unclassified;
     }
-    // A local row names the file itself, so no path is longer.
-    auto layer = state.local_layers.find(entry.relative);
-    if (layer != state.local_layers.end()) {
-        entry.file_class = FileClass::base;
-        entry.layer = layer->second;
-    }
     std::size_t language_length = 0;
     for (const LanguageRow& row : state.table.languages) {
         for (const std::string& path : row.paths) {
@@ -1336,12 +1322,7 @@ inline void classify_by_table(FileEntry& entry) {
             }
         }
     }
-    if (entry.file_class == FileClass::base) {
-        auto language = state.local_languages.find(entry.relative);
-        if (language != state.local_languages.end()) {
-            entry.language_layer = language->second;
-        }
-    }
+    set_local_layers(entry);
     for (const GrantRow& grant : state.table.grants) {
         if (grant.file == entry.relative) {
             entry.grant = &grant;
@@ -1868,9 +1849,9 @@ bool load_rule_table(const std::string& path);
 // an error.
 bool load_not_standalone(const std::string& path);
 // rule_table.cpp: reads the count rows of the ledger of each counted rule
-// (is_counted_line_rule) under the source root into state.counted_kinds (the
-// counted lines of plugin.cpp).  A tree with no such ledger has no row.
-// Returns false after an error.
+// (is_counted_line_rule) under the source root, and gives each one above zero
+// to add_counted_kind() (the counted lines of plugin.cpp).  A tree with no such
+// ledger has no row.  Returns false after an error.
 bool load_counted_rows();
 
 // stamps.cpp: the files that `loop stamps` writes for the plugin.
@@ -1881,6 +1862,9 @@ void load_local_rows_of(tree decl);
 // The mode of the file ENTRY, from its mode stamp, or from the enforce rows and
 // the count rows when it has none.
 const FileMode& mode_of(const FileEntry& entry);
+// Records that a ledger counts the kind KIND, as RULE:KIND, for the directory or
+// the file PATH (mode_of).
+void add_counted_kind(const std::string& path, const std::string& kind);
 // The path of the mode stamp of the file ENTRY.
 std::string mode_stamp_of(const FileEntry& entry);
 // Adds the file at PATH to the dependency file of the unit.

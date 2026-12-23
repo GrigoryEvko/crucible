@@ -533,14 +533,12 @@ bool is_closed_template(tree template_decl) {
 // or null (the homes).
 const HomeRow* home_row_of(tree decl) {
     load_local_rows_of(decl);
-    std::string name = qualified_name(decl);
-    for (const HomeRow& row : state.table.homes) {
-        if (!row.is_one_name && row.entity == name
-            && (row.home_class == HomeClass::federation || row.home_class == HomeClass::owner)) {
-            return &row;
-        }
+    auto found = state.table.homes.find(qualified_name(decl));
+    if (found == state.table.homes.end() || found->second.is_one_name) {
+        return nullptr;
     }
-    return nullptr;
+    const HomeRow& row = found->second;
+    return row.home_class == HomeClass::federation || row.home_class == HomeClass::owner ? &row : nullptr;
 }
 
 // The text of the record homed: the friend, the class of its home row, and the

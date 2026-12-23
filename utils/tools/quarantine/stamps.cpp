@@ -93,11 +93,31 @@ int layer_index(const std::string& name) {
     return -1;
 }
 
+// The layer of a file with a path of its own in a layer row or in a language
+// row, or -1.
+struct LocalLayers {
+    int layer = -1;
+    int language = -1;
+};
+
+// The rows of this unit that stand outside the rule table.
+struct StampRows {
+    std::unordered_set<std::string> lines;  // each local row that the plugin read
+    std::unordered_map<std::string, LocalLayers> layers;  // by the path of the file
+    bool has_each_local_row = false;
+    bool has_file_without_rows = false;  // the unit reads a file of the build directory
+    // The kinds of each count row above zero, as RULE:KIND, by the directory or
+    // the file of the row.
+    std::unordered_map<std::string, std::unordered_set<std::string>> counted_kinds;
+};
+
+StampRows stamp_rows;
+
 // Adds the local row LINE to the table.  A row that the table holds stays as
-// it is.  Returns false when the line is no local row.  Complexity: O(home
+// it is.  Returns false when the line is no local row.  Complexity: O(layer
 // rows).
 bool add_local_row(const std::string& line) {
-    if (!state.local_rows.insert(line).second) {
+    if (!stamp_rows.lines.insert(line).second) {
         return true;
     }
     std::vector<std::string> words = words_of(line);
@@ -112,12 +132,7 @@ bool add_local_row(const std::string& line) {
         }
         home.entity = words[2];
         home.paths.assign(words.begin() + 3, words.end());
-        for (const HomeRow& known : state.table.homes) {
-            if (known.entity == home.entity) {
-                return true;
-            }
-        }
-        state.table.homes.push_back(std::move(home));
+        state.table.homes.emplace(words[2], std::move(home));
         return is_class;
     }
     if (words.size() == 2 && words[0] == "witness") {
@@ -126,7 +141,8 @@ bool add_local_row(const std::string& line) {
     }
     if (words.size() == 3 && (words[0] == "layer" || words[0] == "language")) {
         int layer = layer_index(words[1]);
-        (words[0] == "layer" ? state.local_layers : state.local_languages).emplace(words[2], layer);
+        LocalLayers& layers = stamp_rows.layers[words[2]];
+        (words[0] == "layer" ? layers.layer : layers.language) = layer;
         return layer >= 0;
     }
     return false;
@@ -174,10 +190,10 @@ bool load_fact_file(const std::string& relative, const std::string& real) {
 
 // Reads local.txt, one time.
 void load_each_local_row() {
-    if (state.has_each_local_row) {
+    if (stamp_rows.has_each_local_row) {
         return;
     }
-    state.has_each_local_row = true;
+    stamp_rows.has_each_local_row = true;
     std::string path = state.stamps_dir + "/local.txt";
     std::string text;
     if (!read_file(path, text)) {
@@ -241,13 +257,13 @@ void load_enforce_rows() {
         return;
     }
     state.table.enforces.clear();
-    state.counted_kinds.clear();
+    stamp_rows.counted_kinds.clear();
     for_each_line(text, 0, [&path](const std::string& line) {
         std::vector<std::string> words = words_of(line);
         if (words.size() >= 3 && words[0] == "enforce") {
             state.table.enforces.push_back(EnforceRow{words[1], words[2] == "error", words.size() == 4});
         } else if (words.size() >= 3 && words[0] == "count") {
-            state.counted_kinds[words[1]].insert(words.begin() + 2, words.end());
+            stamp_rows.counted_kinds[words[1]].insert(words.begin() + 2, words.end());
         } else {
             refuse_stamps(path, "holds a line that is no enforce row and no count row");
         }
@@ -285,8 +301,8 @@ FileMode mode_of_rows(const std::string& relative) {
         }
     }
     for (const std::string& key : {directory_of(relative), relative}) {
-        auto found = state.counted_kinds.find(key);
-        if (found != state.counted_kinds.end()) {
+        auto found = stamp_rows.counted_kinds.find(key);
+        if (found != stamp_rows.counted_kinds.end()) {
             mode.counted.insert(found->second.begin(), found->second.end());
         }
     }
@@ -321,12 +337,12 @@ void add_dependency(const std::string& path) {
 }
 
 void load_local_rows(FileEntry& entry) {
-    if (state.stamps_dir.empty() || state.has_each_local_row) {
+    if (state.stamps_dir.empty() || stamp_rows.has_each_local_row) {
         entry.has_local_rows = true;
         return;
     }
     if (has_prefix(entry.relative, kBuildPrefix)) {
-        state.has_file_without_rows = true;
+        stamp_rows.has_file_without_rows = true;
         return;
     }
     if (!load_fact_file(entry.relative, entry.real)) {
@@ -335,13 +351,29 @@ void load_local_rows(FileEntry& entry) {
     entry.has_local_rows = true;
 }
 
+void set_local_layers(FileEntry& entry) {
+    auto found = stamp_rows.layers.find(entry.relative);
+    if (found == stamp_rows.layers.end()) {
+        return;
+    }
+    if (found->second.layer >= 0) {
+        entry.file_class = FileClass::base;
+        entry.layer = found->second.layer;
+    }
+    if (found->second.language >= 0 && entry.file_class == FileClass::base) {
+        entry.language_layer = found->second.language;
+    }
+}
+
+void add_counted_kind(const std::string& path, const std::string& kind) { stamp_rows.counted_kinds[path].insert(kind); }
+
 void load_local_rows_of(tree decl) {
-    if (state.has_each_local_row || state.stamps_dir.empty() || decl == NULL_TREE || !DECL_P(decl)) {
+    if (stamp_rows.has_each_local_row || state.stamps_dir.empty() || decl == NULL_TREE || !DECL_P(decl)) {
         return;
     }
     location_t place = get_pure_location(DECL_SOURCE_LOCATION(decl));
     bool is_in_macro = linemap_location_from_macro_expansion_p(line_table, place);
-    if ((!is_in_macro && !state.has_file_without_rows) || place <= BUILTINS_LOCATION) {
+    if ((!is_in_macro && !stamp_rows.has_file_without_rows) || place <= BUILTINS_LOCATION) {
         return;
     }
     // One virtual location stands for one token, so its declaration has one name.
