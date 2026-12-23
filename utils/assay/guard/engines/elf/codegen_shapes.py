@@ -561,6 +561,25 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe("sole_load", "load_acquire of a cell of one writer is the acquire load of std::atomic"),
     Probe(
+        "turn_publish",
+        "the publish of a message of a dialog is a store of the item and a release store of its turn for each of the "
+        "nine places, with no loop",
+    ),
+    Probe(
+        "turn_own_ahead",
+        "the request for the look places of the next message is one prefetchw for each of the eight places",
+    ),
+    Probe(
+        "turn_look",
+        "a look at a place is the acquire load of the turn, one compare and the load of the item",
+    ),
+    Probe("turn_poll", "a poll of a dialog is the acquire load of the turn, one compare and the load of the item"),
+    Probe(
+        "dialog_send",
+        "the send of a side of a dialog is its publish, the request for the lines of the next message and the step of "
+        "its own count, with the check of the turn of the side.  The proof of the side costs no instruction",
+    ),
+    Probe(
         "word_option_load",
         "load_acquire of a cell of an Option of a value with a word is the acquire load of the word, because the "
         "optimizer removes the check of the niche of the full Option",

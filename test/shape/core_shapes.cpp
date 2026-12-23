@@ -35,6 +35,7 @@
 #include <fixy/Mutation.h>
 #include <fixy/Protocol.h>
 #include <fixy/Qtt.h>
+#include <fixy/concurrent/TurnWire.h>
 #include <foundation/AlignedBytes.h>
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/HeapState.h>
@@ -45,6 +46,7 @@
 #include <foundation/core/Keyed.h>
 #include <foundation/core/MemoryRuns.h>
 #include <foundation/core/Seat.h>
+#include <foundation/core/TurnLines.h>
 #include <foundation/core/WindowStack.h>
 #include <foundation/effects/Effect.h>
 #include <foundation/effects/Row.h>
@@ -364,6 +366,41 @@ using ShapeRefOption = fixy::Option<fixy::Ref<Payload, RefProbeBrand>>;
 
 [[gnu::used]] void ref_option_store(fixy::Atomic<ShapeRefOption>& cell, ShapeRefOption value) noexcept {
     cell.store_release(value);
+}
+
+// ── The lines of a dialog ───────────────────────────────────────────────────
+
+using DialogLines = foundation::core::TurnLines<std::uint64_t>;
+
+[[gnu::used]] void turn_publish(DialogLines& lines, foundation::core::TurnCount turn, std::uint64_t item) noexcept {
+    lines.publish(turn, item);
+}
+
+[[gnu::used]] void turn_own_ahead(DialogLines const& lines, foundation::core::TurnCount turn) noexcept {
+    lines.own_ahead(turn);
+}
+
+[[gnu::used]] fixy::Option<std::uint64_t> turn_look(DialogLines const& lines, foundation::core::TurnCount turn,
+                                                    DialogLines::LookIndex at) noexcept {
+    return lines.look(turn, at);
+}
+
+[[gnu::used]] fixy::Option<std::uint64_t> turn_poll(DialogLines const& lines,
+                                                    foundation::core::TurnCount turn) noexcept {
+    return lines.poll(turn);
+}
+
+// The one maker of the proofs of the wire of the probe.
+struct DialogOwner final {
+    template <class Proof>
+    [[nodiscard]] static Proof prove() noexcept {
+        return Proof{};
+    }
+};
+using DialogWire = fixy::concurrent::TurnWire<std::uint64_t, std::uint64_t, DialogOwner>;
+
+[[gnu::used]] void dialog_send(DialogWire& wire, DialogWire::AskerPosition& own, std::uint64_t item) noexcept {
+    wire.ask_proven(DialogOwner::prove<DialogWire::asker_proof>(), own, item);
 }
 
 // ── Region ──────────────────────────────────────────────────────────────────
@@ -3764,6 +3801,78 @@ struct RawToken final {};
 [[gnu::used]] std::uint64_t contract_pre_msg_raw(std::uint64_t index, std::uint64_t count) noexcept {
     contract_assert(index < count);
     return index * 3;
+}
+
+// The lines of one direction of a dialog by hand: a turn and an item in each place, two sets
+// of eight look places, and the poll place.
+struct alignas(128) RawTurnPlace final {
+    std::atomic<std::uint64_t> turn{0};
+    std::uint64_t item = 0;
+};
+struct RawTurnLines final {
+    RawTurnPlace looked[2][8]{};
+    RawTurnPlace polled{};
+};
+
+[[gnu::always_inline]] inline void store_place_raw(RawTurnPlace& place, std::uint64_t turn,
+                                                   std::uint64_t item) noexcept {
+    place.item = item;
+    place.turn.store(turn, std::memory_order_release);
+}
+[[gnu::always_inline]] inline void publish_raw(RawTurnLines& lines, std::uint64_t turn, std::uint64_t item) noexcept {
+    store_place_raw(lines.polled, turn, item);
+    RawTurnPlace(&set)[8] = lines.looked[turn & 1];
+#pragma GCC unroll 8
+    for (std::size_t left = 8; left != 0; --left)
+        store_place_raw(set[left - 1], turn, item);
+}
+[[gnu::always_inline]] inline void own_ahead_raw(RawTurnLines const& lines, std::uint64_t turn) noexcept {
+    RawTurnPlace const(&set)[8] = lines.looked[turn & 1];
+#pragma GCC unroll 8
+    for (std::size_t at = 0; at < 8; ++at)
+        __asm__ __volatile__("prefetchw %a0" : : "p"(&set[at]));
+}
+// The item and whether the place holds the message, in two registers.
+struct RawFound final {
+    std::uint64_t item;
+    std::uint64_t is_there;
+};
+[[gnu::always_inline]] inline RawFound load_place_raw(RawTurnPlace const& place, std::uint64_t turn) noexcept {
+    if (place.turn.load(std::memory_order_acquire) != turn) return RawFound{0, 0};
+    return RawFound{place.item, 1};
+}
+
+[[gnu::used]] void turn_publish_raw(RawTurnLines& lines, std::uint64_t turn, std::uint64_t item) noexcept {
+    publish_raw(lines, turn, item);
+}
+
+[[gnu::used]] void turn_own_ahead_raw(RawTurnLines const& lines, std::uint64_t turn) noexcept {
+    own_ahead_raw(lines, turn);
+}
+
+[[gnu::used]] RawFound turn_look_raw(RawTurnLines const& lines, std::uint64_t turn, std::uint32_t at) noexcept {
+    return load_place_raw(lines.looked[turn & 1][at], turn);
+}
+
+[[gnu::used]] RawFound turn_poll_raw(RawTurnLines const& lines, std::uint64_t turn) noexcept {
+    return load_place_raw(lines.polled, turn);
+}
+
+// The send of the asker by hand: its count of the messages, the words that the next looks
+// start from, the lines of the message, and the request for the lines of the next one.
+struct RawAsker final {
+    std::uint64_t sent = 0;
+    std::uint64_t heard = 0;
+    std::uint64_t last_words = 0;
+};
+
+[[gnu::used]] void dialog_send_raw(RawTurnLines& lines, RawAsker& own, std::uint64_t item) noexcept {
+    contract_assert(own.sent == own.heard);
+    std::uint64_t const turn = (own.sent + 1) & 3;
+    own.sent = turn;
+    own.last_words = item;
+    publish_raw(lines, turn, item);
+    own_ahead_raw(lines, (turn + 1) & 3);
 }
 
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
