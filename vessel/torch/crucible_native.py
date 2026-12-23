@@ -3352,6 +3352,11 @@ class CrucibleNative:
         reason that can pass, such as a region that is new, writes it after
         some calls in a row.
 
+        The session holds model until it ends, with its weights and its plan.
+        So a program that drops a wrapped model gets the memory back only after
+        the session.  A program that loads one model after the other takes one
+        session for each.
+
         A session can wrap more than one model, with one call for each.  It
         holds one plan, so the plan of one model ends the plan of each other
         one, and models that take turns replay little.  A copy of model runs
