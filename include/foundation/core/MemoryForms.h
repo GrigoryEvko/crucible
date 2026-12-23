@@ -1378,6 +1378,12 @@ template <std::size_t Width>
 // four units in, so no byte between the first block and the loop goes by.
 // The form is a function of its own, so GCC shares no load of it with the
 // shorter classes, which would add jumps to their paths.
+//
+// The turns with aligned loads of unequal_aligned_ do not serve this form.  Two
+// ranges in an order often differ early, and the start of the turns then costs more
+// than it saves.  A start after 512, 1024 or 2048 equal bytes takes 9 to 32 percent
+// more time when the difference comes right after it.  A start after 4096 bytes
+// gives no gain at 4 KiB.
 [[nodiscard, gnu::noinline]] inline int compare_long_(unsigned char const* left, unsigned char const* right,
                                                       std::size_t size) noexcept {
     constexpr std::size_t width = kCompareBytes;
@@ -1409,20 +1415,26 @@ template <std::size_t Width>
 
 #if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__BMI2__)
 
-// The compare of at most 32 bytes through one masked load of 32 bytes of each
-// range, as the evex memcmp of glibc does.  The mask keeps the bytes of the
-// range, and a masked load reads no byte that its mask drops, so it faults on
-// no byte past the range.  The bench of record measures a masked load that
-// crosses a page at the cost of one that does not.
-[[nodiscard, gnu::always_inline]] inline int compare_masked_(unsigned char const* left, unsigned char const* right,
-                                                             std::size_t size) noexcept {
+// The mask of the bytes that differ in two ranges of at most 32 bytes: bit i for
+// byte i.  One masked load takes 32 bytes of each range, as the evex memcmp of glibc
+// does.  The mask keeps the bytes of the range, and a masked load reads no byte that
+// its mask drops, so it faults on no byte past the range.  The bench of record
+// measures a masked load that crosses a page at the cost of one that does not.
+[[nodiscard, gnu::always_inline]] inline std::uint32_t
+masked_bytes_that_differ_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
     typedef char Bytes __attribute__((vector_size(32)));
     char const* const left_chars = static_cast<char const*>(static_cast<void const*>(left));
     char const* const right_chars = static_cast<char const*>(static_cast<void const*>(right));
     unsigned const lanes = __builtin_ia32_bzhi_si(~0U, static_cast<unsigned>(size & 0xFFU));
     Bytes const left_bytes = __builtin_ia32_loaddquqi256_mask(left_chars, Bytes{}, lanes);
     Bytes const right_bytes = __builtin_ia32_loaddquqi256_mask(right_chars, Bytes{}, lanes);
-    std::uint64_t const mask = __builtin_ia32_cmpb256_mask(left_bytes, right_bytes, 4, lanes);
+    return __builtin_ia32_cmpb256_mask(left_bytes, right_bytes, 4, lanes);
+}
+
+// The compare of at most 32 bytes (masked_bytes_that_differ_).
+[[nodiscard, gnu::always_inline]] inline int compare_masked_(unsigned char const* left, unsigned char const* right,
+                                                             std::size_t size) noexcept {
+    std::uint64_t const mask = masked_bytes_that_differ_(left, right, size);
     if (mask == 0) [[likely]]
         return 0;
     return masked_difference_(left, right, 0, mask);
@@ -1454,6 +1466,225 @@ template <std::size_t Width>
     return compare_long_(left, right, size);
 }
 
+// The equality of two ranges, from unequal_rest_ to unequal_bytes_.  It needs no
+// order, so it searches no difference: each block that differs ends it.  A caller that
+// asks for equality mostly has two equal ranges, so the forms are for that case.
+//
+// Each form gives bits that are 0 for two equal ranges.  Other bits give no order.  The
+// body of the library gives them to its caller as a RunEquality
+// (foundation/core/MemoryCalls.h).
+
+// The last units of two long ranges whose bytes before offset are the same: two units
+// when no more than two are left, and else four.  They end at the end of the range.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+unequal_rest_(unsigned char const* left, unsigned char const* right, std::size_t size, std::size_t offset) noexcept {
+    constexpr std::size_t width = kCompareBytes;
+    std::size_t const last = size - 2 * width;
+    typename MemoryUnit<width>::type any = difference_of_<width>(left + last, right + last);
+    any = __builtin_assoc_barrier(any | difference_of_<width>(left + last + width, right + last + width));
+    if (offset < last) {
+        std::size_t const end = size - 4 * width;
+        any = __builtin_assoc_barrier(any | difference_of_<width>(left + end, right + end));
+        any = __builtin_assoc_barrier(any | difference_of_<width>(left + end + width, right + end + width));
+    }
+    return nonzero_mask_<width>(any);
+}
+
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+
+// The bytes of a line, and of a turn of the equality with aligned loads.
+inline constexpr std::size_t kEqualLineBytes = 64;
+inline constexpr std::size_t kEqualTurnBytes = 4 * kEqualLineBytes;
+
+// The counts of the equality with aligned loads, from the least one to the largest
+// one.  Each end has its reason, and the numbers are of Zen 4c.
+//
+// The least count: the start of the turns costs more than a short range saves.  It
+// makes the places of the permute and loads one line of right before the first
+// turn.  The time is more at 640 bytes, the same at 768 bytes, 5 percent less at
+// 1024 bytes and 17 percent less at 16 KiB.
+//
+// The largest count: past the first cache the lines come from further away, and the
+// loads wait for them and not for a place in the core.  Two ranges of more than 16
+// KiB each do not fit the first cache of 32 KiB, so the gain is gone at 32 KiB.  Two
+// ranges that come from memory take more time: 12 percent at 8 MiB and 40 percent at
+// 32 MiB.
+inline constexpr std::size_t kAlignedEqualFrom = 1024;
+inline constexpr std::size_t kAlignedEqualTo = std::size_t{32} << 10;
+
+// The word at a position of a vector whose lanes of the type Lane hold their own
+// numbers, 0 for the first lane.
+template <class Lane>
+[[nodiscard]] consteval unsigned long long lane_numbers_(unsigned position) noexcept {
+    constexpr unsigned lanes = sizeof(unsigned long long) / sizeof(Lane);
+    unsigned long long word = 0;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+        word |= static_cast<unsigned long long>(position * lanes + lane) << (lane * sizeof(Lane) * 8);
+    }
+    return word;
+}
+
+// The equality of two ranges with different places in a line, whose bytes before
+// offset are the same.  A loop takes turns of 256 bytes.  Blocks of four units and
+// unequal_rest_ then take the rest.  Each load of a turn is aligned on both sides.  The
+// lines of right lie shift bytes before the bytes that stand beside the lines of left.
+// So a permute takes the 64 bytes for one line of left out of two lines of right, in
+// lanes of the type Lane.  The distance of the two ranges is a multiple of the lane.
+// The offset is at least one line, and left + offset starts a line.
+//
+// Each line lies wholly inside its range.  The first line of right starts at right
+// + offset - shift, after the start of right.  A turn runs only when five lines
+// from offset on end in the range.
+template <class Lane>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+unequal_turns_(unsigned char const* left, unsigned char const* right, std::size_t size, std::size_t offset) noexcept {
+    constexpr std::size_t line = kEqualLineBytes;
+    typedef Lane Lanes __attribute__((vector_size(kEqualLineBytes)));
+    typedef long long Words __attribute__((vector_size(kEqualLineBytes)));
+    auto const line_at = [](unsigned char const* at) noexcept {
+        return __builtin_bit_cast(Lanes, load_unit_<kEqualLineBytes>(at));
+    };
+    std::size_t const shift = address_of_(right + offset) & (line - 1);
+    unsigned char const* const lines = right - shift;
+    // Each lane holds its own number, and the shift moves all lanes by one count.  A loop
+    // that writes the lanes one by one takes the address of a local vector, and a build
+    // with a stack protector then guards the frame, which imports __stack_chk_fail.
+    typedef unsigned long long Numbers __attribute__((vector_size(kEqualLineBytes)));
+    constexpr Numbers numbers{lane_numbers_<Lane>(0), lane_numbers_<Lane>(1), lane_numbers_<Lane>(2),
+                              lane_numbers_<Lane>(3), lane_numbers_<Lane>(4), lane_numbers_<Lane>(5),
+                              lane_numbers_<Lane>(6), lane_numbers_<Lane>(7)};
+    Lanes const places = __builtin_bit_cast(Lanes, numbers) + static_cast<Lane>(shift / sizeof(Lane));
+    Lanes before = line_at(lines + offset);
+    while (offset + kEqualTurnBytes + line <= size) {
+        Lanes const first = line_at(lines + offset + line);
+        Lanes const second = line_at(lines + offset + 2 * line);
+        Lanes const third = line_at(lines + offset + 3 * line);
+        Lanes const fourth = line_at(lines + offset + 4 * line);
+        Lanes const difference = (__builtin_shuffle(before, first, places) ^ line_at(left + offset))
+                               | (__builtin_shuffle(first, second, places) ^ line_at(left + offset + line))
+                               | (__builtin_shuffle(second, third, places) ^ line_at(left + offset + 2 * line))
+                               | (__builtin_shuffle(third, fourth, places) ^ line_at(left + offset + 3 * line));
+        Words const words = __builtin_bit_cast(Words, difference);
+        if (__builtin_ia32_ptestmq512(words, words, 0xFF) != 0) [[unlikely]]
+            return 1;
+        before = fourth;
+        offset += kEqualTurnBytes;
+    }
+    constexpr std::size_t width = kCompareBytes;
+    for (; offset < size - 4 * width; offset += 4 * width) {
+        if (differs_in_four_<width>(left, right, offset, offset + 2 * width)) [[unlikely]]
+            return 1;
+    }
+    return unequal_rest_(left, right, size, offset);
+}
+
+// True when unequal_aligned_ takes less time than the loop of unequal_long_ for two
+// equal ranges: a count from kAlignedEqualFrom to kAlignedEqualTo, and an even
+// distance in a unit that is not 0.
+//
+// The question takes two compares, each with a branch.  Compares that && joins become
+// bool values, and a build with -fharden-compares makes each of them two times.  A
+// count below the least one wraps past the largest one.  The rotation puts the low bit
+// of an odd distance at the top, so half is from 1 to 15 only for an even distance.
+[[nodiscard, gnu::always_inline]] inline bool
+should_load_aligned_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+    if (size - kAlignedEqualFrom > kAlignedEqualTo - kAlignedEqualFrom) return false;
+    std::uint64_t const distance = (address_of_(right) - address_of_(left)) & (kCompareBytes - 1);
+    std::uint64_t const half = distance >> 1U | distance << 63U;
+    return half - 1 < kCompareBytes / 2 - 1;
+}
+
+// The equality of two ranges whose first four units are the same, with aligned loads
+// on both sides (unequal_turns_).
+//
+// A core loads two units of 32 bytes in one cycle, and a load across a line takes
+// two places.  With two places in a line, every second load of right crosses a
+// line, so 64 bytes take five places.  With aligned loads they take four.
+//
+// The distance of the two ranges selects the permute of the turns:
+//   0 or 32 past a multiple of 64   no turn, because no load crosses a line
+//   another multiple of 4           vpermi2d, one operation on each core.  Typed
+//                                   data is here
+//   another even one                vpermi2w, one operation on Zen 4 and on Zen 5,
+//                                   and three on the Intel cores
+//   an odd one                      no turn.  Two vpermi2w and two shifts take 28
+//                                   to 66 percent more time on Zen 4c
+// AVX2 has no permute with two sources and places in a register, so a build with
+// chunks of 32 bytes has no such form.
+//
+// Two ranges with an early difference pay for the start of the turns.  On Zen 4c
+// such an equality takes 2.7 ns more than the loop with a difference at byte 128, and
+// it takes less time from about 512 equal bytes on.
+//
+// The form is a function of its own, and unequal_long_ leaves to it after its first
+// four units.  So the shorter counts pay for one compare, and not for its registers.
+[[nodiscard, gnu::noinline]] inline std::uint64_t
+unequal_aligned_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+    std::size_t const start = 2 * kEqualLineBytes - (address_of_(left) & (kEqualLineBytes - 1));
+    if (((address_of_(right) - address_of_(left)) & 3U) == 0) {
+        return unequal_turns_<std::uint32_t>(left, right, size, start);
+    }
+    return unequal_turns_<std::uint16_t>(left, right, size, start);
+}
+
+#endif
+
+// The equality of more than eight units of kCompareBytes.  The first four units come
+// first.  A loop then takes four units with one test, from an address of left that is
+// a multiple of the width.  More than four units follow that address, so the loop has
+// a first block without a test of the count.  The form is a function of its own, as
+// compare_long_ is.
+[[nodiscard, gnu::noinline]] inline std::uint64_t unequal_long_(unsigned char const* left, unsigned char const* right,
+                                                                std::size_t size) noexcept {
+    constexpr std::size_t width = kCompareBytes;
+    if (differs_in_four_<width>(left, right, 0, 2 * width)) [[unlikely]]
+        return 1;
+#if defined(__AVX512F__) && defined(__AVX512BW__)
+    if (should_load_aligned_(left, right, size)) return unequal_aligned_(left, right, size);
+#endif
+    std::size_t offset = 4 * width - (address_of_(left) & (width - 1));
+    do {
+        if (differs_in_four_<width>(left, right, offset, offset + 2 * width)) [[unlikely]]
+            return 1;
+        offset += 4 * width;
+    } while (offset < size - 4 * width);
+    return unequal_rest_(left, right, size, offset);
+}
+
+// The equality of more than one and at most two units of Width bytes: one at each end.
+template <std::size_t Width>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+unequal_two_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+    std::size_t const tail = size - Width;
+    return nonzero_mask_<Width>(difference_of_<Width>(left, right) | difference_of_<Width>(left + tail, right + tail));
+}
+
+// 0 when the size bytes of the two ranges are the same, and else another value.  The
+// classes are the ones of compare_bytes_.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+unequal_bytes_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+    constexpr std::size_t width = kCompareBytes;
+#if defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__BMI2__)
+    if constexpr (kMemoryProfile.uses_masked_arms) {
+        if (size <= 32) return masked_bytes_that_differ_(left, right, size);
+    } else
+#endif
+    {
+        if (size <= 16) return __builtin_bit_cast(unsigned, compare_short_(left, right, size));
+        if (size <= 32) return unequal_two_<16>(left, right, size);
+    }
+    if (size <= 2 * width) [[likely]]
+        return unequal_two_<width>(left, right, size);
+    if (size <= 4 * width) [[likely]]
+        return nonzero_mask_<width>(difference_of_four_<width>(left, right, 0, size - 2 * width));
+    if (size <= 8 * width) [[likely]] {
+        std::size_t const tail = size - 4 * width;
+        return nonzero_mask_<width>(difference_of_four_<width>(left, right, 0, 2 * width)
+                                    | difference_of_four_<width>(left, right, tail, tail + 2 * width));
+    }
+    return unequal_long_(left, right, size);
+}
+
 #else
 
 // The compare of more than 16 bytes on a target with no mask of the bytes
@@ -1477,6 +1708,13 @@ template <std::size_t Width>
                                                             std::size_t size) noexcept {
     if (size <= 16) return compare_short_(left, right, size);
     return compare_words_(left, right, size);
+}
+
+// 0 when the size bytes of the two ranges are the same, and else another value.  A
+// target with no mask of the bytes that differ takes the loop of the compare.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t
+unequal_bytes_(unsigned char const* left, unsigned char const* right, std::size_t size) noexcept {
+    return __builtin_bit_cast(unsigned, compare_bytes_(left, right, size));
 }
 
 #endif

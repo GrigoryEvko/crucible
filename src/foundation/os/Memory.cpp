@@ -172,6 +172,7 @@ constexpr std::size_t kCopyAlignment = 2048;
 constexpr std::size_t kPastCacheCopyAlignment = 1024;
 constexpr std::size_t kFillAlignment = 1024;
 constexpr std::size_t kCompareAlignment = 2048;
+constexpr std::size_t kEqualAlignment = 1024;
 
 // The place of the blocks of a copy.  A copy jumps to the block of its size
 // class, and a core fetches a short block slower when the block runs over the
@@ -274,6 +275,18 @@ move_bytes_out_(unsigned char* to, unsigned char const* from, std::size_t size) 
     check_read_range_(left, size);
     check_read_range_(right, size);
     return compare_bytes_(left, right, size);
+}
+
+// The equality has no C symbol beside it: GCC emits a call of memcmp for
+// __builtin_bcmp too, so no code of the base would reach a symbol bcmp.  The bit cast
+// builds the answer with no call of its constructor.  The constructor takes the address
+// of the answer, and a build with a stack protector then guards the frame, which
+// imports __stack_chk_fail of glibc into the memory symbols.
+[[gnu::aligned(kEqualAlignment)]] RunEquality equate_bytes_out_(unsigned char const* left, unsigned char const* right,
+                                                                std::size_t size) noexcept {
+    check_read_range_(left, size);
+    check_read_range_(right, size);
+    return __builtin_bit_cast(RunEquality, unequal_bytes_(left, right, size));
 }
 
 }  // namespace foundation::os::detail

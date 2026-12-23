@@ -33,9 +33,12 @@ Compile
     with the command of that source in the build, at -O2, with no plugin and
     with no sanitizer.  The masked arms of AVX-512BW run only in a build with
     no sanitizer, and the guards and the pages with no access of the harness
-    see each defect with no sanitizer too.  The program links with the
-    libraries of the build and with their sanitizers.  A row whose level the
-    host does not have does not run.
+    see each defect with no sanitizer too, except one kind.  An aligned load
+    of a line that holds a byte of its range and bytes outside it crosses no
+    page and changes no result.  Only the guards that AddressSanitizer poisons
+    show it, so the rows of this kind keep the sanitizers of the build.  The
+    program links with the libraries of the build and with their sanitizers.
+    A row whose level the host does not have does not run.
 
 Refusal
     The linker keeps one body of each form that is not inline, so the C
@@ -43,7 +46,8 @@ Refusal
     a copy of its own before the harness sees the defect.  So a phase refuses
     a mutant only with a report of the harness.  In the phase that puts
     ranges beside a page with no access, the fault of that page is a refusal
-    too.  A program that ends for another reason, such as a fault in a copy of
+    too.  In a row that keeps the sanitizers, a report of a poisoned byte is
+    one.  A program that ends for another reason, such as a fault in a copy of
     its own or an abort with no report of the harness, does not count as a
     refusal.  It fails the test, which prints the exit code and the last text
     of the program.  The fence check gives a verdict only when it finds a store
@@ -65,9 +69,11 @@ Kinds of defect
       * A masked access of one byte past the range: the fill and the compare
         at x86-64-v4
       * A load past the range that keeps the result: the compare of 8 to 16
-        bytes
-      * A unit that a compare drops: the compare of five to eight units and the
-        long compare
+        bytes, and the equality with aligned loads on both sides, before and
+        after its range
+      * A line or a unit that a compare or an equality drops: the equality with
+        aligned loads, the long equality, the compare of five to eight units
+        and the long compare
       * A later difference that wins over the first one: the compare of two
         units
       * A store past the caches with no fence after it: the stream arm, the
@@ -125,6 +131,8 @@ SCRATCH = "test/foundation/memory-mutants"
 # The start of each report of the harness, and the phase that puts ranges beside a page with no access (the refusal).
 HARNESS_REPORT = "the memory harness at chunks of "
 PAGE_PHASE = "fence"
+# The report of AddressSanitizer for a byte that the harness poisoned (the refusal).
+POISON_REPORT = "AddressSanitizer: use-after-poison"
 # The options that leave the fault of a page to the kernel, so its signal ends the program in each build (the refusal).
 FAULT_OPTIONS = {name: "handle_segv=0" for name in ("ASAN_OPTIONS", "TSAN_OPTIONS", "UBSAN_OPTIONS")}
 
@@ -139,13 +147,17 @@ class Outcome(enum.Enum):
 
 @dataclass(frozen=True, slots=True)
 class Mutant:
-    """One planted defect: its name, the check that must refuse it, its level, the text and its replacement."""
+    """One planted defect: its name, the check that must refuse it, its level, the text and its replacement.
+
+    A row with keeps_sanitizer compiles with the sanitizers of the build (the compile).
+    """
 
     name: str
     check: str
     level: str
     text: str
     planted: str
+    keeps_sanitizer: bool = False
 
 
 # The loads and the stores of one turn of the copy that loads ahead (copy_up_ahead_).  With the stores first, its loads
@@ -205,6 +217,36 @@ MUTANTS = (
         "x86-64-v4",
         "static_cast<unsigned>(size & 0xFFU));",
         "static_cast<unsigned>((size + 1) & 0xFFU));",
+    ),
+    Mutant(
+        "the equality with aligned loads reads a line that ends past its range",
+        "places",
+        "x86-64-v4",
+        "    while (offset + kEqualTurnBytes + line <= size) {\n",
+        "    while (offset + kEqualTurnBytes <= size) {\n",
+        keeps_sanitizer=True,
+    ),
+    Mutant(
+        "the equality with aligned loads reads a line that starts before its range",
+        "places",
+        "x86-64-v4",
+        "    std::size_t const start = 2 * kEqualLineBytes - ",
+        "    std::size_t const start = kEqualLineBytes - ",
+        keeps_sanitizer=True,
+    ),
+    Mutant(
+        "the equality with aligned loads drops the second line of a turn",
+        "places",
+        "x86-64-v4",
+        "                               | (__builtin_shuffle(first, second, places) ^ line_at(left + offset + line))\n",
+        "",
+    ),
+    Mutant(
+        "the equality of a long range takes two last units when more are left",
+        "places",
+        "x86-64-v3",
+        "    if (offset < last) {\n",
+        "    if (offset + width < last) {\n",
     ),
     Mutant(
         "the compare of five to eight units drops its fourth unit",
@@ -335,9 +377,10 @@ MUTANTS = (
         "        std::uint64_t const left_tail = load_unit_<8>(left + size - 7) << 8 | left[size - 8];\n",
     ),
 )
-# The words of the command of a source that the compile of a row drops: the level, the optimization, the plugin and the
-# sanitizers (the compile).
-DROPPED_PREFIXES = ("-march=", "-mtune=", "-O", "-fplugin", "-fsanitize", "-fno-sanitize")
+# The words of the command of a source that the compile of a row drops: the level, the optimization and the plugin, and
+# also the sanitizers in a row that does not keep them (the compile).
+DROPPED_PREFIXES = ("-march=", "-mtune=", "-O", "-fplugin")
+SANITIZER_PREFIXES = ("-fsanitize", "-fno-sanitize")
 DROPPED_WORDS = frozenset({"-DCRUCIBLE_QUARANTINE_ACTIVE"})
 SANITIZER_WORD = "-fsanitize="
 # The number of each x86-64 level, as the level reader of the host gives it.
@@ -353,6 +396,7 @@ class Row:
     checks: tuple[str, ...]
     header: str
     is_control: bool
+    keeps_sanitizer: bool
 
 
 def command_of(build: Path, source: str):
@@ -376,6 +420,7 @@ def compile_row(entry, row: Row, copies: Path, obj: Path) -> None:
         RuntimeError: If the source does not compile
     """
     words: list[str] = []
+    dropped = DROPPED_PREFIXES if row.keeps_sanitizer else DROPPED_PREFIXES + SANITIZER_PREFIXES
     arguments = entry.argv()
     output = arguments.index("-o") + 1
     include = next(index for index, word in enumerate(arguments) if word.startswith("-I"))
@@ -384,7 +429,7 @@ def compile_row(entry, row: Row, copies: Path, obj: Path) -> None:
             words += ["-I", str(copies)]
         if index == output:
             words.append(str(obj))
-        elif not word.startswith(DROPPED_PREFIXES) and word not in DROPPED_WORDS:
+        elif not word.startswith(dropped) and word not in DROPPED_WORDS:
             words.append(word)
     words += ["-O2", f"-march={row.level}"]
     done = subprocess.run(words, cwd=entry.directory, capture_output=True, text=True, check=False)
@@ -436,7 +481,8 @@ def outcome_of(build: Path, check: str, objects: dict[str, Path], scratch: Path)
         return Outcome.PASSES, ""
     text = f"code {done.returncode}, {done.stderr[-600:].strip()}"
     is_page_fault = check == PAGE_PHASE and done.returncode == -signal.SIGSEGV
-    return (Outcome.REFUSES if HARNESS_REPORT in done.stderr or is_page_fault else Outcome.BREAKS), text
+    is_refusal = HARNESS_REPORT in done.stderr or POISON_REPORT in done.stderr or is_page_fault
+    return (Outcome.REFUSES if is_refusal else Outcome.BREAKS), text
 
 
 def check_row(build: Path, row: Row, scratch: Path) -> list[str]:
@@ -467,12 +513,24 @@ def rows_of(header: str, group: str) -> tuple[list[Row], list[str]]:
         if header.count(mutant.text) != 1
     ]
     rows = [
-        Row(mutant.name, mutant.level, (mutant.check,), header.replace(mutant.text, mutant.planted), False)
+        Row(
+            mutant.name,
+            mutant.level,
+            (mutant.check,),
+            header.replace(mutant.text, mutant.planted),
+            False,
+            mutant.keeps_sanitizer,
+        )
         for mutant in mutants
     ]
-    for level in dict.fromkeys(mutant.level for mutant in mutants):
-        checks = tuple(dict.fromkeys(mutant.check for mutant in mutants if mutant.level == level))
-        rows.append(Row(f"the control at {level}", level, checks, header, True))
+    for level, keeps_sanitizer in dict.fromkeys((mutant.level, mutant.keeps_sanitizer) for mutant in mutants):
+        checks = tuple(
+            dict.fromkeys(
+                mutant.check for mutant in mutants if (mutant.level, mutant.keeps_sanitizer) == (level, keeps_sanitizer)
+            )
+        )
+        label = f"the control at {level}{' with the sanitizers' if keeps_sanitizer else ''}"
+        rows.append(Row(label, level, checks, header, True, keeps_sanitizer))
     return rows, problems
 
 

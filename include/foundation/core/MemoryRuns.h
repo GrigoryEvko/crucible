@@ -13,6 +13,8 @@
 //                                            bytes is the same
 //   equal_run(left, right, n)                true when the bytes of n elements
 //                                            are the same
+//   equate_run(left, right, n)               the same as a RunEquality, for a
+//                                            caller that gives the answer on
 //   compare_run(left, right, n)              the int of memcmp of n elements
 //   load_word<Width>(at)                     the word of Width bytes at an
 //                                            address, the lowest byte first
@@ -335,7 +337,8 @@ template <std::size_t Bytes, core::CompareElement T>
         if constexpr (Bytes <= detail::kEqualConstantBytes) {
             return detail::equal_constant_<Bytes>(detail::bytes_of_run_(left), detail::bytes_of_run_(right));
         } else {
-            return detail::compare_bytes_out_(detail::bytes_of_run_(left), detail::bytes_of_run_(right), Bytes) == 0;
+            return detail::equate_bytes_out_(detail::bytes_of_run_(left), detail::bytes_of_run_(right), Bytes)
+                .is_equal();
         }
     }
 }
@@ -353,10 +356,24 @@ template <core::CompareElement T>
     }
 }
 
+// The equality of the bytes of count elements, as the answer that the body gives.  The
+// body searches no first difference, so it takes less time than compare_run.
+template <core::CompareElement T>
+[[nodiscard, gnu::always_inline]] constexpr RunEquality equate_run(T const* left, T const* right,
+                                                                   std::size_t count) noexcept {
+    if consteval {
+        return RunEquality{detail::compare_elements_(left, right, count) == 0 ? 0U : 1U};
+    } else {
+        detail::check_source_(left, count * sizeof(T));
+        detail::check_source_(right, count * sizeof(T));
+        return detail::equate_bytes_out_(detail::bytes_of_run_(left), detail::bytes_of_run_(right), count * sizeof(T));
+    }
+}
+
 // True when the bytes of count elements are the same.
 template <core::CompareElement T>
 [[nodiscard, gnu::always_inline]] constexpr bool equal_run(T const* left, T const* right, std::size_t count) noexcept {
-    return compare_run(left, right, count) == 0;
+    return equate_run(left, right, count).is_equal();
 }
 
 // The word of the Width bytes at an address, the lowest byte first.  The bytes

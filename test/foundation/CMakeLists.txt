@@ -6735,8 +6735,9 @@ foundation_neg_compile_test(neg_memory_batch_moved_out
 # plants one defect at a time in a copy of MemoryForms.h, and one of the two
 # must refuse each copy (test/foundation/check_memory_mutants.py).  One test
 # has the defects of the functions that only read, and the other one has those
-# of the functions that write.  They compile their programs with no sanitizer,
-# so one build runs them.  Each test uses at most eight processes at a time.
+# of the functions that write.  Some rows need AddressSanitizer, and the others
+# compile their programs with no sanitizer, so one build runs the tests.  Each
+# test uses at most eight processes at a time.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CRUCIBLE_SANITIZE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   foreach(_group IN ITEMS reads writes)
     crucible_script_test(NAME memory_form_mutants_${_group}

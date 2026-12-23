@@ -130,8 +130,11 @@ inline constexpr ::foundation::core::FixedArray<std::size_t, 6> kLongOffsets{0, 
 inline constexpr ::foundation::core::FixedArray<std::size_t, 5> kPageDistances{0, 128, 256, 512, 3000};
 
 // The sizes of a compare that run at each distance of the two ranges in a line,
-// and the places of the left range: some long sizes with another rest each, and the
-// longest one.
+// and the places of the left range.  A long equality takes another permute at a
+// distance of a multiple of 4, at another even one and at an odd one
+// (unequal_aligned_ of foundation/core/MemoryForms.h).  So the sizes stand on
+// both sides of its first count, beside a count with one turn more or less, and at
+// the longest one.
 inline constexpr ::foundation::core::FixedArray<std::size_t, 8> kEachPlaceSizes{1023, 1024, 1025, 1088,
                                                                                 1343, 1344, 2048, kLongest};
 inline constexpr ::foundation::core::FixedArray<std::size_t, 4> kEachPlaceOffsets{0, 1, 20, 63};
@@ -376,6 +379,9 @@ struct LevelForms {
     [[nodiscard]] static int compare(Runs runs, std::size_t size) noexcept {
         return forms::compare_bytes_(runs.target, runs.source, size);
     }
+    [[nodiscard]] static bool is_equal(Runs runs, std::size_t size) noexcept {
+        return forms::unequal_bytes_(runs.target, runs.source, size) == 0;
+    }
     [[maybe_unused]] static constexpr bool takes_threshold = true;
     [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
@@ -432,6 +438,9 @@ struct EntryForms final {
     [[nodiscard]] static int compare(Runs runs, std::size_t size) noexcept {
         return ::foundation::os::compare_run<unsigned char>(runs.target, runs.source, size);
     }
+    [[nodiscard]] static bool is_equal(Runs runs, std::size_t size) noexcept {
+        return ::foundation::os::equal_run<unsigned char>(runs.target, runs.source, size);
+    }
     [[maybe_unused]] static constexpr bool takes_threshold = true;
     [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
@@ -452,6 +461,8 @@ struct SymbolForms final {
     [[nodiscard, gnu::noipa]] static int compare(Runs runs, std::size_t size) noexcept {
         return __builtin_memcmp(runs.target, runs.source, size);
     }
+    // The equality has no C symbol, so the symbol of the compare stands for it.
+    [[nodiscard]] static bool is_equal(Runs runs, std::size_t size) noexcept { return compare(runs, size) == 0; }
     [[maybe_unused]] static constexpr bool takes_threshold = false;
     [[maybe_unused]] static constexpr std::size_t first_copy = 0;
 };
@@ -674,6 +685,9 @@ void expect_order(ComparePair const& pair, int expected, std::size_t at) noexcep
     Runs const runs{.target = pair.left, .source = pair.right};
     if (Forms::compare(runs, pair.size) != expected) {
         refuse("compare", pair.size, pair.left_offset, pair.right_offset, at);
+    }
+    if (Forms::is_equal(runs, pair.size) != (expected == 0)) {
+        refuse("equality", pair.size, pair.left_offset, pair.right_offset, at);
     }
 }
 
@@ -899,7 +913,10 @@ template <class Forms>
                 if (Forms::compare(first, size) != 0 || Forms::compare(second, size) != 0) {
                     refuse("compare beside a page with no access", size, fenced, place, 0);
                 }
-                checks += 2;
+                if (!Forms::is_equal(first, size) || !Forms::is_equal(second, size)) {
+                    refuse("equality beside a page with no access", size, fenced, place, 0);
+                }
+                checks += 4;
             }
         }
     }

@@ -45,12 +45,12 @@ import tempfile
 from pathlib import Path
 
 SOURCE = "src/foundation/os/Memory.cpp"
-# The C symbols of memory, and the bodies of the typed entries (foundation/core/MemoryBodies.h).  In a release build
+# The C symbols of memory, and the bodies of the typed entries (foundation/core/MemoryCalls.h).  In a release build
 # memmove is a second name of memcpy, in the section of memcpy.
 PLACED = (
     *("memcpy", "memmove", "memset", "memcmp"),
     *("copy_apart_by_fact_out_", "copy_apart_through_caches_out_", "copy_apart_past_caches_out_"),
-    *("copy_apart_unfenced_out_", "move_bytes_out_", "compare_bytes_out_"),
+    *("copy_apart_unfenced_out_", "move_bytes_out_", "compare_bytes_out_", "equate_bytes_out_"),
     *("fill_bytes_out_", "fill_past_caches_out_", "fill_unfenced_out_"),
 )
 PAGE_BYTES = 4096
