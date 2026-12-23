@@ -169,6 +169,28 @@ constexpr std::size_t kPastCacheCopyAlignment = 1024;
 constexpr std::size_t kFillAlignment = 1024;
 constexpr std::size_t kCompareAlignment = 2048;
 
+// The place of the blocks of a copy.  A copy jumps to the block of its size
+// class, and a core fetches a short block slower when the block runs over the
+// end of a cache line.  With no rule each change of a form moves the blocks, and
+// the copies of some other size lose about 0.5 ns.  With chunks of 64 bytes each
+// jump of a copy goes to a multiple of 32 bytes, so no short block has that cost.
+// A copy of 8 to 15 bytes then takes 3.4 ns and not 3.8 ns.  A loop also starts
+// at such a place: a copy of 2048 bytes between two alignments then takes 33 ns
+// and not 35 ns, with fewer stalls of the back end.  Some moves of 4 to 16 KiB
+// between two alignments take 3 to 5 percent more with these places, and the cause
+// is not found: no start of their loops is fast in each build.
+//
+// Only the copies of this level have these places, because some other calls lose
+// with them.  A compare of at most 32 bytes then runs through the padding, and it
+// takes 21 percent more.  With chunks of 32 bytes a copy of 16 to 31 bytes takes 15
+// percent more in each of four link orders.  The attribute adds this one option to
+// those of the unit.
+#if defined(__AVX512F__)
+#define CRUCIBLE_COPY_PLACES gnu::optimize("align-labels=32")
+#else
+#define CRUCIBLE_COPY_PLACES
+#endif
+
 // The checks of a copy of two ranges apart, as memcpy makes them.
 [[gnu::always_inline]] inline void check_apart_(unsigned char* to, unsigned char const* from,
                                                 std::size_t size) noexcept {
@@ -186,26 +208,26 @@ constexpr std::size_t kCompareAlignment = 2048;
 // makes the checks of the symbol that it stands for, and it has an alignment as
 // that symbol has.
 
-[[gnu::aligned(kCopyAlignment)]] void copy_apart_by_fact_out_(unsigned char* to, unsigned char const* from,
-                                                              std::size_t size) noexcept {
+[[gnu::aligned(kCopyAlignment), CRUCIBLE_COPY_PLACES]] void
+copy_apart_by_fact_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     check_apart_(to, from, size);
     copy_apart_bytes_<StoreClass::by_start_fact>(to, from, size);
 }
 
-[[gnu::aligned(kCopyAlignment)]] void copy_apart_through_caches_out_(unsigned char* to, unsigned char const* from,
-                                                                     std::size_t size) noexcept {
+[[gnu::aligned(kCopyAlignment), CRUCIBLE_COPY_PLACES]] void
+copy_apart_through_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     check_apart_(to, from, size);
     copy_apart_bytes_<StoreClass::through_caches>(to, from, size);
 }
 
-[[gnu::aligned(kPastCacheCopyAlignment)]] void copy_apart_past_caches_out_(unsigned char* to, unsigned char const* from,
-                                                                           std::size_t size) noexcept {
+[[gnu::aligned(kPastCacheCopyAlignment), CRUCIBLE_COPY_PLACES]] void
+copy_apart_past_caches_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     check_apart_(to, from, size);
     copy_apart_bytes_<StoreClass::past_caches>(to, from, size);
 }
 
-[[gnu::aligned(kPastCacheCopyAlignment)]] void copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from,
-                                                                        std::size_t size) noexcept {
+[[gnu::aligned(kPastCacheCopyAlignment), CRUCIBLE_COPY_PLACES]] void
+copy_apart_unfenced_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     check_apart_(to, from, size);
     if (size > 8 * kMemoryChunkBytes) {
         copy_up_<LoopStores::past_caches_unfenced>(to, from, size);
@@ -214,8 +236,8 @@ constexpr std::size_t kCompareAlignment = 2048;
     }
 }
 
-[[gnu::aligned(kCopyAlignment)]] void move_bytes_out_(unsigned char* to, unsigned char const* from,
-                                                      std::size_t size) noexcept {
+[[gnu::aligned(kCopyAlignment), CRUCIBLE_COPY_PLACES]] void
+move_bytes_out_(unsigned char* to, unsigned char const* from, std::size_t size) noexcept {
     check_read_range_(from, size);
     check_write_range_(to, size);
     copy_bytes_(to, from, size);
@@ -254,7 +276,7 @@ constexpr std::size_t kCompareAlignment = 2048;
 
 extern "C" {
 
-[[gnu::visibility("hidden"), gnu::aligned(::foundation::os::detail::kCopyAlignment)]] void*
+[[gnu::visibility("hidden"), gnu::aligned(::foundation::os::detail::kCopyAlignment), CRUCIBLE_COPY_PLACES]] void*
 memcpy(void* to, void const* from, std::size_t size) noexcept;
 [[gnu::visibility("hidden")]] void* memmove(void* to, void const* from, std::size_t size) noexcept;
 [[gnu::visibility("hidden"), gnu::aligned(::foundation::os::detail::kFillAlignment)]] void*

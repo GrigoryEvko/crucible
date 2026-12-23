@@ -1,4 +1,4 @@
-"""Compile the C symbols of memory, and check that each one stands whole in one page of code at each link order.
+"""Compile the C symbols of memory, and check the place of each symbol in its page and of each block of a copy.
 
 usage: check_symbol_places.py BUILD_DIR SOURCE_ROOT
 
@@ -14,6 +14,12 @@ Claim
     GCC can merge with a different one: a change of an attribute can end such
     a merge, and the symbol then has a body of its own.
 
+    A copy jumps to the block of its size class.  At BLOCK_LEVEL each jump
+    inside a body of COPIES goes to a multiple of BLOCK_BYTES, so no block of
+    at most BLOCK_BYTES runs over the end of a cache line (CRUCIBLE_COPY_PLACES
+    of the source, which gives the times).  A symbol starts its section, so the
+    place in the symbol is the place in the cache line.
+
 Compile
     The check compiles src/foundation/os/Memory.cpp with its own command of the
     compile database of the build at each level of LEVELS, because the size of
@@ -25,8 +31,10 @@ Compile
 Verdict
     Exit 0 when the claim holds at each level.  Exit 1 when a symbol is not in
     the object, can run over the end of a page, or does not start its section,
-    or when the source does not compile, and 2 on a usage error.  Complexity:
-    one compile for each level, and linear in the symbols of the object.
+    when a copy has no jump or a jump to a different place, or when the source
+    does not compile, and 2 on a usage error.  Complexity: one compile for each
+    level, one disassembly at BLOCK_LEVEL, and linear in the symbols and in the
+    instructions of the object.
 """
 
 from __future__ import annotations
@@ -46,6 +54,10 @@ PLACED = (
     *("fill_bytes_out_", "fill_past_caches_out_", "fill_unfenced_out_"),
 )
 PAGE_BYTES = 4096
+# The copies whose blocks have a place.  memmove is a second name of memcpy, so the disassembly names memcpy only.
+COPIES = tuple(name for name in PLACED if name == "memcpy" or name.startswith(("copy_", "move_")))
+BLOCK_LEVEL = "x86-64-v4"
+BLOCK_BYTES = 32
 
 
 def is_in_one_page(alignment: int, size: int) -> bool:
@@ -59,6 +71,43 @@ def is_symbol_of(symbol: str, name: str) -> bool:
     return symbol == name or f"{len(name)}{name}E" in symbol
 
 
+def jump_places(function) -> list[int]:
+    """Return the place in its section of each jump target inside a function.
+
+    A jump with a relocation goes to a different section, so it has no place here.  Complexity: linear in the
+    instructions.
+    """
+    from assay.readers import objdump
+
+    return [
+        operand.address
+        for instruction in function.instructions
+        if instruction.mnemonic.startswith("j") and instruction.relocation is None
+        for operand in instruction.operands
+        if isinstance(operand, objdump.Target)
+    ]
+
+
+def check_blocks(obj: Path, level: str) -> list[str]:
+    """Return each copy of an object with no jump, and each one with a jump to a wrong place (the claim)."""
+    from assay.readers import objdump
+
+    functions = objdump.functions(obj)
+    problems: list[str] = []
+    for name in COPIES:
+        function = next((function for function in functions if is_symbol_of(function.symbol, name)), None)
+        places = [] if function is None else jump_places(function)
+        wrong = sorted({place for place in places if place % BLOCK_BYTES != 0})
+        if not places:
+            problems.append(f"{level}: the check finds no jump in {name}, so it reads nothing")
+        elif wrong:
+            problems.append(
+                f"{level}: {name} jumps to the byte {wrong[0]}, which is no multiple of {BLOCK_BYTES}.  Give it "
+                f"CRUCIBLE_COPY_PLACES in {SOURCE}"
+            )
+    return problems
+
+
 def check_level(build: Path, level: str) -> list[str]:
     """Return each problem of the symbols at one level (the claim)."""
     import check_store_fences as fences
@@ -70,7 +119,7 @@ def check_level(build: Path, level: str) -> list[str]:
         member = elf.members(obj)[0]
         sections = member.sections()
         functions = [symbol for symbol in member.symbols() if symbol.is_defined and symbol.is_function]
-    problems: list[str] = []
+        problems = check_blocks(obj, level) if level == BLOCK_LEVEL else []
     for name in PLACED:
         symbol = next((symbol for symbol in functions if is_symbol_of(symbol.name, name)), None)
         if symbol is None or symbol.size == 0:
@@ -109,7 +158,10 @@ def main(arguments: list[str]) -> int:
         print(f"check_symbol_places: {problem}")
     if problems:
         return 1
-    print(f"check_symbol_places: {len(PLACED)} symbols are whole in one page at {len(fences.LEVELS)} levels.")
+    print(
+        f"check_symbol_places: {len(PLACED)} symbols are whole in one page at {len(fences.LEVELS)} levels, and the "
+        f"blocks of {len(COPIES)} copies start at a multiple of {BLOCK_BYTES} at {BLOCK_LEVEL}."
+    )
     return 0
 
 

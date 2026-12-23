@@ -94,7 +94,8 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # page of code is slower, and the link order places a symbol.  The check
   # compiles src/foundation/os/Memory.cpp at each x86-64 level and reads the
   # size and the alignment of each symbol with a body: the symbol stands whole
-  # in one page at each link order (test/shape/check_symbol_places.py).
+  # in one page at each link order.  At x86-64-v4 it also reads the place of
+  # each block of a copy (test/shape/check_symbol_places.py).
   crucible_script_test(NAME memory_symbol_places
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_symbol_places.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
 endif()
