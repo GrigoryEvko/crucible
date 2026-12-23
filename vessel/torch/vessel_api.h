@@ -166,7 +166,7 @@ typedef struct {
     uint32_t version;  // tensor data version counter
     uint32_t pad0;  // zero
     uint64_t storage_nbytes;  // the size of the storage in bytes
-    uint64_t grad_fn_hash;  // FNV-1a hash of grad_fn class name
+    uint64_t grad_fn_hash;  // FNV-1a hash of the name of the C++ class of grad_fn
 } CrucibleMeta;
 
 // The action of a CrucibleDispatchResult: what the Vigil did with the op.

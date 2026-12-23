@@ -163,6 +163,101 @@ enum class TensorDescription : unsigned char {
 [[nodiscard]] CRUCIBLE_FLATTEN inline bool fill_zeroed_meta(crucible::TensorMeta& meta,
                                                             SupportedTensor const& tensor) noexcept;
 
+// =====================================================================
+// The classes of the autograd nodes
+//
+// A tensor with a gradient history gives its meta the hash of the class of its
+// node.  Node::name of PyTorch gives a text by value, so a long name takes a
+// block of the heap, and the name of a node of a Python function takes the GIL.
+// The record does neither.  It asks the C++ class of the node for its name, whose
+// characters live as long as the library of the class, and a table of the process
+// keeps the hash of each class.  Each node of a Python function has one class.
+//
+// The address of the class is only the key of the table.  The hash folds the
+// characters of the name, so each run gives a class one hash, and two exports of
+// one computation give the same bytes (encode_trace_meta of
+// crucible/TraceLoader.h).
+//
+// Threads
+//   Each thread reads and fills the table with no lock.  A slot gets its class one
+//   time.  A thread claims an empty slot with an exchange, writes the hash, and
+//   then stores the key with release order.  A reader that finds its key with an
+//   acquire load reads that hash.  A claimed slot holds the address of the table,
+//   which names no class, so a reader passes it.
+// =====================================================================
+
+struct NodeClassSlot {
+    ::fixy::Atomic<::fixy::AddressKey> key{::fixy::AddressKey::of_null()};
+    ::fixy::Atomic<uint64_t> hash{uint64_t{0}};
+};
+
+// PyTorch generates about 720 classes of nodes, and a program meets some of them.
+inline constexpr std::size_t kNodeClassSlots = 1024;
+// The most slots that a lookup reads, from the home slot of a class on.
+inline constexpr uint64_t kNodeClassProbes = 8;
+
+// The table of the process: constinit, so no access waits for an initializer.
+CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<NodeClassSlot, kNodeClassSlots> node_class_slots{};
+
+// The slot of a probe from the home slot of a class.  The mask keeps it below
+// kNodeClassSlots, so the optimizer removes the check.
+[[nodiscard]] CRUCIBLE_INLINE ::fixy::Index<kNodeClassSlots> node_class_slot_at(::fixy::AddressKey const& node_class,
+                                                                                uint64_t probe) noexcept {
+    return ::fixy::Index<kNodeClassSlots>::check((node_class.hash() + probe) & (kNodeClassSlots - 1))
+        .expect("a masked probe is below kNodeClassSlots");
+}
+
+// The most characters of the name of a class that the record reads.
+inline constexpr ::fixy::ElementCount kNodeClassNameBound{4096};
+
+// The hash of the name of a class, never 0, which means no node.  A name past the
+// bound has the hash of an empty name.  O(n) in the characters.
+[[nodiscard]] inline uint64_t fold_class_name(::fixy::ForeignCText const& read) noexcept {
+    const uint64_t fold = read.match(
+        [](::fixy::Option<::fixy::ForeignText> const& name) noexcept {
+            return name.match([](::fixy::ForeignText const& text) noexcept { return fnv1a_text(text.characters()); },
+                              [] noexcept { return kFnvOffset; });
+        },
+        [](::fixy::ForeignCTextRefusal) noexcept { return kFnvOffset; });
+    return fold == 0 ? kFnvOffset : fold;
+}
+
+// The hash of a class that its home slot does not hold.  read_name reads the name
+// of the class.  The call keeps the hash in the first empty slot of the window, and
+// a window with no empty slot keeps nothing.  Cold: a program meets a class for
+// the first time one time.  O(kNodeClassProbes), and the fold of the name.
+template <class ReadName>
+[[nodiscard]] CRUCIBLE_COLD uint64_t find_node_class_hash(::fixy::AddressKey const& node_class,
+                                                          ReadName const& read_name) noexcept {
+    for (uint64_t probe = 0; probe < kNodeClassProbes; ++probe) {
+        const ::fixy::Index<kNodeClassSlots> at = node_class_slot_at(node_class, probe);
+        const ::fixy::AddressKey held = node_class_slots.at(at).key.load_acquire();
+        if (held == node_class) return node_class_slots.at(at).hash.load_acquire();
+        if (held == ::fixy::AddressKey::of_null()) {
+            const uint64_t hash = fold_class_name(read_name());
+            node_class_slots.with_element(at, [&node_class, hash](NodeClassSlot& slot) noexcept {
+                const ::fixy::AddressKey claimed = ::fixy::mint_address_key(&node_class_slots);
+                if (slot.key.cas_acq_rel(::fixy::AddressKey::of_null(), claimed).is_err()) return;
+                slot.hash.store_release(hash);
+                slot.key.store_release(node_class);
+            });
+            return hash;
+        }
+    }
+    return fold_class_name(read_name());
+}
+
+// The hash of a class, whose name read_name reads on the first use of the class.
+// The fast path is the hash of the address and the two loads of the home slot.
+template <class ReadName>
+[[nodiscard]] CRUCIBLE_INLINE uint64_t hash_node_class(::fixy::AddressKey const& node_class,
+                                                       ReadName const& read_name) noexcept {
+    const NodeClassSlot& home = node_class_slots.at(node_class_slot_at(node_class, 0));
+    if (home.key.load_acquire() == node_class) [[likely]]
+        return home.hash.load_acquire();
+    return find_node_class_hash(node_class, read_name);
+}
+
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor through the API of PyTorch")
 // The reads of fill_zeroed_meta that name a type of PyTorch, each into an
 // own value.  Each read goes through SupportedTensor, so no read throws,
@@ -309,9 +404,17 @@ struct AutogradFacts {
     crucible::GradFnHash grad_fn_hash{};
 };
 
-// The autograd facts of the tensor.  The hash of the name of the autograd
-// node is local to one process, so it carries hash_family::FamilyB and must
-// never key anything that outlives the run.  The autograd is_view_ flag
+// The hash of the C++ class of a node (the classes of the autograd nodes).
+[[nodiscard]] CRUCIBLE_INLINE crucible::GradFnHash node_class_hash_of(torch::autograd::Node const& node) noexcept {
+    std::type_info const& type = typeid(node);
+    return ::crucible::grad_fn_hash(hash_node_class(::fixy::mint_address_key(&type), [&type]() noexcept {
+        return ::fixy::mint_foreign_c_text(type.name(), kNodeClassNameBound);
+    }));
+}
+
+// The autograd facts of the tensor.  The hash of the class of the autograd
+// node belongs to one build of PyTorch, so it carries hash_family::FamilyB and
+// must never key anything that outlives the run.  The autograd is_view_ flag
 // catches expand, as_strided and narrow, which share a storage base at
 // offset zero.
 [[nodiscard]] inline AutogradFacts autograd_facts_of(SupportedTensor const& tensor) noexcept {
@@ -324,14 +427,11 @@ struct AutogradFacts {
                              .is_view = autograd->is_view_,
                              .output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF),
                              .grad_fn_hash = {}};
-    const auto& grad_fn_name = node->name();
-    return AutogradFacts{
-        .has_autograd = true,
-        .has_grad_fn = true,
-        .is_view = autograd->is_view_,
-        .output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF),
-        .grad_fn_hash = ::crucible::grad_fn_hash(fnv1a_text(
-            ::fixy::mint_foreign_text(grad_fn_name.data(), ::fixy::ElementCount{grad_fn_name.size()}).characters()))};
+    return AutogradFacts{.has_autograd = true,
+                         .has_grad_fn = true,
+                         .is_view = autograd->is_view_,
+                         .output_nr = static_cast<uint8_t>(autograd->output_nr_ & 0xFF),
+                         .grad_fn_hash = node_class_hash_of(*node)};
 }
 
 // True for a wrapped number of a tag of the scalar slots: a Python number

@@ -24,6 +24,10 @@ one op and reads the records after the call.  The checks:
                 keys tell
     numbers     a position with no address keeps the record that the caller
                 wrote, so the mode fills the record of a Python number
+    classes     the grad_fn hash is the hash of the name of the C++ class of
+                the node.  A class gets one hash in each read and in each
+                process, and two classes get two hashes.  Each function of
+                Python has a node of one class
 
 Usage:
     python test_enumeration_maps.py
@@ -34,8 +38,13 @@ Exit 0 when each check passes, 1 otherwise.
 from __future__ import annotations
 
 import ctypes
+import json
+import os
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 # A caller starts this file by its path, so the vessel directory is not always
 # on the import path.
@@ -54,6 +63,10 @@ from crucible_native import (  # noqa: E402
 # The schema hash of the op that carries the tensors.  The Vigil reads it as
 # an opaque key.
 SCHEMA_HASH = 0x5EED_0E77
+
+# The argument of the second process of check_node_classes, and the most seconds of that process.
+HASHES_ONLY = "--node-class-hashes"
+CHILD_SECONDS = 600
 
 
 class Session:
@@ -207,12 +220,78 @@ def check_numbers(lib: Session) -> list[str]:
     return []
 
 
+class Twice(torch.autograd.Function):
+    """A function of Python, whose node has the C++ class of each function of Python."""
+
+    @staticmethod
+    def forward(ctx: Any, source: torch.Tensor) -> torch.Tensor:
+        """Return the doubled source."""
+        return source * 2
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> torch.Tensor:
+        """Return the gradient of the source."""
+        return grad * 2
+
+
+class Thrice(Twice):
+    """A second function of Python."""
+
+
+# One tensor for each class of a node.  An unbind gives two tensors of one node, and a write into a view gives a node
+# whose class has no name of its own in PyTorch.
+NODE_CLASSES: dict[str, Callable[[torch.Tensor], torch.Tensor]] = {
+    "mul": lambda leaf: leaf * 2,
+    "add": lambda leaf: leaf + 1,
+    "leaky relu": torch.nn.functional.leaky_relu,
+    "tanh": torch.tanh,
+    "matmul": lambda leaf: leaf @ leaf,
+    "unbind": lambda leaf: leaf.unbind()[1],
+    "write into a view": lambda leaf: write_into_view(leaf.clone()),
+    "function of Python": Twice.apply,
+}
+
+
+def write_into_view(whole: torch.Tensor) -> torch.Tensor:
+    """Write into a view of the tensor, and return the tensor."""
+    whole[0].mul_(3)
+    return whole
+
+
+def node_class_hashes(lib: Session) -> dict[str, int]:
+    """Return the grad_fn hash of a new tensor of each row of NODE_CLASSES."""
+    leaf = torch.ones(2, 2, requires_grad=True)
+    return {name: records_of(lib, [make(leaf)])[0].grad_fn_hash for name, make in NODE_CLASSES.items()}
+
+
+def check_node_classes(lib: Session) -> list[str]:
+    """Return one line for each problem of the hash of the class of a node."""
+    first, later = node_class_hashes(lib), node_class_hashes(lib)
+    problems: list[str] = []
+    if first != later:
+        problems.append(f"a class of a node gets the hashes {first} and then {later}")
+    if 0 in first.values() or len(set(first.values())) != len(first):
+        problems.append(f"two classes of nodes get one hash, or a class gets the hash of no node: {first}")
+    second_function = records_of(lib, [Thrice.apply(torch.ones(2, requires_grad=True))])[0].grad_fn_hash
+    if second_function != first["function of Python"]:
+        problems.append("two functions of Python get two hashes, but their nodes have one class")
+    child = subprocess.run([sys.executable, "-E", "-B", __file__, HASHES_ONLY], env=dict(os.environ),
+                           capture_output=True, text=True, timeout=CHILD_SECONDS, check=False)
+    if child.returncode != 0 or json.loads(child.stdout.splitlines()[-1]) != first:
+        problems.append(f"a second process gives other hashes than {first}: {child.stdout[-500:]!r}, "
+                        f"{child.stderr[-500:]!r}")
+    return problems
+
+
 def main() -> int:
-    """Run each check and report."""
+    """Run each check and report, or print the hashes of the classes of nodes for the check of a second process."""
     lib = Session()
     try:
-        problems = (check_named(lib) + check_refused(lib) + check_fields(lib) + check_versions(lib)
-                    + check_numbers(lib))
+        if HASHES_ONLY in sys.argv[1:]:
+            print(json.dumps(node_class_hashes(lib)))
+            return 0
+        problems = (check_named(lib) + check_refused(lib) + check_fields(lib) + check_versions(lib) + check_numbers(lib)
+                    + check_node_classes(lib))
     finally:
         lib.close()
     for line in problems:

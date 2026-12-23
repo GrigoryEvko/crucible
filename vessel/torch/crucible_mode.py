@@ -102,7 +102,7 @@ _FNV_OFFSET = 0xCBF29CE484222325
 
 
 def _fnv1a(s: bytes) -> int:
-    """FNV-1a 64-bit fold, the fnv1a_text of vessel/torch/entry_slots.h: the fold of the grad_fn hash."""
+    """FNV-1a 64-bit fold, the fnv1a_text of vessel/torch/entry_slots.h."""
     h = _FNV_OFFSET
     for b in s:
         h ^= b
