@@ -201,7 +201,7 @@ public:
     // runs a cursor to the end of the storage, as the loops of a HeapArray do.
     // Complexity: one allocation and N copies.
     FixedHeapArray(detail::HeapArrayKey const& /*key*/, Right const& right, T const& fill) noexcept {
-        T* const first = static_cast<T*>(detail::take_storage_<typename State::facts>(right));
+        T* const first = detail::take_storage_<typename State::facts>(right);
         T* const end = first + N;
         for (T* slot = first; slot != end; ++slot) {
             ::new(static_cast<void*>(slot)) T(fill);

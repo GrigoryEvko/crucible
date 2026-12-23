@@ -128,11 +128,15 @@ static_assert(inline_class_<UntypedBytes<64, 8>>.is_some() == kIsHeapDoorInline)
 static_assert(inline_class_<UntypedBytes<::foundation::alloc::kLargestSlotBytes, 64>>.is_some() == kIsHeapDoorInline);
 static_assert(inline_class_<UntypedBytes<::foundation::alloc::kLargestSlotBytes + 1, 1>>.is_none());
 
-// A take asks for the allocation token.  Bytes with no object hold no secret.
+// A take asks for the allocation token, and it gives a pointer to the element of its
+// facts.  Bytes with no object give a pointer to void, and they hold no secret.
 template <class Facts, class... Arguments>
 concept Takes = requires(Arguments const&... arguments) {
-    { ::foundation::core::detail::take_storage_<Facts>(arguments...) } noexcept -> std::same_as<void*>;
+    {
+        ::foundation::core::detail::take_storage_<Facts>(arguments...)
+    } noexcept -> std::same_as<typename Facts::element*>;
 };
+static_assert(std::same_as<UntypedBytes<64, 8>::element, void> && Takes<UntypedBytes<64, 8>, Alloc>);
 static_assert(Takes<OneObject<Record>, Alloc> && !Takes<OneObject<Record>> && !Takes<OneObject<Record>, int>);
 static_assert(Takes<Bounded, Alloc, Bounded::count>);
 static_assert(!Takes<Bounded, Alloc> && !Takes<Bounded, Alloc, std::size_t> && !Takes<Bounded, Bounded::count>);

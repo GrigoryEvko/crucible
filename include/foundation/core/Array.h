@@ -2057,8 +2057,8 @@ struct WriteTag final {};
 // door.  count is above zero, and its type bounds its bytes, so the layout takes
 // no test.  The bytes hold no value.
 template <class T, std::size_t Align, StoragePlace Place>
-[[nodiscard]] CRUCIBLE_INLINE void* allocate_heap_elements_(PlaceRight<Place> const& right,
-                                                            HeapCount<T, Align> count) noexcept {
+[[nodiscard]] CRUCIBLE_INLINE T* allocate_heap_elements_(PlaceRight<Place> const& right,
+                                                         HeapCount<T, Align> count) noexcept {
     return take_storage_<BoundedCount<T, Align, Place>>(right, heap_array_slots_<T, Align>(count));
 }
 
@@ -2173,8 +2173,7 @@ CRUCIBLE_INLINE FreshHeapElements<T, Align, Place> fresh_heap_elements_(PlaceRig
     if (count.raw() == 0) {
         return FreshHeapElements<T, Align, Place>{nullptr, count};
     }
-    return FreshHeapElements<T, Align, Place>{static_cast<T*>(allocate_heap_elements_<T, Align, Place>(right, count)),
-                                              count};
+    return FreshHeapElements<T, Align, Place>{allocate_heap_elements_<T, Align, Place>(right, count), count};
 }
 
 // The fresh storage of count elements of T at the alignment Align from the
@@ -2196,11 +2195,12 @@ CRUCIBLE_INLINE auto try_fresh_heap_elements_(PlaceRight<Place> const& right, El
     if (elements.raw() == 0) {
         return Taken{Fresh{nullptr, elements}};
     }
-    HeapTake taken = try_take_storage_<BoundedCount<T, Align, Place>>(right, heap_array_slots_<T, Align>(elements));
+    using Facts = BoundedCount<T, Align, Place>;
+    StorageTake<Facts> taken = try_take_storage_<Facts>(right, heap_array_slots_<T, Align>(elements));
     if (taken.is_err()) [[unlikely]] {
         return Taken{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
     }
-    return Taken{Fresh{static_cast<T*>(std::move(taken).expect("a take with no error holds storage")), elements}};
+    return Taken{Fresh{std::move(taken).expect("a take with no error holds storage"), elements}};
 }
 
 // The fatal exit of an exchange whose element put a value into the array while
@@ -2708,7 +2708,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         if (elements == 0) {
             return;
         }
-        T* const first = static_cast<T*>(detail::allocate_heap_elements_<T, Align, Place>(right, count));
+        T* const first = detail::allocate_heap_elements_<T, Align, Place>(right, count);
         T* target = first;
         for (T const& element : source) {
             ::new(static_cast<void*>(target)) T(element);
@@ -3508,7 +3508,7 @@ public:
         ::foundation::alloc::SlotCount<T, Align> const slots =
             ::foundation::alloc::SlotCount<T, Align>::check(elements).expect(
                 "a masked count fits each layout that the mint of a MaskedArray admits");
-        T* const first = static_cast<T*>(detail::take_storage_<typename State::facts>(right, slots));
+        T* const first = detail::take_storage_<typename State::facts>(right, slots);
         for (std::size_t position = 0; position != elements; ++position) {
             ::new(static_cast<void*>(first + position)) T();
         }

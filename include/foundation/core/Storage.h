@@ -388,6 +388,15 @@ template <ConstantStorage Facts>
     Door::push(front, size_class, word);
 }
 
+// The storage of a take as a pointer to the element of its facts, or to void for
+// bytes with no object.  No object lives in the storage before the owner builds one
+// there.  The facts name the element and the layout of the storage together, so the
+// one cast of a take stands here, and no owner casts the storage that it gets.
+template <class Facts>
+[[nodiscard, gnu::always_inline]] inline typename Facts::element* as_storage_of_(void* storage) noexcept {
+    return static_cast<typename Facts::element*>(storage);
+}
+
 // Gives the storage of the constant layout of the facts.  The bytes hold no value
 // until the caller writes them, and the result is not null.  A second place gets
 // an arm of its own here, which reads the handle of the right.  A place that can
@@ -395,31 +404,36 @@ template <ConstantStorage Facts>
 // its own (the next step).  Complexity: O(1), eleven instructions before a block
 // of the bin.
 template <ConstantStorage Facts>
-[[nodiscard, gnu::always_inline]] inline void*
+[[nodiscard, gnu::always_inline]] inline typename Facts::element*
 take_storage_(PlaceRight<typename Facts::place> const& /*right*/) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     if constexpr (inline_class_<Facts>.is_some()) {
-        return take_by_pop_(Facts::layout, found_inline_class_<Facts>());
+        return as_storage_of_<Facts>(take_by_pop_(Facts::layout, found_inline_class_<Facts>()));
     } else {
-        return take_by_call_(Facts::layout);
+        return as_storage_of_<Facts>(take_by_call_(Facts::layout));
     }
 }
 
 // Gives the storage of count elements, with the same promises.
 template <BoundedStorage Facts>
-[[nodiscard, gnu::always_inline]] inline void* take_storage_(PlaceRight<typename Facts::place> const& /*right*/,
-                                                             typename Facts::count count) noexcept {
+[[nodiscard, gnu::always_inline]] inline typename Facts::element*
+take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    return take_by_call_(Facts::layout_of(count));
+    return as_storage_of_<Facts>(take_by_call_(Facts::layout_of(count)));
 }
 
-// The same storage, or the reason that the heap gives none, for an owner that takes a
-// refusal as a value (the fallible doors of foundation/alloc/Layout.h).
+// The storage of a take that can be refused, or the reason that the heap gives none.
+template <class Facts>
+using StorageTake = Result<typename Facts::element*, ::foundation::alloc::AllocError>;
+
+// The same storage, for an owner that takes a refusal as a value (the fallible doors
+// of foundation/alloc/Layout.h).
 template <BoundedStorage Facts>
-[[nodiscard, gnu::always_inline]] inline HeapTake try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/,
-                                                                    typename Facts::count count) noexcept {
+[[nodiscard, gnu::always_inline]] inline StorageTake<Facts>
+try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/, typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
-    return try_heap_allocate_(Facts::layout_of(count));
+    CRUCIBLE_TRY(storage, try_heap_allocate_(Facts::layout_of(count)));
+    return StorageTake<Facts>{as_storage_of_<Facts>(storage)};
 }
 
 // Clears each byte of the storage of an ended object whose type holds a secret

@@ -55,11 +55,10 @@ static_assert(!kStates<core::owner_state_home>.empty() && !kStates<core::still_o
 template <class Facts>
 [[nodiscard]] door::HeldBlock<Facts> take_block(core::Alloc const& alloc, std::size_t count) noexcept {
     if constexpr (door::ConstantStorage<Facts>) {
-        return door::HeldBlock<Facts>{static_cast<typename Facts::element*>(door::take_storage_<Facts>(alloc))};
+        return door::HeldBlock<Facts>{door::take_storage_<Facts>(alloc)};
     } else {
         auto const slots = Facts::count::check(count).expect("the counts of the test are layouts");
-        return door::HeldBlock<Facts>{static_cast<typename Facts::element*>(door::take_storage_<Facts>(alloc, slots)),
-                                      slots.elements()};
+        return door::HeldBlock<Facts>{door::take_storage_<Facts>(alloc, slots), slots.elements()};
     }
 }
 
