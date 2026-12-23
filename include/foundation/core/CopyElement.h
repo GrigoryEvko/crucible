@@ -56,6 +56,7 @@
 // a type one time for all the doors.  The answer runs at compile time, and no
 // door tests an element at run time.
 
+#include <foundation/ByteSeal.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/core/Number.h>
@@ -63,6 +64,7 @@
 #include <foundation/core/TypeParts.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/core/Zeroize.h>
+#include <foundation/reflect/Annotation.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -268,6 +270,26 @@ concept ByteCopyElement = IsByteCopyOrBorrow<copy_kind_v<T>>;
 // admits a signal copies no byte of it.
 template <class T>
 concept SignalElement = std::is_empty_v<T> && copy_kind_v<T> == CopyKind::padded;
+
+// True when the bytes of a value of the type hold the tag of a sum, such as the tag of an
+// Option (closed_tag of foundation/ByteSeal.h).  Only a constructor of the sum writes that
+// tag, so the quarantine plugin refuses a pointer to bytes that can write the value.  An
+// owner that copies such an element keeps the type of the element in its copy.
+// Complexity: linear in the parts of the type.
+[[nodiscard]] consteval bool holds_sum_tag_at(std::meta::info spelled) {
+    std::meta::info const type = std::meta::remove_cv(std::meta::remove_all_extents(std::meta::dealias(spelled)));
+    if (!is_class_or_union_(type)) return false;
+    if (::foundation::reflect::carries_annotation(type, ^^closed_tag)) return true;
+    std::size_t const bases = base_count(type);
+    for (std::size_t index = 0; index < bases; ++index)
+        if (holds_sum_tag_at(base_type_at(type, index))) return true;
+    std::size_t const members = member_count(type);
+    for (std::size_t index = 0; index < members; ++index)
+        if (holds_sum_tag_at(member_type_at(type, index))) return true;
+    return false;
+}
+template <class T>
+inline constexpr bool holds_sum_tag_v = holds_sum_tag_at(^^T);
 
 }  // namespace detail
 

@@ -5702,6 +5702,9 @@ fixy_neg_compile_test(neg_session_declassify_unadmitted_policy
 fixy_test(test_concurrent_rings)
 set_tests_properties(test_concurrent_rings PROPERTIES PROCESSORS 64)
 
+# Each ring with each kind of item of test/foundation/ring_items.h, on one thread.
+fixy_test(test_ring_items)
+
 # The MPMC ring runs up to ten threads at a time, each on a spin of its own.
 fixy_test(test_concurrent_mpmc_ring)
 set_tests_properties(test_concurrent_mpmc_ring PROPERTIES PROCESSORS 10)

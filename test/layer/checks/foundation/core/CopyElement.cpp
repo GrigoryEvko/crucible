@@ -170,6 +170,18 @@ static_assert(ByteCopyElement<Plain> && ByteCopyElement<HoldsAddress> && ByteCop
 static_assert(!ByteCopyElement<WithGap> && !ByteCopyElement<Key> && !ByteCopyElement<NoCopy>);
 static_assert(SignalElement<Empty> && !SignalElement<Plain> && !SignalElement<WithGap> && !ByteCopyElement<Empty>);
 
+// The tag of a sum, at each depth of a value.
+struct HoldsChoice {
+    std::uint64_t word = 0;
+    FixedArray<Option<std::uint64_t>, 2> choices{};
+};
+struct BasedOnChoice : HoldsChoice {};
+static_assert(holds_sum_tag_v<Option<std::uint64_t>> && holds_sum_tag_v<OneOf<std::uint64_t, std::uint32_t>>);
+static_assert(holds_sum_tag_v<Result<std::uint64_t, CopyKind>>);
+static_assert(holds_sum_tag_v<HoldsChoice> && holds_sum_tag_v<HoldsChoice[3]> && holds_sum_tag_v<BasedOnChoice>);
+static_assert(!holds_sum_tag_v<Plain> && !holds_sum_tag_v<std::uint64_t> && !holds_sum_tag_v<Empty>);
+static_assert(!holds_sum_tag_v<Option<std::uint64_t>*> && !holds_sum_tag_v<HoldsAddress>);
+
 // The compare of the bytes gives the answer of equal.  A class whose own ==
 // reads one of its two members is no such element, although it has no padding.
 struct ComparesKey {

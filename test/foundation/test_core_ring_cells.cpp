@@ -1,7 +1,7 @@
 // Tests of foundation/core/RingCells.h: a cell gives back the value that a
 // store wrote, a run wraps at the end of the cells and keeps the order of its
-// items, a run of signals passes, and a run longer than the cells ends the
-// process.
+// items, a run of signals passes, each door takes each kind of item of
+// ring_items.h, and a run longer than the cells ends the process.
 
 #include <foundation/core/RingCells.h>
 
@@ -10,6 +10,8 @@
 #include <fixy/check/Check.h>
 #include <foundation/core/Array.h>
 #include <foundation/effects/Effect.h>
+
+#include "ring_items.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -83,6 +85,50 @@ void test_a_run_of_signals_passes() {
     CRUCIBLE_TEST_ASSERT(kTest, is_read && out.view().size() == 5);
 }
 
+// Stores Count items of a kind from cell first on, and reads them back in a run and in
+// place.
+template <class Kind, std::size_t Count, class KindCells>
+void test_a_run_of_a_kind(KindCells& cells, std::uint64_t first, std::uint64_t number) {
+    using Item = typename Kind::Item;
+    using Place = ::foundation::core::Index<32>;
+    auto const items = foundation_test::make_items<Kind, Count>(number);
+    cells.store_run(Place::mask(first), items.view());
+    auto const [is_read, out] = ::foundation::core::build_fixed_array<Item, Count>([&cells, first](auto run) noexcept {
+        cells.load_run(Place::mask(first), run);
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_read && foundation_test::are_made_from<Kind>(out.view(), number));
+    if constexpr (::foundation::core::RingLendValue<Item>) {
+        std::size_t lent = 0;
+        while (lent < Count) {
+            std::uint64_t const from = number + lent;
+            bool is_same = false;
+            std::size_t const count =
+                cells.lend_run(Place::mask(first + lent), Count - lent, [from, &is_same](auto view) noexcept {
+                    is_same = foundation_test::are_made_from<Kind>(view, from);
+                });
+            CRUCIBLE_TEST_ASSERT(kTest, count != 0 && is_same);
+            lent += count;
+        }
+    }
+}
+
+// Each door of the cells takes each kind of item: one cell, a short run, a long run, and a
+// run that wraps.
+template <class Kind>
+void test_the_doors_take_a_kind() {
+    ::foundation::core::RingCells<typename Kind::Item, 32> cells{};
+    cells.store(::foundation::core::Index<32>::mask(3), Kind::make(7));
+    CRUCIBLE_TEST_ASSERT(kTest, cells.load(::foundation::core::Index<32>::mask(3)) == Kind::make(7));
+    ::foundation::core::RingCell<typename Kind::Item> one{};
+    one.store(Kind::make(8));
+    CRUCIBLE_TEST_ASSERT(kTest, one.load() == Kind::make(8));
+    test_a_run_of_a_kind<Kind, 5>(cells, 2, 100);
+    test_a_run_of_a_kind<Kind, 20>(cells, 4, 200);
+    test_a_run_of_a_kind<Kind, 5>(cells, 30, 300);
+    test_a_run_of_a_kind<Kind, 20>(cells, 25, 400);
+}
+
 // A run of more items than the cells would write one cell two times, so it
 // ends the process, for a store and for a load.
 void test_a_run_past_the_cells_ends_the_process() {
@@ -114,6 +160,7 @@ int main() {
     test_a_cell_gives_back_its_store();
     test_a_run_wraps_at_the_end();
     test_a_run_of_signals_passes();
+    foundation_test::for_each_ring_item([]<class Kind>() { test_the_doors_take_a_kind<Kind>(); });
     test_a_run_past_the_cells_ends_the_process();
     return 0;
 }

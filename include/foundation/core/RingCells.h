@@ -125,10 +125,13 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
                   "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named member "
                   "of the element");
 
+    // True when copy_short takes a run of the cells.  The run of a signal copies no
+    // byte.  A value with the tag of a sum has no such run, because copy_short writes
+    // through a pointer to bytes (holds_sum_tag_v of foundation/core/CopyElement.h).
+    static constexpr bool has_short_run_ = !detail::SignalElement<T> && !detail::holds_sum_tag_v<T>;
     // The most items of a run that a store copies in line: two lines of items.  A
-    // value of more than two lines has no such run, and neither has a signal, whose
-    // run copies no byte.
-    static constexpr std::size_t short_run_ = detail::SignalElement<T>   ? 0
+    // value of more than two lines has no such run.
+    static constexpr std::size_t short_run_ = !has_short_run_            ? 0
                                             : 128 / sizeof(T) < Capacity ? 128 / sizeof(T)
                                                                          : Capacity;
 
