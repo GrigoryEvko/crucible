@@ -326,10 +326,10 @@ public:
     [[nodiscard]] constexpr WorkSteps distance() const noexcept { return steps_of_(distance_); }
     [[nodiscard]] constexpr std::size_t looks_ahead() const noexcept { return ahead_; }
 
-    // The look at found the message.
+    // The look at found the message.  It is less than LookCount, so the bits stay the same.
     [[gnu::always_inline]] constexpr void keep_look(std::size_t at) noexcept {
         found_ = Found::by_look;
-        found_at_ = static_cast<std::int64_t>(at);
+        found_at_ = ::foundation::core::wrapping_narrow<std::int64_t>(at);
     }
     // The poll at the step found the message.  At the step 0 it waited already.
     [[gnu::always_inline]] constexpr void keep_poll(std::uint64_t step, WorkSteps known) noexcept {

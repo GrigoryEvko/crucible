@@ -4,6 +4,7 @@
 #include <fixy/concurrent/ArrivalGuess.h>
 
 #include <foundation/Transfer.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/WorkChain.h>
 
 #include <cstddef>
@@ -30,7 +31,8 @@ struct Messages final {
 
     [[nodiscard]] constexpr std::uint64_t arrival_of(int message) const noexcept {
         if (message == late) return detail::kLongestWait.raw() - 100;
-        std::uint64_t const mixed = (static_cast<std::uint64_t>(message) + 1) * 0x9E3779B97F4A7C15ULL >> 40;
+        std::uint64_t const number = ::foundation::core::wrapping_narrow<std::uint64_t>(message);
+        std::uint64_t const mixed = (number + 1) * 0x9E3779B97F4A7C15ULL >> 40;
         return least + mixed % (spread + 1);
     }
 };
