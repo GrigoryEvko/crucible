@@ -102,6 +102,13 @@ LOCAL_CHANGES = (
     ("language", "include/low/core/ include/low/Lang.h", "include/low/core/", {"lang", "paste"}),
     ("enforce", "enforce app/plain.cpp report", "enforce app/plain.cpp error include", {"plain"}),
 )
+# One row of some global kinds.  The self-test of loop.stamps changes each word of each kind (KIND_SAMPLES).
+GLOBAL_ROWS = (
+    "allow low <cstdint>",
+    "region PROBE: app/ | a planted place",
+    "primitive fixy::raw_syscall | a planted primitive",
+    "deny brk | a planted denied call",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,8 +260,9 @@ def cache_cases(expect: testing.Expect) -> None:
             expect(f"a changed row of the kind {name} compiles {sorted(units)}: {sorted(missed)}", missed == units)
         project.write_rules(RULES)
         expect("the first rows again hit in each unit", project.missed_units() == set())
-        project.write_rules(RULES + "allow low <cstdint>\n")
-        expect("a changed global row compiles each unit", project.missed_units() == set(UNITS))
+        for row in GLOBAL_ROWS:
+            project.write_rules(f"{RULES}{row}\n")
+            expect(f"a new global row compiles each unit: {row}", project.missed_units() == set(UNITS))
         project.write_rules(RULES)
         project.missed_units()
 
