@@ -1012,6 +1012,25 @@ void test_a_predicate_that_changes_the_list_ends_the_process() {
             "foundation: fatal: the predicate of move_to_back_if changed the FixedList that the door scans"});
 }
 
+// map_list_copies gives a list of the same count, a copy of each element through the
+// function, in order.  The named list keeps its elements, also at its full count.
+void test_map_list_copies() {
+    FixedList<int, 6> numbers;
+    CRUCIBLE_TEST_ASSERT(kTest, ::fixy::map_list_copies(numbers, [](int value) noexcept { return value; }).size() == 0);
+    for (int value = 1; value <= 6; ++value) {
+        static_cast<void>(numbers.append(value).expect("the list has room"));
+        FixedList<std::int64_t, 6> const squares =
+            ::fixy::map_list_copies(numbers, [](int number) noexcept { return std::int64_t{number} * number; });
+        std::int64_t total = 0;
+        for (std::int64_t const square : squares) {
+            total += square;
+        }
+        CRUCIBLE_TEST_ASSERT(kTest, squares.size() == numbers.size());
+        CRUCIBLE_TEST_ASSERT(kTest, total == std::int64_t{value} * (value + 1) * (2 * value + 1) / 6);
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, digits_of(numbers) == 123456);
+}
+
 // map_list gives a list of the same count, each element through the function,
 // in order.  The list moves into the door, and each of its elements ends one
 // time.  try_map_list gives the mapped list, or the first error of the
@@ -1190,6 +1209,7 @@ int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, Proper
     test_move_to_back_if();
     test_move_to_back_ends_each_element_once();
     test_a_predicate_that_changes_the_list_ends_the_process();
+    test_map_list_copies();
     test_map_list_and_try_map_list();
     test_widen_list();
     test_fill_list();

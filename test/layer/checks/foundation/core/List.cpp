@@ -400,6 +400,36 @@ static_assert(std::is_same_v<decltype(map_list(std::declval<FixedList<int, 4>>()
                                                [](int value) noexcept { return static_cast<long>(value); })),
                              FixedList<long, 4>>);
 
+// map_list_copies gives the list that map_list gives, and the named list stays with
+// its elements, in a constant evaluation too.  A function that reads the list in its
+// capture passes the gate, and one that can write it does not.
+[[nodiscard]] consteval bool maps_a_copy_of_each_element() noexcept {
+    FixedList<int, 4> numbers;
+    FixedList<Owner, 4> const none_yet = map_list_copies(numbers, [](int value) noexcept { return Owner{value}; });
+    int count = 0;
+    while (count < 3) {
+        ++count;
+        static_cast<void>(numbers.append(count).expect("the list has room"));
+    }
+    FixedList<Owner, 4> const owners =
+        map_list_copies(numbers, [count](int value) noexcept { return Owner{value * 10 + count}; });
+    int total = 0;
+    for (Owner const& owner : owners) {
+        total = total * 100 + owner.value;
+    }
+    return none_yet.size() == 0 && total == 132333 && numbers.size() == 3;
+}
+static_assert(maps_a_copy_of_each_element());
+template <class Held>
+struct AddsOneBeside final {
+    Held held;
+    [[nodiscard]] int operator()(int value) const noexcept { return value + 1; }
+};
+static_assert(ListCopyMapFunction<AddsOneBeside<FixedList<int, 4> const&>, int, 4>
+              && ListCopyMapFunction<AddsOneBeside<FixedList<int, 3>&>, int, 4>
+              && !ListCopyMapFunction<AddsOneBeside<FixedList<int, 4>&>, int, 4>
+              && !ListCopyMapFunction<AddsOneBeside<void*>, int, 4>);
+
 // widen_list gives the elements of a list, in order, in a list of a capacity
 // at least its own, with no Option, in a constant evaluation too.  The first
 // digit is the count.  The fixtures neg_core_fixed_list_widen_to_smaller and

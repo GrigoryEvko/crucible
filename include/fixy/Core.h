@@ -320,6 +320,7 @@ using ::foundation::core::LengthMismatch;
 using ::foundation::core::LiveGeneration;
 using ::foundation::core::LiveList;
 using ::foundation::core::map_list;
+using ::foundation::core::map_list_copies;
 using ::foundation::core::MaskedArray;
 using ::foundation::core::MaskedCount;
 using ::foundation::core::mint_branded_scope;

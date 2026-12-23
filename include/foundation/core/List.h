@@ -45,6 +45,11 @@
 //                       result is the count of the list.  try_map_list takes a
 //                       fn that gives a Result, and the first error of fn is
 //                       its result
+//   map_list_copies(list, fn)
+//                       a copy of each element of a named list through fn, in
+//                       order, into a new list of the same capacity, as
+//                       map_list.  The list stays, and no element moves, so it
+//                       takes an element that copies as its bytes
 //   widen_list<N>(std::move(list))
 //                       each element, in order, into a new list of a capacity
 //                       N at least the capacity of the list, with no Option:
@@ -311,6 +316,13 @@ concept ListMapFunction =
     && std::is_nothrow_move_constructible_v<detail::mapped_element_t<Fn, T>>
     && ::foundation::linear::HoldsNoLinearValue<Fn> && StoresNoBorrowOutside<Fn>;
 
+// A function of map_list_copies: as a function of map_list, and it reaches no
+// writer of a list of the type of the source and no erased object.  So no call
+// of it changes the list that the door reads, and the door compares no count.
+template <class Fn, class T, std::size_t N>
+concept ListCopyMapFunction = detail::BytewiseListElement<T> && ListMapFunction<Fn, T> && ReachesNoErasedObject<Fn>
+                           && ReachesNoWriterOf<std::remove_cvref_t<Fn>, FixedList<T, N>>;
+
 // A function of try_map_list: as a function of map_list, but it gives a
 // Result of such a value and of an error.  The error is a small value that
 // copies as its bytes, such as a scoped enum, so the door keeps the first one
@@ -348,6 +360,10 @@ template <class T, std::size_t N, ListTryMapFunction<T> Fn>
 [[nodiscard]] constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, T>>, N>,
                                detail::result_error_t<detail::mapped_element_t<Fn, T>>>
 try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept;
+
+template <class T, std::size_t N, ListCopyMapFunction<T, N> Fn>
+[[nodiscard]] CRUCIBLE_INLINE constexpr FixedList<detail::mapped_element_t<Fn, T>, N>
+map_list_copies(FixedList<T, N> const& list, Fn const& fn) noexcept;
 
 // The widen of a list (the definition below).  FixedList names it as a
 // friend, so this declaration stands before the list.
@@ -403,6 +419,9 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     friend constexpr Result<FixedList<detail::result_value_t<detail::mapped_element_t<Fn, Source>>, Count>,
                             detail::result_error_t<detail::mapped_element_t<Fn, Source>>>
     try_map_list(FixedList<Source, Count>&& list, Fn const& fn) noexcept;
+    template <class Source, std::size_t Count, ListCopyMapFunction<Source, Count> Fn>
+    friend constexpr FixedList<detail::mapped_element_t<Fn, Source>, Count>
+    map_list_copies(FixedList<Source, Count> const& list, Fn const& fn) noexcept;
     // The widen starts each element of the list that it gives in its slot.
     template <std::size_t Capacity, class Element, std::size_t Count>
         requires(Count <= Capacity) && DroppablePayload<Element>
@@ -1121,6 +1140,39 @@ try_map_list(FixedList<T, N>&& list, Fn const& fn) noexcept {
     }
     return static_cast<FixedList<Mapped, N>&&>(mapped);
 }
+
+// A copy of each element of list through fn, in order, into a new list of the
+// same capacity.  The list stays with the caller, and the door moves no
+// element.  fn changes no list of this type (ListCopyMapFunction), so the door
+// reads the count one time, and the result has that count, with no Option and no
+// check.  Complexity: O(list.size()) calls of fn.
+template <class T, std::size_t N, ListCopyMapFunction<T, N> Fn>
+CRUCIBLE_INLINE constexpr FixedList<detail::mapped_element_t<Fn, T>, N> map_list_copies(FixedList<T, N> const& list,
+                                                                                        Fn const& fn) noexcept {
+    FixedList<detail::mapped_element_t<Fn, T>, N> mapped{};
+    detail::IndexWord<N> const count = list.count_;
+    // The count is at most N, as for size().
+    [[assume(count <= N)]];
+    for (std::size_t position = 0; position != count; ++position) {
+        mapped.start_slot_(position, ::foundation::linear::call_lent(fn, T(list.first_()[position])));
+    }
+    mapped.count_ = count;
+    return mapped;
+}
+
+// A list whose elements do not copy as their bytes, and a function that can
+// change the list that the door reads, bind to these overloads, so each refusal
+// gives its reason.
+template <class T, std::size_t N, class Fn>
+    requires(!detail::BytewiseListElement<T>)
+void map_list_copies(FixedList<T, N> const& list, Fn const& fn) =
+    delete("map_list_copies gives fn a copy of each element, so the element copies as its bytes: give std::move(list) "
+           "to map_list");
+template <class T, std::size_t N, ListMapFunction<T> Fn>
+    requires detail::BytewiseListElement<T> && (!ListCopyMapFunction<Fn, T, N>)
+void map_list_copies(FixedList<T, N> const& list, Fn const& fn) =
+    delete("fn of map_list_copies reaches a list of the type of the source for a write, or an erased object, so a call "
+           "could change the list that the door reads: give std::move(list) to map_list, or keep the results of fn");
 
 // Each element of list, in order, into a new list of the capacity N.  The
 // count of list is at most M, and M is at most N, so each element fits, and

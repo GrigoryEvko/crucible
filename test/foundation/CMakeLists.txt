@@ -8980,6 +8980,14 @@ foundation_neg_compile_test(neg_core_fixed_list_move_to_back_writes
 foundation_neg_compile_test(neg_core_fixed_list_map_of_named_list
   "use of deleted function .*map_list"
   "map_list takes the list by move, so fn reaches no element of it through a different name")
+# map_list_copies takes a named list whose elements copy as their bytes, and a
+# function that cannot change that list.
+foundation_neg_compile_test(neg_core_fixed_list_map_copies_of_an_owner
+  "use of deleted function .*map_list_copies"
+  "map_list_copies gives fn a copy of each element, so the element copies as its bytes")
+foundation_neg_compile_test(neg_core_fixed_list_map_copies_writes_the_list
+  "use of deleted function .*map_list_copies"
+  "fn of map_list_copies reaches a list of the type of the source for a write")
 foundation_neg_compile_test(neg_core_fixed_list_try_map_without_result
   "no matching function for call to .try_map_list"
   "neg_core_fixed_list_try_map_without_result\\.cpp:10:")
