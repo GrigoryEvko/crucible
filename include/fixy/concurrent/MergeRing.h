@@ -26,10 +26,10 @@
 //   that lane of that ring: the push doors are members of the lease, and the
 //   ring has no push door.  release() of the lease gives the lane back with
 //   a read-modify-write of the same order.  The next claim of the lane reads
-//   that write, so the next producer of the lane sees the copies of the
-//   producer side of its SPSC ring as the last producer left them (the own
-//   index and the caches of fixy/concurrent/SpscRing.h).  The items that the
-//   last producer left in the lane stay ahead of the items of the next one.
+//   that write, so the next producer of the lane opens its position from the
+//   last head that the last producer published (the positions of
+//   fixy/concurrent/SpscRing.h).  The items that the last producer left in the
+//   lane stay ahead of the items of the next one.
 //   A lease names its ring, so no lease outlives the ring: the rule
 //   view-escape refuses a use of a lease after the end of its ring, and the
 //   end of a ring with a claimed lane ends the process.
@@ -62,13 +62,15 @@
 //   same order.
 //
 // Room
-//   A pop moves only the copy of the tail of its lane (the deferred tail of
-//   fixy/concurrent/SpscRing.h), and it publishes the tail at each
-//   tail_interval pops of the lane and when the cursor leaves the lane.  So
-//   only the lane of the cursor can hold deferred pops, and an answer with no
+//   The consumer keeps a DeferredPosition beside each lane (the positions of
+//   fixy/concurrent/SpscRing.h).  It stays there when a consumer ends in the
+//   middle of a walk, so the next consumer goes on after the pops of the last
+//   one.  A pop moves only the position of its lane, and it publishes the tail
+//   at each tail_interval pops of the lane and when the cursor leaves the lane.
+//   So only the lane of the cursor can hold deferred pops, and an answer with no
 //   item comes after the publish of each tail.  A door that parks producers
-//   takes try_pop_freeing, which calls its callable with the index of each
-//   lane after it published the tail of that lane.
+//   takes try_pop_freeing, which calls its callable with the index of each lane
+//   after it published the tail of that lane.
 //   A batch publishes the tail of a lane one time, at the end of its visit of
 //   the lane, and it publishes the tail of the lane of the cursor before it
 //   returns.  So no batch returns with a cell that its producer cannot see,
@@ -90,10 +92,11 @@
 //   (foundation/Transfer.h).  No door keeps a borrow that a caller gives it,
 //   so the ring states synchronized_by_proof{} too (foundation/core/
 //   TypeParts.h).  The holder of a lease writes the producer side of the SPSC
-//   ring of its lane, and the set holds the lane for that lease alone.  The
-//   consumer writes the consumer side of each SPSC ring and the state of the
-//   cursor, and each pop takes the ConsumerProof, which only Owner mints for
-//   its one consumer.
+//   ring of its lane, and the set holds the lane for that lease alone.  The lease
+//   holds the position of the producer, which the claim opens from the published
+//   indexes of the lane.  The consumer writes the consumer side of each SPSC
+//   ring, its position beside each lane and the state of the cursor.  Each pop
+//   takes the ConsumerProof, which only Owner mints for its one consumer.
 //
 // End of a stream
 //   The ring tells no end of a stream: a lane serves many producers.  The
@@ -164,6 +167,12 @@ template <RingValue T, std::size_t Capacity, class RingOwner>
 struct MergeLaneOf {
     using ring_type = SpscRing<T, Capacity, RingOwner>;
     ring_type ring{};
+    // The position of the consumer in this lane.  The consumer walks the lanes,
+    // so its positions stay beside them, on lines that only it touches.
+    alignas(64) typename ring_type::DeferredPosition consumer{};
+    // The bytes after the position to the end of its line, so a lane holds no
+    // padding byte.
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(typename ring_type::DeferredPosition)> const pad{};
 };
 
 }  // namespace detail
@@ -280,13 +289,18 @@ public:
 
         ring_ref ring_;
         ::foundation::core::Option<lane_index> lane_{};
+        // The position of the producer in its lane (the positions of
+        // fixy/concurrent/SpscRing.h).
+        typename lane_type::ring_type::ProducerPosition position_;
 
         // The seal refuses each byte route, such as std::bit_cast, so no bytes
         // become a lease.
         [[no_unique_address]] ::foundation::lifetime::byte_seal seal_{};
 
         LaneLease(ring_ref ring, lane_index lane) noexcept
-            : ring_{ring}, lane_{::foundation::core::Option<lane_index>::some(lane)} {}
+            : ring_{ring},
+              lane_{::foundation::core::Option<lane_index>::some(lane)},
+              position_{ring->lane_of_(lane).ring.open_producer(prove_lane_producer_())} {}
         friend class MergeRing;
 
         // The lane of a lease that holds one.  A lease that a move emptied ends
@@ -298,7 +312,10 @@ public:
     public:
         LaneLease(LaneLease const&) = delete("a lane has one producer, and a copy of its lease is a second");
         LaneLease& operator=(LaneLease const&) = delete("a lane has one producer, and a copy of its lease is a second");
-        LaneLease(LaneLease&& other) noexcept : ring_{other.ring_}, lane_{other.lane_} {
+        LaneLease(LaneLease&& other) noexcept
+            : ring_{other.ring_},
+              lane_{other.lane_},
+              position_{static_cast<typename lane_type::ring_type::ProducerPosition&&>(other.position_)} {
             other.lane_ = ::foundation::core::none;
         }
         LaneLease& operator=(LaneLease&&) = delete("a lease names one lane of one ring for its life");
@@ -311,7 +328,7 @@ public:
         // full.  The lease names the one producer of its lane, so the SPSC
         // ring of the lane takes the proven push.
         [[nodiscard, gnu::hot]] bool try_push(T const& item) noexcept {
-            return ring_->lane_of_(held_lane_()).ring.try_push_proven(prove_lane_producer_(), item);
+            return ring_->lane_of_(held_lane_()).ring.try_push_proven(prove_lane_producer_(), position_, item);
         }
 
         // Pushes the first items of rest that the free cells of the lane hold,
@@ -324,7 +341,7 @@ public:
         // linear in the pushed items.
         [[nodiscard, gnu::hot]] std::size_t try_push_batch(::foundation::core::View<T const>& rest) noexcept {
             std::size_t const count =
-                ring_->lane_of_(held_lane_()).ring.try_push_batch_proven(prove_lane_producer_(), rest);
+                ring_->lane_of_(held_lane_()).ring.try_push_batch_proven(prove_lane_producer_(), position_, rest);
             rest = rest.suffix_after(count);
             return count;
         }
@@ -468,7 +485,7 @@ public:
                 run_type back = ::foundation::core::reborrow(
                     static_cast<run_type&&>(rest), [&lane, room, &count](run_type lent) noexcept {
                         count = lane.ring.try_pop_batch_deferred_proven(
-                            prove_lane_consumer_(),
+                            prove_lane_consumer_(), lane.consumer,
                             ::foundation::core::take_prefix_up_to(static_cast<run_type&&>(lent), room));
                     });
                 std::size_t const left = back.size() - count;
@@ -524,8 +541,9 @@ public:
             "Take such a value with a pop.");
         if constexpr (is_lent) {
             for (std::size_t visit = 0; visit < lane_count; ++visit) {
+                lane_type& lane = lane_of_(cursor_);
                 std::size_t const count =
-                    lane_of_(cursor_).ring.try_visit_deferred_proven(prove_lane_consumer_(), quota - taken_, body);
+                    lane.ring.try_visit_deferred_proven(prove_lane_consumer_(), lane.consumer, quota - taken_, body);
                 if (count != 0) [[likely]] {
                     taken_ += count;
                     if (taken_ >= quota) {
@@ -556,15 +574,16 @@ public:
             lane_type& held = lane_of_(lane);
             bool is_popped = true;
             while (is_popped) {
-                is_popped = held.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_())
-                                .match(
-                                    [&drop](T item) noexcept {
-                                        ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
-                                        return true;
-                                    },
-                                    [] noexcept { return false; });
+                is_popped =
+                    held.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), held.consumer)
+                        .match(
+                            [&drop](T item) noexcept {
+                                ::foundation::linear::call_lent(drop, static_cast<T&&>(item));
+                                return true;
+                            },
+                            [] noexcept { return false; });
             }
-            held.ring.publish_tail_proven(prove_lane_consumer_());
+            held.ring.publish_tail_proven(prove_lane_consumer_(), held.consumer);
         }
         cursor_ = ::foundation::core::index<0>();
         taken_ = 0;
@@ -636,14 +655,16 @@ private:
 
     // The deferred pop of the lane of the cursor (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_cursor_lane_() noexcept {
-        return lane_of_(cursor_).ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_());
+        lane_type& lane = lane_of_(cursor_);
+        return lane.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), lane.consumer);
     }
 
     // Calls freed with the lane of the cursor when the deferred pop before the
     // call published its tail (the room).
     template <class Freed>
     [[gnu::always_inline]] void call_if_published_(Freed& freed) noexcept {
-        if (!lane_of_(cursor_).ring.has_deferred_pops_proven(prove_lane_consumer_())) {
+        lane_type const& lane = lane_of_(cursor_);
+        if (!lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
             ::foundation::linear::call_lent(freed, cursor_);
         }
     }
@@ -653,8 +674,8 @@ private:
     template <class Freed>
     [[gnu::always_inline]] void publish_cursor_lane_(Freed& freed) noexcept {
         lane_type& lane = lane_of_(cursor_);
-        if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_())) {
-            lane.ring.publish_tail_proven(prove_lane_consumer_());
+        if (lane.ring.has_deferred_pops_proven(prove_lane_consumer_(), lane.consumer)) {
+            lane.ring.publish_tail_proven(prove_lane_consumer_(), lane.consumer);
             ::foundation::linear::call_lent(freed, cursor_);
         }
     }

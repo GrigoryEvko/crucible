@@ -1318,6 +1318,18 @@ witness <fixy/concurrent/PoolHost.h> no-match | fixy::concurrent::PoolHost<8, 2>
 # their owner mints one, after its claim of the ticket.
 witness <fixy/concurrent/SequenceCells.h> private | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::WriteTicket{forge::rvalue<fixy::concurrent::CellTicket>()}
 witness <fixy/concurrent/SequenceCells.h> private | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::ReadTicket | fixy::concurrent::SequenceCells<int, 8, fixy::concurrent::CellTicketTag>::ReadTicket{forge::rvalue<fixy::concurrent::CellTicket>()}
+# The positions of the two sides of an SPSC ring: only the ring makes one, from
+# its published indexes and for the holder of the proof of the side.  A forged
+# position of the producer would push at a head of its choice, over items that
+# the consumer still reads.  A forged position of the consumer would pop at a
+# tail of its choice, so it would read a cell that the producer writes, or take
+# an item a second time.
+witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ProducerPosition{std::uint64_t{0}, std::uint64_t{0}}
+witness <fixy/concurrent/SpscRing.h> private | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition | fixy::concurrent::SpscRing<int, 8, fixy::row_discipline::spsc_ring>::ConsumerPosition{std::uint64_t{0}, std::uint64_t{0}}
+# The producer of a lane of a ring of lanes: only the open of the lane makes
+# one, from the proof of the lane.  A forged one would be a second producer of
+# the lane, and the two would write the same cells.
+witness <fixy/concurrent/LaneRing.h> private | fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>::LaneProducer | fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>::LaneProducer{forge::rvalue<fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>::LaneProof>(), forge::rvalue<fixy::concurrent::SpscRing<int, 8, fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>>::ProducerPosition>()}
 # The proof of a lane and the proof of the consumer of a ring of lanes: only
 # the owner of the ring mints one.
 witness <fixy/concurrent/LaneRing.h> private | fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>::LaneProof | fixy::concurrent::LaneRing<int, 8, fixy::concurrent::LaneCount{2}, fixy::row_discipline::lane_ring>::LaneProof{forge::rvalue<foundation::core::Index<2>>()}

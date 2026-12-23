@@ -6,13 +6,11 @@
 #include <fixy/concurrent/SpscRing.h>
 
 struct Owner {};
+using Ring = fixy::concurrent::SpscRing<int, 8, Owner>;
 struct OtherCaller {
-    static bool push(fixy::concurrent::SpscRing<int, 8, Owner>& ring) noexcept {
-        return ring.try_push_proven(fixy::concurrent::SpscRing<int, 8, Owner>::producer_proof{}, 1);
+    [[maybe_unused]] static bool push(Ring& ring, Ring::ProducerPosition& own) noexcept {
+        return ring.try_push_proven(Ring::producer_proof{}, own, 1);
     }
 };
 
-int main() {
-    fixy::concurrent::SpscRing<int, 8, Owner> ring;
-    return OtherCaller::push(ring) ? 0 : 1;
-}
+int main() { return 0; }

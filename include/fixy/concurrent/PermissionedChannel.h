@@ -306,6 +306,13 @@ struct no_lane {
     constexpr explicit no_lane(::foundation::core::StaticIndex<0> /*first*/) noexcept {}
 };
 
+// The position of a consumer handle of a form whose ring keeps it: none.  The
+// consumer of a merge and of the lanes form walks the lanes, so each lane keeps
+// the position of the consumer beside it, and a consumer of a pool claims each
+// pop on the tail of its ring.  Each body of such a form takes the position, as
+// the bodies of a wire do, and reads nothing of it.
+struct no_consumer_position {};
+
 // The proof of a push of a form whose ring needs none from the channel: the
 // merge ring pushes through the lease of the lane of the producer handle, and
 // the ring of lanes takes the proof of the lane that the producer handle
@@ -355,7 +362,11 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     // producer role keeps one live producer handle.
     using producer_share = ::foundation::permissions::Permission<ProducerTag, Brand>;
     using producer_pool = no_producer_pool;
-    using lane = no_lane;
+    // The position of the producer lives in its end (the positions of
+    // fixy/concurrent/SpscRing.h).
+    using lane = typename ring_type::ProducerPosition;
+    using lane_proof = no_lane;
+    using consumer_position = typename ring_type::ConsumerPosition;
     // The proofs of the one producer and the one consumer of the ring.  The
     // channel mints each for one call, because a proof does not copy or move.
     using producer_proof = typename ring_type::producer_proof;
@@ -363,11 +374,11 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     using channel_discipline = ::fixy::row_discipline::spsc_channel;
     using producer_discipline = ::fixy::row_discipline::spsc_producer;
     using consumer_discipline = ::fixy::row_discipline::spsc_consumer;
-    // A push reads the head and the line of the copies of the producer.  A
-    // pop reads the tail, the line of the copies of the consumer, and the
-    // roster of the producers, which try_receive reads when the ring is empty.
-    // Each side reads the index of the other side only when its cache says
-    // that the ring is full or empty.
+    // A push reads the position in its handle and writes the head.  A pop reads
+    // the position in its handle, writes the tail, and reads the roster of the
+    // producers, which try_receive reads when the ring is empty.  Each side reads
+    // the index of the other side only when its cache says that the ring is full
+    // or empty.
     static constexpr std::size_t producer_lines = 2;
     static constexpr std::size_t consumer_lines = 3;
 
@@ -379,16 +390,24 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     static constexpr ::foundation::core::TextView access_text{
         "recombined access to a wire channel while its producer handle lives."};
 
+    // The position of a producer end and of a consumer end that open.
+    [[nodiscard]] static lane open_producer(ring_type const& ring, producer_proof const& proof) noexcept {
+        return ring.open_producer(proof);
+    }
+    [[nodiscard]] static consumer_position open_consumer(ring_type const& ring, consumer_proof const& proof) noexcept {
+        return ring.open_consumer(proof);
+    }
+
     // The push of the one producer of the ring, with its proof.
-    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& proof,
-                                                       lane const& /*lane*/, T const& item) noexcept {
-        return ring.try_push_proven(proof, item);
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& proof, lane& own,
+                                                       T const& item) noexcept {
+        return ring.try_push_proven(proof, own, item);
     }
 
     // The pop of the one consumer of the ring, with its proof.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T> pop(ring_type& ring,
-                                                                               consumer_proof const& proof) noexcept {
-        return ring.try_pop_proven(proof);
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
+    pop(ring_type& ring, consumer_proof const& proof, consumer_position& own) noexcept {
+        return ring.try_pop_proven(proof, own);
     }
 
     // The oldest item, NoItem::Empty, or NoItem::Closed after the last item.
@@ -396,30 +415,31 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     // after it finds each item that the stream still holds, and Closed comes
     // only after the last item.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof) noexcept {
-        ::foundation::core::Option<T> item = ring.try_pop_proven(proof);
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+            consumer_position& own) noexcept {
+        ::foundation::core::Option<T> item = ring.try_pop_proven(proof, own);
         if (item.is_some()) [[likely]] {
             return std::move(item).ok_or(NoItem::Empty);
         }
         if (!roster.is_closed()) [[likely]] {
             return ::foundation::core::err(NoItem::Empty);
         }
-        return receive_after_close(ring, proof);
+        return receive_after_close(ring, proof, own);
     }
 
     // A stream ends one time, so the pop after its end is cold.
     [[nodiscard]] CRUCIBLE_COLD static ::foundation::core::Result<T, NoItem>
-    receive_after_close(ring_type& ring, consumer_proof const& proof) noexcept {
-        return ring.try_pop_proven(proof).ok_or(NoItem::Closed);
+    receive_after_close(ring_type& ring, consumer_proof const& proof, consumer_position& own) noexcept {
+        return ring.try_pop_proven(proof, own).ok_or(NoItem::Closed);
     }
 
     // The batch push of the one producer of the ring: the first items of rest
     // that the free cells hold, which it drops from rest (the batches).
     // Complexity: linear in the pushed items.
     [[nodiscard, gnu::always_inline]] static std::size_t push_batch(ring_type& ring, producer_proof const& proof,
-                                                                    lane const& /*lane*/,
+                                                                    lane& own,
                                                                     ::foundation::core::View<T const>& rest) noexcept {
-        std::size_t const count = ring.try_push_batch_proven(proof, rest);
+        std::size_t const count = ring.try_push_batch_proven(proof, own, rest);
         rest = rest.suffix_after(count);
         return count;
     }
@@ -430,12 +450,12 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     template <class Body>
         requires SpscRunBody<Body, T, ring_type>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
-    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, Body&& body) noexcept {
-        return receive_batch_from_(roster, [&ring, &proof, &body] [[gnu::always_inline]] () noexcept -> std::size_t {
-            std::size_t const count = ring.try_visit_deferred_proven(proof, ring_type::visit_bound, body);
-            ring.publish_tail_proven(proof);
-            return count;
-        });
+    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& own,
+                  Body&& body) noexcept {
+        return receive_batch_from_(roster,
+                                   [&ring, &proof, &own, &body] [[gnu::always_inline]] () noexcept -> std::size_t {
+                                       return ring.try_visit_proven(proof, own, body);
+                                   });
     }
 
     // The end of the one producer of the stream, which closes it.
@@ -456,14 +476,16 @@ struct channel_form_parts<ChannelForm::wire, T, Capacity, LaneCount{1}, Producer
     template <class Drop>
         requires ::foundation::linear::HoldsNoLinearValue<Drop>
     static void drain(ring_type& ring, consumer_proof const& proof, Drop&& drop) noexcept {
+        consumer_position own = ring.open_consumer(proof);
         bool is_popped = true;
         while (is_popped) {
-            is_popped = ring.try_pop_proven(proof).match(
-                [&drop](T item) noexcept {
-                    ::foundation::linear::call_lent(drop, std::move(item));
-                    return true;
-                },
-                [] noexcept { return false; });
+            is_popped = ring.try_pop_proven(proof, own)
+                            .match(
+                                [&drop](T item) noexcept {
+                                    ::foundation::linear::call_lent(drop, std::move(item));
+                                    return true;
+                                },
+                                [] noexcept { return false; });
         }
     }
 
@@ -480,17 +502,19 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = typename ring_type::LaneLease;
+    using lane_proof = no_lane;
     // A push goes through the lease of its lane, and the pop takes the proof
     // of the one consumer, which the channel mints for one call.
     using producer_proof = no_producer_proof;
     using consumer_proof = typename ring_type::ConsumerProof;
+    using consumer_position = no_consumer_position;
     using channel_discipline = ::fixy::row_discipline::mpsc_channel;
     using producer_discipline = ::fixy::row_discipline::mpsc_producer;
     using consumer_discipline = ::fixy::row_discipline::mpsc_consumer;
-    // A push reads the head of its lane and the line of the copies of the
-    // producer of the lane.  A pop reads the cursor, the tail of the lane of
-    // the cursor and the line of the copies of the consumer of that lane, and
-    // the roster when a walk finds no item.
+    // A push reads the position in its lease and writes the head of its lane.  A
+    // pop reads the cursor, the position of the consumer beside the lane of the
+    // cursor and the tail of that lane, and the roster when a walk finds no
+    // item.
     static constexpr std::size_t producer_lines = 2;
     static constexpr std::size_t consumer_lines = 4;
 
@@ -505,6 +529,12 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     static constexpr ::foundation::core::TextView deposit_text{
         "a deposit of the producer root of a merge channel while a recombined access or a drain runs."};
 
+    // The ring keeps the position of its consumer.
+    [[nodiscard]] static consumer_position open_consumer(ring_type const& /*ring*/,
+                                                         consumer_proof const& /*proof*/) noexcept {
+        return {};
+    }
+
     // The push of one of the producers: the push of the SPSC ring of the lane
     // of its lease.
     [[nodiscard, gnu::always_inline]] static bool push(ring_type& /*ring*/, producer_proof const& /*proof*/,
@@ -515,7 +545,8 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     // The pop of the one consumer.  The order of the items of many producers
     // reads the schedule, so the pop takes the tag of Nondet.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
-    pop(ring_type& ring, consumer_proof const& proof, ::foundation::effects::cap::Nondet nondet) noexcept {
+    pop(ring_type& ring, consumer_proof const& proof, consumer_position& /*own*/,
+        ::foundation::effects::cap::Nondet nondet) noexcept {
         return ring.try_pop(proof, nondet);
     }
 
@@ -525,7 +556,7 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     // acquire.  So the walk after that read finds each item of each lane, and
     // Closed comes only after the last item.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& /*own*/,
             ::foundation::effects::cap::Nondet nondet) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop(proof, nondet);
         if (item.is_some()) [[likely]] {
@@ -560,8 +591,8 @@ struct channel_form_parts<ChannelForm::merge, T, Capacity, Lanes, ProducerTag, B
     template <class Body>
         requires SpscRunBody<Body, T, ring_type>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<std::size_t, NoItem>
-    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, Body&& body,
-                  ::foundation::effects::cap::Nondet nondet) noexcept {
+    receive_batch(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+                  consumer_position& /*own*/, Body&& body, ::foundation::effects::cap::Nondet nondet) noexcept {
         return receive_batch_from_(roster,
                                    [&ring, &proof, &body, nondet] [[gnu::always_inline]] () noexcept -> std::size_t {
                                        return ring.try_visit(proof, nondet, body);
@@ -629,10 +660,12 @@ struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, Producer
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
     using lane = no_lane;
+    using lane_proof = no_lane;
     // A push claims its ticket on the head, and a pop claims its ticket on
     // the tail, so neither side takes a proof from the channel.
     using producer_proof = no_producer_proof;
     using consumer_proof = no_consumer_proof;
+    using consumer_position = no_consumer_position;
     using channel_discipline = ::fixy::row_discipline::mpmc_channel;
     using producer_discipline = ::fixy::row_discipline::mpmc_producer;
     using consumer_discipline = ::fixy::row_discipline::mpmc_consumer;
@@ -652,6 +685,11 @@ struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, Producer
     static constexpr ::foundation::core::TextView deposit_text{
         "a deposit of the producer root of a pool channel while a recombined access or a drain runs."};
 
+    // The ring claims a ticket for each push, so a producer has no position.
+    [[nodiscard]] static lane open_producer(ring_type const& /*ring*/, producer_proof const& /*proof*/) noexcept {
+        return lane{::foundation::core::index<0>()};
+    }
+
     // The push of one of the producers: the ring claims its ticket.
     [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/,
                                                        lane const& /*lane*/, T const& item) noexcept {
@@ -661,7 +699,8 @@ struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, Producer
     // The pop of one of the consumers.  The schedule decides which consumer
     // reads which item, so the pop takes the tag of Nondet.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
-    pop(ring_type& ring, consumer_proof const& /*proof*/, ::foundation::effects::cap::Nondet nondet) noexcept {
+    pop(ring_type& ring, consumer_proof const& /*proof*/, consumer_position& /*own*/,
+        ::foundation::effects::cap::Nondet nondet) noexcept {
         return ring.try_pop(nondet);
     }
 
@@ -671,7 +710,7 @@ struct channel_form_parts<ChannelForm::pool, T, Capacity, LaneCount{1}, Producer
     // acquire, so Closed comes only after the last item.  Two consumers can
     // both read Closed: the ring stays empty after the last item.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof,
+    receive(ring_type& ring, ProducerRoster const& roster, consumer_proof const& proof, consumer_position& /*own*/,
             ::foundation::effects::cap::Nondet nondet) noexcept {
         ::foundation::core::Option<T> item = ring.try_pop(nondet);
         if (item.is_some()) [[likely]] {
@@ -723,18 +762,19 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     // fixy/concurrent/LaneRing.h).
     using producer_share = ::foundation::permissions::SharedPermissionGuard<ProducerTag, Brand>;
     using producer_pool = ::foundation::permissions::SharedPermissionPool<ProducerTag, Brand>;
-    using lane = typename ring_type::LaneProof;
+    using lane = typename ring_type::LaneProducer;
+    using lane_proof = typename ring_type::LaneProof;
     // A push takes the proof of its lane, and the pop takes the proof of the
     // one consumer, which the channel mints for one call.
     using producer_proof = no_producer_proof;
     using consumer_proof = typename ring_type::consumer_proof;
+    using consumer_position = no_consumer_position;
     using channel_discipline = ::fixy::row_discipline::lanes_channel;
     using producer_discipline = ::fixy::row_discipline::lanes_producer;
     using consumer_discipline = ::fixy::row_discipline::lanes_consumer;
-    // A push reads the head of its lane and the line of the copies of the
-    // producer of the lane.  A pop reads the turn, the tail of its lane and
-    // the line of the copies of the consumer of the lane, and the end word of
-    // the lane when the lane is empty.
+    // A push reads the position in its handle and writes the head of its lane.  A
+    // pop reads the turn, the position of the consumer beside its lane and the
+    // tail of the lane, and the end word of the lane when the lane is empty.
     static constexpr std::size_t producer_lines = 2;
     static constexpr std::size_t consumer_lines = 4;
 
@@ -749,15 +789,22 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     static constexpr ::foundation::core::TextView deposit_text{
         "a deposit of the producer root of a lanes channel while a recombined access or a drain runs."};
 
-    // The push of the one producer of a lane, with the proof of the lane.
-    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/,
-                                                       lane const& lane_proof, T const& item) noexcept {
-        return ring.try_push(lane_proof, item);
+    // The ring keeps the position of its consumer.
+    [[nodiscard]] static consumer_position open_consumer(ring_type const& /*ring*/,
+                                                         consumer_proof const& /*proof*/) noexcept {
+        return {};
+    }
+
+    // The push of the one producer of a lane, with the proof and the position
+    // of the lane.
+    [[nodiscard, gnu::always_inline]] static bool push(ring_type& ring, producer_proof const& /*proof*/, lane& producer,
+                                                       T const& item) noexcept {
+        return ring.try_push(producer, item);
     }
 
     // The pop of the one consumer, in the order of the turn of the lanes.
-    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T> pop(ring_type& ring,
-                                                                               consumer_proof const& proof) noexcept {
+    [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T>
+    pop(ring_type& ring, consumer_proof const& proof, consumer_position& /*own*/) noexcept {
         return ring.try_pop(proof);
     }
 
@@ -765,7 +812,8 @@ struct channel_form_parts<ChannelForm::lanes, T, Capacity, Lanes, ProducerTag, B
     // open, or NoItem::Closed after the last item of the last lane.  The ring
     // of lanes tells the end of its stream itself.
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Result<T, NoItem>
-    receive(ring_type& ring, ProducerRoster const& /*roster*/, consumer_proof const& proof) noexcept {
+    receive(ring_type& ring, ProducerRoster const& /*roster*/, consumer_proof const& proof,
+            consumer_position& /*own*/) noexcept {
         return ring.try_receive(proof);
     }
 
@@ -1673,7 +1721,7 @@ public:
         ::foundation::ChannelBinding<PermissionedChannel> channel_;
         // The proof of the lane, which the handle of the lane holds for its
         // life (the writers of fixy/concurrent/LaneRing.h).
-        typename parts::lane proof_;
+        typename parts::lane_proof proof_;
 
         [[nodiscard]] LaneToken(PermissionedChannel& channel, lane_index lane) noexcept
             : channel_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
@@ -1691,9 +1739,9 @@ public:
 
         // The proof of the lane, for the handle of the lane.  The call ends
         // the token: it holds no channel after it, so its end ends no lane.
-        [[nodiscard]] typename parts::lane take_proof_() && noexcept {
+        [[nodiscard]] typename parts::lane_proof take_proof_() && noexcept {
             channel_.unbind();
-            return static_cast<typename parts::lane&&>(proof_);
+            return static_cast<typename parts::lane_proof&&>(proof_);
         }
 
         [[noreturn]] CRUCIBLE_COLD static void emptied_token_abort_() noexcept {
@@ -1725,7 +1773,7 @@ public:
         // to a handle, holds no channel and ends nothing.
         ~LaneToken() {
             if (channel_.is_bound()) {
-                channel_->side_.ring_.end_lane(static_cast<typename parts::lane&&>(proof_));
+                channel_->side_.ring_.end_lane(static_cast<typename parts::lane_proof&&>(proof_));
             }
         }
 
@@ -1751,9 +1799,11 @@ public:
         // assumes every producer out.
         producer_binding ch_;
         [[no_unique_address]] typename parts::producer_share share_;
-        // The proof of the lane of a producer of the lanes form, the lease of
-        // the lane of a producer of a merge, and no value in another form.
-        // Each constructor builds it.
+        // The position of the producer in its ring (the positions of
+        // fixy/concurrent/SpscRing.h): the bare one of a wire, the one in the
+        // lease of the lane of a merge, the one beside the proof of a lane of the
+        // lanes form, and no value for a pool.  Each constructor builds it from
+        // the ring, and nothing goes back to the ring at the end.
         [[no_unique_address]] typename parts::lane lane_;
 
         [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel,
@@ -1761,7 +1811,7 @@ public:
             requires(Form == ChannelForm::wire)
             : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
               share_{std::move(share)},
-              lane_{::foundation::core::index<0>()} {}
+              lane_{parts::open_producer(channel.side_.ring_, PermissionedChannel::prove_producer_())} {}
         [[nodiscard]] constexpr ProducerEnd(PermissionedChannel& channel,
                                             typename parts::producer_share&& share) noexcept
             requires(Form == ChannelForm::pool)
@@ -1919,13 +1969,18 @@ public:
         // ProducerEnd.
         consumer_binding ch_;
         [[no_unique_address]] consumer_hold perm_;
+        // The position of the consumer of a wire (the positions of
+        // fixy/concurrent/SpscRing.h), and no value in another form.
+        [[no_unique_address]] typename parts::consumer_position position_;
 
         [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel, consumer_hold&& perm) noexcept
             requires(!is_consumer_pooled)
-            : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}}, perm_{std::move(perm)} {}
+            : ch_{channel, ::foundation::BindingKey<PermissionedChannel>{}},
+              perm_{std::move(perm)},
+              position_{parts::open_consumer(channel.side_.ring_, PermissionedChannel::prove_consumer_())} {}
         [[nodiscard]] constexpr ConsumerEnd(PermissionedChannel& channel, consumer_hold&& perm) noexcept
             requires(is_consumer_pooled)
-            : ch_{channel.side_.bind()}, perm_{std::move(perm)} {}
+            : ch_{channel.side_.bind()}, perm_{std::move(perm)}, position_{} {}
         friend class PermissionedChannel;
         friend class detail::consumer_pops<Form, T, ConsumerEnd>;
         friend class detail::consumer_waits<Form, T, ConsumerEnd>;
@@ -1954,13 +2009,14 @@ public:
         // its ring.
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_(PopTag... tag) noexcept {
-            return parts::pop(side_of_().ring_, PermissionedChannel::prove_consumer_(), tag...);
+            return parts::pop(side_of_().ring_, PermissionedChannel::prove_consumer_(), position_, tag...);
         }
 
         template <typename... PopTag>
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<T, NoItem> receive_(PopTag... tag) noexcept {
             ProducerSide& side = side_of_();
-            return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), tag...);
+            return parts::receive(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), position_,
+                                  tag...);
         }
 
         // The body of the batch receive of a wire and of a merge
@@ -1970,7 +2026,7 @@ public:
         [[nodiscard, gnu::always_inline]] ::foundation::core::Result<std::size_t, NoItem>
         receive_batch_(Body&& body, PopTag... tag) noexcept {
             ProducerSide& side = side_of_();
-            return parts::receive_batch(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(),
+            return parts::receive_batch(side.ring_, side.producers_, PermissionedChannel::prove_consumer_(), position_,
                                         static_cast<Body&&>(body), tag...);
         }
 
@@ -2181,7 +2237,8 @@ public:
         requires(Form == ChannelForm::lanes)
     {
         PermissionedChannel& channel = token.channel_of_();
-        return ProducerEnd{channel, std::move(share), static_cast<LaneToken&&>(token).take_proof_()};
+        return ProducerEnd{channel, std::move(share),
+                           channel.side_.ring_.open_lane(static_cast<LaneToken&&>(token).take_proof_())};
     }
 
     // Takes the claim of the consumer role first, so a second live consumer
@@ -2268,8 +2325,9 @@ public:
         [[nodiscard]] bool try_push(T const& item) noexcept
             requires(Form != ChannelForm::lanes && Form != ChannelForm::merge)
         {
-            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(),
-                               typename parts::lane{::foundation::core::index<0>()}, item);
+            typename parts::lane lane =
+                parts::open_producer(channel_.side_.ring_, PermissionedChannel::prove_producer_());
+            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(), lane, item);
         }
 
         // Pushes item into a lane of a merge, or gives false when that lane is
@@ -2297,8 +2355,8 @@ public:
         [[nodiscard]] bool try_push(lane_index lane, T const& item) noexcept
             requires(Form == ChannelForm::lanes)
         {
-            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(),
-                               PermissionedChannel::prove_lane_(lane), item);
+            typename parts::lane producer = channel_.side_.ring_.open_lane(PermissionedChannel::prove_lane_(lane));
+            return parts::push(channel_.side_.ring_, PermissionedChannel::prove_producer_(), producer, item);
         }
 
         [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {

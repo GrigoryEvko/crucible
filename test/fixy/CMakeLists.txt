@@ -5857,6 +5857,18 @@ fixy_neg_compile_test(neg_spsc_ring_push_without_producer_proof
 fixy_neg_compile_test(neg_spsc_ring_pop_without_consumer_proof
   "class fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>. has no member named .try_pop."
   "neg_spsc_ring_pop_without_consumer_proof\\.cpp:[0-9]+:[0-9]+: error")
+# The position of a side of an SPSC ring lives with the holder of the side.  A
+# side has one position, and a consumer that defers the publish of its tail keeps
+# its position beside the ring.
+fixy_neg_compile_test(neg_spsc_ring_position_copied
+  "use of deleted function .fixy::concurrent::SpscRing<T, Capacity, Owner>::ProducerPosition::ProducerPosition\\(const "
+  "a ring has one producer, and a copy of its position is a second")
+fixy_neg_compile_test(neg_spsc_ring_deferred_pop_from_a_consumer_position
+  "cannot convert .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::ConsumerPosition. to .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition&"
+  "neg_spsc_ring_deferred_pop_from_a_consumer_position\\.cpp:[0-9]+:[0-9]+: error")
+fixy_neg_compile_test(neg_spsc_ring_deferred_position_moved
+  "use of deleted function .fixy::concurrent::SpscRing<int, 8, .anonymous.::Owner>::DeferredPosition::DeferredPosition\\("
+  "stable address")
 # A counter of many writers takes no proof of one writer.
 fixy_neg_compile_test(neg_sole_writer_proof_many_writers
   "use of deleted function"
@@ -6202,6 +6214,11 @@ fixy_test(test_channel_close)
 # producers and the consumer, and a side that waits parks after 2 us.
 fixy_test(test_channel_batches)
 set_tests_properties(test_channel_batches PROPERTIES PROCESSORS 17)
+
+# A row of ends on one channel: each end opens its position from the ring, and
+# the end before it leaves after single pops, after a batch, with an early return
+# or in the middle of a walk over the lanes.
+fixy_test(test_channel_positions)
 
 # A batch receive of a merge takes the tag of Nondet, as its pop does, and a
 # batch push keeps its rest in the View of its caller, so it takes no temporary
@@ -7993,14 +8010,18 @@ fixy_neg_compile_test(neg_sequence_cells_forged_write_ticket
 fixy_neg_compile_test(neg_sequence_cells_ticket_written_twice
   "use of deleted function .fixy::concurrent::SequenceCells<T, Capacity, Owner, Spacing>::WriteTicket::"
   "a ticket writes its value one time, as the value that its mint gives")
-# Only the owner of a ring of lanes mints the proof of a lane, and a push into a
-# lane takes that proof, not the index of the lane.
+# Only the owner of a ring of lanes mints the proof of a lane.  The open of a
+# lane takes that proof, and a push takes the producer that the open gives.
+# Neither takes the index of the lane.
 fixy_neg_compile_test(neg_lane_ring_forged_lane_proof
   "LaneRing<T, LaneCapacity, Lanes, Owner>::LaneProof::LaneProof\\("
   "is private within this context")
 fixy_neg_compile_test(neg_lane_ring_push_without_proof
   "cannot convert .fixy::concurrent::LaneRing<int, 8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::lane_index."
-  "LaneProof&")
+  "LaneProducer&")
+fixy_neg_compile_test(neg_lane_ring_open_without_proof
+  "cannot convert .fixy::concurrent::LaneRing<int, 8, .fixy::concurrent::LaneCount.2, .anonymous.::Owner>::lane_index."
+  "LaneProof&&")
 # A push into a merge ring is a member of the lease of a lane, and the lease
 # names its ring, so the ring has no push door.  A lease does not copy.
 fixy_neg_compile_test(neg_merge_ring_push_on_the_ring

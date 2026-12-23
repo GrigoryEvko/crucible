@@ -1198,6 +1198,8 @@ void run_cost_rows(::fixy::CpuIndex cpu, Reports& reports) {
         // The lease borrows the ring, so it lives inside the frame of the run.
         out.with_mut([&state, &offset, &rows, cpu, nondet](auto run) noexcept {
             auto lease = state.merge.claim_lane(nondet).expect("a merge ring of one lane has a free lane");
+            CostOwner::Spsc::ProducerPosition producer = state.spsc.open_producer(CostOwner::spsc_producer());
+            CostOwner::Spsc::ConsumerPosition consumer = state.spsc.open_consumer(CostOwner::spsc_consumer());
             auto const keep = [&rows](bench::Report&& report) noexcept {
                 static_cast<void>(rows.append(std::move(report)).expect("the cost rows are three"));
             };
@@ -1214,14 +1216,14 @@ void run_cost_rows(::fixy::CpuIndex cpu, Reports& reports) {
                 }));
             keep(measure_cost(
                 cpu, "spsc pop",
-                [&state] {
+                [&state, &producer] {
                     std::size_t const pushed =
-                        state.spsc.try_push_batch_proven(CostOwner::spsc_producer(), state.source.view());
+                        state.spsc.try_push_batch_proven(CostOwner::spsc_producer(), producer, state.source.view());
                     bench::do_not_optimize(pushed);
                 },
-                [&state, &run] {
-                    auto [count, back] = ::fixy::reborrow(std::move(run), [&state](auto lent) noexcept {
-                        return state.spsc.try_pop_batch_proven(CostOwner::spsc_consumer(), std::move(lent));
+                [&state, &run, &consumer] {
+                    auto [count, back] = ::fixy::reborrow(std::move(run), [&state, &consumer](auto lent) noexcept {
+                        return state.spsc.try_pop_batch_proven(CostOwner::spsc_consumer(), consumer, std::move(lent));
                     });
                     run = std::move(back);
                     bench::do_not_optimize(count);

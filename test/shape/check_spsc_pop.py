@@ -41,7 +41,7 @@ from pathlib import Path
 PROBE_UNIT = "test/shape/spsc_pop.cpp"
 POP_FORM = "crucible::shape::wait_for_item"
 PUSH_CONTROL = "crucible::shape::wait_for_room"
-TAIL_RELOAD = "free_after_tail_load_"
+TAIL_RELOAD = "load_tail_"
 
 
 def code_of(codes: dict, part: str) -> tuple[str, object] | None:

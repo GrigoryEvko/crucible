@@ -9,9 +9,9 @@
 // has room.  Its full push reloads the tail in a cold call, so it is the
 // control: the check must see that call.
 //
-// Each probe takes the ring by reference, so the optimizer cannot fold the
-// loads of the ring into the code.  Each probe is [[gnu::used]] and
-// [[gnu::noinline]], so the compiler emits it, and it is static, so its name
+// Each probe takes the ring and the position of its side by reference, so the
+// optimizer cannot fold their loads into the code.  Each probe is [[gnu::used]]
+// and [[gnu::noinline]], so the compiler emits it, and it is static, so its name
 // stays in this unit.
 
 #include <fixy/concurrent/SpscRing.h>
@@ -39,10 +39,11 @@ using SpinRing = ::fixy::concurrent::SpscRing<std::uint64_t, 64, SpinOwner>;
 
 // A consumer that waits for an item: each empty pop runs the reload of the
 // head, and the loop goes on after a spin hint.
-[[gnu::used, gnu::noinline]] static std::uint64_t wait_for_item(SpinRing& ring) noexcept {
+[[gnu::used, gnu::noinline]] static std::uint64_t wait_for_item(SpinRing& ring,
+                                                                SpinRing::ConsumerPosition& own) noexcept {
     for (;;) {
         std::uint64_t found = 0;
-        bool const is_found = ring.try_pop_proven(SpinOwner::consumer())
+        bool const is_found = ring.try_pop_proven(SpinOwner::consumer(), own)
                                   .match(
                                       [&found](std::uint64_t item) noexcept {
                                           found = item;
@@ -56,8 +57,9 @@ using SpinRing = ::fixy::concurrent::SpscRing<std::uint64_t, 64, SpinOwner>;
 
 // A producer that waits for room: each full push runs the cold reload of the
 // tail, and the loop goes on after a spin hint.
-[[gnu::used, gnu::noinline]] static void wait_for_room(SpinRing& ring, std::uint64_t item) noexcept {
-    while (!ring.try_push_proven(SpinOwner::producer(), item)) {
+[[gnu::used, gnu::noinline]] static void wait_for_room(SpinRing& ring, SpinRing::ProducerPosition& own,
+                                                       std::uint64_t item) noexcept {
+    while (!ring.try_push_proven(SpinOwner::producer(), own, item)) {
         CRUCIBLE_SPIN_PAUSE;
     }
 }

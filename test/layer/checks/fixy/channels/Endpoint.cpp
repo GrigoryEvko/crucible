@@ -52,9 +52,22 @@ static_assert(std::is_move_constructible_v<ProdEp>);
 static_assert(!std::is_move_assignable_v<ProdEp>);
 static_assert(std::is_nothrow_move_constructible_v<ProdEp>);
 
-static_assert(sizeof(ProdEp) == sizeof(void*), "Endpoint must collapse to pointer-size — Ctx EBO-collapse is "
-                                               "load-bearing for the zero-runtime-cost claim.");
-static_assert(sizeof(ConsEp) == sizeof(void*));
+// The context of an endpoint takes no byte: an endpoint has the size of its
+// handle.  An endpoint of a wire is one pointer to its channel and the two
+// counts of the position of its side (fixy/concurrent/SpscRing.h), 24 bytes.
+static_assert(sizeof(ProdEp) == sizeof(SpscProducer), "an endpoint holds its handle and no byte beside it");
+static_assert(sizeof(ConsEp) == sizeof(SpscConsumer), "an endpoint holds its handle and no byte beside it");
+static_assert(sizeof(MpscProdEp) == sizeof(MpscProducer), "an endpoint holds its handle and no byte beside it");
+static_assert(sizeof(ProdEp) == sizeof(void*) + 2 * sizeof(std::uint64_t));
+static_assert(sizeof(ConsEp) == sizeof(void*) + 2 * sizeof(std::uint64_t));
+
+// The size decides no register pass.  The move of an endpoint empties its source
+// and its end gives the role back, so both run code.  The calling convention then
+// passes an endpoint by its address at each size, one pointer too.  A call that
+// does not inline reads the position there, and with a position in the ring it
+// would read the line of the ring.
+static_assert(!std::is_trivially_move_constructible_v<ProdEp> && !std::is_trivially_destructible_v<ProdEp>);
+static_assert(!std::is_trivially_move_constructible_v<ConsEp> && !std::is_trivially_destructible_v<ConsEp>);
 
 }  // namespace detail::endpoint_self_test
 

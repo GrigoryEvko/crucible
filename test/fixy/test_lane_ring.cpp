@@ -58,6 +58,14 @@ struct LanesOwner final {
     [[nodiscard]] static typename Ring::LaneProof lane(Ring const& /*ring*/, typename Ring::lane_index lane) noexcept {
         return typename Ring::LaneProof{lane};
     }
+    // One push of a producer that opens its lane for that push, so each push of a
+    // walk reads the published indexes of the lane.
+    template <class Ring>
+    [[nodiscard]] static bool push_once(Ring& ring, typename Ring::lane_index at,
+                                        typename Ring::value_type item) noexcept {
+        typename Ring::LaneProducer producer = ring.open_lane(lane(ring, at));
+        return ring.try_push(producer, item);
+    }
 
     template <class Ring>
     [[nodiscard]] static typename Ring::ConsumerProof consumer(Ring const& /*ring*/) noexcept {
@@ -99,8 +107,7 @@ constexpr Small::lane_index kThird{::fixy::index<2>()};
 template <std::size_t N>
 void push_each(Small& ring, Small::lane_index lane, ::fixy::FixedArray<Item, N> const& items) noexcept {
     for (Item const item : items) {
-        if (!ring.try_push(LanesOwner::lane(ring, lane), item))
-            ::fixy::fatal("a lane refused item {} below its capacity", item);
+        if (!LanesOwner::push_once(ring, lane, item)) ::fixy::fatal("a lane refused item {} below its capacity", item);
     }
 }
 
@@ -118,7 +125,7 @@ void walk_turn_wait_and_full_lane(::fixy::TestRunnerCtx const& test) noexcept {
     expect_receives(ring, ::fixy::FixedArray<Item, 5>{101, 201, 301, 102, kEmpty});
 
     push_each(ring, kSecond, ::fixy::FixedArray<Item, 4>{202, 203, 204, 205});
-    CRUCIBLE_TEST_ASSERT(test, !ring.try_push(LanesOwner::lane(ring, kSecond), 206));
+    CRUCIBLE_TEST_ASSERT(test, !LanesOwner::push_once(ring, kSecond, 206));
     expect_receives(ring, ::fixy::FixedArray<Item, 2>{202, kEmpty});
 }
 
@@ -229,15 +236,16 @@ constexpr Wide::lane_index kWideSecond{::fixy::index<1>()};
 // Gives the count of the items that went in.
 [[nodiscard]] std::uint64_t fill_lane(Wide& ring, Wide::lane_index lane, Item first) noexcept {
     std::uint64_t count = 0;
-    while (ring.try_push(LanesOwner::lane(ring, lane), first + count))
+    // The producer of the lane keeps its position over its pushes.
+    Wide::LaneProducer producer = ring.open_lane(LanesOwner::lane(ring, lane));
+    while (ring.try_push(producer, first + count))
         ++count;
     return count;
 }
 
 // Pushes one item into lane of a wide ring that has room.
 void push_wide(Wide& ring, Wide::lane_index lane, Item item) noexcept {
-    if (!ring.try_push(LanesOwner::lane(ring, lane), item))
-        ::fixy::fatal("a lane refused item {} below its capacity", item);
+    if (!LanesOwner::push_once(ring, lane, item)) ::fixy::fatal("a lane refused item {} below its capacity", item);
 }
 
 // The producer of a full lane sees the cells of the deferred pops of its lane
@@ -543,19 +551,28 @@ template <class Ring>
 [[nodiscard]] auto make_producer(Run<Ring>& run, LaneIndex lane, Schedule schedule) noexcept {
     return [&run, lane, schedule](auto const& ctx) noexcept {
         ::crucible::test::PhiloxStream delays{schedule.seed * 16 + lane.raw()};
+        // The producer of a lane of the ring of lanes, and no value for the MPSC
+        // ring.
+        auto producer = [&run, lane]() noexcept {
+            if constexpr (kIsLanes<Ring>) {
+                return run.ring.open_lane(LanesOwner::lane(run.ring, lane));
+            } else {
+                return ::fixy::Unit{};
+            }
+        }();
         for (std::uint64_t place = 0; place < kLengths.at(lane); ++place) {
             delay(delays, schedule.shape);
             Item const item = item_at(lane, place);
-            cc::wait_for<WaitPolicy>(ctx, run.room, [&run, lane, item]() noexcept {
+            cc::wait_for<WaitPolicy>(ctx, run.room, [&run, &producer, item]() noexcept {
                 if constexpr (kIsLanes<Ring>) {
-                    return run.ring.try_push(LanesOwner::lane(run.ring, lane), item);
+                    return run.ring.try_push(producer, item);
                 } else {
                     return run.ring.try_push(item);
                 }
             });
             run.items.notify_one(ctx);
         }
-        if constexpr (kIsLanes<Ring>) run.ring.end_lane(LanesOwner::lane(run.ring, lane));
+        if constexpr (kIsLanes<Ring>) run.ring.end_lane(std::move(producer));
         static_cast<void>(run.finished.fetch_add_acq_rel(1));
         run.items.notify_one(ctx);
     };

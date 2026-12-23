@@ -153,12 +153,15 @@ static_assert(::foundation::linear::is_linear_type(^^CheckConsumer<Lanes>));
 static_assert(::foundation::linear::DroppableLinear<CheckProducer<Wire>>);
 static_assert(::foundation::linear::DroppableLinear<CheckConsumer<Merge>>);
 
-// The binding and the claim keep the ends of a wire one pointer wide.  A
-// merge producer holds its pool share beside the binding.  A handle adds no
-// byte to its end.
-static_assert(sizeof(Wire::ProducerEnd) == sizeof(void*));
-static_assert(sizeof(Wire::ConsumerEnd) == sizeof(void*));
+// The token and the claim of an end take no byte.  An end of a wire is its
+// binding of one pointer and the position of its side.  The ring of a merge and
+// the ring of lanes keep the position of the consumer, so that end is one
+// pointer.  A merge producer holds its pool share beside the binding.  A handle
+// adds no byte to its end.
+static_assert(sizeof(Wire::ProducerEnd) == sizeof(void*) + sizeof(Wire::ring_type::ProducerPosition));
+static_assert(sizeof(Wire::ConsumerEnd) == sizeof(void*) + sizeof(Wire::ring_type::ConsumerPosition));
 static_assert(sizeof(Merge::ConsumerEnd) == sizeof(void*));
+static_assert(sizeof(Lanes::ConsumerEnd) == sizeof(void*));
 static_assert(sizeof(CheckProducer<Wire>) == sizeof(Wire::ProducerEnd));
 static_assert(sizeof(CheckProducer<Merge>) == sizeof(Merge::ProducerEnd));
 static_assert(sizeof(CheckConsumer<Lanes>) == sizeof(Lanes::ConsumerEnd));

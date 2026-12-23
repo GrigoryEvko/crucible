@@ -541,7 +541,7 @@ struct MpscOwner final {
 
 // The owner of the ring of lanes of the rows (the writers of
 // fixy/concurrent/LaneRing.h).  Each producer of a row holds one lane, and one
-// thread pops, so the bench mints the proof of a lane for each push of its
+// thread pops, so the bench mints the proof of a lane for the side of its
 // producer, and the proof of the consumer for each pop, as the lanes channel
 // mints them for its handles.
 struct LanesOwner final {
@@ -775,13 +775,43 @@ template <class Push>
     }
 }
 
+// The side of a ring that the thread of a producer holds in its frame for its
+// row, as the end of a channel does (the positions of
+// fixy/concurrent/SpscRing.h): the position of the producer of the SPSC ring, the
+// open lane of a producer of the ring of lanes, and no value for another op.
+template <OpKind Kind>
+[[nodiscard]] auto open_producer_side(RowState& state, Seat const& seat) noexcept {
+    if constexpr (Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush) {
+        static_cast<void>(seat);
+        return state.spsc.open_producer(SpscOwner::producer());
+    } else if constexpr (Kind == OpKind::LanesPush || Kind == OpKind::LanesSlowPush) {
+        return state.lanes.open_lane(LanesOwner::lane(seat.lane));
+    } else {
+        static_cast<void>(state);
+        static_cast<void>(seat);
+        return ::fixy::Unit{};
+    }
+}
+
+// The side of the consumer of an op: the position of the consumer of the SPSC
+// ring, and no value for another op.
+template <OpKind Kind>
+[[nodiscard]] auto open_consumer_side(RowState& state) noexcept {
+    if constexpr (Kind == OpKind::SpscPush || Kind == OpKind::SpscBatchPush) {
+        return state.spsc.open_consumer(SpscOwner::consumer());
+    } else {
+        static_cast<void>(state);
+        return ::fixy::Unit{};
+    }
+}
+
 // The batch push of the SPSC ring, which can take a part of the batch: it
 // pushes the rest until the whole batch went in, or the row stops.
-[[gnu::always_inline]] inline void push_spsc_batch(RowState& state) noexcept {
+[[gnu::always_inline]] inline void push_spsc_batch(RowState& state, SpscOwner::Ring::ProducerPosition& own) noexcept {
     std::size_t pushed = 0;
     while (pushed < kBatch) {
         std::size_t const taken = state.spsc.try_push_batch_proven(
-            SpscOwner::producer(),
+            SpscOwner::producer(), own,
             state.batch.view().window(pushed, kBatch - pushed).expect("the rest of a batch lies inside it"));
         pushed += taken;
         if (taken != 0) continue;
@@ -867,10 +897,12 @@ template <std::size_t Place>
 
 // One op of a producer (the ops).  Only the own add writes the line of the
 // thread, so only its arm opens the frame of the line.  The line is a
-// LineIndex, or a constant index for the main thread.  A reference op runs
-// outside each frame (RowReferences).
-template <OpKind Kind, class Line>
-[[gnu::always_inline]] inline void run_op(RowHome& home, Line line, Seat const& seat) noexcept {
+// LineIndex, or a constant index for the main thread.  side is the side of the
+// ring that the thread holds (open_producer_side).  A reference op runs outside
+// each frame (RowReferences).
+template <OpKind Kind, class Line, class Side>
+[[gnu::always_inline]] inline void run_op(RowHome& home, Line line, Seat const& seat,
+                                          [[maybe_unused]] Side& side) noexcept {
     static_assert(!kIsMergeRing<Kind>, "a producer of the merge ring pushes through its lease (push_merge_batch)");
     RowState& state = home.state;
     if constexpr (Kind == OpKind::SharedAdd) {
@@ -917,15 +949,13 @@ template <OpKind Kind, class Line>
     } else if constexpr (Kind == OpKind::MpscPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesPush) {
-        push_waiting(state,
-                     [&state, &seat]() noexcept { return state.lanes.try_push(LanesOwner::lane(seat.lane), Item{1}); });
+        push_waiting(state, [&state, &side]() noexcept { return state.lanes.try_push(side, Item{1}); });
     } else if constexpr (Kind == OpKind::MpscSlowPush) {
         wait_for_pace(seat);
         push_waiting(state, [&state]() noexcept { return state.mpsc.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::LanesSlowPush) {
         wait_for_pace(seat);
-        push_waiting(state,
-                     [&state, &seat]() noexcept { return state.lanes.try_push(LanesOwner::lane(seat.lane), Item{1}); });
+        push_waiting(state, [&state, &side]() noexcept { return state.lanes.try_push(side, Item{1}); });
     } else if constexpr (Kind == OpKind::MpscPackedPush) {
         push_waiting(state, [&state]() noexcept { return state.mpsc_packed.try_push(Item{1}); });
     } else if constexpr (Kind == OpKind::MpmcPush || Kind == OpKind::MpmcFanInPush) {
@@ -952,9 +982,11 @@ template <OpKind Kind, class Line>
         push_waiting(state,
                      [&home, line]() noexcept { return home.references.merge.try_push_batch(slot_of_line(line)); });
     } else if constexpr (Kind == OpKind::SpscPush) {
-        push_waiting(state, [&state]() noexcept { return state.spsc.try_push_proven(SpscOwner::producer(), Item{1}); });
+        push_waiting(state, [&state, &side]() noexcept {
+            return state.spsc.try_push_proven(SpscOwner::producer(), side, Item{1});
+        });
     } else if constexpr (Kind == OpKind::SpscBatchPush) {
-        push_spsc_batch(state);
+        push_spsc_batch(state, side);
     } else {
         push_waiting(state, [&home]() noexcept { return home.references.spsc.try_push(Item{1}); });
     }
@@ -1009,8 +1041,10 @@ void run_producer(RowHome& home, LineIndex line, Seat const& seat) noexcept {
             line);
         std::move(lease).release();
     } else {
+        auto side = open_producer_side<Kind>(home.state, seat);
         run_producer_loop<Kind>(
-            home.state, [&home, line, &seat] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat); },
+            home.state,
+            [&home, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat, side); },
             line);
     }
 }
@@ -1030,9 +1064,11 @@ void run_producer(RowHome& home, LineIndex line, Seat const& seat) noexcept {
 }
 
 // One pop of the consumer of an op: true when it took an item.  It adds
-// the items that it took into sum.
-template <OpKind Kind, class Items>
-[[gnu::always_inline]] inline bool pop_once(RowState& state, [[maybe_unused]] Items& out, std::uint64_t& sum) noexcept {
+// the items that it took into sum.  side is the side of the ring that the
+// consumer holds (open_consumer_side).
+template <OpKind Kind, class Side, class Items>
+[[gnu::always_inline]] inline bool pop_once(RowState& state, [[maybe_unused]] Side& side, [[maybe_unused]] Items& out,
+                                            std::uint64_t& sum) noexcept {
     // A pop of an MPSC ring is a merge of the producers, so it takes Nondet.
     [[maybe_unused]] eff::cap::Nondet const merge = eff::testing::test().nondet;
     auto const take_one = [&sum](::fixy::Option<Item> item) noexcept {
@@ -1040,7 +1076,7 @@ template <OpKind Kind, class Items>
         sum += sum_of(std::move(item));
         return has_item;
     };
-    auto const take_batch = [&sum, &out](std::size_t count) noexcept {
+    [[maybe_unused]] auto const take_batch = [&sum, &out](std::size_t count) noexcept {
         sum += sum_of(out.view(), count);
         return count != 0;
     };
@@ -1075,13 +1111,17 @@ template <OpKind Kind, class Items>
         out = std::move(back);
         return take_batch(count);
     } else if constexpr (Kind == OpKind::SpscPush) {
-        return take_one(state.spsc.try_pop_proven(SpscOwner::consumer()));
-    } else {
-        auto [count, back] = ::fixy::reborrow(std::move(out), [&state](auto lent) noexcept {
-            return state.spsc.try_pop_batch_proven(SpscOwner::consumer(), std::move(lent));
+        return take_one(state.spsc.try_pop_proven(SpscOwner::consumer(), side));
+    } else if constexpr (Kind == OpKind::SpscBatchPush) {
+        auto [count, back] = ::fixy::reborrow(std::move(out), [&state, &side](auto lent) noexcept {
+            return state.spsc.try_pop_batch_proven(SpscOwner::consumer(), side, std::move(lent));
         });
         out = std::move(back);
         return take_batch(count);
+    } else {
+        // An op with no ring has no consumer, and its rows start none.
+        static_cast<void>(state);
+        return false;
     }
 }
 
@@ -1146,10 +1186,11 @@ void run_consumer(RowHome& home, LineIndex line) noexcept {
         constexpr std::size_t run_items = Kind == OpKind::MergeBatchPush ? kMergePopBatch : kPopBatch;
         auto out = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, run_items>);
         item_sum = out.with_mut([&state](auto run) noexcept {
+            auto side = open_consumer_side<Kind>(state);
             return run_consumer_loop(
                 state,
-                [] [[gnu::always_inline]] (RowState & from, auto& items, std::uint64_t& sum) noexcept {
-                    return pop_once<Kind>(from, items, sum);
+                [&side] [[gnu::always_inline]] (RowState & from, auto& items, std::uint64_t& sum) noexcept {
+                    return pop_once<Kind>(from, side, items, sum);
                 },
                 state, run);
         });
@@ -1214,8 +1255,10 @@ template <OpKind Kind, class Op>
 
 template <OpKind Kind>
 [[nodiscard]] Window run_window(RowHome& home, LineIndex line, Seat const& seat, ::fixy::CpuIndex cpu) noexcept {
+    auto side = open_producer_side<Kind>(home.state, seat);
     return run_window_loop<Kind>(
-        home.state, [&home, line, &seat] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat); }, cpu);
+        home.state,
+        [&home, line, &seat, &side] [[gnu::always_inline]] () noexcept { run_op<Kind>(home, line, seat, side); }, cpu);
 }
 
 // The result of one row.
@@ -1487,10 +1530,11 @@ template <OpKind Kind>
             workers.join();
             std::move(lease).release();
         } else {
-            result = finish_row<Kind>(state, threads, place, main_cpu,
-                                      [&home, &own_seat] [[gnu::always_inline]] () noexcept {
-                                          run_op<Kind>(home, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat);
-                                      });
+            auto side = open_producer_side<Kind>(state, own_seat);
+            result = finish_row<Kind>(
+                state, threads, place, main_cpu, [&home, &own_seat, &side] [[gnu::always_inline]] () noexcept {
+                    run_op<Kind>(home, ::fixy::index<bench::kMeasuringSlot.raw()>(), own_seat, side);
+                });
             workers.join();
         }
     });

@@ -78,12 +78,14 @@ using Mpsc = c::channel_t<int, 8, decltype(mpsc_root()), c::LaneCount{2}>;
 // A Box channel of the SPSC root: its tags are the tags of Spsc.
 using BoxChannel = c::box_channel_t<int, 2, decltype(spsc_root())>;
 
-// The binding costs one pointer, and it keeps the handle move-only.  The
-// type of a handle names the scope of its frame, so each body below gives
-// this check the types of its handles.
+// The binding costs one pointer, and it keeps the handle move-only.  A handle of
+// a wire holds the position of its side beside the binding, and
+// position_bytes is the size of that position.  The type of a handle names the
+// scope of its frame, so each body below gives this check the types of its
+// handles.
 template <class Handle>
-[[nodiscard]] consteval bool is_one_move_only_pointer() noexcept {
-    return sizeof(Handle) == sizeof(void*) && !std::is_copy_constructible_v<Handle>
+[[nodiscard]] consteval bool is_one_move_only_binding(std::size_t position_bytes) noexcept {
+    return sizeof(Handle) == sizeof(void*) + position_bytes && !std::is_copy_constructible_v<Handle>
         && std::is_nothrow_move_constructible_v<Handle> && !std::is_move_assignable_v<Handle>;
 }
 
@@ -217,7 +219,7 @@ void mpsc_consumer() {
     auto [producer_root, consumer_perm] = mpsc_halves();
     Mpsc channel{std::move(producer_root)};
     c::with_consumer(channel, std::move(consumer_perm), [](auto consumer) noexcept {
-        static_assert(is_one_move_only_pointer<decltype(consumer)>());
+        static_assert(is_one_move_only_binding<decltype(consumer)>(0));
         static_assert(is_linear_handle<decltype(consumer)>());
         auto moved = std::move(consumer);
         static_cast<void>(opaque_ref(consumer).try_pop(::foundation::effects::testing::test().nondet));
@@ -464,8 +466,8 @@ void moved_from_owner_ends_end_the_process(::fixy::TestRunnerCtx const& test) {
     auto [producer_perm, consumer_perm] = spsc_halves();
     return c::with_ends(
         channel, std::move(producer_perm), std::move(consumer_perm), [&channel](auto producer, auto consumer) noexcept {
-            static_assert(is_one_move_only_pointer<decltype(producer)>());
-            static_assert(is_one_move_only_pointer<decltype(consumer)>());
+            static_assert(is_one_move_only_binding<decltype(producer)>(sizeof(Spsc::ring_type::ProducerPosition)));
+            static_assert(is_one_move_only_binding<decltype(consumer)>(sizeof(Spsc::ring_type::ConsumerPosition)));
             static_assert(is_linear_handle<decltype(producer)>());
             static_assert(is_linear_handle<decltype(consumer)>());
             auto producer_moved = std::move(producer);

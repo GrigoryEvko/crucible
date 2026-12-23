@@ -81,11 +81,14 @@ struct SaturationCase {
             alignas(64) auto rx = ::fixy::mint_keyed(::fixy::fixed_array_owner<Item, N>);
             for (::fixy::Index<N> const index : tx.indices())
                 tx.set(index, index.raw());
+            typename Ring::ProducerPosition producer = ring->open_producer(SaturationOwner::producer<Ring>());
+            typename Ring::ConsumerPosition consumer = ring->open_consumer(SaturationOwner::consumer<Ring>());
 
             return bench::run(bench::format_name("spsc_ring batch<{}> round-trip (push+pop)", N), [&] {
-                const std::size_t np = ring->try_push_batch_proven(SaturationOwner::producer<Ring>(), tx.view());
-                const std::size_t nc = rx.with_mut([&ring](auto run) noexcept {
-                    return ring->try_pop_batch_proven(SaturationOwner::consumer<Ring>(), std::move(run));
+                const std::size_t np =
+                    ring->try_push_batch_proven(SaturationOwner::producer<Ring>(), producer, tx.view());
+                const std::size_t nc = rx.with_mut([&ring, &consumer](auto run) noexcept {
+                    return ring->try_pop_batch_proven(SaturationOwner::consumer<Ring>(), consumer, std::move(run));
                 });
                 bench::do_not_optimize(np);
                 bench::do_not_optimize(nc);
@@ -169,9 +172,11 @@ int main() {
     ::fixy::FixedArray<bench::Report, 15> reports{
         // Single-call SPSC — N=1 baseline.
         report_on<SaturationCase<1>::Ring>([](auto const ring) {
+            using Ring = SaturationCase<1>::Ring;
             std::uint64_t i = 0;
+            Ring::ProducerPosition producer = ring->open_producer(SaturationOwner::producer<Ring>());
             return bench::run("spsc_ring.try_push (N=1, single-call)", [&] {
-                const bool ok = ring->try_push_proven(SaturationOwner::producer<SaturationCase<1>::Ring>(), ++i);
+                const bool ok = ring->try_push_proven(SaturationOwner::producer<Ring>(), producer, ++i);
                 bench::do_not_optimize(ok);
             });
         }),

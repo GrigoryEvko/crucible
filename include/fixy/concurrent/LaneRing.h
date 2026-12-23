@@ -72,15 +72,17 @@
 //   (foundation/Transfer.h).  No door keeps a borrow that a caller gives it,
 //   so the ring states synchronized_by_proof{} too
 //   (foundation/core/TypeParts.h), and a body that captures the ring by
-//   reference passes the store check.  The producer of a lane writes the producer side
-//   of the SPSC ring of its lane: its head, its own copy of the head, its
-//   cache of the tail and the cells that it fills.  Each push takes the
-//   LaneProof of that lane, which only Owner mints, one time for each holder
-//   of the lane, such as the token of the lane of a channel.  The SPSC ring
-//   of the lane then takes the proof of its one producer (the proven form of
-//   fixy/concurrent/SpscRing.h).  The end of a lane takes the same proof by
-//   value, and the end word is atomic.  The consumer writes the consumer side of each
-//   SPSC ring, the turn, the state of the tails and the lanes of the turn.
+//   reference passes the store check.  The producer of a lane writes the
+//   producer side of the SPSC ring of its lane: its head and the cells that it
+//   fills.  Each push takes the LaneProducer of that lane.  open_lane makes it
+//   from the LaneProof, which only Owner mints, one time for each holder of the
+//   lane, such as the token of the lane of a channel.  The LaneProducer holds the
+//   proof and the position of the producer (the positions of
+//   fixy/concurrent/SpscRing.h), which it opens from the published indexes of
+//   the lane.  The end of a lane takes the proof by value, and the end word is
+//   atomic.  The consumer writes the consumer side of each SPSC ring, its
+//   DeferredPosition beside each lane, the turn, the state of the tails and the
+//   lanes of the turn.
 //   Each pop takes the ConsumerProof, which only Owner mints for its one
 //   consumer.
 //
@@ -163,6 +165,12 @@ template <RingValue T, std::size_t Capacity, class RingOwner>
 struct LaneOf {
     using ring_type = SpscRing<T, Capacity, RingOwner>;
     ring_type ring{};
+    // The position of the consumer in this lane, on a line that only it
+    // touches.  The consumer walks the lanes, so its positions stay beside them.
+    alignas(64) typename ring_type::DeferredPosition consumer{};
+    // The bytes after the position to the end of its line, so a lane holds no
+    // padding byte.
+    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(typename ring_type::DeferredPosition)> const pad{};
     ::foundation::core::CacheLine<::foundation::core::Atomic<LaneEnd>> end{LaneEnd::open};
 };
 
@@ -249,6 +257,31 @@ public:
         [[nodiscard]] constexpr lane_index lane() const noexcept { return lane_; }
     };
 
+    // The producer of one lane while it is open: the proof of the lane, and the
+    // position of the producer in it (the positions of
+    // fixy/concurrent/SpscRing.h).  Only open_lane makes one.  It moves with the
+    // holder of the lane, and it does not copy.
+    class [[nodiscard]][[= ::foundation::linear::authority{}]][[= ::foundation::transfer::not_shareable{}]]
+        LaneProducer final {
+        LaneProof proof_;
+        typename lane_type::ring_type::ProducerPosition position_;
+
+        LaneProducer(LaneProof&& proof, typename lane_type::ring_type::ProducerPosition&& position) noexcept
+            : proof_{static_cast<LaneProof&&>(proof)},
+              position_{static_cast<typename lane_type::ring_type::ProducerPosition&&>(position)} {}
+        friend class LaneRing;
+
+    public:
+        LaneProducer(LaneProducer const&) = delete("a lane has one producer, and a copy of it is a second");
+        LaneProducer& operator=(LaneProducer const&) = delete("a lane has one producer, and a copy of it is a second");
+        LaneProducer(LaneProducer&&) noexcept = default;
+        LaneProducer& operator=(LaneProducer&&) = delete("the producer of a lane names one lane for its life");
+        ~LaneProducer() = default;
+
+        // The lane of the producer.
+        [[nodiscard]] constexpr lane_index lane() const noexcept { return proof_.lane(); }
+    };
+
     // The proof of the one consumer (the writers).  Only Owner mints one, for
     // the call of its consumer, and it does not copy or move.
     class[[= ::foundation::transfer::thread_bound{}]][[= ::foundation::transfer::not_shareable{}]] ConsumerProof final {
@@ -288,8 +321,14 @@ public:
     // ring of the lane takes the proven push.  The producers of two lanes call
     // it at the same time: each writes its own lane, and the SPSC ring of a
     // lane takes its one producer and the one consumer at once.
-    [[nodiscard, gnu::hot]] bool try_push(LaneProof const& proof, T const& item) noexcept {
-        return lane_of_(proof.lane()).ring.try_push_proven(prove_lane_producer_(), item);
+    [[nodiscard, gnu::hot]] bool try_push(LaneProducer& producer, T const& item) noexcept {
+        return lane_of_(producer.lane()).ring.try_push_proven(prove_lane_producer_(), producer.position_, item);
+    }
+
+    // The producer of the lane of the proof, at the published head of the lane.
+    [[nodiscard]] LaneProducer open_lane(LaneProof&& proof) noexcept {
+        lane_index const lane = proof.lane();
+        return LaneProducer{static_cast<LaneProof&&>(proof), lane_of_(lane).ring.open_producer(prove_lane_producer_())};
     }
 
     // The producer of the lane of the proof ends it after its last push (the end
@@ -298,6 +337,7 @@ public:
     // (the owner).  The end of a lane is an Atomic, which the consumer reads at
     // the same time.
     void end_lane(LaneProof proof) noexcept { lane_of_(proof.lane()).end->store_release(LaneEnd::ended); }
+    void end_lane(LaneProducer&& producer) noexcept { end_lane(static_cast<LaneProof&&>(producer.proof_)); }
 
     // The next item of the merged stream (the order), NoItem::Empty while the
     // lane of the turn is empty and open, or NoItem::Closed after the last
@@ -345,14 +385,14 @@ public:
     [[nodiscard]] bool is_next_ready(ConsumerProof const& /*proof*/, Freed&& freed) noexcept {
         while (!turn_.is_empty()) {
             lane_type& lane = lane_of_turn_();
-            if (lane.ring.has_item_proven(prove_lane_consumer_())) return true;
+            if (lane.ring.has_item_proven(prove_lane_consumer_(), lane.consumer)) return true;
             if (lane.end->load_acquire() == LaneEnd::open) {
                 if (tails_ == LaneTails::deferred) publish_each_tail_(freed);
                 return false;
             }
             // The read of the end comes before this read, so it finds each
             // item that the producer pushed before its end.
-            if (lane.ring.has_item_proven(prove_lane_consumer_())) return true;
+            if (lane.ring.has_item_proven(prove_lane_consumer_(), lane.consumer)) return true;
             leave_turn_();
         }
         return true;
@@ -459,7 +499,8 @@ private:
     // took an item of the lane, published its tail (the room).
     template <class Freed>
     [[gnu::always_inline]] void call_if_published_(lane_index lane, Freed& freed) noexcept {
-        if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) {
+        lane_type const& held = lane_of_(lane);
+        if (!held.ring.has_deferred_pops_proven(prove_lane_consumer_(), held.consumer)) {
             ::foundation::linear::call_lent(freed, lane);
         }
     }
@@ -498,7 +539,8 @@ private:
 
     // The deferred pop of the lane of the turn (the room).
     [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> pop_lane_of_turn_() noexcept {
-        return lane_of_turn_().ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_());
+        lane_type& lane = lane_of_turn_();
+        return lane.ring.template try_pop_deferred_proven<tail_interval>(prove_lane_consumer_(), lane.consumer);
     }
 
     // The turn moves to the next lane of the turn, and from the last lane to
@@ -521,8 +563,9 @@ private:
         for (lane_index const position : ::foundation::core::IndexRange<lane_count>{}) {
             if (position.raw() >= turn_.live()) break;
             lane_index const lane = live_.at(position).lane;
-            if (!lane_of_(lane).ring.has_deferred_pops_proven(prove_lane_consumer_())) continue;
-            lane_of_(lane).ring.publish_tail_proven(prove_lane_consumer_());
+            lane_type& held = lane_of_(lane);
+            if (!held.ring.has_deferred_pops_proven(prove_lane_consumer_(), held.consumer)) continue;
+            held.ring.publish_tail_proven(prove_lane_consumer_(), held.consumer);
             ::foundation::linear::call_lent(freed, lane);
         }
         tails_ = LaneTails::published;
@@ -535,7 +578,8 @@ private:
     // it is the last position that the walk wrote.  Complexity: linear in the
     // lanes.
     CRUCIBLE_COLD void leave_turn_() noexcept {
-        lane_of_turn_().ring.publish_tail_proven(prove_lane_consumer_());
+        lane_type& left = lane_of_turn_();
+        left.ring.publish_tail_proven(prove_lane_consumer_(), left.consumer);
         lane_index previous = turn_.at();
         for (lane_index const position : ::foundation::core::IndexRange<lane_count>{}) {
             if (position.raw() >= turn_.live()) break;

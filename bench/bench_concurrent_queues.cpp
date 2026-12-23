@@ -152,8 +152,9 @@ int main() {
         // ── SpscRing: pure push (huge cap, never fills) ───────────────
         report_on<HugeSpsc>([&](auto const ring) {
             std::uint64_t i = 0;
+            HugeSpsc::ProducerPosition producer = ring->open_producer(SpscBenchOwner::producer<HugeSpsc>());
             return bench::run("spsc_ring.try_push (huge cap, no drain)", [&] {
-                const bool ok = ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), ++i);
+                const bool ok = ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), producer, ++i);
                 bench::do_not_optimize(ok);
             });
         }),
@@ -178,10 +179,13 @@ int main() {
             alignas(64) auto rx = ::fixy::mint_keyed(::fixy::fixed_array_owner<std::uint64_t, 64>);
             for (::fixy::Index<64> const index : tx.indices())
                 tx.set(index, index.raw());
+            HugeSpsc::ProducerPosition producer = ring->open_producer(SpscBenchOwner::producer<HugeSpsc>());
+            HugeSpsc::ConsumerPosition consumer = ring->open_consumer(SpscBenchOwner::consumer<HugeSpsc>());
             return bench::run("spsc_ring.{try_push_batch,try_pop_batch}<64> round-trip", [&] {
-                const std::size_t np = ring->try_push_batch_proven(SpscBenchOwner::producer<HugeSpsc>(), tx.view());
-                const std::size_t nc = rx.with_mut([&ring](auto run) noexcept {
-                    return ring->try_pop_batch_proven(SpscBenchOwner::consumer<HugeSpsc>(), std::move(run));
+                const std::size_t np =
+                    ring->try_push_batch_proven(SpscBenchOwner::producer<HugeSpsc>(), producer, tx.view());
+                const std::size_t nc = rx.with_mut([&ring, &consumer](auto run) noexcept {
+                    return ring->try_pop_batch_proven(SpscBenchOwner::consumer<HugeSpsc>(), consumer, std::move(run));
                 });
                 bench::do_not_optimize(np);
                 bench::do_not_optimize(nc);
@@ -191,11 +195,13 @@ int main() {
         // ── SpscRing: pure pop (pre-filled, never empties) ────────────
         report_on<HugeSpsc>([&](auto const ring) {
             // Pre-fill enough so 100k pops don't drain — push 200k.
+            HugeSpsc::ProducerPosition producer = ring->open_producer(SpscBenchOwner::producer<HugeSpsc>());
             for (std::uint64_t i = 0; i < 200000; ++i) {
-                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), i));
+                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<HugeSpsc>(), producer, i));
             }
+            HugeSpsc::ConsumerPosition consumer = ring->open_consumer(SpscBenchOwner::consumer<HugeSpsc>());
             return bench::run("spsc_ring.try_pop (pre-filled)", [&] {
-                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<HugeSpsc>());
+                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<HugeSpsc>(), consumer);
                 bench::do_not_optimize(v);
             });
         }),
@@ -203,9 +209,11 @@ int main() {
         // ── SpscRing: round-trip push+pop (depth stays 0/1) ───────────
         report_on<SmallSpsc>([&](auto const ring) {
             std::uint64_t i = 0;
+            SmallSpsc::ProducerPosition producer = ring->open_producer(SpscBenchOwner::producer<SmallSpsc>());
+            SmallSpsc::ConsumerPosition consumer = ring->open_consumer(SpscBenchOwner::consumer<SmallSpsc>());
             return bench::run("spsc_ring round-trip (push+pop)", [&] {
-                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<SmallSpsc>(), ++i));
-                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<SmallSpsc>());
+                static_cast<void>(ring->try_push_proven(SpscBenchOwner::producer<SmallSpsc>(), producer, ++i));
+                auto v = ring->try_pop_proven(SpscBenchOwner::consumer<SmallSpsc>(), consumer);
                 bench::do_not_optimize(v);
             });
         }),
@@ -263,9 +271,11 @@ int main() {
         // sample is the low bit of its count.
         report_on<TwoLanes>([&](auto const ring) {
             std::uint64_t i = 0;
+            TwoLanes::LaneProducer first = ring->open_lane(TwoLanesOwner::lane(TwoLanes::lane_index::mask(0)));
+            TwoLanes::LaneProducer second = ring->open_lane(TwoLanesOwner::lane(TwoLanes::lane_index::mask(1)));
             return bench::run("lane_ring round-trip (push to the lane of the turn + try_receive)", [&] {
                 ++i;
-                (void)ring->try_push(TwoLanesOwner::lane(TwoLanes::lane_index::mask(i - 1)), i);
+                static_cast<void>(ring->try_push(i % 2 == 1 ? first : second, i));
                 auto v = ring->try_receive(TwoLanesOwner::consumer());
                 bench::do_not_optimize(v);
             });

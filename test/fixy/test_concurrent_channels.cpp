@@ -120,9 +120,10 @@ static_assert(c::cell_line_footprint(1) == 64);
 static_assert(c::cell_line_footprint(64) == 64);
 static_assert(c::cell_line_footprint(65) == 128);
 
-// Two control lines for the SPSC ring, its head and the line of the copies
-// of the producer, plus the cell.  A merge pushes into the SPSC ring of the
-// lane of its producer, so it reads the same two lines and the cell.
+// Two control lines for the SPSC ring, its head and the line of the end that
+// holds the position of the producer, plus the cell.  A merge pushes into the
+// SPSC ring of the lane of its producer with the position of its lease, so it
+// reads the same two lines and the cell.
 static_assert(Spsc::ProducerEnd::per_call_working_set == 2 * 64 + 64);
 static_assert(Mpsc::ProducerEnd::per_call_working_set == 2 * 64 + 64);
 

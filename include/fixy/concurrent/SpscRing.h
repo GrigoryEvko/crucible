@@ -1,34 +1,54 @@
 #pragma once
 
-// One producer thread is the sole writer of head_, of own_head_, of
-// cached_tail_ and of the slots in [tail, head).  One consumer thread is
-// the sole writer of tail_, of own_tail_, of cached_head_ and of
-// deferred_pops_, and the sole reader of those slots.  A second producer or
-// a second consumer corrupts the ring, so each door of a side takes the proof
-// of that side (the proofs).  A new owner of a side reads the copies of that
-// side only after the last owner of the side ended, with a synchronization
-// between the two, such as the claim of a role of
-// fixy/concurrent/PermissionedChannel.h.
+// One producer thread is the sole writer of head_ and of the slots in
+// [tail, head).  One consumer thread is the sole writer of tail_, and the sole
+// reader of those slots.  A second producer or a second consumer corrupts the
+// ring, so each door of a side takes the proof of that side (the proofs) and the
+// position of that side (the positions).
+//
+// Positions
+//   The position of a side is its own index and its copy of the index of the
+//   other side.  It lives with the holder of the side, such as the end of a
+//   channel, and not in the ring.  So a push that inlines keeps its position in
+//   registers.  Each store of a push takes an entry of the store queue, and that
+//   queue limits a producer of small pushes.  On an EPYC 9754 with one producer
+//   and one consumer in one L3 group, a position in the ring gave about half of
+//   the rate for single pushes with single pops.
+//
+//   open_producer and open_consumer give the position of a side from the two
+//   published indexes.  At rest, the own index of a side equals its published
+//   index: a push publishes its head, and each door that takes a
+//   ConsumerPosition publishes its tail before it returns.  So a side gives
+//   nothing back when it ends, and no path can forget to.  The next holder of the
+//   side opens it after the last one ended, with a synchronization between the
+//   two, such as the claim of a role of fixy/concurrent/PermissionedChannel.h.
+//   Its load then sees the last publish.
+//
+//   A consumer that defers the publish of its tail holds a DeferredPosition.  Its
+//   own tail can lie ahead of the published one, so no door builds such a
+//   position from a ring: it starts at zero with the ring, and it stays beside
+//   the ring for the life of the ring.
 //
 // Caches
 //   Each side keeps the last value of the index of the other side that it
-//   loaded, on a cache line that only it touches.  A push reads the tail
-//   of the consumer only when the cached tail says that the ring is full,
-//   and a pop reads the head of the producer only when the cached head says
-//   that the ring is empty.  So while the ring has room and items, a push
-//   and a pop move only the line of their own index and the lines of the
-//   cells between the two cores.  A cache is never ahead of the index that
-//   it copies, because each index only grows, so a stale cache can only
-//   report less room or fewer items than the ring holds.  A side reports a
-//   full ring or an empty ring only after a fresh acquire load of the index
-//   of the other side.
+//   loaded, in its position.  A push reads the tail of the consumer only when the
+//   cached tail says that the ring is full, and a pop reads the head of the
+//   producer only when the cached head says that the ring is empty.  So while the
+//   ring has room and items, a push and a pop move only the line of their own
+//   index and the lines of the cells between the two cores.  A cache is never
+//   ahead of the index that it copies, because each index only grows, so a stale
+//   cache can only report less room or fewer items than the ring holds.  A side
+//   reports a full ring or an empty ring only after a fresh acquire load of the
+//   index of the other side.
 //
 // Reloads
 //   The two reloads of a cache sit in different places, because their
 //   common cases differ.  A producer finds the ring full only when the
 //   consumer falls behind by Capacity items, which is rare.  So the reload
 //   of the tail is a cold function out of line, and a push with room holds
-//   no call.  A consumer that waits for an item spins on a pop that finds
+//   no call.  The function gives the tail and takes no reference to the
+//   position, because a position whose address leaves the push does not stay
+//   in registers.  A consumer that waits for an item spins on a pop that finds
 //   the ring empty, so for that consumer the empty pop is the common case.
 //   The reload of the head is thus in line, with no branch hint, and the
 //   empty pop of a spin holds no call.  A cold call there puts a far jump,
@@ -38,14 +58,13 @@
 //   test/shape/check_spsc_pop.py refuses a call on the empty pop of a spin.
 //
 // Own index
-//   Each side also keeps its own index on the same private line, and it
-//   reads its position there.  The other side polls the published index, so
-//   each load of that line by its writer can wait for a transfer of the
-//   line, and no door loads the published index of its own side.  The own
-//   index is a wide count (the wide counter of fixy/Mutation.h): it starts at
-//   zero, and each step adds at least one cell and at most Capacity cells.
-//   The ring takes at most 2^32 cells (WideStepBound), so a step of the own
-//   index is one add with no compare.
+//   Each side reads its own index in its position, and no door loads the
+//   published index of its own side.  The other side polls the published index,
+//   so each load of that line by its writer can wait for a transfer of the line.
+//   The own index is a wide count (the wide counter of fixy/Mutation.h): it
+//   starts at the published index, and each step adds at least one cell and at
+//   most Capacity cells.  The ring takes at most 2^32 cells (WideStepBound), so
+//   a step of the own index is one add with no compare.
 //
 // Proofs
 //   Owner is the class that makes the proof of each side, so each ring names
@@ -65,25 +84,22 @@
 //   the throughput in one L3 cache by approximately 14%.
 //
 // Deferred tail
-//   try_pop_deferred_proven moves only the copy of the tail of the consumer,
-//   and it counts its pops on the private line of the consumer.  The pop
-//   that makes the count reach or pass its Interval publishes the tail with
-//   one release store, and publish_tail_proven publishes it at any time.  The
-//   producer sees the free cells of a pop only after the publish of the tail.
-//   When the ring is full, a pop with a publish moves the line of the tail
-//   two times, and the push after it reads that line again.  So a consumer
-//   that pops a full ring publishes one time for each Interval pops, and the
-//   producer then reads the line of the tail one time for Interval free
-//   cells.  This is the batch update of the read index of MCRingBuffer (Lee,
-//   Bu and Chandranmenon, 2010).  A snapshot reads the published tail, so it
-//   counts the deferred pops as items of the ring.  A pop of another form
-//   publishes its own copy of the tail, and with it each deferred pop before
-//   it, but it keeps the count.  So a consumer that mixes the forms runs
-//   publish_tail_proven before each pop of another form.  A deferred pop can
-//   follow a pop of another form.  The ring tells its consumer whether a pop
-//   waits for its publish (has_deferred_pops_proven), and whether a pop gives
-//   an item (has_item_proven).  So a consumer that wakes a parked producer
-//   wakes it only after a publish, and one that parks publishes first.
+//   try_pop_deferred_proven moves only the own tail of a DeferredPosition, and
+//   it counts its pops there.  The pop that makes the count reach or pass its
+//   Interval publishes the tail with one release store, and publish_tail_proven
+//   publishes it at any time.  The producer sees the free cells of a pop only
+//   after the publish of the tail.  When the ring is full, a pop with a publish
+//   moves the line of the tail two times, and the push after it reads that line
+//   again.  So a consumer that pops a full ring publishes one time for each
+//   Interval pops, and the producer then reads the line of the tail one time for
+//   Interval free cells.  This is the batch update of the read index of
+//   MCRingBuffer (Lee, Bu and Chandranmenon, 2010).  A snapshot reads the
+//   published tail, so it counts the deferred pops as items of the ring.  The
+//   doors that defer take no ConsumerPosition, and the other pops take no
+//   DeferredPosition, so no consumer mixes the two.  The ring tells its consumer
+//   whether a pop waits for its publish (has_deferred_pops_proven), and whether
+//   a pop gives an item (has_item_proven).  So a consumer that wakes a parked
+//   producer wakes it only after a publish, and one that parks publishes first.
 //   try_pop_batch_deferred_proven is the batch form.  It counts each of its
 //   items as a deferred pop, and it never publishes, so its caller publishes.
 //   It takes the items that the cached head shows, and it reads the head only
@@ -91,11 +107,12 @@
 //   time for all the items that one read found.
 //
 // Visit in place
-//   try_visit_deferred_proven lends the oldest items to a body in their cells,
-//   with no copy, under the rules of the batch pop of the deferred tail.  The
-//   tail moves only after the body returns, so the producer writes no cell that
-//   the body reads.  A body that stores the View, or that reaches the ring, does
-//   not compile (SpscRunBody).
+//   A visit lends the oldest items to a body in their cells, with no copy.
+//   try_visit_proven publishes the tail after the body returned.
+//   try_visit_deferred_proven counts its items as deferred pops, so its caller
+//   publishes.  The tail moves only after the body returns, so the producer
+//   writes no cell that the body reads.  A body that stores the View, or that
+//   reaches the ring, does not compile (SpscRunBody).
 //
 //   A visit calls the body one time, with one View.  The View ends at the end
 //   of the cells, so a visit of items that wrap gives the items up to that end,
@@ -112,19 +129,19 @@
 //   the core then holds few lines, and few misses on the lines of the producer
 //   overlap.
 //
-// Empty line
-//   One empty line lies between the published tail and the private line of the
-//   consumer.  The producer polls the tail of a full ring.  In a bench of 7
-//   full lanes with one consumer on an EPYC 9754, the private line of the
-//   consumer beside the tail took 19 to 26% of the rate, and one empty line
-//   between the two gave the rate back (bench/bench_merge_consumer.cpp, the
-//   rows lines).  The cause is open.  Without the empty line, the counters gave
-//   0.31 to 0.33 upgrades of a shared line of the consumer for each 64 items
-//   against 0.06 to 0.08, and 0.54 to 0.62 prefetches of a producer against
-//   0.27 to 0.39.  So another core takes a copy of the private line.  Two cores
-//   with one word each show no such loss at 64 bytes (bench/
-//   bench_line_interference.cpp), so the base keeps 64 bytes as the distance of
-//   two shared words.
+// Empty lines
+//   One empty line lies after the published head and one after the published
+//   tail.  The line after the head is necessary: without it, single pops against
+//   single pushes keep 0.46 of their rate, and visits of single pushes 0.74.  The
+//   line after the tail is a trade.  It gives 18% at single pops, and it costs
+//   10 to 17% at visits of pushes of 8 to 64 items.  The measure is one producer
+//   and one consumer in one L3 group of an EPYC 9754, with items of eight bytes.
+//   Its best gain is as large as its worst loss, so the ring keeps it.  An open
+//   point is a ring that serves only merges and larger items, where a visit
+//   counts more than a single pop.  The check file of this header states the
+//   offsets of the lines.  Two cores with one word each show no such loss at 64
+//   bytes (bench/bench_line_interference.cpp), so the base keeps 64 bytes as the
+//   distance of two shared words.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
@@ -167,6 +184,18 @@ namespace detail {
 template <class Body, class T, class Ring>
 concept SpscRunBody =
     ::foundation::core::CellRunBody<Body, T> && ::foundation::core::ReachesNoWriterOf<std::remove_cvref_t<Body>, Ring>;
+
+// A word that the compiler loads by itself, and not in one vector load with the
+// word beside it.  A step of a session moves the position of its side, and the
+// step before stored one word of it.  A core forwards no store into a wider load,
+// so a move with one load of both words would wait for the cache at each step.
+// In the bench of a session that wait takes 6 ns.
+[[nodiscard]] CRUCIBLE_INLINE constexpr std::uint64_t take_word_alone(std::uint64_t word) noexcept {
+    if !consteval {
+        __asm__("" : "+r"(word));
+    }
+    return word;
+}
 
 // The bytes after the cells of a ring to the end of their last line, so the
 // ring holds no padding byte.
@@ -213,7 +242,92 @@ private:
     }
 
 public:
+    // The position of the one producer (the positions): its own head, and its
+    // copy of the tail.  Only the ring makes one, for the holder of the proof
+    // of the producer, and it moves with that holder.
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ProducerPosition final {
+        ::fixy::WideMonotonic<Capacity> own_head_;
+        ::fixy::Monotonic<std::uint64_t> cached_tail_;
+
+        ProducerPosition(std::uint64_t head, std::uint64_t tail) noexcept
+            : own_head_{::fixy::mint_wide_monotonic<Capacity>(::fixy::WideStart::check_below_limit(head))},
+              cached_tail_{::fixy::mint_monotonic<std::uint64_t>(tail)} {}
+        friend class SpscRing;
+
+    public:
+        ProducerPosition(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a "
+                                                           "second");
+        ProducerPosition&
+        operator=(ProducerPosition const&) = delete("a ring has one producer, and a copy of its position is a second");
+        ProducerPosition(ProducerPosition&& from) noexcept
+            : own_head_{from.own_head_},
+              cached_tail_{::fixy::mint_monotonic<std::uint64_t>(detail::take_word_alone(from.cached_tail_.get()))} {}
+        ProducerPosition& operator=(ProducerPosition&&) = delete("a position belongs to one ring for its life");
+        ~ProducerPosition() = default;
+    };
+
+    // The position of the one consumer (the positions): its own tail and its copy
+    // of the head.  Each door that takes it publishes the tail before it returns,
+    // so the published tail is always the tail of the position.  The next
+    // consumer can then start from the published tail on each path.
+    class [[nodiscard]][[= ::foundation::transfer::not_shareable{}]] ConsumerPosition final {
+        ::fixy::WideMonotonic<Capacity> own_tail_;
+        ::fixy::Monotonic<std::uint64_t> cached_head_;
+
+        ConsumerPosition(std::uint64_t tail, std::uint64_t head) noexcept
+            : own_tail_{::fixy::mint_wide_monotonic<Capacity>(::fixy::WideStart::check_below_limit(tail))},
+              cached_head_{::fixy::mint_monotonic<std::uint64_t>(head)} {}
+        friend class SpscRing;
+
+    public:
+        ConsumerPosition(ConsumerPosition const&) = delete("a ring has one consumer, and a copy of its position is a "
+                                                           "second");
+        ConsumerPosition&
+        operator=(ConsumerPosition const&) = delete("a ring has one consumer, and a copy of its position is a second");
+        ConsumerPosition(ConsumerPosition&& from) noexcept
+            : own_tail_{from.own_tail_},
+              cached_head_{::fixy::mint_monotonic<std::uint64_t>(detail::take_word_alone(from.cached_head_.get()))} {}
+        ConsumerPosition& operator=(ConsumerPosition&&) = delete("a position belongs to one ring for its life");
+        ~ConsumerPosition() = default;
+    };
+
+    // The position of a consumer that defers the publish of its tail (the
+    // deferred tail): the consumer of some lanes, each with a ring of its own.
+    // Its own tail can lie ahead of the published tail by the count of its
+    // deferred pops, so no consumer can start from the published tail after it.
+    // The position therefore stays beside its ring for the life of the ring, and
+    // it starts at zero with the ring.  It does not move or copy, and no door
+    // builds one from a ring.
+    class[[= ::foundation::transfer::not_shareable{}]] DeferredPosition final : ::foundation::Pinned<DeferredPosition> {
+        ::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
+        ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
+        std::uint64_t deferred_pops_ = 0;
+        friend class SpscRing;
+
+    public:
+        DeferredPosition() noexcept = default;
+    };
+
     SpscRing() noexcept = default;
+
+    // The position of a producer that opens (the positions).  The producer
+    // before it published each of its pushes, so the published head is the head
+    // of the new one.  The claim of the role orders the two, so the relaxed read of
+    // the own index sees the last publish.  The acquire load of the tail orders the
+    // reads of the consumer before the pushes into the cells that it freed.
+    [[nodiscard]] ProducerPosition open_producer(producer_proof const& /*proof*/) const noexcept {
+        std::uint64_t const tail = tail_.get();
+        return ProducerPosition{head_.peek_relaxed(prove_head_writer_()), tail};
+    }
+
+    // The position of a consumer that opens (the positions).  The consumer before
+    // it published each of its pops, so the published tail is the tail of the new
+    // one, and the claim of the role orders the two.  The copy of the head starts at
+    // the tail, so the first pop loads the head.
+    [[nodiscard]] ConsumerPosition open_consumer(consumer_proof const& /*proof*/) const noexcept {
+        std::uint64_t const tail = tail_.peek_relaxed(prove_tail_writer_());
+        return ConsumerPosition{tail, tail};
+    }
 
     // The push of the one producer that the proof names.  The cell of
     // position h is free once h - t < Capacity holds: the consumer last read
@@ -222,13 +336,21 @@ public:
     // plain cell write races with nothing.  The cached tail is at most the
     // tail, so the test on the cached tail implies the test on the tail (the
     // caches).
-    [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, const T& item) noexcept {
-        const std::uint64_t h = own_head_.get();
-        if (h - cached_tail_.get() >= Capacity) [[unlikely]] {
-            if (free_after_tail_load_() == 0) return false;
+    [[nodiscard]] CRUCIBLE_HOT bool try_push_proven(producer_proof const& /*proof*/, ProducerPosition& own,
+                                                    const T& item) noexcept {
+        const std::uint64_t h = own.own_head_.get();
+        if (h - own.cached_tail_.get() >= Capacity) [[unlikely]] {
+            own.cached_tail_.advance(load_tail_());
+            if (h - own.cached_tail_.get() >= Capacity) return false;
         }
+        // The own head steps before the store of the item, and the publish takes a
+        // copy in a register.  The compiler cannot know that the cell and the
+        // position are two places, so a read of the position after the store of the
+        // item would load it again.
+        ::fixy::WideMonotonic<Capacity> head = own.own_head_;
+        own.own_head_.advance(::fixy::WideStep<Capacity>::one());
         cells_.store(cell_of_(h), item);
-        head_.advance_sole_writer_by_wide_step(prove_head_writer_(), own_head_, ::fixy::WideStep<Capacity>::one());
+        head_.advance_sole_writer_by_wide_step(prove_head_writer_(), head, ::fixy::WideStep<Capacity>::one());
         return true;
     }
 
@@ -240,13 +362,14 @@ public:
     // read below sees the item.  The reload of the head is in line and the
     // test has no branch hint: for a consumer that spins, the empty pop is the
     // common case (the reloads).
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_proven(consumer_proof const& /*proof*/) noexcept {
-        const std::uint64_t t = own_tail_.get();
-        if (cached_head_.get() <= t) {
-            if (items_after_head_load_() == 0) return ::foundation::core::none;
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_proven(consumer_proof const& /*proof*/,
+                                                                            ConsumerPosition& own) noexcept {
+        const std::uint64_t t = own.own_tail_.get();
+        if (own.cached_head_.get() <= t) {
+            if (items_after_head_load_(own) == 0) return ::foundation::core::none;
         }
         const T result = cells_.load(cell_of_(t));
-        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own_tail_, ::fixy::WideStep<Capacity>::one());
+        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own.own_tail_, ::fixy::WideStep<Capacity>::one());
         return ::foundation::core::Option<T>::some(result);
     }
 
@@ -260,24 +383,24 @@ public:
     // nothing from the published tail.  The reload of the head is in line,
     // with no branch hint, as in try_pop_proven (the reloads).
     template <std::size_t Interval>
-    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T>
-    try_pop_deferred_proven(consumer_proof const& /*proof*/) noexcept {
+    [[nodiscard]] CRUCIBLE_HOT ::foundation::core::Option<T> try_pop_deferred_proven(consumer_proof const& /*proof*/,
+                                                                                     DeferredPosition& own) noexcept {
         static_assert(Interval > 0 && Interval <= Capacity,
                       "fixy::concurrent::SpscRing::try_pop_deferred_proven: the interval of the publish is at least "
                       "one pop and at most the capacity.  A larger interval would hold free cells of a full ring "
                       "until the ring is empty.");
-        const std::uint64_t t = own_tail_.get();
-        if (cached_head_.get() <= t) {
-            if (items_after_head_load_() == 0) return ::foundation::core::none;
+        const std::uint64_t t = own.own_tail_.get();
+        if (own.cached_head_.get() <= t) {
+            if (items_after_head_load_(own) == 0) return ::foundation::core::none;
         }
         const T result = cells_.load(cell_of_(t));
-        own_tail_.bump();
-        const std::uint64_t deferred = deferred_pops_ + 1;
+        own.own_tail_.bump();
+        const std::uint64_t deferred = own.deferred_pops_ + 1;
         if (deferred >= Interval) [[unlikely]] {
             tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), t + 1 - deferred, t + 1);
-            deferred_pops_ = 0;
+            own.deferred_pops_ = 0;
         } else {
-            deferred_pops_ = deferred;
+            own.deferred_pops_ = deferred;
         }
         return ::foundation::core::Option<T>::some(result);
     }
@@ -291,76 +414,80 @@ public:
     // publish_tail_proven.  Complexity: linear in the items.
     template <::foundation::brand::IsBrand Brand, std::size_t Extent>
     [[nodiscard, gnu::hot]] std::size_t
-    try_pop_batch_deferred_proven(consumer_proof const& /*proof*/,
+    try_pop_batch_deferred_proven(consumer_proof const& /*proof*/, DeferredPosition& own,
                                   ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
         const ::foundation::core::View<T> run{::foundation::core::detail::run_of_(out)};
         if (run.size() == 0) [[unlikely]]
             return 0;
-        const std::uint64_t t = own_tail_.get();
-        std::uint64_t available = cached_head_.get() - t;
+        const std::uint64_t t = own.own_tail_.get();
+        std::uint64_t available = own.cached_head_.get() - t;
         if (available == 0) {
-            available = items_after_head_load_();
+            available = items_after_head_load_(own);
             if (available == 0) return 0;
         }
         const std::size_t count = available < run.size() ? available : run.size();
         // The check of the step comes before the copy, as in the batch push.
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.load_run(cell_of_(t), run.prefix_up_to(count));
-        own_tail_.advance(step);
-        deferred_pops_ += count;
+        own.own_tail_.advance(step);
+        own.deferred_pops_ += count;
         return count;
     }
 
-    // Lends the oldest items to body in their cells, and gives their count (the
-    // visit in place).  It lends at most `most` and at most visit_bound items,
-    // no item past the copy of the head and no item past the end of the cells.
-    // It reads the head again only when the copy shows no item, so only the
-    // count zero of a visit with a `most` above zero says that the ring is
-    // empty.  It counts its items as deferred pops after the body returned, so
-    // the producer sees no free cell before the consumer runs
-    // publish_tail_proven.  Complexity: the cost of body.
+    // Lends the oldest items to body in their cells, publishes the tail after the
+    // body returned, and gives the count of the items (the visit in place).  Only
+    // the count zero says that the ring is empty.  Complexity: the cost of body.
+    template <class Body>
+        requires ::foundation::core::RingLendValue<T> && detail::SpscRunBody<Body, T, SpscRing>
+    [[nodiscard, gnu::always_inline]] std::size_t try_visit_proven(consumer_proof const& /*proof*/,
+                                                                   ConsumerPosition& own, Body&& body) noexcept {
+        const std::size_t count = lend_oldest_(own, visit_bound, body);
+        if (count == 0) return 0;
+        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own.own_tail_,
+                                               ::fixy::WideStep<Capacity>::check_within_bound(count));
+        return count;
+    }
+
+    // The visit in place of a consumer that defers.  It lends at most `most` and
+    // at most visit_bound items, so only the count zero of a visit with a `most`
+    // above zero says that the ring is empty.  It counts its items as deferred
+    // pops after the body returned, so the producer sees no free cell before the
+    // consumer runs publish_tail_proven.  Complexity: the cost of body.
     template <class Body>
         requires ::foundation::core::RingLendValue<T> && detail::SpscRunBody<Body, T, SpscRing>
     [[nodiscard, gnu::always_inline]] std::size_t try_visit_deferred_proven(consumer_proof const& /*proof*/,
-                                                                            std::size_t most, Body&& body) noexcept {
-        const std::uint64_t t = own_tail_.get();
-        std::uint64_t available = cached_head_.get() - t;
-        if (available == 0) {
-            available = items_after_head_load_();
-            if (available == 0) return 0;
-        }
-        const std::size_t bound = most < visit_bound ? most : visit_bound;
-        const std::size_t count =
-            cells_.lend_run(cell_of_(t), available < bound ? available : bound, static_cast<Body&&>(body));
-        if (count == 0) [[unlikely]]
-            return 0;
-        own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
-        deferred_pops_ += count;
+                                                                            DeferredPosition& own, std::size_t most,
+                                                                            Body&& body) noexcept {
+        const std::size_t count = lend_oldest_(own, most < visit_bound ? most : visit_bound, body);
+        if (count == 0) return 0;
+        own.own_tail_.advance(::fixy::WideStep<Capacity>::check_within_bound(count));
+        own.deferred_pops_ += count;
         return count;
     }
 
     // Publishes the copy of the tail, when a deferred pop moved it since the
     // last publish (the deferred tail).  The producer then sees each cell that
     // the consumer freed.
-    void publish_tail_proven(consumer_proof const& /*proof*/) noexcept {
-        if (deferred_pops_ == 0) return;
-        const std::uint64_t t = own_tail_.get();
-        tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), t - deferred_pops_, t);
-        deferred_pops_ = 0;
+    void publish_tail_proven(consumer_proof const& /*proof*/, DeferredPosition& own) noexcept {
+        if (own.deferred_pops_ == 0) return;
+        const std::uint64_t t = own.own_tail_.get();
+        tail_.advance_sole_writer_by_proof_from(prove_tail_writer_(), t - own.deferred_pops_, t);
+        own.deferred_pops_ = 0;
     }
 
     // True when a deferred pop moved the copy of the tail since its last
     // publish (the deferred tail).  After a deferred pop that took an item, it
     // is false only when that pop published the tail.
-    [[nodiscard, gnu::always_inline]] bool has_deferred_pops_proven(consumer_proof const& /*proof*/) const noexcept {
-        return deferred_pops_ != 0;
+    [[nodiscard, gnu::always_inline]] bool has_deferred_pops_proven(consumer_proof const& /*proof*/,
+                                                                    DeferredPosition const& own) const noexcept {
+        return own.deferred_pops_ != 0;
     }
 
     // True when a pop of the one consumer that the proof names gives an item.
     // The cached head answers, and a cache at or behind the tail reads the
     // head again, as a pop does.
-    [[nodiscard]] bool has_item_proven(consumer_proof const& /*proof*/) noexcept {
-        return cached_head_.get() > own_tail_.get() || items_after_head_load_() != 0;
+    [[nodiscard]] bool has_item_proven(consumer_proof const& /*proof*/, DeferredPosition& own) noexcept {
+        return own.cached_head_.get() > own.own_tail_.get() || items_after_head_load_(own) != 0;
     }
 
     // The batch push of the one producer that the proof names.  The bulk
@@ -373,14 +500,15 @@ public:
     // so it takes the same count as a read of the tail at that point (the
     // caches).  The batch is visible to the consumer at the one release
     // store of the head.  Complexity: linear in the items.
-    [[nodiscard, gnu::hot]] std::size_t try_push_batch_proven(producer_proof const& /*proof*/,
+    [[nodiscard, gnu::hot]] std::size_t try_push_batch_proven(producer_proof const& /*proof*/, ProducerPosition& own,
                                                               ::foundation::core::View<T const> items) noexcept {
         if (items.size() == 0) [[unlikely]]
             return 0;
-        const std::uint64_t h = own_head_.get();
-        std::uint64_t free_slots = Capacity - (h - cached_tail_.get());
+        const std::uint64_t h = own.own_head_.get();
+        std::uint64_t free_slots = Capacity - (h - own.cached_tail_.get());
         if (free_slots < items.size()) [[unlikely]] {
-            free_slots = free_after_tail_load_();
+            own.cached_tail_.advance(load_tail_());
+            free_slots = Capacity - (h - own.cached_tail_.get());
         }
         if (free_slots == 0) [[unlikely]]
             return 0;
@@ -389,7 +517,7 @@ public:
         // bound of the run that the copy asks.
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.store_run(cell_of_(h), items.prefix_up_to(count));
-        head_.advance_sole_writer_by_wide_step(prove_head_writer_(), own_head_, step);
+        head_.advance_sole_writer_by_wide_step(prove_head_writer_(), own.own_head_, step);
         return count;
     }
 
@@ -402,8 +530,9 @@ public:
     // (try_pop_batch_).  Complexity: linear in the items.
     template <::foundation::brand::IsBrand Brand, std::size_t Extent>
     [[nodiscard, gnu::hot]] std::size_t
-    try_pop_batch_proven(consumer_proof const& /*proof*/, ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
-        return try_pop_batch_(::foundation::core::View<T>{::foundation::core::detail::run_of_(out)});
+    try_pop_batch_proven(consumer_proof const& /*proof*/, ConsumerPosition& own,
+                         ::foundation::core::ViewMut<T, Brand, Extent> out) noexcept {
+        return try_pop_batch_(own, ::foundation::core::View<T>{::foundation::core::detail::run_of_(out)});
     }
 
     // A snapshot reads the index of the other side, and the schedule decides
@@ -448,37 +577,48 @@ private:
 
     [[nodiscard]] static constexpr tail_writer_ prove_tail_writer_() noexcept { return {}; }
 
+    // The lend of the two visits: at most bound items, no item past the copy of
+    // the head and no item past the end of the cells.  It reads the head again
+    // only when the copy shows no item.  It gives the count of the items and
+    // moves no index.
+    template <class Position, class Body>
+    [[nodiscard, gnu::always_inline]] std::size_t lend_oldest_(Position& own, std::size_t bound, Body& body) noexcept {
+        const std::uint64_t t = own.own_tail_.get();
+        std::uint64_t available = own.cached_head_.get() - t;
+        if (available == 0) {
+            available = items_after_head_load_(own);
+            if (available == 0) return 0;
+        }
+        return cells_.lend_run(cell_of_(t), available < bound ? available : bound, body);
+    }
+
     // The body of the batch pop (try_pop_batch_proven).  The door of each
     // brand calls this one body, and out is the run of the frame of the door.
     // The reload of the head and the test of an empty ring are in line, with
     // no branch hint, as in try_pop_proven (the reloads).
-    [[nodiscard, gnu::hot]] std::size_t try_pop_batch_(::foundation::core::View<T> out) noexcept {
+    [[nodiscard, gnu::hot]] std::size_t try_pop_batch_(ConsumerPosition& own,
+                                                       ::foundation::core::View<T> out) noexcept {
         if (out.size() == 0) [[unlikely]]
             return 0;
-        const std::uint64_t t = own_tail_.get();
-        std::uint64_t available = cached_head_.get() - t;
+        const std::uint64_t t = own.own_tail_.get();
+        std::uint64_t available = own.cached_head_.get() - t;
         if (available < out.size()) {
-            available = items_after_head_load_();
+            available = items_after_head_load_(own);
         }
         if (available == 0) return 0;
         const std::size_t count = available < out.size() ? available : out.size();
         // The check of the step comes before the copy, as in the batch push.
         const auto step = ::fixy::WideStep<Capacity>::check_within_bound(count);
         cells_.load_run(cell_of_(t), out.prefix_up_to(count));
-        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own_tail_, step);
+        tail_.advance_sole_writer_by_wide_step(prove_tail_writer_(), own.own_tail_, step);
         return count;
     }
 
-    // The free slots of the ring after a fresh acquire load of the tail into
-    // the cached tail: the path of a push whose cache says that the ring has
-    // too little room.  Only the producer calls it.  It is cold and out of
-    // line, so the path of a push with room keeps the code of a push with no
-    // cache.  A full ring is rare, so the cold call costs nearly no push (the
-    // reloads).
-    [[nodiscard]] CRUCIBLE_COLD std::uint64_t free_after_tail_load_() noexcept {
-        cached_tail_.advance(tail_.get());
-        return Capacity - (own_head_.get() - cached_tail_.get());
-    }
+    // A fresh acquire load of the tail: the path of a push whose copy says that
+    // the ring has too little room.  It is cold and out of line, because a full
+    // ring is rare (the reloads).  It takes no reference to the position, so the
+    // compiler can keep the position of a producer in registers (the positions).
+    [[nodiscard]] CRUCIBLE_COLD std::uint64_t load_tail_() const noexcept { return tail_.get(); }
 
     // The items of the ring after a fresh acquire load of the head into the
     // cached head: the path of a pop whose cache says that the ring has too
@@ -486,9 +626,10 @@ private:
     // not cold: a consumer that spins runs it on each empty pop, so a cold
     // call there would sit on the path that waits for the next item (the
     // reloads).
-    [[nodiscard, gnu::always_inline]] std::uint64_t items_after_head_load_() noexcept {
-        cached_head_.advance(head_.get());
-        return cached_head_.get() - own_tail_.get();
+    template <class Position>
+    [[nodiscard, gnu::always_inline]] std::uint64_t items_after_head_load_(Position& own) const noexcept {
+        own.cached_head_.advance(head_.get());
+        return own.cached_head_.get() - own.own_tail_.get();
     }
 
     // head_ and tail_ occupy separate cache lines.  On one shared line
@@ -506,38 +647,16 @@ private:
     // stores the own index after its step, and the type of the own index
     // proves the order (own index).
     //
-    // The own index and the cache of each side are plain values on one line
-    // of their own, next to the index of their side (the caches, the own
-    // index).  Only their side reads and writes them, so the other core
-    // never pulls that line.
+    // The own index and the cache of each side live in the position of the side
+    // (the positions), so the ring holds only what both sides read.
 
     ::fixy::AtomicMonotonic<std::uint64_t, head_writer_> head_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, head_writer_>(0);
-    // The producer is the one reader and the one writer of the two.
-    alignas(64)::fixy::WideMonotonic<Capacity> own_head_ = ::fixy::mint_wide_monotonic<Capacity>();
-    ::fixy::Monotonic<std::uint64_t> cached_tail_ = ::fixy::mint_monotonic<std::uint64_t>(0);
-    // The lines of the ring: each pad holds the bytes after the values of its
-    // line to the end of the line, so the ring holds no padding byte.  An
-    // AtomicMonotonic fills its own line.  A list of more than
-    // padded_list_limit holders of a ring, such as the lanes of a merge ring,
-    // then compiles (foundation/core/Scalar.h).
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::fixy::WideMonotonic<Capacity>)
-                                                     - sizeof(::fixy::Monotonic<std::uint64_t>)> const producer_pad_{};
+    // No side reads or writes this line (the empty lines).
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
     ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
         ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
-    // No side reads or writes this line (the empty line).
-    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const empty_line_{};
-    // The consumer is the one reader and the one writer of the three.  The
-    // count of the deferred pops is the copy of the tail minus the published
-    // tail, while the consumer takes no pop of another form (the deferred
-    // tail).
-    alignas(64)::fixy::WideMonotonic<Capacity> own_tail_ = ::fixy::mint_wide_monotonic<Capacity>();
-    ::fixy::Monotonic<std::uint64_t> cached_head_ = ::fixy::mint_monotonic<std::uint64_t>(0);
-    std::uint64_t deferred_pops_ = 0;
-    ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(::fixy::WideMonotonic<Capacity>)
-                                                     - sizeof(::fixy::Monotonic<std::uint64_t>)
-                                                     - sizeof(std::uint64_t)> const consumer_pad_{};
-
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
     // The plain cells, whose each access is a door of RingCells, so a model
     // check of the Atomic family records each access.
     alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};

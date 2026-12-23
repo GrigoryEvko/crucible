@@ -189,34 +189,66 @@ struct SpscOwner final {
     }
 };
 
-// The doors of an SPSC ring of the test, each with the proof of its side.
-template <class Ring, class T>
-[[nodiscard]] bool push_into(Ring& ring, T const& item) noexcept {
-    return ring.try_push_proven(SpscOwner::producer<Ring>(), item);
-}
+// An SPSC ring with the position of each side, as the ends of a channel hold
+// them (the positions of fixy/concurrent/SpscRing.h).  Position is the position
+// of the consumer: the plain one, or the one of a consumer that defers.
+template <class Ring, class Position>
+struct SpscSides {
+    Ring ring{};
+    typename Ring::ProducerPosition producer{ring.open_producer(SpscOwner::producer<Ring>())};
+    Position consumer = open_consumer_(ring);
+
+    [[nodiscard]] bool empty_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return ring.empty_approx(nondet);
+    }
+    [[nodiscard]] std::size_t size_approx(::foundation::effects::cap::Nondet nondet) const noexcept {
+        return ring.size_approx(nondet);
+    }
+
+private:
+    [[nodiscard]] static Position open_consumer_(Ring const& ring) noexcept {
+        if constexpr (std::is_same_v<Position, typename Ring::ConsumerPosition>) {
+            return ring.open_consumer(SpscOwner::consumer<Ring>());
+        } else {
+            return Position{};
+        }
+    }
+};
 template <class Ring>
-[[nodiscard]] auto pop_from(Ring& ring) noexcept {
-    return ring.try_pop_proven(SpscOwner::consumer<Ring>());
-}
-template <std::size_t Interval, class Ring>
-[[nodiscard]] auto pop_deferred_from(Ring& ring) noexcept {
-    return ring.template try_pop_deferred_proven<Interval>(SpscOwner::consumer<Ring>());
-}
+using PlainSides = SpscSides<Ring, typename Ring::ConsumerPosition>;
 template <class Ring>
-void publish_tail_of(Ring& ring) noexcept {
-    ring.publish_tail_proven(SpscOwner::consumer<Ring>());
+using DeferringSides = SpscSides<Ring, typename Ring::DeferredPosition>;
+
+// The doors of an SPSC ring of the test, each with the proof and the position of
+// its side.
+template <class Ring, class Position, class T>
+[[nodiscard]] bool push_into(SpscSides<Ring, Position>& sides, T const& item) noexcept {
+    return sides.ring.try_push_proven(SpscOwner::producer<Ring>(), sides.producer, item);
 }
-template <class Ring, class T>
-[[nodiscard]] std::size_t push_batch_into(Ring& ring, ::fixy::View<T const> items) noexcept {
-    return ring.try_push_batch_proven(SpscOwner::producer<Ring>(), items);
+template <class Ring, class Position>
+[[nodiscard]] auto pop_from(SpscSides<Ring, Position>& sides) noexcept {
+    return sides.ring.try_pop_proven(SpscOwner::consumer<Ring>(), sides.consumer);
 }
-template <class Ring, class Cells>
-[[nodiscard]] std::size_t pop_batch_from(Ring& ring, Cells&& cells) noexcept {
-    return ring.try_pop_batch_proven(SpscOwner::consumer<Ring>(), std::forward<Cells>(cells));
+template <std::size_t Interval, class Ring, class Position>
+[[nodiscard]] auto pop_deferred_from(SpscSides<Ring, Position>& sides) noexcept {
+    return sides.ring.template try_pop_deferred_proven<Interval>(SpscOwner::consumer<Ring>(), sides.consumer);
 }
-template <class Ring, class Cells>
-[[nodiscard]] std::size_t pop_batch_deferred_from(Ring& ring, Cells&& cells) noexcept {
-    return ring.try_pop_batch_deferred_proven(SpscOwner::consumer<Ring>(), std::forward<Cells>(cells));
+template <class Ring, class Position>
+void publish_tail_of(SpscSides<Ring, Position>& sides) noexcept {
+    sides.ring.publish_tail_proven(SpscOwner::consumer<Ring>(), sides.consumer);
+}
+template <class Ring, class Position, class T>
+[[nodiscard]] std::size_t push_batch_into(SpscSides<Ring, Position>& sides, ::fixy::View<T const> items) noexcept {
+    return sides.ring.try_push_batch_proven(SpscOwner::producer<Ring>(), sides.producer, items);
+}
+template <class Ring, class Position, class Cells>
+[[nodiscard]] std::size_t pop_batch_from(SpscSides<Ring, Position>& sides, Cells&& cells) noexcept {
+    return sides.ring.try_pop_batch_proven(SpscOwner::consumer<Ring>(), sides.consumer, std::forward<Cells>(cells));
+}
+template <class Ring, class Position, class Cells>
+[[nodiscard]] std::size_t pop_batch_deferred_from(SpscSides<Ring, Position>& sides, Cells&& cells) noexcept {
+    return sides.ring.try_pop_batch_deferred_proven(SpscOwner::consumer<Ring>(), sides.consumer,
+                                                    std::forward<Cells>(cells));
 }
 
 using Spsc = c::SpscRing<Plain, 8, SpscOwner>;
@@ -264,7 +296,7 @@ using MpscSmall = c::MpscRing<int, 4, MpscOwner>;
 using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 
 [[nodiscard]] int spsc_single_threaded() {
-    Spsc ring{};
+    PlainSides<Spsc> ring{};
     if (!ring.empty_approx(kNondet) || ring.size_approx(kNondet) != 0) {
         std::fprintf(stderr, "a fresh SPSC ring did not read as empty\n");
         return 1;
@@ -339,7 +371,7 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 // empty ring gives no item, and a push gives an item to the next pop.  The
 // batch calls must take the count of a fresh read too.
 [[nodiscard]] int spsc_caches_follow_the_other_side() {
-    c::SpscRing<int, 4, SpscOwner> ring{};
+    PlainSides<c::SpscRing<int, 4, SpscOwner>> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC cache: {}\n", what);
         return 1;
@@ -397,10 +429,11 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 // The deferred pop publishes the tail at each Interval pops, and publish_tail
 // publishes it at any time (the deferred tail of fixy/concurrent/SpscRing.h).
 // The producer sees the free cells only after a publish, and a snapshot
-// counts the deferred pops as items.  A deferred pop can follow a plain pop.
+// counts the deferred pops as items.  A pop with an interval of one publishes at
+// once, and a deferred pop can follow it.
 [[nodiscard]] int spsc_deferred_tail_follows_its_publishes() {
     constexpr std::size_t kInterval = 4;
-    c::SpscRing<int, 8, SpscOwner> ring{};
+    DeferringSides<c::SpscRing<int, 8, SpscOwner>> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC deferred tail: {}\n", what);
         return 1;
@@ -426,11 +459,11 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
     publish_tail_of(ring);
     publish_tail_of(ring);
     if (!push_into(ring, 12)) return fail(fixy::TextView{"a push missed the cell of publish_tail"});
-    // A plain pop after the publish, and a deferred pop after the plain pop.
-    if (pop_from(ring).value_or(-1) != 5) return fail(fixy::TextView{"a plain pop after publish_tail"});
+    // A pop with an interval of one after the publish, and a deferred pop after it.
+    if (pop_deferred_from<1>(ring).value_or(-1) != 5) return fail(fixy::TextView{"a pop with an interval of one"});
     for (int i = 6; i < 13; ++i) {
         if (pop_deferred_from<kInterval>(ring).value_or(-1) != i) {
-            return fail(fixy::TextView{"a deferred pop after a plain pop"});
+            return fail(fixy::TextView{"a deferred pop after a pop with an interval of one"});
         }
     }
     if (pop_deferred_from<kInterval>(ring).is_some()) return fail(fixy::TextView{"an empty ring gave an item"});
@@ -461,7 +494,7 @@ using MpscWide = c::MpscRing<int, 128, MpscOwner>;
 // A single deferred pop after a batch continues the count, and the pop that
 // passes the interval publishes the cells of both.
 [[nodiscard]] int spsc_deferred_batch_follows_its_publishes() {
-    c::SpscRing<int, 8, SpscOwner> ring{};
+    DeferringSides<c::SpscRing<int, 8, SpscOwner>> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC deferred batch: {}\n", what);
         return 1;
@@ -531,14 +564,15 @@ template <class Pop>
 }
 
 // Each role of the SPSC ring moves to a new thread after the last owner of
-// the role ended.  The new owner reads the caches that the last owner wrote,
-// and the join of the last owner orders those writes before the reads.  The
-// stream keeps its order and loses no item.  Under TSan, a cache that no
-// synchronization covers is a data race.
+// the role ended.  The new owner opens its position from the published
+// indexes, and the join of the last owner orders its last publish before that
+// load.  The stream keeps its order and loses no item.  Under TSan, a cell that
+// a new owner writes with no order after its last reader is a data race.
 [[nodiscard]] int spsc_roles_move_between_threads() {
     constexpr int kPerTurn = 2000;
     constexpr int kTurns = 4;
-    c::SpscRing<int, 64, SpscOwner> ring{};
+    using Ring = c::SpscRing<int, 64, SpscOwner>;
+    Ring ring{};
     // The door gives each body this context, and a body waits with it.
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
@@ -547,16 +581,23 @@ template <class Pop>
         const int first = turn * kPerTurn;
         ::fixy::Atomic<bool> has_producer_ended{false};
         auto producer = [&ring, &waits, &has_producer_ended, first](auto const& bg) noexcept {
+            Ring::ProducerPosition own = ring.open_producer(SpscOwner::producer<Ring>());
             for (int i = first; i < first + kPerTurn; ++i) {
-                if (!push_waiting(bg, waits, [&ring, i]() noexcept { return push_into(ring, i); })) break;
+                if (!push_waiting(bg, waits, [&ring, &own, i]() noexcept {
+                        return ring.try_push_proven(SpscOwner::producer<Ring>(), own, i);
+                    })) {
+                    break;
+                }
             }
             has_producer_ended.store_release(true);
             waits.items.notify_all(bg);
         };
         auto consumer = [&ring, &waits, &next_expected, &has_producer_ended, first](auto const& bg) noexcept {
+            Ring::ConsumerPosition own = ring.open_consumer(SpscOwner::consumer<Ring>());
             while (next_expected < first + kPerTurn) {
-                ::fixy::Option<int> item =
-                    pop_or_end(bg, waits, has_producer_ended, [&ring]() noexcept { return pop_from(ring); });
+                ::fixy::Option<int> item = pop_or_end(bg, waits, has_producer_ended, [&ring, &own]() noexcept {
+                    return ring.try_pop_proven(SpscOwner::consumer<Ring>(), own);
+                });
                 if (std::move(item).value_or(-1) != next_expected) {
                     waits.stop(bg);
                     return;
@@ -585,7 +626,7 @@ template <class Pop>
 [[nodiscard]] int spsc_deferred_two_threads() {
     constexpr int kItems = 20000;
     constexpr std::size_t kInterval = 16;
-    c::SpscRing<int, 64, SpscOwner> ring{};
+    DeferringSides<c::SpscRing<int, 64, SpscOwner>> ring{};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
     ::fixy::Atomic<bool> has_producer_ended{false};
@@ -627,7 +668,7 @@ template <class Pop>
 // one ring takes each kind of call.  The walk crosses the wrap, fills the
 // ring and drains it in each round.
 [[nodiscard]] int spsc_single_and_batch_calls_share_one_ring() {
-    c::SpscRing<int, 8, SpscOwner> ring{};
+    PlainSides<c::SpscRing<int, 8, SpscOwner>> ring{};
     const auto fail = [](fixy::TextView what) {
         fixy::report(fixy::Sink::Err, "SPSC single and batch calls: {}\n", what);
         return 1;
@@ -666,7 +707,7 @@ template <class Pop>
 // cell is a data race.
 [[nodiscard]] int spsc_small_ring_two_threads() {
     constexpr int kItems = 5000;
-    c::SpscRing<int, 8, SpscOwner> ring{};
+    PlainSides<c::SpscRing<int, 8, SpscOwner>> ring{};
     // The door gives each body this context, and a body waits with it.
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};
@@ -910,7 +951,7 @@ template <c::CellSpacing Spacing, std::size_t... Capacities>
 
 [[nodiscard]] int spsc_two_threads() {
     constexpr int kItems = 20000;
-    c::SpscRing<int, 1024, SpscOwner> ring{};
+    PlainSides<c::SpscRing<int, 1024, SpscOwner>> ring{};
     ::fixy::Atomic<bool> producer_done{false};
     ::fixy::BgLoadCtx const ctx{::foundation::effects::testing::bg()};
     Waits waits{};

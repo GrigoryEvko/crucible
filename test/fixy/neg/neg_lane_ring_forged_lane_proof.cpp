@@ -18,7 +18,8 @@ struct Owner final {};
 using Lanes = cc::LaneRing<int, 8, cc::LaneCount{2}, Owner>;
 
 [[maybe_unused]] bool push_without_the_lane(Lanes& ring) noexcept {
-    return ring.try_push(Lanes::LaneProof{Lanes::lane_index{::foundation::core::index<1>()}}, 7);
+    Lanes::LaneProducer forged = ring.open_lane(Lanes::LaneProof{Lanes::lane_index{::foundation::core::index<1>()}});
+    return ring.try_push(forged, 7);
 }
 
 }  // namespace
