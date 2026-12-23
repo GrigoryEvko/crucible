@@ -279,14 +279,40 @@ struct ChannelLinesOf<Proto> final {
     return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^ChannelMessage;
 }
 
-// The message whose value waits for its step, in a direction that sends such messages.
+// The value that came beside a word and waits for its step, in a direction that sends such
+// messages.  When the values of the direction have one type, the value itself waits here, and
+// else its message.  The next step then reads one word of memory for a value of one word.
 template <typename Item>
-struct HeldMessage final {};
+class HeldValue final {};
 template <typename Item>
     requires(is_channel_message(^^Item))
-struct HeldMessage<Item> final {
-    Item message{};
-    bool is_waiting = false;
+class HeldValue<Item> final {
+    static constexpr bool holds_message_ = std::is_void_v<typename Item::sole_value_type>;
+    using Held = std::conditional_t<holds_message_, Item, typename Item::sole_value_type>;
+
+    ::foundation::core::Option<Held> held_ = ::foundation::core::none;
+
+public:
+    [[gnu::always_inline]] void keep_value_of(Item const& message) noexcept {
+        if (!message.has_value()) return;
+        if constexpr (holds_message_) {
+            held_ = ::foundation::core::some(message);
+        } else {
+            held_ = ::foundation::core::some(message.template value<Held>());
+        }
+    }
+    [[nodiscard, gnu::always_inline]] bool is_waiting() const noexcept { return held_.is_some(); }
+    template <typename T>
+    [[nodiscard, gnu::always_inline]] ::foundation::core::Option<T> take() noexcept {
+        if constexpr (holds_message_) {
+            return held_.take().match(
+                [](Item const message) noexcept { return ::foundation::core::some(message.template value<T>()); },
+                []() noexcept { return ::foundation::core::Option<T>{}; });
+        } else {
+            static_assert(std::same_as<Held, T>, "a step takes a value of the type that the direction sends");
+            return held_.take();
+        }
+    }
 };
 
 }  // namespace detail
@@ -381,8 +407,8 @@ class[[= ::foundation::transfer::thread_bound{}]]
     ::foundation::core::Option<LabelWord> word_ = ::foundation::core::none;
     // The work that the other body states for the last message of this side.
     ::foundation::core::WorkSteps known_ = ::foundation::core::kNoWork;
-    // The message whose word a step took, until the next step takes its value.
-    [[no_unique_address]] detail::HeldMessage<Hears> held_{};
+    // The value whose word a step took, until the next step takes it.
+    [[no_unique_address]] detail::HeldValue<Hears> held_{};
 
     template <typename Item>
     [[nodiscard, gnu::always_inline]] bool try_send_(Item const& item) noexcept {
@@ -450,10 +476,7 @@ public:
         if constexpr (std::same_as<Hears, T>) {
             return try_hear_();
         } else {
-            if (held_.is_waiting) {
-                held_.is_waiting = false;
-                return ::foundation::core::some(held_.message.template value<T>());
-            }
+            if (held_.is_waiting()) return held_.template take<T>();
             return try_hear_().match(
                 [](Hears const message) noexcept { return ::foundation::core::some(message.template value<T>()); },
                 []() noexcept { return ::foundation::core::Option<T>{}; });
@@ -467,8 +490,7 @@ public:
         } else {
             return try_hear_().match(
                 [this](Hears const message) noexcept {
-                    held_.message = message;
-                    held_.is_waiting = message.has_value();
+                    held_.keep_value_of(message);
                     return ::foundation::core::some(message.word());
                 },
                 []() noexcept { return ::foundation::core::Option<LabelWord>{}; });
