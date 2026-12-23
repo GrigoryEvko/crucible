@@ -202,11 +202,12 @@ struct no_stop {
 // Retries a polling read until it gives a value or `stop` reports.  It runs
 // only after the first read found nothing, so it is outlined and cold.  It
 // waits through a watch::wait_scope, which refuses a wait that breaks the
-// priority order and aborts on a cycle of waits across sessions.  It tests
-// `stop` before each try.  The result holds the value, and no value when
-// `stop` reported.  With no_stop the wait has no test of `stop`, and it
-// gives the value itself.  The expect stands right after the test of the
-// same Option, so the compiler folds its check.
+// priority order and aborts on a cycle of waits across sessions.  It pauses
+// before each try, also before the first one, because the read before the
+// wait has just found nothing.  It tests `stop` before each try.  The result
+// holds the value, and no value when `stop` reported.  With no_stop the wait
+// has no test of `stop`, and it gives the value itself.  The expect stands
+// right after the test of the same Option, so the compiler folds its check.
 template <typename T, typename Transport, typename Stop, typename Resource>
 [[gnu::cold, gnu::noinline]] auto
 wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
@@ -215,6 +216,7 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
     constexpr bool can_stop = !std::is_same_v<Stop, no_stop>;
     watch::wait_scope wait{endpoint};
     for (;;) {
+        wait.poll();
         if constexpr (can_stop) {
             if (::foundation::linear::call_lent(stop)) return ::fixy::Option<T>{};
         }
@@ -226,7 +228,6 @@ wait_for_arrival(Transport& transport, Stop& stop, Resource& resource,
                 return std::move(arrived).expect("the read gave a value");
             }
         }
-        wait.poll();
     }
 }
 
@@ -259,7 +260,7 @@ wait_for_room(Transport& transport, Stop& stop, Resource& resource, T& value, wa
 
 // The same for a trying write of a linear payload, which the write gave
 // back at the first try.  Each try moves the value in again.  The first
-// retry comes before the first pause, as in each other wait, so room that
+// retry comes before the first pause, as in wait_for_room, so room that
 // came while the scope opened costs no pause.
 //
 // `back` holds the value at each try: the wait fills it before the first
