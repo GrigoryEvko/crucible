@@ -134,7 +134,10 @@ namespace detail {
 // The capacity of the next storage of a growable owner whose elements have
 // element_bytes bytes: two times capacity, at least needed and at most
 // maximum.  The first storage holds one cache line of elements, and at least
-// one.  needed is at most maximum.  Complexity: O(1).
+// one.  Where the storage has a size class (foundation/alloc/Layout.h), the capacity
+// takes each element that the slot of the class holds, so the slot has no unused
+// element.  needed is above zero and at most maximum, and the bytes of maximum elements
+// fit in size_t.  Complexity: O(1).
 [[nodiscard]] std::size_t next_capacity_(std::size_t capacity, std::size_t needed, std::size_t maximum,
                                          std::size_t element_bytes) noexcept;
 

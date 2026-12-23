@@ -56,8 +56,14 @@ std::size_t next_capacity_(std::size_t capacity, std::size_t needed, std::size_t
         next = capacity <= maximum / 2 ? capacity * 2 : maximum;
     }
     if (next < needed) next = needed;
-    if (next > maximum) next = maximum;
-    return next;
+    if (next > maximum) return maximum;
+    // The slot of the class of the storage can hold more elements than next.  The
+    // elements that fill it have the same class, so the give finds the same bin.
+    for (::foundation::alloc::SizeClass const size_class :
+         ::foundation::alloc::class_of_rounded_bytes(ByteCount{next * element_bytes})) {
+        next = ::foundation::alloc::slot_bytes(size_class).raw() / element_bytes;
+    }
+    return next < maximum ? next : maximum;
 }
 
 }  // namespace detail

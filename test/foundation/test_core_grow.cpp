@@ -424,9 +424,47 @@ void test_c_text_doors() {
     CRUCIBLE_TEST_ASSERT(kTest, ::foundation::core::foreign_c_str(CText{"ok"})[2] == '\0');
 }
 
+// True when the slot of the class of capacity elements has no room for one more
+// element, or when the storage has no class.
+[[nodiscard]] constexpr bool fills_its_slot(std::size_t capacity, std::size_t element_bytes) noexcept {
+    for (::foundation::alloc::SizeClass const size_class :
+         ::foundation::alloc::class_of_rounded_bytes(::foundation::core::ByteCount{capacity * element_bytes})) {
+        return (capacity + 1) * element_bytes > ::foundation::alloc::slot_bytes(size_class).raw();
+    }
+    return true;
+}
+
+// The next capacity holds what is needed, stays at or below the maximum, and leaves no
+// room for an element in the slot of its class.  A maximum below that room is the one
+// reason for a slot with room.
+void test_next_capacity_fills_its_slot() {
+    using ::foundation::core::detail::next_capacity_;
+    constexpr FixedArray<std::size_t, 7> element_sizes{1, 3, 8, 24, 40, 100, 4096};
+    constexpr FixedArray<std::size_t, 4> maxima{5, 100, 4099, std::size_t{1} << 30};
+    for (std::size_t const element_bytes : element_sizes) {
+        for (std::size_t const maximum : maxima) {
+            std::size_t capacity = 0;
+            while (capacity < maximum) {
+                std::size_t const wanted = capacity + 1 + capacity / 7;
+                std::size_t const needed = wanted < maximum ? wanted : maximum;
+                std::size_t const next = next_capacity_(capacity, needed, maximum, element_bytes);
+                CRUCIBLE_TEST_ASSERT(kTest, next >= needed && next > capacity && next <= maximum);
+                CRUCIBLE_TEST_ASSERT(kTest, next == maximum || fills_its_slot(next, element_bytes));
+                capacity = next;
+            }
+        }
+    }
+    // Nine elements of 100 bytes lie in the class of 1,024 bytes, which holds a tenth one.
+    // A maximum of nine keeps the slot with its room.  Four of them lie in the class of
+    // 448 bytes, which holds no fifth one.
+    CRUCIBLE_TEST_ASSERT(kTest, next_capacity_(0, 9, 1000, 100) == 10 && next_capacity_(0, 9, 9, 100) == 9);
+    CRUCIBLE_TEST_ASSERT(kTest, next_capacity_(2, 3, 1000, 100) == 4);
+}
+
 }  // namespace
 
 int crucible::test::run_properties(::fixy::TestRunnerCtx const& /*test*/, PropertyPlan const& plan) {
+    test_next_capacity_fills_its_slot();
     test_text_appends();
     test_try_append();
     test_try_append_refused_growth(kTest);
