@@ -2700,8 +2700,10 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // The body of the two copy constructors: a copy of each element of
     // source, in order, in new storage of count elements.  count is the
     // count of source, from expect_fits for a View or from HeapCount::of for
-    // an array.  The loop runs a cursor over source, so it writes count
-    // elements.  Complexity: one allocation and O(count) copies.
+    // an array.  An element whose copy is its bytes (CopyElement) goes with
+    // one copy of the run: the storage is fresh, so the two runs are apart.
+    // For each other element, the loop runs a cursor over source, so it writes
+    // count elements.  Complexity: one allocation and O(count) copies.
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::CopyTag /*tag*/, Right const& right,
                                      View<T const> source, HeapCount<T, Align> count) noexcept {
         std::size_t const elements = count.raw();
@@ -2709,10 +2711,15 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
             return;
         }
         T* const first = detail::allocate_heap_elements_<T, Align, Place>(right, count);
-        T* target = first;
-        for (T const& element : source) {
-            ::new(static_cast<void*>(target)) T(element);
-            ++target;
+        if constexpr (CopyElement<T>) {
+            // The storage holds the count of source, so the copy cannot refuse it.
+            static_cast<void>(::foundation::core::copy(View<T>{HeapArray::run_key_(), first, elements}, source));
+        } else {
+            T* target = first;
+            for (T const& element : source) {
+                ::new(static_cast<void*>(target)) T(element);
+                ++target;
+            }
         }
         this->state_ = State{first, elements};
     }
@@ -3077,6 +3084,10 @@ public:
 // first, so each allocation shows at its call, and its type is the place of the
 // array.  The count states its bound, so the layout of the storage takes no
 // test.  Complexity: one allocation and O(count) copies.
+//
+// The mints of an array have no mark that puts them into their caller, and they
+// stay so.  Each one calls the raw door for its storage and writes the elements in
+// a loop, some hundred bytes of code, so one more call costs little beside them.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
 [[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array(Marker allocation, HeapCount<T, Align> count,
