@@ -58,8 +58,9 @@
 //   mark_forward(handle, word) -> int
 //       Marks the entry (0) of an eager forward of a wrapped module, or its
 //       exit with a result (1) or with an error (2) (ForwardMark).  The mark
-//       stands in the low two bits of word, and the number of the module in the
-//       bits above them.  Gives the handle status: LIVE when the Vigil took the
+//       stands in the low two bits of word.  The next bit says that nobody
+//       reads the ops after an exit (OpsAfterExit), and the number of the module
+//       stands above it.  Gives the handle status: LIVE when the Vigil took the
 //       mark, and WRONG_THREAD on another thread than the one of the Vigil.
 //   drop(handle) -> None
 //       Drops the plan of handle and its watch.
@@ -207,13 +208,16 @@ private:
 };
 
 // The handle status of the mark of a word of Python: the mark in its low two
-// bits (ForwardMark), and the number of the module above them.  REFUSED for a
-// word of no mark.
+// bits (ForwardMark), the reader of the ops after an exit in the next bit
+// (OpsAfterExit), and the number of the module above them.  REFUSED for a word
+// of no mark.
 [[nodiscard]] static uint32_t mark_by_word(CrucibleHandle handle, uint64_t word) noexcept {
     return ::fixy::enum_from<replay::ForwardMark>(static_cast<uint8_t>(word & 3))
         .match(
             [handle, word](replay::ForwardMark mark) noexcept {
-                return replay::mark_forward(handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 2));
+                return replay::mark_forward(handle, mark, ::fixy::saturating_narrow<uint8_t>(word >> 3),
+                                            (word & 4) == 0 ? replay::OpsAfterExit::read
+                                                            : replay::OpsAfterExit::unread);
             },
             [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
 }

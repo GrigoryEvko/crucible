@@ -120,12 +120,35 @@ enum class ForwardMark : uint8_t {
     raised,
 };
 
+// Who reads the ops of the program between the exit of a forward and the next
+// entry.
+enum class OpsAfterExit : uint8_t {
+    // The user attached a model to the session, and asked for the record of the
+    // whole program with it.
+    read,
+    // The user asked for replays alone.
+    unread,
+};
+
 // Marks the entry or the exit of a forward of the wrapped module with the
 // number model (Vigil::mark_forward_entry and mark_forward_exit), and gives the
 // handle status.  An entry also gives the Vigil the eager word of the thread,
 // because a region that the last exit paused goes on at it.  The caller gives
 // no exit to a forward whose iteration goes on after it.
-CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model) noexcept;
+//
+// An entry opens the gate of the record of the thread: each op reaches the
+// Vigil.  An exit closes it when nobody reads the ops after it: after is
+// unread, and no region can hold them (Vigil::can_hold_ops).  The ops then run
+// as in a program with no session.  A handle that the table refuses, such as one
+// on another thread, leaves the gate as it is.
+//
+// A closed gate hides the writes of the program to its weights, and no replay
+// needs to see them.  The kernels of a replay get the parameter and the buffer
+// themselves (ReplayKernels::bound), so they read the bytes of that moment.  A
+// weight with another storage or another layout fails the compare of
+// run_replay, and the outcome is BINDING.  Another tensor in the place of a
+// weight is a write to a watched dict of the module, and the outcome is STALE.
+CRUCIBLE_API uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after) noexcept;
 
 // The name of the op of a schema hash, such as the refused_op of a prepare,
 // which lives as long as the process, or none for a hash that no schema table

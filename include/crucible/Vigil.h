@@ -587,6 +587,14 @@ public:
     // the iteration starts at another op.
     void mark_iteration_entry(VigilFgCtx const& fg) noexcept;
 
+    // False when no region can hold an op that the front end gives now: the
+    // program is between the exit of a forward and the next entry, and no step
+    // of an optimizer marked an iteration.  The detect stage passes such an op
+    // over (IterationDetector::is_between_forwards), so a front end can give
+    // none.  After the first mark of a step, a region is a whole iteration, and
+    // each op can be a part of one.
+    [[nodiscard]] bool can_hold_ops() const noexcept { return !is_between_forwards_ || has_iteration_marks_; }
+
     // The marks of the op that the front end gives next, which the front end
     // folds into its guard word, or EntryMarks::none for each op after the
     // first one.  The front end takes them one time for each op, before it

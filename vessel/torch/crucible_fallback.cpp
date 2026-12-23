@@ -3165,13 +3165,21 @@ static void fill_place_of(TensorPlace& place, SupportedTensor const& tensor) noe
 // These modes run in Python above the dispatcher and change no key.
 // default_dtype is the element type that a new tensor and a Python number
 // take.
+//
+// is_recording is true while the gate of the record is open (RecordGate), and
+// included never holds its key.  A replay excludes that key, so the gate changes
+// no kernel of it, and has_same_kernels does not read it.
 struct DispatchState {
     uint64_t included = 0;
     uint64_t excluded = 0;
     int64_t function_modes = 0;
     int64_t default_dtype = -1;
+    bool is_recording = false;
 
-    [[nodiscard]] bool operator==(DispatchState const&) const noexcept = default;
+    [[nodiscard]] bool has_same_kernels(DispatchState const& other) const noexcept {
+        return included == other.included && excluded == other.excluded && function_modes == other.function_modes
+            && default_dtype == other.default_dtype;
+    }
 };
 
 // The dispatch state of the calling thread.  O(1): three reads of the thread
@@ -3183,10 +3191,25 @@ struct DispatchState {
 // dynamic loader.  A replay reads the state one time.
 [[nodiscard]] static DispatchState read_dispatch_state() {
     const c10::impl::LocalDispatchKeySet keys = c10::impl::tls_local_dispatch_key_set();
-    return DispatchState{.included = keys.included_.raw_repr(),
+    return DispatchState{.included = keys.included_.remove(c10::DispatchKey::Crucible).raw_repr(),
                          .excluded = keys.excluded_.raw_repr(),
                          .function_modes = at::impl::PythonTorchFunctionTLS::stack_len(),
-                         .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype())};
+                         .default_dtype = static_cast<int8_t>(c10::get_default_dtype_as_scalartype()),
+                         .is_recording = keys.included_.has(c10::DispatchKey::Crucible)};
+}
+
+// Whether the ops of the calling thread reach the recording kernels.
+enum class RecordGate : uint8_t {
+    closed,
+    open,
+};
+
+// Opens or closes the gate of the record of the calling thread: the key of
+// Crucible in its included key set.  With a closed gate an op takes the path of
+// a program with no session.  The TLS mode stays as it is, so a body of
+// unrecorded() records nothing with either gate.  O(1).
+static void set_record_gate(RecordGate gate) {
+    c10::impl::tls_set_dispatch_key_included(c10::DispatchKey::Crucible, gate == RecordGate::open);
 }
 
 // True when a replay can stand for the ops of the state: no function mode,
@@ -3194,9 +3217,8 @@ struct DispatchState {
 // no excluded key past the ones of each thread and the autograd keys, which
 // inference mode excludes.
 [[nodiscard]] static bool is_plain_state(DispatchState const& state) noexcept {
-    const c10::DispatchKeySet usual = c10::default_included_set.add(c10::DispatchKey::Crucible);
     const c10::DispatchKeySet excluded = c10::DispatchKeySet::from_raw_repr(state.excluded);
-    return state.function_modes == 0 && (state.included & ~usual.raw_repr()) == 0
+    return state.function_modes == 0 && (state.included & ~c10::default_included_set.raw_repr()) == 0
         && (excluded - c10::autograd_dispatch_keyset) == c10::default_excluded_set;
 }
 
@@ -3765,10 +3787,17 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // other input bytes than those of the prepare (run_on_inputs), and the caller
 // sends the call to a follow.  Linear in the sources, the ops and the arguments
 // of each, and quadratic in the arguments of the call.
+//
+// The end of inference_mode puts back the key set of its start.  So a loop that
+// enters it for each batch opens the gate of the record again and again.  When
+// the gate was closed at the prepare and no region can hold an op, the replay
+// closes it, as the exit of an eager forward does (mark_forward).
 [[nodiscard]] static uint32_t run_plan(ReplayPlan& plan, std::span<at::Tensor const> args, ReplayUse use,
-                                       at::Tensor& result) {
+                                       crucible::Vigil const& vigil, at::Tensor& result) {
     if (args.size() != plan.n_args || has_equal_arguments(args)) return CRUCIBLE_REPLAY_BINDING;
-    if (read_dispatch_state() != plan.state) return CRUCIBLE_REPLAY_DISPATCH_STATE;
+    const DispatchState state = read_dispatch_state();
+    if (!state.has_same_kernels(plan.state)) return CRUCIBLE_REPLAY_DISPATCH_STATE;
+    if (state.is_recording && !plan.state.is_recording && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
     const ::fixy::View<SlotSource const> sources =
         plan.sources.sources.view().window(0, plan.sources.count).expect("the sources of the plan");
     const CallTensors call{.bound = plan.kernels.bound, .args = args};
@@ -3814,10 +3843,10 @@ static void drop_plan(CrucibleHandle handle) noexcept {
 // slot with no plan.  After an error of PyTorch, the next call is STALE
 // (with_taken_value).
 [[nodiscard]] static uint32_t replay_entry(PlanKey key, std::span<at::Tensor const> args, ReplayUse use,
-                                           at::Tensor& result) {
+                                           crucible::Vigil const& vigil, at::Tensor& result) {
     return with_taken_value(replay_plans, plan_index_of(key.handle), uint32_t{CRUCIBLE_REPLAY_STALE},
-                            [key, args, use, &result](ReplayPlan& plan) {
-                                return plan.key == key ? run_plan(plan, args, use, result)
+                            [key, args, use, &vigil, &result](ReplayPlan& plan) {
+                                return plan.key == key ? run_plan(plan, args, use, vigil, result)
                                                        : uint32_t{CRUCIBLE_REPLAY_STALE};
                             });
 }
@@ -3905,10 +3934,10 @@ ReplayStatus prepare_replay(CrucibleHandle handle, std::span<at::Tensor const> b
 ReplayStatus run_replay(CrucibleHandle handle, std::span<at::Tensor const> args, ReplayUse use,
                         at::Tensor& result) noexcept {
     return enter_replay(handle, published_hash_of,
-                        [handle, args, use, &result](crucible::Vigil& /*vigil*/, crucible::VigilFgCtx const& /*fg*/,
+                        [handle, args, use, &result](crucible::Vigil& vigil, crucible::VigilFgCtx const& /*fg*/,
                                                      uint64_t content_hash) -> uint32_t {
                             return replay_entry(PlanKey{.handle = handle, .content_hash = content_hash}, args, use,
-                                                result);
+                                                vigil, result);
                         });
 }
 
@@ -3945,17 +3974,19 @@ uint32_t set_output_watch(CrucibleHandle handle, OutputWatch watch) noexcept {
     });
 }
 
-uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model) noexcept {
-    return call_on_vigil(handle, [mark, model](crucible::Vigil& vigil) noexcept {
-        return run_foreign_call([mark, model, &vigil]() -> uint32_t {
+uint32_t mark_forward(CrucibleHandle handle, ForwardMark mark, uint8_t model, OpsAfterExit after) noexcept {
+    return call_on_vigil(handle, [mark, model, after](crucible::Vigil& vigil) noexcept {
+        return run_foreign_call([mark, model, after, &vigil]() -> uint32_t {
             const crucible::VigilFgCtx fg = vigil.mint_producer_context();
             if (mark == ForwardMark::entry) {
+                set_record_gate(RecordGate::open);
                 vigil.mark_forward_entry(fg);
                 observe_eager_numerics(vigil, fg);
             } else {
                 vigil.mark_forward_exit(fg, crucible::IterationDetector::ModelNumber{model},
                                         mark == ForwardMark::raised ? crucible::ForwardExit::raised
                                                                     : crucible::ForwardExit::returned);
+                if (after == OpsAfterExit::unread && !vigil.can_hold_ops()) set_record_gate(RecordGate::closed);
             }
             return CRUCIBLE_HANDLE_LIVE;
         });
@@ -4013,12 +4044,15 @@ struct ThreadModes {
 
 // The mark of the end of the step of an optimizer on the Vigil of the handle,
 // and a CRUCIBLE_HANDLE_* status.  The calling thread holds the Vigil, so it is
-// the producer thread of the Vigil.
+// the producer thread of the Vigil.  The gate of the record opens with it, and
+// it stays open, because a region is a whole iteration from here on
+// (Vigil::can_hold_ops).
 [[nodiscard]] static uint32_t mark_iteration(CrucibleHandle handle) noexcept {
     return vigil_handles.mint_held_vigil(VigilHandle{handle})
         .match(
             [](HeldVigil held) noexcept -> uint32_t {
                 crucible::Vigil& vigil = *vigil_handles.vigil_of(held);
+                replay::set_record_gate(replay::RecordGate::open);
                 vigil.mark_iteration_entry(vigil.mint_producer_context());
                 return CRUCIBLE_HANDLE_LIVE;
             },

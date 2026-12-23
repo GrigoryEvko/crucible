@@ -46,6 +46,7 @@ import copyreg
 import ctypes
 import enum
 import dataclasses
+import functools
 import importlib.util
 import logging
 import os
@@ -639,6 +640,10 @@ class ForwardMark(enum.IntEnum):
     RETURNED = 1
     # The exit of a forward that raised an error.
     RAISED = 2
+
+
+# The bit in the word of an exit that says that nobody reads the ops after it (OpsAfterExit of replay_api.h).
+OPS_AFTER_EXIT_UNREAD = 4
 
 
 # Each outcome at the index of its value, for the read of an outcome on each
@@ -3172,6 +3177,14 @@ class CrucibleNative:
             self._device = torch.device(device)
             model.to(self._device)
 
+        # The user asks for the record of the whole program from here on, so
+        # the gate opens that an exit of a forward can have closed
+        # (enable_region_replay).  A plan notes the gate of its prepare, and
+        # each of its replays puts the gate there, so each plan ends too.
+        torch._C._dispatch_tls_set_dispatch_key_included(self._dispatch_key, True)
+        for entry in self._session_forwards:
+            if entry.planned is not None:
+                entry.planned[0] = None
         self._disable_model_compile(model)
         self.track_modules(model)
         self._warn_if_optimizer_phase_is_invisible(optimizer)
@@ -3226,7 +3239,10 @@ class CrucibleNative:
         raises no error, the module runs eagerly for the rest of the session,
         and one warning in the log names the op or the read, and the line of
         the program that ran it.  replay_refusal holds that text for a program
-        that asks, and None while the module can replay.  The wrap refuses:
+        that asks, and None while the module can replay.  The session records
+        no later call of a refused model under no_grad, so such a call costs
+        about what it costs with no session: 2 us more in a test with a
+        small model.  The wrap refuses:
 
         - a branch or a Python number from a tensor value, which needs a read
           of the value on the host.  The prepare finds a read that runs an op,
@@ -3267,9 +3283,14 @@ class CrucibleNative:
 
         Call it before the forward first runs in the session.  Each eager
         forward of model marks its entry and its exit on the Vigil
-        (ForwardMark), so a region is one forward.  The ops that the program
-        runs between two forwards, such as a loss or an argmax, are recorded
-        in their order and are part of no region.
+        (ForwardMark), so a region is one forward.  No region can hold the ops
+        that the program runs between two forwards, such as a loss or an
+        argmax.  So the session does not record them, and they run as in a
+        program with no session.  Two things keep their record: a model that
+        the program attached, and the first step of an optimizer in the
+        session, because a region is then a whole iteration.  A model that no
+        call of this function wrapped can start to train after such a forward.
+        The session then records it from the end of its first step on.
 
         A replay runs no Python and calls each kernel at the CPU key.  So a
         call runs eagerly when Python or PyTorch would run other code around
@@ -3361,8 +3382,11 @@ class CrucibleNative:
         self._model_count += 1
         # The words of the marks of a forward (mark_forward of the module), as
         # plain numbers, so a call makes no enumerator.
-        entry_word, returned_word, raised_word = (model_number << 2 | int(mark) for mark in ForwardMark)
+        entry_word, returned_word, raised_word = (model_number << 3 | int(mark) for mark in ForwardMark)
         live = int(HandleStatus.LIVE)
+        # True while the ops of this thread reach the session (the gate of the
+        # record, mark_forward of replay_api.h).
+        is_recording = functools.partial(torch._C._dispatch_tls_is_dispatch_key_included, self._dispatch_key)
         is_inside = self._inside_forward
         # The pins of the plan, or None with no plan.  The tests read them as
         # the oracle of the watch (ReplayPins.refusal).
@@ -3408,6 +3432,10 @@ class CrucibleNative:
             A forward with grad mode on gets no exit, because its iteration
             goes on through the backward.  A forward on another thread than the
             one of the session gets no mark.
+
+            The entry opens the gate of the record, and the exit closes it when
+            nobody reads the ops after it.  A session that attached a model
+            keeps the record of the whole program.
             """
             has_exit = not torch.is_grad_enabled()
             if self._handle == 0 or mark_forward(self._handle, entry_word) != live:
@@ -3421,7 +3449,17 @@ class CrucibleNative:
             finally:
                 is_inside[0] = False
                 if has_exit and self._handle != 0:
-                    mark_forward(self._handle, exit_word)
+                    mark_forward(self._handle, exit_word | OPS_AFTER_EXIT_UNREAD if self._model is None else exit_word)
+
+        def run_refused(*args: Any, **kwargs: Any) -> Any:
+            """Run a call of a refused model under no_grad: the forward alone while the thread records nothing.
+
+            The exit of the call that the session refused closed the gate of the
+            record, so the later calls cost what they cost with no session.
+            With an open gate the ops can belong to the iteration of a training
+            loop, such as those of a teacher, and the call gets its marks.
+            """
+            return run_eagerly(*args, **kwargs) if is_recording() else original(*args, **kwargs)
 
         def run_elsewhere(*args: Any) -> Any:
             """Run a call of another thread than the one of the session: the forward alone, and note the reason.
@@ -3456,10 +3494,13 @@ class CrucibleNative:
                 place = place_of(code, code.co_firstlineno)
             is_refused[0] = True
             self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
+            end_of_record = "" if self._model is not None else (
+                " The session records them no more outside a training loop, so it finds no new region of the model when "
+                "the forward changes.")
             log.warning(
-                "the calls of %s run eagerly for the rest of the session: %s. A replay needs a forward that is a pure "
+                "the calls of %s run eagerly for the rest of the session: %s.%s A replay needs a forward that is a pure "
                 "function of its parameters, its buffers, its tensor arguments and the state that the session watches "
-                "(enable_region_replay)", type(model).__name__, self.replay_refusal)
+                "(enable_region_replay)", type(model).__name__, self.replay_refusal, end_of_record)
 
         def verify(*args: Any) -> Any:
             """Run the forward eagerly, and prepare a plan when the forward is one iteration of the region.
@@ -3492,7 +3533,7 @@ class CrucibleNative:
                 return run_elsewhere(*args)
             planned[0] = None
             if is_refused[0]:
-                return run_eagerly(*args)
+                return run_refused(*args)
             if since_prepare[0] > follow.first + 1:
                 reasons.note_answered()
                 pace.note_answered()
@@ -3719,10 +3760,14 @@ class CrucibleNative:
             if is_inside[0]:
                 return original(*args, **kwargs)
             if kwargs or torch.is_grad_enabled() or self._handle == 0:
+                if is_refused[0] and not torch.is_grad_enabled():
+                    return run_refused(*args, **kwargs)
                 if self._handle != 0 and not is_refused[0]:
                     reasons.note("keyword argument" if kwargs else "grad mode", is_verify=False)
                 return run_eagerly(*args, **kwargs)
             if planned[0] is None:
+                if is_refused[0]:
+                    return run_refused(*args)
                 return verify(*args) if is_plain_call(*args) else run_unplain(*args)
             calls = since_prepare[0]
             if follow.is_follow(calls):
