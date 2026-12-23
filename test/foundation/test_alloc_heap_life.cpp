@@ -97,13 +97,12 @@ namespace {
 
 // A foreign thread claims its heap through a free and an allocation, and
 // reads who ends its heap into foreign_run.
-void* claim_on_foreign_thread(void* /*argument*/) {
+void claim_on_foreign_thread() noexcept {
     alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
     release_raw(heap, kClass, allocate_raw(heap, kClass));
     foreign_run.has_heap = !alloc::is_sentinel(alloc::current_heap());
     foreign_run.is_hooked = alloc::tls_heap_end_ == alloc::ThreadHeapEnd::exit_hook;
     foreign_run.live_heaps = alloc::alloc_root_.live_heaps();
-    return nullptr;
 }
 
 // The facts of the end of a thread_local object that is older than the claim of
@@ -135,27 +134,34 @@ struct OlderThanTheClaim {
 
 // A foreign thread starts the object, and then claims its heap with the take of
 // the block that the object keeps.
-void* keep_a_block_past_the_detach(void* /*argument*/) {
+void keep_a_block_past_the_detach() noexcept {
     thread_local OlderThanTheClaim older{};
     older.block = allocate_raw(alloc::current_heap(), kClass);
-    return nullptr;
 }
 
 // A foreign thread takes the duty of its heap, opens a lend of a scope of
 // the heap, and ends the duty in the lend.
-void* end_the_duty_in_a_scope(void* /*argument*/) {
+void end_the_duty_in_a_scope() noexcept {
     alloc::ThreadHeapDuty duty = alloc::begin_thread_heap();
     alloc::HeapState& heap = alloc::thread_heap(grant_alloc());
     auto const lend = heap.lend_to_scope();
     static_cast<alloc::ThreadHeapDuty&&>(duty).end();
+}
+
+// The entry of a thread of the C library, which runs Body.  The C library fixes
+// its signature, so each body of the test goes through this one entry.
+template <auto Body>
+void* enter_foreign_thread(void* /*argument*/) noexcept {
+    Body();
     return nullptr;
 }
 
-// Runs the function on a thread of the C library with no argument, and
-// joins it.  The test ends when the C library starts no thread.
-void run_on_foreign_thread(void* (*body)(void*)) noexcept {
+// Runs Body on a thread of the C library, and joins it.  The test ends when the C
+// library starts no thread.
+template <auto Body>
+void run_on_foreign_thread() noexcept {
     ::pthread_t thread{};
-    if (::pthread_create(&thread, nullptr, body, nullptr) != 0) {
+    if (::pthread_create(&thread, nullptr, &enter_foreign_thread<Body>, nullptr) != 0) {
         core::fatal("the C library starts no thread for the test");
     }
     static_cast<void>(::pthread_join(thread, nullptr));
@@ -450,7 +456,7 @@ void live_thread_takes_the_chunks_of_an_ended_one(TestRunnerCtx const& test) {
 
 void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
     std::uint32_t const live_before = alloc::alloc_root_.live_heaps();
-    run_on_foreign_thread(&claim_on_foreign_thread);
+    run_on_foreign_thread<&claim_on_foreign_thread>();
     CRUCIBLE_TEST_ASSERT(test,
                          foreign_run.has_heap && foreign_run.is_hooked && foreign_run.live_heaps == live_before + 1);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == live_before);
@@ -467,7 +473,7 @@ void foreign_thread_ends_its_heap_at_its_end(TestRunnerCtx const& test) {
 // heap one more time, and the hook of that claim detaches the heap.
 void object_older_than_the_claim_ends_after_the_detach(TestRunnerCtx const& test) {
     std::uint32_t const live_before = alloc::alloc_root_.live_heaps();
-    run_on_foreign_thread(&keep_a_block_past_the_detach);
+    run_on_foreign_thread<&keep_a_block_past_the_detach>();
     CRUCIBLE_TEST_ASSERT(test, late_end.had_sentinel && late_end.has_heap && late_end.is_hooked);
     CRUCIBLE_TEST_ASSERT(test, alloc::alloc_root_.live_heaps() == live_before);
     pass(test, "  object_older_than_the_claim_ends_after_the_detach: PASSED\n");
@@ -486,7 +492,7 @@ void scope_lends_its_heap(TestRunnerCtx const& test) {
 
 void detach_in_an_open_scope_dies(TestRunnerCtx const& test) {
     expect_dies(
-        test, [] noexcept { run_on_foreign_thread(&end_the_duty_in_a_scope); },
+        test, [] noexcept { run_on_foreign_thread<&end_the_duty_in_a_scope>(); },
         "while a HeapScope of the heap was open");
     pass(test, "  detach_in_an_open_scope_dies: PASSED\n");
 }
