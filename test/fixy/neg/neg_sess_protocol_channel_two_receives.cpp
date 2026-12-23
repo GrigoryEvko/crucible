@@ -9,6 +9,7 @@
 #include <fixy/session/ProtocolChannel.h>
 
 #include <foundation/Linear.h>
+#include <foundation/core/Fatal.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
 
@@ -39,6 +40,18 @@ using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 // One question and one answer.
 using Proto = s::Send<int, s::Recv<int, s::End>>;
 
+// The body states its result, so the gate of the mint does not compile it.
+struct HearTwoTimes final {
+    template <class Position, class Pole, class Loop, class Policy, class Set, class View, class Ctx>
+    [[nodiscard]] s::SessionHandle<s::End, Pole, Loop, Policy, Set>
+    operator()(s::SessionHandle<Position, Pole, Loop, Policy, Set> head, View const& /*view*/,
+               Ctx const& own) noexcept {
+        auto [question, answers] = std::move(head).recv(own);
+        static_cast<void>(std::move(answers).recv(own));
+        ::foundation::core::fatal("a second question has no step in the protocol");
+    }
+};
+
 }  // namespace
 
 int main() {
@@ -50,10 +63,7 @@ int main() {
             static_cast<void>(answer);
             return std::move(at_end);
         },
-        [](auto head, auto const& /*view*/, auto const& own) noexcept {
-            auto [question, answers] = std::move(head).recv(own);
-            return std::move(answers).recv(own);
-        });
+        HearTwoTimes{});
     ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }

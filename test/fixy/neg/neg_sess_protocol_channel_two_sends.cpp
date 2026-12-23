@@ -38,20 +38,27 @@ using ForkCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 // One question and one answer.
 using Proto = s::Send<int, s::Recv<int, s::End>>;
 
+// The body states its result, so the gate of the mint does not compile it.
+struct AskTwoTimes final {
+    template <class Position, class Pole, class Loop, class Policy, class Set, class View, class Ctx>
+    [[nodiscard]] s::SessionHandle<s::End, Pole, Loop, Policy, Set>
+    operator()(s::SessionHandle<Position, Pole, Loop, Policy, Set> head, View const& /*view*/,
+               Ctx const& own) noexcept {
+        auto waits = std::move(head).send(own, 1);
+        return std::move(waits).send(own, 2);
+    }
+};
+
 }  // namespace
 
 int main() {
     ForkCtx const ctx{eff::testing::bg()};
-    auto back = s::mint_forked_channel<Proto, Asker, Answerer>(
-        ctx, perm::mint_permission_root<Both>(),
-        [](auto head, auto const& /*view*/, auto const& own) noexcept {
-            auto waits = std::move(head).send(own, 1);
-            return std::move(waits).send(own, 2);
-        },
-        [](auto head, auto const& /*view*/, auto const& own) noexcept {
-            auto [question, answers] = std::move(head).recv(own);
-            return std::move(answers).send(own, question + 1);
-        });
+    auto answer = [](auto head, auto const& /*view*/, auto const& own) noexcept {
+        auto [question, answers] = std::move(head).recv(own);
+        return std::move(answers).send(own, question + 1);
+    };
+    auto back = s::mint_forked_channel<Proto, Asker, Answerer>(ctx, perm::mint_permission_root<Both>(), AskTwoTimes{},
+                                                               std::move(answer));
     ::foundation::linear::drop(std::move(back).expect("the fork starts a thread for each side"));
     return 0;
 }
