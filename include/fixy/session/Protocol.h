@@ -62,7 +62,6 @@
 #include <cstdint>
 #include <meta>
 #include <tuple>
-#include <vector>
 #include <type_traits>
 #include <utility>
 

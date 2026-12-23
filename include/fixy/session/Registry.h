@@ -220,9 +220,8 @@
 #include <cstdint>
 #include <meta>
 #include <new>
-#include <span>
 #include <type_traits>
-#include <vector>  // also std::allocator, which <memory> declares too, and <memory> is a heavy header
+#include <vector>  // std::allocator, which <memory> declares too, and <memory> is a heavy header
 
 namespace fixy::session::transition {
 
@@ -331,9 +330,11 @@ struct static_run {
     [[nodiscard]] constexpr const T* end() const noexcept { return data + length; }
 };
 
+// The elements of a run of an evaluation, in static storage.  Complexity:
+// linear in the count.
 template <class T>
-[[nodiscard]] consteval static_run<T> to_static_run(std::span<const T> values) {
-    const std::span<const T> stored = std::define_static_array(values);
+[[nodiscard]] consteval static_run<T> to_static_run(static_run<T> values) {
+    const auto stored = std::define_static_array(values);
     return static_run<T>{stored.data(), stored.size()};
 }
 
@@ -538,7 +539,7 @@ consteval void push(stack<T>& pile, const T& value) {
 // The live elements of a stack, in static storage.
 template <class T>
 [[nodiscard]] consteval static_run<T> to_static_run(const stack<T>& pile) {
-    return to_static_run(std::span<const T>{pile.items, pile.top});
+    return to_static_run(static_run<T>{pile.items, pile.top});
 }
 
 // ── The registry ──────────────────────────────────────────────────────

@@ -99,6 +99,7 @@
 #include <fixy/session/Fold.h>
 #include <fixy/session/Registry.h>
 #include <foundation/contracts/Armed.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/TypeList.h>
 
 #include <cstddef>
@@ -106,7 +107,6 @@
 #include <initializer_list>
 #include <meta>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session::global {
 
@@ -192,8 +192,9 @@ consteval void global_node_members(std::meta::info type, ::fixy::session::transi
     result.is_node = is_global_node(type);
     if (!result.is_node || type == ^^End || type == ^^Var) return;
     const std::meta::info shape = tr::shape_of(type);
-    const std::vector<std::meta::info> arguments = std::meta::template_arguments_of(type);
-    const std::meta::info* const argument = arguments.data();
+    const ::foundation::reflect::ConstevalList<std::meta::info> arguments =
+        ::foundation::reflect::read_template_arguments(type);
+    const std::meta::info* const argument = arguments.begin();
     const std::size_t argument_count = arguments.size();
     if (shape == ^^Rec) {
         tr::push(result.claims, member_claim{"body", argument[0]});

@@ -90,6 +90,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
 #include <foundation/permissions/SharedPermission.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Refusal.h>
 #include <fixy/session/Classification.h>
@@ -646,17 +647,15 @@ namespace detail {
 // `kept` already names.  One region in two states at once is two claims
 // on it, which a set must not hold.
 [[nodiscard]] consteval bool regions_disjoint(std::meta::info kept, std::meta::info gains) {
-    const std::vector<std::meta::info> gained_elements = std::meta::template_arguments_of(std::meta::dealias(gains));
-    const std::size_t gained_count = gained_elements.size();
-    if (gained_count == 0) return true;
-    const std::vector<std::meta::info> held_elements = std::meta::template_arguments_of(std::meta::dealias(kept));
-    const std::size_t held_count = held_elements.size();
-    const std::meta::info* const gained = gained_elements.data();
-    const std::meta::info* const held = held_elements.data();
-    for (std::size_t gained_place = 0; gained_place < gained_count; ++gained_place) {
-        const std::meta::info gained_region = region_of(gained[gained_place]);
-        for (std::size_t held_place = 0; held_place < held_count; ++held_place) {
-            if (gained_region == region_of(held[held_place])) return false;
+    const ::foundation::reflect::ConstevalList<std::meta::info> gained_elements =
+        ::foundation::reflect::read_template_arguments(std::meta::dealias(gains));
+    if (gained_elements.is_empty()) return true;
+    const ::foundation::reflect::ConstevalList<std::meta::info> held_elements =
+        ::foundation::reflect::read_template_arguments(std::meta::dealias(kept));
+    for (const std::meta::info gained : gained_elements) {
+        const std::meta::info gained_region = region_of(gained);
+        for (const std::meta::info held : held_elements) {
+            if (gained_region == region_of(held)) return false;
         }
     }
     return true;
@@ -774,11 +773,8 @@ private:
         tr::stack<DeliveryItem> items{};
         // The region of each element is its tag, so the delivered set is a
         // set of regions.
-        const std::vector<std::meta::info> elements = std::meta::template_arguments_of(facts.receiver_gains);
-        const std::meta::info* const element = elements.data();
-        const std::size_t element_count = elements.size();
-        for (std::size_t place = 0; place < element_count; ++place)
-            add_item(items, DeliveryItem{region_of(element[place]), DeliveryItemKind::region});
+        for (const std::meta::info element : ::foundation::reflect::read_template_arguments(facts.receiver_gains))
+            add_item(items, DeliveryItem{region_of(element), DeliveryItemKind::region});
         // A received endpoint holds the tokens of its set in its slots, so
         // the receiver holds those regions too.
         for (const std::meta::info handed : tr::template_arguments_run(facts.hand_off_tags))
@@ -888,11 +884,8 @@ struct delivery_gate {
 // True when the set holds an open loan: a LentOut or a BorrowedIn.
 // Complexity: linear in the size of the set.
 [[nodiscard]] consteval bool holds_open_loan(std::meta::info set) {
-    const std::vector<std::meta::info> elements = std::meta::template_arguments_of(std::meta::dealias(set));
-    const std::meta::info* const element = elements.data();
-    const std::size_t element_count = elements.size();
-    for (std::size_t place = 0; place < element_count; ++place) {
-        const std::meta::info bare = std::meta::dealias(element[place]);
+    for (const std::meta::info element : ::foundation::reflect::read_template_arguments(std::meta::dealias(set))) {
+        const std::meta::info bare = std::meta::dealias(element);
         if (payload_family_is(bare, ^^LentOut) || payload_family_is(bare, ^^BorrowedIn)) return true;
     }
     return false;

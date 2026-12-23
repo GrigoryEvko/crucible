@@ -122,14 +122,13 @@
 #include <fixy/session/Registry.h>
 
 #include <foundation/contracts/Armed.h>
+#include <foundation/reflect/ConstevalList.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <span>
 #include <tuple>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session {
 
@@ -547,7 +546,8 @@ namespace detail::crash {
         || std::meta::template_of(asked) != ^^CrashCoverage) {
         return false;
     }
-    const std::vector<std::meta::info> parts = std::meta::template_arguments_of(asked);
+    const ::foundation::reflect::ConstevalList<std::meta::info> parts =
+        ::foundation::reflect::read_template_arguments(asked);
     return is_reliable_set_type(parts[2]) && verdict_of(parts[0], parts[1], parts[2]).is_covered;
 }
 

@@ -87,15 +87,14 @@
 #include <foundation/Platform.h>
 #include <foundation/core/Record.h>
 #include <foundation/permissions/PermSet.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <meta>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 // The row-hash identity of a checkpoint handle, declared and never
 // defined.  foundation/diag/RowHash.h folds it with the inner handle, so a
@@ -855,8 +854,9 @@ consteval bool detail::checkpoint::pair_is_compliant(info question) {
         || std::meta::template_of(asked) != ^^CheckpointPair) {
         return false;
     }
-    const std::vector<info> sides = std::meta::template_arguments_of(asked);
-    return cached_verdict_of(sides[0], sides[1], checkpoint_work_bound) == CheckpointVerdict::Compliant;
+    return cached_verdict_of(::foundation::reflect::template_argument_at(asked, 0),
+                             ::foundation::reflect::template_argument_at(asked, 1), checkpoint_work_bound)
+        == CheckpointVerdict::Compliant;
 }
 
 template <typename Q>

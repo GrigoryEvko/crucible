@@ -15,6 +15,7 @@
 #include <fixy/session/Wire.h>
 #include <foundation/core/Arithmetic.h>
 #include <foundation/core/Text.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/Refusal.h>
 
 #include <cstddef>
@@ -36,12 +37,19 @@ namespace fixy::session::transition {
 
 namespace detail {
 
-[[nodiscard]] consteval bool ask(std::meta::info predicate, const std::vector<std::meta::info>& arguments) {
+// The answer of a predicate on one type, and on a pair of types.  A null
+// predicate, and one that does not take the types, answers false.  A concept
+// takes each type argument, so its substitution needs no test before it.
+[[nodiscard]] consteval bool ask(std::meta::info predicate, std::meta::info type) {
     if (predicate == std::meta::info{}) return false;
-    // A concept takes each type argument, so its substitution needs no test
-    // before it.
-    if (!std::meta::is_concept(predicate) && !std::meta::can_substitute(predicate, arguments)) return false;
-    return std::meta::extract<bool>(std::meta::substitute(predicate, arguments));
+    if (!std::meta::is_concept(predicate) && !std::meta::can_substitute(predicate, {type})) return false;
+    return std::meta::extract<bool>(std::meta::substitute(predicate, {type}));
+}
+
+[[nodiscard]] consteval bool ask(std::meta::info predicate, std::meta::info sub, std::meta::info super) {
+    if (predicate == std::meta::info{}) return false;
+    if (!std::meta::is_concept(predicate) && !std::meta::can_substitute(predicate, {sub, super})) return false;
+    return std::meta::extract<bool>(std::meta::substitute(predicate, {sub, super}));
 }
 
 inline constexpr std::size_t subsort_depth_bound = 64;
@@ -75,10 +83,14 @@ consteval void require_closed_axiom(const subsort_axiom& axiom) {
     if (std::meta::template_of(sub) != axiom.congruence || std::meta::template_of(super) != axiom.congruence) {
         return false;
     }
-    const std::vector<std::meta::info> low = std::meta::template_arguments_of(sub);
-    const std::vector<std::meta::info> high = std::meta::template_arguments_of(super);
-    if (low.size() != high.size()) return false;
-    for (std::size_t position = 0; position < low.size(); ++position) {
+    const ::foundation::reflect::ConstevalList<std::meta::info> low_arguments =
+        ::foundation::reflect::read_template_arguments(sub);
+    const ::foundation::reflect::ConstevalList<std::meta::info> high_arguments =
+        ::foundation::reflect::read_template_arguments(super);
+    if (low_arguments.size() != high_arguments.size()) return false;
+    const std::meta::info* const low = low_arguments.begin();
+    const std::meta::info* const high = high_arguments.begin();
+    for (std::size_t position = 0; position < low_arguments.size(); ++position) {
         const bool both_types = std::meta::is_type(low[position]) && std::meta::is_type(high[position]);
         const std::meta::info left = both_types ? std::meta::dealias(low[position]) : low[position];
         const std::meta::info right = both_types ? std::meta::dealias(high[position]) : high[position];
@@ -96,22 +108,22 @@ consteval void require_closed_axiom(const subsort_axiom& axiom) {
                                              std::size_t depth) {
     if (sub == super) return true;
     if (depth == 0) return false;
-    std::vector<subsort_axiom> found;
+    stack<subsort_axiom> found{};
     for (const std::meta::info member : registrations_of(axioms, ^^subsort_axiom)) {
         const subsort_axiom axiom = std::meta::extract<subsort_axiom>(member);
         // The top of a query reads each axiom, and a step below reads the
         // same namespace again.
         if (depth == subsort_depth_bound) require_closed_axiom(axiom);
-        found.push_back(axiom);
+        push(found, axiom);
     }
     for (const subsort_axiom& axiom : found) {
-        if (ask(axiom.weakens, {sub, super})) return true;
+        if (ask(axiom.weakens, sub, super)) return true;
     }
     for (const subsort_axiom& axiom : found) {
         if (congruent_within(axioms, axiom, sub, super, depth)) return true;
     }
     for (const subsort_axiom& axiom : found) {
-        if (!ask(axiom.drops, {sub}) || axiom.inner == std::meta::info{}) continue;
+        if (!ask(axiom.drops, sub) || axiom.inner == std::meta::info{}) continue;
         if (!std::meta::can_substitute(axiom.inner, {sub})) continue;
         const std::meta::info inner = std::meta::dealias(std::meta::substitute(axiom.inner, {sub}));
         if (subsorts_within(axioms, inner, super, depth - 1)) return true;
@@ -687,7 +699,7 @@ namespace detail {
     const std::meta::info order = sub.entry.value_order;
     const auto holds = [&](std::meta::info low, std::meta::info high) {
         if (order == std::meta::info{}) return low == high;
-        return ask(order, {low, high});
+        return ask(order, low, high);
     };
     switch (direction) {
         case variance::invariant:

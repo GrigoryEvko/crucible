@@ -174,6 +174,7 @@
 #include <foundation/core/BuildText.h>
 #include <foundation/core/Text.h>
 #include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/Refusal.h>
@@ -296,6 +297,13 @@ using name_protocol_t = typename Name::protocol;
     return std::meta::dealias(std::meta::substitute(^^name_protocol_t, {std::meta::dealias(name)}));
 }
 
+// The template arguments of the type, or no element for a type that is no
+// specialization.  Complexity: linear in the arguments.
+[[nodiscard]] consteval ::foundation::reflect::ConstevalList<std::meta::info> arguments_or_none(std::meta::info type) {
+    if (!std::meta::has_template_arguments(type)) return {};
+    return ::foundation::reflect::read_template_arguments(type);
+}
+
 // The registered view of one type, read now.  `type` is a dealiased
 // type.  decompose below keeps the answer for each type.
 [[nodiscard]] consteval node decompose_now(std::meta::info registry, std::meta::info type) {
@@ -306,9 +314,8 @@ using name_protocol_t = typename Name::protocol;
     result.entry = lookup.entry;
     result.is_registered = true;
     const bool has_arguments = std::meta::has_template_arguments(result.type);
-    std::vector<std::meta::info> arguments;
-    if (has_arguments) arguments = std::meta::template_arguments_of(result.type);
-    const std::meta::info* const argument = arguments.data();
+    const ::foundation::reflect::ConstevalList<std::meta::info> arguments = arguments_or_none(result.type);
+    const std::meta::info* const argument = arguments.begin();
     const std::size_t count = arguments.size();
     switch (result.entry.kind) {
         case shape_kind::terminal:
@@ -390,7 +397,7 @@ using name_protocol_t = typename Name::protocol;
                 }
                 branch[made++] = std::meta::dealias(argument[index]);
             }
-            result.branches = to_static_run(std::span<const std::meta::info>{branch, made});
+            result.branches = to_static_run(static_run<std::meta::info>{branch, made});
             break;
         }
         default:
@@ -606,9 +613,9 @@ struct definition_place {
     if (!std::meta::is_complete_type(type)) return true;
     const std::size_t claim_count = view.claims.top;
     if (claim_count != 0) {
-        const std::vector<std::meta::info> members =
-            std::meta::members_of(type, std::meta::access_context::unchecked());
-        const std::meta::info* const member_list = members.data();
+        const ::foundation::reflect::ConstevalList<std::meta::info> members =
+            ::foundation::reflect::read_members(type, std::meta::access_context::unchecked());
+        const std::meta::info* const member_list = members.begin();
         const std::size_t member_count = members.size();
         const member_claim* const claim = view.claims.items;
         for (std::size_t place = 0; place < claim_count; ++place) {
@@ -619,10 +626,11 @@ struct definition_place {
             if (reading != claim_reading::holds) return false;
         }
     }
-    const std::vector<std::meta::info> actual = std::meta::bases_of(type, std::meta::access_context::unchecked());
+    const ::foundation::reflect::ConstevalList<std::meta::info> actual =
+        ::foundation::reflect::read_bases(type, std::meta::access_context::unchecked());
     const std::size_t base_count = view.bases.top;
     if (actual.size() != base_count) return false;
-    const std::meta::info* const base = actual.data();
+    const std::meta::info* const base = actual.begin();
     const std::meta::info* const expected = view.bases.items;
     for (std::size_t index = 0; index < base_count; ++index) {
         if (std::meta::dealias(std::meta::type_of(base[index])) != std::meta::dealias(expected[index])) return false;

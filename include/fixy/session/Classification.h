@@ -155,6 +155,7 @@
 #include <foundation/permissions/Permission.h>
 #include <foundation/permissions/ReadView.h>
 #include <foundation/permissions/SharedPermission.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/Hash.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -168,10 +169,7 @@
 #include <cstdint>
 #include <functional>
 #include <meta>
-#include <optional>
-#include <span>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session {
 
@@ -218,6 +216,8 @@ namespace detail {
 using ::fixy::session::transition::make_room;
 using ::fixy::session::transition::push;
 using ::fixy::session::transition::stack;
+using ::fixy::session::transition::static_run;
+using ::fixy::session::transition::to_static_run;
 
 // ── Why a payload is refused ────────────────────────────────────────
 
@@ -277,12 +277,21 @@ inline constexpr std::meta::info payload_type_erasure_families[] = {
     return payload_is_specialization(type) && std::meta::template_of(std::meta::dealias(type)) == family;
 }
 
-[[nodiscard]] consteval bool payload_family_is_on(std::meta::info type,
-                                                  std::span<const std::meta::info> roster) noexcept {
+[[nodiscard]] consteval bool payload_family_is_on(std::meta::info type, static_run<std::meta::info> roster) noexcept {
     for (const std::meta::info family : roster) {
         if (payload_family_is(type, family)) return true;
     }
     return false;
+}
+
+// True for a specialization of a proof family, and of a type-erasure family.
+[[nodiscard]] consteval bool payload_is_proof(std::meta::info type) noexcept {
+    return payload_family_is_on(
+        type, {payload_proof_families, sizeof(payload_proof_families) / sizeof(payload_proof_families[0])});
+}
+[[nodiscard]] consteval bool payload_erases_its_type(std::meta::info type) noexcept {
+    return payload_family_is_on(type, {payload_type_erasure_families, sizeof(payload_type_erasure_families)
+                                                                          / sizeof(payload_type_erasure_families[0])});
 }
 
 // True when one of the `count` types at `types` is `type`.  Complexity:
@@ -293,10 +302,6 @@ inline constexpr std::meta::info payload_type_erasure_families[] = {
         if (types[place] == type) return true;
     }
     return false;
-}
-
-[[nodiscard]] consteval bool holds_type(const std::vector<std::meta::info>& types, std::meta::info type) {
-    return holds_type(types.data(), types.size(), type);
 }
 
 [[nodiscard]] consteval bool holds_type(const stack<std::meta::info>& types, std::meta::info type) {
@@ -494,34 +499,37 @@ void a_payload_rule_names_an_argument_that_the_payload_lacks() noexcept;
     return false;
 }
 
-// What one component of a payload carries, or no value for a class that
-// the walk cannot read.  The walk instantiates each specialization it
-// reaches, so such a class has no definition here.
-[[nodiscard]] consteval std::optional<DelegationCarrier> delegation_carrier_of(::foundation::reflect::TypeNode node,
-                                                                               const payload_lookup& rule) {
+// What one component of a payload carries.  The carrier of a class that the
+// walk cannot read is None, and is_readable is false.  The walk instantiates
+// each specialization it reaches, so such a class has no definition here.
+struct carrier_reading {
+    DelegationCarrier carrier = DelegationCarrier::None;
+    bool is_readable = true;
+};
+
+[[nodiscard]] consteval carrier_reading delegation_carrier_of(::foundation::reflect::TypeNode node,
+                                                              const payload_lookup& rule) {
     const std::meta::info type = node.type;
-    if (type == std::meta::info{}) return DelegationCarrier::None;
-    if (rule.is_found && rule.entry.role == payload_role::hand_off) return DelegationCarrier::HandOff;
-    if (payload_family_is_on(type, payload_type_erasure_families) || type == ^^std::any) {
-        return DelegationCarrier::TypeErasure;
-    }
+    if (type == std::meta::info{}) return {};
+    if (rule.is_found && rule.entry.role == payload_role::hand_off) return {DelegationCarrier::HandOff};
+    if (payload_erases_its_type(type) || type == ^^std::any) return {DelegationCarrier::TypeErasure};
     if (std::meta::is_pointer_type(type)
         && std::meta::is_void_type(std::meta::remove_cv(std::meta::remove_pointer(type)))) {
-        return DelegationCarrier::OpaquePointer;
+        return {DelegationCarrier::OpaquePointer};
     }
     // The walk reaches the function type through a pointer or a reference
     // to it.  A pointer to a member function has no component below it,
     // so the query reads it here.
     if (std::meta::is_function_type(type) || std::meta::is_member_function_pointer_type(type)) {
-        return DelegationCarrier::FunctionPointer;
+        return {DelegationCarrier::FunctionPointer};
     }
-    if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return DelegationCarrier::None;
-    if (!node.may_read_members) return std::nullopt;
-    if (::foundation::reflect::holds_unreadable_state(node)) return DelegationCarrier::UnreadableState;
+    if (!std::meta::is_class_type(type) && !std::meta::is_union_type(type)) return {};
+    if (!node.may_read_members) return {.carrier = DelegationCarrier::None, .is_readable = false};
+    if (::foundation::reflect::holds_unreadable_state(node)) return {DelegationCarrier::UnreadableState};
     // A protocol is a type that names a conversation.  It is not an
     // endpoint of one, although VendorPinned declares a member protocol.
-    if (has_protocol_member(type) && !is_session_protocol_type(type)) return DelegationCarrier::Endpoint;
-    return DelegationCarrier::None;
+    if (has_protocol_member(type) && !is_session_protocol_type(type)) return {DelegationCarrier::Endpoint};
+    return {};
 }
 
 // ── The walk ────────────────────────────────────────────────────────
@@ -550,7 +558,7 @@ enum class PayloadFamily : std::uint8_t {
     const std::meta::info family = std::meta::template_of(std::meta::dealias(type));
     if (family == ^^::foundation::permissions::Permission) return PayloadFamily::Token;
     if (family == ^^::fixy::Secret) return PayloadFamily::Classified;
-    if (payload_family_is_on(type, payload_proof_families)) return PayloadFamily::Proof;
+    if (payload_is_proof(type)) return PayloadFamily::Proof;
     if (!rule.is_found) return PayloadFamily::Other;
     switch (rule.entry.role) {
         case payload_role::moves:
@@ -650,13 +658,12 @@ consteval void refuse_payload(PayloadWalk& walk, PayloadRefusal why, std::meta::
     walk.census.refused_type = type;
 }
 
-consteval void note_carrier(PayloadWalk& walk, std::optional<DelegationCarrier> carrier,
-                            std::meta::info type) noexcept {
+consteval void note_carrier(PayloadWalk& walk, carrier_reading reading, std::meta::info type) noexcept {
     if (walk.census.has_carrier) return;
-    if (carrier.has_value() && *carrier == DelegationCarrier::None) return;
+    if (reading.is_readable && reading.carrier == DelegationCarrier::None) return;
     walk.census.has_carrier = true;
-    walk.census.is_carrier_readable = carrier.has_value();
-    walk.census.carrier = carrier.value_or(DelegationCarrier::None);
+    walk.census.is_carrier_readable = reading.is_readable;
+    walk.census.carrier = reading.carrier;
     walk.census.carrier_type = type;
 }
 
@@ -753,13 +760,12 @@ consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node
         return {};
     }
     const std::meta::info inner_set = std::meta::dealias(rule_argument(argument, count, rule.entry.set_argument));
-    const std::vector<std::meta::info> inner_elements = std::meta::template_arguments_of(inner_set);
-    const std::meta::info* const element = inner_elements.data();
-    const std::size_t element_count = inner_elements.size();
-    for (std::size_t place = 0; place < element_count; ++place)
-        record_payload_element(walk, &PayloadCensus::handed, element[place], node.type);
+    const ::foundation::reflect::ConstevalList<std::meta::info> inner_elements =
+        ::foundation::reflect::read_template_arguments(inner_set);
+    for (const std::meta::info element : inner_elements)
+        record_payload_element(walk, &PayloadCensus::handed, element, node.type);
     if (walk.census.refusal == PayloadRefusal::None) push(walk.census.hand_offs, node.type);
-    return element_count == 0 ? std::meta::info{} : node.type;
+    return inner_elements.is_empty() ? std::meta::info{} : node.type;
 }
 
 // A marker records its token, Permission<Tag, Brand>, and the value that it
@@ -791,20 +797,16 @@ consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node
     const PayloadReach alias_reach = node.reach == PayloadReach::Named ? PayloadReach::Named : PayloadReach::Aliased;
     const auto unchecked = std::meta::access_context::unchecked();
     const std::size_t first = parts.top;
-    const std::vector<std::meta::info> bases = std::meta::bases_of(node.type, unchecked);
-    const std::meta::info* const base = bases.data();
-    const std::size_t base_count = bases.size();
-    make_room(parts, base_count);
-    for (std::size_t place = 0; place < base_count; ++place) {
+    const refl::ConstevalList<std::meta::info> bases = refl::read_bases(node.type, unchecked);
+    make_room(parts, bases.size());
+    for (const std::meta::info base : bases) {
         parts.items[parts.top++] =
-            PayloadNode{refl::bare_type(std::meta::type_of(base[place])), true, part_reach, node.in_ct_carrier};
+            PayloadNode{refl::bare_type(std::meta::type_of(base)), true, part_reach, node.in_ct_carrier};
     }
-    const std::vector<std::meta::info> members = std::meta::nonstatic_data_members_of(node.type, unchecked);
-    const std::meta::info* const member = members.data();
-    const std::size_t member_count = members.size();
-    make_room(parts, member_count);
-    for (std::size_t place = 0; place < member_count; ++place) {
-        const std::meta::info member_type = std::meta::type_of(member[place]);
+    const refl::ConstevalList<std::meta::info> members = refl::read_nonstatic_data_members(node.type, unchecked);
+    make_room(parts, members.size());
+    for (const std::meta::info member : members) {
+        const std::meta::info member_type = std::meta::type_of(member);
         if (std::meta::is_reference_type(member_type)) {
             const refl::TypeNode reached =
                 refl::node_reached_indirectly(member_type, refl::SpecializationRead::Instantiating);
@@ -816,12 +818,20 @@ consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node
     return parts.top - first;
 }
 
-// The argument that names the value a family carries, or no argument.
+// The place of the argument that names the value a family carries.  is_carried
+// is false for a family that carries no value.  A rule that names no value has
+// the place npos, and the read of that argument stops the build, so the two
+// cases stay apart.
+struct carried_argument {
+    bool is_carried = false;
+    std::size_t place = ::fixy::session::transition::npos;
+};
+
 // The rule of a family names its value, and a classified value is the
 // first argument of its Secret.  A token, a share and a proof carry no
 // value that can hold an endpoint.
-[[nodiscard]] consteval std::optional<std::size_t> carried_value_argument(PayloadFamily family,
-                                                                          const payload_lookup& rule) noexcept {
+[[nodiscard]] consteval carried_argument carried_value_argument(PayloadFamily family,
+                                                                const payload_lookup& rule) noexcept {
     switch (family) {
         case PayloadFamily::Moves:
         case PayloadFamily::Lends:
@@ -829,18 +839,18 @@ consteval std::meta::info visit_payload_node(PayloadWalk& walk, PayloadNode node
         case PayloadFamily::Declassified:
         case PayloadFamily::ConstantTime:
         case PayloadFamily::Keyed:
-            return rule.entry.value_argument;
+            return {.is_carried = true, .place = rule.entry.value_argument};
         case PayloadFamily::Classified:
-            return 0;
+            return {.is_carried = true, .place = 0};
         case PayloadFamily::Other:
         case PayloadFamily::Token:
         case PayloadFamily::Share:
         case PayloadFamily::Proof:
-            return std::nullopt;
+            return {};
         default:
             break;
     }
-    return std::nullopt;
+    return {};
 }
 
 // Reads one template argument as a type that the value names, for
@@ -873,27 +883,26 @@ consteval void visit_named_argument(PayloadWalk& walk, std::meta::info argument)
     const std::meta::info type = node.type;
     const PayloadReach reach = node.reach;
     const PayloadFamily family = payload_family_of(type, rule);
-    std::vector<std::meta::info> arguments;
-    if (payload_is_specialization(type)) arguments = std::meta::template_arguments_of(type);
-    const std::meta::info* const argument = arguments.data();
+    const refl::ConstevalList<std::meta::info> arguments =
+        ::fixy::session::transition::detail::arguments_or_none(std::meta::dealias(type));
+    const std::meta::info* const argument = arguments.begin();
     const std::size_t argument_count = arguments.size();
 
     if (family != PayloadFamily::Other) {
         // A family that the walk reads by its rule or by name is no
         // endpoint.  A named one is read for the value that it carries, and
         // for nothing else.
-        const std::optional<std::size_t> carried = carried_value_argument(family, rule);
+        const carried_argument carried = carried_value_argument(family, rule);
         if (reach == PayloadReach::Named) {
-            if (carried.has_value()) visit_named_argument(walk, rule_argument(argument, argument_count, *carried));
+            if (carried.is_carried) visit_named_argument(walk, rule_argument(argument, argument_count, carried.place));
             return {};
         }
     } else {
         // Each other component says what it delegates, at every reach.
-        const std::optional<DelegationCarrier> carrier =
-            delegation_carrier_of(refl::TypeNode{type, node.readable}, rule);
+        const carrier_reading reading = delegation_carrier_of(refl::TypeNode{type, node.readable}, rule);
         // The carrier of a class that the walk cannot read is refused below,
         // so None stands for it only in the test of a vouched pointer.
-        const DelegationCarrier kind = carrier.value_or(DelegationCarrier::None);
+        const DelegationCarrier kind = reading.carrier;
         // A class that states that it is data vouches only for the pointers
         // below it whose target the walk cannot read.  Each token, proof and
         // endpoint below it still counts.
@@ -901,8 +910,8 @@ consteval void visit_named_argument(PayloadWalk& walk, std::meta::info argument)
             node.in_stated_data
             && (kind == DelegationCarrier::OpaquePointer || kind == DelegationCarrier::FunctionPointer);
         if (is_vouched_pointer) return {};
-        note_carrier(walk, carrier, type);
-        if (!carrier.has_value()) {
+        note_carrier(walk, reading, type);
+        if (!reading.is_readable) {
             refuse_payload(walk, PayloadRefusal::IncompleteType, type);
             return {};
         }
@@ -1066,15 +1075,14 @@ struct PayloadFacts {
     const std::meta::info* hand_off_data = nullptr;
     std::size_t hand_off_count = 0;
 
-    [[nodiscard]] consteval std::span<const std::meta::info> hand_offs() const noexcept {
+    [[nodiscard]] consteval static_run<std::meta::info> hand_offs() const noexcept {
         return {hand_off_data, hand_off_count};
     }
 };
 
 // The PermSet of the elements of a stack, in the order of the stack.
 [[nodiscard]] consteval std::meta::info payload_perm_set_of(const stack<std::meta::info>& elements) {
-    return std::meta::substitute(^^::foundation::permissions::PermSet,
-                                 std::span<const std::meta::info>{elements.items, elements.top});
+    return std::meta::substitute(^^::foundation::permissions::PermSet, elements);
 }
 
 // The PermSet of the loan state `state` of each token of a stack.
@@ -1138,9 +1146,8 @@ struct PayloadFacts {
     facts.receiver_gains = payload_perm_set_of(receiver_gains);
     facts.hand_off_tags = payload_perm_set_of(census.handed);
     facts.carries_share = census.carries_share;
-    const std::span<const std::meta::info> hand_offs =
-        std::define_static_array(std::span<const std::meta::info>{census.hand_offs.items, census.hand_offs.top});
-    facts.hand_off_data = hand_offs.data();
+    const static_run<std::meta::info> hand_offs = to_static_run(census.hand_offs);
+    facts.hand_off_data = hand_offs.begin();
     facts.hand_off_count = hand_offs.size();
     return facts;
 }

@@ -101,6 +101,7 @@
 #include <fixy/session/Wire.h>
 #include <foundation/contracts/Armed.h>
 #include <foundation/core/BuildText.h>
+#include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/ConstevalText.h>
 #include <foundation/reflect/TypeList.h>
 
@@ -108,7 +109,6 @@
 #include <cstdint>
 #include <meta>
 #include <type_traits>
-#include <vector>
 
 namespace fixy::session {
 
@@ -244,8 +244,9 @@ consteval void run_of(std::meta::info protocol, run& result) {
             return;
         }
         if (!std::meta::has_template_arguments(node)) bag_walk_meets_an_unknown_node();
-        const std::vector<std::meta::info> arguments = std::meta::template_arguments_of(node);
-        const std::meta::info* const argument = arguments.data();
+        const ::foundation::reflect::ConstevalList<std::meta::info> arguments =
+            ::foundation::reflect::read_template_arguments(node);
+        const std::meta::info* const argument = arguments.begin();
         const std::size_t argument_count = arguments.size();
         if (std::meta::template_of(node) == ^^g::Rec) {
             loop_start = result.hops.top;
@@ -261,8 +262,9 @@ consteval void run_of(std::meta::info protocol, run& result) {
         if (!std::meta::has_template_arguments(branch) || std::meta::template_of(branch) != ^^g::Branch) {
             bag_walk_meets_an_unknown_node();
         }
-        const std::vector<std::meta::info> parts = std::meta::template_arguments_of(branch);
-        const std::meta::info* const part = parts.data();
+        const ::foundation::reflect::ConstevalList<std::meta::info> parts =
+            ::foundation::reflect::read_template_arguments(branch);
+        const std::meta::info* const part = parts.begin();
         const std::meta::info from = std::meta::dealias(argument[0]);
         const std::meta::info to = std::meta::dealias(argument[1]);
         const std::meta::info label = std::meta::dealias(part[0]);
