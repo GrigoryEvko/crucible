@@ -3023,6 +3023,10 @@ foundation_neg_compile_test(neg_consteval_text_refuses_with_its_text
   "error: constexpr message: the door refuses Culprit, which has 1 byte\\.$"
   "note: constexpr message: .*Culprit$"
   "${CRUCIBLE_REFUSAL_STOP_REGEX}")
+foundation_neg_compile_test(neg_refusal_parts_refuse_with_the_joined_text
+  "error: constexpr message: the door refuses int beside .*Holder<.*Culprit>, for its reason\\.$"
+  "note: constexpr message: .*Holder<.*Culprit>$"
+  "${CRUCIBLE_REFUSAL_STOP_REGEX}")
 foundation_neg_compile_test(neg_core_build_message_address_at_run_time
   "call to consteval function .*foundation::core::BuildMessage::data\\(\\). is not a constant expression"
   "const foundation::core::BuildMessage\\*\\)this. is not a constant expression")
