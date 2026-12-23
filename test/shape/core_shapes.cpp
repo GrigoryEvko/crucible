@@ -31,6 +31,13 @@
 // object of its own, and no target links it.
 #undef CRUCIBLE_QTT_TRACK_CONSUME
 
+// The probes of an owner read the pop and the push of the inline door
+// (foundation/core/Storage.h) in each build.  Only a link of foundation gives this
+// define, and this unit has no such link, so it states the define itself.  The
+// assertion below the includes refuses the unit without it: a probe of the door would
+// then compare two calls with the raw pop and the raw push, and find nothing.
+#define CRUCIBLE_HEAP_DOOR_INLINE 1
+
 #include <fixy/Core.h>
 #include <fixy/Mutation.h>
 #include <fixy/Protocol.h>
@@ -71,6 +78,9 @@
 #include <numeric>
 #include <optional>
 #include <utility>
+
+static_assert(foundation::core::detail::kIsHeapDoorInline,
+              "the probes of an owner read the inline door: define CRUCIBLE_HEAP_DOOR_INLINE above the includes");
 
 namespace dialog_probe {
 
@@ -3116,26 +3126,6 @@ struct RawBox final {
 
 [[gnu::used]] bool box_option_is_some_raw(RawBox const& held) noexcept { return held.object != nullptr; }
 
-// The raw move assignment of a Box: the source address, the null address in
-// the source, the old target address, the new target address, and the
-// release of the old object.  The release is a call that the compiler cannot
-// see (hold_block), so the raw form keeps its test and its call.
-[[gnu::used]] void box_option_move_raw(RawBox& target, RawBox& source) noexcept {
-    RawBox const taken = source;
-    source = RawBox{nullptr};
-    RawBox const held = target;
-    target = taken;
-    if (held.object != nullptr) hold_block(held.object);
-}
-
-// The raw end of a Box that the caller gives: the take of the address, the
-// null address in the source, and the release of the object, as above.
-[[gnu::used]] void box_option_end_raw(RawBox& held) noexcept {
-    RawBox const taken = held;
-    held = RawBox{nullptr};
-    if (taken.object != nullptr) hold_block(taken.object);
-}
-
 [[gnu::used]] bool option_owning_is_some_and_raw(std::optional<MovedWord> const& option, std::uint64_t limit) noexcept {
     return option.has_value() && option->value < limit;
 }
@@ -3216,40 +3206,74 @@ struct RawFront final {
 }
 [[gnu::noipa]] void end_block(void* /*block*/, std::size_t /*bytes*/, std::size_t /*alignment*/) noexcept {}
 
-[[gnu::used]] std::uint64_t constant_block_take_raw() noexcept {
-    RawBinStack& bin = __builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_)->bins[1];
+// The raw pop of the bin of the class at the front of the thread, and the raw door
+// for an empty bin.
+template <std::size_t Class, std::size_t Bytes, std::size_t Align>
+[[nodiscard, gnu::always_inline]] inline std::uint64_t pop_block() noexcept {
+    RawBinStack& bin = __builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_)->bins[Class];
     std::uint64_t const head = bin.head;
     if (head >= bin.empty_end) [[unlikely]]
-        return __builtin_bit_cast(std::uint64_t, take_block(16, 8));
+        return __builtin_bit_cast(std::uint64_t, take_block(Bytes, Align));
     bin.head = head + 8;
     return *__builtin_bit_cast(std::uint64_t*, head & ~std::uint64_t{1});
 }
 
-[[gnu::used]] void constant_block_release_raw(std::uint64_t block) noexcept {
-    // The state of an owner can hold no block, so the give tests its address.
-    if (block == 0) return;
+// The raw push of an own block into the bin of its class, and the raw door for a block
+// outside the window, for a block of another heap and for a full bin.
+template <std::size_t Class, std::size_t Bytes, std::size_t Align>
+[[gnu::always_inline]] inline void push_block(std::uint64_t block) noexcept {
     RawFront& front = *__builtin_bit_cast(RawFront*, foundation::alloc::tls_heap_);
     if (block - front.window_base >= front.window_bytes) [[unlikely]] {
-        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        end_block(__builtin_bit_cast(void*, block), Bytes, Align);
         return;
     }
     // Another thread writes the map, so the raw form reads it with an acquire load
     // too, which GCC folds into no compare.
     if (__atomic_load_n(__builtin_bit_cast(std::uint16_t const*, front.chunk_map + (block >> 21) * 2), __ATOMIC_ACQUIRE)
         != front.own_entry) [[unlikely]] {
-        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        end_block(__builtin_bit_cast(void*, block), Bytes, Align);
         return;
     }
-    RawBinStack& bin = front.bins[1];
+    RawBinStack& bin = front.bins[Class];
     std::uint64_t const head = bin.head;
     if (head <= bin.full_limit) [[unlikely]] {
-        end_block(__builtin_bit_cast(void*, block), 16, 8);
+        end_block(__builtin_bit_cast(void*, block), Bytes, Align);
         return;
     }
     // The mark is set, so the address of the word lies one below the head.
     std::uint64_t const next = (head | 1) - 8;
     *__builtin_bit_cast(std::uint64_t*, next - 1) = block;
     bin.head = next;
+}
+
+[[gnu::used]] std::uint64_t constant_block_take_raw() noexcept { return pop_block<1, 16, 8>(); }
+
+[[gnu::used]] void constant_block_release_raw(std::uint64_t block) noexcept {
+    // The state of an owner can hold no block, so the give tests its address.
+    if (block != 0) push_block<1, 16, 8>(block);
+}
+
+// The raw move assignment of a Box: the source address, the null address in
+// the source, the old target address, the new target address, and the
+// push of the block of the old object.
+[[gnu::used]] void box_option_move_raw(RawBox& target, RawBox& source) noexcept {
+    RawBox const taken = source;
+    source = RawBox{nullptr};
+    RawBox const held = target;
+    target = taken;
+    if (held.object != nullptr) {
+        push_block<1, sizeof(Payload), alignof(Payload)>(__builtin_bit_cast(std::uint64_t, held.object));
+    }
+}
+
+// The raw end of a Box that the caller gives: the take of the address, the
+// null address in the source, and the push of the block, as above.
+[[gnu::used]] void box_option_end_raw(RawBox& held) noexcept {
+    RawBox const taken = held;
+    held = RawBox{nullptr};
+    if (taken.object != nullptr) {
+        push_block<1, sizeof(Payload), alignof(Payload)>(__builtin_bit_cast(std::uint64_t, taken.object));
+    }
 }
 
 // The raw form of an arena: the first byte of the block, the offset of the next free
@@ -3279,17 +3303,17 @@ struct RawArena final {
     return *::new(storage) ArenaNode{word, word};
 }
 
-// The raw round trip of an object of 64 bytes: a take, a memcpy, a load and a
-// release.
+// The raw round trip of an object of 64 bytes: a pop, a memcpy, a load and a push.
 struct RawCopied final {
     std::uint64_t words[8];
 };
 
 [[gnu::used]] std::uint64_t box_round_trip_raw(RawCopied const& source) noexcept {
-    auto* const object = __builtin_bit_cast(RawCopied*, take_block(sizeof(RawCopied), alignof(RawCopied)));
+    std::uint64_t const block = pop_block<4, sizeof(RawCopied), alignof(RawCopied)>();
+    auto* const object = __builtin_bit_cast(RawCopied*, block);
     std::memcpy(object, &source, sizeof(RawCopied));
     std::uint64_t const word = object->words[7];
-    end_block(object, sizeof(RawCopied), alignof(RawCopied));
+    push_block<4, sizeof(RawCopied), alignof(RawCopied)>(block);
     return word;
 }
 

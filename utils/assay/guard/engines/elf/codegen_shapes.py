@@ -1087,15 +1087,16 @@ PROBES: tuple[Probe, ...] = (
     Probe(
         "box_option_move",
         "the move assignment of an Option of a Box is the raw move of an address: the address of the source, the "
-        "null address in the source, the old address of the target and the new address in the target, and the test "
-        "of the old address with a call of the release door in place of the raw release.  The Option adds no tag "
-        "and no lend count",
+        "null address in the source, the old address of the target and the new address in the target, the test of "
+        "the old address and the raw push of its block, with a call of the release door in place of the raw door.  "
+        "The Option adds no tag and no lend count",
         calls=("foundation::core::detail::heap_release_",),
     ),
     Probe(
         "box_option_end",
         "the end of an Option of a Box that the caller gives is the raw take of an address, the null address in the "
-        "source, and the test of the address with a call of the release door in place of the raw release",
+        "source, the test of the address and the raw push of its block, with a call of the release door in place of the "
+        "raw door",
         calls=("foundation::core::detail::heap_release_",),
     ),
     Probe(
@@ -1146,8 +1147,8 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "box_round_trip",
-        "a mint of a Box from a source of 64 bytes, a read and the end of the Box are the raw take, one copy into the "
-        "storage, the load and the raw release.  The mint builds the object in its storage, so the frame holds no "
+        "a mint of a Box from a source of 64 bytes, a read and the end of the Box are the raw pop, one copy into the "
+        "storage, the load and the raw push.  The mint builds the object in its storage, so the frame holds no "
         "temporary, no fill comes before the copy, and no test of null follows the take",
         calls=("foundation::core::detail::heap_take_words_", "foundation::core::detail::heap_release_"),
     ),
