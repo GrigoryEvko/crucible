@@ -595,8 +595,8 @@ class ReplayOutcome(enum.IntEnum):
     # Grad mode is on, and a replay keeps no autograd graph.
     GRAD_MODE = 2
     # An op of the region has an argument that the record does not hold, changes the view of its own argument, gives a
-    # result that is no tensor, or reads an input with the negative or the conjugate bit, which its kernel does not
-    # apply.
+    # result that is no tensor, reads an input with the negative or the conjugate bit, which its kernel does not
+    # apply, or has a tensor on another device than the CPU, whose kernels a replay does not call.
     ARGUMENT_KIND = 3
     # An input that no op of depth zero made binds to no parameter, buffer or argument, an argument is left over, or a
     # bound tensor differs from the record in its storage or its view.
@@ -636,7 +636,8 @@ REPLAY_OUTCOMES: tuple[ReplayOutcome, ...] = tuple(sorted(ReplayOutcome))
 # that names an op.  The same op refuses each later prepare too, so the wrap
 # runs the module eagerly for the rest of the session.
 REFUSED_OP_REASONS: dict[ReplayOutcome, str] = {
-    ReplayOutcome.ARGUMENT_KIND: "has an argument or a result that a replay cannot give",
+    ReplayOutcome.ARGUMENT_KIND: "has an argument or a result that a replay cannot give, such as a tensor that is not "
+                                 "on the CPU",
     ReplayOutcome.HOST_READ: "reads a tensor value on the host, which can decide a branch or a number of the forward",
     ReplayOutcome.MUTATES_INPUT: "writes an argument, a parameter or a buffer in place",
     ReplayOutcome.RANDOM: "draws random numbers",

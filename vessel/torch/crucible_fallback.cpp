@@ -2363,10 +2363,6 @@ enum class DrawSource : uint8_t {
 // So an op on another device and an op with a generator among its arguments
 // give true.  can_draw becomes true for an op with a source.  Linear in the
 // records of the op.
-//
-// The rule for another device is not tested, because the tests have only the
-// CPU and the meta device, whose tensors have no record.  It refuses, so an
-// error in it can cost speed and no bit of a result.
 [[nodiscard]] static bool draws_in_forward(RecordedOpPod const& pod, DrawSource source, ForwardDraws forward,
                                            bool& can_draw) noexcept {
     if (source == DrawSource::none) return false;
@@ -2463,13 +2459,18 @@ template <class RefusalAt>
     return CRUCIBLE_REPLAY_DONE;
 }
 
-// DONE when is_callable gives true for each op of depth zero, else
-// ARGUMENT_KIND, with the first other op in refused_op.  Linear in the ops.
+// DONE when each op of depth zero has its tensors on the CPU and is_callable
+// gives true for it, else ARGUMENT_KIND, with the first other op in refused_op.
+// Linear in the ops and their records.
+//
+// A replay calls each kernel at the CPU key (run_kernels), and a kernel of the
+// CPU reads the address of a tensor as an address of the host.  So a region with
+// a tensor on another device gets no plan.
 template <class IsCallable>
 [[nodiscard]] static uint32_t check_calls_with(CopiedRegion const& region, RefusedOp& refused_op,
                                                IsCallable&& is_callable) {
     for (RecordedOpPod const& pod : region.ops) {
-        if (is_callable(pod)) continue;
+        if (is_on_cpu(pod) && is_callable(pod)) continue;
         refused_op = refused_op_of(pod);
         return CRUCIBLE_REPLAY_ARGUMENT_KIND;
     }
@@ -3318,7 +3319,9 @@ struct ReplayKernels {
 // proves the plan on other bytes (run_plan).  The first follows of a plan
 // compare the replay with the eager forward on the inputs of the prepare, and
 // inputs such as zeros can give equal bits for a wrong plan.  An empty list
-// marks a proven plan.
+// marks a proven plan.  The list of a forward with no tensor argument is empty
+// from the prepare on: no input of such a forward can vary, so the first follows
+// prove its plan.
 //
 // A plan can hold an op that has a source of draws (DrawSource), such as an
 // attention with a dropout of 0.  The followed forward drew nothing, and on the
@@ -3441,7 +3444,11 @@ static void drop_plan(CrucibleHandle handle) noexcept {
     return copies;
 }
 
-// The bytes of a tensor that lies in one run of memory.
+// The bytes of a tensor that lies in one run of memory of the host.  Each tensor
+// of a plan is on the CPU: the prepare refuses a region with a tensor on another
+// device (check_calls_with), each argument of a prepare is a source of an op of
+// the region (bind_sources_with), and a later call with an argument on another
+// device gives BINDING before the compare of the bytes (bind_call_sources).
 [[nodiscard]] static ::fixy::View<std::byte const> bytes_in(at::Tensor const& tensor) {
     return ::fixy::mint_foreign_view(static_cast<std::byte const*>(tensor.const_data_ptr()),
                                      ::fixy::ElementCount{tensor.nbytes()});
