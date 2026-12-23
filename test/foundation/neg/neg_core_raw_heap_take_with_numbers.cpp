@@ -4,7 +4,4 @@
 
 #include <foundation/core/Heap.h>
 
-int main() {
-    void* const storage = ::foundation::core::detail::heap_take_words_(64, 8);
-    return storage == nullptr ? 1 : 0;
-}
+int main() { return ::foundation::core::detail::heap_take_words_(64, 8) == nullptr ? 1 : 0; }

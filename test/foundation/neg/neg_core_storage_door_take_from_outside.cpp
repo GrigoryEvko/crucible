@@ -4,7 +4,6 @@
 #include <foundation/core/Storage.h>
 
 int main() {
-    void* const storage =
-        ::foundation::core::detail::StorageDoor::take_by_call_(::foundation::alloc::Layout::of<long>());
-    return storage == nullptr ? 1 : 0;
+    using Door = ::foundation::core::detail::StorageDoor;
+    return Door::take_by_call_(::foundation::alloc::Layout::of<long>()) == nullptr ? 1 : 0;
 }

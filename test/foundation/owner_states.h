@@ -134,16 +134,22 @@ consteval void add_sample(reflect::TypeNodeList& instances, std::meta::info memb
     add_instance(instances, member, arguments..., ^^::foundation::core::Alloc);
 }
 
+// Adds the samples of the leading arguments and one or two numbers, whose last one is the
+// number.
+template <class... Leading>
+consteval void add_samples_of_number(reflect::TypeNodeList& instances, std::meta::info member, std::size_t number,
+                                     Leading... leading) {
+    std::meta::info const last = std::meta::reflect_constant(number);
+    add_sample(instances, member, leading..., last);
+    add_sample(instances, member, leading..., std::meta::reflect_constant(8UL), last);
+    add_sample(instances, member, leading..., std::meta::reflect_constant(64UL), last);
+}
+
 // Adds the instances of the samples that start with the type.
 consteval void add_samples_of_type(reflect::TypeNodeList& instances, std::meta::info member, std::meta::info type) {
     add_sample(instances, member, type);
-    for (std::size_t const number : {8UL, 64UL}) {
-        if (number < std::meta::alignment_of(type)) continue;
-        std::meta::info const last = std::meta::reflect_constant(number);
-        add_sample(instances, member, type, last);
-        add_sample(instances, member, type, std::meta::reflect_constant(8UL), last);
-        add_sample(instances, member, type, std::meta::reflect_constant(64UL), last);
-    }
+    if (std::meta::alignment_of(type) <= 8) add_samples_of_number(instances, member, 8, type);
+    if (std::meta::alignment_of(type) <= 64) add_samples_of_number(instances, member, 64, type);
     add_sample(instances, member, type, ^^unsigned int);
     add_sample(instances, member, type, ^^unsigned char);
 }
@@ -163,12 +169,8 @@ consteval void add_samples_of_type(reflect::TypeNodeList& instances, std::meta::
     add_samples_of_type(instances, member, ^^ThreeWordSample);
     add_samples_of_type(instances, member, ^^LineSample);
     add_samples_of_type(instances, member, ^^SecretSample);
-    for (std::size_t const number : {8UL, 64UL}) {
-        std::meta::info const first = std::meta::reflect_constant(number);
-        add_sample(instances, member, first);
-        add_sample(instances, member, first, std::meta::reflect_constant(8UL));
-        add_sample(instances, member, first, std::meta::reflect_constant(64UL));
-    }
+    add_samples_of_number(instances, member, 8);
+    add_samples_of_number(instances, member, 64);
     return instances;
 }
 

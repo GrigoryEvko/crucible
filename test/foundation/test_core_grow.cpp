@@ -445,8 +445,10 @@ void test_c_text_doors() {
 void test_growth_fills_its_slot() {
     ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
     FixedArray<char, 3000> const letters{};
-    for (std::size_t const first : {1UL, 9UL, 17UL, 100UL, 450UL, 3000UL}) {
-        for (std::size_t const maximum : {3001UL, 4099UL, 20000UL}) {
+    constexpr FixedArray<std::size_t, 6> first_sizes{1, 9, 17, 100, 450, 3000};
+    constexpr FixedArray<std::size_t, 3> maxima{3001, 4099, 20000};
+    for (std::size_t const first : first_sizes) {
+        for (std::size_t const maximum : maxima) {
             std::size_t const takes = heap_takes();
             GrowText text = mint_grow_text(maximum);
             text.append(alloc, letters.view().window(0, first).expect("the array holds the run"))

@@ -245,7 +245,8 @@ void expect_full_slots(std::size_t maximum) {
 }
 
 void test_growth_fills_its_slot() {
-    for (std::size_t const maximum : {5UL, 100UL, 1000UL}) {
+    constexpr FixedArray<std::size_t, 3> maxima{5, 100, 1000};
+    for (std::size_t const maximum : maxima) {
         expect_full_slots<1>(maximum);
         expect_full_slots<3>(maximum);
         expect_full_slots<8>(maximum);

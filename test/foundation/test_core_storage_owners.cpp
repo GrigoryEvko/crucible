@@ -31,7 +31,6 @@
 
 #include <cstddef>
 #include <type_traits>
-#include <utility>
 
 namespace {
 
@@ -45,11 +44,10 @@ constexpr std::meta::access_context kHere = std::meta::access_context::current()
 static_assert(test::count_silent_states(std::meta::members_of(core::owner_state_home, kHere)) == test::kSilentStates,
               "kSilentStates of owner_states.h is the count of the states that name no facts");
 
-// The states that the test runs, in the home of the owners that move and in the home of
-// those that do not.
-template <std::meta::info Home>
-constexpr auto kStates = std::define_static_array(test::storage_states_of(std::meta::members_of(Home, kHere)));
-static_assert(!kStates<core::owner_state_home>.empty() && !kStates<core::still_owner_state_home>.empty());
+// The test runs a state in the home of the owners that move and in the home of those that
+// do not.
+static_assert(test::count_storage_states(std::meta::members_of(core::owner_state_home, kHere)) != 0
+              && test::count_storage_states(std::meta::members_of(core::still_owner_state_home, kHere)) != 0);
 
 // Takes the storage of the facts for a count, which a constant layout ignores.
 template <class Facts>
@@ -116,13 +114,13 @@ void pass_each_count(core::Alloc const& alloc) noexcept {
     }
 }
 
-template <std::meta::info Home, std::size_t... Positions>
-void pass_each_state(core::Alloc const& alloc, std::index_sequence<Positions...> /*positions*/) noexcept {
-    (pass_each_count<typename[:kStates<Home>[Positions].type:]>(alloc), ...);
-}
+// Each storage state of the home.
 template <std::meta::info Home>
 void pass_home(core::Alloc const& alloc) noexcept {
-    pass_each_state<Home>(alloc, std::make_index_sequence<kStates<Home>.size()>{});
+    template for (constexpr ::foundation::reflect::TypeNode state :
+                  std::define_static_array(test::storage_states_of(std::meta::members_of(Home, kHere)))) {
+        pass_each_count<typename[:state.type:]>(alloc);
+    }
 }
 
 }  // namespace
