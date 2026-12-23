@@ -648,6 +648,14 @@ def select_cases(expect: testing.Expect) -> None:
         and gate.other_runs(others, False, ()) == ()
         and len(others) == 5,
     )
+    objects = [item.name for item in gate.CONFIGURATIONS if not item.is_parse]
+    focused = gate.focused_runs(tuple(gate.Focus(name) for name in objects))
+    expect(
+        "the run of the base gives --build-only to each configuration of objects other than ALWAYS, as the run of the "
+        "batch does, so no test that the batch skips can make the branch red",
+        [(run.configuration.name, run.mode, run.is_build_only) for run in focused]
+        == [(name, gate.Mode.CHANGED, name != gate.ALWAYS) for name in objects],
+    )
 
 
 def table_cases(expect: testing.Expect) -> None:
@@ -3013,7 +3021,7 @@ def base_run_cases(expect: testing.Expect) -> None:
             batch_verdict.focus == (gate.Focus("release-v3", ("test_broken",)),)
             and set(ran) == {"build-release-v3", "build-bench-fuzz"}
             and ran["build-release-v3"][-1].startswith(f"-j {POOL_SLOTS} --only ")
-            and ran["build-bench-fuzz"] == [f"-j {POOL_SLOTS} --labels {BENCH_LABELS}"]
+            and ran["build-bench-fuzz"] == [f"-j {POOL_SLOTS} --build-only --labels {BENCH_LABELS}"]
             and base_verdict.configurations == ("release-v3", "bench-fuzz")
             and base_verdict.problems == batch_verdict.problems
             and base_verdict.final == head

@@ -754,7 +754,10 @@ Run of the base
     too in it (Focus).  The gate runs only that focus, each configuration
     in a thread of its own (focused_runs()).  It runs the red tests with
     `loop test BUILD --only FILE`, a parse configuration in its mode, and
-    each other configuration in the mode of the changed inputs.  The vessel
+    each other configuration in the mode of the changed inputs.  In a
+    configuration other than ALWAYS, that mode has --build-only.  A test
+    that the run of the batch does not run there, such as a negative
+    fixture, then cannot make the branch red.  The vessel
     runs in its mode (the vessel).  The run of the base writes no ledger and
     folds no ledger.  Its problems then have the
     words of the problems of the batch.  A problem of a run of the base does
@@ -1577,8 +1580,8 @@ def focused_runs(focus: Sequence[Focus], vessel: Configuration | None = VESSEL_C
     """Return the runs of a run of the base, one for each configuration of its focus (the run of the base).
 
     A parse configuration runs in its mode.  A configuration with red tests runs them in the mode TOUCHED, and each
-    other configuration runs in the mode CHANGED.  The vessel runs in its mode, with its red tests only when the focus
-    names them (the vessel).
+    other configuration runs in the mode CHANGED.  Such a configuration other than ALWAYS gets --build-only, as in the
+    run of the batch.  The vessel runs in its mode, with its red tests only when the focus names them (the vessel).
 
     Raises:
         GateError: If the focus names a configuration that the gate does not have
@@ -1598,7 +1601,7 @@ def focused_runs(focus: Sequence[Focus], vessel: Configuration | None = VESSEL_C
         elif item.names:
             runs.append(Run(configuration, Mode.TOUCHED, item.names))
         else:
-            runs.append(Run(configuration, Mode.CHANGED))
+            runs.append(Run(configuration, Mode.CHANGED, is_build_only=configuration.name != ALWAYS))
     return tuple(runs)
 
 
