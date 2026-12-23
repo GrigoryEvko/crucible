@@ -11,7 +11,9 @@
 //   A loop over an array goes from wire to wire with one constant step.  The prefetcher of
 //   the first cache learns that step.  It then asks the second cache for the lines of the
 //   next wires, some 25 requests for each message, and the stores of a message wait among
-//   them.  With 16 wires, a trip then takes nearly two times as long as with one.
+//   them.  Measured on an EPYC 9754 inside one L3 group, one thread in turn on all wires,
+//   with 0 to 39 multiplies of work on each side.  A trip took 150 ns with 1 wire.  With 16
+//   wires it took 290 ns in an array and 170 in this row, and with 32 wires 310 and 200.
 //   So the row does not put wire i at place i.  Wire i stands at place i * (i + 1) / 2,
 //   modulo the next power of two.  The step then grows by one place from wire to wire, and
 //   there is no constant step to learn.  The formula gives each place one time.  The row
