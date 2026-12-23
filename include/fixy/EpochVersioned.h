@@ -68,12 +68,12 @@
 #include <foundation/algebra/lattices/DualLattice.h>
 #include <foundation/algebra/lattices/ProductLattice.h>
 #include <foundation/algebra/lattices/StrongCounterLattice.h>
+#include <foundation/core/Choice.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/reflect/Instance.h>
 
 #include <concepts>
 #include <cstdint>
-#include <expected>
 #include <meta>
 #include <type_traits>
 #include <utility>
@@ -158,10 +158,10 @@ public:
 
     // The version of a value that came from a peer.  A version above the
     // source's own is refused: a node vouches only for what it has reached.
-    [[nodiscard]] constexpr std::expected<VersionStamp, VersionConflict>
+    [[nodiscard]] constexpr ::foundation::core::Result<VersionStamp, VersionConflict>
     stamp_received(Epoch epoch, Generation generation) const noexcept {
         if (!EpochLattice::leq(epoch, epoch_) || !GenerationLattice::leq(generation, generation_)) {
-            return std::unexpected(VersionConflict::AheadOfSource);
+            return ::foundation::core::err(VersionConflict::AheadOfSource);
         }
         return VersionStamp{epoch, generation};
     }
@@ -362,34 +362,34 @@ public:
 // In the dual order, "a is at or above b" is leq(a, b).
 template <typename T>
     requires std::copy_constructible<T> && ObservablyEquatable<T>
-[[nodiscard]] constexpr std::expected<EpochVersioned<T>, VersionConflict>
+[[nodiscard]] constexpr ::foundation::core::Result<EpochVersioned<T>, VersionConflict>
 select_fresher(EpochVersioned<T> const& a,
                EpochVersioned<T> const& b) noexcept(std::is_nothrow_copy_constructible_v<T>) {
     using L = EpochVersionLattice;
     bool const a_at_or_above_b = L::leq(a.version(), b.version());
     bool const b_at_or_above_a = L::leq(b.version(), a.version());
     if (a_at_or_above_b && b_at_or_above_a) {
-        if (!::foundation::core::equal(a.peek(), b.peek())) return std::unexpected(VersionConflict::Divergent);
+        if (!::foundation::core::equal(a.peek(), b.peek())) return ::foundation::core::err(VersionConflict::Divergent);
         return a;
     }
     if (a_at_or_above_b) return a;
     if (b_at_or_above_a) return b;
-    return std::unexpected(VersionConflict::Incomparable);
+    return ::foundation::core::err(VersionConflict::Incomparable);
 }
 
 template <ObservablyEquatable T>
-[[nodiscard]] constexpr std::expected<EpochVersioned<T>, VersionConflict>
+[[nodiscard]] constexpr ::foundation::core::Result<EpochVersioned<T>, VersionConflict>
 select_fresher(EpochVersioned<T>&& a, EpochVersioned<T>&& b) noexcept(std::is_nothrow_move_constructible_v<T>) {
     using L = EpochVersionLattice;
     bool const a_at_or_above_b = L::leq(a.version(), b.version());
     bool const b_at_or_above_a = L::leq(b.version(), a.version());
     if (a_at_or_above_b && b_at_or_above_a) {
-        if (!::foundation::core::equal(a.peek(), b.peek())) return std::unexpected(VersionConflict::Divergent);
+        if (!::foundation::core::equal(a.peek(), b.peek())) return ::foundation::core::err(VersionConflict::Divergent);
         return std::move(a);
     }
     if (a_at_or_above_b) return std::move(a);
     if (b_at_or_above_a) return std::move(b);
-    return std::unexpected(VersionConflict::Incomparable);
+    return ::foundation::core::err(VersionConflict::Incomparable);
 }
 
 // True when T, with its references and qualifiers removed, is an

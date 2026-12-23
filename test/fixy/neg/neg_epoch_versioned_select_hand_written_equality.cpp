@@ -14,5 +14,5 @@ struct Reading {
 int main() {
     auto const first = fixy::EpochVersioned<Reading>::at_genesis(Reading{1});
     auto const second = fixy::EpochVersioned<Reading>::at_genesis(Reading{2});
-    return fixy::select_fresher(first, second).has_value() ? 1 : 0;
+    return fixy::select_fresher(first, second).is_ok() ? 1 : 0;
 }

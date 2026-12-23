@@ -111,10 +111,9 @@ fixy::BudgetAuthority& budget_authority() {
 }
 
 VersionStamp stamp_at(std::uint64_t epoch, std::uint64_t generation) {
-    auto const stamp =
-        version_source().stamp_received(count_at<EpochLattice>(epoch), count_at<GenerationLattice>(generation));
-    if (!stamp) std::abort();
-    return *stamp;
+    return version_source()
+        .stamp_received(count_at<EpochLattice>(epoch), count_at<GenerationLattice>(generation))
+        .expect("the source of the test is at the newest version");
 }
 
 fixy::BudgetStamp grant(std::uint64_t bits, std::uint64_t peak) {
@@ -153,27 +152,27 @@ void attack_select_fresher_grid() {
             bool const a_above = at_or_above(a.epoch(), a.generation(), b.epoch(), b.generation());
             bool const b_above = at_or_above(b.epoch(), b.generation(), a.epoch(), a.generation());
             if (!a_above && !b_above) {
-                expect(!result && result.error() == VersionConflict::Incomparable, "an incomparable pair is refused");
+                expect(result.err() == fixy::some(VersionConflict::Incomparable), "an incomparable pair is refused");
                 ++incomparable;
                 continue;
             }
             if (a_above && b_above && a.peek() != b.peek()) {
-                expect(!result && result.error() == VersionConflict::Divergent, "a divergent pair is refused");
+                expect(result.err() == fixy::some(VersionConflict::Divergent), "a divergent pair is refused");
                 ++divergent;
                 continue;
             }
-            expect(result.has_value(), "an ordered pair gives a result");
-            if (!result) continue;
-            bool const is_a = result->peek() == a.peek() && result->version() == a.version();
-            bool const is_b = result->peek() == b.peek() && result->version() == b.version();
+            EpochVersioned<int> const fresher =
+                fixy::select_fresher(a, b).expect("an ordered pair gives one of its operands");
+            bool const is_a = fresher.peek() == a.peek() && fresher.version() == a.version();
+            bool const is_b = fresher.peek() == b.peek() && fresher.version() == b.version();
             expect(is_a || is_b, "the result is one operand whole");
-            expect(at_or_above(result->epoch(), result->generation(), a.epoch(), a.generation())
-                       && at_or_above(result->epoch(), result->generation(), b.epoch(), b.generation()),
+            expect(at_or_above(fresher.epoch(), fresher.generation(), a.epoch(), a.generation())
+                       && at_or_above(fresher.epoch(), fresher.generation(), b.epoch(), b.generation()),
                    "the result is at or above both operands");
             // The reversed call must agree on the payload.
-            auto const reversed = fixy::select_fresher(b, a);
-            expect(reversed.has_value() && reversed->peek() == result->peek()
-                       && reversed->version() == result->version(),
+            EpochVersioned<int> const reversed =
+                fixy::select_fresher(b, a).expect("a reversed ordered pair gives one of its operands");
+            expect(reversed.peek() == fresher.peek() && reversed.version() == fresher.version(),
                    "the order of the operands does not change the answer");
         }
     }
@@ -242,8 +241,9 @@ void attack_moved_from_version() {
     // is not trivially copyable, so a move leaves its source.
     EpochVersioned<MovedLabel> older{MovedLabel{1}, stamp_at(2, 2)};
     EpochVersioned<MovedLabel> newer{MovedLabel{2}, stamp_at(3, 3)};
-    auto picked = fixy::select_fresher(std::move(older), std::move(newer));
-    expect(picked.has_value() && picked->peek().label == 2, "the rvalue selector picks the newer value");
+    EpochVersioned<MovedLabel> const picked =
+        fixy::select_fresher(std::move(older), std::move(newer)).expect("the rvalue selector picks a value");
+    expect(picked.peek().label == 2, "the rvalue selector picks the newer value");
     expect(!newer.is_at_least(EpochBound{1}, GenerationBound{0}), "the moved winner leaves genesis behind");
 
     // A trivially copyable payload is copied by a move, so the source
@@ -571,12 +571,13 @@ void attack_equal_versions_compare_payloads() {
     EpochVersioned<NoEquality> const left{NoEquality{7, 0.5}, stamp_at(s, s)};
     EpochVersioned<NoEquality> const agrees{NoEquality{7, 0.5}, stamp_at(s, s)};
     EpochVersioned<NoEquality> const differs{NoEquality{8, 0.5}, stamp_at(s, s)};
-    auto const one_event = fixy::select_fresher(left, agrees);
-    expect(one_event.has_value() && one_event->peek().v == 7, "agreeing payloads at one version are one event");
+    EpochVersioned<NoEquality> const one_event =
+        fixy::select_fresher(left, agrees).expect("agreeing payloads at one version are one event");
+    expect(one_event.peek().v == 7, "the one event has the payload of both");
     auto const conflict = fixy::select_fresher(left, differs);
-    expect(!conflict && conflict.error() == VersionConflict::Divergent, "differing payloads at one version conflict");
+    expect(conflict.err() == fixy::some(VersionConflict::Divergent), "differing payloads at one version conflict");
     auto const moved = fixy::select_fresher(EpochVersioned<NoEquality>{differs}, EpochVersioned<NoEquality>{left});
-    expect(!moved && moved.error() == VersionConflict::Divergent, "the moving form refuses the same conflict");
+    expect(moved.err() == fixy::some(VersionConflict::Divergent), "the moving form refuses the same conflict");
 
     // The equality from the parts reads every member, the bits of a double
     // included, so a payload that differs in one member conflicts.
@@ -584,13 +585,13 @@ void attack_equal_versions_compare_payloads() {
     EpochVersioned<NoEquality> const second{NoEquality{1, 0.25}, stamp_at(s, s)};
     EpochVersioned<NoEquality> const same_as_first{NoEquality{1, 0.5}, stamp_at(s, s)};
     auto const differs_in_one_member = fixy::select_fresher(first, second);
-    expect(!differs_in_one_member && differs_in_one_member.error() == VersionConflict::Divergent,
+    expect(differs_in_one_member.err() == fixy::some(VersionConflict::Divergent),
            "a payload that differs in one member conflicts");
-    expect(fixy::select_fresher(first, same_as_first).has_value() && first == same_as_first && !(first == second),
+    expect(fixy::select_fresher(first, same_as_first).is_ok() && first == same_as_first && !(first == second),
            "payloads with equal members are one event");
     EpochVersioned<NoEquality> const signed_zero{NoEquality{1, -0.0}, stamp_at(s, s)};
     EpochVersioned<NoEquality> const unsigned_zero{NoEquality{1, 0.0}, stamp_at(s, s)};
-    expect(!fixy::select_fresher(signed_zero, unsigned_zero).has_value(),
+    expect(fixy::select_fresher(signed_zero, unsigned_zero).is_err(),
            "two zeros of different sign are two values, as a reader of the sign sees");
 }
 
@@ -662,12 +663,13 @@ void attack_the_closed_doors() {
     // genesis and refuses every later version.
     fixy::VersionSource fresh = fixy::mint_version_source(InitCtx{fe::testing::init()});
     auto const future = fresh.stamp_received(count_at<EpochLattice>(1), GenerationLattice::bottom());
-    expect(!future && future.error() == VersionConflict::AheadOfSource, "a fresh source vouches for no later version");
+    expect(future.err() == fixy::some(VersionConflict::AheadOfSource), "a fresh source vouches for no later version");
     VersionStamp const now = fresh.stamp();
     expect(now.epoch() == EpochLattice::bottom() && now.generation() == GenerationLattice::bottom(),
            "a fresh source is at genesis");
     VersionStamp const advanced = fresh.advance_generation();
-    expect(advanced.generation().raw() == 1 && fresh.stamp_received(EpochLattice::bottom(), advanced.generation()),
+    expect(advanced.generation().raw() == 1
+               && fresh.stamp_received(EpochLattice::bottom(), advanced.generation()).is_ok(),
            "the source vouches for what it reached");
 }
 

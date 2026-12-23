@@ -97,21 +97,20 @@ void exercise_epoch_versioned() {
     fixy::VersionSource source = fixy::mint_version_source(init);
     source.adopt(count_at<EpochLattice>(s + 5), count_at<GenerationLattice>(9));
     auto const stamp_at = [&source](std::uint64_t epoch, std::uint64_t generation) {
-        auto const stamp =
-            source.stamp_received(count_at<EpochLattice>(epoch), count_at<GenerationLattice>(generation));
-        if (!stamp) fail("the source vouches for a version it has reached");
-        return *stamp;
+        return source.stamp_received(count_at<EpochLattice>(epoch), count_at<GenerationLattice>(generation))
+            .expect("the source vouches for a version it has reached");
     };
 
     EV const older{10, stamp_at(s, 1)};
     EV const newer{20, stamp_at(s + 2, 2)};
-    auto const fresher = fixy::select_fresher(older, newer);
-    if (!fresher || fresher->peek() != 20 || !(fresher->version() == newer.version())) fail("select_fresher picks");
+    EV const fresher = fixy::select_fresher(older, newer).expect("select_fresher picks one of an ordered pair");
+    if (fresher.peek() != 20 || !(fresher.version() == newer.version())) fail("select_fresher picks");
 
     EV const epoch_ahead{30, stamp_at(s + 5, 0)};
     EV const gen_ahead{40, stamp_at(s, 9)};
-    auto const conflict = fixy::select_fresher(epoch_ahead, gen_ahead);
-    if (conflict || conflict.error() != fixy::VersionConflict::Incomparable) fail("select_fresher refuses");
+    if (fixy::select_fresher(epoch_ahead, gen_ahead).err() != fixy::some(fixy::VersionConflict::Incomparable)) {
+        fail("select_fresher refuses");
+    }
 
     if (!newer.is_at_least(EpochBound{s + 2}, GenerationBound{2})
         || newer.is_at_least(EpochBound{s + 3}, GenerationBound{0})) {
@@ -124,8 +123,9 @@ void exercise_epoch_versioned() {
     }
 
     EV moved_from{50, stamp_at(s, 3)};
-    auto const moved = fixy::select_fresher(std::move(moved_from), EV{60, stamp_at(s, 2)});
-    if (!moved || moved->peek() != 50) fail("select_fresher moves");
+    EV const moved = fixy::select_fresher(std::move(moved_from), EV{60, stamp_at(s, 2)})
+                         .expect("select_fresher moves one of an ordered pair");
+    if (moved.peek() != 50) fail("select_fresher moves");
 
     int const payload = EV{70, source.stamp()}.consume();
     if (payload != 70) fail("consume");
@@ -140,8 +140,10 @@ void exercise_epoch_versioned() {
     if (!(source.adopt(count_at<EpochLattice>(1), count_at<GenerationLattice>(1)).epoch() == after.epoch())) {
         fail("adopt never lowers");
     }
-    auto const ahead = source.stamp_received(EpochLattice::successor(after.epoch()), after.generation());
-    if (ahead || ahead.error() != fixy::VersionConflict::AheadOfSource) fail("stamp_received refuses the future");
+    if (source.stamp_received(EpochLattice::successor(after.epoch()), after.generation()).err()
+        != fixy::some(fixy::VersionConflict::AheadOfSource)) {
+        fail("stamp_received refuses the future");
+    }
 }
 
 void exercise_budgeted() {

@@ -20,5 +20,5 @@ struct[[= ::foundation::core::derive_protocol{}]] Reading {
 int main() {
     auto first = fixy::EpochVersioned<Reading>::at_genesis(Reading{1, Celsius{20}});
     auto second = fixy::EpochVersioned<Reading>::at_genesis(Reading{1, Celsius{30}});
-    return fixy::select_fresher(std::move(first), std::move(second)).has_value() ? 1 : 0;
+    return fixy::select_fresher(std::move(first), std::move(second)).is_ok() ? 1 : 0;
 }

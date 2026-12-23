@@ -58,7 +58,7 @@ static_assert(!has_top<EpochLattice> && !has_top<GenerationLattice>);
     const auto ahead =
         source.stamp_received(EpochLattice::successor(source.stamp().epoch()), GenerationLattice::bottom());
     const auto reached = source.stamp_received(source.stamp().epoch(), GenerationLattice::bottom());
-    return !ahead.has_value() && ahead.error() == fixy::VersionConflict::AheadOfSource && reached.has_value();
+    return ahead.err() == ::foundation::core::some(fixy::VersionConflict::AheadOfSource) && reached.is_ok();
 }
 
 // ── The ledger ───────────────────────────────────────────────────────
