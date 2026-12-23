@@ -3,9 +3,8 @@
 // The link gives each call of free to __wrap_free (--wrap=free), so the test
 // reads a block after the release door and before the allocator.  A Secret
 // clears its own value at its end.  So each block also holds a plain word,
-// which only the clear of the whole block clears (clear_ended_ of
-// foundation/core/Storage.h, release_array_elements_ of
-// foundation/core/Array.h).
+// which only the clear of the whole block clears (OwnerBlocks of
+// foundation/core/Storage.h).
 //
 // The control clears its block with plain stores and calls free itself.  GCC
 // knows free, and it removes those stores.  GCC does not know the doors of the

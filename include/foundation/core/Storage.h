@@ -16,7 +16,9 @@
 //   take_storage_<Facts>(alloc)    the storage of a constant layout
 //   take_storage_<Facts>(alloc, count)
 //                                  the storage of count elements
-//   clear_ended_<Facts>(first)     the clear of a block whose object ended, when
+//   try_take_storage_<Facts>(alloc, count)
+//                                  the same, or the reason of a refusal
+//   clear_ended_<Facts>(first)    the clear of a block whose object ended, when
 //                                  the element holds a secret
 //   HeldBlock<Facts>               one block that an owner holds: its first element,
 //                                  and its count where the facts have one
@@ -107,10 +109,10 @@
 //   program of the tree holds the two forms.
 //
 // Next step
-//   Three more takes fit beside the first, with the same facts and the same give:
-//   take_zeroed_storage_<Facts> for an owner whose bytes read zero,
-//   try_take_storage_<Facts> for an owner that takes a refusal as a value, and
-//   try_take_zeroed_storage_<Facts> for both.  An owner with some runs of one
+//   Two more takes fit beside the others, with the same facts and the same give:
+//   take_zeroed_storage_<Facts> for an owner whose bytes read zero, and
+//   try_take_zeroed_storage_<Facts> for one that also takes a refusal as a value.
+//   An owner with some runs of one
 //   count in one block, such as a SlotMap, needs one more template of facts,
 //   SharedRuns<Align, First, Rest...>.  Each one comes with the first owner that
 //   needs it.
@@ -409,6 +411,15 @@ template <BoundedStorage Facts>
                                                              typename Facts::count count) noexcept {
     static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
     return take_by_call_(Facts::layout_of(count));
+}
+
+// The same storage, or the reason that the heap gives none, for an owner that takes a
+// refusal as a value (the fallible doors of foundation/alloc/Layout.h).
+template <BoundedStorage Facts>
+[[nodiscard, gnu::always_inline]] inline HeapTake try_take_storage_(PlaceRight<typename Facts::place> const& /*right*/,
+                                                                    typename Facts::count count) noexcept {
+    static_assert(AllocationCapability<typename Facts::place>, "the place of the facts has no arm in this take");
+    return try_heap_allocate_(Facts::layout_of(count));
 }
 
 // Clears each byte of the storage of an ended object whose type holds a secret

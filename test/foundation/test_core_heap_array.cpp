@@ -519,12 +519,15 @@ void test_try_forms_refuse_counts(::fixy::TestRunnerCtx const& test) {
 // through the door of namespace detail that the mints call.
 void test_fresh_storage_ends_once() {
     using Count = ::foundation::core::HeapCount<std::uint64_t, 8>;
+    using ::foundation::effects::Alloc;
+    Alloc const alloc = ::foundation::effects::testing::test().alloc;
     {
         [[maybe_unused]] auto const dropped =
-            ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(Count::constant<16>());
+            ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8, Alloc>(alloc, Count::constant<16>());
     }
     {
-        auto moved_from = ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8>(Count::constant<16>());
+        auto moved_from =
+            ::foundation::core::detail::fresh_heap_elements_<std::uint64_t, 8, Alloc>(alloc, Count::constant<16>());
         [[maybe_unused]] auto const taker = std::move(moved_from);
     }
 }

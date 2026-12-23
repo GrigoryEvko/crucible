@@ -307,7 +307,7 @@ class ColumnsFrameKeyDoor final : ::foundation::NoObject<ColumnsFrameKeyDoor> {
     template <class T>
     [[nodiscard]] CRUCIBLE_INLINE static HeapArray<T> take_storage_(T* first, HeapCount<T> count) noexcept {
         HeapArray<T> array{};
-        array.state_ = detail::owner::HeapArrayState<T, alignof(T)>{first, count.raw()};
+        array.state_ = typename HeapArray<T>::State{first, count.raw()};
         return array;
     }
 };
@@ -648,15 +648,16 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // element type, so the count of each column enters through expect_fits
     // of its own element: one compare for each column, and a count past the
     // layout of a column ends the process before its allocation.
+    // The token of the mint goes to the take of each column.
     // Complexity: one allocation for each column, and O(count) calls of each
     // init.
     template <class... Inits>
-    [[nodiscard]] static HeapColumns build_(std::size_t count, Inits const&... inits) noexcept {
+    [[nodiscard]] static HeapColumns build_(Alloc const& alloc, std::size_t count, Inits const&... inits) noexcept {
         if (count == 0) {
             return HeapColumns{};
         }
-        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts)>(
-            HeapCount<Ts>::expect_fits(count, "the rows of the columns fit a layout of each column"))...};
+        Record<FreshColumn<Ts>...> fresh{detail::fresh_heap_elements_<Ts, alignof(Ts), Alloc>(
+            alloc, HeapCount<Ts>::expect_fits(count, "the rows of the columns fit a layout of each column"))...};
         return fill_columns_(std::move(fresh), count, std::index_sequence_for<Ts...>{}, inits...);
     }
 
@@ -668,17 +669,18 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // column takes storage.  Complexity: one allocation for each column, and
     // one call for each column.
     template <class... Taken>
-    [[nodiscard]] static FreshTake take_fresh_columns_(ElementCount count, Taken&&... taken) noexcept {
+    [[nodiscard]] static FreshTake take_fresh_columns_(Alloc const& alloc, ElementCount count,
+                                                       Taken&&... taken) noexcept {
         constexpr std::size_t next = sizeof...(Taken);
         if constexpr (next == sizeof...(Ts)) {
             return FreshTake{Record<FreshColumn<Ts>...>{static_cast<Taken&&>(taken)...}};
         } else {
             using Next = column_element_t<next, Ts...>;
-            auto column = detail::try_fresh_heap_elements_<Next, alignof(Next)>(count);
+            auto column = detail::try_fresh_heap_elements_<Next, alignof(Next), Alloc>(alloc, count);
             if (column.is_err()) [[unlikely]] {
                 return FreshTake{err(column.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
             }
-            return take_fresh_columns_(count, static_cast<Taken&&>(taken)...,
+            return take_fresh_columns_(alloc, count, static_cast<Taken&&>(taken)...,
                                        std::move(column).expect("a take with no error holds storage"));
         }
     }
@@ -690,12 +692,12 @@ class [[nodiscard]][[= ::foundation::transfer::by_arguments{}]] HeapColumns fina
     // type is deduced in the body.  Complexity: one allocation for each
     // column, and O(count) calls of each init.
     template <class... Inits>
-    [[nodiscard]] static auto try_build_(ElementCount count, Inits const&... inits) noexcept {
+    [[nodiscard]] static auto try_build_(Alloc const& alloc, ElementCount count, Inits const&... inits) noexcept {
         using Built = Result<HeapColumns, ::foundation::alloc::AllocError>;
         if (count.raw() == 0) {
             return Built{HeapColumns{}};
         }
-        FreshTake taken = take_fresh_columns_(count);
+        FreshTake taken = take_fresh_columns_(alloc, count);
         if (taken.is_err()) [[unlikely]] {
             return Built{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
         }
@@ -778,8 +780,8 @@ private:
 // init.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
-heap_columns_t<Inits...> mint_heap_columns(Marker /*allocation*/, ElementCount count, Inits... inits) noexcept {
-    return heap_columns_t<Inits...>::build_(count.raw(), inits...);
+heap_columns_t<Inits...> mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::build_(allocation, count.raw(), inits...);
 }
 
 // An init that holds a linear value by value binds to this overload, so the
@@ -832,8 +834,8 @@ void mint_heap_columns(Marker allocation, ElementCount count,
 // column, and O(count) calls of each init.
 template <class... Refused, class Marker, class... Inits>
     requires(sizeof...(Refused) == 0) && CanMintHeapColumns<Marker, Inits...>
-HeapColumnsTake<Inits...> try_mint_heap_columns(Marker /*allocation*/, ElementCount count, Inits... inits) noexcept {
-    return heap_columns_t<Inits...>::try_build_(count, inits...);
+HeapColumnsTake<Inits...> try_mint_heap_columns(Marker allocation, ElementCount count, Inits... inits) noexcept {
+    return heap_columns_t<Inits...>::try_build_(allocation, count, inits...);
 }
 
 // The twins of the try mint, as the twins of the plain mint: an init that

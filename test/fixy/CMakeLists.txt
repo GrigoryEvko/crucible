@@ -11544,8 +11544,8 @@ fixy_neg_compile_test(neg_foreign_owned_region_named_permission
 # A region scope door takes its storage by move, and its body gives the
 # region back, alone or beside a value that names no brand of the frame.
 fixy_neg_compile_test(neg_region_scope_storage_by_name
-  "no matching function for call to .with_region<\\{anonymous\\}::Slots>\\(foundation::core::HeapArray<int, 4>&,"
-  "cannot bind rvalue reference of type .foundation::core::HeapArray<int, 4>&&. to lvalue")
+  "no matching function for call to .with_region<\\{anonymous\\}::Slots>\\(foundation::core::HeapArray<int, 4, foundation::core::Alloc>&,"
+  "cannot bind rvalue reference of type .foundation::core::HeapArray<int, 4, foundation::core::Alloc>&&. to lvalue")
 fixy_neg_compile_test(neg_region_scope_body_keeps_a_view
   "use of deleted function .void fixy::with_region\\("
   "a body of a frame door stores no borrow outside the frame")

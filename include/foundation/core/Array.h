@@ -282,6 +282,7 @@
 #include <foundation/core/Report.h>
 #include <foundation/core/Scalar.h>
 #include <foundation/core/ScopeMint.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/TypeWalk.h>
 #include <foundation/reflect/Instance.h>
 
@@ -311,11 +312,12 @@ concept HeapArrayAlignment = Align != 0 && (Align & (Align - 1)) == 0 && Align >
 
 // The two arrays of this header.  ArrayRefDoor names them as friends, so
 // these declarations stand before the door, and the definition of HeapArray
-// below gives its default argument.
+// below gives its default alignment.  Place is the type of the token of the
+// storage (the place of foundation/core/Storage.h).
 template <class T, std::size_t N>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N>
 class FixedArray;
-template <class T, std::size_t Align>
+template <class T, std::size_t Align, StoragePlace Place = Alloc>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class HeapArray;
 
@@ -406,8 +408,8 @@ class ArrayRefDoor final : ::foundation::NoObject<ArrayRefDoor> {
 
 // The array of a mask of this header.  ArrayFrameOwner names it, so this
 // declaration stands before the concept, and the definition below gives the
-// default argument.
-template <class T, std::size_t Align>
+// default alignment.
+template <class T, std::size_t Align, StoragePlace Place = Alloc>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class MaskedArray;
 
@@ -1913,55 +1915,27 @@ inline constexpr FixedArrayOwner<T, N> fixed_array_owner{};
 
 namespace detail {
 
-// The layout of the storage of count elements of T: their bytes rounded up
-// to the alignment, at the alignment.  count is above zero.  The count states
-// its bound to the optimizer (HeapCount::raw), and the caller has tested it
-// for zero, so the check of the slot count folds away, and the layout comes
-// with no test (Layout::of_slots of foundation/alloc/Layout.h).  Only the
-// allocation reads a layout: the release takes its bytes.  The function is not
-// forced inline, so a build with no optimization keeps one body for each
-// element type, and an optimized build inlines it and folds the check.
-// Complexity: O(1).
+// The count of the slots of the storage of count elements of T.  count is above
+// zero.  The count states its bound to the optimizer (HeapCount::raw), and the
+// caller has tested it for zero, so the check folds away, and the layout of the
+// take comes with no test.  The function is not forced inline, so a build with no
+// optimization keeps one body for each element type.  Complexity: O(1).
 template <class T, std::size_t Align>
-[[nodiscard]] constexpr ::foundation::alloc::Layout heap_array_layout_(HeapCount<T, Align> count) noexcept {
-    return ::foundation::alloc::Layout::of_slots(
-        ::foundation::alloc::SlotCount<T, Align>::check(count.raw())
-            .expect("a count above zero of the elements of a HeapArray is a slot count"));
+[[nodiscard]] constexpr auto heap_array_slots_(HeapCount<T, Align> count) noexcept {
+    return ::foundation::alloc::SlotCount<T, Align>::check(count.raw())
+        .expect("a count above zero of the elements of a HeapArray is a slot count");
 }
 
-// Ends each of the count elements of a HeapArray or of a MaskedArray at
-// first, from the last, and gives their storage back to the allocation door
-// with the bytes of its layout (heap_release_storage_ of
-// foundation/core/Heap.h).  The state of the array holds the count of a
-// HeapCount, so the bytes come from one multiply, and the release builds and
-// tests no layout.  The allocator of the base takes the size class of a block
-// from the bytes, and reads no record of the slab at the release.  A block of
-// more than 2 MiB lies outside each slab, so no such record names its size,
-// and the bytes alone tell the release that the block is a span
-// (foundation/alloc/Spans.h).
-//
-// The elements of a T that holds a secret (HoldsSecret of
-// foundation/core/Zeroize.h) first take the kept clear of zeroize_storage_,
-// whose stores the compiler keeps also where the block goes back to the
-// allocator after the clear.  The clear covers the count * sizeof(T) bytes
-// of the elements.  The storage rounds up past them to the alignment, and no
-// code writes that tail: each constructor of an array builds count elements,
-// the zero mint and the lease write count * sizeof(T) bytes, and no door of
-// an array reaches past its last element.  So the tail holds no byte of an
-// element, and no byte of a secret.  first is not null, and count is above
-// zero.  Complexity: O(count).
-template <class T, std::size_t Align>
-constexpr void release_array_elements_(T* first, std::size_t count) noexcept {
+// Ends each of the count elements of a HeapArray or of a MaskedArray at first,
+// from the last.  first is not null, and count is above zero.  Complexity:
+// O(count), and nothing for an element whose end is trivial.
+template <class T>
+constexpr void end_array_elements_(T* first, std::size_t count) noexcept {
     if constexpr (!std::is_trivially_destructible_v<T>) {
         for (std::size_t position = count; position != 0; --position) {
             first[position - 1].~T();
         }
     }
-    if constexpr (::foundation::core::HoldsSecret<T>) {
-        ::foundation::core::detail::zeroize_storage_(static_cast<void*>(first), count * sizeof(T));
-    }
-    heap_release_storage_(static_cast<void*>(first),
-                          ::foundation::alloc::bytes_of_slots<T, Align>(ElementCount{count}));
 }
 
 namespace owner {
@@ -1972,10 +1946,12 @@ namespace owner {
 // of a layout.  The state keeps the raw word of that count: an owner state is
 // trivially copyable (OwnerState of foundation/core/Owner.h), and the byte
 // seal of a HeapCount gives it an assignment that is not trivial.
-template <class T, std::size_t Align>
+template <class T, std::size_t Align, StoragePlace Place>
 struct HeapArrayState {
     using owner_state_mark = OwnerStateMark;
-    using released_element = T;
+    // The storage of a HeapArray: the take of its mints and the give of its end
+    // read these facts (the facts of foundation/core/Storage.h).
+    using facts = BoundedCount<T, Align, Place>;
 
     T* first = nullptr;
     std::size_t count = 0;
@@ -1984,16 +1960,18 @@ struct HeapArrayState {
         return HeapArrayState{};
     }
 
-    // Ends the elements and gives the storage back with its bytes
-    // (release_array_elements_).  The test of null storage always inlines,
-    // so the release of a state that a move or a take emptied folds to no
-    // code in its caller, such as a move assignment into an emptied array.
-    // Storage holds at least one element, so the count of a state that holds
-    // storage is above zero.
-    CRUCIBLE_INLINE static constexpr void release(HeapArrayState const& state) noexcept {
-        if (state.first != nullptr) {
-            release_array_elements_<T, Align>(state.first, state.count);
-        }
+    // The block of a HeapArray (the blocks of an owner of
+    // foundation/core/Storage.h).  Storage holds at least one element, so the
+    // count of a state that holds storage is above zero.
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(HeapArrayState const& state) noexcept {
+        return HeldBlock<facts>{state.first, ElementCount{state.count}};
+    }
+    [[nodiscard]] static constexpr HeapArrayState with_block(HeapArrayState const& /*state*/,
+                                                             HeldBlock<facts> block) noexcept {
+        return HeapArrayState{block.first, block.count.raw()};
+    }
+    static constexpr void end_elements(HeapArrayState const& state) noexcept {
+        end_array_elements_(state.first, state.count);
     }
 };
 
@@ -2001,10 +1979,11 @@ struct HeapArrayState {
 // null and zero when it holds no storage.  The count of the elements is the
 // mask and one for an array that holds storage, and zero for an empty one,
 // so the array keeps no count.
-template <class T, std::size_t Align>
+template <class T, std::size_t Align, StoragePlace Place>
 struct MaskedArrayState {
     using owner_state_mark = OwnerStateMark;
-    using released_element = T;
+    // The storage of a MaskedArray, as for a HeapArray.
+    using facts = BoundedCount<T, Align, Place>;
 
     T* first = nullptr;
     std::size_t mask = 0;
@@ -2026,14 +2005,18 @@ struct MaskedArrayState {
         return state.mask + std::size_t{state.first != nullptr};
     }
 
-    // Ends the elements and gives the storage back with its bytes
-    // (release_array_elements_).  The test of null storage always inlines,
-    // so the release of a state that a move or a take emptied folds to no
-    // code in its caller.
-    CRUCIBLE_INLINE static constexpr void release(MaskedArrayState const& state) noexcept {
-        if (state.first != nullptr) {
-            release_array_elements_<T, Align>(state.first, state.mask + 1);
-        }
+    // The block of a MaskedArray.  The reader of a block tests the first element,
+    // so the count of an emptied state stands for nothing.  The count of a block is
+    // a power of two, so its mask is the count less one.
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(MaskedArrayState const& state) noexcept {
+        return HeldBlock<facts>{state.first, ElementCount{state.mask + 1}};
+    }
+    [[nodiscard]] static constexpr MaskedArrayState with_block(MaskedArrayState const& /*state*/,
+                                                               HeldBlock<facts> block) noexcept {
+        return MaskedArrayState{block.first, block.count.raw() - 1};
+    }
+    static constexpr void end_elements(MaskedArrayState const& state) noexcept {
+        end_array_elements_(state.first, state.mask + 1);
     }
 };
 
@@ -2070,29 +2053,32 @@ struct CopyTag final {};
 struct ZeroTag final {};
 struct WriteTag final {};
 
-// The storage of count elements of T at the alignment Align, from the
-// allocation door.  count is above zero, and its type bounds its bytes, so
-// the layout takes no test.  The bytes hold no value.
-template <class T, std::size_t Align>
-[[nodiscard]] CRUCIBLE_INLINE void* allocate_heap_elements_(HeapCount<T, Align> count) noexcept {
-    return heap_allocate_(heap_array_layout_<T, Align>(count));
+// The storage of count elements of T at the alignment Align, from the storage
+// door.  count is above zero, and its type bounds its bytes, so the layout takes
+// no test.  The bytes hold no value.
+template <class T, std::size_t Align, StoragePlace Place>
+[[nodiscard]] CRUCIBLE_INLINE void* allocate_heap_elements_(PlaceRight<Place> const& right,
+                                                            HeapCount<T, Align> count) noexcept {
+    return take_storage_<BoundedCount<T, Align, Place>>(right, heap_array_slots_<T, Align>(count));
 }
 
 }  // namespace detail
 
-template <class T, std::size_t Align>
+template <class T, std::size_t Align, StoragePlace Place = Alloc>
 class FreshHeapElements;
 
 namespace detail {
 
-template <class T, std::size_t Align>
-[[nodiscard]] CRUCIBLE_INLINE FreshHeapElements<T, Align> fresh_heap_elements_(HeapCount<T, Align> count) noexcept;
+template <class T, std::size_t Align, StoragePlace Place>
+[[nodiscard]] CRUCIBLE_INLINE FreshHeapElements<T, Align, Place>
+fresh_heap_elements_(PlaceRight<Place> const& right, HeapCount<T, Align> count) noexcept;
 
 // A Result of a FreshHeapElements names a complete FreshHeapElements, so the
 // try door deduces its return type, and the friend of the class names it with
 // no Result.
-template <class T, std::size_t Align>
-[[nodiscard]] CRUCIBLE_INLINE auto try_fresh_heap_elements_(ElementCount count) noexcept;
+template <class T, std::size_t Align, StoragePlace Place>
+[[nodiscard]] CRUCIBLE_INLINE auto try_fresh_heap_elements_(PlaceRight<Place> const& right,
+                                                            ElementCount count) noexcept;
 
 }  // namespace detail
 
@@ -2124,15 +2110,19 @@ template <class T, std::size_t Align>
 // that storage back at its end or to the one array that takes it.  So the
 // token holds no borrow of a caller, and it holds a borrow only through its
 // element type (HoldsNoBorrow and the walk of the borrow of view-escape).
-template <class T, std::size_t Align>
+template <class T, std::size_t Align, StoragePlace Place>
 class [[nodiscard]][[= owns_its_storage{}]] FreshHeapElements final {
+    using State = detail::owner::HeapArrayState<T, Align, Place>;
+
     T* first_ = nullptr;
     HeapCount<T, Align> count_ = HeapCount<T, Align>::template constant<0>();
 
     constexpr FreshHeapElements(T* first, HeapCount<T, Align> count) noexcept : first_{first}, count_{count} {}
 
-    friend FreshHeapElements detail::fresh_heap_elements_<T, Align>(HeapCount<T, Align> count) noexcept;
-    friend auto detail::try_fresh_heap_elements_<T, Align>(ElementCount count) noexcept;
+    friend FreshHeapElements detail::fresh_heap_elements_<T, Align, Place>(detail::PlaceRight<Place> const& right,
+                                                                           HeapCount<T, Align> count) noexcept;
+    friend auto detail::try_fresh_heap_elements_<T, Align, Place>(detail::PlaceRight<Place> const& right,
+                                                                  ElementCount count) noexcept;
 
     // Gives the first element of the storage to the array that takes it, and
     // empties this token, so its end gives nothing back.  Null for a count of
@@ -2147,7 +2137,7 @@ class [[nodiscard]][[= owns_its_storage{}]] FreshHeapElements final {
         return taken;
     }
 
-    friend class HeapArray<T, Align>;
+    friend class HeapArray<T, Align, Place>;
     friend class ColumnsFrameKeyDoor;
 
 public:
@@ -2161,15 +2151,9 @@ public:
     FreshHeapElements& operator=(FreshHeapElements const&) = delete("fresh storage goes to one array");
     FreshHeapElements& operator=(FreshHeapElements&&) = delete("fresh storage goes to one array");
 
-    // Gives storage that no array took back to the allocation door, with its
-    // bytes, as the release of an array does (release_array_elements_).  No
-    // element lives in such storage, so no byte of a secret does.
-    CRUCIBLE_INLINE ~FreshHeapElements() {
-        if (first_ != nullptr) {
-            detail::heap_release_storage_(static_cast<void*>(first_),
-                                          ::foundation::alloc::bytes_of_slots<T, Align>(ElementCount{count_.raw()}));
-        }
-    }
+    // Gives storage that no array took back, as the block of the array that would
+    // have taken it.  No element lives in such storage, so none ends.
+    CRUCIBLE_INLINE ~FreshHeapElements() { detail::OwnerBlocks::give_blocks(State{first_, count_.raw()}); }
 
     // The count of the elements.  Its read states the bound of a layout
     // (HeapCount::raw), so the loop of a constructor knows the bound.
@@ -2183,12 +2167,14 @@ namespace detail {
 // value.  The count states its bound, so the layout takes no test, and GCC
 // bounds the loop of the constructor that writes the storage also when the
 // layout is a call.
-template <class T, std::size_t Align>
-CRUCIBLE_INLINE FreshHeapElements<T, Align> fresh_heap_elements_(HeapCount<T, Align> count) noexcept {
+template <class T, std::size_t Align, StoragePlace Place>
+CRUCIBLE_INLINE FreshHeapElements<T, Align, Place> fresh_heap_elements_(PlaceRight<Place> const& right,
+                                                                        HeapCount<T, Align> count) noexcept {
     if (count.raw() == 0) {
-        return FreshHeapElements<T, Align>{nullptr, count};
+        return FreshHeapElements<T, Align, Place>{nullptr, count};
     }
-    return FreshHeapElements<T, Align>{static_cast<T*>(allocate_heap_elements_<T, Align>(count)), count};
+    return FreshHeapElements<T, Align, Place>{static_cast<T*>(allocate_heap_elements_<T, Align, Place>(right, count)),
+                                              count};
 }
 
 // The fresh storage of count elements of T at the alignment Align from the
@@ -2198,9 +2184,9 @@ CRUCIBLE_INLINE FreshHeapElements<T, Align> fresh_heap_elements_(HeapCount<T, Al
 // the alignment is no HeapCount, so it gives layout_too_large before the
 // layout, and no such count ends the process.  Complexity: O(1), and one
 // allocation.
-template <class T, std::size_t Align>
-CRUCIBLE_INLINE auto try_fresh_heap_elements_(ElementCount count) noexcept {
-    using Fresh = FreshHeapElements<T, Align>;
+template <class T, std::size_t Align, StoragePlace Place>
+CRUCIBLE_INLINE auto try_fresh_heap_elements_(PlaceRight<Place> const& right, ElementCount count) noexcept {
+    using Fresh = FreshHeapElements<T, Align, Place>;
     using Taken = Result<Fresh, ::foundation::alloc::AllocError>;
     Option<HeapCount<T, Align>> counted = HeapCount<T, Align>::check(count.raw());
     if (counted.is_none()) [[unlikely]] {
@@ -2210,7 +2196,7 @@ CRUCIBLE_INLINE auto try_fresh_heap_elements_(ElementCount count) noexcept {
     if (elements.raw() == 0) {
         return Taken{Fresh{nullptr, elements}};
     }
-    HeapTake taken = try_heap_allocate_(heap_array_layout_<T, Align>(elements));
+    HeapTake taken = try_take_storage_<BoundedCount<T, Align, Place>>(right, heap_array_slots_<T, Align>(elements));
     if (taken.is_err()) [[unlikely]] {
         return Taken{err(taken.err().value_or(::foundation::alloc::AllocError::out_of_memory))};
     }
@@ -2438,14 +2424,13 @@ public:
         return HeapCount{Count};
     }
 
-    // The count of the elements of array.  Each door that writes the state of
-    // a HeapArray takes its count from a HeapCount of the element and the
-    // alignment, so its count is at most kMostElements, and the door tests
-    // nothing.  The door is a template, so its body reads the array only at a
-    // call, after the class of the array.  Complexity: O(1).
-    template <class Owner>
-        requires std::same_as<Owner, HeapArray<T, Align>>
-    [[nodiscard]] static constexpr HeapCount of(Owner const& array) noexcept {
+    // The count of the elements of array, in each place of storage.  Each door
+    // that writes the state of a HeapArray takes its count from a HeapCount of
+    // the element and the alignment, so its count is at most kMostElements, and
+    // the door tests nothing.  The door is a template, so its body reads the array
+    // only at a call, after the class of the array.  Complexity: O(1).
+    template <StoragePlace Place>
+    [[nodiscard]] static constexpr HeapCount of(HeapArray<T, Align, Place> const& array) noexcept {
         return HeapCount{array.size()};
     }
 
@@ -2510,15 +2495,15 @@ constexpr auto HeapCount<T, Align>::check(std::size_t raw) noexcept {
 }
 
 // The arguments of mint_heap_array and mint_heap_array_copy: an element that
-// copies with no throw, an alignment of the storage, and the allocation
-// capability.
+// copies with no throw, an alignment of the storage, and the token of a place
+// of storage (StoragePlace of foundation/core/Storage.h).
 template <class T, std::size_t Align, class Marker>
-concept CanMintHeapArray = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
+concept CanMintHeapArray = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && StoragePlace<Marker>
                         && std::is_nothrow_copy_constructible_v<T>;
 
-// The arguments of mint_heap_array_with: an alignment of the storage, the
-// allocation capability, and an init that gives a T for each position with
-// no throw.  The result is a T and not a type that converts to T, so the
+// The arguments of mint_heap_array_with: an alignment of the storage, the token
+// of its place, and an init that gives a T for each position with no throw.
+// The result is a T and not a type that converts to T, so the
 // mint builds each element from it in place, with no copy and no move.  An
 // element that does not copy or move, such as an Atomic, passes.  init holds
 // no linear value by value (ArmsHoldNoLinearValue of
@@ -2527,7 +2512,7 @@ concept CanMintHeapArray = OwnedElement<T> && detail::HeapArrayAlignment<T, Alig
 // no store gate.
 template <class T, std::size_t Align, class Marker, class Init>
 concept CanMintHeapArrayWith =
-    OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
+    OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && StoragePlace<Marker>
     && ::foundation::linear::LentNothrowCall<Init&, std::size_t>
     && std::same_as<::foundation::linear::lent_result_t<Init&, std::size_t>, T> && ArmsHoldNoLinearValue<Init>;
 
@@ -2536,7 +2521,7 @@ concept CanMintHeapArrayWith =
 // value (BitValid), so zero in each byte is a value.  A bool, an enumeration
 // with an enumerator, a pointer and a proof do not pass.
 template <class T, std::size_t Align, class Marker>
-concept CanMintHeapArrayZeroed = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
+concept CanMintHeapArrayZeroed = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && StoragePlace<Marker>
                               && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>;
 
 // WriteLease
@@ -2617,26 +2602,27 @@ public:
 // lease is a local of the mint, so the writer stores no borrow outside the
 // call.
 template <class T, std::size_t Align, class Marker, class Writer>
-concept CanMintHeapArrayWritten =
-    OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && AllocationCapability<Marker>
-    && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
-    && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&> && FrameGates<Writer>;
+concept CanMintHeapArrayWritten = OwnedElement<T> && detail::HeapArrayAlignment<T, Align> && StoragePlace<Marker>
+                               && ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
+                               && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&> && FrameGates<Writer>;
 
 // A HeapArray owns its elements alone, so it moves between threads as its
 // element does (foundation/Transfer.h).
-template <class T, std::size_t Align = alignof(T)>
+template <class T, std::size_t Align = alignof(T), StoragePlace Place>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]][[= equal_parts{}]][[= keeps_storage_in_move{}]]
     HeapArray final
-    : public RunReadVerbs<HeapArray<T, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>,
-      public OwnerCore<detail::owner::HeapArrayState<T, Align>, HeapArray<T, Align>> {
-    using State = detail::owner::HeapArrayState<T, Align>;
+    : public RunReadVerbs<HeapArray<T, Align, Place>, T, dynamic_extent, dynamic_extent, ReadVerbSet::all_verbs>,
+      public OwnerCore<detail::owner::HeapArrayState<T, Align, Place>, HeapArray<T, Align, Place>> {
+    using State = detail::owner::HeapArrayState<T, Align, Place>;
     using Core = OwnerCore<State, HeapArray>;
+    // The proof of a take that the mint holds the token of the place.
+    using Right = detail::PlaceRight<typename State::facts::place>;
     // The key of the run, for the frame door frame_run_, a friend.
     using Core::run_key_;
 
-    template <class Element, class Owner, class Place>
+    template <class Element, class Owner, class Slot>
         requires HeapUpdatableElement<Element>
     friend class detail::HeapUpdateFrame;
 
@@ -2716,13 +2702,13 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
     // count of source, from expect_fits for a View or from HeapCount::of for
     // an array.  The loop runs a cursor over source, so it writes count
     // elements.  Complexity: one allocation and O(count) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::CopyTag /*tag*/, View<T const> source,
-                                     HeapCount<T, Align> count) noexcept {
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::CopyTag /*tag*/, Right const& right,
+                                     View<T const> source, HeapCount<T, Align> count) noexcept {
         std::size_t const elements = count.raw();
         if (elements == 0) {
             return;
         }
-        T* const first = static_cast<T*>(detail::allocate_heap_elements_<T, Align>(count));
+        T* const first = static_cast<T*>(detail::allocate_heap_elements_<T, Align, Place>(right, count));
         T* target = first;
         for (T const& element : source) {
             ::new(static_cast<void*>(target)) T(element);
@@ -2742,7 +2728,7 @@ public:
     // element gives the empty array.  The loop runs a cursor to the end of
     // the storage, as the loop of the BuildEach constructor does.
     // Complexity: O(count) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align> fresh,
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, FreshHeapElements<T, Align, Place> fresh,
                                      T const& fill) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
     {
@@ -2769,7 +2755,7 @@ public:
         requires ::foundation::linear::LentNothrowCall<Init&, std::size_t>
               && std::same_as<::foundation::linear::lent_result_t<Init&, std::size_t>, T>
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::BuildEachTag /*tag*/,
-                                     FreshHeapElements<T, Align> fresh, Init& init) noexcept {
+                                     FreshHeapElements<T, Align, Place> fresh, Init& init) noexcept {
         std::size_t const count = fresh.count().raw();
         if (count == 0) {
             return;
@@ -2789,20 +2775,20 @@ public:
     // through expect_fits: one compare, and a count past the bound ends the
     // process before the allocation.  Complexity: one allocation and
     // O(source.size()) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag,
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag, Right const& right,
                                      View<T const> source) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
-        : HeapArray{key, tag, source,
+        : HeapArray{key, tag, right, source,
                     HeapCount<T, Align>::expect_fits(source.size(), "a copied View fits a layout of its element")} {}
 
     // A copy of each element of source, an array of the same element and
     // alignment, in order.  Its count is a count of a layout
     // (HeapCount::of), so the copy tests no count.  Complexity: one
     // allocation and O(source.size()) copies.
-    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag,
+    [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::CopyTag tag, Right const& right,
                                      HeapArray const& source) noexcept
         requires std::is_nothrow_copy_constructible_v<T>
-        : HeapArray{key, tag, source.view(), HeapCount<T, Align>::of(source)} {}
+        : HeapArray{key, tag, right, source.view(), HeapCount<T, Align>::of(source)} {}
 
     // Zero in each byte of fresh storage.  The allocation door is an
     // allocation function (the attribute malloc in foundation/core/Heap.h),
@@ -2811,7 +2797,7 @@ public:
     // value, so each element holds the value of its zero bytes.
     // Complexity: one write of count * sizeof(T) bytes.
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& /*key*/, detail::ZeroTag /*tag*/,
-                                     FreshHeapElements<T, Align> fresh) noexcept
+                                     FreshHeapElements<T, Align, Place> fresh) noexcept
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && BitValid<T>
     {
         std::size_t const count = fresh.count().raw();
@@ -2837,13 +2823,13 @@ public:
         requires ::foundation::lifetime::ImplicitLifetimeThroughout<T> && CopyElement<T>
               && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
     [[nodiscard]] explicit HeapArray(detail::HeapArrayKey const& key, detail::WriteTag /*tag*/,
-                                     FreshHeapElements<T, Align> fresh, Writer& writer) noexcept {
+                                     FreshHeapElements<T, Align, Place> fresh, Writer& writer) noexcept {
         std::size_t const count = fresh.count().raw();
         T* const first = std::move(fresh).take_storage();
         WriteLease<T> lease{key, first, count};
         ::foundation::linear::call_lent(writer, lease);
         if (lease.remaining() != 0 || lease.refused() != 0) [[unlikely]] {
-            State::release(State{first, count});
+            Core::release_held_(State{first, count});
             detail::refuse_written_array_(count, lease.remaining(), lease.refused());
         }
         this->state_ = State{first, count};
@@ -2890,7 +2876,7 @@ public:
     // array is then empty.  The key of a frame keeps each caller outside the base
     // out.  Complexity: O(size()).
     friend constexpr void end_in_place_(detail::FrameKey const& /*key*/, HeapArray& array) noexcept {
-        State::release(array.state_);
+        detail::OwnerBlocks::release(array.state_);
         array.state_ = State{};
     }
 
@@ -3095,22 +3081,23 @@ public:
 };
 
 // The one door of a HeapArray: count copies of fill at the alignment Align,
-// in new storage of the allocation door.  The count holds the element and the
-// alignment of the array, and fill converts to the element.  The allocation
-// capability comes first, so each allocation shows at its call.  The count
-// states its bound, so the layout of the storage takes no test.  Complexity:
-// one allocation and O(count) copies.
+// in new storage of a place.  The count holds the element and the alignment of
+// the array, and fill converts to the element.  The token of the place comes
+// first, so each allocation shows at its call, and its type is the place of the
+// array.  The count states its bound, so the layout of the storage takes no
+// test.  Complexity: one allocation and O(count) copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array(Marker /*allocation*/, HeapCount<T, Align> count,
-                                                  std::type_identity_t<T> const& fill) noexcept {
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::fresh_heap_elements_<T, Align>(count), fill};
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array(Marker allocation, HeapCount<T, Align> count,
+                                                          std::type_identity_t<T> const& fill) noexcept {
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(),
+                                       detail::fresh_heap_elements_<T, Align, Marker>(allocation, count), fill};
 }
 
 // The result of a try mint of a HeapArray: the array, or the reason that the
 // door of the allocation door that can fail gave no storage.
-template <class T, std::size_t Align = alignof(T)>
-using HeapArrayTake = Result<HeapArray<T, Align>, ::foundation::alloc::AllocError>;
+template <class T, std::size_t Align = alignof(T), StoragePlace Place = Alloc>
+using HeapArrayTake = Result<HeapArray<T, Align, Place>, ::foundation::alloc::AllocError>;
 
 // The try form of mint_heap_array, for a count from data outside the
 // program: the array, or the AllocError of the storage (the fallible doors
@@ -3120,10 +3107,11 @@ using HeapArrayTake = Result<HeapArray<T, Align>, ::foundation::alloc::AllocErro
 // copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array(Marker /*allocation*/, ElementCount count,
-                                                          T const& fill) noexcept {
-    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
-    return HeapArrayTake<T, Align>{HeapArray<T, Align>{detail::HeapArrayDoor::key(), std::move(fresh), fill}};
+[[nodiscard]] HeapArrayTake<T, Align, Marker> try_mint_heap_array(Marker allocation, ElementCount count,
+                                                                  T const& fill) noexcept {
+    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align, Marker>(allocation, count)));
+    return HeapArrayTake<T, Align, Marker>{
+        HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), std::move(fresh), fill}};
 }
 
 // count elements at the alignment Align, each built in place from
@@ -3132,11 +3120,11 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and O(count) calls of init.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_with(Marker /*allocation*/, HeapCount<T, Align> count,
-                                                       Init init) noexcept {
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array_with(Marker allocation, HeapCount<T, Align> count,
+                                                               Init init) noexcept {
     ::foundation::linear::lend_kept(init);
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{},
-                               detail::fresh_heap_elements_<T, Align>(count), init};
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::BuildEachTag{},
+                                       detail::fresh_heap_elements_<T, Align, Marker>(allocation, count), init};
 }
 
 // The try form of mint_heap_array_with, as try_mint_heap_array is the try
@@ -3144,12 +3132,12 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
 // Complexity: one allocation and O(count) calls of init.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
     requires CanMintHeapArrayWith<T, Align, Marker, Init>
-[[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array_with(Marker /*allocation*/, ElementCount count,
-                                                               Init init) noexcept {
+[[nodiscard]] HeapArrayTake<T, Align, Marker> try_mint_heap_array_with(Marker allocation, ElementCount count,
+                                                                       Init init) noexcept {
     ::foundation::linear::lend_kept(init);
-    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
-    return HeapArrayTake<T, Align>{
-        HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::BuildEachTag{}, std::move(fresh), init}};
+    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align, Marker>(allocation, count)));
+    return HeapArrayTake<T, Align, Marker>{
+        HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::BuildEachTag{}, std::move(fresh), init}};
 }
 
 // An init that holds a linear value by value binds to this overload, and a
@@ -3157,11 +3145,11 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Init>
 // refusal gives its reason (LinearBody of foundation/core/DoorGates.h).  The
 // try forms have the same twins.
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
-    requires AllocationCapability<Marker> && LinearBody<Init>
+    requires StoragePlace<Marker> && LinearBody<Init>
 void mint_heap_array_with(Marker allocation, HeapCount<T, Align> count,
                           Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Init>
-    requires AllocationCapability<Marker> && LinearBody<Init>
+    requires StoragePlace<Marker> && LinearBody<Init>
 void try_mint_heap_array_with(Marker allocation, ElementCount count, Init init) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
 // A copy of each element of source at the alignment Align.  A View can hold
@@ -3170,21 +3158,21 @@ void try_mint_heap_array_with(Marker allocation, ElementCount count, Init init) 
 // O(source.size()) copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_copy(Marker /*allocation*/,
-                                                       std::type_identity_t<View<T const>> source) noexcept {
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::CopyTag{}, source};
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array_copy(Marker allocation,
+                                                               std::type_identity_t<View<T const>> source) noexcept {
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::CopyTag{}, allocation, source};
 }
 
-// A copy of each element of source, an array of the same element and
-// alignment.  The count of source is a count of a layout (HeapCount::of), so
+// A copy of each element of source, an array of the same element, alignment
+// and place.  The count of source is a count of a layout (HeapCount::of), so
 // the copy tests no count.  The element and the alignment come from source,
 // so a call names no type.  Complexity: one allocation and O(source.size())
 // copies.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArray<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_copy(Marker /*allocation*/,
-                                                       HeapArray<T, Align> const& source) noexcept {
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::CopyTag{}, source};
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array_copy(Marker allocation,
+                                                               HeapArray<T, Align, Marker> const& source) noexcept {
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::CopyTag{}, allocation, source};
 }
 
 // count elements at the alignment Align with zero in each byte.  Each bit
@@ -3192,9 +3180,10 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // allocation and one write of the bytes.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArrayZeroed<T, Align, Marker>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_zeroed(Marker /*allocation*/, HeapCount<T, Align> count) noexcept {
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::ZeroTag{},
-                               detail::fresh_heap_elements_<T, Align>(count)};
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array_zeroed(Marker allocation,
+                                                                 HeapCount<T, Align> count) noexcept {
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::ZeroTag{},
+                                       detail::fresh_heap_elements_<T, Align, Marker>(allocation, count)};
 }
 
 // The try form of mint_heap_array_zeroed, as try_mint_heap_array is the try
@@ -3202,10 +3191,11 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // bytes.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintHeapArrayZeroed<T, Align, Marker>
-[[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array_zeroed(Marker /*allocation*/, ElementCount count) noexcept {
-    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
-    return HeapArrayTake<T, Align>{
-        HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::ZeroTag{}, std::move(fresh)}};
+[[nodiscard]] HeapArrayTake<T, Align, Marker> try_mint_heap_array_zeroed(Marker allocation,
+                                                                         ElementCount count) noexcept {
+    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align, Marker>(allocation, count)));
+    return HeapArrayTake<T, Align, Marker>{
+        HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::ZeroTag{}, std::move(fresh)}};
 }
 
 // count elements at the alignment Align that writer(lease) writes through a
@@ -3215,11 +3205,11 @@ template <class T, std::size_t Align = alignof(T), class Marker>
 // exists.  Complexity: one allocation and the writes of the writer.
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
-[[nodiscard]] HeapArray<T, Align> mint_heap_array_written(Marker /*allocation*/, HeapCount<T, Align> count,
-                                                          Writer writer) noexcept {
+[[nodiscard]] HeapArray<T, Align, Marker> mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
+                                                                  Writer writer) noexcept {
     ::foundation::linear::lend_kept(writer);
-    return HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{},
-                               detail::fresh_heap_elements_<T, Align>(count), writer};
+    return HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::WriteTag{},
+                                       detail::fresh_heap_elements_<T, Align, Marker>(allocation, count), writer};
 }
 
 // The try form of mint_heap_array_written, as try_mint_heap_array is the try
@@ -3228,20 +3218,20 @@ template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
 // Complexity: one allocation and the writes of the writer.
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
     requires CanMintHeapArrayWritten<T, Align, Marker, Writer>
-[[nodiscard]] HeapArrayTake<T, Align> try_mint_heap_array_written(Marker /*allocation*/, ElementCount count,
-                                                                  Writer writer) noexcept {
+[[nodiscard]] HeapArrayTake<T, Align, Marker> try_mint_heap_array_written(Marker allocation, ElementCount count,
+                                                                          Writer writer) noexcept {
     ::foundation::linear::lend_kept(writer);
-    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align>(count)));
-    return HeapArrayTake<T, Align>{
-        HeapArray<T, Align>{detail::HeapArrayDoor::key(), detail::WriteTag{}, std::move(fresh), writer}};
+    CRUCIBLE_TRY(fresh, (detail::try_fresh_heap_elements_<T, Align, Marker>(allocation, count)));
+    return HeapArrayTake<T, Align, Marker>{
+        HeapArray<T, Align, Marker>{detail::HeapArrayDoor::key(), detail::WriteTag{}, std::move(fresh), writer}};
 }
 
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && LinearBody<Writer>
+    requires StoragePlace<Marker> && LinearBody<Writer>
 void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
                              Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && LinearBody<Writer>
+    requires StoragePlace<Marker> && LinearBody<Writer>
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_LINEAR_BODY_REFUSAL);
 
@@ -3249,12 +3239,12 @@ void try_mint_heap_array_written(Marker allocation, ElementCount count,
 // so the refusal gives its reason (StoringBody of
 // foundation/core/DoorGates.h).
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
+    requires StoragePlace<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
               && StoringBody<Writer>
 void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
                              Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer>
-    requires AllocationCapability<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
+    requires StoragePlace<Marker> && ::foundation::linear::LentNothrowCall<Writer&, WriteLease<T>&>
               && StoringBody<Writer>
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_STORING_BODY_REFUSAL);
@@ -3263,12 +3253,12 @@ void try_mint_heap_array_written(Marker allocation, ElementCount count,
 // refuse, has no WriteLease.  It binds to this overload, so the refusal gives
 // its reason (foundation/core/CopyElement.h).
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer, CopyKind Kind = copy_kind_v<T>>
-    requires AllocationCapability<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+    requires StoragePlace<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
               && (Kind != CopyKind::byte_copy)
 void mint_heap_array_written(Marker allocation, HeapCount<T, Align> count,
                              Writer writer) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
 template <class T, std::size_t Align = alignof(T), class Marker, class Writer, CopyKind Kind = copy_kind_v<T>>
-    requires AllocationCapability<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
+    requires StoragePlace<Marker> && ::foundation::lifetime::ImplicitLifetimeThroughout<T>
               && (Kind != CopyKind::byte_copy)
 void try_mint_heap_array_written(Marker allocation, ElementCount count,
                                  Writer writer) = delete(CRUCIBLE_COPY_ELEMENT_REFUSAL);
@@ -3385,7 +3375,7 @@ concept MaskedLayoutShape = HeapArrayAlignment<T, Align> && ::foundation::alloc:
 // copies no element, so an element that does not copy or move, such as a
 // class of Atomic cells, passes.
 template <class T, std::size_t Align, class Marker>
-concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Align> && AllocationCapability<Marker>
+concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Align> && StoragePlace<Marker>
                           && std::is_nothrow_default_constructible_v<T>;
 
 // An open-addressing table on the heap: a count of elements that is a power
@@ -3409,14 +3399,16 @@ concept CanMintMaskedArray = OwnedElement<T> && detail::MaskedLayoutShape<T, Ali
 // element ends the process through fatal() before the read.  So no read of an
 // empty array passes.  The array owns its elements alone, so it moves between
 // threads as its element does (foundation/Transfer.h).
-template <class T, std::size_t Align = alignof(T)>
+template <class T, std::size_t Align = alignof(T), StoragePlace Place>
     requires OwnedElement<T> && detail::HeapArrayAlignment<T, Align>
 class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::is_linear_type(^^T)>]]
                    [[= ::foundation::transfer::by_arguments{}]] MaskedArray final
-    : public RunReadVerbs<MaskedArray<T, Align>, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>,
-      public OwnerCore<detail::owner::MaskedArrayState<T, Align>, MaskedArray<T, Align>> {
-    using State = detail::owner::MaskedArrayState<T, Align>;
+    : public RunReadVerbs<MaskedArray<T, Align, Place>, T, dynamic_extent, dynamic_extent, ReadVerbSet::view_alone>,
+      public OwnerCore<detail::owner::MaskedArrayState<T, Align, Place>, MaskedArray<T, Align, Place>> {
+    using State = detail::owner::MaskedArrayState<T, Align, Place>;
     using Core = OwnerCore<State, MaskedArray>;
+    // The proof of a take that the mint holds the token of the place.
+    using Right = detail::PlaceRight<typename State::facts::place>;
     // The key of the run, for the frame door frame_run_, a friend.
     using Core::run_key_;
 
@@ -3457,7 +3449,7 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<::foundation::linear::i
         return this->state_.first;
     }
 
-    template <class Element, class Owner, class Place>
+    template <class Element, class Owner, class Slot>
         requires HeapUpdatableElement<Element>
     friend class detail::HeapUpdateFrame;
 
@@ -3517,14 +3509,15 @@ public:
     // optimizer, so the check of the slot count folds away and the layout
     // comes with no test.  Complexity: one allocation and O(count)
     // constructions.
-    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, MaskedCount count) noexcept
+    [[nodiscard]] explicit MaskedArray(detail::HeapArrayKey const& /*key*/, Right const& right,
+                                       MaskedCount count) noexcept
         requires std::is_nothrow_default_constructible_v<T>
     {
         std::size_t const elements = count.raw();
         ::foundation::alloc::SlotCount<T, Align> const slots =
             ::foundation::alloc::SlotCount<T, Align>::check(elements).expect(
                 "a masked count fits each layout that the mint of a MaskedArray admits");
-        T* const first = static_cast<T*>(detail::heap_allocate_(::foundation::alloc::Layout::of_slots(slots)));
+        T* const first = static_cast<T*>(detail::take_storage_<typename State::facts>(right, slots));
         for (std::size_t position = 0; position != elements; ++position) {
             ::new(static_cast<void*>(first + position)) T();
         }
@@ -3739,8 +3732,8 @@ public:
 // Complexity: one allocation and O(count) constructions.
 template <class T, std::size_t Align = alignof(T), class Marker>
     requires CanMintMaskedArray<T, Align, Marker>
-[[nodiscard]] MaskedArray<T, Align> mint_masked_array(Marker /*allocation*/, MaskedCount count) noexcept {
-    return MaskedArray<T, Align>{detail::HeapArrayDoor::key(), count};
+[[nodiscard]] MaskedArray<T, Align, Marker> mint_masked_array(Marker allocation, MaskedCount count) noexcept {
+    return MaskedArray<T, Align, Marker>{detail::HeapArrayDoor::key(), allocation, count};
 }
 
 // A plain count of elements is no masked count, so this twin gives the

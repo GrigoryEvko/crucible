@@ -90,10 +90,11 @@ namespace foundation::core {
 // a count that an Index, a View of a fixed extent and a layout of the element
 // at the alignment can hold, and an element that a holder can drop.  So a
 // count past the layout fails at compile time, and the mint takes its count
-// with HeapCount::constant.
+// with HeapCount::constant.  The storage is on the heap of the calling thread.
 template <class T, std::size_t N, std::size_t Align, class Marker>
-concept CanMintFixedHeapArray = CanMintHeapArray<T, Align, Marker> && IndexCount<N> && ViewExtent<T, N>
-                             && (N <= ::foundation::alloc::kMostLayoutObjects<T, Align>) && DroppablePayload<T>;
+concept CanMintFixedHeapArray =
+    CanMintHeapArray<T, Align, Marker> && AllocationCapability<Marker> && IndexCount<N> && ViewExtent<T, N>
+    && (N <= ::foundation::alloc::kMostLayoutObjects<T, Align>) && DroppablePayload<T>;
 
 template <class T, std::size_t N, std::size_t Align>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
@@ -174,8 +175,9 @@ public:
     // N copies of fill in new storage at the alignment Align, with the key
     // that only HeapArrayDoor builds.  Only the mint holds the key.
     // Complexity: one allocation and N copies.
-    FixedHeapArray(detail::HeapArrayKey const& key, T const& fill) noexcept
-        : storage_{key, detail::fresh_heap_elements_<T, Align>(HeapCount<T, Align>::template constant<N>()), fill} {}
+    FixedHeapArray(detail::HeapArrayKey const& key, detail::PlaceRight<Alloc> const& right, T const& fill) noexcept
+        : storage_{key, detail::fresh_heap_elements_<T, Align>(right, HeapCount<T, Align>::template constant<N>()),
+                   fill} {}
 
     // The array promises its N elements to its end, so the storage keeps its
     // address until each element ended (the end of the array).
@@ -225,8 +227,8 @@ public:
 // its holder takes it with no move.  Complexity: one allocation and N copies.
 template <class T, std::size_t N, std::size_t Align = alignof(T), class Marker>
     requires CanMintFixedHeapArray<T, N, Align, Marker>
-[[nodiscard]] FixedHeapArray<T, N, Align> mint_fixed_heap_array(Marker /*allocation*/, T const& fill) noexcept {
-    return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), fill};
+[[nodiscard]] FixedHeapArray<T, N, Align> mint_fixed_heap_array(Marker allocation, T const& fill) noexcept {
+    return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), allocation, fill};
 }
 
 // The maker of the FixedHeapArray of a holder Keyed (foundation/core/Keyed.h),
@@ -245,9 +247,9 @@ template <class T, std::size_t N, std::size_t Align = alignof(T)>
 struct FixedHeapArrayOwner final {
     template <class Marker>
         requires CanMintFixedHeapArray<T, N, Align, Marker>
-    [[nodiscard]] FixedHeapArray<T, N, Align> operator()(MintedBrand<Unkeyed> /*proof*/, Marker /*allocation*/,
+    [[nodiscard]] FixedHeapArray<T, N, Align> operator()(MintedBrand<Unkeyed> /*proof*/, Marker allocation,
                                                          T const& fill) const noexcept {
-        return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), fill};
+        return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), allocation, fill};
     }
 };
 
