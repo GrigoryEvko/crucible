@@ -1594,6 +1594,10 @@ enum class ArgumentSource : uint8_t {
     // list of integers, such as the size of a view or the normalized shape
     // of a layer norm (extract_inputs).
     IntegerList,
+    // A scalar slot of the tag INT that holds a text (text_slot).
+    Text,
+    // A scalar slot of the tag INT that holds a device (device_slot).
+    Device,
     // A kind that the record does not hold.
     Refused,
 };
@@ -2110,6 +2114,9 @@ enum class StepKind : uint8_t {
     scalar,
     // A list of length integers, from the scalar at index on.
     integer_list,
+    // The text or the device of the slot value.
+    text,
+    device,
 };
 
 // The boxed value of one argument, from the record of an op.
@@ -2142,6 +2149,15 @@ static void append_step(ArgumentSteps& steps, ArgumentStep step) noexcept { appe
             return ::fixy::some(ArgumentStep{.kind = StepKind::boolean, .tag = tag, .value = value});
         case ArgumentSource::Scalar:
             return ::fixy::some(ArgumentStep{.kind = StepKind::scalar, .tag = tag, .value = value});
+        case ArgumentSource::Text:
+            if (tag != kTagInt) return ::fixy::none;
+            return ::fixy::some(ArgumentStep{.kind = StepKind::text, .tag = tag, .value = value});
+        case ArgumentSource::Device:
+            // A replay calls each kernel at the CPU key, so it gives no other
+            // device.
+            if (tag != kTagInt || device_type_of_slot(value) != ::fixy::bit_cast<int8_t>(crucible::DeviceType::CPU))
+                return ::fixy::none;
+            return ::fixy::some(ArgumentStep{.kind = StepKind::device, .tag = tag, .value = value});
         case ArgumentSource::Tensor:
         case ArgumentSource::OptionalTensor:
         case ArgumentSource::IntegerList:
@@ -3026,6 +3042,8 @@ struct DispatchState {
     if (kind == c10::TypeKind::FloatType) return ArgumentSource::Float;
     if (kind == c10::TypeKind::BoolType) return ArgumentSource::Bool;
     if (kind == c10::TypeKind::NumberType) return ArgumentSource::Scalar;
+    if (kind == c10::TypeKind::StringType) return ArgumentSource::Text;
+    if (kind == c10::TypeKind::DeviceObjType) return ArgumentSource::Device;
     if (kind == c10::TypeKind::ListType) {
         const c10::TypeKind element = type.castRaw<c10::ListType>()->getElementType()->kind();
         if (element == c10::TypeKind::IntType || element == c10::TypeKind::SymIntType)
@@ -3119,6 +3137,16 @@ struct DispatchState {
                 elements.push_back(pod.scalars.at(scalar_index(step.index + element)));
             return c10::IValue{std::move(elements)};
         }
+        case StepKind::text: {
+            std::string text;
+            const auto held = text_of_slot(step.value);
+            for (char const character : held.view())
+                text.push_back(character);
+            return c10::IValue{std::move(text)};
+        }
+        case StepKind::device:
+            return c10::IValue{c10::Device{static_cast<c10::DeviceType>(device_type_of_slot(step.value)),
+                                           device_index_of_slot(step.value)}};
         case StepKind::tensor:
         case StepKind::none:
         default:

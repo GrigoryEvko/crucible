@@ -62,6 +62,10 @@ the prepare that refuses it.  A refused forward runs eagerly.
     release             a replay frees each tensor after its last op.  An op with
                         two results gives each one to the op that reads it, and
                         a result that no op reads goes right away
+    text and device     a gelu with none and with tanh, a division with a
+                        rounding and with none, positions that the forward
+                        makes on a device, and a clamp with one of its two
+                        optional tensors
     attention           an attention with a dropout of 0 has the tag of a random
                         op and draws nothing, so it replays, also with a mask
     kinds of tensors    a sparse and a quantized argument give BINDING, and a
@@ -459,6 +463,34 @@ def use_one_result(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     return torch.tanh(order * 0.5) * 2.0 + source
 
 
+def smooth_exactly(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run a gelu, whose text argument is none."""
+    return nn.functional.gelu(lin(source)) * 2.0
+
+
+def smooth_by_tanh(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Run a gelu, whose text argument is tanh."""
+    return nn.functional.gelu(lin(source), approximate="tanh") * 2.0
+
+
+def divide_down(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Divide with the rounding of floor, and then with none, which is an absent text."""
+    down = torch.div(lin(source) * 4.0, 0.5, rounding_mode="floor")
+    return torch.div(down, lin.weight.sum(), rounding_mode=None)
+
+
+def add_positions(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Add an embedding of the positions, which the forward makes with a device and an element type."""
+    places = torch.arange(source.size(0), device=source.device, dtype=torch.int64)
+    return lin(source) + nn.functional.embedding(places, lin.weight) + torch.ones(WIDTH)
+
+
+def clamp_above(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
+    """Clamp with a tensor as the largest value and none as the smallest, so the first optional tensor is absent."""
+    high = lin(source)
+    return torch.clamp(source * 2.0, None, high) + torch.clamp(source, high, None)
+
+
 def attend(lin: nn.Module, source: torch.Tensor) -> torch.Tensor:
     """Run an attention with a dropout of 0, whose op has the tag of a random op."""
     heads = lin(source).view(1, 2, -1, WIDTH)
@@ -623,6 +655,11 @@ CASES = {
     "error of a kernel": Case(look_up, (4,), make_index_past_end, outcome=ReplayOutcome.KERNEL_ERROR),
     "both results of an op": Case(use_both_results),
     "one result of an op": Case(use_one_result),
+    "text none": Case(smooth_exactly, make_inputs=make_zero_warm),
+    "text tanh": Case(smooth_by_tanh, make_inputs=make_zero_warm),
+    "text and an absent text": Case(divide_down),
+    "device and element type": Case(add_positions),
+    "absent optional tensor": Case(clamp_above, make_inputs=make_zero_warm),
     "attention": Case(attend, (8, WIDTH)),
     "attention, zeros": Case(attend, (8, WIDTH), make_zero_warm),
     "causal attention": Case(attend_causally, (8, WIDTH)),

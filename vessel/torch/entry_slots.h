@@ -364,11 +364,32 @@ inline constexpr std::size_t kMaxSlotText = 7;
     return ::fixy::bit_cast<int64_t>(word);
 }
 
+// The text that text_slot put into a slot.  Linear in the characters.
+[[nodiscard]] constexpr ::fixy::FixedText<kMaxSlotText> text_of_slot(int64_t slot) noexcept {
+    const uint64_t word = ::fixy::bit_cast<uint64_t>(slot);
+    const uint64_t length = word >> 56;
+    CRUCIBLE_PRE(length <= kMaxSlotText);
+    ::fixy::FixedText<kMaxSlotText> text{};
+    for (uint64_t position = 0; position < length; ++position)
+        text.append(::fixy::bit_cast<char>(::fixy::wrapping_narrow<uint8_t>(word >> (8 * position))))
+            .expect("the text fits");
+    return text;
+}
+
 // The value of the slot of a device: the ordinal of its type in the bits from
 // 8 on, and its index as one byte below them, which is 255 for a device with no
 // index.
 [[nodiscard]] constexpr int64_t device_slot(int8_t type, int8_t index) noexcept {
     return (int64_t{type} << 8) | int64_t{::fixy::bit_cast<uint8_t>(index)};
+}
+
+// The ordinal of the type and the index of the device that device_slot put into
+// a slot.
+[[nodiscard]] constexpr int8_t device_type_of_slot(int64_t slot) noexcept {
+    return ::fixy::wrapping_narrow<int8_t>(slot >> 8);
+}
+[[nodiscard]] constexpr int8_t device_index_of_slot(int64_t slot) noexcept {
+    return ::fixy::wrapping_narrow<int8_t>(slot);
 }
 
 // Pushes the slot of an absent argument.
