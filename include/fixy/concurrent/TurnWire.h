@@ -51,6 +51,14 @@
 //   kLongestPhase messages.  So a wire whose answers never come at a steady time costs what a
 //   poll costs.
 //
+// Poll phase that stays
+//   Between two L3 groups a side can stay in the poll phase although the looks are faster.  One
+//   message that comes at an unusually early time is the least arrival of its whole phase.
+//   The limit is then so small that the next looks pass it at once, and the next phase is
+//   longer.  In such a run a side polled for 30000 to 40000 of 44000 messages.  On an EPYC 9754
+//   a trip then took 305 ns in place of 239 with no work, 484 ns in place of 378 at 0 to 99
+//   multiplies, and 802 ns in place of 689 at 0 to 299.
+//
 // Known work
 //   A side can know how much work its question costs the other side, such as from a cost
 //   function in the type of the handler.  It gives that count of multiplies with the
