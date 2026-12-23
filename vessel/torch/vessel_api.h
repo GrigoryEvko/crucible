@@ -288,15 +288,12 @@ typedef struct {
 // ── Lifecycle ────────────────────────────────────────────────────────
 
 // Makes a Vigil, starts its background thread, and writes its handle to out.
-// eager_numerics: the eager word of the front end at the attach (EagerNumerics
-// of crucible/NumericalRecipe.h): bits 0 and 1 the precision of a float32
-// matmul (0 highest, 1 high, 2 medium), bit 2 TF32 for a cuBLAS matmul, bit 3
-// TF32 for a cuDNN convolution, bit 4 the flush of denormal floats, bits 5 and
-// 6 the direction of the rounding (0 nearest, 1 toward zero, 2 down, 3 up).
-// The Vigil records each region under this word.  A word with another bit, or
-// with the precision 3, gives REFUSED.  configuration: the record of the
-// configuration of the Vigil.  A null record, and a record that breaks its rule
-// (CrucibleConfiguration), give REFUSED.
+// eager_numerics: the eager word of the front end at the attach, which
+// crucible_dispatch_eager_numerics of the dispatch library gives.  EagerNumerics
+// of crucible/NumericalRecipe.h names its fields.  The Vigil records each region
+// under this word.  A word with a bit that no field names gives REFUSED.
+// configuration: the record of the configuration of the Vigil.  A null record,
+// and a record that breaks its rule (CrucibleConfiguration), give REFUSED.
 // The calling thread holds the Vigil: it is the producer thread of each op of
 // the Vigil.  Each live Vigil of the process has one producer thread, so a
 // create on a second thread, while a Vigil of another thread lives, gives

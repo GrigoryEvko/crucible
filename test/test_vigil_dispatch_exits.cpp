@@ -245,7 +245,8 @@ void test_a_change_of_the_eager_word_ends_a_pause() {
         (void)program.run_forward();
     (void)program.run_other_ops(2);
     CRUCIBLE_TEST_ASSERT(kTest, program.vigil.is_compiled() && program.has_external_storage());
-    program.vigil.observe_eager_numerics(program.context(), EagerNumerics{.bits = 1});
+    program.vigil.observe_eager_numerics(
+        program.context(), EagerNumerics{}.with<crucible::eager::OneDnnMatmul>(crucible::EagerPrecision::BF16));
     CRUCIBLE_TEST_ASSERT(kTest, !program.vigil.is_compiled() && !program.has_external_storage());
     CRUCIBLE_TEST_ASSERT(kTest, program.run_forward() == 0);
     uint32_t compiled = 0;

@@ -2601,13 +2601,7 @@ class _DispatchLib:
         self._replay_module: Any = None
 
     def eager_numerics(self) -> int:
-        """The eager word of this thread, which the Vigil folds into the hash of each region.
-
-        Raises:
-            RuntimeError: If PyTorch raised an error in the read, such as for a mix of the legacy and the new API of
-                the TF32 bits.  The text is the text of PyTorch (last_error_text)
-            ValueError: If the context of PyTorch gives a float32 matmul precision that the vessel does not name
-        """
+        """The eager word of this thread, which the Vigil folds into the hash of each region."""
         bits = ctypes.c_uint32(0)
         self._check(self._lib.crucible_dispatch_eager_numerics(ctypes.byref(bits)), "crucible_dispatch_eager_numerics")
         return bits.value
@@ -2666,13 +2660,9 @@ class _DispatchLib:
         state.
 
         Raises:
-            RuntimeError: If PyTorch raised an error in the read of the eager
-                word
             CrucibleHandleError: If the create of the Vigil or a step after it
                 refuses, such as CrucibleWrongThreadError while another thread
                 holds the live Vigils of the process
-            ValueError: If the context of PyTorch gives a float32 matmul
-                precision that the vessel does not name
         """
         # The block keeps a reference to the record, so the record lives as long as the block.
         session = CrucibleSession(options=options, configuration=ctypes.pointer(configuration_of(os.environ)))

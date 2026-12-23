@@ -109,6 +109,44 @@ void test_recipe_word() {
     ::fixy::check::pass(kTest, "  test_recipe_word: PASSED\n");
 }
 
+// The eager word of a front end: two bits for the precision of each of six kinds
+// of op from bit 0, one bit for each of two switches from bit 12, the flush of
+// the results at bit 14 and of the inputs at bit 15, and the rounding at bits 16
+// and 17.
+[[nodiscard]] constexpr crucible::EagerNumerics full_eager_word() noexcept {
+    using crucible::EagerPrecision;
+    using crucible::EagerSwitch;
+    namespace eager = crucible::eager;
+    return crucible::EagerNumerics{}
+        .with<eager::CudaMatmul>(EagerPrecision::TF32)
+        .with<eager::CudaConvolution>(EagerPrecision::TF32)
+        .with<eager::CudaRecurrent>(EagerPrecision::BF16X9)
+        .with<eager::OneDnnMatmul>(EagerPrecision::BF16)
+        .with<eager::OneDnnConvolution>(EagerPrecision::BF16)
+        .with<eager::OneDnnRecurrent>(EagerPrecision::BF16)
+        .with<eager::HalfAccumulator>(EagerSwitch::ON)
+        .with<eager::DeterministicAlgorithms>(EagerSwitch::ON)
+        .with_mode({.rounding = ::foundation::core::RoundingMode::RP,
+                    .ftz = ::foundation::core::FpFtz::FlushToZero,
+                    .denormal_input = ::foundation::core::FpDenormalInput::DenormalsAreZero});
+}
+
+void test_eager_word() {
+    using crucible::EagerNumerics;
+    namespace eager = crucible::eager;
+    CRUCIBLE_TEST_ASSERT(kTest, EagerNumerics{}.bits() == 0);
+    CRUCIBLE_TEST_ASSERT(kTest, full_eager_word().bits() == 0x3FAB5U && "the layout of the eager word moved");
+    // A later value of a setting takes the place of the earlier one.
+    CRUCIBLE_TEST_ASSERT(kTest, full_eager_word().with<eager::CudaRecurrent>(crucible::EagerPrecision::FULL).bits()
+                                    == 0x3FA85U);
+    // A word from outside names a request up to bit 17.
+    const bool is_whole_word_read = crucible::decode_eager_word(0x3FFFFU).match(
+        [](EagerNumerics word) noexcept { return word.bits() == 0x3FFFFU; }, [] noexcept { return false; });
+    CRUCIBLE_TEST_ASSERT(kTest, is_whole_word_read);
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::decode_eager_word(0x40000U).is_none());
+    ::fixy::check::pass(kTest, "  test_eager_word: PASSED\n");
+}
+
 // The word of a numerics policy: the determinism, the accumulator of the 16-bit
 // formats, the accumulator of the fp8 formats and the flags, one byte each from
 // bit 0, and the eager word in the high 32 bits.  The salt of a policy goes in
@@ -120,18 +158,14 @@ void test_numerics_policy_word() {
     policy.accum_16bit = ScalarType::Float;
     policy.accum_8bit = ScalarType::Half;
     policy.flags.set(crucible::RecipeFlags::SPLIT_K_ATOMIC_OK);
-    crucible::EagerNumerics eager{};
-    eager.bits = crucible::EagerNumerics::MATMUL_TF32 | crucible::EagerNumerics::FLUSH_DENORMAL | 1U;
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).value().raw()
-                                        == plain_hash_of(0x0000001502050602ULL ^ kNumericsSalt)
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, full_eager_word()).value().raw()
+                                        == plain_hash_of(0x0003FAB502050602ULL ^ kNumericsSalt)
                                     && "the layout of the word of a numerics policy moved");
 
-    // Each bit of the eager word reaches the high half, and the dtype
-    // Undefined is the byte 0xFF.
+    // The dtype Undefined is the byte 0xFF, and it reaches no field beside it.
     policy.accum_8bit = ScalarType::Undefined;
-    eager.bits = 0xFFFFFFFFU;
-    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, eager).value().raw()
-                                        == plain_hash_of(0xFFFFFFFF02FF0602ULL ^ kNumericsSalt)
+    CRUCIBLE_TEST_ASSERT(kTest, crucible::compute_numerics_hash(policy, crucible::EagerNumerics{}).value().raw()
+                                        == plain_hash_of(0x0000000002FF0602ULL ^ kNumericsSalt)
                                     && "the layout of the word of a numerics policy moved");
     ::fixy::check::pass(kTest, "  test_numerics_policy_word: PASSED\n");
 }
@@ -386,6 +420,7 @@ void test_entry_flags_doors() {
 int main() {
     test_storage_generation_word();
     test_recipe_word();
+    test_eager_word();
     test_numerics_policy_word();
     test_tensor_word();
     test_undefined_dtype_keeps_each_field();

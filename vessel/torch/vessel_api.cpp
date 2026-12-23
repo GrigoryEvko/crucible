@@ -225,14 +225,12 @@ template <class Body>
 }
 
 // The CRUCIBLE_HANDLE_* status of a create before the start of a Vigil: LIVE,
-// or the refusal of the eager word, of the thread or of the table.  The
-// thread of the session claims the Vigil before the session writes a
-// structure of the process.  Two cheap tests refuse a wrong thread and a full
-// table before the start of a Vigil: a thread that holds the producer role of
-// another live Vigil, and no free slot.  The admit of the table makes the two
-// refusals sure (create_vigil).
-[[nodiscard]] static uint32_t create_refusal_of(crucible::EagerNumerics eager) noexcept {
-    if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
+// or the refusal of the thread or of the table.  The thread of the session
+// claims the Vigil before the session writes a structure of the process.  Two
+// cheap tests refuse a wrong thread and a full table before the start of a
+// Vigil: a thread that holds the producer role of another live Vigil, and no
+// free slot.  The admit of the table makes the two refusals sure (create_vigil).
+[[nodiscard]] static uint32_t create_refusal_of() noexcept {
     if (!::foundation::effects::host::ProducerClaim<crucible::Vigil>::can_caller_use_brand())
         return CRUCIBLE_HANDLE_WRONG_THREAD;
     if (!crucible::vessel::vigil_handles.has_free_slot()) return CRUCIBLE_HANDLE_FULL;
@@ -487,8 +485,8 @@ uint32_t crucible_create(uint32_t eager_numerics, const CrucibleConfiguration* c
     CRUCIBLE_LET_ELSE(checked, crucible::vessel::as_array_typed(out, 1), CRUCIBLE_HANDLE_REFUSED);
     CrucibleHandle* const target = checked.value();
     CRUCIBLE_LET_ELSE(parts, configured_parts_of(configuration_words_of(configuration)), CRUCIBLE_HANDLE_REFUSED);
-    const crucible::EagerNumerics eager{.bits = eager_numerics};
-    const uint32_t checked_status = create_refusal_of(eager);
+    CRUCIBLE_LET_ELSE(eager, crucible::decode_eager_word(eager_numerics), CRUCIBLE_HANDLE_REFUSED);
+    const uint32_t checked_status = create_refusal_of();
     if (checked_status != CRUCIBLE_HANDLE_LIVE) return checked_status;
     const ::fixy::InitLoadCtx init{::foundation::effects::host::InitOwner::mint_init_context()};
     return create_vigil(init, eager, std::move(parts))
@@ -755,8 +753,8 @@ struct ActiveRegionFigures {
 // The eager word on the Vigil, and a CRUCIBLE_HANDLE_* status.  The context
 // of the producer claim gates the change of the word, as it gates a
 // dispatch.  A word that crucible_create refuses changes nothing.
-[[nodiscard]] uint32_t observe_eager_word(crucible::Vigil& vigil, crucible::EagerNumerics eager) noexcept {
-    if (!crucible::is_named_eager_word(eager)) return CRUCIBLE_HANDLE_REFUSED;
+[[nodiscard]] uint32_t observe_eager_word(crucible::Vigil& vigil, uint32_t bits) noexcept {
+    CRUCIBLE_LET_ELSE(eager, crucible::decode_eager_word(bits), CRUCIBLE_HANDLE_REFUSED);
     vigil.observe_eager_numerics(vigil.mint_producer_context(), eager);
     return CRUCIBLE_HANDLE_LIVE;
 }
@@ -931,7 +929,7 @@ uint32_t crucible_read_status(CrucibleHandle h, CrucibleStatus* out) noexcept {
 // The eager word on the Vigil of the handle (observe_eager_word).
 uint32_t crucible_observe_eager_numerics(CrucibleHandle h, uint32_t eager_numerics) noexcept {
     return on_held_vigil(h, [eager_numerics](crucible::Vigil& vigil) noexcept -> uint32_t {
-        return observe_eager_word(vigil, crucible::EagerNumerics{.bits = eager_numerics});
+        return observe_eager_word(vigil, eager_numerics);
     });
 }
 

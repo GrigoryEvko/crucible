@@ -80,24 +80,27 @@ static_assert(compute_numerics_hash(NumericsPolicy{.accum_16bit = ScalarType::BF
               != kDefaultNumerics);
 static_assert(compute_numerics_hash(NumericsPolicy{.accum_8bit = ScalarType::Half}, EagerNumerics{})
               != kDefaultNumerics);
-static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = EagerNumerics::FLUSH_DENORMAL})
+static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{}.with_mode(::foundation::core::kFpModeFlushToZero))
               != kDefaultNumerics);
-static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = 1}) != kDefaultNumerics);
+static_assert(compute_numerics_hash(NumericsPolicy{},
+                                    EagerNumerics{}.with<eager::OneDnnConvolution>(EagerPrecision::BF16))
+              != kDefaultNumerics);
 
-// The mode of the base gives no bit of an eager word, so its regions keep their
-// hash.  Each other direction of the rounding, and each flush, gives a named
-// word of its own.
-static_assert(eager_bits_of(::foundation::core::kFpModeIeee) == 0);
-static_assert(eager_bits_of(::foundation::core::kFpModeFlushToZero) == EagerNumerics::FLUSH_DENORMAL);
-static_assert(eager_bits_of({.denormal_input = ::foundation::core::FpDenormalInput::DenormalsAreZero})
-              == EagerNumerics::FLUSH_DENORMAL);
-static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RZ}) == 1u << EagerNumerics::ROUNDING_SHIFT);
-static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RM}) == 2u << EagerNumerics::ROUNDING_SHIFT);
-static_assert(eager_bits_of({.rounding = ::foundation::core::RoundingMode::RP}) == 3u << EagerNumerics::ROUNDING_SHIFT);
-static_assert(is_named_eager_word(EagerNumerics{.bits = EagerNumerics::ROUNDING_MASK | EagerNumerics::FLUSH_DENORMAL}));
-static_assert(!is_named_eager_word(EagerNumerics{.bits = 1u << 7}));
-static_assert(compute_numerics_hash(NumericsPolicy{}, EagerNumerics{.bits = EagerNumerics::ROUNDING_MASK})
-              != kDefaultNumerics);
+// The eager word is one word of the C interface.
+static_assert(sizeof(EagerNumerics) == sizeof(std::uint32_t));
+CRUCIBLE_ASSERT_TRIVIALLY_RELOCATABLE(EagerNumerics);
+
+// The mode of the base gives no bit of an eager word.  A flush of the results
+// alone and a flush of the inputs alone change the bits of an op in different
+// ways, so they give two words.
+static_assert(EagerNumerics{}.with_mode(::foundation::core::kFpModeIeee) == EagerNumerics{});
+static_assert(EagerNumerics{}.with_mode({.ftz = ::foundation::core::FpFtz::FlushToZero})
+              != EagerNumerics{}.with_mode({.denormal_input = ::foundation::core::FpDenormalInput::DenormalsAreZero}));
+
+// An enum of four values fills two bits.  An enum whose values leave a bit
+// pattern with no name gets no field.
+static_assert(eager::field_width_of<EagerPrecision>() == 2 && eager::field_width_of<EagerSwitch>() == 1);
+static_assert(!eager::FillsItsField<ScalePolicy> && !eager::FillsItsField<std::uint32_t>);
 
 // The recipe hash and the numerics hash fold the values of these enums, so
 // each value is a format.  A value pin holds each value and lets a rename
@@ -125,6 +128,10 @@ static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_
     {ReductionDeterminism::ORDERED, 1},
     {ReductionDeterminism::BITEXACT_TC, 2},
     {ReductionDeterminism::BITEXACT_STRICT, 3}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<EagerPrecision>, 4>{
+    {EagerPrecision::FULL, 0}, {EagerPrecision::TF32, 1}, {EagerPrecision::BF16, 2}, {EagerPrecision::BF16X9, 3}}));
+static_assert(fr::pin_enum_values(::foundation::core::FixedArray<fr::enum_value_pin<EagerSwitch>, 2>{
+    {EagerSwitch::OFF, 0}, {EagerSwitch::ON, 1}}));
 
 }  // namespace
 

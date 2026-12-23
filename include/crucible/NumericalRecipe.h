@@ -10,9 +10,11 @@
 #include <foundation/Brand.h>
 #include <foundation/Platform.h>
 #include <foundation/core/FpMode.h>
+#include <foundation/reflect/EnumName.h>
 #include <foundation/reflect/Mix.h>
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -228,49 +230,135 @@ struct NumericsPolicy {
     [[nodiscard]] friend constexpr bool operator==(NumericsPolicy const&, NumericsPolicy const&) noexcept = default;
 };
 
-// The state of the front end that changes the numerics of its eager ops, in
-// one word.  The front end reads it at the attach.  The word folds into the
-// hash of each region beside the policy, so a region records under the eager
-// numerics that its ops ran with.
-struct EagerNumerics {
-    // The precision of a float32 matmul of PyTorch: 0 for highest, 1 for high
-    // and 2 for medium.
-    static constexpr uint32_t MATMUL_PRECISION_MASK = 0x3;
-    // A cuBLAS matmul can use TF32.
-    static constexpr uint32_t MATMUL_TF32 = 1u << 2;
-    // A cuDNN convolution can use TF32.
-    static constexpr uint32_t CUDNN_TF32 = 1u << 3;
-    // The host flushes denormal floats to zero.
-    static constexpr uint32_t FLUSH_DENORMAL = 1u << 4;
-    // The direction of the rounding of the host, as the value of RoundingMode
-    // of foundation/core/FpMode.h: 0 for the nearest.
-    static constexpr uint32_t ROUNDING_SHIFT = 5;
-    static constexpr uint32_t ROUNDING_MASK = 0x3u << ROUNDING_SHIFT;
-    // Each bit that a field above names.
-    static constexpr uint32_t NAMED_BITS =
-        MATMUL_PRECISION_MASK | MATMUL_TF32 | CUDNN_TF32 | FLUSH_DENORMAL | ROUNDING_MASK;
-
-    uint32_t bits = 0;
-
-    [[nodiscard]] friend constexpr bool operator==(EagerNumerics, EagerNumerics) noexcept = default;
+// The precision of the products and the sums inside a float32 op of the front
+// end.  The front end gives one to each pair of a backend and a kind of op.
+enum class EagerPrecision : uint8_t {
+    FULL = 0,  // float32
+    TF32 = 1,  // the 19 bits of a tensor core
+    BF16 = 2,
+    BF16X9 = 3,  // nine bf16 products for each float32 product
 };
 
-// True when each bit of the word is a bit of a field of EagerNumerics, and the
-// precision is one of the three that PyTorch names.  A word from outside the
-// process, such as the word of a C caller, passes this test first.
-[[nodiscard]] constexpr bool is_named_eager_word(EagerNumerics word) noexcept {
-    return (word.bits & ~EagerNumerics::NAMED_BITS) == 0
-        && (word.bits & EagerNumerics::MATMUL_PRECISION_MASK) != EagerNumerics::MATMUL_PRECISION_MASK;
+// If the user permits or asks for one mode of the ops of the front end.
+enum class EagerSwitch : uint8_t {
+    OFF = 0,
+    ON = 1,
+};
+
+// The numerics that a user of the front end asks for.  Each tag names one
+// setting, and value_type is the type of its value.
+namespace eager {
+// The precision of each kind of op on a GPU, and in oneDNN.
+struct CudaMatmul final {
+    using value_type = EagerPrecision;
+};
+struct CudaConvolution final {
+    using value_type = EagerPrecision;
+};
+struct CudaRecurrent final {
+    using value_type = EagerPrecision;
+};
+struct OneDnnMatmul final {
+    using value_type = EagerPrecision;
+};
+struct OneDnnConvolution final {
+    using value_type = EagerPrecision;
+};
+struct OneDnnRecurrent final {
+    using value_type = EagerPrecision;
+};
+// If a float16 dot product of the CPU can add in float16.
+struct HalfAccumulator final {
+    using value_type = EagerSwitch;
+};
+// If an op that has a deterministic algorithm uses it.
+struct DeterministicAlgorithms final {
+    using value_type = EagerSwitch;
+};
+// The floating-point mode of the thread (foundation/core/FpMode.h).
+struct FlushResults final {
+    using value_type = ::foundation::core::FpFtz;
+};
+struct FlushInputs final {
+    using value_type = ::foundation::core::FpDenormalInput;
+};
+struct Rounding final {
+    using value_type = ::foundation::core::RoundingMode;
+};
+
+// An enum whose values fill a field of a word, so each bit pattern of the field
+// is a value: a dense enum whose count of enumerators is a power of two.
+template <class Value>
+concept FillsItsField =
+    ::foundation::reflect::DenseEnum<Value> && ::fixy::popcount(::foundation::reflect::enum_count<Value>) == 1;
+
+// The count of the bits of the field of a value.
+template <FillsItsField Value>
+[[nodiscard]] consteval std::size_t field_width_of() {
+    return static_cast<std::size_t>(::fixy::bit_width(::foundation::reflect::enum_count<Value> - 1));
 }
 
-// The bits of an eager word for the floating-point mode of the host.  A flush of
-// the results and a flush of the inputs each set FLUSH_DENORMAL.  The mode of
-// the base gives no bit.
-[[nodiscard]] constexpr uint32_t eager_bits_of(::foundation::core::FpMode mode) noexcept {
-    bool const is_flushed = mode.ftz == ::foundation::core::FpFtz::FlushToZero
-                         || mode.denormal_input == ::foundation::core::FpDenormalInput::DenormalsAreZero;
-    uint32_t const rounding = static_cast<uint32_t>(mode.rounding) << EagerNumerics::ROUNDING_SHIFT;
-    return rounding | (is_flushed ? EagerNumerics::FLUSH_DENORMAL : 0u);
+// The field of a setting in the word.
+template <class Setting>
+using Field = ::fixy::BitField<Setting, field_width_of<typename Setting::value_type>()>;
+
+// The word of the settings.  Its fields are the one list of the settings.  Each
+// bit pattern of a field is a value of its setting, so a word names a request
+// when no bit stands above the last field.
+using Word =
+    ::fixy::PackedWord<uint32_t, Field<CudaMatmul>, Field<CudaConvolution>, Field<CudaRecurrent>, Field<OneDnnMatmul>,
+                       Field<OneDnnConvolution>, Field<OneDnnRecurrent>, Field<HalfAccumulator>,
+                       Field<DeterministicAlgorithms>, Field<FlushResults>, Field<FlushInputs>, Field<Rounding>>;
+}  // namespace eager
+
+// The numerics that a user of the front end asks for, in one word.  The front
+// end reads it at the attach and at each region entry.  The word folds into the
+// hash of each region beside the policy, so a region records under the numerics
+// that its user asked for.
+//
+// What the word holds
+//   The hash of a region is its key in the store, and a region keeps its key on
+//   each host and for each count of threads.  So the word holds what the user
+//   asks for: a precision, a mode of the floats, a deterministic algorithm.  It
+//   does not hold how a host computes that: the count of the threads, or the
+//   library that the front end selects for an op.  These can change the bits of
+//   an eager op too, but they are no part of the request.
+class EagerNumerics final {
+public:
+    // Each setting at its value 0.
+    constexpr EagerNumerics() noexcept = default;
+
+    constexpr explicit EagerNumerics(eager::Word word) noexcept : word_{word} {}
+
+    [[nodiscard]] constexpr uint32_t bits() const noexcept { return word_.bits(); }
+
+    // The same word with one setting at a value.  The type of the value gives
+    // the width of the field, so no bit of the value goes.
+    template <class Setting>
+    [[nodiscard]] constexpr EagerNumerics with(typename Setting::value_type value) const noexcept {
+        return EagerNumerics{word_.template with_low_bits<Setting>(std::to_underlying(value))};
+    }
+
+    // The same word with the three settings of a floating-point mode.
+    [[nodiscard]] constexpr EagerNumerics with_mode(::foundation::core::FpMode mode) const noexcept {
+        return with<eager::FlushResults>(mode.ftz)
+            .with<eager::FlushInputs>(mode.denormal_input)
+            .with<eager::Rounding>(mode.rounding);
+    }
+
+    [[nodiscard]] friend constexpr bool operator==(EagerNumerics, EagerNumerics) noexcept = default;
+
+private:
+    eager::Word word_{};
+};
+
+// The numerics of the word of a C caller, or no value when the word holds a bit
+// that no setting names.
+[[nodiscard]] constexpr ::fixy::Option<EagerNumerics> decode_eager_word(uint32_t bits) noexcept {
+    using Decoded = ::fixy::Option<EagerNumerics>;
+    return eager::Word::from_bits(bits).match(
+        [](eager::Word word) noexcept { return Decoded::some(EagerNumerics{word}); },
+        [] noexcept { return Decoded{::fixy::none}; });
 }
 
 namespace detail_recipe {
@@ -306,7 +394,7 @@ using PolicyWord = ::fixy::PackedWord<uint64_t, ::fixy::BitField<PolicyDetermini
                                 .with_fitting<field::Accum16Field>(enum_byte(policy.accum_16bit))
                                 .with_fitting<field::Accum8Field>(enum_byte(policy.accum_8bit))
                                 .with_fitting<field::PolicyFlagsField>(policy.flags.raw())
-                                .with_fitting<field::EagerField>(eager.bits)
+                                .with_fitting<field::EagerField>(eager.bits())
                                 .bits();
     const uint64_t mixed = ::foundation::reflect::fmix64(packed ^ detail_recipe::kNumericsSalt);
     const bool is_reserved = mixed == 0 || mixed == NumericsHash::sentinel().raw();

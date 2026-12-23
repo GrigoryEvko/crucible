@@ -61,9 +61,8 @@ CRUCIBLE_API uint64_t crucible_dispatch_get_tls_scope() noexcept;
 // registrations.
 CRUCIBLE_API uint32_t crucible_dispatch_schema_entries(uint64_t handle, CrucibleSchemaEntry* out, uint32_t capacity,
                                                        uint32_t* out_count) noexcept;
-// The eager word of the calling thread, and a CRUCIBLE_HANDLE_* status:
-// FOREIGN_ERROR for an error of PyTorch, and REFUSED for a null out_bits or a
-// precision that the vessel does not name.
+// The eager word of the calling thread, and a CRUCIBLE_HANDLE_* status: REFUSED
+// for a null out_bits.
 CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexcept;
 // The text of the last error of PyTorch on the calling thread, which an entry
 // gave as FOREIGN_ERROR.  The entry writes at most capacity - 1 bytes and a

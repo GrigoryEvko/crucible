@@ -1437,8 +1437,8 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
 // ── The error of a foreign call ─────────────────────────────────────
 //
-// PyTorch reports an error with a C++ exception, such as the TORCH_CHECK of
-// the TF32 getters of at::Context.  ctypes calls each C entry with no C++
+// PyTorch reports an error with a C++ exception, such as the TORCH_CHECK of a
+// kernel that refuses its input.  ctypes calls each C entry with no C++
 // unwind, so each entry is noexcept, and an exception that leaves one ends the
 // process.  An entry that calls PyTorch code that can throw runs that call in
 // run_foreign_call, which holds the one try and catch of the tree.  The catch
@@ -4200,19 +4200,11 @@ CRUCIBLE_API uint64_t crucible_dispatch_layout_digest() noexcept { return crucib
 // The eager word of the calling thread (EagerNumerics of
 // crucible/NumericalRecipe.h): the bits that read_eager_numerics of
 // eager_numerics.h gives.  The attach reads it, and gives it to
-// crucible_create of the vessel library.  The getters of the TF32 bits of
-// PyTorch raise an error for a mix of the legacy and the new API, so the read
-// runs in run_foreign_call.
+// crucible_create of the vessel library.
 CRUCIBLE_API uint32_t crucible_dispatch_eager_numerics(uint32_t* out_bits) noexcept {
     if (out_bits == nullptr) return CRUCIBLE_HANDLE_REFUSED;
-    return run_foreign_call([out_bits] {
-        return crucible::vessel::read_eager_numerics().match(
-            [out_bits](crucible::EagerNumerics eager) noexcept -> uint32_t {
-                *out_bits = eager.bits;
-                return CRUCIBLE_HANDLE_LIVE;
-            },
-            [] noexcept -> uint32_t { return CRUCIBLE_HANDLE_REFUSED; });
-    });
+    *out_bits = crucible::vessel::read_eager_numerics().bits();
+    return CRUCIBLE_HANDLE_LIVE;
 }
 
 // The text of the last error of PyTorch on the calling thread
@@ -4284,8 +4276,7 @@ CRUCIBLE_API uint32_t crucible_dispatch_storage_generation(void* storage) noexce
 // compiled state through crucible_read_status, and on region entry gives the
 // Vigil the eager word of the thread.  The calls to the vessel library are C
 // calls, with no ctypes between them.  An error of PyTorch gives the handle
-// status FOREIGN_ERROR, and an eager word that the vessel does not name gives
-// REFUSED, each after the dispatch of the op.  Linear in n_metas.
+// status FOREIGN_ERROR.  Linear in n_metas.
 CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOpArgs* args) noexcept {
     CrucibleModeOpResult refused{};
     refused.dispatch.action = CRUCIBLE_ACTION_REFUSED;
@@ -4315,11 +4306,7 @@ CRUCIBLE_API CrucibleModeOpResult crucible_dispatch_mode_op(const CrucibleModeOp
                 if (read != CRUCIBLE_HANDLE_LIVE) return read;
                 result.is_compiled = vigil_status.is_compiled;
                 if (result.dispatch.enters_region == 0) return uint32_t{CRUCIBLE_HANDLE_LIVE};
-                return crucible::vessel::read_eager_numerics().match(
-                    [&block](crucible::EagerNumerics eager) noexcept {
-                        return crucible_observe_eager_numerics(block.handle, eager.bits);
-                    },
-                    [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });
+                return crucible_observe_eager_numerics(block.handle, crucible::vessel::read_eager_numerics().bits());
             });
         },
         [] noexcept { return uint32_t{CRUCIBLE_HANDLE_REFUSED}; });

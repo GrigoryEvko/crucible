@@ -421,7 +421,8 @@ void test_numerics_policy_moves_the_hash() {
 
     crucible::NumericsPolicy strict_policy{};
     strict_policy.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-    const crucible::EagerNumerics flushing{.bits = crucible::EagerNumerics::FLUSH_DENORMAL};
+    const crucible::EagerNumerics flushing =
+        crucible::EagerNumerics{}.with_mode(::foundation::core::kFpModeFlushToZero);
     const crucible::FoldableNumericsHash strict =
         crucible::compute_numerics_hash(strict_policy, crucible::EagerNumerics{});
     const crucible::FoldableNumericsHash flushed =

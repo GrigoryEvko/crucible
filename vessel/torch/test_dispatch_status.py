@@ -27,7 +27,7 @@ null array of lengths with a count give REFUSED.
 
 The eager word of crucible_create and crucible_observe_eager_numerics has a
 layout (EagerNumerics of crucible/NumericalRecipe.h).  A word with a bit that
-no field names, or with the precision 3, gives the status REFUSED and no Vigil.
+no field names gives the status REFUSED and no Vigil.
 Each result of a live handle gives the handle status LIVE.
 
 Usage:
@@ -236,9 +236,9 @@ def check_list_claims(dispatch_op_ex, handle: int) -> list[str]:
     return problems
 
 
-# Eager words with a bit that no field of EagerNumerics names, or with the
-# precision 3, which PyTorch does not name.
-UNNAMED_EAGER_WORDS = (1 << 7, 1 << 31, 0x3)
+# Eager words with a bit above the last field of EagerNumerics, alone and beside
+# named bits.
+UNNAMED_EAGER_WORDS = (1 << 18, 1 << 31, 1 << 31 | 0x3)
 
 
 def check_eager_words(vessel, handle: int) -> list[str]:
@@ -265,7 +265,7 @@ def main() -> int:
     # The two entries, as the layout table declares them.
     dispatch_op = vessel._lib.crucible_dispatch_op
     dispatch_op_ex = vessel._lib.crucible_dispatch_op_ex
-    # The word 0: the highest precision, no TF32 and no flush of denormal floats.
+    # The word 0: each setting at its value 0.
     handle = vessel.create(0)
     try:
         problems = run_entry(

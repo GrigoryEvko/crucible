@@ -213,13 +213,17 @@ static void test_store_of_an_earlier_run_takes_a_later_step(::fixy::TextView dir
     ::fixy::check::pass(kTest, "  store_of_an_earlier_run_takes_a_later_step: PASSED\n");
 }
 
+// The eager word of a thread that flushes denormal floats.
+static constexpr crucible::EagerNumerics kFlushing =
+    crucible::EagerNumerics{}.with_mode(::foundation::core::kFpModeFlushToZero);
+
 // A Vigil hashes each region that it publishes under the numerics policy and
 // the eager word of its Config.  Two Vigils that record the same ops under two
 // policies publish two content hashes.
 static void test_region_hashes_under_the_numerics_of_the_config() {
     crucible::Vigil::Config strict_config;
     strict_config.numerics.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-    strict_config.eager.bits = crucible::EagerNumerics::FLUSH_DENORMAL;
+    strict_config.eager = kFlushing;
     crucible::Vigil strict = crucible::mint_vigil(kStartup, std::move(strict_config));
     crucible::Vigil ordered = crucible::mint_vigil(kStartup, {});
     divrig::feed_one_region(strict, 0);
@@ -231,11 +235,8 @@ static void test_region_hashes_under_the_numerics_of_the_config() {
     const NewestRegion ordered_region = newest_region(ordered);
     crucible::NumericsPolicy strict_policy{};
     strict_policy.determinism = crucible::ReductionDeterminism::BITEXACT_STRICT;
-    CRUCIBLE_TEST_ASSERT(
-        kTest, strict_region.numerics
-                   == crucible::compute_numerics_hash(
-                          strict_policy, crucible::EagerNumerics{.bits = crucible::EagerNumerics::FLUSH_DENORMAL})
-                          .value());
+    CRUCIBLE_TEST_ASSERT(kTest,
+                         strict_region.numerics == crucible::compute_numerics_hash(strict_policy, kFlushing).value());
     CRUCIBLE_TEST_ASSERT(kTest, ordered_region.numerics == crucible::kDefaultNumerics.value());
     CRUCIBLE_TEST_ASSERT(kTest, strict_region.content_hash != ordered_region.content_hash
                                     && "the numerics of the run separate two regions of the same ops");
@@ -346,19 +347,18 @@ static void test_eager_word_change_is_a_divergence() {
     CRUCIBLE_TEST_ASSERT(kTest, vigil.context().is_compiled() && vigil.diverged_count() == diverged
                                     && "the same word changes nothing");
 
-    const crucible::EagerNumerics flushing{.bits = crucible::EagerNumerics::FLUSH_DENORMAL};
-    vigil.observe_eager_numerics(fg, flushing);
+    vigil.observe_eager_numerics(fg, kFlushing);
     CRUCIBLE_TEST_ASSERT(kTest,
                          !vigil.context().is_compiled() && !vigil.is_compiled() && "a changed word stops the replay");
     CRUCIBLE_TEST_ASSERT(kTest, vigil.diverged_count() == diverged + 1 && "a changed word counts one divergence");
-    CRUCIBLE_TEST_ASSERT(kTest, vigil.eager_numerics() == flushing);
+    CRUCIBLE_TEST_ASSERT(kTest, vigil.eager_numerics() == kFlushing);
 
     divrig::feed_one_region(vigil, 4);
     crucible::test::flush_and_wait_region_published(kTest, vigil);
     const NewestRegion flushed = newest_region(vigil);
-    CRUCIBLE_TEST_ASSERT(kTest, flushed.numerics
-                                        == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, flushing).value()
-                                    && "the region after the change holds the hash of the new word");
+    CRUCIBLE_TEST_ASSERT(
+        kTest, flushed.numerics == crucible::compute_numerics_hash(crucible::NumericsPolicy{}, kFlushing).value()
+                   && "the region after the change holds the hash of the new word");
     CRUCIBLE_TEST_ASSERT(kTest,
                          flushed.content_hash != attach_hash && "the new word gives the region a new content hash");
     for (uint32_t i = 0; i < divrig::NUM_OPS; i++) {
