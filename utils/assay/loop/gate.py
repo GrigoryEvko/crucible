@@ -3007,9 +3007,15 @@ class Step:
         with ThreadPoolExecutor(max_workers=min(proc.DEFAULT_JOBS, len(items))) as pool:
             # The exit of the pool waits for each thread.  An interrupt can come while the threads start, so the start
             # stands in the block that sets the stop event too.
+            #
+            # The wait has slices of STOP_POLL_S.  Python runs the handler of a signal on the main thread only when that
+            # thread runs code again.  A signal that comes just before the thread sleeps, or on a different thread, does
+            # not wake it.  A wait with no limit then holds the interrupt until the last thread ends.
             try:
                 futures = [pool.submit(guarded, item) for item in items]
-                wait(futures)
+                pending = set(futures)
+                while pending:
+                    pending = wait(pending, timeout=STOP_POLL_S).not_done
             except BaseException:
                 self.stop.set()
                 raise

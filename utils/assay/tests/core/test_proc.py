@@ -373,6 +373,31 @@ def interrupt_cases(expect: Callable[[str, bool], None], scratch: Path) -> None:
     )
     summary.unlink(missing_ok=True)
     ready.unlink(missing_ok=True)
+    waited = proc.start(proc.Command([*polite, str(summary), str(ready)], timeout_s=SAFE_S))
+
+    def signal_this_thread() -> None:
+        """Take a signal on this thread, which does not end the select of the main thread."""
+        if wait_for_file(ready):
+            time.sleep(0.2)
+        signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+
+    handler = signal.signal(signal.SIGUSR1, signal.default_int_handler)
+    other = threading.Thread(target=signal_this_thread)
+    other.start()
+    try:
+        waited.wait()
+        reached = False
+    except KeyboardInterrupt:
+        reached = True
+    finally:
+        other.join()
+        signal.signal(signal.SIGUSR1, handler)
+    expect(
+        "a signal that does not end the select of the wait still sends SIGINT to the group",
+        reached and waited.stop().exit == 7 and testing.is_gone(waited.pid),
+    )
+    summary.unlink(missing_ok=True)
+    ready.unlink(missing_ok=True)
     gentle = proc.start(proc.Command([*polite, str(summary), str(ready)], timeout_s=SAFE_S, stop=proc.Stop.INTERRUPT))
     is_ready = wait_for_file(ready)
     stopped = gentle.stop()

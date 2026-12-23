@@ -38,6 +38,12 @@ An interrupt
     applies.  A second KeyboardInterrupt, or another exception in the wait,
     sends SIGKILL to the group, and then the exception goes on.
 
+    Python runs the handler of a signal on the main thread only when that
+    thread runs code again.  A signal that comes just before the select, or
+    on a different thread, does not end the select.  So a select waits at
+    most INTERRUPT_POLL_S, and an interrupt never waits for the end of the
+    command.
+
 The rest of the group
     A command can end on a signal before the other processes of its group.
     An example is cmake, which ends at once, while its ninja still stops its
@@ -264,6 +270,8 @@ SWEEP_POLL_S = 0.02
 # a group, in seconds (the rest of the group).  A ninja with many jobs under load needs some seconds to stop them.
 GROUP_REST_S = 30.0
 GROUP_POLL_S = 0.05
+# The longest select of the loop of a run, in seconds (an interrupt).
+INTERRUPT_POLL_S = 0.5
 # The table of live commands: the pid of each child that this module started and did not reap yet, and its lock
 # (the reap).  A start registers its child under the lock, and reaped_orphans() reads the children under the lock.
 _live: set[int] = set()
@@ -702,7 +710,8 @@ class Running:
             wait_s = self._phase_at + DRAIN_S - now if self._reads else None
         if until is not None:
             wait_s = until - now if wait_s is None else min(wait_s, until - now)
-        for key, _events in self._selector.select(None if wait_s is None else max(0.0, wait_s)):
+        wait_s = INTERRUPT_POLL_S if wait_s is None else min(wait_s, INTERRUPT_POLL_S)
+        for key, _events in self._selector.select(max(0.0, wait_s)):
             if key.fd == self._pidfd:
                 self._has_exited = True
                 self._exited_at = time.monotonic()

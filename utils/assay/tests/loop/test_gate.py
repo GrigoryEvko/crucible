@@ -39,8 +39,10 @@ import fcntl
 import functools
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
@@ -3010,6 +3012,28 @@ def masked_error_cases(expect: testing.Expect) -> None:
             f"an interrupt while the threads start stops the thread that runs, and it goes to the caller: {raised!r}, "
             f"the stop event of the thread {stops}",
             raised == "KeyboardInterrupt" and stops == [True],
+        )
+        missed = gate.Step(planted, gate.Candidate("a" * 40, "b" * 40, ()), {})
+        stops_of_missed: list[bool] = []
+
+        def signalled(_: int) -> None:
+            """Take a signal on this thread, which does not wake the caller in its wait, and wait for the stop."""
+            time.sleep(0.2)
+            signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+            stops_of_missed.append(missed.stop.wait(5.0))
+
+        handler = signal.signal(signal.SIGUSR1, signal.default_int_handler)
+        try:
+            missed.concurrently([0], signalled)
+            raised = ""
+        except KeyboardInterrupt:
+            raised = "KeyboardInterrupt"
+        finally:
+            signal.signal(signal.SIGUSR1, handler)
+        expect(
+            f"a signal that does not wake the caller in its wait stops the threads too: {raised!r}, the stop event of the "
+            f"thread {stops_of_missed}",
+            raised == "KeyboardInterrupt" and stops_of_missed == [True],
         )
 
         def stopped_wait() -> str:
