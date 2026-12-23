@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""The prepare of a region replay refuses a pinned state of another shape than the one that each replay reads.
+
+The pins give the prepare a tuple of six tuples (PinnedPart of
+replay_module.cpp).  Each replay then reads the cells and the objects of it
+with no check of its own, so the prepare judges each part one time: its shape,
+and the types that the module reads.
+
+    refused   each case with a wrong part raises a TypeError that names the
+              part.  A cell in the place of its content, a count of items that
+              does not divide, and a part that is no tuple are such cases
+    taken     the right shape passes the judge, and the prepare then refuses
+              the handle 0, which names no Vigil
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import CellType, FunctionType, ModuleType
+
+# A caller starts this file by its path, so the vessel directory is not always
+# on the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import _DispatchLib  # noqa: E402
+
+
+class Holder:
+    """An object with a __dict__."""
+
+
+def scale(value: float) -> float:
+    """Return the double of a number: a function that a forward calls."""
+    return value * 2.0
+
+
+# The parts of a right pinned state, in the order of PinnedPart.
+CELL = CellType(1)
+HOLDER = Holder()
+RIGHT = {
+    "dicts": ({},),
+    "globals": ((globals(), frozenset({"scale"})),),
+    "types": (Holder,),
+    "functions": (scale,),
+    "cells": (CELL, CELL.cell_contents),
+    "objects": (HOLDER, Holder, vars(HOLDER)),
+}
+
+# The name of a case, the part that it changes, and its value.
+WRONG = (
+    ("a list of dicts", "dicts", [{}]),
+    ("a dict that is a number", "dicts", (3,)),
+    ("a globals dict with no names", "globals", ((globals(),),)),
+    ("a type that is an object", "types", (HOLDER,)),
+    ("a function that is a type", "functions", (Holder,)),
+    ("a list of cells", "cells", [CELL, 1]),
+    ("a cell with no content", "cells", (CELL,)),
+    ("a number in the place of a cell", "cells", (1, CELL)),
+    ("a second cell that is a number", "cells", (CELL, 1, 2, 3)),
+    ("a number in the place of the objects", "objects", 3),
+    ("an object with no dict", "objects", (HOLDER, Holder)),
+    ("one item too many", "objects", (HOLDER, Holder, vars(HOLDER), HOLDER)),
+)
+
+
+def error_of_prepare(module: ModuleType, parts: dict[str, object]) -> BaseException | None:
+    """Return the error of a prepare with the pinned state of parts and no tensor, or None when it gives an outcome."""
+    try:
+        module.prepare(0, tuple(parts.values()), (), (), None, False)
+    except Exception as error:  # noqa: BLE001 - the test judges each error
+        return error
+    return None
+
+
+def main() -> int:
+    """Run each case and report."""
+    if not isinstance(scale, FunctionType):
+        print("  FAIL: the function of the cases is no function of Python")
+        return 1
+    module = _DispatchLib().replay_module()
+    problems = []
+    for name, part, value in WRONG:
+        error = error_of_prepare(module, RIGHT | {part: value})
+        if type(error) is not TypeError or part not in str(error):
+            problems.append(f"{name}: the prepare gives {error!r}, not a TypeError that names the {part}")
+    error = error_of_prepare(module, RIGHT)
+    if type(error) is not module.HandleStatusError:
+        problems.append(f"the right shape: the prepare gives {error!r}, not the refusal of the handle 0")
+    for line in problems:
+        print(f"  FAIL: {line}")
+    if problems:
+        return 1
+    print("test_pinned_state: each check passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -352,8 +352,8 @@ static void for_each_item(PyObject* tuple, Body&& body) {
 // True when each closure cell of the pinned state still holds its content, and
 // each object still has its class and its __dict__.  The read of a __dict__
 // makes none, because the pinned state holds the dict that the object already
-// has.  The walk of the pins makes the two flat tuples, so this function does
-// not judge their items.  Linear in the cells and the objects, one load and one
+// has.  The prepare judges the shape of the two flat tuples (is_pinned_state), so
+// this function does not.  Linear in the cells and the objects, one load and one
 // compare for each reference.
 [[nodiscard]] static bool holds_references(PyObject* pinned) {
     PyObject* const cells = part_of(pinned, PinnedPart::cells);
@@ -588,8 +588,24 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
                      [](PyObject* type) { return PyType_Watch(state.type_watcher, type) != 0; });
 }
 
-// True when item is the pinned state of a prepare: a tuple of the parts, whose
-// watched parts hold the types of PinnedPart.  Else false with a TypeError.
+// True when tuple is a flat tuple of entries with a count of items each, and
+// the first item of each entry passes is_first.  Else false with a TypeError
+// that names what.  Linear in the entries.
+template <class IsFirst>
+[[nodiscard]] static bool is_flat_tuple(PyObject* tuple, std::ptrdiff_t entry_items, IsFirst is_first,
+                                        char const* what) {
+    if (!PyTuple_Check(tuple) || PyTuple_GET_SIZE(tuple) % entry_items != 0) {
+        PyErr_Format(PyExc_TypeError, "the %s come in a flat tuple with %zd items for each", what, entry_items);
+        return false;
+    }
+    const bool is_each = holds_each(PyTuple_GET_SIZE(tuple), entry_items,
+                                    [&](std::ptrdiff_t place) { return is_first(PyTuple_GET_ITEM(tuple, place)); });
+    if (!is_each) PyErr_Format(PyExc_TypeError, "an item of the %s has the wrong type", what);
+    return is_each;
+}
+
+// True when item is the pinned state of a prepare: a tuple of the parts, each
+// of the shape and with the types of PinnedPart.  Else false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
     if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts) {
         PyErr_SetString(PyExc_TypeError, "the pinned state of a prepare is a tuple of six tuples");
@@ -601,7 +617,12 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
                part_of(item, PinnedPart::types), [](PyObject* type) { return PyType_Check(type) != 0; }, "types")
         && is_tuple_of(
                part_of(item, PinnedPart::functions), [](PyObject* function) { return PyFunction_Check(function) != 0; },
-               "functions");
+               "functions")
+        && is_flat_tuple(
+               part_of(item, PinnedPart::cells), kCellItems, [](PyObject* cell) { return PyCell_Check(cell) != 0; },
+               "cells")
+        && is_flat_tuple(
+               part_of(item, PinnedPart::objects), kObjectItems, [](PyObject* /*object*/) { return true; }, "objects");
 }
 
 // True for a tensor whose class is a subclass of torch.Tensor other than
