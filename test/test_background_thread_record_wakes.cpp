@@ -20,7 +20,6 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitBudget.h>
 
-#include "test_harness.h"
 #include "trace_rig.h"
 #include <cstdint>
 #include <utility>

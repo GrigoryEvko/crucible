@@ -26,8 +26,8 @@
 
 #include <fixy/check/Check.h>
 #include <foundation/effects/Effect.h>
-#include "test_harness.h"
 #include "trace_rig.h"
+#include "vigil_harness.h"
 #include <cstdint>
 
 namespace {

@@ -20,7 +20,6 @@
 #include <fixy/os/Time.h>
 #include <foundation/effects/Effect.h>
 
-#include "test_harness.h"
 #include "trace_rig.h"
 #include <cstdint>
 #include <utility>

@@ -1,5 +1,6 @@
 #include <crucible/CrucibleContext.h>
 #include <crucible/BackgroundThread.h>
+#include <crucible/ForegroundCtx.h>
 #include <foundation/effects/Effect.h>
 #include "context_rig.h"
 #include "entry_arrays.h"

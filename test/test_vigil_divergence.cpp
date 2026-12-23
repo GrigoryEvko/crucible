@@ -5,7 +5,7 @@
 
 #include <crucible/Vigil.h>
 #include <fixy/check/Check.h>
-#include "test_harness.h"
+#include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <foundation/effects/Effect.h>

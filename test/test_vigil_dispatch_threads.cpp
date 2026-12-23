@@ -12,8 +12,8 @@
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
-#include "test_harness.h"
 #include "thread_bound_probe.h"
+#include "vigil_harness.h"
 #include <thread>
 
 using namespace crucible;

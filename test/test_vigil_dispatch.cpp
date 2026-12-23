@@ -29,7 +29,7 @@
 #include <fixy/Ctx.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/effects/Effect.h>
-#include "test_harness.h"
+#include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/check/Check.h>
 #include <bit>

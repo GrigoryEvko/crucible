@@ -4,7 +4,7 @@
 #include "region_cache.h"
 
 #include <crucible/Vigil.h>
-#include "test_harness.h"
+#include "vigil_harness.h"
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>

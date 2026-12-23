@@ -32,7 +32,7 @@
 #include <foundation/os/PathText.h>
 #include <foundation/os/WaitBudget.h>
 #include <foundation/os/WaitEngine.h>
-#include "test_harness.h"
+#include "vigil_harness.h"
 
 #include <cstdint>
 
