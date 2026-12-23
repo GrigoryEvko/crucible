@@ -1631,11 +1631,13 @@ class [[nodiscard]][[= ::foundation::linear::linear_when<is_linear_box<T>>]][[= 
 
     // Ends the object and gives the storage to a Hole.  The Box holds no object
     // before the end of the object starts, so code of the object that reaches
-    // the Box finds no ended object.
+    // the Box finds no ended object.  The facts of a Hole name no object, so the
+    // storage of an object that holds a secret takes its clear here.
     [[nodiscard]] void* vacate_() noexcept {
         T* const object = given_object_();
         this->state_.object = nullptr;
         object->~T();
+        detail::clear_ended_<typename State::facts>(object);
         return static_cast<void*>(object);
     }
 

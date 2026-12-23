@@ -3,8 +3,9 @@
 // The link gives each call of free to __wrap_free (--wrap=free), so the test
 // reads a block after the release door and before the allocator.  A Secret
 // clears its own value at its end.  So each block also holds a plain word,
-// which only the clear of the whole block clears (heap_release_of_ of
-// foundation/core/Heap.h, release_array_elements_ of foundation/core/Array.h).
+// which only the clear of the whole block clears (clear_ended_ of
+// foundation/core/Storage.h, release_array_elements_ of
+// foundation/core/Array.h).
 //
 // The control clears its block with plain stores and calls free itself.  GCC
 // knows free, and it removes those stores.  GCC does not know the doors of the
@@ -87,6 +88,13 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     core::Box<KeyRecord> const box = core::mint_box<KeyRecord>(::foundation::effects::testing::test().alloc);
 }
 
+// The object of the Box ends when the Hole takes its storage, so no later door
+// knows that the storage held a secret.
+[[gnu::noinline]] void release_box_through_a_hole() noexcept {
+    core::Box<KeyRecord> box = core::mint_box<KeyRecord>(::foundation::effects::testing::test().alloc);
+    core::mint_hole(std::move(box)).consume();
+}
+
 [[gnu::noinline]] void release_array() noexcept {
     core::HeapArray<KeyRecord> const records = core::mint_heap_array_with<KeyRecord>(
         ::foundation::effects::testing::test().alloc, core::HeapCount<KeyRecord>::constant<kElements>(),
@@ -101,6 +109,8 @@ int main() {
         CRUCIBLE_TEST_EXPECT(tally, control.blocks == 1 && control.live_bytes != 0);
         Released const box = observe<release_box>(sizeof(KeyRecord));
         CRUCIBLE_TEST_EXPECT(tally, box.blocks == 1 && box.live_bytes == 0);
+        Released const hole = observe<release_box_through_a_hole>(sizeof(KeyRecord));
+        CRUCIBLE_TEST_EXPECT(tally, hole.blocks == 1 && hole.live_bytes == 0);
         Released const records = observe<release_array>(kElements * sizeof(KeyRecord));
         CRUCIBLE_TEST_EXPECT(tally, records.blocks == 1 && records.live_bytes == 0);
     });
