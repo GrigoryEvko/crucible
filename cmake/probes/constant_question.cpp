@@ -2,8 +2,9 @@
 // compiles it, reads the summary of the inliner and runs it.  Do not build it.
 // It includes no header of the project, so its answer is a fact of the compiler.
 //
-// GCC 16 gives a wrong answer for a plain __builtin_constant_p(count) at -O2 and
-// -O3 when four things come together:
+// GCC 16 without the patch 0019 of utils/toolchain/gcc/patches gives a wrong answer
+// for a plain __builtin_constant_p(count) at -O2 and -O3 when four things come
+// together:
 //   - The count is a constant inside an object that goes by value through two
 //     functions.
 //   - A static object with a guard stands between the constant and its reads.

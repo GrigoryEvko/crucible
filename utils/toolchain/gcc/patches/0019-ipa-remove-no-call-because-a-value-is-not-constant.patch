@@ -1,0 +1,207 @@
+From: Grigory Evko <grigory@evko.io>
+Date: Wed, 23 Dec 2026 08:30:00 +0000
+Subject: [PATCH] ipa: remove no call because a value is not constant
+
+The inliner gives the arm of
+
+  if (__builtin_constant_p (x))
+    known arm;
+  else
+    other arm;
+
+for an x that is not known the predicate "x is not constant".  When a caller
+gives a known x, the predicate is false, and edge_set_predicate turns each
+call in the other arm into __builtin_unreachable.  But the inliner does not
+give the answer of __builtin_constant_p.  A later pass gives it, and that
+pass can fail to see the value, for example a value that an aggregate carries
+through two copies with some branches between them.  Then the range pass vrp1
+folds the answer to 0, and the program runs into the removed call.
+
+It occurs at -O2 and -O3, with no warning.  With _FORTIFY_SOURCE, the open of
+glibc has this form for its flags, so a program can lose the call of open.
+
+Keep the condition is_not_constant for the estimates of size and time, and do
+not let it remove a call.
+
+gcc/ChangeLog:
+
+	* ipa-fnsummary.cc (keep_not_constant_conditions): New function.
+	(ipa_fn_summary_t::duplicate): Use it for the predicates of the edges.
+	(ipa_merge_fn_summary_after_inlining): Likewise.
+
+gcc/testsuite/ChangeLog:
+
+	* g++.dg/ipa/constant-p-aggregate-1.C: New test.
+---
+diff --git a/gcc/ipa-fnsummary.cc b/gcc/ipa-fnsummary.cc
+index eb8e3eb..fb32942 100644
+--- a/gcc/ipa-fnsummary.cc
++++ b/gcc/ipa-fnsummary.cc
+@@ -835,6 +835,25 @@ remap_freqcounting_preds_after_dup (vec<ipa_freqcounting_predicate, va_gc> *v,
+ }
+ 
+ 
++/* Return CLAUSE with each condition is_not_constant of CONDS set.
++
++   A call whose predicate is false becomes __builtin_unreachable, so the
++   predicate must hold a fact.  That a value is known here is a fact, but the
++   answer of __builtin_constant_p is not: a later pass gives it, and the answer
++   is 0 when that pass does not see the value, for example a value that an
++   aggregate carries through two copies.  So is_not_constant serves the
++   estimates of size and time, and it removes no call.  */
++
++static clause_t
++keep_not_constant_conditions (conditions conds, clause_t clause)
++{
++  condition *c;
++  for (int i = 0; vec_safe_iterate (conds, i, &c); i++)
++    if (c->code == ipa_predicate::is_not_constant)
++      clause |= 1 << (i + ipa_predicate::first_dynamic_condition);
++  return clause;
++}
++
+ /* Hook that is called by cgraph.cc when a node is duplicated.  */
+ void
+ ipa_fn_summary_t::duplicate (cgraph_node *src,
+@@ -911,6 +930,8 @@ ipa_fn_summary_t::duplicate (cgraph_node *src,
+ 
+       /* Remap edge predicates with the same simplification as above.
+          Also copy constantness arrays.   */
++      clause_t edge_truths
++	= keep_not_constant_conditions (info->conds, possible_truths);
+       for (edge = dst->callees; edge; edge = next)
+ 	{
+ 	  ipa_predicate new_predicate;
+@@ -922,7 +943,7 @@ ipa_fn_summary_t::duplicate (cgraph_node *src,
+ 	  if (!es->predicate)
+ 	    continue;
+ 	  new_predicate = es->predicate->remap_after_duplication
+-	    (possible_truths);
++	    (edge_truths);
+ 	  if (new_predicate == false && *es->predicate != false)
+ 	    optimized_out_size += es->call_stmt_size * ipa_fn_summary::size_scale;
+ 	  edge_set_predicate (edge, &new_predicate);
+@@ -940,7 +961,7 @@ ipa_fn_summary_t::duplicate (cgraph_node *src,
+ 	  if (!es->predicate)
+ 	    continue;
+ 	  new_predicate = es->predicate->remap_after_duplication
+-				 (possible_truths);
++				 (edge_truths);
+ 	  if (new_predicate == false && *es->predicate != false)
+ 	    optimized_out_size
+ 		 += es->call_stmt_size * ipa_fn_summary::size_scale;
+@@ -4588,8 +4609,10 @@ ipa_merge_fn_summary_after_inlining (struct cgraph_edge *edge)
+ 	}
+     }
+   remap_edge_summaries (edge, edge->callee, info, params_summary,
+-		 	callee_info, operand_map,
+-			offset_map, clause, &toplev_predicate);
++		 	callee_info, operand_map, offset_map,
++			keep_not_constant_conditions (callee_info->conds,
++						      clause),
++			&toplev_predicate);
+   remap_freqcounting_predicate (info, params_summary, callee_info,
+ 				info->loop_iterations, operand_map,
+ 				offset_map, clause, &toplev_predicate);
+diff --git a/gcc/testsuite/g++.dg/ipa/constant-p-aggregate-1.C b/gcc/testsuite/g++.dg/ipa/constant-p-aggregate-1.C
+new file mode 100644
+index 0000000..1e731fd
+--- /dev/null
++++ b/gcc/testsuite/g++.dg/ipa/constant-p-aggregate-1.C
+@@ -0,0 +1,96 @@
++/* The inliner must not remove the call for a value that is not constant when
++   the constant comes from an aggregate: a later pass can fail to see it and
++   answer 0 for __builtin_constant_p.  */
++/* { dg-do run { target c++17 } } */
++/* { dg-options "-O2" } */
++
++typedef __SIZE_TYPE__ size_type;
++
++struct text
++{
++  char const *first;
++  size_type size;
++};
++
++[[gnu::noipa]] bool
++compare_out (char const *left, char const *right, size_type size) noexcept
++{
++  return __builtin_memcmp (left, right, size) == 0;
++}
++
++[[gnu::always_inline]] inline bool
++equal (char const *left, char const *right, size_type size) noexcept
++{
++  if (__builtin_constant_p (size) && size <= 32)
++    return __builtin_memcmp (left, right, size) == 0;
++  return compare_out (left, right, size);
++}
++
++[[gnu::always_inline]] inline bool
++starts (text all, text prefix) noexcept
++{
++  return prefix.size <= all.size && equal (all.first, prefix.first, prefix.size);
++}
++
++static inline int
++find_in (text all, text name) noexcept
++{
++  int row = 0;
++  text rest = all;
++  while (rest.size != 0)
++    {
++      size_type end = 0;
++      while (end < rest.size && rest.first[end] != ';')
++	++end;
++      text const variable{rest.first, end};
++      rest = end + 1 >= rest.size
++	     ? text{nullptr, 0}
++	     : text{rest.first + end + 1, rest.size - end - 1};
++      if (starts (variable, name) && variable.size > name.size
++	  && variable.first[name.size] == '=')
++	return row;
++      ++row;
++    }
++  return -1;
++}
++
++struct env_type
++{
++  char all[4096];
++  size_type size;
++};
++
++[[gnu::noipa]] void
++read_into (env_type &env) noexcept
++{
++  static char const all[]
++    = "HOME=/x;A_LONGER_VARIABLE_NAME=1;CRUCIBLE_BENCH_CORE_ORDER=5;";
++  __builtin_memcpy (env.all, all, sizeof (all));
++  env.size = sizeof (all) - 1;
++}
++
++inline env_type const &
++start_env () noexcept
++{
++  static env_type const env = [] () noexcept
++    {
++      env_type e;
++      read_into (e);
++      return e;
++    } ();
++  return env;
++}
++
++inline int
++find_name (text name) noexcept
++{
++  env_type const &env = start_env ();
++  return find_in (text{env.all, env.size}, name);
++}
++
++int
++main ()
++{
++  if (find_name (text{"CRUCIBLE_BENCH_CORE_ORDER", 25}) != 2)
++    __builtin_abort ();
++}

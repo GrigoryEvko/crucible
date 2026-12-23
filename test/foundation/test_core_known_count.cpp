@@ -3,9 +3,10 @@
 //
 // A door that puts a short known count in line and calls a body for each other
 // count asks GCC if it knows the count.  With a plain __builtin_constant_p the
-// inliner of GCC 16 removes the call of the body, and a later pass can still
-// run into it.  The program then gives a wrong answer with no message.  Each
-// probe below has the shape that this needs:
+// inliner of GCC 16 without the patch 0019 of utils/toolchain/gcc/patches removes
+// the call of the body, and a later pass can still run into it.  The program then
+// gives a wrong answer with no message.  The doors must be right with and without
+// the patch.  Each probe below has the shape that the defect needs:
 //   - The count is a constant inside an object that goes by value through two
 //     functions.
 //   - A static object with a guard stands between the constant and its reads, so

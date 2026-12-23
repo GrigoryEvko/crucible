@@ -75,10 +75,11 @@ equate_bytes_out_(unsigned char const* left, unsigned char const* right, std::si
 //
 // Each arm of the test gives the right result for each count, so the answer selects
 // only the faster arm.  That needs both arms to stay in the code until GCC gives the
-// answer, and a plain __builtin_constant_p(count) does not have this property:
-//   - The inliner of GCC 16 (set_cond_stmt_execution_predicate of ipa-fnsummary.cc)
-//     marks the arm for a count that is not known as dead when it knows the count
-//     itself, and it makes each call in that arm unreachable code.
+// answer.  A plain __builtin_constant_p(count) has this property only with the patch
+// 0019 of utils/toolchain/gcc/patches, and this header does not depend on it:
+//   - The inliner of GCC 16 without the patch (set_cond_stmt_execution_predicate of
+//     ipa-fnsummary.cc) marks the arm for a count that is not known as dead when it
+//     knows the count itself, and it makes each call in that arm unreachable code.
 //   - A later pass gives the answer.  It can fail to see a count that came through
 //     a struct.  Then its answer is 0, and the program runs into the arm that is
 //     gone, with a wrong result and no message.

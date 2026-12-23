@@ -5,7 +5,7 @@
 # and the configure must stop.  A ccache link must resolve to the compiler
 # that ccache runs.
 #
-# The compiler of the build must pass every probe.  Fourteen stub compilers
+# The compiler of the build must pass every probe.  Fifteen stub compilers
 # in WORK must each get the result that their behaviour calls for:
 #   - A stub that accepts every file stands for a compiler without the
 #     contract fix.  The probes must refuse it.
@@ -42,6 +42,9 @@
 #   - A stub that writes the error of the annotation probe to its SARIF log
 #     as a warning, and gives the exit status 0, must be refused.  A diagnostic
 #     pragma can turn a warning off.
+#   - A stub that accepts the probe of the removed call and passes each other
+#     probe stands for a compiler that removes the call of an arm that a later
+#     pass can select.  The probes must refuse it.
 #   - A stub that does what the patched compiler does must pass.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/../PatchedGccProbe.cmake")
@@ -76,6 +79,11 @@ set(annotation_log
   "{\"runs\": [{\"results\": [{\"ruleId\": \"error\", \"message\": {\"text\": \"annotation on a declaration of \\u0027forward_declared\\u0027 that is not its definition\"}}]}]}")
 set(annotation_warning_log
   "{\"runs\": [{\"results\": [{\"ruleId\": \"warning\", \"message\": {\"text\": \"annotation on a declaration of \\u0027forward_declared\\u0027 that is not its definition\"}}]}]}")
+set(kept_call_error
+  "removed_call.cpp:31:12: error: call to 'sum_by_call' declared with attribute error: the inliner keeps the call")
+# The SARIF log of the probe of the removed call.
+set(kept_call_log
+  "{\"runs\": [{\"results\": [{\"ruleId\": \"error\", \"message\": {\"text\": \"call to \\u0027sum_by_call\\u0027 declared with attribute error: the inliner keeps the call\"}}]}]}")
 # The SARIF log of the probe with the constraint line, and the log that a
 # compiler without the SARIF fix writes.
 set(sarif_with_context
@@ -123,6 +131,11 @@ endfunction()
 annotation_case(patched_annotation_case "${annotation_log}" 1)
 annotation_case(warned_annotation_case "${annotation_warning_log}" 0)
 
+# The line of a stub that keeps the call of the arm, so it refuses the probe of
+# the removed call and writes the log of the patched compiler.
+set(patched_call_case
+    "*removed_call.cpp) echo \"${kept_call_error}\" >&2; printf '%s\\n' '${kept_call_log}' > \"$sarif\"; exit 1 ;;\n")
+
 write_stub(accepts_all "exit 0\n")
 write_stub(refuses_all "echo 'probe.cpp:1:1: error: unrelated' >&2\nexit 1\n")
 write_stub(warns_only "case \"$probe\" in\n${warned_contract_case}${patched_sarif_case}esac\nexit 0\n")
@@ -144,8 +157,10 @@ write_stub(lacks_annotation_rule
   "case \"$probe\" in\n${patched_contract_case}*annotation_definition.cpp) echo \"${annotation_option_error}\" >&2; exit 1 ;;\n${patched_sarif_case}esac\nexit 0\n")
 write_stub(warns_on_annotation
   "case \"$probe\" in\n${patched_contract_case}${patched_sarif_case}${warned_annotation_case}esac\nexit 0\n")
-write_stub(acts_patched
+write_stub(removes_the_call
   "case \"$probe\" in\n${patched_contract_case}${patched_sarif_case}${patched_annotation_case}esac\nexit 0\n")
+write_stub(acts_patched
+  "case \"$probe\" in\n${patched_contract_case}${patched_sarif_case}${patched_annotation_case}${patched_call_case}esac\nexit 0\n")
 
 function(expect_pass cxx label)
   crucible_patched_gcc_problem("${cxx}" problem)
@@ -170,6 +185,7 @@ set(events_reason "plugin events of the C\\+\\+ front end")
 set(initializer_events_reason "plugin events of the folded initializers")
 set(closure_captures_reason "capture fields of a closure")
 set(annotation_definition_reason "annotation on a declaration of a class that is not its definition")
+set(removed_call_reason "keeps the call of an arm for a value that is not constant")
 
 # A ccache masquerade link resolves to the program of the same name that PATH
 # holds outside the directory of the link.  Any other compiler is itself.
@@ -215,6 +231,9 @@ expect_refusal("${WORK}/accepts_all" "a stub that accepts every file" "${annotat
 expect_refusal("${WORK}/lacks_annotation_rule" "a stub with only the first six patches" "${annotation_definition_reason}")
 expect_refusal("${WORK}/warns_on_annotation" "a stub that gives the annotation diagnostic as a warning"
                "${annotation_definition_reason}")
+expect_refusal("${WORK}/refuses_all" "a stub that refuses every file" "${removed_call_reason}")
+expect_refusal("${WORK}/removes_the_call" "a stub that removes the call of an arm that a later pass can select"
+               "${removed_call_reason}")
 
 # A configure of the tree, without the toolchain file, with a compiler that
 # lacks a fix, stops at the check after project().  The wrapper runs the

@@ -6,12 +6,13 @@ This test checks the compiler.  A failure is a change of GCC, and no defect of a
 
 Question
     A door that takes a short known count in line asks GCC if it knows the
-    count.  A plain __builtin_constant_p(count) can lose the arm for each
-    other count (the comment of is_known_count_ in
-    foundation/core/MemoryCalls.h): the inliner marks that arm "not constant",
-    turns its calls into unreachable code, and a later pass can still select
-    it.  is_known_count_ asks about a byte swap of the count, which the inliner
-    does not look through.
+    count.  With a plain __builtin_constant_p(count), the inliner marks the arm
+    for each other count "not constant".  GCC 16 without the patch 0019 of
+    utils/toolchain/gcc/patches turns the calls in that arm into unreachable
+    code, and a later pass can still select it.  With the patch, the mark
+    serves an estimate only, and each call stays.  is_known_count_ of
+    foundation/core/MemoryCalls.h asks about a byte swap of the count, which the
+    inliner does not look through, so it needs no patch.
 
 Probe
     cmake/probes/constant_question.cpp asks in each form in the same shape.
@@ -30,15 +31,17 @@ Compile
 
 Verdict
     mark      No function that asks through the byte swap has the mark "not
-              constant" in its summary.  With the mark, is_known_count_ is not
-              safe with this compiler, although each program can still pass.
+              constant" in its summary.  With the mark, is_known_count_ depends
+              on the patch, although each program can still pass.
     answer    The answer through the byte swap is right.
     control   A function that asks in the plain form has the mark.  Without the
               control, the first claim would hold for a dump that the check
               does not read.
-    defect    The answer of the plain form is wrong.  When it is right, this
-              GCC repairs the defect or moves it to another shape.  The check
-              then fails, so a person reads the source of the compiler again.
+    plain     The answer of the plain form is right.  When it is wrong, the
+              patch 0019 is missing or has no effect, and other code with the
+              plain question, such as the open of glibc with _FORTIFY_SOURCE,
+              can lose a call.  The configure refuses a compiler that lacks the
+              patch (cmake/probes/removed_call.cpp).
     Exit 0 when each claim holds.  Exit 1 when one does not hold, the probe
     does not compile or the build is below -O2, and 2 on a usage error.
     Complexity: one compile, one link, one run, and a walk linear in the dump.
@@ -132,9 +135,8 @@ def verdict(dump: str, answer: int) -> list[str]:
         problems.append(f"mark: the dump holds no function of {SWAPPED_FORM}, so the check cannot read its summary")
     elif forms[SWAPPED_FORM]:
         problems.append(
-            "mark: this GCC looks through the byte swap, so is_known_count_ of foundation/core/MemoryCalls.h can lose "
-            f"an arm and give a wrong answer.  Do not use this compiler for a release.  {READ_AGAIN}, and give "
-            "is_known_count_ a form with no mark"
+            "mark: this GCC looks through the byte swap, so is_known_count_ of foundation/core/MemoryCalls.h is safe "
+            f"only while the patch 0019 has its effect.  {READ_AGAIN}, and give is_known_count_ a form with no mark"
         )
     if answer & SWAPPED_IS_WRONG:
         problems.append("answer: the question through the byte swap gives a wrong answer with this GCC (see mark)")
@@ -143,11 +145,11 @@ def verdict(dump: str, answer: int) -> list[str]:
             f"control: the summary of the plain question holds no mark '{MARK}'.  The inliner or its dump changed, so "
             f"the claim about the byte swap has no control.  {READ_AGAIN}"
         )
-    if not answer & PLAIN_IS_WRONG:
+    if answer & PLAIN_IS_WRONG:
         problems.append(
-            "defect: the plain question gives the right answer with this GCC.  The tree has no new defect: the "
-            f"compiler repairs the wrong code or moves it to another shape.  {READ_AGAIN}.  Then change this claim "
-            "and the comment of is_known_count_ to what the compiler does"
+            "plain: the plain question gives a wrong answer with this GCC, so the patch 0019 of "
+            "utils/toolchain/gcc/patches is missing or has no effect.  Do not use this compiler for a release.  "
+            f"{READ_AGAIN}"
         )
     return problems
 
@@ -174,8 +176,8 @@ def main(arguments: list[str]) -> int:
     if problems:
         return 1
     print(
-        "check_constant_question: this GCC gives a wrong answer for the plain question, as known, and the right answer "
-        "through the byte swap, whose functions have no mark."
+        "check_constant_question: this GCC gives the right answer for the plain question and through the byte swap, "
+        "and only the functions of the plain question have the mark."
     )
     return 0
 

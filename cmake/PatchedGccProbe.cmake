@@ -41,17 +41,24 @@ function(crucible_real_compiler cxx out_var)
                       "'${link_dir}' for ccache to run.  Configure with the full path of the compiler.")
 endfunction()
 
-# Compile PROBE (a file in cmake/probes/) with CXX, -fsyntax-only, and each
-# argument after OUTPUT_VAR.  Set EXIT_VAR to the exit status and OUTPUT_VAR
-# to the diagnostics.  The probe file is the last argument of the compiler.
-function(crucible_run_gcc_probe cxx probe exit_var output_var)
+# Compile PROBE (a file in cmake/probes/) with CXX and each argument after
+# OUTPUT_VAR.  Set EXIT_VAR to the exit status and OUTPUT_VAR to the
+# diagnostics.  The probe file is the last argument of the compiler.
+function(crucible_compile_gcc_probe cxx probe exit_var output_var)
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C
-            "${cxx}" -std=c++26 -fcontracts -fsyntax-only -fdiagnostics-color=never ${ARGN}
+            "${cxx}" -std=c++26 -fcontracts -fdiagnostics-color=never ${ARGN}
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/probes/${probe}"
     RESULT_VARIABLE exit_code
     OUTPUT_VARIABLE probe_output
     ERROR_VARIABLE probe_output)
+  set(${exit_var} "${exit_code}" PARENT_SCOPE)
+  set(${output_var} "${probe_output}" PARENT_SCOPE)
+endfunction()
+
+# The same with -fsyntax-only, for a probe that the front end judges.
+function(crucible_run_gcc_probe cxx probe exit_var output_var)
+  crucible_compile_gcc_probe("${cxx}" "${probe}" exit_code probe_output -fsyntax-only ${ARGN})
   set(${exit_var} "${exit_code}" PARENT_SCOPE)
   set(${output_var} "${probe_output}" PARENT_SCOPE)
 endfunction()
@@ -248,7 +255,6 @@ function(crucible_patched_gcc_problem cxx out_var)
                          -fannotations-on-definition-only "-fdiagnostics-add-output=sarif:file=${sarif}")
   crucible_sarif_has_error("${sarif}" "^annotation on a declaration of .forward_declared. that is not its definition$"
                            has_annotation_error)
-  file(REMOVE_RECURSE "${sarif_directory}")
   if(exit_code EQUAL 0 OR NOT has_annotation_error)
     string(APPEND problems "\n- The refusal of an annotation on a declaration of a class that is not its definition")
     string(APPEND problems " (utils/toolchain/gcc/patches/0007-*.patch) is missing.  That compiler has no option")
@@ -256,6 +262,28 @@ function(crucible_patched_gcc_problem cxx out_var)
     string(APPEND problems " an annotation, such as linear or authority, that only that unit sees.")
     string(APPEND problems "  The probe cmake/probes/annotation_definition.cpp gave the exit status '${exit_code}',")
     string(APPEND problems " and its SARIF log has no error for the forward declaration.  The output:\n${probe_output}")
+  endif()
+
+  # At -O2, the patched compiler keeps the call of an arm that a later pass can
+  # still select, so the attribute error of the called function refuses the
+  # probe.  The stock compiler removes the call and accepts the file.  The probe
+  # reads the code of the optimizer, so it compiles to assembly.  It runs no
+  # program, so it judges a cross compiler too.
+  set(sarif "${sarif_directory}/removed_call.sarif")
+  crucible_compile_gcc_probe("${cxx}" removed_call.cpp exit_code probe_output
+                             -O2 -S -o "${sarif_directory}/removed_call.s"
+                             "-fdiagnostics-add-output=sarif:file=${sarif}")
+  crucible_sarif_has_error("${sarif}" "^call to .sum_by_call. declared with attribute error: the inliner keeps the call$"
+                           has_kept_call)
+  file(REMOVE_RECURSE "${sarif_directory}")
+  if(exit_code EQUAL 0 OR NOT has_kept_call)
+    string(APPEND problems "\n- The fix that keeps the call of an arm for a value that is not constant")
+    string(APPEND problems " (utils/toolchain/gcc/patches/0019-*.patch) is missing.  When that compiler knows a")
+    string(APPEND problems " value, it removes each call in the else arm of a test of __builtin_constant_p.  A")
+    string(APPEND problems " later pass can still select that arm.  The program then gives a wrong answer at -O2")
+    string(APPEND problems " and above, with no message.  The open of glibc with _FORTIFY_SOURCE has this form.")
+    string(APPEND problems "  The probe cmake/probes/removed_call.cpp gave the exit status '${exit_code}', and its")
+    string(APPEND problems " SARIF log has no error for the call of sum_by_call.  The output:\n${probe_output}")
   endif()
 
   if(problems STREQUAL "")
