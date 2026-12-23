@@ -1,9 +1,11 @@
 // The dialog of two threads: a question, some work, its answer, some work, and so on.
 //
 // Rows
-//   limit     two trips of a line and the work of both sides: the time that no form of a
-//             dialog between two caches can beat by much.  A trip is the mean of one load of
-//             a line that the other core wrote, where each load waits for the one before it
+//   limit     two loads of a line and the work of both sides.  The load is the mean of loads
+//             of lines that the other core wrote, each after the one before it.  It is the
+//             time of a dialog whose sides load each message right after its store.  A look
+//             that is on its way at the time of the store pays only the way back, so a row
+//             can stand a little under the limit
 //   poll      one line for each direction.  The sender stores the message, and the reader
 //             reads the line and pauses until the message is there
 //   looks     fixy/concurrent/TurnWire.h with no word about the work of the other side
@@ -23,7 +25,8 @@
 //
 // Times
 //   One sample is one trip: the send of the question, the wait, the answer and the work of
-//   the measuring side.  The report gives p50, p99 and the maximum.  A side can find a
+//   the measuring side.  The report gives p50, p99 and the maximum.  The clock steps by 10
+//   to 20 ns, and the limit is a mean, so the table also gives the mean.  A side can find a
 //   speed and keep it for its life, so the row of each form runs kRounds times, in turns
 //   with the other forms.  The table gives the median of the rounds and their spread.
 //
@@ -279,7 +282,7 @@ template <Form Kind>
 // The mean time of one load of a line that the other core wrote, in nanoseconds.  Each load
 // waits for the one before it, and the lines come in an order that no prefetcher follows.
 // Complexity: linear in the rounds and in the lines.
-[[nodiscard]] double measure_line_trip(::fixy::CpuIndex main_cpu, ::fixy::CpuIndex partner) {
+[[nodiscard]] double measure_line_load(::fixy::CpuIndex main_cpu, ::fixy::CpuIndex partner) {
     constexpr std::size_t kLines = 32;
     constexpr std::uint64_t kTurns = 2000;
     struct Lines final {
@@ -287,8 +290,8 @@ template <Form Kind>
         PollLine turn{};
     };
     ::fixy::Box<Lines> box = ::fixy::mint_box<Lines>(kAlloc);
-    double trip_ns = 0;
-    box = ::fixy::with_mut(std::move(box), [main_cpu, partner, &trip_ns](Lines& shared) noexcept {
+    double load_ns = 0;
+    box = ::fixy::with_mut(std::move(box), [main_cpu, partner, &load_ns](Lines& shared) noexcept {
         auto write = [&shared, partner]() noexcept {
             bench::pin_calling_thread_to(partner).expect("the pin of the partner");
             for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
@@ -299,7 +302,7 @@ template <Form Kind>
                 shared.turn.number.store_release(2 * turn + 1);
             }
         };
-        auto read = [&shared, main_cpu, &trip_ns]() noexcept {
+        auto read = [&shared, main_cpu, &load_ns]() noexcept {
             bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
             std::uint64_t spent_ns = 0;
             for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
@@ -317,14 +320,14 @@ template <Form Kind>
                 spent_ns += bench::detail::read_monotonic_ns() - started_ns;
                 shared.turn.number.store_release(2 * turn + 2);
             }
-            trip_ns = static_cast<double>(spent_ns) / static_cast<double>(kTurns * kLines);
+            load_ns = static_cast<double>(spent_ns) / static_cast<double>(kTurns * kLines);
         };
         ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
                                              "the two threads move bare lines", ::fixy::thread::ThreadOptions{},
                                              std::move(read), std::move(write))
             .expect("the thread door starts the two sides of the trips");
     });
-    return trip_ns;
+    return load_ns;
 }
 
 // The mean time of the work of one side, in nanoseconds.
@@ -338,20 +341,23 @@ template <Form Kind>
     return static_cast<double>(bench::detail::read_monotonic_ns() - started_ns) / static_cast<double>(kMessages);
 }
 
-// The rounds of one form: its p50, its p99 and its maximum.
+// The rounds of one form: its mean, its p50, its p99 and its maximum.
 struct FormTimes final {
+    ::fixy::FixedArray<double, kRounds> mean{};
     ::fixy::FixedArray<double, kRounds> p50{};
     ::fixy::FixedArray<double, kRounds> p99{};
     ::fixy::FixedArray<double, kRounds> most{};
 };
 
 void print_form(::fixy::TextView name, FormTimes const& times) noexcept {
+    bench::WindowSpread const mean = bench::spread_of_windows(times.mean.view());
     bench::WindowSpread const middle = bench::spread_of_windows(times.p50.view());
     bench::WindowSpread const tail = bench::spread_of_windows(times.p99.view());
     bench::WindowSpread const most = bench::spread_of_windows(times.most.view());
-    bench::print("    {}  p50 {} ns  spread {} %  p99 {}  max {}\n", ::fixy::Padded<6>{name},
-                 ::fixy::Fixed<1, 7>{middle.median}, ::fixy::Fixed<1, 5>{middle.spread * 100},
-                 ::fixy::Fixed<0, 6>{tail.median}, ::fixy::Fixed<0, 8>{most.median});
+    bench::print("    {}  mean {} ns  spread {} %  p50 {}  p99 {}  max {}\n", ::fixy::Padded<6>{name},
+                 ::fixy::Fixed<1, 7>{mean.median}, ::fixy::Fixed<1, 5>{mean.spread * 100},
+                 ::fixy::Fixed<0, 6>{middle.median}, ::fixy::Fixed<0, 6>{tail.median},
+                 ::fixy::Fixed<0, 8>{most.median});
 }
 
 using Reports = ::fixy::FixedList<bench::Report, 2 * 5 * kForms * kRounds>;
@@ -362,6 +368,7 @@ void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place plac
     std::uint64_t const first = mix((std::uint64_t{range.raw()} << 32) + round.raw() * kForms
                                     + static_cast<std::uint64_t>(Kind) + (place == Place::OneGroup ? 1 : 1000));
     bench::Report report = run_form<Kind>(spread, partner, place, range, first);
+    times.mean.set(round, report.pct.mean);
     times.p50.set(round, report.pct.p50);
     times.p99.set(round, report.pct.p99);
     times.most.set(round, report.pct.max);
@@ -370,10 +377,10 @@ void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place plac
 
 void run_place(bench::Spread const& spread, Place place, Reports& reports) {
     CRUCIBLE_LET_ELSE(partner, partner_cpu_of(spread, place));
-    double const trip_ns = measure_line_trip(main_cpu_of(spread), partner);
-    bench::print("\n=== dialog, {}: cpu{} and cpu{}, one trip of a line {} ns ===\n", words_of(place),
+    double const load_ns = measure_line_load(main_cpu_of(spread), partner);
+    bench::print("\n=== dialog, {}: cpu{} and cpu{}, one load of a line {} ns ===\n", words_of(place),
                  bench::printed_cpu(::fixy::some(main_cpu_of(spread))), bench::printed_cpu(::fixy::some(partner)),
-                 ::fixy::Fixed<1>{trip_ns});
+                 ::fixy::Fixed<1>{load_ns});
     for (WorkRange const range : kRanges) {
         FormTimes poll{};
         FormTimes looks{};
@@ -383,7 +390,7 @@ void run_place(bench::Spread const& spread, Place place, Reports& reports) {
             run_round<Form::Looks>(spread, partner, place, range, round, looks, reports);
             run_round<Form::Knows>(spread, partner, place, range, round, knows, reports);
         }
-        double const limit_ns = 2 * (trip_ns + measure_work(range, mix(range.raw())));
+        double const limit_ns = 2 * (load_ns + measure_work(range, mix(range.raw())));
         bench::print("  work 0 to {}: limit {} ns\n", range.raw() - 1, ::fixy::Fixed<1>{limit_ns});
         print_form(name_of(Form::Poll), poll);
         print_form(name_of(Form::Looks), looks);
