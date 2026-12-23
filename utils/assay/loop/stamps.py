@@ -253,7 +253,10 @@ def is_local_home(home: layer_rules.Home) -> bool:
 
 
 def home_words(home: layer_rules.Home) -> str:
-    """Return the words of a home row, with its paths sorted."""
+    """Return the words of a home row, with its paths sorted.
+
+    The paths of a row are a set.  The record homed of the plugin gives them in this sequence.
+    """
     return " ".join(("home", home.home_class, home.entity, *sorted(home.paths)))
 
 
