@@ -1213,6 +1213,27 @@ error part_assigns src/part_assigns.cpp:42 | this use reads a borrow of items in
 error part_assigns src/part_assigns.cpp:51 | this use reads a borrow of items in kept after an assignment of items
 error part_assigns src/part_assigns.cpp:61 | this use reads a borrow of items in kept after an assignment of items
 
+# In the unit operator_stores an assignment operator keeps a View of its argument, so
+# a read of its object after an assignment of the array is stale: an operator with its
+# body here (64), one that takes a reference (72), one with a mark and no body (80), and
+# a compound operator (88).  A local that such an operator stores in an object of the
+# caller is the kind stored-borrow (93).  A free operator with a body and no mark is the
+# kind unmarked-store of the rule lifetime-twin (54).
+compile operator_stores src/operator_stores.cpp
+flag operator_stores -freflection
+exit operator_stores fail
+finding operator_stores lifetime-twin unmarked-store src/operator_stores.cpp:54:46 | planted::BodyApart::operator=() parameter 1 into this
+finding operator_stores view-escape stale-borrow src/operator_stores.cpp:64:12 | borrow of items in kept after an assignment of items
+finding operator_stores view-escape stale-borrow src/operator_stores.cpp:72:12 | borrow of items in kept after an assignment of items
+finding operator_stores view-escape stale-borrow src/operator_stores.cpp:80:12 | borrow of items in kept after an assignment of items
+finding operator_stores view-escape stale-borrow src/operator_stores.cpp:88:12 | borrow of items in kept after an assignment of items
+finding operator_stores view-escape stored-borrow src/operator_stores.cpp:93:11 | borrow of the local items into the parameter out
+error operator_stores src/operator_stores.cpp:64 | this use reads a borrow of items in kept after an assignment of items
+error operator_stores src/operator_stores.cpp:72 | this use reads a borrow of items in kept after an assignment of items
+error operator_stores src/operator_stores.cpp:80 | this use reads a borrow of items in kept after an assignment of items
+error operator_stores src/operator_stores.cpp:88 | this use reads a borrow of items in kept after an assignment of items
+error operator_stores src/operator_stores.cpp:93 | this function stores a borrow of the local items into the parameter out
+
 # In the unit siblings a store keeps a borrow of one member of an object in a
 # different member of it, and the first one can end or stay behind, so the store is
 # the kind sibling-borrow.  An assignment can replace the array: an assignment of a

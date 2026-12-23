@@ -244,7 +244,7 @@
 //     A callee with no body in the unit stores a borrow only of a parameter that
 //     CRUCIBLE_LIFETIMEBOUND marks.  The unit of the body proves the mark: a
 //     function that a caller can lack (external linkage, no inline body, no
-//     instance of a template, no constructor and no assignment operator) whose
+//     instance of a template, no constructor and no copy or move of its class) whose
 //     body stores a borrow of a parameter with no mark gives the kind
 //     unmarked-store of the rule lifetime-twin, for this at the function.  The
 //     kind mark-mismatch of declaration.cpp refuses a definition whose marks
@@ -5610,6 +5610,7 @@ private:
         facts.result_place = slot != NULL_TREE && DECL_P(slot) ? places_.root(slot) : kNoPlace;
         facts.is_constructor = is_constructor;
         facts.is_assignment = is_assignment;
+        facts.is_copy = is_assignment && is_copy_of_class(callee);
         facts.is_body_call = callee != NULL_TREE && LAMBDA_FUNCTION_P(callee) && !arguments.empty()
                           && !arguments[0].places.empty() && parameter_index(arguments[0].places[0]) >= 0;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
@@ -5644,7 +5645,7 @@ private:
             }
         }
         if (is_assignment) {
-            store_assigned_object(callee, arguments);
+            store_assigned_object(facts, arguments);
         } else {
             store_built_object(call, slot, is_constructor);
         }
@@ -5663,6 +5664,7 @@ private:
         int result_place = kNoPlace;
         bool is_constructor = false;
         bool is_assignment = false;
+        bool is_copy = false;  // an assignment that copies or moves a value of its class
         bool is_body_call = false;  // a call of a closure that the function got by a parameter or a capture
     };
 
@@ -6722,7 +6724,7 @@ private:
     // (loans_of_call).  The holder of a store keeps no loan of its own storage
     // (give_stored_loans), so this loan is made here.
     void note_own_part_store(const CallFacts& facts, const std::vector<Argument>& arguments) {
-        if (!state_.is_reachable || facts.callee == NULL_TREE || arguments.empty() || facts.is_assignment
+        if (!state_.is_reachable || facts.callee == NULL_TREE || arguments.empty() || facts.is_copy
             || DECL_CONSTRUCTOR_P(facts.callee) || !is_holder_argument(arguments[0])
             || !stores_own_part(facts.callee)) {
             return;
@@ -6750,7 +6752,7 @@ private:
     // Complexity: the square of the arguments, times the loans of an argument.
     void note_stores(const CallFacts& facts, const std::vector<Argument>& arguments) {
         note_own_part_store(facts, arguments);
-        if (!state_.is_reachable || facts.callee == NULL_TREE || facts.is_assignment || arguments.size() < 2
+        if (!state_.is_reachable || facts.callee == NULL_TREE || facts.is_copy || arguments.size() < 2
             || DECL_DESTRUCTOR_P(facts.callee) || fndecl_built_in_p(facts.callee)) {
             return;
         }
@@ -6839,12 +6841,12 @@ private:
         }
     }
 
-    // The object that the assignment operator CALLEE writes holds the loans of the
+    // The object that the assignment operator of FACTS writes holds the loans of the
     // assigned value.  A copy or a move of its class gives a whole local a new value,
     // so the local keeps no old loan.  Each other operator can write one member, as
     // kept = 1 writes a number beside a View, so the local keeps its loans too.  A
     // member keeps the loans of the other members.
-    void store_assigned_object(tree callee, const std::vector<Argument>& arguments) {
+    void store_assigned_object(const CallFacts& facts, const std::vector<Argument>& arguments) {
         if (arguments.size() != 2 || arguments[0].places.empty()) {
             return;
         }
@@ -6854,7 +6856,7 @@ private:
         }
         note_parameter_copies(place, arguments[1].node);
         int const id = root_id(place);
-        if (places_.depth(place) == 0 && is_copy_of_class(callee)) {
+        if (places_.depth(place) == 0 && facts.is_copy) {
             state_.loans.erase(id);
         }
         if (!arguments[1].loans.empty()) {
@@ -7148,14 +7150,14 @@ Reading read_live(tree function) {
 // True when a caller can lack the body of FUNCTION, so the mark of its parameters
 // is the one fact of its stores that such a caller reads (the verified mark): a
 // function of external linkage with no inline body and no instance of a template.
-// A constructor, a destructor, an assignment operator and a closure have no such
-// caller, because a call of a constructor or of an assignment gives the built or
-// the assigned object each loan of its arguments.
+// A constructor, a destructor, an assignment that copies or moves its class and a
+// closure have no such caller.  A call of a constructor gives the built object each
+// loan of its arguments, and a copy gives the object each loan of its source.
 bool can_lack_body(tree function) {
     bool const is_instance = DECL_LANG_SPECIFIC(function) != nullptr && DECL_TEMPLATE_INFO(function) != NULL_TREE
                           && DECL_TEMPLATE_INSTANTIATION(function);
     return decl_linkage(function) == lk_external && !DECL_DECLARED_INLINE_P(function) && !is_instance
-        && !DECL_CONSTRUCTOR_P(function) && !DECL_DESTRUCTOR_P(function) && !DECL_ASSIGNMENT_OPERATOR_P(function)
+        && !DECL_CONSTRUCTOR_P(function) && !DECL_DESTRUCTOR_P(function) && !is_copy_of_class(function)
         && !LAMBDA_FUNCTION_P(function) && !DECL_ARTIFICIAL(function);
 }
 

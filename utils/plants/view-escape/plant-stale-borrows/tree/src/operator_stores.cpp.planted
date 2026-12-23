@@ -1,0 +1,96 @@
+// An assignment operator that keeps a View of its argument stores a borrow, as a
+// member function with the same body does.  So the object holds a borrow of the
+// array, and a read of it after an assignment of the array is stale.  The operator
+// takes a const reference or a reference, with its body here or with a mark, and +=
+// is such an operator too.  A free operator with its body in this unit carries no
+// mark, so a caller in a second unit cannot see its store.
+#include <foundation/Platform.h>
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct BodyHere {
+    View view{};
+    BodyHere& operator=(Items const& items) noexcept {
+        view = items.view();
+        return *this;
+    }
+};
+
+struct TakesReference {
+    View view{};
+    TakesReference& operator=(Items& items) noexcept {
+        view = items.view();
+        return *this;
+    }
+};
+
+struct Marked {
+    View view{};
+    Marked& operator=(Items const& items CRUCIBLE_LIFETIMEBOUND) noexcept;
+    void operator=(Items const&& items) = delete("the view borrows the items");
+};
+
+struct Appends {
+    View first{};
+    View last{};
+    Appends& operator+=(Items const& items) noexcept {
+        first = last;
+        last = items.view();
+        return *this;
+    }
+};
+
+struct BodyApart {
+    View view{};
+    BodyApart& operator=(Items const& items) noexcept;
+};
+
+BodyApart& BodyApart::operator=(Items const& items) noexcept {
+    view = items.view();
+    return *this;
+}
+
+unsigned long assign_with_the_body_here() noexcept {
+    BodyHere kept{};
+    Items items{};
+    kept = items;
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long assign_from_a_reference() noexcept {
+    TakesReference kept{};
+    Items items{};
+    kept = items;
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long assign_with_a_mark() noexcept {
+    Marked kept{};
+    Items items{};
+    kept = items;
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long append_an_array() noexcept {
+    Appends kept{};
+    Items items{};
+    kept += items;
+    items = Items{};
+    return kept.last.size();
+}
+
+void store_a_local_for_the_caller(Marked& out) noexcept {
+    Items const items{};
+    out = items;
+}
+
+}  // namespace planted

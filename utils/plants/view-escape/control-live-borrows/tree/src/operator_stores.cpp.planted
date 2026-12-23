@@ -1,0 +1,59 @@
+// An assignment operator that keeps no View of its argument gives its object no
+// borrow, so the array can end before the object.  An operator that keeps one is
+// correct when the array outlives the object, or when the read comes first.
+#include <foundation/core/Array.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Counts {
+    View view{};
+    unsigned long count = 0;
+    Counts& operator=(Items const& items) noexcept {
+        count = items.size();
+        return *this;
+    }
+    Counts& operator+=(Items const& items) noexcept {
+        count += items.size();
+        return *this;
+    }
+};
+
+struct Keeps {
+    View view{};
+    Keeps& operator=(Items const& items) noexcept {
+        view = items.view();
+        return *this;
+    }
+};
+
+unsigned long assign_a_count() noexcept {
+    Counts kept{};
+    Items items{};
+    kept = items;
+    kept += items;
+    items = Items{};
+    return kept.count + kept.view.size();
+}
+
+unsigned long assign_an_array_that_lives_on() noexcept {
+    Items const items{};
+    Keeps kept{};
+    kept = items;
+    return kept.view.size();
+}
+
+unsigned long read_before_the_change() noexcept {
+    Keeps kept{};
+    Items items{};
+    kept = items;
+    unsigned long const count = kept.view.size();
+    items = Items{};
+    return count;
+}
+
+}  // namespace planted

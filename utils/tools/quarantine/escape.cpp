@@ -1241,12 +1241,13 @@ bool is_marked_parameter_at(tree callee, int index) {
 // mutable member that holds a borrow, of a type that can hold a borrow.  The
 // class is the class of the object at the call, because a mixin can cast its
 // object to the derived class.  Null for each other argument, and for the
-// object that a constructor builds or that an assignment operator writes,
-// which their own arms read.
+// object that a constructor builds or that a copy or a move of its class writes,
+// which their own arms read.  Each other assignment operator, such as += of a
+// list, can store its argument as a member function does.
 tree holder_class(tree call, tree callee, int index) {
     bool const is_function = callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL;
     bool const is_written_object =
-        index == 0 && is_function && (DECL_CONSTRUCTOR_P(callee) || DECL_ASSIGNMENT_OPERATOR_P(callee));
+        index == 0 && is_function && (DECL_CONSTRUCTOR_P(callee) || is_copy_of_class(callee));
     if (is_written_object) {
         return NULL_TREE;
     }

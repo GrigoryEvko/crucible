@@ -11601,6 +11601,15 @@ fixy_neg_compile_test(neg_holder_keeps_its_view_when_a_number_is_assigned
   "neg_holder_keeps_its_view_when_a_number_is_assigned\\.cpp:40:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
   "the borrowed object can end here, so the use reads dead storage")
 
+# An assignment operator that keeps a View of its argument gives its object a
+# borrow of that argument, and so does a compound operator.
+fixy_neg_compile_test(neg_assignment_keeps_a_view_of_an_ended_array
+  "neg_assignment_keeps_a_view_of_an_ended_array\\.cpp:32:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
+  "this call keeps the borrow in the object that the use reads later")
+fixy_neg_compile_test(neg_compound_assignment_keeps_a_view_of_an_ended_array
+  "neg_compound_assignment_keeps_a_view_of_an_ended_array\\.cpp:33:[0-9]+: error: this use reads a borrow of rows in windows after the end of the scope of rows"
+  "this call keeps the borrow in the object that the use reads later")
+
 # A body takes a borrow of the object of one parameter, ends an owner in the object
 # of a second parameter, and then reads the borrow.  The call that gives one object to
 # the two parameters is the finding: the object of a member function as its own
