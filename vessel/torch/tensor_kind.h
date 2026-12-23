@@ -34,8 +34,22 @@
 //                                  data of a normal tensor
 //
 //   classify_tensor reads only flags, and no accessor that can throw or call
-//   Python.  A tensor of a supported kind holds no custom policy, so each read
-//   of SupportedTensor takes the plain path of c10::TensorImpl.
+//   Python.
+//
+// The policies of a tensor
+//
+//   A tensor whose class has __torch_dispatch__ carries the Python key, so
+//   classify_tensor refuses it before a read of its shape.  Its policy can give
+//   other sizes than the tensor stores.
+//
+//   A tensor of a supported kind can hold a policy too, and PyTorch has no
+//   getter for that flag: Tensor._make_subclass gives a size, stride or device
+//   policy to a class with no __torch_dispatch__.  Such a policy has no answer.
+//   The accessor finds no Python key and raises an internal error of PyTorch,
+//   which eager PyTorch gives to the program at each op that reads the shape.
+//   So each read here takes the accessor of c10::TensorImpl that asks no policy,
+//   such as sizes_default.  It gives what the tensor stores, and the op then
+//   raises its own error outside of the noexcept path.
 //
 // The supported kinds
 //
@@ -190,7 +204,7 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 // read its data address and its size with no throw and no change, and else the
 // reason.  The reads are flags of the c10::StorageImpl.
 [[nodiscard]] CRUCIBLE_INLINE TensorKind kind_of_storage(c10::TensorImpl const& impl) noexcept {
-    if (!impl.has_storage()) [[unlikely]]
+    if (!impl.unsafe_storage()) [[unlikely]]
         return TensorKind::NoStorage;
     c10::StorageImpl const& storage = *impl.unsafe_storage().unsafeGetStorageImpl();
     if (storage.throw_on_immutable_data_ptr() || storage.throw_on_mutable_data_ptr()) [[unlikely]]
@@ -217,7 +231,7 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
         return TensorKind::OtherKeys;
     if (impl.has_symbolic_sizes_strides()) [[unlikely]]
         return TensorKind::SymbolicShape;
-    if (impl.dim() > int64_t{::crucible::kMaxTensorNDim}) [[unlikely]]
+    if (impl.dim_default() > int64_t{::crucible::kMaxTensorNDim}) [[unlikely]]
         return TensorKind::RankPastLimit;
     const TensorKind storage = kind_of_storage(impl);
     if (storage != TensorKind::Dense) [[unlikely]]
@@ -231,8 +245,9 @@ inline constexpr c10::DispatchKeySet kInferenceAbsentKeys = c10::autograd_dispat
 
 // The proof that the record path can read a tensor: a tensor of a supported
 // kind.  It reaches the tensor of its caller, and it lives in the frame of the
-// read, so the tensor outlives it.  Each read takes the plain path of
-// c10::TensorImpl, which a supported kind takes, and no read throws.
+// read, so the tensor outlives it.  Each read of the shape takes the accessor of
+// c10::TensorImpl that asks no policy (the policies of a tensor), and no read
+// throws.
 class SupportedTensor {
 public:
     SupportedTensor(SupportedTensor&&) noexcept = default;
@@ -248,30 +263,37 @@ public:
     // The rank, at most kMaxTensorNDim: the mint refuses a larger rank.
     [[nodiscard]] uint8_t rank() const noexcept {
         CRUCIBLE_PRE(is_defined());
-        return static_cast<uint8_t>(impl_().dim());
+        return static_cast<uint8_t>(impl_().dim_default());
     }
 
     // The sizes and the strides, each of length rank().  The views live as
     // long as the tensor keeps its shape.
     [[nodiscard]] ::fixy::View<int64_t const> sizes() const noexcept {
         CRUCIBLE_PRE(is_defined());
-        const c10::IntArrayRef sizes = impl_().sizes();
+        const c10::IntArrayRef sizes = impl_().sizes_default();
         return ::fixy::mint_foreign_view(sizes.data(), ::fixy::ElementCount{sizes.size()});
     }
     [[nodiscard]] ::fixy::View<int64_t const> strides() const noexcept {
         CRUCIBLE_PRE(is_defined());
-        const c10::IntArrayRef strides = impl_().strides();
+        const c10::IntArrayRef strides = impl_().strides_default();
         return ::fixy::mint_foreign_view(strides.data(), ::fixy::ElementCount{strides.size()});
     }
 
-    [[nodiscard]] int64_t storage_offset() const noexcept { return impl_().storage_offset(); }
+    [[nodiscard]] int64_t storage_offset() const noexcept { return impl_().storage_offset_default(); }
     [[nodiscard]] c10::ScalarType scalar_type() const noexcept { return tensor_->scalar_type(); }
-    [[nodiscard]] c10::Device device() const noexcept { return impl_().device(); }
+    // The device of the storage, from which PyTorch takes the device of each
+    // tensor that has one.
+    [[nodiscard]] c10::Device device() const noexcept {
+        CRUCIBLE_PRE(is_defined());
+        return storage_().device();
+    }
     [[nodiscard]] bool requires_grad() const noexcept { return tensor_->requires_grad(); }
     [[nodiscard]] bool is_leaf() const noexcept { return tensor_->is_leaf(); }
     [[nodiscard]] bool is_neg() const noexcept { return tensor_->is_neg(); }
     [[nodiscard]] bool is_conj() const noexcept { return tensor_->is_conj(); }
-    [[nodiscard]] bool is_contiguous() const noexcept { return impl_().is_contiguous(); }
+    [[nodiscard]] bool is_contiguous() const noexcept {
+        return impl_().is_contiguous_default(c10::MemoryFormat::Contiguous);
+    }
 
     // The address of the first element: the address of the storage plus the
     // offset, as data_impl of c10::TensorImpl computes it, with no mutable
@@ -279,10 +301,10 @@ public:
     // no element, whose storage can be null.
     [[nodiscard]] CRUCIBLE_INLINE void* data_address() const noexcept {
         CRUCIBLE_PRE(is_defined());
-        if (impl_().is_empty()) return nullptr;
+        if (impl_().numel_default() == 0) return nullptr;
         const std::size_t offset_bytes =
             impl_().itemsize()
-            * ::fixy::narrow<std::size_t>(impl_().storage_offset()).expect("a storage offset is not negative");
+            * ::fixy::narrow<std::size_t>(storage_offset()).expect("a storage offset is not negative");
         return static_cast<char*>(storage_base()) + offset_bytes;
     }
 

@@ -21,12 +21,16 @@ The zoo, one child process for each kind, so an abort ends only the child:
                view of a symbolic fake tensor, meta, sparse COO and CSR,
                quantized, MKLDNN, functional, a subclass with
                __torch_dispatch__ over a real storage, a wrapper subclass, a
-               wrapper subclass whose Python sizes raise, vmap and grad of
+               wrapper subclass whose Python sizes raise, one whose Python
+               sizes differ from the sizes that it stores, vmap and grad of
                torch.func, and a copy-on-write tensor.  The record counts each
                refusal under the kind, and the ops give the eager result.  A
                tensor with the Python key routes its ops through Python below
                the recorder, so a replay that calls the kernels of ATen would
                skip that code, and the record refuses each such tensor
+    policies   a subclass with no __torch_dispatch__ and with a size, a stride
+               or a device policy.  The program catches the RuntimeError that
+               eager PyTorch gives it, and the session goes on
 
 A session ends before the child frees its tensors, so the free of a tensor of
 each kind runs after the end of the session.  vmap, grad and the wrapper
@@ -152,6 +156,24 @@ mode = FakeTensorMode(shape_env=ShapeEnv())
 dynamic = StatelessSymbolicContext(dynamic_sizes=[DimDynamic.DYNAMIC, DimDynamic.DYNAMIC])
 fake = mode.from_tensor(torch.randn(4, 4), symbolic_context=dynamic)"""
 
+# A subclass with no __torch_dispatch__ that asks Python for a part of its shape or for its device.  No Python code gives
+# that part, so PyTorch raises a RuntimeError at each op that reads it, and the program can catch the error.  An op that
+# reads no such part, such as detach, runs.
+POLICY = """
+class Plain(torch.Tensor):
+    pass
+
+values = torch.Tensor._make_subclass(Plain, torch.ones(2, 2), {policy})
+"""
+CATCH_THEN_DETACH = """    try:
+        values * 2.0
+    except RuntimeError as error:
+        told = str(error).split(' at ')[0]
+    else:
+        raise AssertionError('PyTorch raises no error for a policy with no answer')
+    values.detach()
+    return told"""
+
 CASES: dict[str, Case] = {
     "dense": Case(MLP, "    with torch.no_grad():\n        return model(inputs)", None, must_replay=True, iterations=64),
     "inference": Case(MLP, "    with torch.inference_mode():\n        return model(inputs).clone()", None,
@@ -208,6 +230,18 @@ CASES: dict[str, Case] = {
                              "            raise RuntimeError('this subclass gives no sizes')")
         + "\nvalues = torch.randn(4)",
         "    return (Wrapped(values) * 2.0).inner", "PythonSubclass"),
+    "answering_sizes": Case(
+        WRAPPER.format(policy=", dispatch_sizes_strides_policy='sizes'",
+                       sizes="        if func in (torch.ops.aten.size.default, torch.ops.aten.sym_size.default):\n"
+                             "            return (2, 2)\n"
+                             "        if func is torch.ops.aten.dim.default:\n"
+                             "            return 2")
+        + "\nvalues = torch.randn(4)",
+        "    wrapped = Wrapped(values)\n"
+        "    return tuple(wrapped.shape), tuple(wrapped.inner.shape), (wrapped * 2.0).inner.tolist()", "PythonSubclass"),
+    "sizes_policy": Case(POLICY.format(policy="dispatch_sizes_strides_policy='sizes'"), CATCH_THEN_DETACH, None),
+    "strides_policy": Case(POLICY.format(policy="dispatch_sizes_strides_policy='strides'"), CATCH_THEN_DETACH, None),
+    "device_policy": Case(POLICY.format(policy="dispatch_device=True"), CATCH_THEN_DETACH, None),
     "copy_on_write": Case("values = torch.randn(4)", "    return torch._lazy_clone(values) * 2.0", "CopyOnWrite"),
 }
 
