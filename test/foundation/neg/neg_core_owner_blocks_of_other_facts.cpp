@@ -4,7 +4,6 @@
 
 #include <foundation/core/Storage.h>
 
-#include <cstddef>
 #include <cstdint>
 
 namespace neg_storage {
@@ -14,10 +13,9 @@ using ::foundation::core::detail::HeldBlock;
 
 struct OtherFacts final {
     using facts = BoundedCount<std::uint64_t>;
-    std::uint64_t* first = nullptr;
-    std::size_t count = 0;
+    HeldBlock<BoundedCount<std::uint64_t, 64>> block{};
     static constexpr HeldBlock<BoundedCount<std::uint64_t, 64>> block_of(OtherFacts const& state) noexcept {
-        return {state.first, ::foundation::core::ElementCount{state.count}};
+        return state.block;
     }
 };
 

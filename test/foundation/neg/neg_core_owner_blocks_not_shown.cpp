@@ -9,7 +9,7 @@ namespace neg_storage {
 
 struct ShowsNoBlock final {
     using facts = ::foundation::core::detail::BoundedCount<std::uint64_t>;
-    std::uint64_t* first = nullptr;
+    ::foundation::core::detail::HeldBlock<facts> block{};
 };
 
 }  // namespace neg_storage
