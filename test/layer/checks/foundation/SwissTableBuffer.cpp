@@ -20,6 +20,9 @@ static_assert(is_swiss_table_capacity(0) && is_swiss_table_capacity(16) && is_sw
 static_assert(!is_swiss_table_capacity(8) && !is_swiss_table_capacity(24) && !is_swiss_table_capacity(1)
               && !is_swiss_table_capacity(swiss_table_max_capacity * 2));
 
+// A buffer is two pointers and its capacity.  The facts give the bytes of its allocation.
+static_assert(sizeof(SwissTableBuffer<void*>) == 3 * sizeof(std::size_t));
+
 // The take of an allocation asks for the token of its place.
 template <class Buffer, class... Arguments>
 concept Allocates = requires(Arguments const&... arguments) { Buffer::allocate(arguments...); };

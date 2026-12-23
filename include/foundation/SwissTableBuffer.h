@@ -54,9 +54,9 @@ concept SwissTableSlot = alignof(SlotPtr) <= swiss_table_group_width && lifetime
 
 namespace core::detail::owner {
 
-// The fields of a SwissTableBuffer: the allocation, the control bytes and the
-// slots in it, the capacity and the bytes, or nulls and zeros when it holds
-// no allocation.
+// The fields of a SwissTableBuffer: the control bytes, which start the allocation, the
+// slots in it and the capacity, or nulls and zero when it holds no allocation.  The
+// facts give the bytes of the allocation from the capacity, so no field keeps them.
 template <typename SlotPtr, StoragePlace Place>
 struct SwissTableBufferState {
     using owner_state_mark = OwnerStateMark;
@@ -70,11 +70,9 @@ struct SwissTableBufferState {
     // facts of foundation/core/Storage.h).
     using facts = SharedRuns<Place, alignment, std::int8_t, SlotPtr>;
 
-    void* backing = nullptr;
     std::int8_t* ctrl = nullptr;
     SlotPtr* slots = nullptr;
     std::size_t capacity = 0;
-    std::size_t alloc_bytes = 0;
 
     [[nodiscard]] static constexpr SwissTableBufferState emptied(SwissTableBufferState const& /*state*/) noexcept {
         return SwissTableBufferState{};
@@ -87,8 +85,7 @@ struct SwissTableBufferState {
     }
     [[nodiscard]] static constexpr SwissTableBufferState with_block(SwissTableBufferState const& /*state*/,
                                                                     HeldBlock<facts> block) noexcept {
-        return SwissTableBufferState{block.first, block.first, block.others.at(index<0>()), block.count.raw(),
-                                     facts::bytes_of(block.count).raw()};
+        return SwissTableBufferState{block.first, block.others.at(index<0>()), block.count.raw()};
     }
 };
 
@@ -141,7 +138,7 @@ public:
         // state keeps the first slot that it gives.
         slot_type* const slots = lifetime::start_as_array<slot_type>(block.others.at(core::index<0>()), capacity);
 
-        return SwissTableBuffer{ctrl, ctrl, slots, capacity, Facts::bytes_of(block.count).raw()};
+        return SwissTableBuffer{State{ctrl, slots, capacity}};
     }
 
     SwissTableBuffer(const SwissTableBuffer&) = delete("SwissTableBuffer is move-only");
@@ -182,14 +179,15 @@ public:
         delete("a view of a temporary SwissTableBuffer points into storage that the full expression frees");
 
     [[nodiscard]] size_type capacity() const noexcept { return this->state_.capacity; }
-    [[nodiscard]] size_type alloc_bytes() const noexcept { return this->state_.alloc_bytes; }
+    // The bytes of the allocation, or zero for a buffer with no allocation.
+    [[nodiscard]] size_type alloc_bytes() const noexcept {
+        return State::facts::bytes_of(core::ElementCount{this->state_.capacity}).raw();
+    }
     [[nodiscard]] bool empty() const noexcept { return this->state_.capacity == 0; }
-    [[nodiscard]] explicit operator bool() const noexcept { return this->state_.backing != nullptr; }
+    [[nodiscard]] explicit operator bool() const noexcept { return this->state_.ctrl != nullptr; }
 
 private:
-    explicit SwissTableBuffer(void* backing, ctrl_type* ctrl, slot_type* slots, size_type capacity,
-                              size_type alloc_bytes) noexcept
-        : Core{State{backing, ctrl, slots, capacity, alloc_bytes}} {}
+    explicit SwissTableBuffer(State const& state) noexcept : Core{state} {}
 };
 
 }  // namespace foundation
