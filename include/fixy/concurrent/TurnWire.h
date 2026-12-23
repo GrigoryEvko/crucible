@@ -99,6 +99,7 @@
 #include <foundation/contracts/Pre.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/TurnLines.h>
@@ -164,10 +165,14 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
     [[nodiscard]] static constexpr std::int64_t smaller_(std::int64_t left, std::int64_t right) noexcept {
         return left < right ? left : right;
     }
-    // The time of a count of multiplies, at most kLongestWait.
+    // The time of a count of multiplies, at most kLongestWait, and the count of a time that is
+    // not negative.  Each value is in the range of both types, so the bits stay the same.
     [[nodiscard]] static constexpr std::int64_t scaled_(WorkSteps steps) noexcept {
         std::uint64_t const most = kLongestWait.raw();
-        return static_cast<std::int64_t>(steps.raw() < most ? steps.raw() : most) * kOne;
+        return ::foundation::core::wrapping_narrow<std::int64_t>(steps.raw() < most ? steps.raw() : most) * kOne;
+    }
+    [[nodiscard]] static constexpr WorkSteps steps_of_(std::int64_t time) noexcept {
+        return WorkSteps{::foundation::core::wrapping_narrow<std::uint64_t>(time / kOne)};
     }
 
 public:
@@ -179,12 +184,9 @@ public:
     // The multiplies from the last send to the first look, at most kLongestWait, and from look
     // to look.
     [[nodiscard]] constexpr WorkSteps start_after(WorkSteps known) const noexcept {
-        std::int64_t const start = smaller_(larger_(start_ + scaled_(known), 0), scaled_(kLongestWait));
-        return WorkSteps{static_cast<std::uint64_t>(start / kOne)};
+        return steps_of_(smaller_(larger_(start_ + scaled_(known), 0), scaled_(kLongestWait)));
     }
-    [[nodiscard]] constexpr WorkSteps distance() const noexcept {
-        return WorkSteps{static_cast<std::uint64_t>(distance_ / kOne)};
-    }
+    [[nodiscard]] constexpr WorkSteps distance() const noexcept { return steps_of_(distance_); }
 
     // A message of a poll phase came at the step of the poll.  At the step 0 it waited
     // already, so it measures no arrival.
