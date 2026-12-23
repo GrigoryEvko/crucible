@@ -225,6 +225,26 @@ void test_a_row_of_wires() {
     }
 }
 
+// The first messages of a side come by polls, and a side whose messages are always there goes
+// over to its looks.  One thread runs both sides, so each message waits.
+void test_the_count_of_the_polls() {
+    NumberWire wire{cc::single_wire};
+    NumberWire::AskerPosition asker = wire.open_asker(WireOwner::asker<NumberWire>());
+    NumberWire::AnswererPosition answerer = wire.open_answerer(WireOwner::answerer<NumberWire>());
+    CRUCIBLE_TEST_ASSERT(kTest, asker.count_polled(kTest) == 0);
+    constexpr std::uint64_t messages = 1000;
+    for (std::uint64_t number = 1; number <= messages; ++number) {
+        wire.ask_proven(WireOwner::asker<NumberWire>(), asker, number);
+        auto const question = wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer);
+        CRUCIBLE_TEST_ASSERT(kTest, question == ::fixy::some(number));
+        wire.answer_proven(WireOwner::answerer<NumberWire>(), answerer, number);
+        auto const answer = wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), asker);
+        CRUCIBLE_TEST_ASSERT(kTest, answer == ::fixy::some(number));
+    }
+    CRUCIBLE_TEST_ASSERT(kTest, asker.count_polled(kTest) >= 16 && asker.count_polled(kTest) <= 100);
+    CRUCIBLE_TEST_ASSERT(kTest, answerer.count_polled(kTest) >= 16 && answerer.count_polled(kTest) <= 100);
+}
+
 void test_a_step_out_of_turn_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
@@ -259,6 +279,7 @@ int main() {
     foundation_test::for_each_ring_item([]<class Kind>() { test_a_kind_on_one_thread<Kind>(); });
     test_the_values_of_a_dialog();
     test_a_long_known_work();
+    test_the_count_of_the_polls();
     test_a_row_of_wires();
     test_a_step_out_of_turn_ends_the_process();
     return 0;

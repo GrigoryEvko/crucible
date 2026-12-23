@@ -5917,6 +5917,9 @@ fixy_neg_compile_test(neg_turn_wire_position_copied
 fixy_neg_compile_test(neg_turn_wire_answer_with_the_proof_of_the_asker
   "cannot convert .foundation::SoleWriterProof<.anonymous.::Owner, fixy::concurrent::TurnAskerRole>. to .const fixy::concurrent::TurnWire<int, int, .anonymous.::Owner>::answerer_proof&"
   "initializing argument 1 of")
+fixy_neg_compile_test(neg_turn_wire_count_of_the_polls_in_a_worker
+  "no matching function for call to .fixy::concurrent::TurnWire<int, int, .anonymous.::Owner>::Position<.*::count_polled"
+  "CtxOwnsCapability<Ctx, foundation::effects::Effect::Test>")
 fixy_neg_compile_test(neg_turn_wires_in_a_plain_array
   "use of deleted function .fixy::concurrent::TurnWire<Question, Answer, Owner>::TurnWire\\(\\)"
   "the wires of one thread stand in a WireRow of fixy/concurrent/WireRow.h"

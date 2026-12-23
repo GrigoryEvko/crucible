@@ -21,43 +21,9 @@
 // Time with no clock
 //   A look starts at the end of a chain of multiplies (foundation/core/WorkChain.h).  The
 //   chain starts when the core knows the item that this side sent last.  The start of the
-//   looks and their distance are counts of multiplies that the side learns (ArrivalGuess).
-//   After a hit of the first look the looks start earlier, and after a hit of a late look
-//   they start later.  A hit makes the distance a little smaller, and a miss makes it larger.
-//
-// Glance
-//   A hit of the first look tells that the message was there, and not since when.  So steady
-//   answers that become much faster would leave the start late: it falls only by a part of the
-//   distance for each message.  After kRowOfHits such hits in a row, the side reads the poll
-//   place one time at half of its start.  If the message is there, the start falls to that
-//   time, and the next message gets a glance too.  If it is not there, nothing changes.  A
-//   glance costs at most one trip more, for one message of kRowOfHits.
-//   bench/bench_dialog.cpp has a row for this.  Steady work of 2000 multiplies on each side
-//   ended at once.  Inside one L3 group a trip then took 150 ns at the messages 300 to 1000,
-//   and its usual 86 ns after them.  With no glance it took 2500 ns there, and 540 ns still at
-//   the messages 3000 to 12000.  When such work starts at once, a side learns it in less than
-//   100 messages.  With steady work a trip took the same time with and without the glance,
-//   within 2 %.
-//
-// Poll phase
-//   When the distance passes its limit, the answers come at times that differ too much for
-//   the looks.  The side then polls the poll place for some messages.  Each step of that
-//   poll waits for a chain of kPollDistance multiplies, so the count of the steps gives the
-//   arrival.  The limit is a part of the least arrival of the last poll phase.  A message
-//   that already waits at the first poll, as the first question often does, came at an
-//   unknown time, so it counts for no arrival.  When each message of a phase waited, the side
-//   looks at once.  A side needs no fact of the host: no length of a pause and no length of a
-//   trip.  Each failed try of the looks makes the next poll phase twice as long, up to
-//   kLongestPhase messages.  So a wire whose answers never come at a steady time costs what a
-//   poll costs.
-//
-// Poll phase that stays
-//   Between two L3 groups a side can stay in the poll phase although the looks are faster.  One
-//   message that comes at an unusually early time is the least arrival of its whole phase.
-//   The limit is then so small that the next looks pass it at once, and the next phase is
-//   longer.  In such a run a side polled for 30000 to 40000 of 44000 messages.  On an EPYC 9754
-//   a trip then took 305 ns in place of 239 with no work, 484 ns in place of 378 at 0 to 99
-//   multiplies, and 802 ns in place of 689 at 0 to 299.
+//   looks and their distance are counts of multiplies that the side learns.  When the
+//   arrivals differ too much for the looks, the side polls the poll place for some messages.
+//   It measures both ways and takes the better one (fixy/concurrent/ArrivalGuess.h).
 //
 // Known work
 //   A side can know how much work its question costs the other side, such as from a cost
@@ -85,8 +51,8 @@
 //
 // Same values on each run
 //   What a side learned decides only when it looks.  It lives in the position of the side,
-//   no other thread reads it, and no door gives it to a caller.  So the items and their
-//   order are the same on each run.
+//   no other thread reads it, and no door gives it to a caller.  A test context can read one
+//   count for a report (count_polled).  So the items and their order are the same on each run.
 //
 // Positions
 //   The position of a side lives in the end that holds the side, as in
@@ -119,6 +85,7 @@
 //   A cache of 512 lines holds 15 wires.  So a wire has no default constructor, and no
 //   array of wires compiles.  A program builds one wire alone from single_wire.
 
+#include <fixy/concurrent/ArrivalGuess.h>
 #include <fixy/concurrent/RingValue.h>
 
 #include <foundation/Pinned.h>
@@ -134,6 +101,8 @@
 #include <foundation/core/TurnLines.h>
 #include <foundation/core/WorkChain.h>
 #include <foundation/diag/RowHash.h>
+#include <foundation/effects/Ctx.h>
+#include <foundation/effects/Effect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -155,145 +124,6 @@ struct SingleWire final {};
 inline constexpr SingleWire single_wire{};
 
 namespace detail {
-
-using ::foundation::core::WorkSteps;
-
-// The multiplies of one step of the poll of a poll phase, and the steps of one receive, at
-// most.
-inline constexpr WorkSteps kPollDistance{std::uint64_t{8}};
-inline constexpr std::uint64_t kMostPolls = 400;
-// The multiplies of a row of polls, and of the chain before the first look, at most (the
-// waits).
-inline constexpr WorkSteps kLongestWait{kMostPolls * kPollDistance.raw()};
-
-// When a side looks for the next message (time with no clock).  The times are counts of
-// multiplies from the last send of the side, in parts of 1 / kOne.  LookCount is the count
-// of the look places of a message.  Each function is O(1).
-template <std::size_t LookCount>
-class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
-    static constexpr std::int64_t kOne = 256;
-    static constexpr std::int64_t kLeastDistance = 8 * kOne;
-    // Looks that stand further apart find a message later than a poll does.
-    static constexpr std::int64_t kMostDistance = 128 * kOne;
-    static constexpr std::int32_t kFirstPhase = 16;
-    static constexpr std::int32_t kLongestPhase = 4096;
-    // The hits of the first look in a row before a glance.
-    static constexpr std::int32_t kRowOfHits = 64;
-    static constexpr std::int64_t kLooks = static_cast<std::int64_t>(LookCount);
-
-    std::int64_t start_ = 0;
-    std::int64_t distance_ = 0;
-    // The arrivals that the poll phase measured: their mean, the least one and their count.
-    std::int64_t mean_ = 0;
-    std::int64_t least_ = 0;
-    std::int32_t measured_ = 0;
-    std::int32_t polls_left_ = kFirstPhase;
-    std::int32_t phase_ = kFirstPhase;
-    // The hits of the first look in a row, the place of the next glance in eighths of the start,
-    // or 0 for no glance, and whether a glance of this search found its message (the glance).
-    std::int32_t row_ = 0;
-    std::int32_t eighths_ = 0;
-    bool is_falling_ = false;
-
-    constexpr void end_the_search_() noexcept {
-        row_ = 0;
-        eighths_ = 0;
-        is_falling_ = false;
-    }
-
-    [[nodiscard]] static constexpr std::int64_t larger_(std::int64_t left, std::int64_t right) noexcept {
-        return left < right ? right : left;
-    }
-    [[nodiscard]] static constexpr std::int64_t smaller_(std::int64_t left, std::int64_t right) noexcept {
-        return left < right ? left : right;
-    }
-    // The time of a count of multiplies, at most kLongestWait, and the count of a time that is
-    // not negative.  Each value is in the range of both types, so the bits stay the same.
-    [[nodiscard]] static constexpr std::int64_t scaled_(WorkSteps steps) noexcept {
-        std::uint64_t const most = kLongestWait.raw();
-        return ::foundation::core::wrapping_narrow<std::int64_t>(steps.raw() < most ? steps.raw() : most) * kOne;
-    }
-    [[nodiscard]] static constexpr WorkSteps steps_of_(std::int64_t time) noexcept {
-        return WorkSteps{::foundation::core::wrapping_narrow<std::uint64_t>(time / kOne)};
-    }
-
-public:
-    constexpr ArrivalGuess() noexcept = default;
-
-    // True in a poll phase.
-    [[nodiscard]] constexpr bool is_polling() const noexcept { return polls_left_ > 0; }
-
-    // The multiplies from the last send to the first look, at most kLongestWait, and from look
-    // to look.
-    [[nodiscard]] constexpr WorkSteps start_after(WorkSteps known) const noexcept {
-        return steps_of_(smaller_(larger_(start_ + scaled_(known), 0), scaled_(kLongestWait)));
-    }
-    [[nodiscard]] constexpr WorkSteps distance() const noexcept { return steps_of_(distance_); }
-
-    // A message of a poll phase came at the step of the poll.  At the step 0 it waited
-    // already, so it measures no arrival.
-    constexpr void note_poll(std::uint64_t step, WorkSteps known) noexcept {
-        if (step != 0) {
-            std::int64_t const arrival = scaled_(WorkSteps{step * kPollDistance.raw()}) - scaled_(known);
-            least_ = measured_ == 0 ? arrival : smaller_(least_, arrival);
-            mean_ = measured_ == 0 ? arrival : mean_ + (arrival - mean_) / (measured_ < 4 ? 2 : 8);
-            ++measured_;
-        }
-        if (--polls_left_ != 0) return;
-        // Each message waited, so the side looks at once, with the least limit.
-        if (measured_ == 0) {
-            least_ = 0;
-            mean_ = 0;
-        }
-        distance_ = kLeastDistance * 3 / 2;
-        start_ = mean_ - distance_ * kLooks / 2;
-    }
-
-    // The look at found the message.
-    constexpr void note_hit(std::size_t at) noexcept {
-        if (at == 0) start_ -= distance_ / 32;
-        if (at > 1) start_ += distance_ / 64;
-        distance_ = larger_(kLeastDistance, distance_ - distance_ / 128);
-        row_ = at == 0 ? row_ + 1 : 0;
-        if (row_ == kRowOfHits) [[unlikely]] {
-            row_ = 0;
-            eighths_ = 4;
-        }
-    }
-
-    // True when a glance comes before the looks at the next message, and its time (the glance).
-    // The known work stays whole, because it is no part of what the side learned.
-    [[nodiscard]] constexpr bool has_glance() const noexcept { return eighths_ != 0 && start_ >= 2 * kLeastDistance; }
-    [[nodiscard]] constexpr WorkSteps glance_after(WorkSteps known) const noexcept {
-        return steps_of_(smaller_(start_ / 8 * eighths_ + scaled_(known), scaled_(kLongestWait)));
-    }
-
-    // The glance found the message, or it did not.  A message that is there proves that the
-    // start is late, so the start falls to the glance.  The search then goes on.  The first
-    // glance that finds nothing ends a search that found nothing before.
-    constexpr void note_glance(bool is_there) noexcept {
-        if (is_there) {
-            start_ = start_ / 8 * eighths_;
-            eighths_ = 4;
-            is_falling_ = true;
-        } else if (is_falling_ && eighths_ < 7) {
-            eighths_ = eighths_ == 4 ? 6 : 7;
-        } else {
-            end_the_search_();
-        }
-    }
-
-    // No look found the message, and it came soon after them.
-    constexpr void note_miss() noexcept {
-        end_the_search_();
-        start_ += distance_ * 6 / 64;
-        distance_ += distance_ / 8;
-        if (distance_ <= smaller_(larger_(2 * kLeastDistance, least_ / 4), kMostDistance)) return;
-        phase_ = phase_ < kLongestPhase ? phase_ * 2 : kLongestPhase;
-        polls_left_ = phase_;
-        measured_ = 0;
-    }
-};
 
 // The words of an item in one word, which the core knows when it knows each of them.  It
 // starts a chain, so its value has no meaning.  Complexity: linear in the bytes of T.
@@ -341,9 +171,11 @@ public:
     static constexpr ::foundation::core::WorkSteps kMostKnownWork = detail::kLongestWait;
 
 private:
-    // The test of a look comes after the start of this many later looks, so the tests hold
-    // back no look.
-    static constexpr std::size_t kLooksBefore = 3;
+    // The looks ahead of the row that stands in the receive.  A row with fewer looks ahead is a
+    // call (the looks ahead of fixy/concurrent/ArrivalGuess.h).
+    static constexpr std::size_t kLooksAhead = 3;
+    // More than the steps of a row of looks, so the row of the receive is one straight code.
+    static constexpr std::size_t kMostSteps = 16;
     // The calls after a missed look at which the message still counts as one that the looks
     // nearly met.  A later message comes from a side that lost its core, or after a long work,
     // and it teaches nothing.
@@ -398,6 +230,15 @@ public:
         }
         Position& operator=(Position&&) = delete("a position belongs to one wire for its life");
         ~Position() = default;
+
+        // The messages of this side that came by polls, for the report of a bench or a test.
+        // The count depends on the time of the run, so only a test context reads it.  A side
+        // with no look places counts none.
+        template <::foundation::effects::IsCtx Ctx>
+            requires ::foundation::effects::CtxOwnsCapability<Ctx, ::foundation::effects::Effect::Test>
+        [[nodiscard]] std::uint64_t count_polled(Ctx const& /*ctx*/) const noexcept {
+            return guess_.polled_messages();
+        }
     };
 
     using AskerPosition = Position<AnswerLines, TurnAskerRole>;
@@ -483,10 +324,13 @@ private:
         TurnCount const turn = own.heard_.next();
         ::foundation::core::Option<typename Lines::value_type> item = ::foundation::core::none;
         if constexpr (Lines::has_looks) {
-            if (!own.guess_.is_polling()) [[likely]] {
-                item = look_(lines, own, turn, known);
-            } else {
+            own.guess_.learn();
+            if (own.guess_.is_polling()) [[unlikely]] {
                 item = poll_by_chain_(lines, own, turn, known);
+            } else if (own.guess_.looks_ahead() == kLooksAhead) {
+                item = look_<kMostSteps>(lines, own, turn, known, kLooksAhead);
+            } else {
+                item = look_far_(lines, own, turn, known);
             }
         } else {
             item = poll_by_chain_(lines, own, turn, known);
@@ -499,10 +343,12 @@ private:
         return item;
     }
 
-    // The looks at one message, each at its time (the looks at chosen times).
-    template <class Lines, class Side>
+    // The looks at one message, each at its time (the looks at chosen times).  The test of a
+    // look comes after the start of `ahead` later looks.
+    template <std::size_t Unroll, class Lines, class Side>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<typename Lines::value_type>
-    look_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
+    look_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known,
+          std::size_t ahead) noexcept {
         using LookIndex = typename Lines::LookIndex;
         constexpr std::size_t looks = Lines::look_count;
         if (own.guess_.has_glance()) [[unlikely]] {
@@ -515,23 +361,29 @@ private:
         // The chain at the time of each look.  The test of a look waits for the same end, so it
         // starts no look of its own.
         WorkChain ends[looks]{};
-#pragma GCC unroll 16
-        for (std::size_t step = 0; step < looks + kLooksBefore; ++step) {
+#pragma GCC unroll Unroll
+        for (std::size_t step = 0; step < looks + ahead; ++step) {
             if (step < looks) {
                 ends[step] = chain;
                 lines.ask(turn, chain.hold(LookIndex::mask(step)));
                 chain.wait(distance);
             }
-            if (step >= kLooksBefore) {
-                std::size_t const at = step - kLooksBefore;
+            if (step >= ahead) {
+                std::size_t const at = step - ahead;
                 auto item = lines.look(turn, ends[at].hold(LookIndex::mask(at)));
                 if (item.is_some()) {
-                    own.guess_.note_hit(at);
+                    own.guess_.keep_look(at);
                     return item;
                 }
             }
         }
         return ::foundation::core::none;
+    }
+    // The looks at a distance that lets fewer looks go ahead.
+    template <class Lines, class Side>
+    [[nodiscard, gnu::hot, gnu::noinline]] static ::foundation::core::Option<typename Lines::value_type>
+    look_far_(Lines const& lines, Side& own, TurnCount turn, ::foundation::core::WorkSteps known) noexcept {
+        return look_<1>(lines, own, turn, known, own.guess_.looks_ahead());
     }
 
     // One read of the poll place before the looks (the glance).  It is rare, so it is a call.
@@ -553,7 +405,7 @@ private:
         for (std::uint64_t step = 0; step < detail::kMostPolls; ++step) {
             auto item = lines.poll_after(turn, chain);
             if (item.is_some()) {
-                if constexpr (Lines::has_looks) own.guess_.note_poll(step, known);
+                if constexpr (Lines::has_looks) own.guess_.keep_poll(step, known);
                 return item;
             }
             chain.wait(detail::kPollDistance);
@@ -574,7 +426,7 @@ private:
         if constexpr (Lines::has_looks) {
             if (own.tries_ < kNearTries) {
                 if (own.guess_.is_polling()) {
-                    own.guess_.note_poll(detail::kMostPolls, known);
+                    own.guess_.keep_poll(detail::kMostPolls, known);
                 } else {
                     own.guess_.note_miss();
                 }
