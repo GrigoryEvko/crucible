@@ -145,14 +145,17 @@
 //   classes of jemalloc.  Each slot is a whole count of 16 bytes, and the last
 //   class of each doubling is a power of two.
 //
-//   The class of bytes takes one compare to choose between two formulas, and
-//   each formula has no branch:
-//     to 128 bytes:  (bytes + 15) >> 4
-//     above:         last = bytes - 1, top = the index of the highest bit of
-//                    last, class = (top - 5) * 4 + ((last >> (top - 2)) & 3) + 1
-//   A constant layout folds its class at compile time.  Each compare of the
-//   run-time path is one test, because -fharden-compares doubles a compound
-//   condition.
+//   The class of bytes comes from one formula with no branch and no table:
+//     last = bytes - 1, shift = the width in bits of (last | 64), less 3,
+//     class = 4 * shift + (last >> shift) - 15
+//   The or gives each size to 128 bytes the shift 4, because the classes to
+//   128 bytes lie 16 bytes apart.  Above 128 bytes, last >> shift is 4 to 7:
+//   the highest bit of last and the two bits after it, which name one of the
+//   four classes of the doubling.  The class rises with the bytes, and 2 MiB
+//   has the class 64.  So one compare of the class refuses each larger size.
+//   A branch on the size would cost a mispredict in a program that mixes the
+//   sizes on its two sides.  A constant layout folds its class at compile
+//   time.
 //
 //   Bytes that are a whole count of the alignment give the class of the
 //   layout alone.  A slot of the class of such bytes is a whole count of the
@@ -564,7 +567,7 @@ using SizeClassRow = ::foundation::core::Index<std::size_t{kSizeClassCount} + 1>
 //                    holds the niche key and gives no payload of the empty
 //                    value (the niche protocol of foundation/core/Choice.h)
 // The copy constructor and the assignment copy the byte of another class.
-// class_for builds its class through check.  A bit cast and a lifetime start
+// class_for builds its class through of_key.  A bit cast and a lifetime start
 // over bytes build no class: the seal refuses both.  So each class outside
 // the storage of an empty Option holds a number of 1 to 64, and value() and
 // the doors that read it rely on that proof.  A record keeps the byte and
@@ -728,16 +731,14 @@ namespace detail {
 
 namespace detail {
 
-// The number of the smallest class whose slot holds bytes bytes, which are
-// above zero and at most kLargestSlotBytes (the size classes).  Complexity:
-// O(1), one compare.
-[[nodiscard]] constexpr std::uint8_t class_of_bytes_(std::size_t bytes) noexcept {
-    if (bytes <= kSmallClassBytes) {
-        return ::foundation::core::wrapping_narrow<std::uint8_t>((bytes + kSlotStepBytes - 1) >> 4);
-    }
+// The key of the smallest class whose slot holds bytes bytes, which are above
+// zero: the number of the class less one (the size classes).  A size past
+// kLargestSlotBytes gives a number of kSizeClassCount or more, which is the
+// key of no class.  Complexity: O(1), no compare.
+[[nodiscard]] constexpr std::size_t class_key_of_bytes_(std::size_t bytes) noexcept {
     std::size_t const last = bytes - 1;
-    auto const top = static_cast<std::size_t>(63 - ::foundation::core::countl_zero(last));
-    return ::foundation::core::wrapping_narrow<std::uint8_t>((top - 5) * 4 + ((last >> (top - 2)) & 3) + 1);
+    auto const shift = static_cast<std::size_t>(::foundation::core::bit_width(last | (kSmallClassBytes / 2)) - 3);
+    return 4 * shift + (last >> shift) - 16;
 }
 
 }  // namespace detail
@@ -745,12 +746,13 @@ namespace detail {
 // The class of a layout whose bytes are a whole count of its alignment, from
 // the bytes alone (the size classes), or none past kLargestSlotBytes.  The
 // bytes are above zero.  An allocation and its release each call it with the
-// same bytes, so the two name one class.  The number of the formula lies in
-// 1 to 64, so the decode of check folds.  Complexity: O(1), two compares.
+// same bytes, so the two name one class.  The compare refuses each key of no
+// class, so the mask changes no key.  Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass>
 class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
-    if (bytes.raw() > kLargestSlotBytes) return ::foundation::core::none;
-    return SizeClass::check(detail::class_of_bytes_(bytes.raw()));
+    std::size_t const key = detail::class_key_of_bytes_(bytes.raw());
+    if (key >= kSizeClassCount) return ::foundation::core::none;
+    return ::foundation::core::Option<SizeClass>::some(SizeClass::of_key(SizeClassKey::mask(key)));
 }
 
 // The bytes of the layout, rounded up to a whole count of its alignment.  The
@@ -764,7 +766,7 @@ class_of_rounded_bytes(::foundation::core::ByteCount bytes) noexcept {
 // count of its alignment, or none for a layout past kLargestSlotBytes (the
 // size classes).  A slot that holds the bytes at the alignment holds the
 // rounded bytes, so it is the class of these.
-// Complexity: O(1), two compares.
+// Complexity: O(1), one compare.
 [[nodiscard]] constexpr ::foundation::core::Option<SizeClass> class_for(Layout layout) noexcept {
     return class_of_rounded_bytes(rounded_bytes_of(layout));
 }

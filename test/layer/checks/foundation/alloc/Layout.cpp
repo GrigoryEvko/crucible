@@ -315,6 +315,18 @@ namespace layout_check {
     return true;
 }
 
+// No size past 2 MiB has a class: for each doubling to the largest size of 64
+// bits, the first size, the middle and the last size of the doubling.
+// Complexity: O(43).
+[[nodiscard]] consteval bool larger_sizes_have_no_class() {
+    for (std::size_t from = kLargestSlotBytes; from != 0; from *= 2) {
+        if (class_of_rounded_bytes(core::ByteCount{from | 1}).is_some()) return false;
+        if (class_of_rounded_bytes(core::ByteCount{from | (from >> 1)}).is_some()) return false;
+        if (class_of_rounded_bytes(core::ByteCount{from | (from - 1)}).is_some()) return false;
+    }
+    return true;
+}
+
 }  // namespace layout_check
 
 static_assert(slot_bytes(SizeClass::constant<1>()).raw() == 16);
@@ -329,6 +341,7 @@ static_assert(layout_check::classes_hold_each_alignment());
 
 // A request past the largest class has no class.  One byte at the largest
 // alignment has the largest class, so each alignment of a layout has one.
+static_assert(layout_check::larger_sizes_have_no_class());
 static_assert(layout_check::class_value_for(kLargestSlotBytes + 1, 1) == 0);
 static_assert(layout_check::class_value_for(1, kMostBlockAlignment) == kSizeClassCount);
 static_assert(layout_check::class_value_for(1, 1) == 1);

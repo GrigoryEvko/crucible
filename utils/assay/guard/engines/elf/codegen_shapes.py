@@ -573,6 +573,12 @@ PROBES: tuple[Probe, ...] = (
         "byte zero, so the storage of a full Option tests no payload",
     ),
     Probe(
+        "size_class_of_bytes",
+        "the class of a run-time size is the raw arithmetic of one formula and one compare with the count of the "
+        "classes.  No branch separates the small sizes from the others, and the mask of the key and the storage of "
+        "the Option add no instruction",
+    ),
+    Probe(
         "ref_option_load",
         "load_acquire of a cell of an Option of a Ref is the acquire load of the pointer, because the null pointer is "
         "the empty word and the empty value of the niche, and the optimizer removes the test of the empty word",

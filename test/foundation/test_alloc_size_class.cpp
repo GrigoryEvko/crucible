@@ -7,6 +7,9 @@
 // the 64 slots in order.  The check file of the header holds the same facts
 // at each bound of a class, at compile time.
 //
+// For each size from 1 byte to 4 MiB, the class of the bytes alone is the class
+// of a formula with two arms, and each size past 2 MiB has no class.
+//
 // Bytes that are a whole count of the alignment have the class of the bytes
 // alone, so a release needs no alignment.
 //
@@ -72,6 +75,41 @@ void test_each_size_has_its_class(TestRunnerCtx const& test) {
     }
     CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
     CRUCIBLE_TEST_ASSERT(test, run_time_class(alloc::kLargestSlotBytes + 1, 16) == 0);
+}
+
+// The class of the bytes from a formula with two arms, or 0 past 2 MiB: steps of
+// 16 bytes to 128 bytes, and above them the index of the highest bit of the
+// last byte and the two bits after it.
+[[nodiscard]] std::uint8_t two_arm_class(std::size_t bytes) noexcept {
+    if (bytes > alloc::kLargestSlotBytes) return 0;
+    if (bytes <= 128) return ::foundation::core::wrapping_narrow<std::uint8_t>((bytes + 15) / 16);
+    std::size_t const last = bytes - 1;
+    std::size_t top = 7;
+    while ((last >> (top + 1)) != 0)
+        ++top;
+    return ::foundation::core::wrapping_narrow<std::uint8_t>((top - 5) * 4 + ((last >> (top - 2)) & 3) + 1);
+}
+
+// The class of class_of_rounded_bytes, or 0 for none.  The bytes come from the
+// loop of the caller, so the class comes from the run-time path.
+[[nodiscard, gnu::noinline]] std::uint8_t run_time_class_of_bytes(std::size_t bytes) noexcept {
+    for (alloc::SizeClass const size_class : alloc::class_of_rounded_bytes(ByteCount{bytes})) {
+        return size_class.number;
+    }
+    return 0;
+}
+
+// Each size to 4 MiB, half of them past the largest class.  Complexity:
+// O(2^22 * 22).
+void test_each_size_has_the_class_of_two_arms(TestRunnerCtx const& test) {
+    std::size_t mismatches = 0;
+    for (std::size_t bytes = 1; bytes <= 2 * alloc::kLargestSlotBytes; ++bytes) {
+        if (run_time_class_of_bytes(bytes) != two_arm_class(bytes)) ++mismatches;
+    }
+    CRUCIBLE_TEST_ASSERT(test, mismatches == 0);
+    CRUCIBLE_TEST_ASSERT(test, run_time_class_of_bytes(alloc::kLargestSlotBytes) == alloc::kSizeClassCount);
+    CRUCIBLE_TEST_ASSERT(test, run_time_class_of_bytes(alloc::kLargestSlotBytes + 1) == 0);
+    CRUCIBLE_TEST_ASSERT(test, run_time_class_of_bytes(~std::size_t{0}) == 0);
 }
 
 // The sizes around each bound of a class, at each alignment from 1 byte to
@@ -197,6 +235,7 @@ void test_each_byte_decodes_to_its_class(TestRunnerCtx const& test) {
 int main() {
     TestRunnerCtx const test{::foundation::effects::testing::test()};
     test_each_size_has_its_class(test);
+    test_each_size_has_the_class_of_two_arms(test);
     test_each_alignment_has_its_class(test);
     test_rounded_bytes_need_no_alignment(test);
     test_each_offset_has_its_slot(test);

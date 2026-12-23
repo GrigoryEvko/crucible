@@ -348,6 +348,12 @@ size_class_some(foundation::alloc::SizeClass size_class) noexcept {
     return fixy::Option<foundation::alloc::SizeClass>::some(size_class);
 }
 
+// The class of a run-time size: the arithmetic of one formula, and one compare
+// that gives zero for a size past the largest class.
+[[gnu::used]] fixy::Option<foundation::alloc::SizeClass> size_class_of_bytes(std::size_t bytes) noexcept {
+    return foundation::alloc::class_of_rounded_bytes(foundation::core::ByteCount{bytes});
+}
+
 // The cell of an Option of a Ref holds the pointer of the object, and the
 // null pointer is the empty Option.
 using ShapeRefOption = fixy::Option<fixy::Ref<Payload, RefProbeBrand>>;
@@ -2252,6 +2258,16 @@ struct RawCycle {
 // The raw form of an Option of a size class is the byte of the class, with
 // zero for no class.
 [[gnu::used]] std::uint8_t size_class_some_raw(std::uint8_t number) noexcept { return number; }
+
+// The raw form of the class of a run-time size: the key from the index of the
+// highest bit, and the key plus one or zero for no class.
+[[gnu::used]] std::uint8_t size_class_of_bytes_raw(std::size_t bytes) noexcept {
+    std::size_t const last = bytes - 1;
+    std::size_t const shift = static_cast<std::size_t>(61 - __builtin_clzll(last | 64));
+    std::size_t const key = 4 * shift + (last >> shift) - 16;
+    if (key >= 64) return 0;
+    return static_cast<std::uint8_t>(key + 1);
+}
 
 // The raw form of a cell of an Option of a Ref is a cell of a pointer, with
 // the null pointer for no object.
