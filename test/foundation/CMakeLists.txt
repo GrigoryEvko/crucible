@@ -7586,13 +7586,13 @@ foundation_neg_compile_test(neg_core_bit_set_from_bits_past_one_word
   "the expression .N <= 64 \\[with N = 65\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_heap_bit_set_id_of_other_domain
   "cannot convert .Id<OpTag,.....>. to .Id<SlotTag,.....>."
-  "initializing argument 1 of .constexpr void foundation::core::HeapBitSet<Tag>::set\\(foundation::core::BitId<Tag>\\) &")
+  "initializing argument 1 of .constexpr void foundation::core::HeapBitSet<Tag, Place>::set\\(foundation::core::BitId<Tag>\\) &")
 foundation_neg_compile_test(neg_core_heap_bit_set_copied
-  "use of deleted function .foundation::core::HeapBitSet<Tag>::HeapBitSet\\(const foundation::core::HeapBitSet<Tag>&\\)"
+  "use of deleted function .foundation::core::HeapBitSet<Tag, Place>::HeapBitSet\\(const foundation::core::HeapBitSet<Tag, Place>&\\)"
   "a copy of a HeapBitSet allocates, and no allocation capability shows at a copy")
 foundation_neg_compile_test(neg_core_heap_bit_set_mint_without_allocation_marker
   "no matching function for call to .mint_heap_bit_set<SlotTag>\\(foundation::effects::cap::IO,"
-  "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
+  "required for the satisfaction of .StoragePlace<Marker>. \\[with Marker = foundation::core::IO\\]")
 foundation_neg_compile_test(neg_core_heap_bit_set_mint_raw_count
   "no matching function for call to .mint_heap_bit_set<SlotTag>\\(foundation::core::Alloc, uint32_t\\)."
   "cannot convert .8. \\(type .uint32_t. \\{aka .unsigned int.\\}\\) to type .foundation::core::Quantity<foundation::core::unit::Element, unsigned int>.")
@@ -7780,7 +7780,7 @@ foundation_neg_compile_test(neg_core_bit_set_keys_gives_the_keys_out
   "no matching function for call to .foundation::core::BitSet<8>::with_keys\\("
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body, const foundation::core::BitKeys<")
 foundation_neg_compile_test(neg_core_heap_bit_set_keys_gives_the_keys_out
-  "no matching function for call to .foundation::core::HeapBitSet<\\{anonymous\\}::SlotTag>::with_keys\\("
+  "no matching function for call to .foundation::core::HeapBitSet<\\{anonymous\\}::SlotTag, foundation::core::Alloc>::with_keys\\("
   "required for the satisfaction of .HoldsNoBorrow<foundation::linear::lent_result_t<Body, const foundation::core::BitKeys<")
 foundation_neg_compile_test(neg_core_grow_text_view_gives_the_view_out
   "use of deleted function .void foundation::core::GrowText::with_view\\(Body&&\\) const &"
@@ -8598,7 +8598,7 @@ foundation_neg_compile_test(neg_core_bit_set_keys_keeps_a_view
   "use of deleted function .void foundation::core::BitSet<N, Key>::with_keys\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_heap_bit_set_keys_keeps_a_view
-  "use of deleted function .void foundation::core::HeapBitSet<Tag>::with_keys\\(Body&&\\) const &"
+  "use of deleted function .void foundation::core::HeapBitSet<Tag, Place>::with_keys\\(Body&&\\) const &"
   "a body of a frame door stores no borrow outside the frame")
 foundation_neg_compile_test(neg_core_seat_step_keeps_a_view
   "use of deleted function .void foundation::core::Seat<T>::step\\(Fn&&\\) &"

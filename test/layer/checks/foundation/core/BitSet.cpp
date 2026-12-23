@@ -65,7 +65,16 @@ static_assert(sizeof(HeapBitSet<SlotTag>) == 2 * sizeof(std::size_t));
 static_assert(std::is_nothrow_move_constructible_v<HeapBitSet<SlotTag>>
               && std::is_nothrow_move_assignable_v<HeapBitSet<SlotTag>>);
 static_assert(!std::is_copy_constructible_v<HeapBitSet<SlotTag>> && !std::is_copy_assignable_v<HeapBitSet<SlotTag>>);
-static_assert(OwnerState<owner::HeapBitSetState>);
+static_assert(OwnerState<owner::HeapBitSetState<Alloc>>);
+
+// The state shows the block that it took also for the words of the largest count of
+// ids, whose bits are one more than that count.
+template <std::size_t Words>
+inline constexpr bool shows_its_words =
+    keeps_block_<owner::HeapBitSetState<Alloc>>({.first = nullptr, .count = ElementCount{Words}});
+static_assert(word_count_of_(0xFFFFFFFFU) == std::size_t{1} << 26);
+static_assert(shows_its_words<1> && shows_its_words<(std::size_t{1} << 26) - 1>
+              && shows_its_words<std::size_t{1} << 26>);
 
 // The keys: Index<N> of the same N, a scoped enum whose word holds each
 // position below N, and an Id whose word holds each position below N.  An

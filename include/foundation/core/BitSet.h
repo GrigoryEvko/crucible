@@ -134,8 +134,8 @@
 #include <foundation/core/Array.h>
 #include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Convert.h>
 #include <foundation/core/DoorGates.h>
-#include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/Index.h>
 #include <foundation/core/Number.h>
@@ -144,6 +144,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
 #include <foundation/core/Side.h>
+#include <foundation/core/Storage.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -327,11 +328,13 @@ struct BitKeyKind<E> {
 namespace owner {
 
 // The fields of a HeapBitSet: the words, and the count of the ids.  The words
-// are null when the count is zero.  The release gives the words back with
-// the bytes of their allocation.
+// are null when the count is zero.
+template <StoragePlace Place>
 struct HeapBitSetState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
+    // The storage of a HeapBitSet: the take of its mint and the give of its end read
+    // these facts (the facts of foundation/core/Storage.h).
+    using facts = BoundedCount<std::uint64_t, alignof(std::uint64_t), Place>;
 
     std::uint64_t* words = nullptr;
     std::uint32_t count = 0;
@@ -341,10 +344,17 @@ struct HeapBitSetState {
         return HeapBitSetState{};
     }
 
-    static constexpr void release(HeapBitSetState const& state) noexcept {
-        if (state.words != nullptr) {
-            heap_release_(static_cast<void*>(state.words), slots_layout_<std::uint64_t>(word_count_of_(state.count)));
-        }
+    // The block of a HeapBitSet (the blocks of an owner of
+    // foundation/core/Storage.h).  Its count is the count of the words, which the
+    // count of the ids gives.  with_block gives the most ids that the words hold.  The
+    // words of the largest count of ids have one bit more than that count, so the
+    // conversion saturates, and block_of then gives the same words.
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(HeapBitSetState const& state) noexcept {
+        return HeldBlock<facts>{state.words, ElementCount{word_count_of_(state.count)}};
+    }
+    [[nodiscard]] static constexpr HeapBitSetState with_block(HeapBitSetState const& /*state*/,
+                                                              HeldBlock<facts> block) noexcept {
+        return HeapBitSetState{block.first, saturating_narrow<std::uint32_t>(block.count.raw() * bits_of_word_), 0};
     }
 };
 
@@ -382,7 +392,9 @@ template <std::size_t N, class Key = Index<N>>
     requires IndexCount<N> && BitSetKey<Key, N>
 class BitSet;
 
-template <class Tag>
+// Place is the type of the token of the words (the place of
+// foundation/core/Storage.h).
+template <class Tag, StoragePlace Place = Alloc>
     requires std::is_class_v<Tag>
 class HeapBitSet;
 
@@ -507,7 +519,7 @@ class [[nodiscard]] BitKeys final {
     template <std::size_t N, class Key>
         requires IndexCount<N> && BitSetKey<Key, N>
     friend class BitSet;
-    template <class Tag>
+    template <class Tag, StoragePlace Place>
         requires std::is_class_v<Tag>
     friend class HeapBitSet;
 
@@ -845,20 +857,21 @@ template <std::size_t N, class Key, class Word>
 }
 
 // The arguments of mint_heap_bit_set: a class that names the domain of the
-// ids, and the allocation capability.
+// ids, and the token of a place of storage (StoragePlace of
+// foundation/core/Storage.h).
 template <class Tag, class Marker>
-concept CanMintHeapBitSet = std::is_class_v<Tag> && AllocationCapability<Marker>;
+concept CanMintHeapBitSet = std::is_class_v<Tag> && StoragePlace<Marker>;
 
 template <class Tag, class Marker>
     requires CanMintHeapBitSet<Tag, Marker>
-[[nodiscard]] HeapBitSet<Tag> mint_heap_bit_set(Marker allocation,
-                                                Quantity<unit::Element, std::uint32_t> count) noexcept;
+[[nodiscard]] HeapBitSet<Tag, Marker> mint_heap_bit_set(Marker allocation,
+                                                        Quantity<unit::Element, std::uint32_t> count) noexcept;
 
-template <class Tag>
+template <class Tag, StoragePlace Place>
     requires std::is_class_v<Tag>
 class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapBitSet final
-    : public OwnerCore<detail::owner::HeapBitSetState, HeapBitSet<Tag>> {
-    using State = detail::owner::HeapBitSetState;
+    : public OwnerCore<detail::owner::HeapBitSetState<Place>, HeapBitSet<Tag, Place>> {
+    using State = detail::owner::HeapBitSetState<Place>;
     using Core = OwnerCore<State, HeapBitSet>;
     // The base names the set as its Owner, so it depends on the tag, and a
     // member of the base needs a name in the set.
@@ -870,8 +883,8 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] HeapBitSe
 
     template <class OtherTag, class Marker>
         requires CanMintHeapBitSet<OtherTag, Marker>
-    friend HeapBitSet<OtherTag> mint_heap_bit_set(Marker allocation,
-                                                  Quantity<unit::Element, std::uint32_t> count) noexcept;
+    friend HeapBitSet<OtherTag, Marker> mint_heap_bit_set(Marker allocation,
+                                                          Quantity<unit::Element, std::uint32_t> count) noexcept;
 
     // The count of the words.
     [[nodiscard]] constexpr std::size_t word_count_() const noexcept { return detail::word_count_of_(state_.count); }
@@ -1084,16 +1097,17 @@ public:
 // O(count / 64) writes.
 template <class Tag, class Marker>
     requires CanMintHeapBitSet<Tag, Marker>
-[[nodiscard]] HeapBitSet<Tag> mint_heap_bit_set(Marker /*allocation*/,
-                                                Quantity<unit::Element, std::uint32_t> count) noexcept {
+[[nodiscard]] HeapBitSet<Tag, Marker> mint_heap_bit_set(Marker allocation,
+                                                        Quantity<unit::Element, std::uint32_t> count) noexcept {
+    using State = detail::owner::HeapBitSetState<Marker>;
+    using Facts = typename State::facts;
     std::uint32_t const ids = count.raw();
     if (ids == 0) {
-        return HeapBitSet<Tag>{};
+        return HeapBitSet<Tag, Marker>{};
     }
-    ::foundation::alloc::Layout const layout = detail::slots_layout_<std::uint64_t>(detail::word_count_of_(ids));
-    void* const storage = detail::heap_allocate_(layout);
-    __builtin_memset(storage, 0, layout.bytes().raw());
-    return HeapBitSet<Tag>{detail::owner::HeapBitSetState{static_cast<std::uint64_t*>(storage), ids, 0}};
+    std::uint64_t* const words = detail::take_zeroed_storage_<Facts>(
+        allocation, Facts::count::check(detail::word_count_of_(ids)).expect("the words of the ids are a layout"));
+    return HeapBitSet<Tag, Marker>{State{words, ids, 0}};
 }
 
 }  // namespace foundation::core
