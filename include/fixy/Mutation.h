@@ -524,7 +524,8 @@ private:
     // AtomicMonotonic proved that the copy holds current.  The order check
     // compares two values in registers, so it reads the value of the copy no
     // second time after the store of the counter.
-    constexpr void advance_from_checked_(T current, T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+    CRUCIBLE_INLINE constexpr void
+    advance_from_checked_(T current, T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
         CRUCIBLE_PRE(lattice_type::leq(current, new_value));
         impl_ = graded_type{std::move(new_value)};
     }
@@ -546,13 +547,15 @@ public:
     [[nodiscard]] constexpr const T& current() const noexcept { return impl_.peek(); }
 
     // lattice_type::leq(current, new_value) is exactly
-    // !Cmp{}(new_value, current): the new value does not go backward.
-    constexpr void advance(T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+    // !Cmp{}(new_value, current): the new value does not go backward.  Each
+    // step of a counter is one compare and one store, so it is always inline,
+    // and the text of a failed precondition stands in the cold part.
+    CRUCIBLE_INLINE constexpr void advance(T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
         CRUCIBLE_PRE(lattice_type::leq(impl_.peek(), new_value));
         impl_ = graded_type{std::move(new_value)};
     }
 
-    constexpr bool try_advance(T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
+    CRUCIBLE_INLINE constexpr bool try_advance(T new_value) noexcept(std::is_nothrow_move_constructible_v<T>) {
         if (!lattice_type::leq(impl_.peek(), new_value)) return false;
         impl_ = graded_type{std::move(new_value)};
         return true;
@@ -564,7 +567,7 @@ public:
     // of T.  The step goes from the value that the precondition read, so the
     // order check of the step compares two registers, and the optimizer
     // folds it into the precondition.
-    constexpr void bump() noexcept
+    CRUCIBLE_INLINE constexpr void bump() noexcept
         requires ::foundation::core::Integer<T> && (AscendingOrder<T, Cmp> || DescendingOrder<T, Cmp>)
     {
         T const prior = impl_.peek();
@@ -743,7 +746,7 @@ public:
     [[nodiscard]] static constexpr WideStep one() noexcept { return WideStep{1}; }
 
     // The step of value items, from 1 to MaxStep.
-    [[nodiscard]] static constexpr WideStep check_within_bound(std::uint64_t value) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE static constexpr WideStep check_within_bound(std::uint64_t value) noexcept {
         CRUCIBLE_FATAL_INVARIANT(value >= 1 && value <= MaxStep);
         return WideStep{value};
     }
@@ -1320,7 +1323,8 @@ public:
     // The store is a plain release, and the call
     // loads nothing from the counter, so a reader that polls the line of the
     // counter costs the writer no transfer of that line.
-    void advance_sole_writer_by_proof(sole_writer_proof_ const& proof, Monotonic<T, Cmp>& own, T new_value) noexcept
+    CRUCIBLE_INLINE void advance_sole_writer_by_proof(sole_writer_proof_ const& proof, Monotonic<T, Cmp>& own,
+                                                      T new_value) noexcept
         requires SoleWriterCounter<Writer>
     {
         T const current = own.get();
@@ -1345,8 +1349,8 @@ public:
     // The order of the counter goes up (Cmp puts 0 before 1), as the order of
     // a wide copy does.
     template <std::uint64_t MaxStep>
-    void advance_sole_writer_by_wide_step(sole_writer_proof_ const& proof, WideMonotonic<MaxStep>& own,
-                                          WideStep<MaxStep> step) noexcept
+    CRUCIBLE_INLINE void advance_sole_writer_by_wide_step(sole_writer_proof_ const& proof, WideMonotonic<MaxStep>& own,
+                                                          WideStep<MaxStep> step) noexcept
         requires SoleWriterCounter<Writer> && std::same_as<T, std::uint64_t> && (Cmp{}(T{0}, T{1}))
     {
         own.advance(step);
@@ -1361,7 +1365,8 @@ public:
     // check compares current and new_value in registers, in each build and
     // under each contract semantic.  The store is a plain release, and the call
     // loads nothing from the counter.
-    void advance_sole_writer_by_proof_from(sole_writer_proof_ const& proof, T current, T new_value) noexcept
+    CRUCIBLE_INLINE void advance_sole_writer_by_proof_from(sole_writer_proof_ const& proof, T current,
+                                                           T new_value) noexcept
         requires SoleWriterCounter<Writer>
     {
         CRUCIBLE_FATAL_INVARIANT(Cmp{}(current, new_value));
