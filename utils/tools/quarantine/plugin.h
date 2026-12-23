@@ -2536,6 +2536,10 @@ bool is_unbind_door(tree function);
 // True for a member of a container of the base that ends each element of its
 // object, such as clear() of a FixedList (the kind stale-borrow of live.cpp).
 bool is_empties_holder_door(tree function);
+// True for a member of a container of the base that ends an element of its object or
+// moves one to a different place, such as take_last() of a FixedList (the kind
+// stale-borrow of live.cpp).
+bool is_displacing_door(tree function);
 // True for a state test of the base, a member with the annotation tests_full or
 // tests_empty, as is_bound() of ChannelBinding (the kind moved-use of live.cpp).
 bool is_state_test(tree function);

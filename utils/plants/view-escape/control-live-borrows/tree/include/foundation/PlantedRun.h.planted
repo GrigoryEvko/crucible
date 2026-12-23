@@ -1,0 +1,29 @@
+// A list class of the base that lends a View of its elements, as the FixedList of the
+// repository does.  Items is the list that holds the elements.  take_last() ends an
+// element and carries the annotation displaces_elements, and append() moves no element
+// and carries none.  The headers of the repository are outside the root of the plant, and
+// the rule view-escape trusts the annotation only in a base file, so the plant holds a
+// list class of its own.
+#pragma once
+
+#include <foundation/Linear.h>
+
+namespace foundation::core {
+
+template <class T, class Items>
+class PlantedRun final {
+public:
+    [[nodiscard]] constexpr auto view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the run");
+
+    constexpr void append(T value) noexcept { static_cast<void>(items_.append(value)); }
+
+    [[= ::foundation::linear::displaces_elements{}]] constexpr void take_last() noexcept {
+        static_cast<void>(items_.take_last());
+    }
+
+private:
+    Items items_{};
+};
+
+}  // namespace foundation::core

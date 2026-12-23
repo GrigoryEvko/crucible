@@ -797,7 +797,8 @@ public:
     // index is size(), and moves each element from index one place up.  A list
     // of N elements gives Full<T>.  An index past size() ends the process.
     // Complexity: O(size() - index) moves.
-    [[nodiscard]] constexpr Result<Unit, Full<T>> insert(Index<N> index, T value) & noexcept {
+    [[= ::foundation::linear::displaces_elements{}]] [[nodiscard]] constexpr Result<Unit, Full<T>>
+        insert(Index<N> index, T value) & noexcept {
         if (count_ == N) [[unlikely]] {
             return err(refused_(static_cast<T&&>(value)));
         }
@@ -857,7 +858,8 @@ public:
     // Moves the element at index out and moves each later element one place
     // down, or gives no value at or past size().  Complexity:
     // O(size() - index) moves.
-    [[nodiscard]] constexpr Option<T> remove(Index<N> index) & noexcept {
+    [[= ::foundation::linear::displaces_elements{}]] [[nodiscard]] constexpr Option<T>
+        remove(Index<N> index) & noexcept {
         if (index.raw() >= count_) {
             return Option<T>{none};
         }
@@ -870,7 +872,7 @@ public:
 
     // Moves the last element out, or gives no value for an empty list.  One
     // compare.
-    [[nodiscard]] constexpr Option<T> take_last() & noexcept {
+    [[= ::foundation::linear::displaces_elements{}]] [[nodiscard]] constexpr Option<T> take_last() & noexcept {
         if (count_ == 0) {
             return Option<T>{none};
         }
@@ -971,8 +973,10 @@ public:
     // Ends each element.  Only an element that a holder can drop has clear():
     // the end of a linear element would lose what it proves.  The annotation
     // empties_holder says that no element stays, so a holder of a borrow keeps
-    // no loan past it.  Complexity: O(size()).
-    [[= ::foundation::linear::empties_holder{}]] constexpr void clear() & noexcept
+    // no loan past it, and displaces_elements says that a View of the elements
+    // ends.  Complexity: O(size()).
+    [[= ::foundation::linear::empties_holder{}]][[= ::foundation::linear::displaces_elements{}]] constexpr void
+        clear() & noexcept
         requires DroppablePayload<T>
     {
         end_each_();

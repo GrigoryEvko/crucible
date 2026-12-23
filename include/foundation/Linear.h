@@ -174,6 +174,18 @@ struct unbinds_holder final {};
 // file.
 struct empties_holder final {};
 
+// The annotation of a member of a container that keeps its elements in its own
+// bytes, when the member ends an element or moves one to a different place, such as
+// take_last(), remove() and insert() of a FixedList.  A View of the elements that is
+// older than the call then has a wrong count or reads a different element.  No
+// storage ends there, so no tool of the run time sees it.  The kind stale-borrow of
+// the rule view-escape reads a call of such a member as the end of each View and each
+// Ref of an element.  A Ref of the whole container reads its new state and stays
+// valid.  A member that only adds an element after the last one, such as append(),
+// moves nothing and does not carry the annotation.  The rule trusts the annotation
+// only in a base file.
+struct displaces_elements final {};
+
 // The annotation of the hook get<I> of a structured binding.  A direct call
 // on an rvalue moves one part out and drops the other parts.
 struct binding_hook final {};

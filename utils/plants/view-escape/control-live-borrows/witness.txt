@@ -411,6 +411,15 @@ compile cursors src/cursors.cpp
 flag cursors -freflection
 exit cursors pass
 
+# In the unit displaced no View is older than a door that ends an element of its list.
+# append() moves no element, a Ref of the whole list reads its new state, and a door of a
+# second list, or of a list of a different element type in the object, ends no View of the
+# first one.  A cursor changes its list in each call, and the loop reads only the newest
+# View.  The rule does not trust the annotation in a class outside the base.
+compile displaced src/displaced.cpp must-consume=on
+flag displaced -freflection
+exit displaced pass
+
 # In the unit siblings no store is the kind sibling-borrow: a borrow of a const
 # member, a Ref of a member whose class has no assignment, a View of a member whose
 # class has no move and so no assignment, a View of an inline array of numbers or of

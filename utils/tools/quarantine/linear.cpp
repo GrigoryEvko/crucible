@@ -856,6 +856,7 @@ struct LinearNames {
     // The annotation of a member of a container that ends each element of its
     // object (the kind stale-borrow of live.cpp).
     tree empties_holder = NULL_TREE;
+    tree displaces_elements = NULL_TREE;
 };
 
 LinearNames linear_names;
@@ -8471,43 +8472,32 @@ void on_linear_collection(void*, void*) {
     element_folds.clear();
 }
 
+// True when FUNCTION carries the annotation ANNOTATION of foundation/Linear.h and a
+// base file declares it.  A function outside the base can carry the annotation, but
+// no kind trusts it there, as moves_own_storage().
+bool is_annotated_base_door(tree function, tree annotation) {
+    return function != NULL_TREE && annotation != NULL_TREE && carries_linear_annotation(function, annotation)
+        && place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
+}
+
 }  // namespace
 
 bool is_linear_class(tree type) { return is_linear_type(type); }
 
 bool states_linear(tree type) { return linearity_of(type) == Linearity::direct && !is_linear_sum(type); }
 
-// True when FUNCTION carries the annotation two_names_door and a base file
-// declares it.  A function outside the base can carry the annotation, but the
-// kind two-names does not trust it there, as moves_own_storage().
-bool is_two_names_door(tree function) {
-    if (function == NULL_TREE || linear_names.two_names_door == NULL_TREE
-        || !carries_linear_annotation(function, linear_names.two_names_door)) {
-        return false;
-    }
-    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
-}
+// A door whose body gives its object and a borrow of it to one call.
+bool is_two_names_door(tree function) { return is_annotated_base_door(function, linear_names.two_names_door); }
 
-// True when FUNCTION carries the annotation unbinds_holder and a base file
-// declares it, as is_two_names_door().
-bool is_unbind_door(tree function) {
-    if (function == NULL_TREE || linear_names.unbinds_holder == NULL_TREE
-        || !carries_linear_annotation(function, linear_names.unbinds_holder)) {
-        return false;
-    }
-    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
-}
+// A member of a binding class that empties the binding.
+bool is_unbind_door(tree function) { return is_annotated_base_door(function, linear_names.unbinds_holder); }
 
-// True when FUNCTION carries the annotation empties_holder and a base file
-// declares it, as is_two_names_door(): a member that ends each element of its
-// object, as clear() of a FixedList.
-bool is_empties_holder_door(tree function) {
-    if (function == NULL_TREE || linear_names.empties_holder == NULL_TREE
-        || !carries_linear_annotation(function, linear_names.empties_holder)) {
-        return false;
-    }
-    return place_of(DECL_SOURCE_LOCATION(function), Scope::quarantine).file_class == FileClass::base;
-}
+// A member that ends each element of its object, as clear() of a FixedList.
+bool is_empties_holder_door(tree function) { return is_annotated_base_door(function, linear_names.empties_holder); }
+
+// A member that ends an element of its object or moves one to a different place, as
+// take_last() of a FixedList.
+bool is_displacing_door(tree function) { return is_annotated_base_door(function, linear_names.displaces_elements); }
 
 // True when FUNCTION carries the annotation tests_full or tests_empty and a base
 // file declares it: a const member that only reads the state of its object, as
@@ -8777,6 +8767,7 @@ void register_linear(const char* plugin_name, bool checks_must_consume, bool che
     linear_names.two_names_door = get_identifier("two_names_door");
     linear_names.unbinds_holder = get_identifier("unbinds_holder");
     linear_names.empties_holder = get_identifier("empties_holder");
+    linear_names.displaces_elements = get_identifier("displaces_elements");
     if (checks_must_consume) {
         register_callback(plugin_name, PLUGIN_FOLDED_INITIALIZER, on_folded_initializer, nullptr);
         register_callback(plugin_name, PLUGIN_EMPTY_CLASS_ASSIGNMENT, on_empty_class_assignment, nullptr);

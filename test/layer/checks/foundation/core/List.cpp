@@ -3,10 +3,13 @@
 #include <foundation/core/List.h>
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
+#include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <meta>
 #include <type_traits>
 #include <utility>
 
@@ -152,6 +155,20 @@ static_assert(append_take_get() == 1 + 2 + 3 + 2 + (1 + 2));
     return owners.size() == 0 && owners.take_last().is_none() && views.size() == 0 && views.take_last().is_none();
 }
 static_assert(clear_ends_each_element());
+
+// True when the first member of a FixedList with the name carries the annotation
+// displaces_elements, which the kind stale-borrow of the rule view-escape trusts.
+template <class Name>
+[[nodiscard]] consteval bool displaces_an_element(Name const& name) {
+    std::meta::info const door =
+        reflect::member_named_in(^^FixedList<int, 2>, std::meta::access_context::current(), name);
+    return reflect::carries_annotation(door, ^^::foundation::linear::displaces_elements);
+}
+
+// The doors that end an element or move one say so.  append() and set() move none.
+static_assert(displaces_an_element("insert") && displaces_an_element("remove"));
+static_assert(displaces_an_element("take_last") && displaces_an_element("clear"));
+static_assert(!displaces_an_element("append") && !displaces_an_element("set"));
 
 // The value doors in a constant evaluation, for an element with a
 // user-provided end.  Each digit of the result is one element.

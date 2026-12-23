@@ -1262,6 +1262,25 @@ error closure_stores src/closure_stores.cpp:96 | this use reads a borrow of item
 error closure_stores src/closure_stores.cpp:104 | this use reads a borrow of items in kept after an assignment of items
 error closure_stores src/closure_stores.cpp:116 | this use reads a borrow of items in keeper after an assignment of items
 
+# In the unit displaced a door of a list of numbers ends its last element, and an older
+# View of the list still counts it: after the door itself (30), after a member function
+# of a class with the list (36), after a helper (42) and after a closure (49).  No number
+# has an end, so the annotation displaces_elements of the door alone ends the View.  The
+# list class is the planted header include/foundation/PlantedRun.h, as in the unit
+# empties.
+compile displaced src/displaced.cpp must-consume=on
+flag displaced -freflection
+exit displaced fail
+finding displaced view-escape stale-borrow src/displaced.cpp:30:12 | borrow of run in view after a call of foundation::core::PlantedRun::take_last with run
+finding displaced view-escape stale-borrow src/displaced.cpp:36:12 | borrow of table in view after a call of planted::Table::drop with table
+finding displaced view-escape stale-borrow src/displaced.cpp:42:12 | borrow of run in view after a call of planted::drop_one with run
+finding displaced view-escape stale-borrow src/displaced.cpp:49:12 | borrow of run in view after a call of a closure that captures run
+error displaced src/displaced.cpp:30 | this use reads a borrow of run in view after a call of foundation::core::PlantedRun::take_last with run
+error displaced src/displaced.cpp:36 | this use reads a borrow of table in view after a call of planted::Table::drop with table
+error displaced src/displaced.cpp:42 | this use reads a borrow of run in view after a call of planted::drop_one with run
+error displaced src/displaced.cpp:49 | this use reads a borrow of run in view after a call of a closure that captures run
+text displaced | this call can end or move an element of the borrowed object, so the use reads an old count or a different element
+
 # In the unit siblings a store keeps a borrow of one member of an object in a
 # different member of it, and the first one can end or stay behind, so the store is
 # the kind sibling-borrow.  An assignment can replace the array: an assignment of a

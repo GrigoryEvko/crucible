@@ -100,8 +100,24 @@
 //       a call that consumes an owner and takes a closure with a loan of it
 //       a door of an owner of a resource by its number that takes the owner by
 //           an rvalue reference (the numbers)
+//       a door of a container that ends an element or moves one, for a borrow of
+//           elements (the displaced elements)
 //     A write through a borrow does not end that borrow.  A call through a
 //     reference does not end the object itself, and a target is no such object.
+//
+// Displaced elements
+//     A FixedList and a FixedText keep their elements in their own bytes.  A door such
+//     as take_last(), remove(), insert() or clear() ends an element or moves one, and it
+//     gives no storage back.  So a View that is older than the call has a wrong count or
+//     reads a different element, also when an element is a number and has no end.  The
+//     door says so with the annotation displaces_elements of foundation/Linear.h, and no
+//     name of a door stands here.  The call ends each borrow of an element of the
+//     container.  A body that calls such a door on an object of its caller gives its
+//     effect the types of the elements.  So a member function that clears a list of its
+//     object ends a View of that list, and a View of the same element type in a different
+//     list of the object (fail closed).  A Ref of the whole container reads its new
+//     state, and set() of one element displaces none.  The units displaced of the plant
+//     plant-stale-borrows and of the control control-live-borrows pin these forms.
 //
 // Numbers
 //     A class that states owns_by_number{} of foundation/Transfer.h, such as a
@@ -947,6 +963,7 @@ struct Ends {
     TypeSet ended;
     TypeSet moved;
     TypeSet lent;
+    TypeSet displaced;  // the element types of the containers whose elements the body ends or moves
     bool is_lent = false;
     bool is_captured = false;  // a closure of the body captures the parameter (the ends beside a borrow)
     bool has_built_exit = false;  // an exit of the body follows a store of the whole object (the moves)
@@ -968,6 +985,7 @@ struct Ends {
         add_types(ended, other.ended);
         add_types(moved, other.moved);
         add_types(lent, other.lent);
+        add_types(displaced, other.displaced);
         is_lent = is_lent || other.is_lent;
         is_captured = is_captured || other.is_captured;
         has_built_exit = has_built_exit || other.has_built_exit;
@@ -986,8 +1004,8 @@ struct Ends {
     }
 
     bool operator==(const Ends& other) const {
-        return ended == other.ended && moved == other.moved && lent == other.lent && is_lent == other.is_lent
-            && is_captured == other.is_captured && has_built_exit == other.has_built_exit
+        return ended == other.ended && moved == other.moved && lent == other.lent && displaced == other.displaced
+            && is_lent == other.is_lent && is_captured == other.is_captured && has_built_exit == other.has_built_exit
             && has_unbuilt_exit == other.has_unbuilt_exit && is_same_set(takings, other.takings)
             && moving == other.moving && moving_parts == other.moving_parts && built_parts == other.built_parts
             && unbuilt_parts == other.unbuilt_parts;
@@ -1078,6 +1096,7 @@ enum class EndKind : std::uint8_t {
     move,
     call,
     number,  // a door that takes an owner of a resource by its number ends the number
+    displace,  // a door of a container ends an element or moves one (the displaced elements)
 };
 
 // One end of a loan that a use reads, with no tree.
@@ -1088,6 +1107,7 @@ struct JudgedEnd {
     Taking taking;
     TypeSet types;  // the owners of the route and the targets that the call must end
     bool is_body_only = false;  // only a body that the call reaches ends the borrow (a borrow by reference)
+    TypeSet elements;  // the types of a borrow of elements, which a body that displaces them ends
 };
 
 // The DECL_UID of each field from an object to a part of it.
@@ -1291,6 +1311,10 @@ std::unordered_map<unsigned, TypeSet> taken_owners;
 // The end of the borrow of each finding, by the place of its use.
 std::unordered_map<location_t, location_t> end_locations;
 
+// The place of each use whose borrow ends with a displaced element, so the note of the
+// error names no dead storage (the displaced elements).
+std::unordered_set<location_t> displaced_uses;
+
 // The call that keeps the borrow of each finding in the object that the use reads, by
 // the place of the use.
 std::unordered_map<location_t, location_t> store_locations;
@@ -1404,6 +1428,7 @@ struct End {
     AliasPair alias;  // the end holds only when these two parameters name one object
     Taking taking;
     TypeSet types;
+    TypeSet elements;  // the types of a borrow of elements in the own bytes of the object
 };
 
 // An owner of the caller that a local of this body holds (the effects).
@@ -1797,6 +1822,31 @@ tree object_of(tree node) {
         break;
     }
     return node;
+}
+
+// The types that a borrow of an element of the container TYPE can name, for a class
+// with a door that displaces its elements (is_displacing_door): each type argument with
+// the classes and the arrays in its own bytes.  A borrow of a type of one byte has the
+// type ~0U (borrow_targets), so an element of one byte gives ~0U.  A text has no type
+// argument, and its elements are characters.  Complexity: linear in the types.
+TypeSet element_types(tree type) {
+    TypeSet found;
+    tree const container = element_class(type);
+    if (container == NULL_TREE || !CLASS_TYPE_P(container)) {
+        return found;
+    }
+    visit_type_arguments(container, [&](tree argument) {
+        add_types(found, TypeSet{static_cast<unsigned>(TYPE_UID(TYPE_MAIN_VARIANT(argument)))});
+        if (is_one_byte_type(argument)) {
+            add_types(found, TypeSet{~0U});
+        } else if (CLASS_TYPE_P(argument)) {
+            add_types(found, inline_types(argument));
+        }
+    });
+    if (found.empty()) {
+        found.push_back(~0U);
+    }
+    return found;
 }
 
 // The value of an argument by value: the front end gives a class by value as the
@@ -3712,7 +3762,7 @@ private:
             if (known.kind == end.kind && known.location == end.location && known.place == end.place
                 && known.callee == end.callee && known.is_own_bytes == end.is_own_bytes
                 && known.is_body_only == end.is_body_only && known.alias == end.alias && known.types == end.types
-                && !(known.taking < end.taking) && !(end.taking < known.taking)) {
+                && known.elements == end.elements && !(known.taking < end.taking) && !(end.taking < known.taking)) {
                 return static_cast<int>(index);
             }
         }
@@ -3901,9 +3951,45 @@ private:
                         end.types.erase(std::remove(end.types.begin(), end.types.end(), id), end.types.end());
                     }
                 }
-                return !end.types.empty();
+                end.elements = borrows_elements(place, loan) ? loan.types : TypeSet{};
+                return !end.types.empty() || !end.elements.empty();
+            case EndKind::displace:
+                // A View of the bytes of the container meets each element.  A View of a
+                // text beside the container in one object meets only a text.
+                return borrows_elements(place, loan)
+                    && (places_.holds(place, loan.place) ? can_name_one_object(loan.types, end.elements)
+                                                         : have_common_type(loan.types, end.elements));
         }
         return false;
+    }
+
+    // ── The displaced elements ──
+
+    // True when LOAN is a borrow of elements that the object at PLACE can hold in its own
+    // bytes: a View or a Ref that a door gave, of a part of that object or of an object
+    // that holds it.  A Ref of the whole object reads its new state, so it is no such
+    // borrow (ends_own_borrow).
+    bool borrows_elements(int place, const Loan& loan) const {
+        int const holder = places_.holds(place, loan.place) ? place : loan.place;
+        return loan.place != kNoPlace && !loan.types.empty() && places_.holds(holder, place)
+            && ends_own_borrow(holder, loan, MoveKind::consume);
+    }
+
+    // The member CALLEE ends an element of the container OBJECT or moves one to a
+    // different place (is_displacing_door).  So each borrow of an element of it ends.  A
+    // container of the caller gives the effect of this body the types of the elements.
+    void note_displaced(tree callee, const Argument& object) {
+        TypeSet const elements = element_types(object.held);
+        for (int place : object.places) {
+            End end = make_end(EndKind::displace, place);
+            end.callee = callee;
+            end.elements = elements;
+            end_loans(place, end, object.held, object.through);
+            visit_effects(place, [&](Effect& effect) {
+                add_types(effect.all.displaced, elements);
+                add_types(effect.inner.displaced, elements);
+            });
+        }
     }
 
     bool has_dereference_below(int place, int from) const {
@@ -4110,6 +4196,7 @@ private:
                                                        : "a call of " + qualified_name(end.callee))
                      + " with " + places_.text(end.place) + ", which ends the number of the resource that it owns";
             case EndKind::call:
+            case EndKind::displace:
                 break;
         }
         if (end.is_closure) {
@@ -4117,6 +4204,11 @@ private:
         }
         return "a call of " + (end.callee != NULL_TREE ? qualified_name(end.callee) : std::string("a function pointer"))
              + " with " + places_.text(end.place);
+    }
+
+    // The record of END for the end of the unit, with its text and no tree.
+    JudgedEnd judged_end(const End& end) const {
+        return JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only, end.elements};
     }
 
     // Records a use of NAME, whose loan LOAN has an end (the records).
@@ -4135,7 +4227,7 @@ private:
         use.stored_at = loans_[loan].stored_at;
         for (int index : ends) {
             const End& end = ends_[index];
-            JudgedEnd judged{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only};
+            JudgedEnd judged = judged_end(end);
             if (end.alias.function == 0) {
                 use.ends.push_back(std::move(judged));
                 continue;
@@ -5784,6 +5876,9 @@ private:
         if (!arguments.empty() && is_empties_holder_door(callee)) {
             drop_held_loans(arguments[0]);
         }
+        if (!arguments.empty() && is_displacing_door(callee)) {
+            note_displaced(callee, arguments[0]);
+        }
         // An argument that keeps a moved object gets its loans after the call takes
         // the argument itself, so a change of its old value ends none of them.
         for (const KeptObject& kept : std::exchange(kept_objects_, {})) {
@@ -6040,8 +6135,7 @@ private:
                 use.location = location_;
                 use.borrow = "borrow of " + places_.text(place) + " in a closure of "
                            + (callee != NULL_TREE ? qualified_name(callee) : std::string("a call"));
-                use.ends.push_back(
-                    JudgedEnd{end.kind, end.location, end_text(end), end.taking, end.types, end.is_body_only});
+                use.ends.push_back(judged_end(end));
                 use.is_holder = true;
                 use.store = loan.store;
                 use.lender = taking_of_parameter(callee, other_index, other.held);
@@ -7230,7 +7324,33 @@ private:
 
 // ── The bodies ──────────────────────────────────────────────────────────
 
-// True when the body of FUNCTION can end an owner of its caller.
+// True when an object of TYPE is or holds by value, at some depth, a container of the
+// base with a door that displaces its elements (the displaced elements).  Complexity:
+// linear in the members of the classes, one time for each class.
+bool holds_displaceable_elements(tree type, int depth = 0) {
+    static std::unordered_map<unsigned, bool> known;
+    tree const object = element_class(type);
+    if (object == NULL_TREE || !CLASS_TYPE_P(object) || !COMPLETE_TYPE_P(object) || depth >= kTypeDepth) {
+        return false;
+    }
+    unsigned const id = TYPE_UID(TYPE_MAIN_VARIANT(object));
+    auto const [found, is_new] = known.emplace(id, false);
+    if (!is_new) {
+        return found->second;
+    }
+    bool is_found = false;
+    for (tree member = TYPE_FIELDS(object); member != NULL_TREE && !is_found; member = DECL_CHAIN(member)) {
+        tree const declared = STRIP_TEMPLATE(member);
+        is_found = TREE_CODE(member) == FIELD_DECL
+                     ? holds_displaceable_elements(TREE_TYPE(member), depth + 1)
+                     : TREE_CODE(declared) == FUNCTION_DECL && is_displacing_door(declared);
+    }
+    known[id] = is_found;
+    return is_found;
+}
+
+// True when the body of FUNCTION can end an owner of its caller, or can displace the
+// elements of a container of its caller.
 bool has_effect(tree function) {
     for (tree parameter = DECL_ARGUMENTS(function); parameter != NULL_TREE; parameter = DECL_CHAIN(parameter)) {
         tree type = TREE_TYPE(parameter);
@@ -7241,7 +7361,7 @@ bool has_effect(tree function) {
         }
         if (is_closure_type(held) || !COMPLETE_TYPE_P(held) || holds_borrow(held)
             || (!is_const && !owner_classes(held).empty())
-            || (!is_const && is_indirect_type(type) && has_complex_move(type))) {
+            || (!is_const && is_indirect_type(type) && (has_complex_move(type) || holds_displaceable_elements(held)))) {
             return true;
         }
     }
@@ -7571,6 +7691,7 @@ struct TakingEnds {
     TypeSet moved;
     TypeSet unseen;
     TypeSet lent;  // the types that a body lends to a closure
+    TypeSet displaced;  // the element types of the containers whose elements a body ends or moves
     bool is_lent = false;
     bool is_captured = false;  // a closure of a body captures the parameter
     std::set<unsigned> unseen_callees;  // the functions with no body in the unit that a taking reaches
@@ -7598,6 +7719,7 @@ void collect_ends(const Taking& taking, TakingEnds& ends, std::set<std::pair<std
     add_types(ends.ended, of_call.ended);
     add_types(ends.moved, of_call.moved);
     add_types(ends.lent, of_call.lent);
+    add_types(ends.displaced, of_call.displaced);
     ends.is_lent = ends.is_lent || of_call.is_lent;
     ends.is_captured = ends.is_captured || of_call.is_captured;
     for (const Taking& next : of_call.takings) {
@@ -7619,9 +7741,17 @@ const TakingEnds& ends_of(const Taking& taking) {
     return found->second;
 }
 
+// True when END is a door of a container that displaces an element, or a call whose body
+// reaches such a door for the elements of the borrow (the displaced elements).
+bool is_displacement(const JudgedEnd& end) {
+    return end.kind == EndKind::displace
+        || (end.kind == EndKind::call && !end.elements.empty()
+            && have_common_type(end.elements, ends_of(end.taking).displaced));
+}
+
 // The text of END when it ends the borrow, or an empty text.
 std::string judged_text(const JudgedEnd& end) {
-    if (end.kind != EndKind::call) {
+    if (end.kind != EndKind::call || is_displacement(end)) {
         return end.text;
     }
     switch (call_end(end.taking, end.types)) {
@@ -8399,6 +8529,9 @@ void finish_live_borrows() {
                 if (!text.empty()) {
                     add_finding(Kind::stale_borrow, nullptr, place, use.borrow + " after " + text);
                     end_locations.emplace(place.spelling, end.location);
+                    if (is_displacement(end)) {
+                        displaced_uses.insert(place.spelling);
+                    }
                     if (use.stored_at != UNKNOWN_LOCATION) {
                         store_locations.emplace(place.spelling, use.stored_at);
                     }
@@ -8463,7 +8596,10 @@ void report_stale_borrow(const Finding& finding) {
     }
     auto end = end_locations.find(finding.spelling);
     if (end != end_locations.end()) {
-        inform(end->second, "the borrowed object can end here, so the use reads dead storage");
+        inform(end->second, displaced_uses.count(finding.spelling) != 0
+                                ? "this call can end or move an element of the borrowed object, so the use reads an "
+                                  "old count or a different element"
+                                : "the borrowed object can end here, so the use reads dead storage");
     }
     inform(finding.spelling, "take the borrow again after the change, or change the owner after the last use of the "
                              "borrow");

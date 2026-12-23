@@ -11625,6 +11625,15 @@ fixy_neg_compile_test(neg_closure_keeps_a_view_of_a_capture_past_its_end
   "neg_closure_keeps_a_view_of_a_capture_past_its_end\\.cpp:21:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
   "this call keeps the borrow in the object that the use reads later")
 
+# A door that ends an element of a list or a text ends each older View of it, also
+# when an element has no end of its own and when a member function calls the door.
+fixy_neg_compile_test(neg_view_of_a_list_counts_a_taken_element
+  "neg_view_of_a_list_counts_a_taken_element\\.cpp:18:[0-9]+: error: this use reads a borrow of numbers in view after a call of foundation::core::FixedList::take_last with numbers"
+  "this call can end or move an element of the borrowed object")
+fixy_neg_compile_test(neg_view_of_a_text_that_a_member_clears
+  "neg_view_of_a_text_that_a_member_clears\\.cpp:26:[0-9]+: error: this use reads a borrow of label in text after a call of .*Label::reset with label"
+  "this call can end or move an element of the borrowed object")
+
 # A body takes a borrow of the object of one parameter, ends an owner in the object
 # of a second parameter, and then reads the borrow.  The call that gives one object to
 # the two parameters is the finding: the object of a member function as its own

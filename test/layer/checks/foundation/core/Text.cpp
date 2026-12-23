@@ -2,6 +2,10 @@
 
 #include <foundation/core/Text.h>
 
+#include <foundation/Linear.h>
+#include <foundation/reflect/Annotation.h>
+#include <foundation/reflect/Members.h>
+
 #include <cstdint>
 #include <meta>
 #include <type_traits>
@@ -9,6 +13,12 @@
 namespace foundation::core {
 
 namespace detail::text_checks {
+
+// clear() of a FixedText ends each character, and the annotation displaces_elements
+// says so to the kind stale-borrow of the rule view-escape.
+constexpr std::meta::info kTextClear =
+    reflect::member_named_in(^^FixedText<4>, std::meta::access_context::current(), "clear");
+static_assert(reflect::carries_annotation(kTextClear, ^^::foundation::linear::displaces_elements));
 
 // A TextView is a pointer and a count.  The seal adds no byte, and it makes
 // the view not trivially copyable, so std::bit_cast builds no view.

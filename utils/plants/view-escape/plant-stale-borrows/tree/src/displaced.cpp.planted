@@ -1,0 +1,52 @@
+// A door of a list of numbers ends its last element, and an older View of the list
+// still counts it.  No number has an end, so only the annotation displaces_elements of
+// the door ends the View.  The call stands in the body itself, in a member function of a
+// class with such a list, in a helper and in a closure.
+#include <foundation/PlantedRun.h>
+#include <foundation/core/List.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Run = fc::PlantedRun<int, fc::FixedList<int, 4>>;
+using View = fc::View<int const>;
+
+class Table {
+public:
+    View numbers() const& noexcept { return numbers_.view(); }
+    void numbers() const&& = delete("the numbers end with the table");
+    void drop() noexcept { numbers_.take_last(); }
+
+private:
+    Run numbers_{};
+};
+
+void drop_one(Run& run) noexcept { run.take_last(); }
+
+unsigned long read_after_the_door(Run& run) noexcept {
+    View const view = run.view();
+    run.take_last();
+    return view.size();
+}
+
+unsigned long read_after_a_member_function(Table& table) noexcept {
+    View const view = table.numbers();
+    table.drop();
+    return view.size();
+}
+
+unsigned long read_after_a_helper(Run& run) noexcept {
+    View const view = run.view();
+    drop_one(run);
+    return view.size();
+}
+
+unsigned long read_after_a_closure(Run& run) noexcept {
+    View const view = run.view();
+    auto const drop = [&run]() noexcept { run.take_last(); };
+    drop();
+    return view.size();
+}
+
+}  // namespace planted

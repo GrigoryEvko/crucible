@@ -397,8 +397,8 @@ public:
     void
     end() const&& = delete("a cursor of a temporary FixedText points into an object that the full expression ends");
 
-    // The buffer then holds no character.
-    constexpr void clear() noexcept { size_ = 0; }
+    // The buffer then holds no character, so each view of its characters ends.
+    [[= ::foundation::linear::displaces_elements{}]] constexpr void clear() noexcept { size_ = 0; }
 
     // Puts character after the last character, or gives Full<char> when the
     // buffer holds Capacity characters.  One compare.

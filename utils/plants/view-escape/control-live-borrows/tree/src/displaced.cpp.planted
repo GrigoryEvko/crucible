@@ -1,0 +1,100 @@
+// No View of a list is older than a door that ends an element of it.  The read comes
+// first, the body takes a new View, the door ends an element of a second list, and
+// append() moves no element.  A Ref of the whole list reads its new state.  A list of a
+// different element type in one object keeps its View.  A cursor changes its list in each
+// call, and the loop reads only the newest View.  A class outside the base with the
+// annotation is not trusted.
+#include <foundation/PlantedRun.h>
+#include <foundation/core/List.h>
+#include <foundation/core/Ref.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Run = fc::PlantedRun<int, fc::FixedList<int, 4>>;
+using View = fc::View<int const>;
+
+class Table {
+public:
+    View numbers() const& noexcept { return numbers_.view(); }
+    void numbers() const&& = delete("the numbers end with the table");
+    void drop_a_letter() noexcept { letters_.take_last(); }
+
+private:
+    Run numbers_{};
+    fc::PlantedRun<char, fc::FixedList<char, 4>> letters_{};
+};
+
+class Shelf {
+public:
+    View view() const& noexcept { return items_.view(); }
+    void view() const&& = delete("the items end with the shelf");
+    [[= ::foundation::linear::displaces_elements{}]] void touch() noexcept { ++touches_; }
+
+private:
+    fc::FixedList<int, 4> items_{};
+    int touches_ = 0;
+};
+
+unsigned long read_before_the_door(Run& run) noexcept {
+    unsigned long const count = run.view().size();
+    run.take_last();
+    return count;
+}
+
+unsigned long read_a_new_view(Run& run) noexcept {
+    run.take_last();
+    return run.view().size();
+}
+
+unsigned long read_beside_a_second_list(Run& run, Run& other) noexcept {
+    View const view = run.view();
+    other.take_last();
+    return view.size();
+}
+
+unsigned long read_after_an_append(Run& run) noexcept {
+    View const view = run.view();
+    run.append(7);
+    return view.size();
+}
+
+unsigned long read_the_whole_list(Run& run) noexcept {
+    auto const ref = fc::to(run);
+    run.take_last();
+    return ref->view().size();
+}
+
+unsigned long read_beside_a_different_type(Table& table) noexcept {
+    View const view = table.numbers();
+    table.drop_a_letter();
+    return view.size();
+}
+
+unsigned long read_after_a_door_outside_the_base(Shelf& shelf) noexcept {
+    View const view = shelf.view();
+    shelf.touch();
+    return view.size();
+}
+
+class Cursor {
+public:
+    View next() & noexcept {
+        run_.take_last();
+        run_.append(7);
+        return run_.view();
+    }
+
+private:
+    Run run_{};
+};
+
+unsigned long read_each_value_of_a_cursor(Cursor& cursor) noexcept {
+    unsigned long total = 0;
+    for (View view = cursor.next(); view.size() != 0; view = cursor.next())
+        total += view.size();
+    return total;
+}
+
+}  // namespace planted
