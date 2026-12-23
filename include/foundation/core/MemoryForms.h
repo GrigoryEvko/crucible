@@ -1286,14 +1286,24 @@ template <std::size_t Width>
 // most high.  The two offsets pass in registers, so no frame of a form holds
 // an aggregate whose address the stack protector guards.
 
-// The bits that differ in any of four units of Width bytes.
+// The bits that differ in any of four units of Width bytes.  The four differences
+// join one after the other.  With AVX-512 each step after the first one is then one
+// operation, which takes the xor and the or together.  GCC can turn the chain into a
+// tree with one operation more, as it does with the generic tuning of a level, so a
+// barrier keeps the order of each step.  A compare of 65 to 128 bytes then takes
+// 5.0 ns and not 5.4 ns.
+//
+// The second step reads a unit of the high pair, before the second unit of the low
+// pair.  With units of 32 bytes the two pairs of a turn are two lines, so a turn
+// asks for both lines at once.  On Zen 4c a compare of 1 to 4 MiB takes 9 to 16
+// percent more time at some places when both units of the first line come first.
 template <std::size_t Width>
 [[nodiscard, gnu::always_inline]] inline typename MemoryUnit<Width>::type
 difference_of_four_(unsigned char const* left, unsigned char const* right, std::size_t low, std::size_t high) noexcept {
-    return difference_of_<Width>(left + low, right + low)
-         | difference_of_<Width>(left + low + Width, right + low + Width)
-         | difference_of_<Width>(left + high, right + high)
-         | difference_of_<Width>(left + high + Width, right + high + Width);
+    typename MemoryUnit<Width>::type any = difference_of_<Width>(left + low, right + low);
+    any = __builtin_assoc_barrier(any | difference_of_<Width>(left + high, right + high));
+    any = __builtin_assoc_barrier(any | difference_of_<Width>(left + low + Width, right + low + Width));
+    return __builtin_assoc_barrier(any | difference_of_<Width>(left + high + Width, right + high + Width));
 }
 
 // True when one of four units of Width bytes holds a byte that differs: one
