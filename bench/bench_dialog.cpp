@@ -48,8 +48,8 @@
 #include <fixy/os/ThreadTasks.h>
 #include <fixy/session/ProtocolChannel.h>
 #include <foundation/Linear.h>
-#include <foundation/Locked.h>
 #include <foundation/Platform.h>
+#include <foundation/core/HandoffSlot.h>
 #include <foundation/core/WorkChain.h>
 #include <foundation/effects/Ctx.h>
 #include <foundation/permissions/Permission.h>
@@ -322,19 +322,19 @@ struct AnsweringSide {
 using SidesCtx = eff::Ctx<eff::Bg, eff::Row<eff::Effect::Bg>>;
 using DialogProto = s::Loop<s::Select<s::Send<std::uint64_t, s::Recv<std::uint64_t, s::Continue>>, s::End>>;
 
-// The report of the row of the session that runs.  The asking body writes it, and the row
-// takes it after both threads joined.  A body cannot give it back, because it gives back the
-// end of its session.
-[[nodiscard]] ::foundation::Locked<bench::Report>& report_of_the_row() noexcept {
-    static ::foundation::Locked<bench::Report> report{};
-    return report;
-}
+// The report of a row, in the frame of the row.  The asking body fills the slot, and the row takes
+// the report after both threads joined.  A body cannot give it back, because it gives back the end
+// of its session.
+struct AskingBody;
+struct RowReportRole;
+using RowReport = ::foundation::core::HandoffSlot<bench::Report, AskingBody, RowReportRole>;
 
 struct AskingBody final {
     ::fixy::CpuIndex main_cpu;
     Place place;
     WorkRange range;
     std::uint64_t first;
+    RowReport& row_report;
 
     template <class Head, class View, class Ctx>
     [[nodiscard]] auto operator()(Head head, View const& /*view*/, Ctx const& ctx) noexcept {
@@ -353,12 +353,8 @@ struct AskingBody final {
                                          message = work_for(answer, range);
                                          head = std::move(next);
                                      });
-        static_cast<void>(report_of_the_row()
-                              .try_with([&measured](bench::Report& report) noexcept {
-                                  report = std::move(measured);
-                                  return true;
-                              })
-                              .expect("the row reads the report after the join"));
+        if (row_report.fill(RowReport::proof_type{}, std::move(measured)).is_some())
+            ::fixy::fatal("the slot of a row holds a report before the row fills it");
         return std::move(head).template select<1>(ctx);
     }
 };
@@ -393,14 +389,14 @@ struct AnsweringBody final {
 [[nodiscard]] bench::Report run_session(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place,
                                         WorkRange range, std::uint64_t first) {
     SidesCtx const ctx{eff::testing::bg()};
+    RowReport row_report{};
     auto back = s::mint_forked_channel<DialogProto, AskingSide, AnsweringSide>(
         ctx, perm::mint_permission_root<DialogSides>(),
-        AskingBody{.main_cpu = main_cpu_of(spread), .place = place, .range = range, .first = first},
+        AskingBody{
+            .main_cpu = main_cpu_of(spread), .place = place, .range = range, .first = first, .row_report = row_report},
         AnsweringBody{.partner = partner, .range = range});
     ::foundation::linear::drop(std::move(back).expect("the mint starts the two sides of a row"));
-    return report_of_the_row()
-        .try_with([](bench::Report& report) noexcept { return std::move(report); })
-        .expect("both sides joined");
+    return row_report.take().expect("the asking side filled the slot before the join");
 }
 
 // The mean time of one load of a line that the other core wrote, in nanoseconds.  Each load
