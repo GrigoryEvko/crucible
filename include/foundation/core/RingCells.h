@@ -125,9 +125,12 @@ class[[= ::foundation::transfer::handoff_cell{}]] RingCells : ::foundation::Pinn
                   "bit.  GCC clears each padding hole with a store of its own.  Make each padding byte a named member "
                   "of the element");
 
-    // The most items of a run that a store copies in line: two lines of items, and
-    // no such run for a value of more than two lines.
-    static constexpr std::size_t short_run_ = 128 / sizeof(T) < Capacity ? 128 / sizeof(T) : Capacity;
+    // The most items of a run that a store copies in line: two lines of items.  A
+    // value of more than two lines has no such run, and neither has a signal, whose
+    // run copies no byte.
+    static constexpr std::size_t short_run_ = detail::SignalElement<T>       ? 0
+                                            : 128 / sizeof(T) < Capacity ? 128 / sizeof(T)
+                                                                         : Capacity;
 
     // The count of the cells from first to the end of the cells.
     [[nodiscard]] static constexpr std::size_t room_to_end_(Index<Capacity> first) noexcept {

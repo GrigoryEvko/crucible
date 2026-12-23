@@ -1,6 +1,7 @@
 // Tests of foundation/core/RingCells.h: a cell gives back the value that a
 // store wrote, a run wraps at the end of the cells and keeps the order of its
-// items, and a run longer than the cells ends the process.
+// items, a run of signals passes, and a run longer than the cells ends the
+// process.
 
 #include <foundation/core/RingCells.h>
 
@@ -66,6 +67,22 @@ void test_a_run_wraps_at_the_end() {
     CRUCIBLE_TEST_ASSERT(kTest, cells.load(CellIndex::mask(0)) == 102);
 }
 
+// A signal: an empty item, whose run copies no byte.
+struct StartSignal final {};
+
+// A run of signals goes into the cells and out of them, as a batch of a ring
+// whose item is a signal does.
+void test_a_run_of_signals_passes() {
+    ::foundation::core::RingCells<StartSignal, kCells> cells{};
+    ::foundation::core::FixedArray<StartSignal, 5> const signals{};
+    cells.store_run(CellIndex::mask(6), signals.view());
+    auto const [is_read, out] = ::foundation::core::build_fixed_array<StartSignal, 5>([&cells](auto run) noexcept {
+        cells.load_run(CellIndex::mask(6), run);
+        return true;
+    });
+    CRUCIBLE_TEST_ASSERT(kTest, is_read && out.view().size() == 5);
+}
+
 // A run of more items than the cells would write one cell two times, so it
 // ends the process, for a store and for a load.
 void test_a_run_past_the_cells_ends_the_process() {
@@ -96,6 +113,7 @@ void test_a_run_past_the_cells_ends_the_process() {
 int main() {
     test_a_cell_gives_back_its_store();
     test_a_run_wraps_at_the_end();
+    test_a_run_of_signals_passes();
     test_a_run_past_the_cells_ends_the_process();
     return 0;
 }
