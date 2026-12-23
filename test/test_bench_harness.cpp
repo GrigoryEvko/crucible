@@ -670,6 +670,74 @@ void test_cycle_floor_marks_a_row() {
     });
 }
 
+// A report shows the share of its mispredicted indirect branches, and a share over
+// kIndirectMissBound marks its row.  A report with few branches for its calls, and a
+// report with no count, show no share and get no mark.
+void test_indirect_branches_mark_a_row() {
+    ::fixy::check::run_counted_checks(
+        kTest, "test_indirect_branches_mark_a_row", [](::fixy::check::Tally& checks) noexcept {
+            auto const report_of = [](std::uint64_t retired, std::uint64_t mispredicted,
+                                      std::size_t samples = 1000) noexcept {
+                bench::Report report{};
+                report.pct.n = samples;
+                report.batch = 4;
+                report.indirect_branches = bench::IndirectBranches{.retired = retired, .mispredicted = mispredicted};
+                return report;
+            };
+            bench::Report const missed = report_of(4000, 2000);
+            double const share = missed.indirect_miss_share().value_or(0.0);
+            CRUCIBLE_TEST_EXPECT(checks, share > 0.499 && share < 0.501);
+            CRUCIBLE_TEST_EXPECT(checks, missed.has_mispredicted_calls());
+            bench::Report const at_the_bound = report_of(4000, 40);
+            CRUCIBLE_TEST_EXPECT(checks, at_the_bound.indirect_miss_share().is_some());
+            CRUCIBLE_TEST_EXPECT(checks, !at_the_bound.has_mispredicted_calls());
+            bench::Report const few = report_of(bench::kLeastBranches - 1, bench::kLeastBranches - 1);
+            CRUCIBLE_TEST_EXPECT(checks, few.indirect_miss_share().is_none() && !few.has_mispredicted_calls());
+            bench::Report const rare = report_of(4000, 4000, 1000000);
+            CRUCIBLE_TEST_EXPECT(checks, rare.indirect_miss_share().is_none() && !rare.has_mispredicted_calls());
+            bench::Report const not_counted{};
+            CRUCIBLE_TEST_EXPECT(checks,
+                                 not_counted.indirect_miss_share().is_none() && !not_counted.has_mispredicted_calls());
+        });
+}
+
+// One of the functions that the next test calls through an address.
+template <std::uint64_t Step>
+[[nodiscard, gnu::noinline]] std::uint64_t add_step(std::uint64_t sum) noexcept {
+    return sum + Step;
+}
+
+// A Run counts the indirect branches of its body.  The body takes the target of each
+// call from a random number, so no processor predicts the calls, and the row has the
+// mark.  A host with no counter gives no share.  The counter of a virtual machine can
+// lose the events of a run, and the row then shows no share too.
+void test_run_counts_mispredicted_calls() {
+    ::fixy::check::run_counted_checks(
+        kTest, "test_run_counts_mispredicted_calls", [](::fixy::check::Tally& checks) noexcept {
+            using StepCall = ::fixy::CallRef<std::uint64_t(std::uint64_t) noexcept>;
+            StepCall const by_one = StepCall::of<&add_step<1>>();
+            StepCall const by_three = StepCall::of<&add_step<3>>();
+            StepCall const by_five = StepCall::of<&add_step<5>>();
+            StepCall const by_seven = StepCall::of<&add_step<7>>();
+            ::fixy::FixedArray<::fixy::Ref<StepCall const>, 4> steps{
+                ::fixy::erase_brand(::fixy::to(by_one)), ::fixy::erase_brand(::fixy::to(by_three)),
+                ::fixy::erase_brand(::fixy::to(by_five)), ::fixy::erase_brand(::fixy::to(by_seven))};
+            // The compiler does not know the targets after the sink, so each call stays
+            // a call through an address.
+            bench::mark_changed(steps);
+            std::uint64_t random = 88172645463325252ULL;
+            std::uint64_t sum = 0;
+            bench::Report const report = bench::Run("random calls").samples(2000).batch(8).measure([&]() noexcept {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                sum = (*steps.at(::foundation::core::Index<4>::mask(random >> 32)))(sum);
+            });
+            CRUCIBLE_TEST_EXPECT(checks, sum != 0);
+            CRUCIBLE_TEST_EXPECT(checks, report.indirect_miss_share().is_none() || report.has_mispredicted_calls());
+        });
+}
+
 // A row through measure_with holds its state for the run, calls the body on
 // it once for each iteration, and gives the state back beside the report.
 // The count of the calls is the warmup and the timed iterations, so it is at
@@ -2544,6 +2612,8 @@ int main() {
     test_clobber_array_source_container_diversity();
     test_sink_keeps_each_value();
     test_cycle_floor_marks_a_row();
+    test_indirect_branches_mark_a_row();
+    test_run_counts_mispredicted_calls();
     test_measure_with_gives_the_state_back();
     test_row_home_holds_fixed_page_offsets();
     test_run_in_home_times_a_home();

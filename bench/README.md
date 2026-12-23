@@ -41,6 +41,7 @@ sensory grid. Refer to **How to enable BPF** below.
 | `@X.YYGHz` | sysfs `scaling_cur_freq` at run start. |
 | `n` | Sample count. |
 | `cpuN` | CPU the bench was actually pinned to (post `sched_setaffinity` + `sched_getcpu`). |
+| `ind-miss=N%` | The share of the indirect branches of the measuring thread that the processor mispredicted over the sampled loop. A row that makes less than 1000 indirect branches, or less than one in 100 calls, shows no share. A row on a host with no such counter shows none either. |
 | `cpus=N` | Shown in place of `cpuN` for a `Run::fan_out` measurement: the number of CPUs that isolcpus did not isolate. The threads of the body can use each of them. The JSON report gives the same number as `cpu_count`. |
 
 ### Flags
@@ -51,6 +52,7 @@ sensory grid. Refer to **How to enable BPF** below.
 | `[noisy]` | `cv > 5%`. Tail percentiles are probably contaminated. Re-run on a quieter core. |
 | `[drift]` | First-half `p50` and second-half `p50` differ by more than 10% (only computed when `n ≥ 200`). Indicates cache warm-up, frequency transitions, or scheduler interference mid-run. |
 | `[freq-drift]` | sysfs `scaling_cur_freq` moved more than 5% between run start and run end. Cross-reference with `freq_chg` counter. |
+| `[mispredicted calls]` | `ind-miss > 1%`. The row holds the time of the branch predictor, and another process can give a different time for the same code. Call the functions of the body directly, or compare only processes with no mark. |
 
 ### Sensory grid
 

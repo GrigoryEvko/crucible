@@ -75,6 +75,7 @@
 #include <fixy/os/Fs.h>
 #include <fixy/os/HostProfile.h>
 #include <fixy/os/MachineModel.h>
+#include <fixy/os/PerfEvent.h>
 #include <fixy/os/Process.h>
 #include <fixy/os/Sched.h>
 #include <fixy/os/Time.h>
@@ -3632,6 +3633,107 @@ inline constexpr ::fixy::FixedArray<BpfField, 54> kBpfFields{
 // the loop that is not unrolled.
 inline constexpr double kCycleFloor = 0.75;
 
+// Indirect branches
+//
+// A call through an address runs at full speed only when the processor predicts
+// its target.  In some processes the processor mispredicts most of the calls of
+// one loop, and the same code then takes two or three times as long.  Such a row
+// measures the branch predictor and not its body.  So the harness counts the
+// indirect branches of the measuring thread in user space over the sampled loop,
+// and it counts those that the processor mispredicted.  A row whose share is over
+// kIndirectMissBound gets a mark, and it stays valid.
+//
+// A row shows no share when it makes less than kLeastBranches indirect branches, or
+// less than one in kCallsOfOneBranch calls of its body.  The branches of the harness
+// between two samples then decide the share, and not the body.
+//
+// The counters follow the measuring thread, so the count holds no other thread of
+// the bench.  The events are events of AMD.  On a host of another vendor, and on a
+// host whose kernel refuses a counter, a report counts zero branches.
+inline constexpr double kIndirectMissBound = 0.01;
+inline constexpr double kCallsOfOneBranch = 100.0;
+inline constexpr std::uint64_t kLeastBranches = 1000;
+
+// The indirect branches of one thread without its returns, and those of them that
+// the processor mispredicted.
+struct IndirectBranches final {
+    std::uint64_t retired = 0;
+    std::uint64_t mispredicted = 0;
+
+    // The part of the branches that the processor mispredicted, from 0 to 1.
+    [[nodiscard]] constexpr double miss_share() const noexcept {
+        return retired == 0 ? 0.0 : static_cast<double>(mispredicted) / static_cast<double>(retired);
+    }
+};
+
+namespace detail {
+
+// The codes of the two events in the manual of AMD: the retired indirect branches,
+// and the retired indirect branches that the processor mispredicted.
+inline constexpr ::fixy::perf::EventConfig kAmdIndirectBranches{0xCC};
+inline constexpr ::fixy::perf::EventConfig kAmdIndirectMisses{0xCA};
+
+// The two open counters of one thread.
+struct IndirectCounters final {
+    ::fixy::perf::PerfEventHandle retired{};
+    ::fixy::perf::PerfEventHandle mispredicted{};
+};
+
+// Opens a counter of the calling thread for an event of its processor, or gives no
+// value when the kernel refuses it.
+[[nodiscard]] inline ::fixy::Option<::fixy::perf::PerfEventHandle>
+open_processor_counter(::fixy::perf::EventConfig code) noexcept {
+    const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
+    return ::fixy::perf::mint_perf_event(runner, ::fixy::perf::processor_event(code), ::fixy::perf::SamplePeriod{0},
+                                         ::fixy::process::current_thread(runner))
+        .ok()
+        .map([](::fixy::Linear<::fixy::perf::PerfEventHandle> opened) noexcept { return std::move(opened).consume(); });
+}
+
+// Opens the two counters of the calling thread, or gives no value on a host with no
+// count (the indirect branches).
+[[nodiscard]] inline ::fixy::Option<IndirectCounters> open_indirect_counters() noexcept {
+    if ((*harness_topology()).cpu_vendor() != ::fixy::TextView{"AuthenticAMD"}) return ::fixy::none;
+    return open_processor_counter(kAmdIndirectBranches).and_then([](::fixy::perf::PerfEventHandle retired) noexcept {
+        return open_processor_counter(kAmdIndirectMisses)
+            .map([&retired](::fixy::perf::PerfEventHandle mispredicted) noexcept {
+                return IndirectCounters{.retired = std::move(retired), .mispredicted = std::move(mispredicted)};
+            });
+    });
+}
+
+// The counts of the two counters since their open, or no value with no counter or
+// after a read that failed.  Costs two system calls.
+[[nodiscard]] inline ::fixy::Option<IndirectBranches>
+read_indirect_branches(::fixy::Option<IndirectCounters> const& counters) noexcept {
+    return counters.match(
+        [](IndirectCounters const& open) noexcept -> ::fixy::Option<IndirectBranches> {
+            const ::fixy::TestRunnerCtx runner{::foundation::effects::testing::test()};
+            auto retired = ::fixy::perf::read_count(runner, open.retired.ref());
+            auto mispredicted = ::fixy::perf::read_count(runner, open.mispredicted.ref());
+            if (retired.is_err() || mispredicted.is_err()) return ::fixy::none;
+            return ::fixy::some(IndirectBranches{.retired = std::move(retired).value_or(0),
+                                                 .mispredicted = std::move(mispredicted).value_or(0)});
+        },
+        []() noexcept -> ::fixy::Option<IndirectBranches> { return ::fixy::none; });
+}
+
+// The branches between two reads of one pair of counters, or no value when a read
+// has no value.
+[[nodiscard]] constexpr ::fixy::Option<IndirectBranches>
+branches_between(::fixy::Option<IndirectBranches> const& before,
+                 ::fixy::Option<IndirectBranches> const& after) noexcept {
+    for (IndirectBranches const& first : before) {
+        for (IndirectBranches const& last : after) {
+            return ::fixy::some(IndirectBranches{.retired = last.retired - first.retired,
+                                                 .mispredicted = last.mispredicted - first.mispredicted});
+        }
+    }
+    return ::fixy::none;
+}
+
+}  // namespace detail
+
 // A report owns each of its parts: the name and the samples own their bytes,
 // and each other part is a plain value.  So a report moves to another
 // thread, and it states sendable (foundation/Transfer.h), which the pointer
@@ -3664,6 +3766,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     // The cycles of the core of the median call, or 0 when the TSC has no
     // calibration (the cycle floor).
     double p50_cycles = 0;
+
+    // The indirect branches of the measuring thread over the sampled loop, or zero on
+    // a host with no count (the indirect branches).
+    IndirectBranches indirect_branches{};
 
     // The time that the threads of the run lost over the sampled loop (the
     // pause check).  A pause over kPauseBoundNs makes the run not valid.
@@ -3780,6 +3886,21 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
     // TSC, so the row is not valid (the cycle floor).
     [[nodiscard]] bool is_below_cycle_floor() const noexcept { return p50_cycles > 0.0 && p50_cycles < kCycleFloor; }
 
+    // The part of the indirect branches of the row that the processor mispredicted,
+    // or no value for a row that makes too few of them (the indirect branches).
+    [[nodiscard]] ::fixy::Option<double> indirect_miss_share() const noexcept {
+        const double calls = static_cast<double>(pct.n) * static_cast<double>(batch);
+        const bool is_rare = static_cast<double>(indirect_branches.retired) * kCallsOfOneBranch < calls;
+        if (is_rare || indirect_branches.retired < kLeastBranches) return ::fixy::none;
+        return ::fixy::some(indirect_branches.miss_share());
+    }
+
+    // True when the processor mispredicted more of the indirect branches of the row
+    // than kIndirectMissBound.
+    [[nodiscard]] bool has_mispredicted_calls() const noexcept {
+        return indirect_miss_share().value_or(0.0) > kIndirectMissBound;
+    }
+
     // Writes the summary line of the report to standard output, then the
     // pause line when the pause is over its bound, then the BPF line.  The
     // columns of the times are 9 bytes wide and the column of max 10 bytes,
@@ -3825,6 +3946,10 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
         if (is_below_cycle_floor()) {
             ::fixy::report(Sink::Out, "  [NOT VALID: {} cycle a call, below {}]", Fixed<2>{p50_cycles},
                            Fixed<2>{kCycleFloor});
+        }
+        for (double const share : indirect_miss_share()) {
+            ::fixy::report(Sink::Out, "  ind-miss={}%{}", Fixed<2>{share * 100.0},
+                           has_mispredicted_calls() ? ::fixy::TextView{"  [mispredicted calls]"} : ::fixy::TextView{});
         }
         if (pause.steal_source == StealSource::Clock) {
             if (pause.clock_steal_max_ns > kWindowLostBoundNs) {
@@ -3912,6 +4037,8 @@ struct[[= ::foundation::transfer::sendable{}]] Report {
                        Fixed<3>{clean_pct.max});
         ::fixy::report(Sink::Out, ",\"window_rule\":\"{}\",\"steal_unknown_windows\":{}", window_rule_text(window_rule),
                        steal_unknown_windows);
+        ::fixy::report(Sink::Out, ",\"indirect_branches\":{},\"indirect_misses\":{},\"mispredicted_calls\":{}",
+                       indirect_branches.retired, indirect_branches.mispredicted, has_mispredicted_calls() ? 1 : 0);
         print_window_losses_json_();
         print_window_steal_json_();
         // The text of the host profile needs no escape (detail::host_profile_text).
@@ -4877,6 +5004,10 @@ private:
         ::crucible::perf::Snapshot bpf_pre{};
         uint64_t sched_pre_idx = 0;
 #endif
+        // The counters of the measuring thread and their first read (the indirect
+        // branches).
+        ::fixy::Option<detail::IndirectCounters> indirect_counters{};
+        ::fixy::Option<IndirectBranches> indirect_before{};
     };
 
     // Resolves the policy and pins the thread.  The policy wins when the
@@ -4933,6 +5064,8 @@ private:
         window.reads_clock =
             detail::has_steal_clock(window.pause_files) && window.pause_before.value().others.size() > 1;
         if (window.reads_clock) detail::read_clock_steals(window.pause_files, 0, window.clock_steal_last);
+        window.indirect_counters = detail::open_indirect_counters();
+        window.indirect_before = detail::read_indirect_branches(window.indirect_counters);
         window.clock_last = detail::read_window_clock();
         window.start_ns = detail::read_monotonic_ns();
         return window;
@@ -5114,6 +5247,8 @@ private:
         const std::size_t filled = counts.filled;
         const std::size_t batch = counts.batch;
         const ::fixy::Side<side::ReadingAfter, PauseReading> pause_after = detail::read_pause_after(window.pause_files);
+        const ::fixy::Option<IndirectBranches> indirect_after =
+            detail::read_indirect_branches(window.indirect_counters);
         // The samples that the loop filled, the first filled of taken.
         ::fixy::HeapArray<double> ns_samples =
             part_of_samples(::fixy::View<const double>{taken.view()}, ::fixy::side_as<side::PartFirst>(std::size_t{0}),
@@ -5224,6 +5359,18 @@ private:
                            "body, and the row is NOT VALID.  Give each input of the body an input sink, such as "
                            "bench::mark_changed(object).\n",
                            r.name.view(), ::fixy::Fixed<2>{r.p50_cycles}, ::fixy::Fixed<2>{kCycleFloor});
+        }
+
+        // The mark of the indirect branches goes to standard error too, for the same
+        // reason.
+        r.indirect_branches =
+            detail::branches_between(window.indirect_before, indirect_after).value_or(IndirectBranches{});
+        if (r.has_mispredicted_calls()) {
+            ::fixy::report(::fixy::Sink::Err,
+                           "bench: the processor mispredicted {} % of the indirect branches of the row {}, so the time "
+                           "of the row holds the branch predictor.  Call each function of the body directly, or start "
+                           "the bench again and compare the rows of a process with no mark.\n",
+                           ::fixy::Fixed<2>{r.indirect_miss_share().value_or(0.0) * 100.0}, r.name.view());
         }
 
 #if defined(CRUCIBLE_HAVE_BPF) && CRUCIBLE_HAVE_BPF
