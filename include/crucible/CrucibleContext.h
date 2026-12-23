@@ -330,7 +330,7 @@ struct[[= ::foundation::core::loan_key_mark{}]] CrucibleContext {
 
         if (plan_.is_some() || is_paused_) stop_replay_();
         if (pool_.init(allocation_, *plan).is_err()) [[unlikely]]
-            return refuse_storage_();
+            return ::fixy::err(refuse_storage_());
         hold_guard_(source);
         plan_ = ::fixy::some(plan);
 
@@ -478,8 +478,13 @@ public:
     // (refuse_storage_).  The context does not go back to the old region: at
     // each of the two sites below the replay of the old region stopped before
     // the new pool asked for storage.
+    //
+    // The switch is noexcept, because the vessel and an archive of the base
+    // each hold a copy of it.  The two copies then end the process on a raise
+    // in the same way, and the link can keep either one.
     [[nodiscard]] ::fixy::Result<::fixy::Unit, ActivationRefusal>
-    switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos) CRUCIBLE_NO_THREAD_SAFETY {
+    switch_region(RegionCache const& cache, RegionCache::Slot slot, uint32_t div_pos) noexcept
+        CRUCIBLE_NO_THREAD_SAFETY {
         CRUCIBLE_PRE(plan_.is_some());
         const DagRef<RegionNode const> alt =
             cache.region_of(*table_, slot).expect("the cache gives the slot of an entry that holds a lease");
@@ -496,7 +501,7 @@ public:
             // ran in this iteration before the position 0, so the old pool
             // held nothing to keep.
             if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
-                return refuse_storage_();
+                return ::fixy::err(refuse_storage_());
             lend_guard_(cache, slot);
             plan_ = ::fixy::some(new_plan);
             CRUCIBLE_ORACLE(::foundation::core::OracleKind::restated_write, holds_pair_(alt, new_plan));
@@ -521,7 +526,7 @@ public:
         // too.  The front end ran each op before the divergence itself, so
         // the record of the next ops reads no byte of the old pool.
         if (pool_.init(allocation_, *new_plan).is_err()) [[unlikely]]
-            return refuse_storage_();
+            return ::fixy::err(refuse_storage_());
         // The migration reads the slots of the plans of the two regions.  It
         // reads the old region through the lease of the guard at the call, so
         // the read names the region that the guard holds then: a lease change
@@ -931,7 +936,9 @@ private:
     // the context records from the next op, and no door of the compiled mode
     // opens on a pool that was not built.  The count of the refusals goes up
     // by one, and the door gives storage_refused.  The path is cold and out
-    // of line, so each caller holds one call of it.
+    // of line, so each caller holds one call of it.  It gives the refusal, and
+    // each door makes its result of it.  So no door ends with a tail call: the
+    // frame of a noexcept door is gone in such a call, and a raise would pass.
     //
     // The context remembers no refused region.  A refusal of the host can end
     // when memory comes back, so a later activation of the same region asks
@@ -940,10 +947,10 @@ private:
     // at the end of its alignment, at a load or at a rollback, and at most
     // one time for each divergence, at a switch.  The replay or the record
     // of an op asks for no storage, so no run of ops repeats a request.
-    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE ::fixy::Result<::fixy::Unit, ActivationRefusal> refuse_storage_() {
+    [[nodiscard, gnu::cold]] CRUCIBLE_NOINLINE ActivationRefusal refuse_storage_() {
         deactivate();
         storage_refusals_.bump();
-        return ::fixy::err(ActivationRefusal::storage_refused);
+        return ActivationRefusal::storage_refused;
     }
 
     // True when the first byte of the bytes is aligned for an element of the
