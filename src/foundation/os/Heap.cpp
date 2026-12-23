@@ -218,12 +218,23 @@ using Refusal = AllocError;
           alignment);
 }
 
+// The bytes that this arm asks the C library for.  The bytes of a layout can end
+// inside a step of its alignment, and the aligned_alloc of a sanitizer refuses such
+// a request.  So a request of aligned_alloc rounds the bytes up to a whole count of
+// the alignment.  A request of malloc keeps its bytes, and a sanitizer then finds an
+// access past the last one.  Each take and each release read this function, so the
+// two name the same bytes.
+[[nodiscard, gnu::always_inline]] inline std::size_t asked_bytes_(std::size_t bytes, std::size_t alignment) noexcept {
+    return alignment <= kMallocAlignment ? bytes : (bytes + (alignment - 1)) & ~(alignment - 1);
+}
+
 // The storage of bytes at the alignment from the allocator of the C library,
 // or null when it refuses: malloc up to its own alignment, and aligned_alloc
 // above it.  The plain door and the door that can fail share it, so the two
 // take the same pick.
 [[nodiscard, gnu::always_inline]] inline void* take_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
-    return alignment <= kMallocAlignment ? __builtin_malloc(bytes) : __builtin_aligned_alloc(alignment, bytes);
+    return alignment <= kMallocAlignment ? __builtin_malloc(bytes)
+                                         : __builtin_aligned_alloc(alignment, asked_bytes_(bytes, alignment));
 }
 
 // The zeroed storage of bytes, or null when the allocator refuses.  Up to its
@@ -233,7 +244,7 @@ using Refusal = AllocError;
 // so the door writes zero into each byte of a block at a larger alignment.
 [[nodiscard, gnu::always_inline]] inline void* take_zeroed_or_null_(std::size_t bytes, std::size_t alignment) noexcept {
     if (alignment <= kMallocAlignment) return __builtin_calloc(1, bytes);
-    void* const storage = __builtin_aligned_alloc(alignment, bytes);
+    void* const storage = __builtin_aligned_alloc(alignment, asked_bytes_(bytes, alignment));
     if (storage == nullptr) [[unlikely]] {
         return nullptr;
     }
@@ -386,12 +397,12 @@ HeapTake heap_ask_again_zeroed_(std::size_t bytes, std::size_t alignment) noexce
 
 // The bytes of a layout can end inside a step of its alignment.  The
 // allocator of the base takes them rounded up, and the allocator of the C
-// library takes them as the allocation gave them.
+// library takes the bytes that the allocation asked for (asked_bytes_).
 void heap_release_(void* storage, ::foundation::alloc::Layout layout) noexcept {
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
     give_storage_(storage, ::foundation::alloc::rounded_bytes_of(layout));
 #else
-    give_storage_(storage, layout.bytes());
+    give_storage_(storage, ByteCount{asked_bytes_(layout.bytes().raw(), layout.alignment().value())});
 #endif
 }
 

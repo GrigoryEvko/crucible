@@ -150,8 +150,10 @@ void test_exhausted_memory_aborts(TestRunnerCtx const& test) {
 
 // A release with other bytes than the bytes of the allocation ends the
 // process in a build with a sanitizer, at each of the two release doors.  The
-// right bytes pass.  A build with no sanitizer compares nothing, so the wrong
-// releases run only in a build that refuses them.
+// right bytes pass, also the bytes of a layout that end inside a step of its
+// alignment: the allocator of a sanitizer refuses such a request of aligned_alloc,
+// so the door rounds it up.  A build with no sanitizer compares nothing, so the
+// wrong releases run only in a build that refuses them.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 void take_and_give_bytes(alloc::Layout layout, ByteCount bytes) noexcept {
     using namespace ::foundation::core::detail;
@@ -161,12 +163,17 @@ void take_and_give_bytes(alloc::Layout layout, ByteCount bytes) noexcept {
 void take_and_give_layout(alloc::Layout layout, alloc::Layout given) noexcept {
     using namespace ::foundation::core::detail;
     heap_release_(heap_allocate_(layout), given);
+    heap_release_(heap_allocate_zeroed_(layout), given);
 }
 
 void test_wrong_release_bytes_abort(TestRunnerCtx const& test) {
     constexpr alloc::Layout wide = alloc::Layout::of_bytes<4096, 64>();
     take_and_give_bytes(wide, wide.bytes());
     take_and_give_layout(wide, wide);
+    constexpr alloc::Layout inside_a_step = alloc::Layout::of_bytes<8, 64>();
+    take_and_give_layout(inside_a_step, inside_a_step);
+    constexpr alloc::Layout inside_a_malloc_step = alloc::Layout::of_bytes<24, 16>();
+    take_and_give_layout(inside_a_malloc_step, inside_a_malloc_step);
     expect_dies(
         test, [] noexcept { take_and_give_bytes(wide, ByteCount{4095}); },
         TextView{"the allocation door got a block of 4096 bytes back with the count of 4095 bytes"});
