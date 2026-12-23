@@ -155,7 +155,8 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # backward-window thread_local, and the metadata bridge in record_kernel.h.
     # Splitting them would give each .so its own copy of the header-only
     # Crucible and its own backward-window counter.
-    add_library(crucible_dispatch SHARED crucible_fallback.cpp level_note.cpp layout_note.cpp)
+    add_library(crucible_dispatch SHARED
+        crucible_fallback.cpp level_note.cpp layout_note.cpp)
 
     # PyTorch headers from the built fork.
     #
@@ -197,9 +198,17 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
     # them in the PyTorch headers of record_kernel.h.  Each shard used about
     # 1.6 GB, so the available memory lets approximately 80 shards compile at one
     # time.  On 2026-11-12, 144 shards built in 220.7 s at -j 48 and 96 shards
-    # in 144.5 s, so more shards give a longer wall time.  The rows of
-    # utils/ledgers/step-cost.txt keep the shards above the limit of the kind
-    # compile, and each object stays below the limit of the rule object-size.
+    # in 144.5 s, so more shards give a longer wall time.  Each object stays
+    # below the limit of the rule object-size.
+    #
+    # No shard has a row of the rule step-cost, so each one stays below the limit
+    # of a compile, which is 140 G instructions.  The room is small: on 2026-12-22
+    # the largest shard, shard 37, ran 137.6 G.  The parse of record_kernel.h alone
+    # is about 55 G of that in each shard, and 29 G of it are PyTorch.  The kernels
+    # take the rest.  So a larger header of the base, or more code in each kernel,
+    # can take the shards over the limit.  Then let record_kernel.h include less, or
+    # move a body to record_families.cpp or to crucible_fallback.cpp.  A row for a
+    # shard hides a cost that the build pays 96 times.
     #
     # Each shard compiles with -g1: the debug information of the lines and of
     # the functions, and none of the types and the variables.  With -g, each
@@ -219,6 +228,27 @@ if(TORCH_DIR AND EXISTS "${TORCH_DIR}/torch/include")
         target_compile_options(${_crucible_shard_target} PRIVATE -g1)
         target_link_libraries(${_crucible_shard_target} PRIVATE crucible fixy crucible_torch_headers)
         target_link_libraries(crucible_dispatch PRIVATE ${_crucible_shard_target})
+    endforeach()
+
+    # record_families.cpp holds the dispatch to the Vigil for each family of the
+    # kernels, so no shard compiles it.  Each part of it is an object library of its
+    # own, as each shard is, and it compiles with -g1 too.
+    #
+    # Each part has a row of the rule step-cost.  Two parts do not go below the limit
+    # of a compile, and more parts do not make a wide build shorter: the headers alone
+    # run about 100 G instructions in each part, a family about 2 G, and
+    # crucible_fallback.cpp runs as long as one of two parts.
+    set(_crucible_family_parts 2)
+    math(EXPR _crucible_family_last "${_crucible_family_parts} - 1")
+    foreach(_crucible_part RANGE 0 ${_crucible_family_last})
+        set(_crucible_part_target crucible_dispatch_families_${_crucible_part})
+        add_library(${_crucible_part_target} OBJECT record_families.cpp)
+        target_compile_definitions(${_crucible_part_target} PRIVATE
+            CRUCIBLE_VESSEL_FAMILY_PART=${_crucible_part}
+            CRUCIBLE_VESSEL_FAMILY_PARTS=${_crucible_family_parts})
+        target_compile_options(${_crucible_part_target} PRIVATE -g1)
+        target_link_libraries(${_crucible_part_target} PRIVATE crucible fixy crucible_torch_headers)
+        target_link_libraries(crucible_dispatch PRIVATE ${_crucible_part_target})
     endforeach()
 
     # ── Stdlib ABI ───────────────────────────────────────────────────

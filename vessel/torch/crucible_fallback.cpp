@@ -22,6 +22,7 @@
 #include "replay_api.h"
 #include "session_steps.h"
 #include "storage_generation.h"
+#include "vigil_handles.h"
 
 #include <fixy/Core.h>
 #include <fixy/Tagged.h>
@@ -1121,7 +1122,7 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // The context of the TLS state holds the handle of the Vigil of the
     // thread, as crucible_dispatch_set_tls_context stored it.  The table of
     // the handles gives the Vigil only to the thread that holds the handle
-    // (held_tls_vigil of record_kernel.h).  A context of no handle, a handle
+    // (find_recording_vigil of vigil_handles.h).  A context of no handle, a handle
     // of an ended Vigil, and a handle that another thread holds give no
     // Vigil, and the op runs eagerly.
     //
@@ -1167,7 +1168,8 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     //
     // The table refuses a thread that does not hold the handle, with no read
     // of the Vigil.  That refusal is this branch.
-    CRUCIBLE_LET_ELSE(held, crucible::vessel::held_tls_vigil(state),
+    CRUCIBLE_LET_ELSE(held,
+                      crucible::vessel::vigil_handles.find_recording_vigil(crucible::vessel::handle_of_tls(state)),
                       op.redispatchBoxed(dispatch_keys & kAfterCrucibleKeyset, stack));
     crucible::Vigil& vigil = *held;
 
@@ -1189,7 +1191,7 @@ void crucibleFallback(const c10::OperatorHandle& op, c10::DispatchKeySet dispatc
     // PyTorch and the Vigil, so the frame is a foreign frame.
     const crucible::VigilFgCtx fg = vigil.mint_producer_context();
     crucible::OpRecordStack& record_stack = vigil.op_record_stack(fg);
-    vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) {
+    vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth, crucible::VigilRecorder&) {
         record_stack.with_foreign_frame<MAX_INLINE_METAS>(
             [&](auto slots) {
                 record_boxed_op(op, dispatch_keys, *stack, state, vigil, fg, depth,
@@ -1357,6 +1359,22 @@ namespace crucible::vessel {
 // acquire order.  constinit: the table has no dynamic initializer.
 CRUCIBLE_PROCESS_WIDE inline constinit ::fixy::FixedArray<::fixy::Atomic<uint64_t>, kTensorKindCount>
     tensor_refusal_counts{};
+
+// The two cold doors that the kernels of register.cpp call.  This unit includes
+// the whole Vigil and the handle table for its own work, so no shard compiles them.
+void register_recorded_name(crucible::VigilRecorder& recorder, crucible::InternalSchemaName const& name) {
+    recorder.vigil()->register_schema_name(name);
+}
+
+::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> claim_recorder(VigilHandle handle) noexcept {
+    return vigil_handles.find_recording_vigil(handle).match(
+        [](::fixy::Ref<crucible::Vigil> vigil) noexcept {
+            crucible::VigilRecorder& recorder = *vigil;
+            return ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>>::some(
+                ::fixy::erase_brand(::fixy::to(recorder)));
+        },
+        [] noexcept { return ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>>{::fixy::none}; });
+}
 
 }  // namespace crucible::vessel
 

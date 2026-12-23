@@ -35,6 +35,14 @@
 //      equal the masks the generator computed from the schema string. Two
 //      readings of one argument list must name the same positions. Measured
 //      over all 3110 operators of the fork: zero disagreements.
+//
+// Cost of an include
+//
+// Each of the 96 shards of register.cpp parses this header and each header
+// below it, and the largest shard is close to the limit of a compile
+// (vessel/torch/CMakeLists.txt gives the numbers).  So this header includes
+// only what a kernel inlines.  A body that a kernel calls goes to
+// record_families.cpp, when it needs a family, or to crucible_fallback.cpp.
 
 #include <fixy/Core.h>
 #include <fixy/Ctx.h>
@@ -49,7 +57,7 @@
 #include <crucible/TensorMeta.h>
 #include <crucible/TraceRing.h>
 #include <crucible/Types.h>
-#include <crucible/Vigil.h>
+#include <crucible/VigilRecorder.h>
 
 #include <c10/core/CrucibleState.h>
 
@@ -60,12 +68,11 @@
 #include <torch/library.h>
 
 #include "aten_op_table.h"
-#include "eager_numerics.h"
 #include "entry_slots.h"
 #include "storage_generation.h"
 #include "tensor_kind.h"
 #include "vessel_api_typed.h"
-#include "vigil_handles.h"
+#include "vigil_slots.h"
 
 #include <array>
 #include <bit>
@@ -1502,25 +1509,29 @@ void record_result(Recording<Capacity, MayOverflow, Home>& recording, const T& r
 // live Vigil, and the calling thread holds it.  A thread that does not hold
 // the handle reads no memory of the Vigil, so a stale copy reads no freed
 // memory.  The first op of a handle that no thread holds claims it.
+//
+// A kernel takes only the recorder of the Vigil (crucible/VigilRecorder.h).
+// The dispatch to the Vigil is one function for each family of operators, and
+// record_dispatch.h holds its body, so this header includes no other part of a
+// Vigil.
 // =====================================================================
 
-// The Vigil of the handle of the TLS state, when the calling thread holds it.
-// The fast path is one load of the context, the load of the table, and two
-// loads and two compares of the slot.
+// The handle of the TLS state.
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[tls-state-pytorch]: the TLS state of PyTorch holds the handle as the bits of its context")
-[[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::Vigil>>
-held_tls_vigil(c10::CrucibleState const& state) noexcept {
-    const VigilHandle handle{std::bit_cast<std::uint64_t>(state.context())};
-    CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    return vigil_handles.find_recording_vigil(handle);
+[[nodiscard]] CRUCIBLE_HOT VigilHandle handle_of_tls(c10::CrucibleState const& state) noexcept {
+    return VigilHandle{std::bit_cast<std::uint64_t>(state.context())};
 }
+CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
-[[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::Vigil>> recording_vigil() noexcept {
+// The recorder of the Vigil of the calling thread while PyTorch records, or no
+// value.  The fast path is one load of the context, the load of the table, and
+// two loads and two compares of the slot.
+[[nodiscard]] CRUCIBLE_HOT ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> recording_vigil() noexcept {
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[gate-reads-recording]: the gate reads the recording state that PyTorch keeps for each thread")
     auto& state = c10::CrucibleState::get_tls_state();
     if (state.mode() == c10::CrucibleMode::INACTIVE) [[likely]]
         return ::fixy::none;
-    return held_tls_vigil(state);
+    return find_recorder(handle_of_tls(state));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 }
 
@@ -1580,109 +1591,6 @@ CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
     return entry;
 }
 
-// The scalar slots of an entry, from the Recording of its operation.
-template <uint32_t Capacity, class Home>
-void write_recorded_scalars(crucible::TraceRing::Entry& entry,
-                            const Recording<Capacity, false, Home>& recording) noexcept {
-    write_scalar_slots(entry, recording.scalars);
-}
-
-template <uint32_t Capacity, class Home>
-void write_recorded_scalars(crucible::TraceRing::Entry& entry,
-                            const Recording<Capacity, true, Home>& recording) noexcept {
-    write_scalar_slots(entry, recording.scalars, recording.overflow);
-}
-
-// The tail of a Recording goes to the Vigil just before the dispatch of its
-// operation (give_scalar_tail of entry_slots.h).  Each operation of the
-// redispatch reached the Vigil before this call, so the tail belongs to this
-// operation.
-template <uint32_t Capacity, class Home>
-CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& /*stack*/,
-                                        const Recording<Capacity, false, Home>& /*recording*/) noexcept {}
-
-template <uint32_t Capacity, class Home>
-CRUCIBLE_INLINE void give_recorded_tail(crucible::OpRecordStack& stack,
-                                        const Recording<Capacity, true, Home>& recording) noexcept {
-    if (gives_tail(recording.scalars, recording.overflow)) [[unlikely]]
-        give_scalar_tail(stack, recording.scalars, recording.overflow);
-}
-
-// Builds the entry of a Recording that fill_meta described in full, and hands
-// it to the Vigil (append_trace_entry).  The Vigil builds the entry in the
-// slot of the ring or of the replay, so this frame holds no entry and does
-// not realign the stack.  The test of the refused description stays out of
-// this frame.  Never inlined, for the reason of append_trace_entry.
-template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
-[[gnu::noinline]] void append_built_entry_(Recording<Capacity, MayOverflow, Home>& recording,
-                                           crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
-                                           crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                           crucible::ScopeHash scope_hash, crucible::OpDepth depth) {
-    const crucible::OpFlags op_flags = entry_op_flags<IsMutable, IsForeach>(dispatch_keys);
-
-    // The door of the source of one op (with_recorded_source of
-    // crucible/ValidatedOp.h) takes the one writer of the records from the
-    // Recording, so no code writes them after the door.  The build of the
-    // source writes the two counts of the entry, and the door cuts the run of
-    // the records from the same counts.
-    //
-    // The trust ladder is discharged at compile time by the ceiling door of
-    // the ladder. Each count of records of the Recording is at most Capacity,
-    // and the scalars fill at most the inline slots, so the constraint of the
-    // door (LadderCeiling) proves that entry_is_well_formed accepts each entry
-    // of this family. fill_meta refuses each rank above the ceiling of
-    // metas_are_well_formed, and it asserts that the ladder accepts each rank
-    // that it keeps. The enumerators of each meta came through the decoders,
-    // and the check at the start of this function refused each other meta.
-    // The boxed fallback and the C ABI build entries from data with no
-    // compile-time bound, and they keep the runtime walk through
-    // validate_ffi_op.
-    //
-    // The schema hash is the one input that is an argument rather than a
-    // constant, because one copy of this function serves each kernel of its
-    // family. The door ends the process for a schema hash of zero, in each
-    // build.
-    // The build reads the Recording and writes no capture, so it captures
-    // each part by value or by const reference.  The source keeps the build,
-    // and a body of a lap that reaches it then reaches no writer.
-    //
-    // The tail goes to the Vigil first, and the door always calls its body,
-    // so the dispatch below takes the tail.
-    give_recorded_tail(vigil.op_record_stack(fg), recording);
-    // The marks of the front end go to the first op that reaches the Vigil
-    // after them.  The op ran before this point, so each op that it ran
-    // reached the Vigil first.  The build below can run twice for one op
-    // (dispatch_built_op), so the take stays out of it.
-    const crucible::EntryMarks marks = vigil.take_entry_marks(fg);
-    crucible::with_recorded_source<Capacity>(
-        recording.take_slots(), recording.counted(),
-        [&held = ::fixy::as_const(recording), schema_hash, op_flags, depth,
-         marks](crucible::TraceRing::Entry& built, ::fixy::View<const crucible::TensorMeta> inputs) noexcept {
-            built.schema_hash = schema_hash;
-            built.op_flags = op_flags;
-            write_recorded_scalars(built, held);
-            // The guard word reads the scalar slots and the counts, which
-            // the door wrote, and the records of the inputs.  The records hold
-            // the inputs as they were before the operation ran, and no
-            // operation of the redispatch wrote them.
-            built.shape_hash = compute_shape_hash(inputs, built, depth, marks, held.scalars.lists);
-        },
-        // dispatch_built_op takes the context of the Vigil's producer claim.
-        // recording_vigil confirmed that this thread can take the claim.  A
-        // kernel reached from an init, background or test context has no such
-        // context, so its call does not compile.  The dispatch builds the
-        // entry in the slot of the ring or of the replay, so this frame holds
-        // no entry.  The body inlines, so the dispatch inlines here.
-        [&] [[gnu::always_inline]] (auto const& source) noexcept {
-            const crucible::DispatchResult result =
-                vigil.dispatch_built_op(fg, source, scope_hash, crucible::CallsiteHash{}, depth);
-            // A region entry comes once for each iteration of a region, so
-            // the read of the eager word is a cold call.
-            if (result.enters_region()) [[unlikely]]
-                observe_eager_numerics(vigil, fg);
-        });
-}
-
 // Builds the entry and hands it to the Vigil. The schema hash arrives as an
 // argument rather than as a template parameter so that one instantiation
 // serves every operator of the same capacity, mutability and kernel family,
@@ -1690,25 +1598,27 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
 // give the flags of the entry (EntryDispatchKeys).  The context is the
 // context of the producer claim, which call_recording took.
 //
-// The function holds only the test of the refused description, and the
-// build goes to append_built_entry_ as a tail call with the same arguments.
-// So the refused operation returns with no frame, and the frame of the
-// dispatch is the frame of the build alone.
+// This header only declares the function, and record_dispatch.h holds its body.
+// So a unit with kernels compiles no dispatch of a Vigil, and record_families.cpp
+// compiles the body one time for each family.
 //
-// Never inlined: an inline copy in each of the 3110 kernels would take the
-// place of the one copy of each family.
+// Never inlined: an inline copy in each of the 3110 kernels would take the place
+// of the one copy of each family.  The attribute used keeps each instance in the
+// object of record_families.cpp, where no code calls it.  The function is hidden,
+// so each kernel calls it directly and not through the table of the global
+// addresses.  GCC reads the attributes of a function template only at its first
+// declaration, so they stand here.
 template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, class Home>
-[[gnu::noinline]] void append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording,
-                                          crucible::SchemaHash schema_hash, EntryDispatchKeys dispatch_keys,
-                                          crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
-                                          crucible::ScopeHash scope_hash, crucible::OpDepth depth) {
-    // A tensor that fill_meta refuses has no meta, so the operation stays out
-    // of the ring, as an operation that the trust ladder refuses.  This is the
-    // rank part and the enumerator part of the ladder on this path.
-    if (recording.each_tensor_description == TensorDescription::refused) [[unlikely]]
-        return;
-    append_built_entry_<IsMutable, IsForeach>(recording, schema_hash, dispatch_keys, vigil, fg, scope_hash, depth);
-}
+[[gnu::noinline, gnu::used, gnu::visibility("hidden")]] void
+append_trace_entry(Recording<Capacity, MayOverflow, Home>& recording, crucible::SchemaHash schema_hash,
+                   EntryDispatchKeys dispatch_keys, crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+                   crucible::ScopeHash scope_hash, crucible::OpDepth depth) noexcept;
+
+// Registers the name of a recorded operator with the schema tables, from the
+// thread that holds the producer claim of the recorder.  Cold: a kernel calls it
+// one time.  crucible_fallback.cpp holds the body.
+[[gnu::visibility("hidden")]] CRUCIBLE_COLD void register_recorded_name(crucible::VigilRecorder& recorder,
+                                                                        crucible::InternalSchemaName const& name);
 
 // =====================================================================
 // The nest and the slots of one recorded operation
@@ -1730,10 +1640,11 @@ template <bool IsMutable, bool IsForeach, uint32_t Capacity, bool MayOverflow, c
 // its slots.  A new list holds no window, so the window of Slots fits.  An
 // operator with an exact bound records here with each call.
 template <class Ret, uint32_t Slots, class Record>
-CRUCIBLE_INLINE Ret record_on_list(crucible::VigilFgCtx const& fg, crucible::OpDepth depth, Record& record) {
+CRUCIBLE_INLINE Ret record_on_list(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
+                                   crucible::OpDepth depth, Record& record) {
     ::foundation::core::WindowStack<crucible::TensorMeta, Slots> list{};
     return list.template with_foreign_window<Slots>(
-        [&](auto slots) -> Ret { return record(fg, depth, ::fixy::erase_brand(std::move(slots))); },
+        [&](auto slots) -> Ret { return record(recorder, fg, depth, ::fixy::erase_brand(std::move(slots))); },
         []() -> Ret { ::fixy::unreachable(); });
 }
 
@@ -1742,8 +1653,9 @@ CRUCIBLE_INLINE Ret record_on_list(crucible::VigilFgCtx const& fg, crucible::OpD
 // operations needs.  The list is in this function, so the frame of the call
 // of the kernel holds no list.
 template <class Ret, uint32_t Slots, class Record>
-CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilFgCtx const& fg, crucible::OpDepth depth, Record& record) {
-    return record_on_list<Ret, Slots>(fg, depth, record);
+CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
+                                      crucible::OpDepth depth, Record& record) {
+    return record_on_list<Ret, Slots>(recorder, fg, depth, record);
 }
 
 // Runs one operation in the nest of the Vigil, with Slots slots for its
@@ -1751,7 +1663,7 @@ CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilFgCtx const& fg, crucible::
 // callable returns or unwinds.  Each operation that the callable runs opens
 // its nest inside this one, so it gets a depth one more.  When the operation
 // raises, or the Vigil refuses it, the close of the nest gives the opaque op
-// in its place (Vigil::with_foreign_op_nest).
+// in its place (VigilRecorder::with_foreign_op_nest).
 //
 // With RecordsInFrame, the slots come from a frame of the record stack of the
 // Vigil, and else from a list on the stack of this call.  An operation that
@@ -1762,23 +1674,82 @@ CRUCIBLE_COLD Ret record_on_deep_list(crucible::VigilFgCtx const& fg, crucible::
 // result, which can be a reference, so the frame is a foreign frame
 // (with_foreign_frame of ValidatedOp.h).
 //
-// The callable takes the context of the producer claim, the depth and the
-// slots, with the brand of their window erased, so each path shares one
-// instance of the body of the record.
+// The callable takes the recorder of the nest, the context of the producer
+// claim, the depth and the slots, with the brand of their window erased, so each
+// path shares one instance of the body of the record.
 template <class Ret, uint32_t Slots, bool RecordsInFrame, class Record>
-CRUCIBLE_INLINE Ret run_recorded_op(crucible::Vigil& vigil, Record& record) {
-    const crucible::VigilFgCtx fg = vigil.mint_producer_context();
-    crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
-    return vigil.with_foreign_op_nest(fg, [&] [[gnu::always_inline]] (crucible::OpDepth depth) -> Ret {
+CRUCIBLE_INLINE Ret run_recorded_op(crucible::VigilRecorder& recorder, Record& record) {
+    const crucible::VigilFgCtx fg = recorder.mint_producer_context();
+    auto record_nested = [&fg, &record] [[gnu::always_inline]] (crucible::OpDepth depth, auto& nested) -> Ret {
         if constexpr (RecordsInFrame) {
-            return stack.template with_foreign_frame<Slots>(
-                [&](auto slots) -> Ret { return record(fg, depth, ::fixy::erase_brand(std::move(slots))); },
-                [&]() -> Ret { return record_on_deep_list<Ret, Slots>(fg, depth, record); });
+            return nested.op_record_stack(fg).template with_foreign_frame<Slots>(
+                [&](auto slots) -> Ret { return record(nested, fg, depth, ::fixy::erase_brand(std::move(slots))); },
+                [&]() -> Ret { return record_on_deep_list<Ret, Slots>(nested, fg, depth, record); });
         } else {
-            return record_on_list<Ret, Slots>(fg, depth, record);
+            return record_on_list<Ret, Slots>(nested, fg, depth, record);
         }
-    });
+    };
+    return recorder.with_foreign_op_nest(fg, record_nested);
 }
+
+// =====================================================================
+// The family of a kernel
+//
+// One function of the dispatch serves each kernel of the same family
+// (append_trace_entry).  The row of the operator and the types of its signature
+// give the family.  The kernel below and record_families.cpp both read it here,
+// so record_families.cpp makes no kernel class to know a family.
+// =====================================================================
+
+struct KernelFamily final {
+    // The count of the slots for the records of the inputs and the results.
+    uint32_t capacity = 0;
+
+    bool is_mutable = false;
+
+    // One of the fused multi-tensor kernels, which is half of what the phase
+    // derivation reads to name an operation an optimizer operation. Constant
+    // here, so the derivation folds to a grad-mode question on this path.
+    bool is_foreach = false;
+
+    // True when the operator can carry more scalars than the inline slots,
+    // more input tensors than the capacity, or more results than the slots after
+    // them: a list has no length bound at compile time.  Only such an operator
+    // folds the overflow digest and gives a tail (entry_slots.h).
+    bool may_overflow = false;
+};
+
+// The bounds that the types of a signature give.  Not defined: the
+// specialization below takes the signature apart.
+template <class Signature>
+struct SignatureBounds;
+
+template <class Ret, class... Args>
+struct SignatureBounds<Ret(Args...)> final {
+    static constexpr uint32_t kResults = result_meta_bound_v<std::remove_cvref_t<Ret>>;
+    static constexpr uint32_t kScalars = scalar_bound_v<Args...>;
+};
+
+// The family of the kernel of one row, with the bounds of its signature.  The
+// bound of the inputs is exact when no argument is a tensor list: one slot for
+// each tensor argument.
+[[nodiscard]] consteval KernelFamily family_of_row(OpEntry const& row, uint32_t result_bound,
+                                                   uint32_t scalar_bound) noexcept {
+    const bool takes_list = row.tensor_list_mask != 0u;
+    const uint32_t tensor_args = ::fixy::narrow<uint32_t>(::fixy::popcount(row.tensor_arg_mask))
+                                     .expect("the count of the bits of a mask is not negative");
+    const uint32_t input_bound = takes_list ? MAX_INLINE_METAS : tensor_args;
+    const uint32_t capacity = ::fixy::min(MAX_INLINE_METAS, input_bound + result_bound);
+    return KernelFamily{.capacity = capacity,
+                        .is_mutable = row.is_mutable,
+                        .is_foreach = is_foreach_op_name(row.name),
+                        .may_overflow = scalar_bound > kInlineScalars || takes_list || input_bound > capacity
+                                     || result_bound == MAX_INLINE_METAS};
+}
+
+template <uint32_t TableIndex, class Signature>
+inline constexpr KernelFamily kernel_family_v = family_of_row(
+    aten_op_row<TableIndex>(), SignatureBounds<Signature>::kResults, SignatureBounds<Signature>::kScalars);
 
 // =====================================================================
 // The kernel
@@ -1808,30 +1779,17 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
                   "read from the schema string");
 
     static constexpr crucible::SchemaHash kSchemaHash{kRow.schema_hash};
-    static constexpr bool kIsMutable = kRow.is_mutable;
 
     // The role of the slots of the argument at Position, of the type Arg.
     template <std::size_t Position, class Arg>
     static constexpr crucible::ScalarRole kArgumentRole = argument_role<Position, Arg>(kSchemaHash);
 
-    // One of the fused multi-tensor kernels, which is half of what the phase
-    // derivation reads to name an operation an optimizer operation. Constant
-    // here, so the derivation folds to a grad-mode question on this path.
-    static constexpr bool kIsForeach = is_foreach_op_name(kRow.name);
-
-    // Exact when no argument is a tensor list: one slot per tensor argument.
-    static constexpr uint32_t kInputBound =
-        kRow.tensor_list_mask == 0u ? static_cast<uint32_t>(::fixy::popcount(kRow.tensor_arg_mask)) : MAX_INLINE_METAS;
-
-    static constexpr uint32_t kResultBound = result_meta_bound_v<std::remove_cvref_t<Ret>>;
-    static constexpr uint32_t kCapacity = ::fixy::min(MAX_INLINE_METAS, kInputBound + kResultBound);
-
-    // True when the operator can carry more scalars than the inline slots,
-    // more input tensors than kCapacity, or more results than the slots after
-    // them: a list has no length bound at compile time.  Only such an operator
-    // folds the overflow digest and gives a tail (entry_slots.h).
-    static constexpr bool kMayOverflow = scalar_bound_v<Args...> > kInlineScalars || kRow.tensor_list_mask != 0u
-                                      || kInputBound > kCapacity || kResultBound == MAX_INLINE_METAS;
+    // The constants of the family of the kernel (KernelFamily).
+    static constexpr KernelFamily kFamily = kernel_family_v<TableIndex, Ret(Args...)>;
+    static constexpr bool kIsMutable = kFamily.is_mutable;
+    static constexpr bool kIsForeach = kFamily.is_foreach;
+    static constexpr bool kMayOverflow = kFamily.may_overflow;
+    static constexpr uint32_t kCapacity = kFamily.capacity;
 
     // append_trace_entry certifies this operator's entries without a runtime
     // check. That is sound only while the ladder accepts the largest entry
@@ -1865,7 +1823,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // and keeps it.  Only libcrucible_dispatch.so instantiates the kernels.
     static inline ::fixy::Atomic<bool> schema_name_registered{false};
 
-    [[gnu::cold, gnu::noinline]] static void register_schema_name_once(crucible::Vigil& vigil) {
+    [[gnu::cold, gnu::noinline]] static void register_schema_name_once(crucible::VigilRecorder& recorder) {
         // The tables take names only from a thread that holds a Vigil's
         // producer claim, which this thread does.  The global table is
         // sealed by now, so the name goes to the late table, which the vessel
@@ -1874,9 +1832,9 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
         // the name.  The hash and the two parts of the row are constants of the
         // program image, and the constructor of the internal name checks them
         // at compile time.
-        vigil.register_schema_name(
-            crucible::InternalSchemaName{kSchemaHash, ::fixy::side_as<crucible::side::SchemaBaseName>(kRow.name),
-                                         ::fixy::side_as<crucible::side::SchemaOverload>(kRow.overload)});
+        register_recorded_name(recorder, crucible::InternalSchemaName{
+                                             kSchemaHash, ::fixy::side_as<crucible::side::SchemaBaseName>(kRow.name),
+                                             ::fixy::side_as<crucible::side::SchemaOverload>(kRow.overload)});
         schema_name_registered.store_release(true);
     }
 
@@ -1894,9 +1852,9 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
 
     // The first registration of the name of the operator, before its first
     // record (schema_name_registered above).
-    CRUCIBLE_INLINE static void register_schema_name_first(crucible::Vigil& vigil) {
+    CRUCIBLE_INLINE static void register_schema_name_first(crucible::VigilRecorder& recorder) {
         if (!schema_name_registered.load_acquire()) [[unlikely]]
-            register_schema_name_once(vigil);
+            register_schema_name_once(recorder);
     }
 
     // Outlined so that the not-recording path above stays a gate, a branch and
@@ -1907,16 +1865,20 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // slots.  The dispatch to the Vigil stays after the redispatch, so a child
     // gets to the Vigil before its parent, as the replay cursor expects.
     //
+    // The record takes the recorder from the nest and not from a capture
+    // (with_foreign_op_nest of crucible/VigilRecorder.h).
+    //
     // The functions from here to call take the arguments of an operator of
     // PyTorch and its dispatch keys, so they are in an ABI region.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[kernel-takes-arguments]: the kernel takes the arguments of an operator of PyTorch and runs it again")
-    [[gnu::noinline]] static Ret call_recording(crucible::Vigil& vigil, c10::DispatchKeySet dispatch_keys,
+    [[gnu::noinline]] static Ret call_recording(crucible::VigilRecorder& recorder, c10::DispatchKeySet dispatch_keys,
                                                 Args... args) {
-        register_schema_name_first(vigil);
-        auto record = [&](crucible::VigilFgCtx const& fg, crucible::OpDepth depth, auto slots) -> Ret {
-            return record_in_slots(vigil, fg, dispatch_keys, depth, std::move(slots), args...);
+        register_schema_name_first(recorder);
+        auto record = [&](crucible::VigilRecorder& nested, crucible::VigilFgCtx const& fg, crucible::OpDepth depth,
+                          auto slots) -> Ret {
+            return record_in_slots(nested, fg, dispatch_keys, depth, std::move(slots), args...);
         };
-        return run_recorded_op<Ret, kSlots, kRecordsInFrame>(vigil, record);
+        return run_recorded_op<Ret, kSlots, kRecordsInFrame>(recorder, record);
     }
 
     // The record of an operator, into the slots of a frame or of a list.  Each
@@ -1925,11 +1887,12 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // value in memory.  The path of the frame then has no call, and the copy
     // of the list is in the code of its caller.
     template <class Brand>
-    CRUCIBLE_INLINE static Ret
-    record_in_slots(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg, c10::DispatchKeySet dispatch_keys,
-                    crucible::OpDepth depth, ::fixy::ViewMut<crucible::TensorMeta, Brand, kSlots> metas, Args... args) {
+    CRUCIBLE_INLINE static Ret record_in_slots(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
+                                               c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
+                                               ::fixy::ViewMut<crucible::TensorMeta, Brand, kSlots> metas,
+                                               Args... args) {
         Recording<kCapacity, kMayOverflow, SlotsLent<Brand>> recording{std::move(metas)};
-        return record_operation(vigil, fg, dispatch_keys, depth, recording, args...);
+        return record_operation(recorder, fg, dispatch_keys, depth, recording, args...);
     }
 
     // Records each argument with the role of its position (kArgumentRole), in
@@ -1945,7 +1908,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // hold the records from the first record_argument to the dispatch, and no
     // other operation writes them in between.
     template <class Home>
-    CRUCIBLE_INLINE static Ret record_operation(crucible::Vigil& vigil, crucible::VigilFgCtx const& fg,
+    CRUCIBLE_INLINE static Ret record_operation(crucible::VigilRecorder& recorder, crucible::VigilFgCtx const& fg,
                                                 c10::DispatchKeySet dispatch_keys, crucible::OpDepth depth,
                                                 Recording<kCapacity, kMayOverflow, Home>& recording, Args... args) {
         // Inputs before the operation runs, because an out= argument is
@@ -1956,8 +1919,8 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
 
         if constexpr (std::is_void_v<Ret>) {
             Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, vigil,
-                                                       fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
+                                                       *recorder.vigil(), fg, scope_hash, depth);
         } else if constexpr (std::is_reference_v<Ret>) {
             // An in-place or out= operator returns a reference to an argument
             // the caller owns, which outlives this frame. The result is held
@@ -1967,14 +1930,14 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
             // DispatchKeySet by value.
             auto* result = &Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
             record_result(recording, *result);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, vigil,
-                                                       fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
+                                                       *recorder.vigil(), fg, scope_hash, depth);
             return *result;
         } else {
             Ret result = Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...);
             record_result(recording, result);
-            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys}, vigil,
-                                                       fg, scope_hash, depth);
+            append_trace_entry<kIsMutable, kIsForeach>(recording, kSchemaHash, EntryDispatchKeys{dispatch_keys},
+                                                       *recorder.vigil(), fg, scope_hash, depth);
             return result;
         }
     }
@@ -2001,7 +1964,7 @@ struct RecordKernel<Op, TableIndex, Ret(Args...)> {
     // PyTorch values of the arm, and a gate cannot read a class of CPython.
     static Ret call(c10::DispatchKeySet dispatch_keys, Args... args) {
         return recording_vigil().match(
-            [&](::fixy::Ref<crucible::Vigil> recorder) -> Ret {
+            [&](::fixy::Ref<crucible::VigilRecorder> recorder) -> Ret {
                 return call_recording(*recorder, dispatch_keys, args...);
             },
             [&]() -> Ret { return Op::redispatch(dispatch_keys & kAfterCrucibleKeyset, args...); });

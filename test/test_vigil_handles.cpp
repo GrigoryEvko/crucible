@@ -17,7 +17,11 @@
 //              Vigil gives wrong_thread, and the Vigil of the create ends
 //   op claim   the first op of a free slot claims it, and another thread then
 //              finds no Vigil
-//   race       one thread ends the Vigil while a second thread claims it,
+//   recorder   the read of the recorder claims nothing.  It gives the recorder of
+//              the live Vigil to the thread that holds the slot.  It gives no
+//              value to another thread, for a free slot, after the end of the
+//              Vigil, and for the old word while a new Vigil has the slot
+//   race      one thread ends the Vigil while a second thread claims it,
 //              reads it and releases it in a loop.  ThreadSanitizer runs the
 //              case too
 //
@@ -350,6 +354,62 @@ void test_op_claims_a_free_slot(TestRunnerCtx const& test) {
     pass(test, "  test_op_claims_a_free_slot: PASSED\n");
 }
 
+// True when the table gives the calling thread a recorder for the handle, with no
+// claim of the slot.
+[[nodiscard]] bool has_held_recorder(Table const& table, VigilHandle handle) noexcept {
+    return table.held_recorder(handle).is_some();
+}
+
+// True when the recorder that the table gives is the recorder of the Vigil that
+// the claim door gives for the same handle.
+[[nodiscard]] bool is_recorder_of_own_vigil(Table& table, VigilHandle handle) noexcept {
+    const ::fixy::Option<::fixy::Ref<crucible::VigilRecorder>> held = table.held_recorder(handle);
+    return held.match(
+        [&table, handle](::fixy::Ref<crucible::VigilRecorder> recorder) noexcept {
+            return ::fixy::same_object(recorder->vigil(),
+                                       table.find_recording_vigil(handle).expect("this thread holds the Vigil"));
+        },
+        [] noexcept { return false; });
+}
+
+void test_held_recorder(TestRunnerCtx const& test) {
+    Table table{};
+    const VigilHandle first = admit(table);
+    const VigilHandle beside = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(is_recorder_of_own_vigil(table, first) && is_recorder_of_own_vigil(table, beside));
+    const ::fixy::FixedArray<VigilHandle, 4> forged{VigilHandle{0}, word_of(0, 2), word_of(0, 3), word_of(5, 1)};
+    for (const VigilHandle word : forged) {
+        CRUCIBLE_FATAL_INVARIANT(!has_held_recorder(table, word));
+    }
+
+    // A second thread gets no recorder while this thread holds the slot.  After
+    // the release no thread gets one, because the read claims nothing, and the
+    // claim of the second thread gives it the recorder.  That claim needs the
+    // release of each Vigil of this thread, because one thread at a time holds the
+    // producer role.
+    CRUCIBLE_FATAL_INVARIANT(on_other_thread([&table, first] noexcept { return !has_held_recorder(table, first); }));
+    CRUCIBLE_FATAL_INVARIANT(refusal_of_release(table, first).is_none());
+    CRUCIBLE_FATAL_INVARIANT(!has_held_recorder(table, first) && has_held_recorder(table, beside));
+    CRUCIBLE_FATAL_INVARIANT(refusal_of_release(table, beside).is_none());
+    CRUCIBLE_FATAL_INVARIANT(on_other_thread([&table, first] noexcept {
+        return !has_held_recorder(table, first) && is_held(table, first) && has_held_recorder(table, first)
+            && refusal_of_release(table, first).is_none();
+    }));
+
+    // The end of the Vigil ends the read of its recorder, on the thread that held
+    // the slot.  A new Vigil takes the slot, and only its own word gives it.
+    CRUCIBLE_FATAL_INVARIANT(is_held(table, beside) && is_held(table, first) && has_held_recorder(table, first));
+    end_vigil(table, first);
+    CRUCIBLE_FATAL_INVARIANT(!has_held_recorder(table, first));
+    const VigilHandle next = admit(table);
+    CRUCIBLE_FATAL_INVARIANT(next == word_of(0, 3));
+    CRUCIBLE_FATAL_INVARIANT(!has_held_recorder(table, first) && is_recorder_of_own_vigil(table, next));
+    CRUCIBLE_FATAL_INVARIANT(is_recorder_of_own_vigil(table, beside));
+    end_vigil(table, next);
+    end_vigil(table, beside);
+    pass(test, "  test_held_recorder: PASSED\n");
+}
+
 // The counts of the second thread of the race: the claims that read the
 // Vigil, and the claims that another thread refused.
 struct RaceCounts {
@@ -445,6 +505,7 @@ int main() {
     test_busy(test);
     test_brand_of_another_thread(test);
     test_op_claims_a_free_slot(test);
+    test_held_recorder(test);
     test_end_against_queries(test);
     return 0;
 }

@@ -101,11 +101,15 @@ public:
     // operator of PyTorch and gives its result, such as a tensor or a
     // reference to one.  Each call stands in an opt-out region of the class
     // ABI, and so does this door, as the foreign frame doors of
-    // ValidatedOp.h.  O(1), and the cost of body.
+    // ValidatedOp.h.  The body also gets this recorder.  The close of the nest
+    // holds the recorder in a register, so a body that takes it from the door and
+    // not from a capture costs a kernel no store and no load.  Each kernel has a
+    // body of its own and calls the door one time, so the door is inline in the
+    // kernel and makes no copy of code.  O(1), and the cost of body.
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-nest-result]: a foreign nest gives the result of an operator of PyTorch")
     template <class Body>
-        requires std::is_invocable_v<Body&&, OpDepth>
-    decltype(auto) with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) &;
+        requires std::is_invocable_v<Body&&, OpDepth, VigilRecorder&>
+    CRUCIBLE_INLINE decltype(auto) with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) &;
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 
     // Gives the opaque op in the place of an op that did not reach this Vigil
@@ -198,10 +202,10 @@ decltype(auto) VigilRecorder::with_op_nest(VigilFgCtx const& fg, Body&& body) & 
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[foreign-nest-result-operator]: a foreign nest gives the result of an operator of PyTorch")
 template <class Body>
-    requires std::is_invocable_v<Body&&, OpDepth>
-decltype(auto) VigilRecorder::with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) & {
+    requires std::is_invocable_v<Body&&, OpDepth, VigilRecorder&>
+CRUCIBLE_INLINE decltype(auto) VigilRecorder::with_foreign_op_nest(VigilFgCtx const& fg, Body&& body) & {
     const VigilOpNest nest{*this, fg};
-    return static_cast<Body&&>(body)(nest.depth());
+    return static_cast<Body&&>(body)(nest.depth(), *this);
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

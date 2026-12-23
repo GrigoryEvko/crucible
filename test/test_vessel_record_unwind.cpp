@@ -46,7 +46,7 @@ CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[unwind-raises-pytorch]: the test raises an er
 // frame.
 template <bool RecordsInFrame>
 [[nodiscard]] bool raise_through_record(crucible::Vigil& vigil) {
-    auto record = [](crucible::VigilFgCtx const&, crucible::OpDepth, auto) -> int {
+    auto record = [](crucible::VigilRecorder&, crucible::VigilFgCtx const&, crucible::OpDepth, auto) -> int {
         static_cast<void>(at::mm(at::ones({2, 3}), at::ones({4, 5})));
         return 0;
     };
@@ -75,7 +75,7 @@ void test_an_error_closes_the_record(crucible::Vigil& vigil) {
 
     uint32_t held_in_next = 0;
     crucible::OpDepth depth_of_next{uint16_t{7}};
-    auto next = [&](crucible::VigilFgCtx const&, crucible::OpDepth depth, auto) -> int {
+    auto next = [&](crucible::VigilRecorder&, crucible::VigilFgCtx const&, crucible::OpDepth depth, auto) -> int {
         held_in_next = stack.held();
         depth_of_next = depth;
         return 1;
@@ -96,7 +96,7 @@ void test_a_parent_catches_the_error_of_a_child(crucible::Vigil& vigil) {
     const crucible::OpRecordStack& stack = vigil.op_record_stack(fg);
     const uint64_t given = stack.given();
 
-    auto parent = [&](crucible::VigilFgCtx const&, crucible::OpDepth depth, auto) -> int {
+    auto parent = [&](crucible::VigilRecorder&, crucible::VigilFgCtx const&, crucible::OpDepth depth, auto) -> int {
         const uint32_t held_by_parent = stack.held();
         CRUCIBLE_TEST_ASSERT(kTest, depth == kTop && stack.depth() == kChild);
         CRUCIBLE_TEST_ASSERT(kTest, raise_through_record<RecordsInFrame>(vigil) && "the child raises to the parent");
