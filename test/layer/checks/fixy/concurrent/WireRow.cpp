@@ -1,7 +1,10 @@
 // The compile-time checks of fixy/concurrent/WireRow.h.
 
-#include <fixy/concurrent/TurnWire.h>
 #include <fixy/concurrent/WireRow.h>
+
+#include <fixy/concurrent/TurnWire.h>
+
+#include <foundation/core/Array.h>
 
 #include <cstddef>
 #include <cstdint>
