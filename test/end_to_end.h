@@ -1,20 +1,25 @@
 #pragma once
 
-// The shared part of test_end_to_end: the synthetic workload, the helpers
-// that feed it to the trace ring and wait for the background thread, and
-// the tests of each group.  The helpers and main are in test_end_to_end.cpp.
-// Each other source file of the test holds one group of tests.
+// The shared part of test_end_to_end: the context of the test, the synthetic
+// workload, the helpers that feed it to the trace ring and wait for the
+// background thread, and the tests of each group.  The helpers and main are in
+// test_end_to_end.cpp.  Each other source file of the test holds one group of
+// tests, and test_end_to_end.cpp includes it by name.
 
 #include <crucible/BackgroundThread.h>
 #include <crucible/CrucibleContext.h>
 #include <crucible/ForegroundCtx.h>
 #include <crucible/MerkleDag.h>
 #include <fixy/Core.h>
+#include <fixy/Ctx.h>
 #include <foundation/effects/Effect.h>
 
 #include "trace_rig.h"
 
 #include <cstdint>
+
+// The context of the test, which each check of the Check family takes.
+inline constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
 
 namespace test_end_to_end {
 

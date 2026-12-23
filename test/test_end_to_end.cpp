@@ -1,5 +1,6 @@
-// The test is several source files of one executable, so that no
-// translation unit holds every test:
+// The test is several source files that compile as one unit.  This file
+// includes each other file by name, so the unit compiles the pipeline one
+// time.  Each file also parses alone (crucible_test of test/CMakeLists.txt):
 //
 //   end_to_end.h                  the shared part
 //   this file                     the helpers and main
@@ -19,13 +20,6 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
-
-namespace {
-
-// The context of the test, which each check of the Check family takes.
-constexpr ::fixy::TestRunnerCtx kTest{::foundation::effects::testing::test()};
-
-}  // namespace
 
 using namespace crucible;
 
@@ -125,6 +119,10 @@ void run_on_first_region(RegionCheck const& check) {
 }
 
 }  // namespace test_end_to_end
+
+#include "test_end_to_end_multi_iteration.cpp"
+#include "test_end_to_end_pool.cpp"
+#include "test_end_to_end_replay.cpp"
 
 int main() {
     using namespace test_end_to_end;
