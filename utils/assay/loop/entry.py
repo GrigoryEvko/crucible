@@ -25,7 +25,8 @@ Work
          steps in the shared mode, and the job holds that lock.  A
          configure preset with no plain test preset and with a filtered test
          preset in the scope builds the target all.  Then it runs `ctest
-         --preset Q` of each such test preset Q
+         --preset Q` of each such test preset Q.  Last, the job builds the
+         target LAYER_REST_TARGET (the layer units)
       3. Each step of STEPS of assay.loop.plan in the scope, in its sequence.
          A command that ends with --build-dir gets the build directory of the
          preset of the step.  The step of `loop fuzz` runs one campaign of
@@ -49,6 +50,15 @@ Work
     a lease of the slot pool and no heavy step (the build steps).  A
     different step of STEPS holds only the lock, because its command gives
     its own job count.  A job that fails stops no other job.
+
+Layer units
+    A build with no CRUCIBLE_EACH_LAYER_UNIT keeps most units of test/layer
+    out of the target all, and its target LAYER_REST_TARGET holds them
+    (test/layer/CMakeLists.txt).  The gate does not build that target.  Each
+    job of a configure preset of objects builds it after the tests of the
+    build, also when a test fails.  So a header that compiles with an error
+    or a warning in one flag set only makes the job of that preset fail.  In
+    each other build the target holds nothing.
 
 Budget
     --budget-s gives the wall time of the run, or DEFAULT_BUDGET_S of the
@@ -139,7 +149,7 @@ import socket
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assay.core import cli, git, jobserver, paths, proc
@@ -186,6 +196,8 @@ FUZZ_WORDS = ("loop", "fuzz")
 # the build of its preset (the build steps).
 CTEST_WORD = "ctest"
 BUILD_WORD = "cmake"
+# The target of test/layer/CMakeLists.txt with the units that a build keeps out of the target all (the layer units).
+LAYER_REST_TARGET = "layer_rest"
 
 
 class State(enum.StrEnum):
@@ -523,9 +535,31 @@ class Runner:
                 return self.ended(job, status, words, Path(f"{prefix}.configure.log"))
         if job.kind is JobKind.PARSE:
             return self.parse(job, build, prefix, deadline, jobs)
-        if job.kind is JobKind.TESTS:
-            return self.tests(job, build, prefix, deadline, jobs)
-        return self.preset_tests(job, build, prefix, deadline, jobs)
+        run_tests = self.tests if job.kind is JobKind.TESTS else self.preset_tests
+        return self.with_layer_units(run_tests(job, build, prefix, deadline, jobs), build, prefix, deadline, jobs)
+
+    def with_layer_units(self, tested: Outcome, build: Path, prefix: Path, deadline: float, jobs: int) -> Outcome:
+        """Build the target LAYER_REST_TARGET after the tests of a build, and add its result (the layer units).
+
+        `tested` is the outcome of the tests.  A job that the budget stopped builds nothing more, and it keeps its
+        outcome.  A build that fails makes the job fail, with the command of the build after the commands of the tests.
+        """
+        if tested.state not in (State.PASSED, State.FAILED):
+            return tested
+        log = Path(f"{prefix}.layer.log")
+        try:
+            cmake = cmake_pin.configured_program(build, "cmake")
+        except cmake_pin.PinError as error:
+            summary = f"{tested.summary}.  The build {build} names no cmake: {error}"
+            return replace(tested, state=State.FAILED, summary=summary)
+        words = [cmake, "--build", str(build), "--target", LAYER_REST_TARGET, "-j", str(jobs)]
+        status = self.logged(words, log, deadline)
+        if status == 0:
+            return tested
+        built = self.ended(tested.job, status, words, log)
+        state = State.FAILED if tested.state is State.FAILED else built.state
+        summary = f"{tested.summary}.  The target {LAYER_REST_TARGET}: {built.summary}"
+        return replace(tested, state=state, summary=summary, reruns=(*tested.reruns, *built.reruns))
 
     def ended(self, job: Job, status: int | None, words: Sequence[str], log: Path) -> Outcome:
         """Return the outcome of a job when a command does not give the exit 0: stopped, or a failure with its command."""

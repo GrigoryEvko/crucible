@@ -7,8 +7,9 @@ The cases hold the scope of each tier, and the jobs of a planted plan in their s
 runner of evidence, the stop of a run at its deadline, and a step that cannot run.  They hold a job of tests in its
 heavy step, which must not wait for its own lock.  They also hold the text of the report and the usage of the command.
 A run removes each report other than the last ones of its tier.  A step of cmake builds the build of its preset with
-no test, so the nightly entry compiles the aarch64 build and only the release entry runs its tests.  --only keeps the
-jobs of its names.  The cases of the usage hold also when the caller runs in a heavy step.
+no test, so the nightly entry compiles the aarch64 build and only the release entry runs its tests.  A job of tests
+builds the layer units that the target all of its build leaves out.  --only keeps the jobs of its names.  The cases of
+the usage hold also when the caller runs in a heavy step.
 """
 
 import tempfile
@@ -195,6 +196,60 @@ def build_step_cases(expect: testing.Expect, directory: Path) -> None:
     )
 
 
+def layer_unit_cases(expect: testing.Expect, directory: Path) -> None:
+    """Hold the build of the layer units after the tests of a build (the layer units).
+
+    The cmake of the build is a planted program that writes its words into a file and exits with the text of a second
+    file.
+    """
+    build = directory / "build-layer"
+    said = directory / "layer-said.txt"
+    exits = directory / "layer-exits.txt"
+    cmake = directory / "layer-cmake"
+    cmake.write_text(f'#!/bin/sh\necho "$@" >> "{said}"\nexit "$(cat "{exits}")"\n', encoding="utf-8")
+    cmake.chmod(0o755)
+    runner = entry.Runner(directory, NIGHTLY, 1, directory, tiers.Tiers((), (), ()))
+    job = entry.Job(entry.JobKind.TESTS, "base", build)
+    command = f"--build {build} --target {entry.LAYER_REST_TARGET} -j 4"
+
+    def after(tested: entry.Outcome, exit_code: int) -> tuple[entry.Outcome, list[str]]:
+        """Return the outcome after the build of the layer units with the exit EXIT_CODE, and the calls of cmake."""
+        said.unlink(missing_ok=True)
+        exits.write_text(str(exit_code), encoding="utf-8")
+        with mock.patch.object(cmake_pin, "configured_program", return_value=str(cmake)):
+            deadline = time.monotonic() + BUILD_BUDGET_S
+            outcome = runner.with_layer_units(tested, build, directory / "layer", deadline, 4)
+        return outcome, said.read_text(encoding="utf-8").splitlines() if said.is_file() else []
+
+    passed = entry.Outcome(job, entry.State.PASSED, "9 tests ran", ran=9)
+    failed = entry.Outcome(job, entry.State.FAILED, "1 tests failed", ran=9, reruns=("ctest -R one",))
+    stopped = entry.Outcome(job, entry.State.STOPPED, "the budget ended")
+    expect(
+        "a job whose tests pass builds the layer units and keeps its outcome", after(passed, 0) == (passed, [command])
+    )
+    outcome, calls = after(passed, 1)
+    expect(
+        f"a layer unit that does not compile makes the job fail with the command of its build: {outcome.summary}",
+        outcome.state is entry.State.FAILED
+        and outcome.ran == 9
+        and outcome.reruns == (f"{cmake} {command}",)
+        and calls == [command],
+    )
+    outcome, calls = after(failed, 1)
+    expect(
+        "a job whose tests fail builds the layer units too, and it gives the commands of the two failures",
+        outcome.state is entry.State.FAILED
+        and outcome.reruns == ("ctest -R one", f"{cmake} {command}")
+        and calls == [command],
+    )
+    expect("a job that the budget stopped builds nothing more", after(stopped, 0) == (stopped, []))
+    unreadable = runner.with_layer_units(passed, build, directory / "layer", 1e18, 4)
+    expect(
+        f"a build that names no cmake makes the job fail with the reason: {unreadable.summary}",
+        unreadable.state is entry.State.FAILED and "names no cmake" in unreadable.summary,
+    )
+
+
 def row(item: str, value: float, unit_wall_s: float | None, key: str = "key") -> evidence_status.Row:
     """Return a planted row of `stress-passes` with a value, the wall time of one unit and a key."""
     return evidence_status.Row(
@@ -307,6 +362,7 @@ def run_cases(expect: testing.Expect) -> None:
         expect("the failed tests of a JUnit report are the failures", entry.failed_names(report) == ["bad"])
         expect("a report that does not read gives no failure", entry.failed_names(Path(directory) / "none") == [])
         build_step_cases(expect, Path(directory))
+        layer_unit_cases(expect, Path(directory))
     expect(
         "a campaign takes the available CPUs that are not reserved, at most CAMPAIGN_CORES",
         entry.campaign_cpus(range(40), (0, 1, 2)) == tuple(range(3, 3 + entry.CAMPAIGN_CORES)),

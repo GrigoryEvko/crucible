@@ -37,8 +37,10 @@
       "displayName": "GCC 16 + libstdc++ 16 (C++26, Release)",
       "binaryDir": "${sourceDir}/build-release",
       "cacheVariables": {
+        "_comment_layer": "The presets default and release-v3 compile each unit of test/layer in the target all. The others of the gate compile there only the units with a preprocessor conditional, and the nightly entry builds the rest (test/layer/CMakeLists.txt)",
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_CXX_FLAGS": "-O1 -march=native -DNDEBUG -g"
+        "CMAKE_CXX_FLAGS": "-O1 -march=native -DNDEBUG -g",
+        "CRUCIBLE_EACH_LAYER_UNIT": "OFF"
       },
       "vendor": { "crucible": { "tier": "gate", "configuration": "x86_64-release" } }
     },
@@ -71,7 +73,8 @@
       "binaryDir": "${sourceDir}/build-release-v3",
       "cacheVariables": {
         "CMAKE_CXX_FLAGS": "-O1 -march=x86-64-v3 -DNDEBUG -g",
-        "CRUCIBLE_X86_LEVEL": "v3"
+        "CRUCIBLE_X86_LEVEL": "v3",
+        "CRUCIBLE_EACH_LAYER_UNIT": "ON"
       },
       "vendor": { "crucible": { "tier": "gate", "configuration": "x86_64-release-v3" } }
     },
@@ -151,7 +154,8 @@
       "binaryDir": "${sourceDir}/build-tsan",
       "cacheVariables": {
         "CRUCIBLE_SANITIZE": "OFF",
-        "CRUCIBLE_TSAN": "ON"
+        "CRUCIBLE_TSAN": "ON",
+        "CRUCIBLE_EACH_LAYER_UNIT": "OFF"
       },
       "vendor": { "crucible": { "tier": "gate", "configuration": "x86_64-debug-tsan-v3" } }
     },
@@ -216,7 +220,8 @@
       "cacheVariables": {
         "CRUCIBLE_SANITIZE": "OFF",
         "CRUCIBLE_TSAN": "OFF",
-        "CRUCIBLE_UBSAN_STRICT": "ON"
+        "CRUCIBLE_UBSAN_STRICT": "ON",
+        "CRUCIBLE_EACH_LAYER_UNIT": "OFF"
       },
       "vendor": { "crucible": { "tier": "gate", "configuration": "x86_64-debug-ubsan-strict-v3" } }
     },

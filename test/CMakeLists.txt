@@ -681,7 +681,7 @@ crucible_script_test(NAME conditional_files_self_test
           -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P ${CMAKE_SOURCE_DIR}/cmake/ConditionalFilesSelfTest.cmake)
 set_tests_properties(conditional_files_self_test PROPERTIES LABELS "ci_guard")
 
-# The tests of cmake/Ccache.cmake.Each one configures a small project.  The
+# The tests of cmake/Ccache.cmake.  Each one configures a small project.  The
 # launcher case tries CRUCIBLE_USE_CCACHE=OFF with ccache in the environment
 # and in -D, a launcher that is not ccache, and the ccache that PATH holds.
 # The two relocation cases build one object with the plugin options of the

@@ -12,8 +12,24 @@
 # header includes that header, alone, against the root of its layer.  An
 # include of a higher layer then does not resolve, and a name of a higher
 # layer then has no declaration to find.  The sentinels also prove that each
-# header compiles alone.  Each build compiles them, so a break stops the
-# build and not only a test.
+# header compiles alone.  Each build with CRUCIBLE_EACH_LAYER_UNIT compiles
+# them, so a break stops the build and not only a test.
+#
+# Most headers give each configuration the same text.  Two flag sets of the
+# landing gate compile each unit of this directory: the presets default and
+# bench-fuzz with AddressSanitizer, and release-v3.  The presets release,
+# tsan and ubsan-strict turn CRUCIBLE_EACH_LAYER_UNIT off.  Such a build
+# compiles in `all` only the sentinel of each header with a preprocessor
+# conditional in its text or in the text of its check file
+# (cmake/ConditionalFiles.cmake), because an arm of that text can be for that
+# build only.  The target layer_rest holds each other sentinel and each walk
+# unit of such a build.  The nightly entry builds layer_rest in each build of
+# objects (assay.loop.entry), so a warning of one flag set still shows there.
+# In a build with CRUCIBLE_EACH_LAYER_UNIT, layer_rest holds nothing.
+# The rule does not see a header with no conditional that includes a header
+# with one, whose checks can then differ in tsan or in ubsan-strict.  The
+# sentinel of the included header compiles there, and layer_rest covers the
+# other one in the nightly entry.
 #
 # The crucible layer can name each layer, so its sentinels compile against
 # the full include root.  A crucible header that cannot compile alone has a
@@ -38,8 +54,8 @@
 # that runs where the header stands runs again in each translation unit that
 # includes the header, so an evaluation of more operations stops the build.
 # A variable template or a template that no code instantiates costs nothing
-# there.  The one-line unit of a header with no check file is its sentinel,
-# which each build compiles.  The one-line units of the headers with a check
+# there.  The one-line unit of a header with no check file is its sentinel.
+# The one-line units of the headers with a check
 # file are the objects of layer_alone_<layer>, because the checks of a check
 # file can need more operations than the header.  The target layer_alone
 # builds them, `all` does not, and the gate builds the target in the build of
@@ -176,6 +192,34 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/walk-headers.cmake")
 # build them.  The gate builds this target in the build of the preset default.
 add_custom_target(layer_alone)
 
+# The units that `all` of this build leaves out (the head comment).
+option(CRUCIBLE_EACH_LAYER_UNIT
+       "The target all compiles each unit of test/layer, and not only the units with a preprocessor conditional" ON)
+add_custom_target(layer_rest)
+
+# The headers and the check files with a preprocessor conditional, relative to
+# the source root.  A build with CRUCIBLE_EACH_LAYER_UNIT does not read them.
+# A header of crucible-not-standalone.txt has no sentinel, so it is not in the
+# list.
+include("${CMAKE_SOURCE_DIR}/cmake/ConditionalFiles.cmake")
+set(_conditional_files "")
+if(NOT CRUCIBLE_EACH_LAYER_UNIT)
+  set(_layer_texts "")
+  foreach(_layer foundation fixy crucible)
+    file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
+         RELATIVE "${_layer_include}" "${_layer_include}/${_layer}/*.h")
+    if(_not_standalone)
+      list(REMOVE_ITEM _headers ${_not_standalone})
+    endif()
+    list(TRANSFORM _headers PREPEND "include/")
+    list(APPEND _layer_texts ${_headers})
+  endforeach()
+  list(TRANSFORM _check_files PREPEND "test/layer/checks/" OUTPUT_VARIABLE _check_texts)
+  list(APPEND _layer_texts ${_check_texts})
+  list(SORT _layer_texts)
+  crucible_conditional_files(layer_conditional_files "${CMAKE_SOURCE_DIR}" _conditional_files ${_layer_texts})
+endif()
+
 # The roster test of the product borrows (test/test_product_borrow_roster.cpp)
 # reads each class of the namespace crucible by reflection.  The loop below
 # writes each crucible header that compiles alone into product_headers.h, which
@@ -206,13 +250,16 @@ foreach(_layer foundation fixy crucible)
   # One sentinel per public header: its check file when it has one, and a
   # generated one-line file when it has none.  Each header gets the one-line
   # file, with the operation limit of a header alone, and the one-line file
-  # of a header with a check file goes to layer_alone_<layer>.
+  # of a header with a check file goes to layer_alone_<layer>.  A build with no
+  # CRUCIBLE_EACH_LAYER_UNIT gives the sentinel of a header with no conditional
+  # to layer_rest_<layer>.
   # file(CONFIGURE) rewrites a generated file only when its text changes, so
   # a configure run does not force a rebuild.
   file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
        RELATIVE "${_layer_include}" "${_layer_include}/${_layer}/*.h")
   list(SORT _headers)
   set(_sentinels "")
+  set(_rest_units "")
   set(_alone_units "")
   foreach(_header IN LISTS _headers)
     if(_header IN_LIST _not_standalone)
@@ -246,22 +293,35 @@ foreach(_layer foundation fixy crucible)
     set(_sentinel_options "-fconstexpr-ops-limit=${_header_limit}")
     set(_sentinel_argument "${CRUCIBLE_QUARANTINE_SENTINEL_ARGUMENT}=include/${_header}")
     string(REGEX REPLACE "\\.h$" ".cpp" _check "${_header}")
+    set(_sentinel_list _sentinels)
+    if(NOT CRUCIBLE_EACH_LAYER_UNIT AND NOT "include/${_header}" IN_LIST _conditional_files
+       AND NOT "test/layer/checks/${_check}" IN_LIST _conditional_files)
+      set(_sentinel_list _rest_units)
+    endif()
     if(EXISTS "${_layer_checks}/${_check}")
-      list(APPEND _sentinels "${_layer_checks}/${_check}")
+      list(APPEND ${_sentinel_list} "${_layer_checks}/${_check}")
       list(APPEND _alone_units "${_sentinel}")
       set_source_files_properties("${_layer_checks}/${_check}" PROPERTIES COMPILE_OPTIONS "${_sentinel_argument}")
     else()
-      list(APPEND _sentinels "${_sentinel}")
+      list(APPEND ${_sentinel_list} "${_sentinel}")
       list(APPEND _sentinel_options ${_sentinel_argument})
     endif()
     set_source_files_properties("${_sentinel}" PROPERTIES COMPILE_OPTIONS "${_sentinel_options}")
   endforeach()
-  if(NOT _sentinels)
+  if(NOT _sentinels AND NOT _rest_units)
     message(FATAL_ERROR "test/layer: include/${_layer} has no header, so the layer sentinel would compile nothing")
   endif()
 
-  set(_layer_targets layer_sentinel_${_layer})
-  add_library(layer_sentinel_${_layer} OBJECT ${_sentinels})
+  set(_layer_targets "")
+  if(_sentinels)
+    add_library(layer_sentinel_${_layer} OBJECT ${_sentinels})
+    list(APPEND _layer_targets layer_sentinel_${_layer})
+  endif()
+  if(_rest_units)
+    add_library(layer_rest_${_layer} OBJECT EXCLUDE_FROM_ALL ${_rest_units})
+    add_dependencies(layer_rest layer_rest_${_layer})
+    list(APPEND _layer_targets layer_rest_${_layer})
+  endif()
   if(_alone_units)
     add_library(layer_alone_${_layer} OBJECT EXCLUDE_FROM_ALL ${_alone_units})
     add_dependencies(layer_alone layer_alone_${_layer})
@@ -294,7 +354,8 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/product_headers/product_heade
 # header opens, one row `<layer>/<path>.cpp | weight | namespaces` each.
 # `loop derive walk-units --write` (utils/assay/loop/derive/walk_units.py)
 # writes the list from the parse tree, and the test guard_derived_files fails
-# when the list and the tree disagree.  Each build compiles the units, so a
+# when the list and the tree disagree.  Each build with
+# CRUCIBLE_EACH_LAYER_UNIT compiles the units, so a
 # refused member stops the build.  file(CONFIGURE) rewrites a list only when
 # its text changes.
 #
@@ -440,6 +501,10 @@ foreach(_unit RANGE ${_walk_last_unit})
                              "${CMAKE_CURRENT_BINARY_DIR}/walk_headers" "${_unit_dir}" "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(layer_walks_across_headers_${_unit} PRIVATE
     $<TARGET_PROPERTY:crucible,INTERFACE_COMPILE_DEFINITIONS>)
+  if(NOT CRUCIBLE_EACH_LAYER_UNIT)
+    set_target_properties(layer_walks_across_headers_${_unit} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    add_dependencies(layer_rest layer_walks_across_headers_${_unit})
+  endif()
 endforeach()
 # Each check file of the list is in exactly one unit.
 list(SORT _walk_placed)

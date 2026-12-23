@@ -4,7 +4,8 @@
 line.  Exit 0 when each case holds, else 1.
 
 The cases hold the block of one preset and each of its problems.  They hold
-the tiers of a planted presets file, and the presets of this tree.
+the tiers of a planted presets file, and the presets of this tree.  They also
+hold the flag sets of the gate that compile each unit of test/layer.
 """
 
 import json
@@ -12,12 +13,15 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from assay.core import configuration as build_config
 from assay.core import paths, testing
-from assay.loop import tiers
+from assay.loop import gate, tiers
 from assay.readers import cmake
 
 CONFIGURE = tiers.PresetKind.CONFIGURE
 TEST = tiers.PresetKind.TEST
+# The option of test/layer/CMakeLists.txt that puts each layer unit into the target all.  Its preset value is ON.
+LAYER_OPTION = "CRUCIBLE_EACH_LAYER_UNIT"
 
 # The presets of a planted presets file.  Each preset name tells the case that it holds.
 PLANTED_CONFIGURE: list[dict[str, object]] = [
@@ -219,6 +223,26 @@ def tree_cases(expect: testing.Expect) -> None:
     )
 
 
+def layer_unit_cases(expect: testing.Expect) -> None:
+    """Hold the flag sets of the gate that compile each unit of test/layer (test/layer/CMakeLists.txt).
+
+    The gate runs a preset of ON_REQUEST only for some changes.  So a Debug preset and a Release preset outside
+    ON_REQUEST must compile each unit.  A rule that expects a fact of each header reads it in these builds.
+    """
+    configure = [preset for item in cmake.presets(paths.REPO_ROOT) for preset in item.configure]
+    each: dict[str, set[str]] = {}
+    for item in tiers.read(paths.REPO_ROOT).configure:
+        if item.tier is not tiers.Tier.GATE or item.is_parse or item.name in gate.ON_REQUEST:
+            continue
+        variables = cmake.effective(configure, item.name).cache_variables
+        if build_config.normalized("BOOL", variables.get(LAYER_OPTION) or "ON") == "on":
+            each.setdefault(variables.get("CMAKE_BUILD_TYPE") or "", set()).add(item.name)
+    expect(
+        f"a Debug preset and a Release preset that the gate runs for each header compile each layer unit: {each}",
+        set(each) == {"Debug", "Release"},
+    )
+
+
 def main(argv: list[str]) -> int:
     """Run each case, and return 0 when each case holds."""
-    return testing.run(__name__.removeprefix("assay."), argv, (block_cases, read_cases, tree_cases))
+    return testing.run(__name__.removeprefix("assay."), argv, (block_cases, read_cases, tree_cases, layer_unit_cases))
