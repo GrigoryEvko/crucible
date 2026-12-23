@@ -106,6 +106,9 @@ Normalization
         jump name their callee.  A local constant .LC12 becomes .LC, and a
         different section symbol, such as a switch table, keeps only the
         kind of its section.  The displacement of rip goes.
+      - A displacement of zero goes.  An address on rbp or r13 has no form
+        with no displacement, so the assembler writes a zero there.  The
+        choice of the register then does not change the text.
       - The mnemonic keeps its lock or rep prefix.  A constant operand and
         each other displacement stay.
 
@@ -2093,9 +2096,13 @@ def register_class(word: str) -> str:
 
 
 def normalized_operand(operand: objdump.Operand) -> str:
-    """Return one operand with the class of each register, and with no displacement of rip (the normalization)."""
+    """Return one operand with the class of each register, and with no displacement of rip or of zero.
+
+    The normalization gives the reason of both.
+    """
     if isinstance(operand, objdump.Memory):
-        return operand.spelling(register_class, keeps_displacement=operand.base != RIP)
+        keeps_displacement = operand.base != RIP and operand.displacement != 0
+        return operand.spelling(register_class, keeps_displacement=keeps_displacement)
     return operand.spelling(register_class)
 
 

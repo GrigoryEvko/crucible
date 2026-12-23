@@ -135,9 +135,14 @@ def plain(*texts: str) -> list[Line]:
 
 
 def normalization_cases(expect: testing.Expect) -> None:
-    """Hold the class of each register, the removal of the displacement of rip, and the text of a symbol."""
+    """Hold the class of each register, the removal of a displacement of rip or of zero, and the text of a symbol."""
     cases = (
         ("mov", "rax,QWORD PTR [rdi+0x8]", "mov g64,QWORD PTR [g64+0x8]"),
+        ("inc", "QWORD PTR [r13+0x0]", "inc QWORD PTR [g64]"),
+        ("inc", "QWORD PTR [r12]", "inc QWORD PTR [g64]"),
+        ("mov", "rax,QWORD PTR [rbp+0x0]", "mov g64,QWORD PTR [rbp]"),
+        ("mov", "rax,QWORD PTR [r13+rcx*8+0x0]", "mov g64,QWORD PTR [g64+g64*8]"),
+        ("mov", "rax,QWORD PTR [r13-0x8]", "mov g64,QWORD PTR [g64-0x8]"),
         ("add", "r9d,ecx", "add g32,g32"),
         ("movzx", "eax,dil", "movzx g32,g8"),
         ("vpaddd", "ymm0,ymm1,ymm15", "vpaddd v256,v256,v256"),
