@@ -122,6 +122,7 @@
 
 #include <foundation/Platform.h>
 #include <foundation/Quarantine.h>
+#include <foundation/core/Immortal.h>
 #include <fixy/Core.h>
 
 #include <array>
@@ -265,15 +266,48 @@ template <class Holds>
         .handle_status = CRUCIBLE_HANDLE_LIVE, .outcome = CRUCIBLE_REPLAY_KERNEL_ERROR, .refused_op = {}};
 }
 
-// True when holds gives true for the place of each entry of a flat run of size
-// items with step items for each entry.  The walk stops at the first false.
-// Linear in the entries.
+// True when holds gives true for each place below count.  The walk stops at the
+// first false.  Linear in count.
 template <class Holds>
-[[nodiscard]] constexpr bool holds_each(std::ptrdiff_t size, std::ptrdiff_t step, Holds&& holds) {
-    for (std::ptrdiff_t place = 0; place < size; place += step) {
+[[nodiscard]] constexpr bool holds_each(std::ptrdiff_t count, Holds&& holds) {
+    for (std::ptrdiff_t place = 0; place < count; ++place) {
         if (!holds(place)) return false;
     }
     return true;
+}
+
+// True when holds gives true for each entry of an array.  The walk stops at the
+// first false.  Linear in the entries.
+template <class Entries, class Holds>
+[[nodiscard]] constexpr bool holds_every(Entries const& entries, Holds&& holds) {
+    for (auto const& entry : entries) {
+        if (!holds(entry)) return false;
+    }
+    return true;
+}
+
+// The place that names no plan, for has_plan.
+inline constexpr std::size_t kNoPlace = static_cast<std::size_t>(-1);
+
+// True when is_match holds for the tuple of a pinned state of plans, other than
+// the one at the place skip.  A slot with no plan has no tuple.  The walk stops
+// at the first match.  Linear in the plans.
+template <class Plans, class IsMatch>
+[[nodiscard]] bool has_plan(Plans const& plans, std::size_t skip, IsMatch&& is_match) {
+    std::size_t place = 0;
+    for (auto const& pinned : plans) {
+        if (place != skip && pinned.tuple != nullptr && is_match(pinned.tuple)) return true;
+        ++place;
+    }
+    return false;
+}
+
+// Body on the place of the first item of each entry of a flat run of size items,
+// with step items for each entry.  Linear in the entries.
+template <class Body>
+constexpr void for_each_entry(std::ptrdiff_t size, std::ptrdiff_t step, Body&& body) {
+    for (std::ptrdiff_t place = 0; place < size; place += step)
+        body(place);
 }
 
 }  // namespace crucible::vessel::replay_module
@@ -289,13 +323,36 @@ inline constexpr std::size_t kMaxArgs = 8;
 // The bytes of the text of an error of PyTorch that a RuntimeError carries.
 inline constexpr uint32_t kErrorTextBytes = 512;
 
+// A closure cell with the content that it had at the prepare.
+struct PinnedCell {
+    PyObject* cell = nullptr;
+    PyObject* content = nullptr;
+};
+
+// An object with the class and the __dict__ that it had at the prepare.
+struct PinnedObject {
+    PyObject* object = nullptr;
+    PyObject* cls = nullptr;
+    PyObject* dict = nullptr;
+};
+
+// The pinned state of a plan: the tuple of its prepare (PinnedPart), or null,
+// and the references that each replay compares (holds_references), in two
+// arrays.  The tuple is a strong reference, and the arrays borrow the objects
+// that it holds.  So the three leave together (release_watch).  An array of the
+// base would put the allocator of the base into this library, and the vessel
+// holds that allocator one time.
+struct PinnedState {
+    PyObject* tuple = nullptr;
+    std::vector<PinnedCell> cells{};
+    std::vector<PinnedObject> objects{};
+};
+
 // The state of the module: the id of its dict watcher, of its type watcher
 // and of its function watcher, the count of the live module objects, the
-// table of the epochs and the counts, the pinned state of the plan of each
-// Vigil slot, and the exception type of a refused handle.  The GIL guards each
-// field.  The pinned state is a strong reference of the tuple of the prepare
-// (PinnedPart), or null, and the table keeps the handle and the epoch of that
-// prepare.
+// table of the epochs and the counts, and the exception type of a refused
+// handle.  The GIL guards each field.  The table keeps the handle and the epoch
+// of the prepare of each pinned state (plan_pins).
 //
 // The state belongs to the process, not to one module object: each exec of
 // the module from this library, such as a second module_from_spec of its
@@ -310,7 +367,6 @@ struct ModuleState {
     int function_watcher = -1;
     uint32_t live_modules = 0;
     WatchTable table{};
-    std::array<PyObject*, crucible::vessel::kVigilSlots> plans{};
     // The arguments of the class torch.nn.Parameter at the prepare of each
     // plan (parameters_of).
     std::array<uint32_t, crucible::vessel::kVigilSlots> parameter_arguments{};
@@ -327,17 +383,33 @@ struct ModuleState {
 
 CRUCIBLE_PROCESS_WIDE inline constinit ModuleState state{};
 
-// The tuple of one part of the pinned state of a plan.
+// The pinned state of the plan of each Vigil slot, which the first exec of the
+// module fills.  The GIL guards it.  The arrays of a pinned state have a
+// destructor, and a static object with one registers with the C library.  So the
+// states are in an Immortal, and release_watch empties each one.
+CRUCIBLE_PROCESS_WIDE inline constinit ::foundation::core::Immortal<
+    std::array<PinnedState, crucible::vessel::kVigilSlots>>
+    plan_pins{};
+
+// The item at place of a tuple, a borrow of the reference that the tuple holds.
+// CPython makes sure that the object is a tuple with that place, and the process
+// ends for another one.  This is the one read of a tuple in the module.
+[[nodiscard]] static PyObject* item_of(PyObject* tuple, std::ptrdiff_t place) noexcept {
+    PyObject* const item = PyTuple_GetItem(tuple, place);
+    CRUCIBLE_FATAL_INVARIANT(item != nullptr);
+    return item;
+}
+
+// The tuple of one part of a pinned state.
 [[nodiscard]] static PyObject* part_of(PyObject* pinned, PinnedPart part) noexcept {
-    return PyTuple_GET_ITEM(pinned, place_of(part));
+    return item_of(pinned, place_of(part));
 }
 
 // True when is_item holds for an item of the tuple.  The walk stops at the
 // first such item.  Linear in the tuple.
 template <class IsItem>
 [[nodiscard]] static bool has_item(PyObject* tuple, IsItem&& is_item) {
-    return !holds_each(PyTuple_GET_SIZE(tuple), 1,
-                       [&](std::ptrdiff_t place) { return !is_item(PyTuple_GET_ITEM(tuple, place)); });
+    return !holds_each(PyTuple_GET_SIZE(tuple), [&](std::ptrdiff_t place) { return !is_item(item_of(tuple, place)); });
 }
 
 // Body on each item of the tuple, in order.  Linear in the tuple.
@@ -349,24 +421,33 @@ static void for_each_item(PyObject* tuple, Body&& body) {
     }));
 }
 
+// The pinned state of the tuple of a prepare (is_pinned_state), which the
+// result borrows.  Linear in the cells and the objects.
+[[nodiscard]] static PinnedState pinned_state_of(PyObject* tuple) {
+    PyObject* const cells = part_of(tuple, PinnedPart::cells);
+    PyObject* const objects = part_of(tuple, PinnedPart::objects);
+    PinnedState pinned{.tuple = tuple, .cells = {}, .objects = {}};
+    for_each_entry(PyTuple_GET_SIZE(cells), kCellItems, [&pinned, cells](std::ptrdiff_t place) {
+        pinned.cells.push_back(PinnedCell{.cell = item_of(cells, place), .content = item_of(cells, place + 1)});
+    });
+    for_each_entry(PyTuple_GET_SIZE(objects), kObjectItems, [&pinned, objects](std::ptrdiff_t place) {
+        pinned.objects.push_back(PinnedObject{.object = item_of(objects, place),
+                                              .cls = item_of(objects, place + 1),
+                                              .dict = item_of(objects, place + 2)});
+    });
+    return pinned;
+}
+
 // True when each closure cell of the pinned state still holds its content, and
 // each object still has its class and its __dict__.  The read of a __dict__
 // makes none, because the pinned state holds the dict that the object already
-// has.  The prepare judges the shape of the two flat tuples (is_pinned_state), so
-// this function does not.  Linear in the cells and the objects, one load and one
-// compare for each reference.
-[[nodiscard]] static bool holds_references(PyObject* pinned) {
-    PyObject* const cells = part_of(pinned, PinnedPart::cells);
-    PyObject* const objects = part_of(pinned, PinnedPart::objects);
-    return holds_each(PyTuple_GET_SIZE(cells), kCellItems,
-                      [cells](std::ptrdiff_t place) {
-                          return PyCell_GET(PyTuple_GET_ITEM(cells, place)) == PyTuple_GET_ITEM(cells, place + 1);
-                      })
-        && holds_each(PyTuple_GET_SIZE(objects), kObjectItems, [objects](std::ptrdiff_t place) {
-               PyObject* const object = PyTuple_GET_ITEM(objects, place);
-               PyObject* const* const dict = _PyObject_GetDictPtr(object);
-               return &Py_TYPE(object)->ob_base.ob_base == PyTuple_GET_ITEM(objects, place + 1) && dict != nullptr
-                   && *dict == PyTuple_GET_ITEM(objects, place + 2);
+// has.  Each replay asks this, so it reads the arrays and no tuple.  Linear in
+// the cells and the objects, one load and one compare for each reference.
+[[nodiscard]] static bool holds_references(PinnedState const& pinned) {
+    return holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_GET(held.cell) == held.content; })
+        && holds_every(pinned.objects, [](PinnedObject const& held) {
+               PyObject* const* const dict = _PyObject_GetDictPtr(held.object);
+               return &Py_TYPE(held.object)->ob_base.ob_base == held.cls && dict != nullptr && *dict == held.dict;
            });
 }
 
@@ -378,29 +459,27 @@ static void for_each_item(PyObject* tuple, Body&& body) {
 // True when the tuple of pairs globals holds a pair of dict.  Linear in the
 // tuple.
 [[nodiscard]] static bool holds_global(PyObject* globals, PyObject* dict) {
-    return has_item(globals, [dict](PyObject* pair) { return PyTuple_GET_ITEM(pair, 0) == dict; });
+    return has_item(globals, [dict](PyObject* pair) { return item_of(pair, 0) == dict; });
 }
 
 // True when an event of dict with key changes nothing that a plan reads: the
 // dict is the globals of a forward of a plan and no pinned dict, and no plan
 // reads the name key in it.  An event with no key, such as a clear, changes
-// each name.  Linear in the plans, their tuples and one set lookup each.
+// each name.  A key that has no hash counts as a name that a plan reads.
+// Linear in the plans, their tuples and one set lookup each.
 [[nodiscard]] static bool is_unread_global(PyObject* dict, PyObject* key) {
     if (key == nullptr) return false;
-    bool is_global = false;
-    for (PyObject* const pinned : state.plans) {
-        if (pinned == nullptr) continue;
-        if (holds_object(part_of(pinned, PinnedPart::dicts), dict)) return false;
-        const bool is_read = has_item(part_of(pinned, PinnedPart::globals), [&](PyObject* pair) {
-            if (PyTuple_GET_ITEM(pair, 0) != dict) return false;
-            is_global = true;
-            const int contains = PySet_Contains(PyTuple_GET_ITEM(pair, 1), key);
-            if (contains < 0) PyErr_Clear();
-            return contains != 0;
-        });
-        if (is_read) return false;
-    }
-    return is_global;
+    const auto reads = [dict, key](PyObject* pinned) {
+        return holds_object(part_of(pinned, PinnedPart::dicts), dict)
+            || has_item(part_of(pinned, PinnedPart::globals), [dict, key](PyObject* pair) {
+                   if (item_of(pair, 0) != dict) return false;
+                   const int contains = PySet_Contains(item_of(pair, 1), key);
+                   if (contains < 0) PyErr_Clear();
+                   return contains != 0;
+               });
+    };
+    const auto names = [dict](PyObject* pinned) { return holds_global(part_of(pinned, PinnedPart::globals), dict); };
+    return !has_plan(*plan_pins.get(), kNoPlace, reads) && has_plan(*plan_pins.get(), kNoPlace, names);
 }
 
 // The callback of the dict watcher: each event of a watched dict bumps the
@@ -440,26 +519,21 @@ static int on_function_event(PyFunction_WatchEvent event, PyFunctionObject* func
     if (event != PyFunction_EVENT_MODIFY_CODE && event != PyFunction_EVENT_MODIFY_DEFAULTS
         && event != PyFunction_EVENT_MODIFY_KWDEFAULTS)
         return 0;
-    for (PyObject* const pinned : state.plans) {
-        if (pinned == nullptr || !holds_object(part_of(pinned, PinnedPart::functions), &function->ob_base)) continue;
+    if (has_plan(*plan_pins.get(), kNoPlace, [function](PyObject* pinned) {
+            return holds_object(part_of(pinned, PinnedPart::functions), &function->ob_base);
+        }))
         state.table.bump();
-        return 0;
-    }
     return 0;
 }
 
 // True when another plan than the one at skip watches object: as a dict, as
 // a globals dict or as a type.  Linear in the plans and their tuples.
 [[nodiscard]] static bool is_watched_elsewhere(PyObject* object, std::size_t skip) {
-    for (std::size_t index = 0; index < state.plans.size(); ++index) {
-        PyObject* const pinned = state.plans[index];
-        if (index == skip || pinned == nullptr) continue;
-        if (holds_object(part_of(pinned, PinnedPart::dicts), object)
+    return has_plan(*plan_pins.get(), skip, [object](PyObject* pinned) {
+        return holds_object(part_of(pinned, PinnedPart::dicts), object)
             || holds_global(part_of(pinned, PinnedPart::globals), object)
-            || holds_object(part_of(pinned, PinnedPart::types), object))
-            return true;
-    }
-    return false;
+            || holds_object(part_of(pinned, PinnedPart::types), object);
+    });
 }
 
 // Unwatches the dict that no plan other than the one at index watches.
@@ -472,12 +546,13 @@ static void unwatch_dict(PyObject* dict, std::size_t index) {
 // The function watcher reads the pinned states, so the release ends the watch
 // of the functions.
 static void release_watch(std::size_t index) {
-    PyObject* const pinned = std::exchange(state.plans[index], nullptr);
+    PinnedState& slot = (*plan_pins.get())[index];
+    PyObject* const pinned = std::exchange(slot, PinnedState{}).tuple;
     state.table.forget(index);
     if (pinned == nullptr) return;
     for_each_item(part_of(pinned, PinnedPart::dicts), [index](PyObject* dict) { unwatch_dict(dict, index); });
     for_each_item(part_of(pinned, PinnedPart::globals),
-                  [index](PyObject* pair) { unwatch_dict(PyTuple_GET_ITEM(pair, 0), index); });
+                  [index](PyObject* pair) { unwatch_dict(item_of(pair, 0), index); });
     for_each_item(part_of(pinned, PinnedPart::types), [index](PyObject* type) {
         if (!is_watched_elsewhere(type, index)) static_cast<void>(PyType_Unwatch(state.type_watcher, type));
     });
@@ -523,7 +598,7 @@ static PyObject* raise_status(uint32_t handle_status) {
     }
     for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position) {
         const bool is_tensor =
-            crucible::vessel::read_thp_variable(PyTuple_GET_ITEM(tuple, position))
+            crucible::vessel::read_thp_variable(item_of(tuple, position))
                 .match(
                     [&tensors](at::Tensor const& tensor) {
                         tensors.push_back(tensor);
@@ -574,8 +649,8 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 // True when item is a pair of a dict and a frozenset: one entry of the
 // globals of a prepare.
 [[nodiscard]] static bool is_global_pair(PyObject* item) {
-    return PyTuple_Check(item) && PyTuple_GET_SIZE(item) == 2 && PyDict_Check(PyTuple_GET_ITEM(item, 0))
-        && PyFrozenSet_Check(PyTuple_GET_ITEM(item, 1));
+    return PyTuple_Check(item) && PyTuple_GET_SIZE(item) == 2 && PyDict_Check(item_of(item, 0))
+        && PyFrozenSet_Check(item_of(item, 1));
 }
 
 // Watches each dict, each globals dict and each type of the pinned state, or
@@ -583,29 +658,30 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 [[nodiscard]] static bool watch_pinned(PyObject* pinned) {
     return !has_item(part_of(pinned, PinnedPart::dicts), fails_to_watch)
         && !has_item(part_of(pinned, PinnedPart::globals),
-                     [](PyObject* pair) { return fails_to_watch(PyTuple_GET_ITEM(pair, 0)); })
+                     [](PyObject* pair) { return fails_to_watch(item_of(pair, 0)); })
         && !has_item(part_of(pinned, PinnedPart::types),
                      [](PyObject* type) { return PyType_Watch(state.type_watcher, type) != 0; });
 }
 
-// True when tuple is a flat tuple of entries with a count of items each, and
-// the first item of each entry passes is_first.  Else false with a TypeError
-// that names what.  Linear in the entries.
-template <class IsFirst>
-[[nodiscard]] static bool is_flat_tuple(PyObject* tuple, std::ptrdiff_t entry_items, IsFirst is_first,
-                                        char const* what) {
-    if (!PyTuple_Check(tuple) || PyTuple_GET_SIZE(tuple) % entry_items != 0) {
-        PyErr_Format(PyExc_TypeError, "the %s come in a flat tuple with %zd items for each", what, entry_items);
-        return false;
-    }
-    const bool is_each = holds_each(PyTuple_GET_SIZE(tuple), entry_items,
-                                    [&](std::ptrdiff_t place) { return is_first(PyTuple_GET_ITEM(tuple, place)); });
-    if (!is_each) PyErr_Format(PyExc_TypeError, "an item of the %s has the wrong type", what);
-    return is_each;
+// True when tuple is a flat tuple of entries with a count of items each.  Else
+// false with a TypeError that names what.
+[[nodiscard]] static bool is_flat_tuple(PyObject* tuple, std::ptrdiff_t entry_items, char const* what) {
+    if (PyTuple_Check(tuple) && PyTuple_GET_SIZE(tuple) % entry_items == 0) return true;
+    PyErr_Format(PyExc_TypeError, "the %s come in a flat tuple with %zd items for each", what, entry_items);
+    return false;
+}
+
+// True when the first item of each entry of the cells is a closure cell.  Else
+// false with a TypeError.  Linear in the cells.
+[[nodiscard]] static bool holds_cells(PinnedState const& pinned) {
+    if (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })) return true;
+    PyErr_SetString(PyExc_TypeError, "an item of the cells has the wrong type");
+    return false;
 }
 
 // True when item is the pinned state of a prepare: a tuple of the parts, each
-// of the shape and with the types of PinnedPart.  Else false with a TypeError.
+// of the shape of PinnedPart, whose watched parts hold the types of it.  Else
+// false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
     if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts) {
         PyErr_SetString(PyExc_TypeError, "the pinned state of a prepare is a tuple of six tuples");
@@ -618,11 +694,8 @@ template <class IsFirst>
         && is_tuple_of(
                part_of(item, PinnedPart::functions), [](PyObject* function) { return PyFunction_Check(function) != 0; },
                "functions")
-        && is_flat_tuple(
-               part_of(item, PinnedPart::cells), kCellItems, [](PyObject* cell) { return PyCell_Check(cell) != 0; },
-               "cells")
-        && is_flat_tuple(
-               part_of(item, PinnedPart::objects), kObjectItems, [](PyObject* /*object*/) { return true; }, "objects");
+        && is_flat_tuple(part_of(item, PinnedPart::cells), kCellItems, "cells")
+        && is_flat_tuple(part_of(item, PinnedPart::objects), kObjectItems, "objects");
 }
 
 // True for a tensor whose class is a subclass of torch.Tensor other than
@@ -651,12 +724,14 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     }
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle) || !is_pinned_state(args[1])) return nullptr;
+    PinnedState pinned = pinned_state_of(args[1]);
+    if (!holds_cells(pinned)) return nullptr;
     std::vector<at::Tensor> bound;
     std::vector<at::Tensor> call;
     if (!read_tensors(args[2], bound) || !read_tensors(args[3], call)) return nullptr;
     const std::size_t index = slot_of(handle);
     release_watch(index);
-    if (!holds_references(args[1]))
+    if (!holds_references(pinned))
         return prepare_result(crucible::vessel::replay::ReplayStatus{.outcome = CRUCIBLE_REPLAY_STALE});
     if (has_item(args[2], is_subclass_tensor) || has_item(args[3], is_subclass_tensor)
         || has_item(args[3], crucible::vessel::has_own_attributes))
@@ -669,9 +744,10 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
     if (status.outcome == CRUCIBLE_REPLAY_DONE) {
         // The plan keeps the pinned state first, so a failed watch below
         // releases each watch that it made.
-        state.plans[index] = Py_NewRef(args[1]);
+        Py_INCREF(pinned.tuple);
+        (*plan_pins.get())[index] = std::move(pinned);
         state.parameter_arguments[index] = parameters_of(call.size(), [items = args[3]](std::size_t position) {
-            return PyTuple_GET_ITEM(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
+            return item_of(items, ::fixy::narrow<Py_ssize_t>(position).expect("a position of one call"));
         });
         state.table.keep(handle);
         if (!watch_pinned(args[1])) {
@@ -698,7 +774,7 @@ static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::ves
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle)) return nullptr;
     if (state.table.gate_of(handle) != PlanGate::current) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
-    if (!holds_references(state.plans[slot_of(handle)])) {
+    if (!holds_references((*plan_pins.get())[slot_of(handle)])) {
         state.table.note_stale_call();
         return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
     }
@@ -735,7 +811,7 @@ static PyObject* follow(PyObject* /*module*/, PyObject* const* args, Py_ssize_t 
 
 // is_plain_call(*args) -> bool.  Linear in the arguments.
 static PyObject* is_plain_call(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    const bool has_plain_arguments = holds_each(nargs, 1, [args](std::ptrdiff_t position) {
+    const bool has_plain_arguments = holds_each(nargs, [args](std::ptrdiff_t position) {
         return !is_subclass_tensor(args[position]) && !crucible::vessel::has_own_attributes(args[position]);
     });
     return PyBool_FromLong(has_plain_arguments && crucible::vessel::replay::has_plain_dispatch_state() ? 1 : 0);
@@ -744,7 +820,7 @@ static PyObject* is_plain_call(PyObject* /*module*/, PyObject* const* args, Py_s
 // has_plain_classes(*tensors) -> bool.  Linear in the tensors.
 static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
     return PyBool_FromLong(
-        holds_each(nargs, 1, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); }) ? 1 : 0);
+        holds_each(nargs, [args](std::ptrdiff_t position) { return !is_subclass_tensor(args[position]); }) ? 1 : 0);
 }
 
 // drop(handle) -> None.
@@ -779,7 +855,7 @@ static void end_arm(PyObject*& dict, PyObject*& key) {
     state.written_dict = nullptr;
     state.written_key = nullptr;
     if (dicts == nullptr) return;
-    for_each_item(dicts, [](PyObject* watched) { unwatch_dict(watched, state.plans.size()); });
+    for_each_item(dicts, [](PyObject* watched) { unwatch_dict(watched, kNoPlace); });
     PyErr_Clear();
     Py_DECREF(dicts);
 }
@@ -840,7 +916,7 @@ static void free_module(void* /*module*/) {
     end_arm(dict, key);
     Py_XDECREF(dict);
     Py_XDECREF(key);
-    for (std::size_t index = 0; index < state.plans.size(); ++index)
+    for (std::size_t index = 0; index < crucible::vessel::kVigilSlots; ++index)
         release_watch(index);
     crucible::vessel::replay::drop_all_replays();
     if (state.watcher >= 0) static_cast<void>(PyDict_ClearWatcher(state.watcher));
@@ -901,6 +977,7 @@ PyMODINIT_FUNC PyInit__crucible_replay() {
     return nullptr;
 #else
     replay_module::ModuleState& state = replay_module::state;
+    if (!replay_module::plan_pins.is_filled()) static_cast<void>(replay_module::plan_pins.fill());
     // The first live module object registers the three watchers and makes the
     // exception type.  Each later one takes them, so an interpreter gives
     // this library one id of each watcher however often the module execs.
