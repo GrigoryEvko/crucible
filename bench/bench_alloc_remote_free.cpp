@@ -111,10 +111,10 @@ struct HearthCalls {
 template <class Calls>
 struct ReferenceCalls {
     [[nodiscard, gnu::always_inline]] static alloc::AddressWord allocate(alloc::HeapState& /*heap*/) noexcept {
-        return Calls::allocate();
+        return bench::reference::WordCallsOf<Calls>::allocate();
     }
     [[gnu::always_inline]] static void release(alloc::HeapState& /*heap*/, alloc::AddressWord block) noexcept {
-        Calls::release(block);
+        bench::reference::WordCallsOf<Calls>::release(block);
     }
     static void flush(alloc::HeapState& /*heap*/) noexcept {}
 };

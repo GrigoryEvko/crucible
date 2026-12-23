@@ -595,13 +595,15 @@ int run_bench() {
     bench::do_not_optimize(scope_pair.sum);
     print_row("hearth pair, scope     ", hearth_scope);
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
-    RowSet mimalloc = run_rows_in("mimalloc", [] noexcept { return bench::reference::MimallocCalls{}; }, blocks);
+    using MimallocWords = bench::reference::WordCallsOf<bench::reference::MimallocCalls>;
+    RowSet mimalloc = run_rows_in("mimalloc", [] noexcept { return MimallocWords{}; }, blocks);
     print_rows("mimalloc 3.7.0", mimalloc);
 #else
     bench::print("  mimalloc: the pin is not installed, so the bench has no row of it\n");
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
-    RowSet jemalloc = run_rows_in("jemalloc", [] noexcept { return bench::reference::JemallocCalls{}; }, blocks);
+    using JemallocWords = bench::reference::WordCallsOf<bench::reference::JemallocCalls>;
+    RowSet jemalloc = run_rows_in("jemalloc", [] noexcept { return JemallocWords{}; }, blocks);
     print_rows("jemalloc 5.4.0", jemalloc);
 #else
     bench::print("  jemalloc: the pin is not installed, so the bench has no row of it\n");

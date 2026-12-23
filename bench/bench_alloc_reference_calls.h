@@ -10,10 +10,10 @@
 //   JemallocCalls   je_malloc and je_free of the pinned jemalloc 5.4.0
 //   GlibcCalls      malloc and free of the C library of the host
 //
-// allocate gives the first byte of a block of 16 bytes as an address word,
-// and release gives the block back.  take gives the first byte of a block of
-// the bytes of an object, for use_copy_of, and give takes it back.  Only these
-// calls hold a raw address.
+// take gives the first byte of a block of the bytes of an object, for
+// use_copy_of, and give takes it back.  allocate of WordCallsOf gives the first
+// byte of a block of 16 bytes as an address word, and release gives the block
+// back.  Only these calls hold a raw address.
 
 #include <foundation/Quarantine.h>
 #include <foundation/alloc/ChunkMap.h>
@@ -39,24 +39,12 @@ namespace bench::reference {
 
 #if defined(CRUCIBLE_BENCH_MIMALLOC)
 struct MimallocCalls {
-    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord allocate() noexcept {
-        return ::foundation::alloc::AddressWord{__builtin_bit_cast(std::uint64_t, mi_malloc(16))};
-    }
-    [[gnu::always_inline]] static void release(::foundation::alloc::AddressWord block) noexcept {
-        mi_free(__builtin_bit_cast(void*, static_cast<std::uint64_t>(block)));
-    }
     [[nodiscard, gnu::always_inline]] static void* take(std::size_t bytes) noexcept { return mi_malloc(bytes); }
     [[gnu::always_inline]] static void give(void* first) noexcept { mi_free(first); }
 };
 #endif
 #if defined(CRUCIBLE_BENCH_JEMALLOC)
 struct JemallocCalls {
-    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord allocate() noexcept {
-        return ::foundation::alloc::AddressWord{__builtin_bit_cast(std::uint64_t, je_malloc(16))};
-    }
-    [[gnu::always_inline]] static void release(::foundation::alloc::AddressWord block) noexcept {
-        je_free(__builtin_bit_cast(void*, static_cast<std::uint64_t>(block)));
-    }
     [[nodiscard, gnu::always_inline]] static void* take(std::size_t bytes) noexcept { return je_malloc(bytes); }
     [[gnu::always_inline]] static void give(void* first) noexcept { je_free(first); }
 };
@@ -72,6 +60,17 @@ struct GlibcCalls {
         return first;
     }
     [[gnu::always_inline]] static void give(void* first) noexcept { __builtin_free(first); }
+};
+
+// The blocks of 16 bytes of the allocator of Calls, as address words.
+template <class Calls>
+struct WordCallsOf {
+    [[nodiscard, gnu::always_inline]] static ::foundation::alloc::AddressWord allocate() noexcept {
+        return ::foundation::alloc::AddressWord{__builtin_bit_cast(std::uint64_t, Calls::take(16))};
+    }
+    [[gnu::always_inline]] static void release(::foundation::alloc::AddressWord block) noexcept {
+        Calls::give(__builtin_bit_cast(void*, static_cast<std::uint64_t>(block)));
+    }
 };
 
 // One object on the heap as code in C has it: the take of the bytes of T, a
