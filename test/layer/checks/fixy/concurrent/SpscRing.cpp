@@ -48,19 +48,34 @@ static_assert(sizeof(Ring<std::uint32_t, 8>) == 5 * 64 && has_no_padding_byte<Ri
 static_assert(sizeof(Ring<Triple, 4>) == 5 * 64 && has_no_padding_byte<Ring<Triple, 4>>);
 static_assert(sizeof(Ring<std::uint8_t, 1>) == 5 * 64 && has_no_padding_byte<Ring<std::uint8_t, 1>>);
 
-// The members of a ring in their order: the head, the empty line after it, the
-// tail, the empty line after it, the cells, and the bytes after the cells.  The
-// empty lines keep the line of each index apart from the next line that a side
-// writes.  Without the line after the head, single pops against single pushes keep
-// less than half of their rate, so a change of this order needs the rows of the
-// bench again.
+// A ring has two published indexes, each with an empty line after it, and then the cells
+// and the bytes after them.  The empty lines keep the line of each index apart from the
+// next line that a side writes.  Without the line after the head, single pops against
+// single pushes keep less than half of their rate, so a change of this order needs the
+// rows of the bench again.
+struct Writer final {};
+template <bool IsTailFirst>
+using Indexes = SpscIndexes<::foundation::SoleWriterProof<Writer, SpscProducerRole>,
+                            ::foundation::SoleWriterProof<Writer, SpscConsumerRole>, IsTailFirst>;
 template <class R>
 inline constexpr bool keeps_the_empty_lines =
-    ::foundation::core::detail::member_count(^^R) == 6 && ::foundation::core::detail::member_offset_at(^^R, 0) == 0
-    && ::foundation::core::detail::member_offset_at(^^R, 2) == 2 * 64
-    && ::foundation::core::detail::member_offset_at(^^R, 4) == 4 * 64;
+    ::foundation::core::detail::member_count(^^R) == 2
+    && ::foundation::core::detail::member_offset_at(^^R, 0) == sizeof(Indexes<false>)
+    && ::foundation::core::detail::base_offset_at(^^R, 1) == 0;
+static_assert(sizeof(Indexes<false>) == 4 * 64 && sizeof(Indexes<true>) == 4 * 64);
 static_assert(keeps_the_empty_lines<Ring<std::uint64_t, 256>> && keeps_the_empty_lines<Ring<std::uint8_t, 1>>
               && keeps_the_empty_lines<Ring<Triple, 16>>);
+
+// The head stands two lines after the start of a ring of small items, and at the start of
+// each other ring (the start of a page).
+static_assert(offsetof(Indexes<true>, tail_) == 0 && offsetof(Indexes<true>, head_) == 2 * 64);
+static_assert(offsetof(Indexes<false>, head_) == 0 && offsetof(Indexes<false>, tail_) == 2 * 64);
+template <class T, bool IsTailFirst>
+inline constexpr bool has_order =
+    std::is_base_of_v<SpscIndexes<::foundation::SoleWriterProof<Ring<T, 64>, SpscProducerRole>,
+                                  ::foundation::SoleWriterProof<Ring<T, 64>, SpscConsumerRole>, IsTailFirst>,
+                      Ring<T, 64>>;
+static_assert(has_order<std::uint64_t, true> && has_order<std::uint8_t, true> && has_order<Triple, false>);
 
 // A position moves with its holder and does not copy.  The position of a
 // consumer that defers does not move either, because its own tail can lie ahead

@@ -164,6 +164,32 @@
 //   offsets of the lines.  Two cores with one word each show no such loss at 64
 //   bytes (bench/bench_line_interference.cpp), so the base keeps 64 bytes as the
 //   distance of two shared words.
+//
+// Start of a page
+//   With items of at most 8 bytes, single pushes are slow when the published head is the
+//   first line of a page of 4 KB.  At such a place the prefetcher of the second cache of the
+//   producer takes nearly each next line of cells as a shared copy.  The store into that line
+//   then needs a second trip to the other core, and the store queue stays full.  Why the
+//   start of a page wakes that prefetcher is not known, and the size of the page has no
+//   part in it.
+//
+//   Many blocks of the base allocator start at a page: about 1 of 6 for a ring of 256 cells of
+//   8 bytes, 1 of 2 for one of 1024 cells, and each block for 2048 cells or more.  So a ring of
+//   such items puts its tail first, and its head stands two lines after its start.  No block
+//   of more than 896 bytes starts two lines before a page, so the head of such a ring in a Box
+//   never stands at that place.  A ring inside a larger object still can.
+//
+//   The numbers are single pushes of 8 bytes between two cores of one L3 group of an EPYC
+//   9754, in M items/s, with the head first and with the tail first:
+//     - 1024 cells in a block that starts at a page: 115 and 203 with single pops, 92 and 138
+//       with visits.
+//     - 256 cells at the start of a page: 85 and 185 with single pops, 88 and 137 with visits.
+//     - 64 cells, and pushes of 16 or 64 items: level.
+//   The four trips with work of changing length differ by less than 1 % between the two orders.
+//
+//   Larger items keep the head first.  At 16 bytes the place costs 6 to 8 %, and the tail
+//   first costs a batch about as much.  At 24 bytes that place is the fastest one for single
+//   pops, and at 32 bytes the tail first loses a tenth of the visits of single pushes.
 
 #include <fixy/Mutation.h>
 #include <fixy/concurrent/RingValue.h>
@@ -232,6 +258,32 @@ struct SpscCellsTail final {
 template <>
 struct SpscCellsTail<0> final {};
 
+// True for an item so small that its ring puts the published tail before the published
+// head (the start of a page).
+template <class T>
+inline constexpr bool is_tail_first = sizeof(T) <= 8;
+
+// The two published indexes of a ring, each with the empty line after it (the empty
+// lines).  No side reads or writes such a line.
+template <class HeadWriter, class TailWriter, bool IsTailFirst>
+struct SpscIndexes {
+    ::fixy::AtomicMonotonic<std::uint64_t, HeadWriter> head_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, HeadWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
+    ::fixy::AtomicMonotonic<std::uint64_t, TailWriter> tail_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, TailWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
+};
+template <class HeadWriter, class TailWriter>
+struct SpscIndexes<HeadWriter, TailWriter, true> {
+    ::fixy::AtomicMonotonic<std::uint64_t, TailWriter> tail_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, TailWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
+    ::fixy::AtomicMonotonic<std::uint64_t, HeadWriter> head_ =
+        ::fixy::mint_atomic_monotonic<std::uint64_t, HeadWriter>(0);
+    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
+};
+
 }  // namespace detail
 
 // Capacity is at least one cell and at most 2^32 cells (WideStepBound of
@@ -239,7 +291,10 @@ struct SpscCellsTail<0> final {};
 // a class, the one maker of the proofs (the proofs).
 template <RingValue T, std::size_t Capacity, class Owner>
     requires ::fixy::WideStepBound<Capacity> && std::is_class_v<Owner>
-class SpscRing : public ::foundation::Pinned<SpscRing<T, Capacity, Owner>> {
+class SpscRing : public ::foundation::Pinned<SpscRing<T, Capacity, Owner>>,
+                 detail::SpscIndexes<::fixy::SoleWriterProof<SpscRing<T, Capacity, Owner>, SpscProducerRole>,
+                                     ::fixy::SoleWriterProof<SpscRing<T, Capacity, Owner>, SpscConsumerRole>,
+                                     detail::is_tail_first<T>> {
 public:
     using value_type = T;
     static constexpr std::size_t channel_capacity = Capacity;
@@ -672,14 +727,10 @@ private:
     //
     // The own index and the cache of each side live in the position of the side
     // (the positions), so the ring holds only what both sides read.
+    using indexes_ = detail::SpscIndexes<head_writer_, tail_writer_, detail::is_tail_first<T>>;
+    using indexes_::head_;
+    using indexes_::tail_;
 
-    ::fixy::AtomicMonotonic<std::uint64_t, head_writer_> head_ =
-        ::fixy::mint_atomic_monotonic<std::uint64_t, head_writer_>(0);
-    // No side reads or writes this line (the empty lines).
-    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_head_{};
-    ::fixy::AtomicMonotonic<std::uint64_t, tail_writer_> tail_ =
-        ::fixy::mint_atomic_monotonic<std::uint64_t, tail_writer_>(0);
-    alignas(64)::foundation::core::FixedArray<std::uint8_t, 64> const line_after_tail_{};
     // The plain cells, whose each access is a door of RingCells, so a model
     // check of the Atomic family records each access.
     alignas(64)::foundation::core::RingCells<T, Capacity> cells_{};
