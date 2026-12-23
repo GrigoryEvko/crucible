@@ -867,6 +867,13 @@ private:
 // annotation no_start_over_bytes refuses the checked lifetime start of
 // foundation/Lifetime.h.
 //
+// The id is no record of a move.  The rule must-consume refuses a use of a
+// moved-from token at compile time, as for each linear token, so a Permission
+// and a Capability hold no byte.  The id stays because two runs of one mint
+// site give two tokens of one type, and no type tells them apart (fact 2 of
+// foundation/Brand.h).  Only the compare of the id keeps the writer of one
+// cell from the cell of the other run.
+//
 // A token moves to another thread, and its holder there is the one writer.
 // Two threads that read one token through a reference to const would both
 // pass the check of the id, and both write the cell.  So the token is not

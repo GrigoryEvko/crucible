@@ -52,18 +52,12 @@ bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_one_t
 bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_one_to_same_dst(): memcpy | the row measures the raw call as a reference
 bench/bench_meta_log.cpp | memory-call | 1 | (anonymous namespace)::memcpy_three_to_advancing_dst(): memcpy | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
-bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_copy(void*, const void*, std::size_t): __builtin_memcpy | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
-bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_fill(void*, int, std::size_t): __builtin_memset | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_fill(void*, int, std::size_t): memset | the row measures the raw call as a reference
-bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_move(void*, const void*, std::size_t): __builtin_memmove | the row measures the raw call as a reference
 bench/memory_glibc.cpp | memory-call | 1 | bench_memory_glibc_move(void*, const void*, std::size_t): memmove | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_compare(const void*, const void*, std::size_t): __builtin_memcmp | the row measures the raw call as a reference
-bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_copy(void*, const void*, std::size_t): __builtin_memcpy | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_copy(void*, const void*, std::size_t): memcpy | the row measures the raw call as a reference
-bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_fill(void*, int, std::size_t): __builtin_memset | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_fill(void*, int, std::size_t): memset | the row measures the raw call as a reference
-bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_move(void*, const void*, std::size_t): __builtin_memmove | the row measures the raw call as a reference
 bench/memory_ours.cpp | memory-call | 1 | bench_memory_ours_move(void*, const void*, std::size_t): memmove | the row measures the raw call as a reference
 include/crucible/BackgroundThread.h | door-use | 1 | crucible::BackgroundThread::Stopped::run_in_row_beside(const T1_0&, const fixy::thread::ThreadOptions&, T1_1) &: foundation::effects::host::BackgroundOwner | the body of run_in_row_beside is the entry of a pipeline thread, as the entry of start_ is: it takes the background context of that thread from the door
 include/fixy/Atom.h | unchecked-use | admit | fixy::atom::detail::atom_refusal_of_(std::meta::info): std::meta::access_context::unchecked | walks the atom namespaces and an owner's members to derive the atom roster
@@ -111,7 +105,6 @@ include/foundation/alloc/SpanCache.h | door-use | 1 | foundation::alloc::detail:
 include/foundation/alloc/SpanCache.h | memory-call | 1 | foundation::alloc::DirtySpan::build_value_init() &&: __builtin_memset | a raw memory call with no typed door at this site, and the typed door of its name takes it
 include/foundation/alloc/SpanCache.h | memory-call | 1 | foundation::alloc::DirtySpan::zeroed() &&: __builtin_memset | a raw memory call with no typed door at this site, and the typed door of its name takes it
 include/foundation/contracts/ArmedRoster.h | unchecked-use | admit | foundation::contracts::detail::collect_predicates(std::meta::info, foundation::reflect::ConstevalList<std::meta::info>&): std::meta::access_context::unchecked | walks a scope to derive the armed-predicate roster
-include/foundation/core/Algorithms.h | memory-call | 1 | foundation::core::equal(foundation::core::View<T0_0, T0_1>, foundation::core::View<T0_2, T0_3>): __builtin_memcmp | the body of a typed door calls the raw form, and an entry of the floor takes it
 include/foundation/core/Algorithms.h | memory-call | 1 | foundation::core::order(foundation::core::View<T0_0, T0_1>, foundation::core::View<T0_2, T0_3>): __builtin_memcmp | the body of a typed door calls the raw form, and an entry of the floor takes it
 include/foundation/core/Array.h | memory-call | 1 | foundation::core::FixedRunDoors::copy_prefix_at(T0_0&, foundation::core::Ranged<0, (static_cast<long int>(T0_2) - 1)>, foundation::core::View<const T0_1, 18446744073709551615>): __builtin_memmove | a raw memory call with no typed door at this site, and the typed door of its name takes it
 include/foundation/core/Array.h | memory-call | 1 | foundation::core::HeapArray::HeapArray(const foundation::core::detail::HeapArrayKey&, foundation::core::detail::ZeroTag, foundation::core::FreshHeapElements<T0_0, T0_1>): __builtin_memset | a raw memory call with no typed door at this site, and the typed door of its name takes it
