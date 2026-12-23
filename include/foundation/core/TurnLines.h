@@ -37,15 +37,18 @@
 //   A place has 128 bytes, because a core can fetch the line beside the one that it reads.
 //   An item of at most 56 bytes stands in one line with its turn and has 8 look places.  An
 //   item of at most 120 bytes takes both lines and has 6.  A larger item has only its poll
-//   place, because its copies cost more than a late look.
+//   place, because its copies cost more than a late look.  Measured on an EPYC 9754 inside
+//   one L3 group, with 0 to 39 multiplies of work on each side: a trip with items of 120
+//   bytes took 240 ns with 6 looks, 278 with 8 or 4 of them, and 293 with a poll.  With items
+//   of 248 bytes it took 310 ns with a poll, and 329 with 4 looks.
 //   So one direction takes 17 places for a small item: 2176 bytes of addresses, and 1088
 //   bytes of the first cache.
 //
 // Halves
 //   A small item leaves one line of each place empty, so the lines of one direction stand in
 //   each second set of the first cache.  The two directions of a dialog take different
-//   halves, and the dialog then spreads over all sets.  On an EPYC 9754, a thread with 8
-//   dialogs took 200 ns for a trip with one half for all lines, and 110 to 130 ns with both.
+//   halves, and the dialog then spreads over all sets.  So a cache of 64 sets with 8 lines
+//   each holds the 34 lines of 15 dialogs, and with one half for all lines it would hold 7.
 //
 // The protocol of the dialog hands each item from one thread to the other, so the class
 // states handoff_cell{} of foundation/Transfer.h, as RingCells does.

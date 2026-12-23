@@ -63,6 +63,12 @@
 //   takes 4352 bytes of addresses and 34 lines, 2176 bytes, of the first cache of each side.
 //   The two directions take different halves of their places, so these lines spread over
 //   all sets of that cache.  A send makes nine stores of the item and nine of its turn.
+//
+// Many wires
+//   A thread that goes through many wires in a loop takes them from a WireRow
+//   (fixy/concurrent/WireRow.h).  In a plain array the constant step from wire to wire
+//   starts the prefetcher of the core, and its requests hold back the stores of a message.
+//   A cache of 512 lines holds 15 wires.
 
 #include <fixy/concurrent/RingValue.h>
 

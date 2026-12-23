@@ -1,4 +1,4 @@
-// Tests of fixy/concurrent/TurnWire.h.
+// Tests of fixy/concurrent/TurnWire.h and of the rows of fixy/concurrent/WireRow.h.
 //
 // One thread first runs both sides, with each kind of item of ring_items.h: a side hears
 // each message one time and in its order, a receive that comes too early gives no value,
@@ -16,6 +16,7 @@
 #include <fixy/Ctx.h>
 #include <fixy/check/Check.h>
 #include <fixy/concurrent/TurnWire.h>
+#include <fixy/concurrent/WireRow.h>
 #include <fixy/os/ThreadTasks.h>
 #include <foundation/Platform.h>
 #include <foundation/core/WorkChain.h>
@@ -157,6 +158,46 @@ void test_the_values_of_a_dialog() {
     }
 }
 
+// One thread runs both sides of each wire of a row.  Each wire carries numbers of its own, so
+// a message that comes from another wire shows.
+void test_a_row_of_wires() {
+    // One wire of the row with both of its sides.
+    struct Dialog final {
+        NumberWire& wire;
+        std::uint64_t number;
+        NumberWire::AskerPosition asker = wire.open_asker(WireOwner::asker<NumberWire>());
+        NumberWire::AnswererPosition answerer = wire.open_answerer(WireOwner::answerer<NumberWire>());
+
+        void ask(std::uint64_t round) noexcept {
+            wire.ask_proven(WireOwner::asker<NumberWire>(), asker, round * 100 + number);
+        }
+        void answer(std::uint64_t round) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_question_proven(WireOwner::answerer<NumberWire>(), answerer)
+                                            == ::fixy::some(round * 100 + number));
+            wire.answer_proven(WireOwner::answerer<NumberWire>(), answerer, round * 200 + number);
+        }
+        void hear(std::uint64_t round) noexcept {
+            CRUCIBLE_TEST_ASSERT(kTest, wire.try_hear_answer_proven(WireOwner::asker<NumberWire>(), asker)
+                                            == ::fixy::some(round * 200 + number));
+        }
+    };
+    cc::WireRow<NumberWire, 3> row{};
+    Dialog first{row.at(::fixy::index<0>()), 1};
+    Dialog second{row.at(::fixy::index<1>()), 2};
+    Dialog third{row.at(::fixy::index<2>()), 3};
+    for (std::uint64_t round = 0; round < 40; ++round) {
+        first.ask(round);
+        second.ask(round);
+        third.ask(round);
+        third.answer(round);
+        first.answer(round);
+        second.answer(round);
+        first.hear(round);
+        second.hear(round);
+        third.hear(round);
+    }
+}
+
 void test_a_step_out_of_turn_ends_the_process() {
     ::fixy::check::expect_dies(
         kTest,
@@ -190,6 +231,7 @@ void test_a_step_out_of_turn_ends_the_process() {
 int main() {
     foundation_test::for_each_ring_item([]<class Kind>() { test_a_kind_on_one_thread<Kind>(); });
     test_the_values_of_a_dialog();
+    test_a_row_of_wires();
     test_a_step_out_of_turn_ends_the_process();
     return 0;
 }

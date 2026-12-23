@@ -58,6 +58,7 @@
 #include <fixy/concurrent/Stage.h>
 #include <fixy/concurrent/StageShape.h>
 #include <fixy/concurrent/TurnWire.h>
+#include <fixy/concurrent/WireRow.h>
 #include <fixy/os/Topology.h>
 #include <fixy/concurrent/WorkerPlan.h>
 #include <fixy/concurrent/WorkingSet.h>
@@ -2581,6 +2582,9 @@ inline constexpr StatedZero kZeros[] = {
      "the role of the proof of the one consumer of an SPSC ring: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::MpscConsumerRole,
      "the role of the proof of the one consumer of an MPSC ring: a tag that names a side, and it is never a value"},
+    {^^::fixy::concurrent::WireRow,
+     "a block of wires that one thread goes through: an owner that holds each wire in place, whose own row folds the "
+     "claims, and it is never a value in a kernel signature"},
     {^^::fixy::concurrent::TurnAskerRole,
      "the role of the proof of the asker of a wire of turns: a tag that names a side, and it is never a value"},
     {^^::fixy::concurrent::TurnAnswererRole,
