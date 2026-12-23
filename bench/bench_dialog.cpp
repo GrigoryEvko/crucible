@@ -101,7 +101,7 @@ constexpr std::uint64_t kLastMessage = 0;
     WorkChain chain = WorkChain::after(message);
     chain.wait(count_work(message, range));
     std::uint64_t const next = mix(message) ^ (message >> 29);
-    return chain.hold(next) | 1;
+    return chain.with_held(next, [](std::uint64_t const& held) noexcept { return held | 1; });
 }
 
 // ── The forms of a dialog ────────────────────────────────────────────
