@@ -86,13 +86,20 @@ concept LeafSource = requires(Source const& source, std::uint32_t leaf, std::uin
 };
 
 // The leaves of the calling core, and the register states that its OS saves.
+//
+// The start of the library of the memory symbols reads these leaves
+// (src/foundation/os/Memory.cpp).  That library calls no function of the C
+// library, so each function on the way from its start to a leaf stays in its
+// caller in each build.  A function of its own could get a stack canary, whose
+// check is such a call.  So these functions name the attribute, and not the
+// mark CRUCIBLE_INLINE, which forces nothing in a build with a sanitizer.
 struct CoreLeaves final {
-    [[nodiscard]] CRUCIBLE_INLINE CpuidWords words(std::uint32_t leaf, std::uint32_t subleaf) const noexcept {
+    [[nodiscard, gnu::always_inline]] CpuidWords words(std::uint32_t leaf, std::uint32_t subleaf) const noexcept {
         return read_cpuid(leaf, subleaf);
     }
 
     // The word XCR0, for a core whose CPUID sets OSXSAVE (read_xcr0).
-    [[nodiscard]] CRUCIBLE_INLINE std::uint64_t saved_states() const noexcept { return read_xcr0(); }
+    [[nodiscard, gnu::always_inline]] std::uint64_t saved_states() const noexcept { return read_xcr0(); }
 };
 
 // The vendor of a core, from the text of leaf 0.  unknown for a text that no
@@ -218,10 +225,12 @@ struct CacheFacts {
 // parameters names, from the leaves of source, or no fact when the leaf names
 // none.  On AMD the cache of level 3 is the cache of one complex of cores.  A
 // hypervisor can give other words than the host, and a list with no end, so
-// the walk ends after kMostCacheSubleaves subleaves.  Complexity: at most 19
-// reads of a leaf.
+// the walk ends after kMostCacheSubleaves subleaves.  The place of the function
+// is a rule of the memory symbols (CoreLeaves).  Complexity: at most 19 reads
+// of a leaf.
 template <LeafSource Source>
-[[nodiscard]] CRUCIBLE_INLINE constexpr CacheFacts decode_cache_facts(Source const& source, CoreCache cache) noexcept {
+[[nodiscard, gnu::always_inline]] constexpr CacheFacts decode_cache_facts(Source const& source,
+                                                                          CoreCache cache) noexcept {
     std::uint32_t leaf = 0;
     if (source.words(0x80000000U, 0).eax >= kLeafOfAmdCaches
         && (source.words(0x80000001U, 0).ecx & kTopologyExtensionsBit) != 0) {
@@ -242,7 +251,7 @@ template <LeafSource Source>
 }
 
 // The facts of a cache of the calling core (decode_cache_facts).
-[[nodiscard]] CRUCIBLE_INLINE CacheFacts read_cache_facts(CoreCache cache) noexcept {
+[[nodiscard, gnu::always_inline]] inline CacheFacts read_cache_facts(CoreCache cache) noexcept {
     return decode_cache_facts(CoreLeaves{}, cache);
 }
 

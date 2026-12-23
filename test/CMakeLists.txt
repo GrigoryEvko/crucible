@@ -621,6 +621,13 @@ crucible_test(test_chase_lev_deque)
 crucible_test(test_atomic_reads_per_turn)
 set_property(SOURCE test_atomic_reads_per_turn.cpp APPEND PROPERTY COMPILE_OPTIONS
   -O2 -fno-inline -finstrument-functions -fno-sanitize=all -fno-profile-arcs -fno-profile-values)
+# The libraries of the program have the sanitizer of the preset, and their
+# marks CRUCIBLE_INLINE then force nothing.  The unit states that it links such
+# objects, so it takes the same form of the mark (foundation/Platform.h).
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND (CRUCIBLE_SANITIZE OR CRUCIBLE_TSAN))
+  set_property(SOURCE test_atomic_reads_per_turn.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    CRUCIBLE_LINKS_SANITIZED_OBJECTS)
+endif()
 
 # Every configure refuses a compiler that does not have each fix in
 # utils/toolchain/gcc/patches.  This test runs the probes on the compiler of the

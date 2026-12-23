@@ -125,17 +125,20 @@ inline constexpr std::size_t kLeastStreamStart = 16448;
     return level3.bytes < kLeastStreamStart ? kNoStreamStart : start;
 }
 
-// The starts of a core from the leaves of source.  Complexity: at most 20 reads
-// of a leaf.
+// The starts of a core from the leaves of source.  The place of the function in
+// its caller is a rule of the memory symbols (CoreLeaves of
+// foundation/os/Cpuid.h).  Complexity: at most 20 reads of a leaf.
 template <LeafSource Source>
-[[nodiscard]] CRUCIBLE_INLINE constexpr StreamStarts decode_stream_starts(Source const& source) noexcept {
+[[nodiscard, gnu::always_inline]] constexpr StreamStarts decode_stream_starts(Source const& source) noexcept {
     CpuVendor const vendor = vendor_of(source.words(0, 0));
     CacheFacts const level3 = decode_cache_facts(source, CoreCache::Level3);
     return StreamStarts{.copy = stream_start_of(vendor, level3), .clear = clear_start_of(level3)};
 }
 
 // The starts of the calling core (decode_stream_starts).
-[[nodiscard]] CRUCIBLE_INLINE StreamStarts read_stream_starts() noexcept { return decode_stream_starts(CoreLeaves{}); }
+[[nodiscard, gnu::always_inline]] inline StreamStarts read_stream_starts() noexcept {
+    return decode_stream_starts(CoreLeaves{});
+}
 
 #endif
 

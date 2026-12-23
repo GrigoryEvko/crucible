@@ -169,8 +169,25 @@ static_assert(__GCC_DESTRUCTIVE_SIZE == 64,
 //   stands in a function with CRUCIBLE_COLD.
 //   A door has no mark when its body is large next to a call: a door that
 //   allocates a run, or the end of an owner that holds a large object.
+//   With AddressSanitizer or ThreadSanitizer the two marks force nothing.
+//   Such a build is a test build, and the sanitizer instruments each copy of a
+//   door, so a forced copy costs compile time and gives no speed.  The level
+//   cannot tell this, because a test build compiles at -O1.
+//   So the marks are for speed only.  Where a correct program needs a function
+//   in its caller, such as the start of the memory symbols, which call no
+//   function of the C library, the function names the attribute always_inline.
+//   One program holds one form of the mark, because the language asks for the
+//   same tokens in each definition of an inline function.  So a unit with no
+//   sanitizer whose program links objects with one states that with the define
+//   CRUCIBLE_LINKS_SANITIZED_OBJECTS (test/CMakeLists.txt gives it to
+//   test_atomic_reads_per_turn).  No link checks the rule.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(CRUCIBLE_LINKS_SANITIZED_OBJECTS)
+#define CRUCIBLE_INLINE inline
+#define CRUCIBLE_HOT [[gnu::hot]] inline
+#else
 #define CRUCIBLE_INLINE [[gnu::always_inline]] inline
 #define CRUCIBLE_HOT [[gnu::hot, gnu::always_inline]] inline
+#endif
 #define CRUCIBLE_COLD [[gnu::cold, gnu::noinline]]
 #define CRUCIBLE_FLATTEN [[gnu::flatten]]
 #define CRUCIBLE_NOINLINE [[gnu::noinline]]
