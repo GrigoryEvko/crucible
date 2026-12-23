@@ -153,19 +153,21 @@ void corrupt_event_bytes() {
             corrupt.set(::foundation::core::Index<s::session_event_size>::check(index).expect(
                             "the index lies inside the record"),
                         static_cast<std::byte>(value));
-            const auto decoded = s::decode_session_event(corrupt.view());
-            if (!decoded) {
-                ++refused;
-                continue;
-            }
-            if (decoded->encode() != corrupt) finish(Outcome::Silent);
-            ++accepted;
+            s::decode_session_event(corrupt.view())
+                .match(
+                    [&corrupt, &accepted](s::SessionEvent decoded) noexcept {
+                        if (decoded.encode() != corrupt) finish(Outcome::Silent);
+                        ++accepted;
+                    },
+                    [&refused](s::EventDecodeError) noexcept { ++refused; });
         }
     }
     for (std::size_t length = 0; length < bytes.size(); ++length) {
-        const auto decoded =
-            s::decode_session_event(bytes.view().window(0, length).expect("the prefix lies inside the record"));
-        if (decoded || decoded.error() != s::EventDecodeError::Truncated) finish(Outcome::Silent);
+        const bool is_truncated =
+            s::decode_session_event(bytes.view().window(0, length).expect("the prefix lies inside the record"))
+                .match([](s::SessionEvent) noexcept { return false; },
+                       [](s::EventDecodeError error) noexcept { return error == s::EventDecodeError::Truncated; });
+        if (!is_truncated) finish(Outcome::Silent);
     }
     ::foundation::core::FixedArray<std::byte, 2 * s::session_event_size - 1> torn{};
     std::size_t position = 0;

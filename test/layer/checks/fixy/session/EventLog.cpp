@@ -22,7 +22,8 @@ namespace fixy::session {
 namespace detail::event_log {
 
 static_assert(sizeof(RawEvent) == session_event_size);
-static_assert(offsetof(RawEvent, pad) == 67, "the padding of the wire record starts at byte 67");
+static_assert(offsetof(RawEvent, crash_cause) == 67 && offsetof(RawEvent, padding) == 68,
+              "the crash lane of the wire record is byte 67, and its padding is the four bytes after it");
 
 }  // namespace detail::event_log
 
@@ -166,22 +167,30 @@ static_assert(std::is_same_v<decltype(std::declval<SessionEvent const&>().encode
                              ::foundation::core::FixedArray<std::byte, session_event_size>>);
 static_assert(std::is_invocable_v<decltype(&decode_session_event), ::foundation::core::View<std::byte const>>);
 
-// The proof over each byte (foundation/core/Domain.h): the table of the bytes
-// that name an enumerator, which the decode of an event reads for each byte
-// of the wire, agrees with enum_from of the Scalar family.  The two read the
-// enumerators by two routes: the text walk of the table, and the sorted set
-// and its test of names_enumerator.
+// The proof over each byte (foundation/core/Domain.h): the test that the decode
+// of an event does for each control byte of the wire agrees with a walk of the
+// enumerators.  The two read the enumerators by two routes: the test reads the
+// sorted set of enum_from, and the walk is that of the names.
 namespace detail::event_log_domain_checks {
 
 template <class E>
-[[nodiscard]] consteval bool tables_agree(std::uint8_t byte) noexcept {
-    return detail::event_log::names_enumerator<E>(byte) == ::foundation::core::enum_from<E>(byte).is_some();
+[[nodiscard]] consteval bool walks_past(std::uint8_t byte) noexcept {
+    bool is_found = false;
+    ::foundation::core::for_each_enumerator_text<E>([&is_found, byte](E value, ::foundation::core::TextView) noexcept {
+        if (static_cast<std::uint8_t>(value) == byte) is_found = true;
+    });
+    return is_found;
+}
+
+template <class E>
+[[nodiscard]] consteval bool routes_agree(std::uint8_t byte) noexcept {
+    return detail::event_log::names_enumerator<E>(byte) == walks_past<E>(byte);
 }
 
 inline constexpr auto names_each_byte = [](std::uint8_t byte) noexcept {
-    return tables_agree<SessionOp>(byte) && tables_agree<StopReasonKind>(byte) && tables_agree<CheckpointChoice>(byte)
-        && tables_agree<DetachReasonKind>(byte) && tables_agree<DeliveryFate>(byte)
-        && tables_agree<CheckpointRole>(byte) && tables_agree<CipherTierTag>(byte);
+    return routes_agree<SessionOp>(byte) && routes_agree<StopReasonKind>(byte) && routes_agree<CheckpointChoice>(byte)
+        && routes_agree<DetachReasonKind>(byte) && routes_agree<DeliveryFate>(byte)
+        && routes_agree<CheckpointRole>(byte) && routes_agree<CipherTierTag>(byte) && routes_agree<CrashCause>(byte);
 };
 constexpr auto each_wire_byte = ::foundation::core::for_each_value<std::uint8_t, names_each_byte>();
 static_assert(each_wire_byte.holds(), each_wire_byte.report());

@@ -49,8 +49,9 @@ namespace test_session_recording_types {
 
 constexpr bool round_trips(const s::SessionEvent& event) {
     const auto bytes = event.encode();
-    const auto decoded = s::decode_session_event(bytes.view());
-    return decoded.has_value() && decoded->encode() == bytes;
+    return s::decode_session_event(bytes.view())
+        .match([&bytes](s::SessionEvent decoded) noexcept { return decoded.encode() == bytes; },
+               [](s::EventDecodeError) noexcept { return false; });
 }
 
 static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>)));
@@ -155,12 +156,13 @@ constexpr Record with_byte(Record bytes, std::size_t offset, std::uint8_t value)
 }
 
 constexpr s::EventDecodeError error_of(const Record& bytes) {
-    const auto decoded = s::decode_session_event(bytes.view());
-    return decoded ? s::EventDecodeError::Truncated : decoded.error();
+    return s::decode_session_event(bytes.view()).err().expect("the decoder refuses the record");
 }
 
-// The event of a record, or no event.
-constexpr auto decoded_of(const Record& bytes) { return s::decode_session_event(bytes.view()); }
+// The event of a record that the decoder takes.
+constexpr s::SessionEvent decoded_of(const Record& bytes) {
+    return s::decode_session_event(bytes.view()).expect("the record holds an event");
+}
 
 constexpr auto kStopBytes =
     s::SessionEvent::stop(kSelf, kPeer, kPeer, s::StopReasonKind::PeerCrashed, s::CrashCause::Throw).encode();
@@ -193,13 +195,13 @@ static_assert(round_trips(s::SessionEvent::send(kSelf, kPeer, s::default_schema_
                                                 s::DeliveryFate::Delivered, ::foundation::core::some(kImage))));
 static_assert(round_trips(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{9},
                                                 ::foundation::core::some(kImage))));
-static_assert(decoded_of(kSendImageBytes)->image_ref() == ::foundation::core::some(kImage));
-static_assert(decoded_of(kSendBytes)->image_ref().is_none());
-static_assert(decoded_of(kRecvBytes)->image_ref().is_none());
+static_assert(decoded_of(kSendImageBytes).image_ref() == ::foundation::core::some(kImage));
+static_assert(decoded_of(kSendBytes).image_ref().is_none());
+static_assert(decoded_of(kRecvBytes).image_ref().is_none());
 
 // A place with no count of bytes is an image of no byte, and a count with no
 // place, or above 32 bits, is refused.
-static_assert(decoded_of(with_byte(kSendBytes, kEpochOffset, 1))->image_ref()
+static_assert(decoded_of(with_byte(kSendBytes, kEpochOffset, 1)).image_ref()
               == ::foundation::core::some(s::ImageRef{s::ImageIndex{std::uint64_t{0}}, s::ImageLength{0U}}));
 static_assert(error_of(with_byte(kSendBytes, kGenerationOffset, 1)) == s::EventDecodeError::ImageLengthWithNoImage);
 static_assert(error_of(with_byte(kRecvBytes, kGenerationOffset, 1)) == s::EventDecodeError::ImageLengthWithNoImage);
@@ -210,8 +212,7 @@ static_assert(error_of(with_byte(with_byte(kRecvBytes, kEpochOffset, 1), kGenera
 
 // A legacy checkpoint kind decodes only with its own choice byte.
 constexpr auto kLegacyBase = with_byte(with_byte(kCloseBytes, kOpOffset, 8), kReasonOffset, 1);
-static_assert(decoded_of(kLegacyBase).has_value());
-static_assert(decoded_of(kLegacyBase)->legacy_checkpoint_choice() == s::CheckpointChoice::Base);
+static_assert(decoded_of(kLegacyBase).legacy_checkpoint_choice() == s::CheckpointChoice::Base);
 static_assert(error_of(with_byte(kLegacyBase, kReasonOffset, 2)) == s::EventDecodeError::ControlByteOutOfRange);
 
 // An epoched hand-off decodes with its thresholds, and it writes the same
@@ -220,20 +221,20 @@ constexpr auto kEpochedBytes = with_byte(
     with_byte(s::SessionEvent::delegate_handoff(kSelf, kPeer, s::StateHash{5}, s::InnerPermSetHash{6}).encode(),
               kOpOffset, std::to_underlying(s::SessionOp::EpochedDelegate)),
     kEpochOffset, 7);
-static_assert(decoded_of(kEpochedBytes).has_value());
-static_assert(decoded_of(kEpochedBytes)->op() == s::SessionOp::EpochedDelegate);
-static_assert(decoded_of(kEpochedBytes)->min_epoch() == s::EpochBound{7});
-static_assert(decoded_of(kEpochedBytes)->encode() == kEpochedBytes);
+static_assert(decoded_of(kEpochedBytes).op() == s::SessionOp::EpochedDelegate);
+static_assert(decoded_of(kEpochedBytes).min_epoch() == s::EpochBound{7});
+static_assert(decoded_of(kEpochedBytes).encode() == kEpochedBytes);
 
 // A stored log can hold 3 in the crash lane for a crash graded "no throw".
-static_assert(decoded_of(with_byte(kStopBytes, kCrashOffset, 3))->crash_cause() == s::CrashCause::Unknown);
+static_assert(decoded_of(with_byte(kStopBytes, kCrashOffset, 3)).crash_cause() == s::CrashCause::Unknown);
 
 // A short View is truncated.
-constexpr auto truncated_decode() {
-    return s::decode_session_event(kSendBytes.view().window(0, 71).expect("71 bytes lie inside the record"));
+constexpr s::EventDecodeError truncated_error() {
+    return s::decode_session_event(kSendBytes.view().window(0, 71).expect("71 bytes lie inside the record"))
+        .err()
+        .expect("the decoder refuses a short View");
 }
-static_assert(!truncated_decode().has_value());
-static_assert(truncated_decode().error() == s::EventDecodeError::Truncated);
+static_assert(truncated_error() == s::EventDecodeError::Truncated);
 
 namespace {
 
@@ -731,8 +732,8 @@ int check_pole_select_recording() {
 
 // The decoded send with an image and the decoded epoched hand-off, built in
 // a constant evaluation.
-constexpr s::SessionEvent kSendImageEvent = *decoded_of(kSendImageBytes);
-constexpr s::SessionEvent kEpochedEvent = *decoded_of(kEpochedBytes);
+constexpr s::SessionEvent kSendImageEvent = decoded_of(kSendImageBytes);
+constexpr s::SessionEvent kEpochedEvent = decoded_of(kEpochedBytes);
 
 // The two threshold lanes mean the image of a send and a receive, and the
 // thresholds of an epoched hand-off.  Each reading has its accessor, and a

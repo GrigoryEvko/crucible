@@ -105,6 +105,7 @@
 
 #include <foundation/ByteSeal.h>
 #include <foundation/Linear.h>
+#include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/SoleWriterProof.h>
 #include <foundation/algebra/lattices/CipherTierLattice.h>
@@ -119,21 +120,18 @@
 #include <foundation/core/Heap.h>
 #include <foundation/core/Id.h>
 #include <foundation/core/LiveList.h>
+#include <foundation/core/Number.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Scalar.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/core/Side.h>
 #include <foundation/reflect/EnumName.h>
 #include <foundation/reflect/Hash.h>
 
-#include <array>
-#include <bit>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
-#include <limits>
-#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -293,18 +291,11 @@ using TargetTierOf = ::foundation::core::Side<side::TargetTier, CipherTierTag>;
 
 namespace detail::event_log {
 
-// The byte values that name an enumerator of E, found by reflection.
-template <typename E>
-inline constexpr std::array<bool, 256> enumerator_bytes = [] {
-    std::array<bool, 256> table{};
-    ::foundation::core::for_each_enumerator_text<E>(
-        [&table](E value, ::foundation::core::TextView) noexcept { table[static_cast<std::uint8_t>(value)] = true; });
-    return table;
-}();
-
+// True when the byte is the value of an enumerator of E.  It is the test of
+// enum_from with no Option of E, which costs the compiler more than the test.
 template <typename E>
 [[nodiscard]] constexpr bool names_enumerator(std::uint8_t byte) noexcept {
-    return enumerator_bytes<E>[byte];
+    return ::foundation::core::detail::names_enumerator<E>(byte);
 }
 
 }  // namespace detail::event_log
@@ -349,12 +340,11 @@ enum class EventDecodeError : std::uint8_t {
 
 inline constexpr std::size_t session_event_size = 72;
 
-class SessionEvent;
-
-[[nodiscard]] constexpr std::expected<SessionEvent, EventDecodeError>
-decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept;
-
 namespace detail::event_log {
+
+// The step of the decoder that makes an event of a checked record (defined
+// after the event).
+class CheckedRecord;
 
 // The record as bytes, with every control byte as a plain integer, so
 // that reading a corrupt record creates no invalid enum value.
@@ -370,7 +360,8 @@ struct RawEvent {
     std::uint8_t op = 0;
     std::uint8_t branch_index = 0;
     std::uint8_t reason_kind = 0;
-    std::array<std::uint8_t, 5> pad{};
+    std::uint8_t crash_cause = 0;
+    std::uint32_t padding = 0;
 };
 
 }  // namespace detail::event_log
@@ -404,7 +395,10 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] SessionEvent {
     SessionOp op_ = SessionOp::Send;
     std::uint8_t branch_lane_ = 0;
     std::uint8_t reason_kind_ = 0;
-    std::array<std::uint8_t, 5> pad_{};
+    // The crash cause of a stop, and zero for each other kind.
+    std::uint8_t crash_lane_ = 0;
+    // No kind reads these four bytes, and each event holds zero in them.
+    std::uint32_t padding_ = 0;
 
     constexpr SessionEvent() noexcept {}
 
@@ -432,8 +426,7 @@ class[[= ::foundation::lifetime::no_start_over_bytes{}]] SessionEvent {
     }
 
     friend class SessionEventLog;
-    friend constexpr std::expected<SessionEvent, EventDecodeError>
-    decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept;
+    friend class detail::event_log::CheckedRecord;
 
 public:
     // The copy is trivial, so a copy of an event runs no code of it.  The move
@@ -502,7 +495,7 @@ public:
         CRUCIBLE_PRE(detail::event_log::names_enumerator<CrashCause>(static_cast<std::uint8_t>(cause)));
         SessionEvent event{
             SessionOp::Stop, self, peer, stopped.raw(), recovery_path.raw(), 0, static_cast<std::uint8_t>(reason)};
-        event.pad_[0] = static_cast<std::uint8_t>(cause);
+        event.crash_lane_ = static_cast<std::uint8_t>(cause);
         return event;
     }
 
@@ -609,8 +602,8 @@ public:
                                           && generation_threshold_ == expected.generation_threshold_);
         return op_ == expected.op_ && from_role_ == expected.from_role_ && to_role_ == expected.to_role_
             && schema_lane_ == expected.schema_lane_ && hash_lane_ == expected.hash_lane_
-            && branch_lane_ == expected.branch_lane_ && reason_kind_ == expected.reason_kind_ && pad_ == expected.pad_
-            && has_same_thresholds;
+            && branch_lane_ == expected.branch_lane_ && reason_kind_ == expected.reason_kind_
+            && crash_lane_ == expected.crash_lane_ && has_same_thresholds;
     }
     // The branch that a select or an offer took.
     [[nodiscard]] constexpr BranchIndex branch_index() const noexcept {
@@ -635,7 +628,7 @@ public:
     }
     [[nodiscard]] constexpr CrashCause crash_cause() const noexcept {
         CRUCIBLE_PRE(op_ == SessionOp::Stop);
-        return static_cast<CrashCause>(pad_[0]);
+        return static_cast<CrashCause>(crash_lane_);
     }
     [[nodiscard]] constexpr RecoveryPathHash recovery_path() const noexcept {
         CRUCIBLE_PRE(op_ == SessionOp::Stop);
@@ -706,8 +699,8 @@ public:
         raw.op = static_cast<std::uint8_t>(op_);
         raw.branch_index = branch_lane_;
         raw.reason_kind = reason_kind_;
-        raw.pad = pad_;
-        return std::bit_cast<::foundation::core::FixedArray<std::byte, session_event_size>>(raw);
+        raw.crash_cause = crash_lane_;
+        return __builtin_bit_cast(::foundation::core::FixedArray<std::byte, session_event_size>, raw);
     }
 };
 
@@ -751,22 +744,22 @@ namespace detail::event_log {
     }
 }
 
-// The refusal of the two threshold lanes of a record, or none.  The lanes
-// hold the thresholds of an epoched hand-off, the reference of an image of a
-// send or a receive, and zero for each other kind.  An image of no place has
-// no count of bytes, and a count of bytes fits 32 bits.
-[[nodiscard]] constexpr ::foundation::core::Option<EventDecodeError>
-threshold_lane_refusal(SessionOp op, std::uint64_t epoch_lane, std::uint64_t generation_lane) noexcept {
+// The check of the two threshold lanes of a record.  The lanes hold the
+// thresholds of an epoched hand-off, the reference of an image of a send or a
+// receive, and zero for each other kind.  An image of no place has no count of
+// bytes, and a count of bytes fits 32 bits.
+[[nodiscard]] constexpr ::foundation::core::Result<::foundation::core::Unit, EventDecodeError>
+check_threshold_lanes(SessionOp op, std::uint64_t epoch_lane, std::uint64_t generation_lane) noexcept {
     if (op == SessionOp::Send || op == SessionOp::Recv) {
         if (epoch_lane == 0 && generation_lane != 0)
-            return ::foundation::core::some(EventDecodeError::ImageLengthWithNoImage);
-        if (generation_lane > std::uint64_t{0xFFFFFFFFU})
-            return ::foundation::core::some(EventDecodeError::ImageLengthOutOfRange);
-        return ::foundation::core::none;
+            return ::foundation::core::err(EventDecodeError::ImageLengthWithNoImage);
+        if (generation_lane > ::foundation::core::max_of<std::uint32_t>)
+            return ::foundation::core::err(EventDecodeError::ImageLengthOutOfRange);
+        return ::foundation::core::Unit{};
     }
     if (!session_op_is_epoched(op) && (epoch_lane != 0 || generation_lane != 0))
-        return ::foundation::core::some(EventDecodeError::ThresholdOnPlainKind);
-    return ::foundation::core::none;
+        return ::foundation::core::err(EventDecodeError::ThresholdOnPlainKind);
+    return ::foundation::core::Unit{};
 }
 
 [[nodiscard]] constexpr bool branch_byte_valid(SessionOp op, std::uint8_t byte) noexcept {
@@ -777,54 +770,70 @@ threshold_lane_refusal(SessionOp op, std::uint64_t epoch_lane, std::uint64_t gen
 
 }  // namespace detail::event_log
 
+[[nodiscard]] constexpr ::foundation::core::Result<SessionEvent, EventDecodeError>
+decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept;
+
+namespace detail::event_log {
+
+// The event of a record that the decoder checked.  The step is private and the
+// decoder is its one friend, so no other code makes an event of bytes with no
+// check.  The step has a class of its own, because the event names it as a
+// friend.  An event cannot name the decoder there: the Result of the decoder
+// needs the complete event.
+class CheckedRecord final : ::foundation::NoObject<CheckedRecord> {
+    friend constexpr auto ::fixy::session::decode_session_event(
+        ::foundation::core::View<std::byte const> bytes) noexcept
+        -> ::foundation::core::Result<SessionEvent, EventDecodeError>;
+
+    [[nodiscard]] static constexpr SessionEvent event_of_(SessionOp op, RawEvent const& raw) noexcept {
+        SessionEvent event{op,
+                           RoleTagId{raw.from_role},
+                           RoleTagId{raw.to_role},
+                           raw.payload_schema,
+                           raw.payload_hash,
+                           raw.branch_index,
+                           raw.reason_kind};
+        event.step_id_ = StepId{raw.step_id};
+        event.session_ = SessionTagId{raw.session};
+        event.epoch_threshold_ = raw.epoch_threshold;
+        event.generation_threshold_ = raw.generation_threshold;
+        event.crash_lane_ = raw.crash_cause;
+        return event;
+    }
+};
+
+}  // namespace detail::event_log
+
 // The event of the first session_event_size bytes.  Complexity: constant.
-[[nodiscard]] constexpr std::expected<SessionEvent, EventDecodeError>
+[[nodiscard]] constexpr ::foundation::core::Result<SessionEvent, EventDecodeError>
 decode_session_event(::foundation::core::View<std::byte const> bytes) noexcept {
-    using detail::event_log::names_enumerator;
     CRUCIBLE_LET_ELSE(record, bytes.template window<session_event_size>(0),
-                      std::unexpected(EventDecodeError::Truncated));
+                      ::foundation::core::err(EventDecodeError::Truncated));
     ::foundation::core::FixedArray<std::byte, session_event_size> block{};
     block.copy_from(record);
-    const auto raw = std::bit_cast<detail::event_log::RawEvent>(block);
+    const auto raw = __builtin_bit_cast(detail::event_log::RawEvent, block);
 
-    if (!names_enumerator<SessionOp>(raw.op)) return std::unexpected(EventDecodeError::UnknownOperation);
-    const auto op = static_cast<SessionOp>(raw.op);
+    CRUCIBLE_LET_ELSE(op, ::foundation::core::enum_from<SessionOp>(raw.op),
+                      ::foundation::core::err(EventDecodeError::UnknownOperation));
     if (!detail::event_log::control_byte_valid(op, raw.reason_kind)) {
-        return std::unexpected(EventDecodeError::ControlByteOutOfRange);
+        return ::foundation::core::err(EventDecodeError::ControlByteOutOfRange);
     }
     if (!detail::event_log::branch_byte_valid(op, raw.branch_index)) {
-        return std::unexpected(EventDecodeError::BranchByteOutOfRange);
+        return ::foundation::core::err(EventDecodeError::BranchByteOutOfRange);
     }
     if (op == SessionOp::Stop) {
         // A stored log can hold 3 for a crash graded "no throw".  The byte
         // value is CrashCause::Unknown, so the log reads.
-        if (!names_enumerator<CrashCause>(raw.pad[0])) return std::unexpected(EventDecodeError::CrashCauseOutOfRange);
-    } else if (raw.pad[0] != 0) {
-        return std::unexpected(EventDecodeError::NonZeroPadding);
+        if (!detail::event_log::names_enumerator<CrashCause>(raw.crash_cause))
+            return ::foundation::core::err(EventDecodeError::CrashCauseOutOfRange);
+    } else if (raw.crash_cause != 0) {
+        return ::foundation::core::err(EventDecodeError::NonZeroPadding);
     }
-    for (std::size_t index = 1; index < std::size(raw.pad); ++index) {
-        if (raw.pad[index] != 0) return std::unexpected(EventDecodeError::NonZeroPadding);
-    }
-    if (::foundation::core::Option<EventDecodeError> refusal =
-            detail::event_log::threshold_lane_refusal(op, raw.epoch_threshold, raw.generation_threshold);
-        refusal.is_some()) {
-        return std::unexpected(static_cast<::foundation::core::Option<EventDecodeError>&&>(refusal).expect(
-            "the refusal of the threshold lanes holds an error"));
-    }
-
-    SessionEvent event{op,
-                       RoleTagId{raw.from_role},
-                       RoleTagId{raw.to_role},
-                       raw.payload_schema,
-                       raw.payload_hash,
-                       raw.branch_index,
-                       raw.reason_kind};
-    event.step_id_ = StepId{raw.step_id};
-    event.session_ = SessionTagId{raw.session};
-    event.epoch_threshold_ = raw.epoch_threshold;
-    event.generation_threshold_ = raw.generation_threshold;
-    event.pad_[0] = raw.pad[0];
-    return event;
+    if (raw.padding != 0) return ::foundation::core::err(EventDecodeError::NonZeroPadding);
+    return detail::event_log::check_threshold_lanes(op, raw.epoch_threshold, raw.generation_threshold)
+        .map([op, &raw](::foundation::core::Unit) noexcept {
+            return detail::event_log::CheckedRecord::event_of_(op, raw);
+        });
 }
 
 // The decode of a whole block.  It stops at the first bad record and
@@ -848,14 +857,22 @@ decode_session_log(::foundation::core::Alloc allocation, ::foundation::core::Vie
         ::foundation::core::HeapCount<SessionEvent>::expect_fits(
             bytes.size() / session_event_size, "the events of a run of bytes are fewer than its bytes"),
         SessionEvent::close(no_role, no_role));
-    std::size_t index = 0;
+    // The index names the record that the loop decodes, so a refusal adds only
+    // its error.
+    EventLogDecodeFailure failure{};
     for (::foundation::core::View<std::byte const, session_event_size> const record :
          bytes.chunks<session_event_size>()) {
-        auto decoded = decode_session_event(record);
-        if (!decoded) return ::foundation::core::err(EventLogDecodeFailure{index, decoded.error()});
-        const SessionEvent& value = *decoded;
-        events.set(index, value);
-        ++index;
+        bool const is_decoded = decode_session_event(record).match(
+            [&events, &failure](SessionEvent event) noexcept {
+                events.set(failure.index, event);
+                return true;
+            },
+            [&failure](EventDecodeError error) noexcept {
+                failure.error = error;
+                return false;
+            });
+        if (!is_decoded) return ::foundation::core::err(failure);
+        ++failure.index;
     }
     return events;
 }
@@ -926,7 +943,7 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
         const std::uint64_t prior = last_step_.load_owned(proof);
         // The highest value of the word is the empty value of an Option of a
         // step, so the last step of a log is the value below it.
-        if (prior >= std::numeric_limits<std::uint64_t>::max() - 1) [[unlikely]]
+        if (prior >= ::foundation::core::max_of<std::uint64_t> - 1) [[unlikely]]
             detail::event_log::abort_on_step_overflow();
         last_step_.store_release(proof, prior + 1);
         return StepId{prior + 1};
