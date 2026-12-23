@@ -38,11 +38,12 @@
 //     blocks takes them in its own way, and the tests of its owner hold them.
 //
 // Samples
-//   A sample is a list of template arguments with a shape and no name of an owner: a
-//   type, a type and one or two numbers, two types, one or two numbers, and each of
-//   these with the place Alloc.  The last number after a type can be an alignment, so
-//   it is at least the alignment of that type.  A state with arguments of another
-//   shape gets no sample, and the count of the unsampled states then stops the build.
+//   A sample is a list of template arguments with a shape and no name of an owner:
+//   nothing, a type, a type and one or two numbers, two types, one or two numbers, and
+//   each of these with the place Alloc.  The last number after a type can be an
+//   alignment, so it is at least the alignment of that type.  A state with arguments of
+//   another shape gets no sample, and the count of the unsampled states then stops the
+//   build.
 
 #include <foundation/ByteSeal.h>
 #include <foundation/core/AllocTag.h>
@@ -113,7 +114,7 @@ inline constexpr StorageStatement storage_statement_v = read_storage_statement_<
     std::vector<std::meta::info> const types{^^unsigned long,   ^^unsigned char, ^^void*,
                                              ^^ThreeWordSample, ^^LineSample,    ^^SecretSample};
     std::vector<std::size_t> const numbers{8, 64};
-    std::vector<std::vector<std::meta::info>> shapes;
+    std::vector<std::vector<std::meta::info>> shapes{{}};
     for (std::meta::info const type : types) {
         shapes.push_back({type});
         for (std::size_t const number : numbers) {
@@ -173,13 +174,26 @@ template <class Facts>
     }
 }
 
+// The members of a class with a value, also those of each base, such as the directory of
+// a SegmentList.
+[[nodiscard]] consteval std::vector<std::meta::info> parts_of(std::meta::info type) {
+    std::vector<std::meta::info> parts;
+    for (std::meta::info const base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
+        for (std::meta::info const part : parts_of(std::meta::dealias(std::meta::type_of(base))))
+            parts.push_back(part);
+    }
+    for (std::meta::info const member :
+         std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))
+        parts.push_back(member);
+    return parts;
+}
+
 // True when the facts have the alignment and the secret of each element that a pointer
 // of the holder names, also a pointer in an array.
 template <class Holder, class Facts>
 [[nodiscard]] consteval bool covers_each_pointer() {
     bool covers = true;
-    template for (constexpr std::meta::info member : std::define_static_array(
-                      std::meta::nonstatic_data_members_of(^^Holder, std::meta::access_context::unchecked()))) {
+    template for (constexpr std::meta::info member : std::define_static_array(parts_of(^^Holder))) {
         constexpr std::meta::info type = std::meta::remove_all_extents(std::meta::type_of(member));
         if constexpr (std::meta::is_pointer_type(type)) {
             using Element = typename[:std::meta::remove_cv(std::meta::remove_pointer(type)):];
@@ -196,8 +210,7 @@ template <class Holder, class Facts>
 template <class State>
 [[nodiscard]] consteval bool is_sum_of_its_members() {
     std::size_t bytes = 0;
-    for (std::meta::info const member :
-         std::meta::nonstatic_data_members_of(^^State, std::meta::access_context::unchecked())) {
+    for (std::meta::info const member : parts_of(^^State)) {
         std::meta::info const type = std::meta::dealias(std::meta::type_of(member));
         if (type == ^^::foundation::core::Alloc) return false;
         if (std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^door::PlaceRight) return false;
@@ -271,7 +284,7 @@ inline constexpr bool state_proof_v = StorageStateProof<State>::holds;
 
 // The states of foundation that name no facts yet.  Each owner that moves onto the
 // facts lowers the count, and no owner raises it.
-inline constexpr std::size_t kSilentStates = 8;
+inline constexpr std::size_t kSilentStates = 6;
 
 [[nodiscard]] consteval std::vector<std::meta::info> storage_states_of(std::vector<std::meta::info> const& members) {
     std::vector<std::meta::info> states;

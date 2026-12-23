@@ -121,6 +121,7 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Report.h>
+#include <foundation/core/Storage.h>
 #include <foundation/core/Text.h>
 
 #include <cstddef>
@@ -165,11 +166,14 @@ namespace owner {
 // The fields of a GrowText: the characters, or null when the capacity is
 // zero.  A moved-from text keeps its maximum.  The lend count is mutable,
 // because the frame door of a const text lends it too (the lend count).  The
-// core empties the state at a move and releases it at a move assignment and at
-// the end, so emptied and release refuse a lent text.
+// core empties the state at a move and gives its block back at a move assignment
+// and at the end, so emptied and refuse_change refuse a lent text.
 struct GrowTextState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
+    // The storage of a GrowText and of the HeapText that takes it over: each take and
+    // each give of the two reads these facts (the facts of
+    // foundation/core/Storage.h).  The capacity is the count of the block.
+    using facts = BoundedCount<char>;
 
     char* first = nullptr;
     std::size_t size = 0;
@@ -183,22 +187,26 @@ struct GrowTextState {
         return GrowTextState{nullptr, 0, 0, state.maximum};
     }
 
-    static constexpr void release(GrowTextState const& state) noexcept {
-        refuse_lent_owner_change_(state.lends);
-        if (state.first != nullptr) {
-            unpoison_slots_(state.first, state.capacity);
-            heap_release_(static_cast<void*>(state.first), slots_layout_<char>(state.capacity));
-        }
+    // The block of a GrowText (the blocks of an owner of
+    // foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(GrowTextState const& state) noexcept {
+        return HeldBlock<facts>{state.first, ElementCount{state.capacity}};
     }
+    [[nodiscard]] static constexpr GrowTextState with_block(GrowTextState const& state,
+                                                            HeldBlock<facts> block) noexcept {
+        return GrowTextState{block.first, state.size, block.count.raw(), state.maximum};
+    }
+    static constexpr void refuse_change(GrowTextState const& state) noexcept { refuse_lent_owner_change_(state.lends); }
 };
 
 // The fields of a HeapText: the characters of a GrowText at its freeze, and
-// the capacity of their storage, which the release gives back.  The
+// the capacity of their storage, which the end gives back.  The
 // characters are null when the capacity is zero.  The HeapText gives only
 // const borrows of them.
 struct HeapTextState {
     using owner_state_mark = OwnerStateMark;
-    static constexpr bool runs_element_code = false;
+    // The storage comes from a GrowText, so its facts are those of the GrowText.
+    using facts = GrowTextState::facts;
 
     char* first = nullptr;
     std::size_t size = 0;
@@ -208,13 +216,14 @@ struct HeapTextState {
         return HeapTextState{};
     }
 
-    // The characters past the size stay poisoned from the GrowText (the
-    // spare storage of Heap.h), so the release unpoisons each one first.
-    static constexpr void release(HeapTextState const& state) noexcept {
-        if (state.first != nullptr) {
-            unpoison_slots_(state.first, state.capacity);
-            heap_release_(static_cast<void*>(state.first), slots_layout_<char>(state.capacity));
-        }
+    // The block of a HeapText.  The characters past the size stay poisoned from the
+    // GrowText (the spare storage of Heap.h), and the give unpoisons each one first.
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(HeapTextState const& state) noexcept {
+        return HeldBlock<facts>{state.first, ElementCount{state.capacity}};
+    }
+    [[nodiscard]] static constexpr HeapTextState with_block(HeapTextState const& state,
+                                                            HeldBlock<facts> block) noexcept {
+        return HeapTextState{block.first, state.size, block.count.raw()};
     }
 };
 
@@ -339,14 +348,15 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
     // before the release.  The count fits below the maximum and not in the
     // storage.  The body is in src/foundation/core/Grow.cpp.  Complexity:
     // one allocation and O(size() + count) copies.
-    void grow_and_put_(char const* characters, std::size_t count) noexcept;
+    void grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters, std::size_t count) noexcept;
 
     // The growth of try_put_: the same growth, with the storage from the door
     // of the allocation door that can fail.  A refused storage leaves the text
     // as it was, and gives the GrowRefusal of the AllocError.  The body is in
     // src/foundation/core/Grow.cpp.  Complexity: one allocation and
     // O(size() + count) copies.
-    [[nodiscard]] Result<Unit, GrowRefusal> try_grow_and_put_(char const* characters, std::size_t count) noexcept;
+    [[nodiscard]] Result<Unit, GrowRefusal> try_grow_and_put_(detail::PlaceRight<Alloc> right, char const* characters,
+                                                              std::size_t count) noexcept;
 
     // Puts the count characters at characters after the last one, in the
     // storage that has room for them.  The characters can lie in the storage
@@ -364,14 +374,16 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
 
     // Puts the count characters at characters after the last one, or gives
     // Full<char> when they do not fit below the maximum.  Three compares and
-    // one copy.  A lent text ends the process (the lend count).
-    [[nodiscard]] Result<Unit, Full<char>> put_(char const* characters, std::size_t count) noexcept {
+    // one copy.  A lent text ends the process (the lend count).  The door is always
+    // inline, so the token of the caller costs an append with room nothing.
+    [[nodiscard]] CRUCIBLE_INLINE Result<Unit, Full<char>> put_(Alloc const& alloc, char const* characters,
+                                                                std::size_t count) noexcept {
         detail::refuse_lent_owner_change_(state_.lends);
         if (count > state_.maximum - state_.size) [[unlikely]] {
             return err(Full<char>{});
         }
         if (count > state_.capacity - state_.size) [[unlikely]] {
-            grow_and_put_(characters, count);
+            grow_and_put_(alloc, characters, count);
             return Unit{};
         }
         put_in_storage_(characters, count);
@@ -381,13 +393,14 @@ class [[nodiscard]][[= ::foundation::lifetime::no_start_over_bytes{}]] GrowText 
     // The same put as put_, with the growth from the door that can fail: the
     // refusal full for characters past the maximum, and the GrowRefusal of a
     // refused storage.  A refused put changes nothing.
-    [[nodiscard]] Result<Unit, GrowRefusal> try_put_(char const* characters, std::size_t count) noexcept {
+    [[nodiscard]] CRUCIBLE_INLINE Result<Unit, GrowRefusal> try_put_(Alloc const& alloc, char const* characters,
+                                                                     std::size_t count) noexcept {
         detail::refuse_lent_owner_change_(state_.lends);
         if (count > state_.maximum - state_.size) [[unlikely]] {
             return err(GrowRefusal::full);
         }
         if (count > state_.capacity - state_.size) [[unlikely]] {
-            return try_grow_and_put_(characters, count);
+            return try_grow_and_put_(alloc, characters, count);
         }
         put_in_storage_(characters, count);
         return Unit{};
@@ -418,18 +431,18 @@ public:
     // ends each borrow of this text.
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, char character) & noexcept {
-        return put_(&character, 1);
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, char character) & noexcept {
+        return put_(allocation, &character, 1);
     }
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, TextView text) & noexcept {
-        return put_(detail::text_first_(text), text.size());
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, TextView text) & noexcept {
+        return put_(allocation, detail::text_first_(text), text.size());
     }
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, View<char const> characters) & noexcept {
-        return put_(first_of_(detail::BaseLayerRead{}, characters), characters.size());
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, View<char const> characters) & noexcept {
+        return put_(allocation, first_of_(detail::BaseLayerRead{}, characters), characters.size());
     }
 
     // Puts the characters of a second text after the last one, as the append
@@ -438,8 +451,8 @@ public:
     // back.  So an arm of a frame of one text needs no write of a second text.
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append(Marker /*allocation*/, GrowText const& source) & noexcept {
-        return put_(source.state_.first, source.state_.size);
+    [[nodiscard]] Result<Unit, Full<char>> append(Marker allocation, GrowText const& source) & noexcept {
+        return put_(allocation, source.state_.first, source.state_.size);
     }
 
     // The try append: puts the characters of a text or of a View after the
@@ -451,13 +464,13 @@ public:
     // reader of data from outside the program, such as a file, takes it.
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker /*allocation*/, TextView text) & noexcept {
-        return try_put_(detail::text_first_(text), text.size());
+    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker allocation, TextView text) & noexcept {
+        return try_put_(allocation, detail::text_first_(text), text.size());
     }
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker /*allocation*/, View<char const> characters) & noexcept {
-        return try_put_(first_of_(detail::BaseLayerRead{}, characters), characters.size());
+    [[nodiscard]] Result<Unit, GrowRefusal> try_append(Marker allocation, View<char const> characters) & noexcept {
+        return try_put_(allocation, first_of_(detail::BaseLayerRead{}, characters), characters.size());
     }
 
     // Puts the count characters of this text from offset after the last
@@ -468,12 +481,12 @@ public:
     // not lie in the text ends the process.
     template <class Marker>
         requires AllocationCapability<Marker>
-    [[nodiscard]] Result<Unit, Full<char>> append_self(Marker /*allocation*/, std::size_t offset,
+    [[nodiscard]] Result<Unit, Full<char>> append_self(Marker allocation, std::size_t offset,
                                                        std::size_t count) & noexcept {
         if (offset > state_.size || count > state_.size - offset) [[unlikely]] {
             detail::report_self_window_outside_(offset, count, state_.size);
         }
-        return put_(state_.first + offset, count);
+        return put_(allocation, state_.first + offset, count);
     }
 
     // The text then holds no character, and it keeps its storage, poisoned
