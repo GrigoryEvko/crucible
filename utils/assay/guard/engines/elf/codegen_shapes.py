@@ -896,6 +896,14 @@ PROBES: tuple[Probe, ...] = (
         branches=True,
     ),
     Probe(
+        "slot_map_mint",
+        "the mint of a SlotMap of eight slots is the take of its block, the take of its identity and the stores of the "
+        "fields of its state in the result, as the mint of a raw generational table.  The core builds the state in its "
+        "field.  A state in a temporary has at least five more instructions, and the wide loads of its copy wait for "
+        "the narrow stores of its fields.  In a release build the family side has 25 instructions and the raw form 24",
+        longer=1,
+    ),
+    Probe(
         "view_zip_fixed_sum",
         "the cursor loop over the zip of two walks of one fixed extent is the counted loop of two raw pointers.  The "
         "cursor compares its position with the end, the same compare as the loop, so the optimizer removes its check",
@@ -1124,9 +1132,9 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "constant_block_release",
-        "the give of the state of an owner with a constant layout is the raw test that the state holds a block, the raw "
-        "test of the window, the raw test of the owner of the chunk and the raw push into the bin of the class, and "
-        "each other case calls the raw door",
+        "the give of the state of an owner with a constant layout is the raw test that the state holds a block, the "
+        "raw test of the window, the raw test of the owner of the chunk and the raw push into the bin of the class, "
+        "and each other case calls the raw door",
         calls=("foundation::core::detail::heap_release_",),
     ),
     Probe(

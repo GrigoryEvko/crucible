@@ -1093,6 +1093,24 @@ using ShapeKinds =
     return value;
 }
 
+// A holder of a map of eight slots, whose member tag gives the map its brand.
+struct ShapeMapHolder final {
+    struct[[= ::foundation::brand::arena_member_brand{}]] MapTag final {};
+    fixy::SlotMap<std::uint32_t, ShapeHandleTag, MapTag> map;
+
+    explicit ShapeMapHolder(foundation::core::Alloc const& alloc) noexcept
+        : map{foundation::core::mint_member_slot_map<std::uint32_t, ShapeHandleTag, MapTag>(
+              alloc, foundation::core::Quantity<foundation::core::unit::Element, std::uint32_t>{8})} {}
+};
+
+// The mint of a SlotMap into its holder: the call of the take, the call for the
+// identity, and the stores of the fields of the state in the result.  No temporary holds
+// the state, because the copy of one loads 32 bytes over stores of 8 and 4 bytes and
+// waits for them (the copy of a state of foundation/core/Owner.h).
+[[gnu::used]] ShapeMapHolder slot_map_mint(foundation::core::Alloc const& alloc) noexcept {
+    return ShapeMapHolder{alloc};
+}
+
 // ── The owner core ──────────────────────────────────────────────────────────
 
 // The release of a probe owner adds two words of its state to this cell, so
@@ -2940,6 +2958,18 @@ struct RawSlotKey final {
         return 0;
     }
     return map.values[index];
+}
+
+// The raw mint of a table of eight slots: the storage of the three runs from the door of
+// the base, the identity from the same source as the family side, and the fields in the
+// result.
+[[gnu::used]] RawSlots slot_map_mint_raw(foundation::core::Alloc const& alloc) noexcept {
+    using Words = foundation::core::detail::BoundedCount<std::uint32_t>;
+    std::uint32_t* const words =
+        foundation::core::detail::take_storage_<Words>(alloc, Words::count::template constant<24>());
+    std::uint64_t const identity = foundation::core::detail::take_identity_word();
+    return RawSlots{
+        .values = words, .free_stack = words + 8, .generations = words + 16, .capacity = 8, .identity = identity};
 }
 
 [[gnu::used]] std::uint32_t fixed_list_sum_raw(RawList const& list) noexcept {
