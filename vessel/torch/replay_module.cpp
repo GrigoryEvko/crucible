@@ -580,6 +580,17 @@ static void release_watch(std::size_t index) {
     return handle & crucible::vessel::kSlotIndexMask;
 }
 
+// Sets a TypeError with the text and gives null, the result of an entry that
+// fails.
+[[nodiscard]] static PyObject* raise_type_error(char const* text) {
+    PyErr_SetString(PyExc_TypeError, text);
+    return nullptr;
+}
+
+// Sets a TypeError with the text and gives false, the answer of a judge that
+// refuses.
+[[nodiscard]] static bool refuse_with_type_error(char const* text) { return raise_type_error(text) != nullptr; }
+
 // Raises the error of a handle status other than LIVE and gives null.
 static PyObject* raise_status(uint32_t handle_status) {
     if (handle_status == CRUCIBLE_HANDLE_FOREIGN_ERROR) {
@@ -607,10 +618,7 @@ static PyObject* raise_status(uint32_t handle_status) {
 // TypeError, or the error of a failed isinstance of an item.  Linear in the
 // tuple.
 [[nodiscard]] static bool read_tensors(PyObject* tuple, std::vector<at::Tensor>& tensors) {
-    if (!PyTuple_Check(tuple)) {
-        PyErr_SetString(PyExc_TypeError, "the tensors of a prepare come in a tuple");
-        return false;
-    }
+    if (!PyTuple_Check(tuple)) return refuse_with_type_error("the tensors of a prepare come in a tuple");
     for (Py_ssize_t position = 0; position < PyTuple_GET_SIZE(tuple); ++position) {
         const bool is_tensor =
             crucible::vessel::read_thp_variable(item_of(tuple, position))
@@ -619,10 +627,7 @@ static PyObject* raise_status(uint32_t handle_status) {
                         tensors.push_back(tensor);
                         return true;
                     },
-                    [] {
-                        PyErr_SetString(PyExc_TypeError, "each item of the tensors of a prepare is a tensor");
-                        return false;
-                    },
+                    [] { return refuse_with_type_error("each item of the tensors of a prepare is a tensor"); },
                     [] { return false; });
         if (!is_tensor) return false;
     }
@@ -690,21 +695,17 @@ static PyObject* prepare_result(crucible::vessel::replay::ReplayStatus const& st
 // each item of the sets is a set, whose count is not negative (PySet_Size).
 // Else false with a TypeError.  Linear in the cells and the sets.
 [[nodiscard]] static bool holds_cells_and_sets(PinnedState const& pinned) {
-    if (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })
-        && holds_every(pinned.sets, [](PinnedSet const& held) { return held.count >= 0; }))
-        return true;
-    PyErr_SetString(PyExc_TypeError, "an item of the cells or of the sets has the wrong type");
-    return false;
+    return (holds_every(pinned.cells, [](PinnedCell const& held) { return PyCell_Check(held.cell) != 0; })
+            && holds_every(pinned.sets, [](PinnedSet const& held) { return held.count >= 0; }))
+        || refuse_with_type_error("an item of the cells or of the sets has the wrong type");
 }
 
 // True when item is the pinned state of a prepare: a tuple of the parts, each
 // of the shape of PinnedPart, whose watched parts hold the types of it.  Else
 // false with a TypeError.
 [[nodiscard]] static bool is_pinned_state(PyObject* item) {
-    if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts) {
-        PyErr_SetString(PyExc_TypeError, "the pinned state of a prepare is a tuple of seven tuples");
-        return false;
-    }
+    if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != kPinnedParts)
+        return refuse_with_type_error("the pinned state of a prepare is a tuple of seven tuples");
     return is_dict_tuple(part_of(item, PinnedPart::dicts))
         && is_tuple_of(part_of(item, PinnedPart::globals), is_global_pair, "globals")
         && is_tuple_of(
@@ -735,12 +736,10 @@ template <class ArgumentAt>
 }
 
 static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 6 || !PyBool_Check(args[5])) {
-        PyErr_SetString(PyExc_TypeError, "prepare takes a handle, the tuple of the pinned state, two tuples of "
-                                         "tensors, the object that the forward returned, and a bool that tells "
-                                         "whether the forward drew random numbers");
-        return nullptr;
-    }
+    if (nargs != 6 || !PyBool_Check(args[5]))
+        return raise_type_error("prepare takes a handle, the tuple of the pinned state, two tuples of tensors, the "
+                                "object that the forward returned, and a bool that tells whether the forward drew "
+                                "random numbers");
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle) || !is_pinned_state(args[1])) return nullptr;
     PinnedState pinned = pinned_state_of(args[1]);
@@ -786,10 +785,7 @@ static PyObject* prepare(PyObject* /*module*/, PyObject* const* args, Py_ssize_t
 // One forward through the plan for a call of Python, whose arguments are the
 // handle and the tensors of the forward: the body of replay and of follow.
 static PyObject* run_call(PyObject* const* args, Py_ssize_t nargs, crucible::vessel::replay::ReplayUse use) {
-    if (nargs < 1) {
-        PyErr_SetString(PyExc_TypeError, "a replay takes a handle and the tensor arguments of the forward");
-        return nullptr;
-    }
+    if (nargs < 1) return raise_type_error("a replay takes a handle and the tensor arguments of the forward");
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle)) return nullptr;
     if (state.table.gate_of(handle) != PlanGate::current) return PyLong_FromUnsignedLong(CRUCIBLE_REPLAY_STALE);
@@ -849,10 +845,7 @@ static PyObject* has_plain_classes(PyObject* /*module*/, PyObject* const* args, 
 
 // drop(handle) -> None.
 static PyObject* drop(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 1) {
-        PyErr_SetString(PyExc_TypeError, "drop takes a handle");
-        return nullptr;
-    }
+    if (nargs != 1) return raise_type_error("drop takes a handle");
     CrucibleHandle handle = 0;
     if (!read_handle(args[0], handle)) return nullptr;
     release_watch(slot_of(handle));
@@ -888,10 +881,7 @@ static void end_arm(PyObject*& dict, PyObject*& key) {
 // handle and each dict of the tuple dicts across one eager forward of a bound
 // module, and keeps the first write to one of the dicts.
 static PyObject* arm(PyObject* /*module*/, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 2) {
-        PyErr_SetString(PyExc_TypeError, "arm takes a handle and a tuple of dicts");
-        return nullptr;
-    }
+    if (nargs != 2) return raise_type_error("arm takes a handle and a tuple of dicts");
     if (state.armed_dicts != nullptr) {
         PyErr_SetString(PyExc_RuntimeError, "arm runs inside an armed forward: disarm the first forward before");
         return nullptr;
