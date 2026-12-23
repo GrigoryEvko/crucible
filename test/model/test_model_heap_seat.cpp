@@ -550,11 +550,13 @@ constexpr ::fixy::TextView kQuestions{"hold_fresh: load acquire: relaxed\n"
 // It does the check of the orders for each program with two threads, and it takes a bound
 // of 2 preemptions for the three threads.  Its result of 2026-12-22: no failure, and the
 // same list of orders.
+//   a sleep beside a watcher with work       5117 executions
 //   an end beside a watcher with work        7221 executions
 //   an end beside a stage                    4609 executions
 //   a free beside a stage with two sleeps    4644 executions
 //   an end and a claim beside a watcher      502054 executions
 void check_large_programs() noexcept {
+    expect_success("a sleep beside a watcher with work", run_silence<kWhole, First::gets_work, Second::sleep>);
     expect_success("an end beside a watcher with work", run_silence<kWhole, First::gets_work, Second::end_and_join>);
     expect_success("an end beside a stage", run_stage<kWhole, 1, Second::end_and_join>);
     expect_success("a free beside a stage with two sleeps", run_stage<kWhole, 2, Second::free_and_sleep>);
@@ -584,7 +586,6 @@ int main() {
     expect_success("a sleep beside a watcher", run_silence<kWhole, First::whole, Second::sleep>);
     expect_success("a free beside a watcher", run_silence<kWhole, First::whole, Second::free_and_sleep>);
     expect_success("an end beside a watcher", run_silence<kWhole, First::whole, Second::end_and_join>);
-    expect_success("a sleep beside a watcher with work", run_silence<kWhole, First::gets_work, Second::sleep>);
     expect_success("steps of an awake thread", run_awake_steps<kWhole>);
     expect_success("a stage that keeps the duty", run_stage<kWhole, 1, Second::free_and_sleep>);
     // Three threads have too many executions, so this search has a bound.  A green answer
