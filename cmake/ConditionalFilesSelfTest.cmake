@@ -11,7 +11,8 @@
 # source.  A file that comes, that goes or that gets a different name must
 # configure the project again, and the build must go on.  A move to a different
 # commit does all three.  This must hold for a header, which no command of the
-# build names, and for a source, which is an input of its compile.
+# build names, and for a source, which is an input of its compile.  A move can
+# also go to a commit with no scan and no module, and the build must go on.
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake")
 
@@ -43,13 +44,15 @@ expect_rule("a file with no conditional" FALSE "#pragma once\n#include <a.h>\n#d
 expect_rule("a file that names a macro with no conditional" FALSE "// NDEBUG\nint value = __AVX2__;\n")
 expect_rule("an empty file" FALSE "")
 
-# The scratch project.  Each configure writes one more line into configures.txt.
+# The scratch project, with a copy of the module of its own.  Each configure
+# writes one more line into configures.txt.
 file(WRITE "${WORK}/project/plain.h" "#pragma once\n")
 file(WRITE "${WORK}/project/arm.h" "#if 1\n#endif\n")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake" DESTINATION "${WORK}/project")
 file(WRITE "${WORK}/project/CMakeLists.txt"
   "cmake_minimum_required(VERSION 3.25)\n"
   "project(conditional_files_probe NONE)\n"
-  "include(\"${CMAKE_CURRENT_LIST_DIR}/ConditionalFiles.cmake\")\n"
+  "include(ConditionalFiles.cmake)\n"
   "file(GLOB headers CONFIGURE_DEPENDS RELATIVE \"\${CMAKE_CURRENT_SOURCE_DIR}\" \"\${CMAKE_CURRENT_SOURCE_DIR}/*.h\")\n"
   "file(GLOB sources CONFIGURE_DEPENDS RELATIVE \"\${CMAKE_CURRENT_SOURCE_DIR}\" \"\${CMAKE_CURRENT_SOURCE_DIR}/*.cpp\")\n"
   "crucible_conditional_files(probe \"\${CMAKE_CURRENT_SOURCE_DIR}\" selected \${headers} \${sources})\n"
@@ -133,6 +136,21 @@ else()
   file(REMOVE "${WORK}/project/other_unit.cpp")
   string(APPEND configures "plain.h\n")
   expect_build("a source that goes" "${configures}")
+  # A move to a commit with no scan, and back.
+  file(RENAME "${WORK}/project/ConditionalFiles.cmake" "${WORK}/ConditionalFiles.cmake")
+  file(RENAME "${WORK}/project/CMakeLists.txt" "${WORK}/CMakeLists.txt")
+  file(WRITE "${WORK}/project/CMakeLists.txt"
+    "cmake_minimum_required(VERSION 3.25)\n"
+    "project(conditional_files_probe NONE)\n"
+    "file(APPEND \"\${CMAKE_CURRENT_BINARY_DIR}/configures.txt\" \"no scan\\n\")\n")
+  file(WRITE "${WORK}/project/plain.h" "#pragma once\n")
+  string(APPEND configures "no scan\n")
+  expect_build("a commit with no scan" "${configures}")
+  file(RENAME "${WORK}/ConditionalFiles.cmake" "${WORK}/project/ConditionalFiles.cmake")
+  file(RENAME "${WORK}/CMakeLists.txt" "${WORK}/project/CMakeLists.txt")
+  file(TOUCH "${WORK}/project/ConditionalFiles.cmake" "${WORK}/project/CMakeLists.txt")
+  string(APPEND configures "\n")
+  expect_build("a commit with the scan again" "${configures}")
 endif()
 
 file(REMOVE_RECURSE "${WORK}")

@@ -30,6 +30,10 @@
 # ROOT in the build directory.  No command has such a path as an input.  Ninja
 # follows the link, so it sees each edit of the file.
 #
+# The command runs before the configure, also after a move to a commit without
+# this file.  So the configure copies this file to TARGET.cmake in the build
+# directory, and the command runs the copy.
+#
 # The command runs this file as a script:
 #   cmake -DROOT=<directory> -DFILES=<file> -DRESULT=<file> -DDEPFILE=<file> -P cmake/ConditionalFiles.cmake
 # FILES holds one path relative to ROOT on each line.
@@ -88,12 +92,14 @@ endfunction()
 # Set OUT_VAR to the paths of ARGN whose file under ROOT has a conditional, and
 # configure the build again when an edit changes that result.  TARGET names the
 # target that holds the command, and the current binary directory gets the
-# files TARGET.files.txt and TARGET.txt and the link TARGET.root.
+# files TARGET.files.txt, TARGET.txt and TARGET.cmake and the link TARGET.root.
 function(crucible_conditional_files target root out_var)
   set(files "${CMAKE_CURRENT_BINARY_DIR}/${target}.files.txt")
   set(result "${CMAKE_CURRENT_BINARY_DIR}/${target}.txt")
   set(link "${CMAKE_CURRENT_BINARY_DIR}/${target}.root")
+  set(script "${CMAKE_CURRENT_BINARY_DIR}/${target}.cmake")
   file(CREATE_LINK "${root}" "${link}" SYMBOLIC)
+  configure_file("${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}" "${script}" COPYONLY)
   set(text "")
   foreach(path IN LISTS ARGN)
     string(APPEND text "${path}\n")
@@ -103,8 +109,8 @@ function(crucible_conditional_files target root out_var)
   add_custom_command(
     OUTPUT "${result}"
     COMMAND "${CMAKE_COMMAND}" "-DROOT=${link}" "-DFILES=${files}" "-DRESULT=${result}" "-DDEPFILE=${result}.d"
-            -P "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
-    DEPENDS "${files}" "${CRUCIBLE_CONDITIONAL_FILES_SCRIPT}"
+            -P "${script}"
+    DEPENDS "${files}" "${script}"
     DEPFILE "${result}.d"
     COMMENT "Read which files of ${target} have a preprocessor conditional"
     VERBATIM)
