@@ -32,8 +32,7 @@
 //                                  the count of a number or none, and of a
 //                                  constant
 //   BlockBytes<Align>              a SlotCount of bytes
-//   bytes_of_slots<T, Align>(count)
-//                                  the bytes of the layout of the slots of a
+//   SlotCount::bytes_of(count)     the bytes of the layout of the slots of a
 //                                  raw count, for the release of an owner
 //
 //   kMaxBlockBytes                 the largest storage of a Layout, 1 TiB
@@ -448,6 +447,23 @@ public:
         return ::foundation::core::ElementCount{count_};
     }
 
+    // The bytes of the layout of count slots of T at the alignment Align: the
+    // bytes of the slots, rounded up to the alignment.  An owner that keeps the
+    // raw word of its slot count gives them to its release
+    // (heap_release_storage_ of foundation/core/Heap.h).  The count is the count
+    // of a SlotCount<T, Align>, so no step wraps, and the function checks
+    // nothing.  It is a member, so no unit gives it a specialization that a gate
+    // of an owner would read.  Complexity: O(1), one multiply and one round-up,
+    // which folds for an alignment of T itself.
+    [[nodiscard]] static constexpr ::foundation::core::ByteCount
+    bytes_of(::foundation::core::ElementCount count) noexcept {
+        if constexpr (sizeof(T) % Align == 0) {
+            return ::foundation::core::ByteCount{count.raw() * sizeof(T)};
+        } else {
+            return ::foundation::core::ByteCount{(count.raw() * sizeof(T) + (Align - 1)) & ~(Align - 1)};
+        }
+    }
+
     [[nodiscard]] constexpr bool operator==(SlotCount const& other) const noexcept { return count_ == other.count_; }
 
     // The niche of an Option of a count (the niche protocol of
@@ -486,27 +502,10 @@ constexpr auto SlotCount<T, Align>::check(std::size_t raw) noexcept {
     return Checked::some(SlotCount{raw});
 }
 
-// The bytes of the layout of count slots of T at the alignment Align: the
-// bytes of the slots, rounded up to the alignment.  An owner that keeps the
-// raw word of its slot count gives them to its release
-// (heap_release_storage_ of foundation/core/Heap.h).  The count is the count
-// of a SlotCount<T, Align>, so no step wraps, and the function checks
-// nothing.  Complexity: O(1), one multiply and one round-up, which folds for
-// an alignment of T itself.
-template <class T, std::size_t Align>
-    requires SlotLayoutShape<T, Align>
-[[nodiscard]] constexpr ::foundation::core::ByteCount bytes_of_slots(::foundation::core::ElementCount count) noexcept {
-    if constexpr (sizeof(T) % Align == 0) {
-        return ::foundation::core::ByteCount{count.raw() * sizeof(T)};
-    } else {
-        return ::foundation::core::ByteCount{(count.raw() * sizeof(T) + (Align - 1)) & ~(Align - 1)};
-    }
-}
-
 template <class T, std::size_t Align>
 constexpr Layout Layout::of_slots(SlotCount<T, Align> count) noexcept {
     // At most kMostSlots slots round up below kMaxBlockBytes, so no step wraps.
-    return Layout{bytes_of_slots<T, Align>(count.elements()), Alignment{Align}};
+    return Layout{SlotCount<T, Align>::bytes_of(count.elements()), Alignment{Align}};
 }
 
 template <LayoutType T>

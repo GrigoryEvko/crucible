@@ -165,6 +165,7 @@
 // new value.  A linear owner keeps the owning form of its Option.
 
 #include <foundation/ByteSeal.h>
+#include <foundation/Linear.h>
 #include <foundation/Platform.h>
 #include <foundation/core/Equatable.h>
 #include <foundation/reflect/Members.h>
@@ -360,7 +361,8 @@ class OwnerCore {
     // The build of a state in the field itself (the copy of a state): the result of
     // the call is a prvalue, so no temporary holds the state.
     template <BuildsStateInPlace<State> Build>
-    CRUCIBLE_INLINE constexpr explicit OwnerCore(Build const& build) noexcept : state_(build()) {}
+    CRUCIBLE_INLINE constexpr explicit OwnerCore(Build const& build) noexcept
+        : state_(::foundation::linear::call_lent(build)) {}
 
     // The state moves through a local (the copy of a state).
     CRUCIBLE_INLINE constexpr OwnerCore(OwnerCore&& other) noexcept {

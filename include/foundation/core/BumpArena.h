@@ -661,7 +661,8 @@ struct BumpArenaState final {
     template <class Visit>
     CRUCIBLE_INLINE static constexpr void for_each_block(BumpArenaState const& state, Visit const& visit) noexcept {
         for (std::uint32_t index = 0; index != state.count; ++index) {
-            visit(HeldBlock<facts>{state.blocks[index], ElementCount{state.bytes[index]}});
+            ::foundation::linear::call_lent(visit,
+                                            HeldBlock<facts>{state.blocks[index], ElementCount{state.bytes[index]}});
         }
     }
 };

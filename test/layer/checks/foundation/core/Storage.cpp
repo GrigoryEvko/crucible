@@ -135,13 +135,9 @@ static_assert(!std::is_copy_constructible_v<Right> && !std::is_move_constructibl
 static_assert(!std::is_trivially_copyable_v<Right> && !AllocationCapability<Right>);
 static_assert(std::is_trivially_destructible_v<Right>);
 
-// hand_on_ takes a right and gives one for a further call.  It takes no token, so a
-// holder of the token passes the token itself.
-template <class Given>
-concept HandsOn = requires(Given const& given) {
-    { hand_on_(given) } noexcept -> std::same_as<Right>;
-};
-static_assert(HandsOn<Right> && !HandsOn<Alloc> && !HandsOn<int>);
+// hand_on_ takes a right and gives one for a further call.  Its parameter is a right,
+// so it takes no token, and a holder of the token passes the token itself.
+static_assert(std::same_as<decltype(&hand_on_<Alloc>), Right (*)(Right const&) noexcept>);
 
 // The place is an empty type, so no facts and no owner holds a byte for it.
 static_assert(std::is_empty_v<OneObject<Record>::place> && std::is_empty_v<OneObject<Record>>);

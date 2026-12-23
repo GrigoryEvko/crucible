@@ -406,7 +406,8 @@ struct SegmentListState : SegmentDirectory<T> {
     template <class Visit>
     CRUCIBLE_INLINE static constexpr void for_each_block(SegmentListState const& state, Visit const& visit) noexcept {
         for (std::size_t segment = 0; segment != segment_limit_ && state.segments[segment] != nullptr; ++segment) {
-            visit(HeldBlock<facts>{state.segments[segment], ElementCount{segment_slots_<T>(segment)}});
+            ::foundation::linear::call_lent(
+                visit, HeldBlock<facts>{state.segments[segment], ElementCount{segment_slots_<T>(segment)}});
         }
     }
 

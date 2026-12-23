@@ -227,7 +227,7 @@ struct BoundedCount final {
     // The bytes of that layout from the raw word of the count, rounded up to the
     // alignment, for the give.
     [[nodiscard]] static constexpr ByteCount bytes_of(ElementCount elements) noexcept {
-        return ::foundation::alloc::bytes_of_slots<T, Align>(elements);
+        return count::bytes_of(elements);
     }
     static constexpr bool holds_secret = HoldsSecret<T>;
 };

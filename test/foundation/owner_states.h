@@ -51,6 +51,7 @@
 #include <foundation/core/Owner.h>
 #include <foundation/core/Storage.h>
 #include <foundation/core/Zeroize.h>
+#include <foundation/reflect/TypeComponents.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -176,16 +177,19 @@ template <class Facts>
 }
 
 // The members of a class with a value, also those of each base, such as the directory of
-// a SegmentList.
+// a SegmentList.  The walk of foundation/reflect/TypeComponents.h gives each base as a
+// component with no member.
 [[nodiscard]] consteval std::vector<std::meta::info> parts_of(std::meta::info type) {
     std::vector<std::meta::info> parts;
-    for (std::meta::info const base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
-        for (std::meta::info const part : parts_of(std::meta::dealias(std::meta::type_of(base))))
+    for (::foundation::reflect::TypeNode const& component :
+         ::foundation::reflect::member_components_of(::foundation::reflect::TypeNode{type, true, true})) {
+        if (component.member != std::meta::info{}) {
+            parts.push_back(component.member);
+            continue;
+        }
+        for (std::meta::info const part : parts_of(component.type))
             parts.push_back(part);
     }
-    for (std::meta::info const member :
-         std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))
-        parts.push_back(member);
     return parts;
 }
 

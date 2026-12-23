@@ -411,9 +411,9 @@ HeapTake heap_ask_again_zeroed_(RawDoorWords::Bytes asked, RawDoorWords::Alignme
 // library takes the bytes that the allocation asked for (asked_bytes_).
 void heap_release_(void* storage, RawDoorWords::Given given) noexcept {
 #if CRUCIBLE_TAKES_FROM_THE_BASE_
-    give_storage_(storage, ::foundation::alloc::rounded_bytes_of(given.layout));
+    give_storage_(storage, ::foundation::alloc::rounded_bytes_of(given.layout_));
 #else
-    give_storage_(storage, ByteCount{asked_bytes_(given.layout.bytes().raw(), given.layout.alignment().value())});
+    give_storage_(storage, ByteCount{asked_bytes_(given.layout_.bytes().raw(), given.layout_.alignment().value())});
 #endif
 }
 

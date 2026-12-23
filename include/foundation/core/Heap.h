@@ -79,10 +79,14 @@ class RawDoorWords final : ::foundation::NoObject<RawDoorWords> {
     };
     // The layout of a block that goes back, which passes in two registers as a Layout.
     // The constructor is explicit, so a layout in braces builds none with no name.
-    struct Given final {
-        ::foundation::alloc::Layout const layout;
+    // Only the release door reads the layout.
+    class Given final {
+        friend void heap_release_(void* storage, Given given) noexcept;
 
-        constexpr explicit Given(::foundation::alloc::Layout held) noexcept : layout{held} {}
+        ::foundation::alloc::Layout const layout_;
+
+    public:
+        constexpr explicit Given(::foundation::alloc::Layout layout) noexcept : layout_{layout} {}
     };
 
     // The doors name these types, so each of them is a friend.
