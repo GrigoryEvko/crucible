@@ -3738,9 +3738,10 @@ concept CtxFitsForkedSides =
                                   ::fixy::concurrent::fork_child_context_t<Ctx, 1>>;
 
 // The home of one side of a channel: a class that the thread of the side builds over the
-// channel in its own frame, and that gives the one pole of the side.
+// channel in its own frame, and that gives the one pole of the side.  It takes the key of the
+// builders of a session, so only the fork builds one.
 template <typename Home, typename Channel>
-concept PoleHomeOf = std::is_constructible_v<Home, Channel&> && requires(Home& home) {
+concept PoleHomeOf = std::is_constructible_v<Home, SessionOpenKey const&, Channel&> && requires(Home& home) {
     { home.pole() } noexcept -> std::same_as<typename Home::pole_type>;
 } && ChannelPole<typename Home::pole_type> && std::same_as<pole_channel_t<typename Home::pole_type>, Channel>;
 
@@ -3750,7 +3751,8 @@ concept PoleHomeOf = std::is_constructible_v<Home, Channel&> && requires(Home& h
 template <typename Ctx, typename Channel, typename Parent, typename Brand, typename SelfTag, typename PeerTag,
           typename Policy, typename SelfBody, typename PeerBody>
 concept CtxFitsForkedPoles =
-    PoleHomeOf<typename Channel::self_home, Channel> && PoleHomeOf<typename Channel::peer_home, Channel>
+    std::is_nothrow_default_constructible_v<Channel> && PoleHomeOf<typename Channel::self_home, Channel>
+    && PoleHomeOf<typename Channel::peer_home, Channel>
     && CtxFitsForkedChannel<Ctx, pole_protocol_t<typename Channel::self_home::pole_type>,
                             pole_protocol_t<typename Channel::peer_home::pole_type>, Parent, SelfTag, PeerTag>
     && ChannelSidesAgree<pole_protocol_t<typename Channel::self_home::pole_type>,
@@ -3855,7 +3857,7 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
 
     // One side of a forked channel whose pole refers to a home.  The thread
     // that runs the side builds the home in this frame, over the channel in
-    // the frame of the mint, and opens the pole of the home.  So the state of
+    // the frame of the fork, and opens the pole of the home.  So the state of
     // a side stays on its thread, and the home lives longer than the session.
     template <typename Home, typename PeerPole, AbandonmentPolicy Policy, typename Channel, typename Body>
     struct forked_home_ {
@@ -3867,7 +3869,7 @@ class SessionMintDoor final : ::foundation::NoObject<SessionMintDoor> {
         template <typename View, typename Ctx>
         void operator()(View const& view, Ctx const& ctx) noexcept {
             using Pole = typename Home::pole_type;
-            Home home{*channel};
+            Home home{SessionOpenKey{}, *channel};
             auto head = open_end_<pole_protocol_t<Pole>, pole_protocol_t<PeerPole>, Pole, PeerPole,
                                   check::detail::owned_policy_t<Policy, ::foundation::effects::brand_of_t<Ctx>>,
                                   ::foundation::permissions::EmptyPermSet, detail::brand_ctx_t<Body>>(
@@ -3990,18 +3992,20 @@ public:
             PeerSide{std::forward<ResourcePeer>(peer_resource), std::move(peer_body), site, records.peer}, records);
     }
 
-    // mint_forked_channel of fixy/session/ProtocolChannel.h: starts the two
-    // sides of a channel whose protocols and transports its pole table names.
-    // The call returns after both threads end, so the channel can live in the
-    // frame of the mint.
-    template <typename SelfTag, typename PeerTag, AbandonmentPolicy Policy, typename Ctx, typename Parent,
-              typename Brand, typename Channel, typename SelfBody, typename PeerBody>
+    // mint_forked_channel of fixy/session/ProtocolChannel.h: makes a channel
+    // and starts its two sides.  The pole table of the channel names the
+    // protocols and the transports.  The call returns after both threads end,
+    // so the channel lives in this frame.  No caller gives a channel, because
+    // a second fork over one channel would make a second home of each side.
+    template <typename Channel, typename SelfTag, typename PeerTag, AbandonmentPolicy Policy, typename Ctx,
+              typename Parent, typename Brand, typename SelfBody, typename PeerBody>
         requires CtxFitsForkedPoles<Ctx, Channel, Parent, Brand, SelfTag, PeerTag, Policy, SelfBody, PeerBody>
     [[nodiscard]] static ForkedChannelResult<Parent, Brand>
-    fork_poles(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent, Channel& channel,
-               SelfBody self_body, PeerBody peer_body, MintSite site = {}) noexcept {
+    fork_poles(Ctx const& ctx, ::foundation::permissions::Permission<Parent, Brand>&& parent, SelfBody self_body,
+               PeerBody peer_body, MintSite site = {}) noexcept {
         ::foundation::linear::lend_kept(self_body);
         ::foundation::linear::lend_kept(peer_body);
+        Channel channel{};
         using SelfPole = typename Channel::self_home::pole_type;
         using PeerPole = typename Channel::peer_home::pole_type;
         using SelfSide = forked_home_<typename Channel::self_home, PeerPole, Policy, Channel, SelfBody>;

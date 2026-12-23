@@ -35,15 +35,19 @@
 //   looks for the answer at a better time.  A wrong count costs time and no more.
 //
 // Memory
-//   The channel lives in the frame of the mint, which joins both sides before it returns.
+//   The channel lives in a frame of the mint, which joins both sides before it returns.
 //   A dialog with small messages takes 4352 bytes there, and two streams take a little more
 //   than two times kStreamBytes.
-//   What a side alone reads and writes lives in the frame of the thread of that side
-//   (ChannelHome): its positions, a word that waits for its value, and the value that came
-//   with a word.  The pole that a handle owns is one reference to that home.  So a step of
-//   the session moves one word, and no thread shares a line for its own state.
+//   What a side alone reads and writes lives in the frame of the thread of that side (Home):
+//   its positions, a word that waits for its value, and the value that came with a word.  The
+//   pole that a handle owns is one reference to that home.  So a step of the session moves
+//   one word, and no thread shares a line for its own state.  Two positions of a protocol can
+//   have one type, and only one of them follows a word.  So the home keeps at run time that a
+//   word or a value waits.
 //
 // Safety
+//   A side has one home, because only the fork of the session mints has the key that builds
+//   one.  The home gives the one pole of its side, and no body reaches the home.
 //   The handle proves each turn at compile time: two sends in a row, a receive in place of a
 //   send, and an end with a message under way have no step in the protocol, so they do not
 //   compile.  The body of a side gets its own end and never the other one.  A receive gives
@@ -63,13 +67,13 @@
 #include <foundation/NoObject.h>
 #include <foundation/Pinned.h>
 #include <foundation/Transfer.h>
+#include <foundation/core/Bits.h>
 #include <foundation/core/Choice.h>
+#include <foundation/core/Compare.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/WorkChain.h>
 #include <foundation/permissions/Permission.h>
 
-#include <algorithm>
-#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -84,10 +88,8 @@ inline constexpr std::size_t kStreamBytes = 16384;
 inline constexpr std::size_t kMostStreamItems = 1024;
 
 // The two sides of a channel: the side that runs the protocol of the mint, and its peer.
-enum class ChannelSide : std::uint8_t {
-    self,
-    peer,
-};
+struct ChannelSelf final {};
+struct ChannelPeer final {};
 
 // The body states the work that a value of type T costs it (the known work).
 template <typename Body, typename T>
@@ -126,14 +128,14 @@ class TurnChannelLines final {
 
     Wire wire_{::fixy::concurrent::single_wire};
 
-    template <ChannelSide Side>
-    static constexpr bool asks_ = (Side == ChannelSide::self) == SelfAsks;
+    template <typename Side>
+    static constexpr bool asks_ = std::same_as<Side, ChannelSelf> == SelfAsks;
 
 public:
-    template <ChannelSide Side>
+    template <typename Side>
     using Position = std::conditional_t<asks_<Side>, typename Wire::AskerPosition, typename Wire::AnswererPosition>;
 
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard]] Position<Side> open() const noexcept {
         if constexpr (asks_<Side>) {
             return wire_.open_asker(Owner::template prove<typename Wire::asker_proof>());
@@ -142,7 +144,7 @@ public:
         }
     }
     // The peer has read each earlier message of this side, so a send never waits.
-    template <ChannelSide Side, typename Item>
+    template <typename Side, typename Item>
     [[nodiscard, gnu::always_inline]] bool try_send(Position<Side>& own, Item const& item) noexcept {
         if constexpr (asks_<Side>) {
             wire_.ask_proven(Owner::template prove<typename Wire::asker_proof>(), own, item);
@@ -151,7 +153,7 @@ public:
         }
         return true;
     }
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard, gnu::always_inline]] auto try_hear(Position<Side>& own,
                                                     ::foundation::core::WorkSteps known) const noexcept {
         if constexpr (asks_<Side>) {
@@ -172,10 +174,14 @@ template <typename Item>
     if constexpr (std::is_void_v<Item>) {
         return 0;
     } else {
-        std::size_t const stream = std::bit_floor(kStreamBytes / sizeof(Item));
+        using ::foundation::core::max;
+        std::size_t const stream = ::foundation::core::bit_floor(kStreamBytes / sizeof(Item));
         return bound.count().match(
-            [](std::size_t count) noexcept { return std::bit_ceil(std::max(count, std::size_t{2})); },
-            [stream]() noexcept { return std::clamp(stream, std::size_t{2}, kMostStreamItems); });
+            [](std::size_t count) noexcept {
+                return ::foundation::core::bit_ceil(max(count, std::size_t{2}))
+                    .expect("a protocol has fewer messages under way than half of all numbers");
+            },
+            [stream]() noexcept { return max(::foundation::core::min(stream, kMostStreamItems), std::size_t{2}); });
     }
 }
 
@@ -209,17 +215,17 @@ class RingChannelLines final {
         return ring.open_consumer(Owner::template prove<typename Ring::consumer_proof>());
     }
 
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard]] auto& out_() noexcept {
-        if constexpr (Side == ChannelSide::self) {
+        if constexpr (std::same_as<Side, ChannelSelf>) {
             return from_self_;
         } else {
             return from_peer_;
         }
     }
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard]] auto& in_() noexcept {
-        if constexpr (Side == ChannelSide::self) {
+        if constexpr (std::same_as<Side, ChannelSelf>) {
             return from_peer_;
         } else {
             return from_self_;
@@ -233,21 +239,21 @@ class RingChannelLines final {
     };
 
 public:
-    template <ChannelSide Side>
+    template <typename Side>
     using Position = Ends<decltype(open_producer_(std::declval<RingChannelLines&>().template out_<Side>())),
                           decltype(open_consumer_(std::declval<RingChannelLines&>().template in_<Side>()))>;
 
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard]] Position<Side> open() noexcept {
         return {.out = open_producer_(out_<Side>()), .in = open_consumer_(in_<Side>())};
     }
-    template <ChannelSide Side, typename Item>
+    template <typename Side, typename Item>
     [[nodiscard, gnu::always_inline]] bool try_send(Position<Side>& own, Item const& item) noexcept {
         auto& ring = out_<Side>();
         using Ring = std::remove_reference_t<decltype(ring)>;
         return ring.try_push_proven(Owner::template prove<typename Ring::producer_proof>(), own.out, item);
     }
-    template <ChannelSide Side>
+    template <typename Side>
     [[nodiscard, gnu::always_inline]] auto try_hear(Position<Side>& own,
                                                     ::foundation::core::WorkSteps /*known*/) noexcept {
         auto& ring = in_<Side>();
@@ -285,11 +291,23 @@ struct HeldMessage<Item> final {
 
 }  // namespace detail
 
-template <typename Channel, ChannelSide Side>
-class ChannelHome;
+template <typename Channel, typename Side>
+class ProtocolPole;
+
+namespace detail {
+
+[[nodiscard]] consteval bool is_protocol_pole(std::meta::info type) {
+    return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^ProtocolPole;
+}
+
+}  // namespace detail
+
+template <typename Pole>
+    requires(detail::is_protocol_pole(^^Pole))
+struct protocol_pole_protocols;
 
 // The brand of each borrow of a channel, and of each borrow of a home.  The channel lives in
-// the frame of its mint, and a home in the frame of its thread, so each outlives its borrows.
+// a frame of its mint, and a home in the frame of its thread, so each outlives its borrows.
 struct ProtocolChannelBrand final {};
 struct ChannelHomeBrand final {};
 
@@ -306,54 +324,58 @@ class[[= ::foundation::transfer::synchronized{}]] ProtocolChannel final
 
     Lines lines_{};
 
-    template <typename Channel, ChannelSide Side>
-    friend class ChannelHome;
-
 public:
+    template <typename Side>
+    class Home;
+
     using brand_type = ProtocolChannelBrand;
     using protocol = Proto;
     // The home of each side, which the fork builds in the frame of the thread of the side.
-    using self_home = ChannelHome<ProtocolChannel, ChannelSide::self>;
-    using peer_home = ChannelHome<ProtocolChannel, ChannelSide::peer>;
+    using self_home = Home<ChannelSelf>;
+    using peer_home = Home<ChannelPeer>;
     // The protocol of a side, and the body of the other side.
-    template <ChannelSide Side>
-    using protocol_of = std::conditional_t<Side == ChannelSide::self, Proto, dual_of_t<Proto>>;
-    template <ChannelSide Side>
-    using other_body = typename[:Side == ChannelSide::self ? PeerBody : SelfBody:];
+    template <typename Side>
+    using protocol_of = std::conditional_t<std::same_as<Side, ChannelSelf>, Proto, dual_of_t<Proto>>;
+    template <typename Side>
+    using other_body = typename[:std::same_as<Side, ChannelSelf> ? PeerBody : SelfBody:];
 
     ProtocolChannel() noexcept = default;
 };
 
 // The pole of a side: the Resource that the session of the side owns.  It is one reference to
-// the home of the side.
-template <typename Channel, ChannelSide Side>
+// the home of the side.  Only the home builds it, and only the pole table reads it.
+template <typename Channel, typename Side>
 class [[nodiscard]] ProtocolPole final {
-    ::foundation::core::Ref<ChannelHome<Channel, Side>, ChannelHomeBrand> home_;
+    using Home = typename Channel::template Home<Side>;
+
+    ::foundation::core::Ref<Home, ChannelHomeBrand> home_;
     [[no_unique_address]] MoveOnlyResource move_only_{};
 
-    explicit ProtocolPole(ChannelHome<Channel, Side>& home) noexcept : home_{::foundation::core::to(home)} {}
-    friend class ChannelHome<Channel, Side>;
+    explicit ProtocolPole(Home& home) noexcept : home_{::foundation::core::to(home)} {}
+    friend Home;
+    friend struct protocol_pole_protocols<ProtocolPole>;
 
 public:
     using channel_type = Channel;
-    using home_type = ChannelHome<Channel, Side>;
     using self_protocol = typename Channel::template protocol_of<Side>;
-
-    // The home, for the pole table of this header.
-    [[nodiscard, gnu::always_inline]] home_type& home() noexcept { return *home_; }
 };
 
 // What one side alone reads and writes.  It lives in the frame of the thread of the side,
-// and the pole of the side refers to it.
-template <typename Channel, ChannelSide Side>
-class ChannelHome final : public ::foundation::Pinned<ChannelHome<Channel, Side>> {
-    using Proto = typename Channel::template protocol_of<Side>;
-    using Lines = typename Channel::Lines;
-    using Sends = sent_message_t<Proto>;
-    using Hears = received_message_t<Proto>;
-    using OtherBody = typename Channel::template other_body<Side>;
+// and the pole of the side refers to it.  Its constructor takes the key of the session mints
+// (SessionOpenKey of fixy/session/Handle.h), and the fork calls it one time for each side.  So
+// a home proves that its thread is the one thread of the side, as the claim of a drain does
+// (the proof of a door of foundation/Transfer.h).  The check of synchronized{} reads this
+// class through a probe type for Side, which stands for the peer.
+template <ChannelCarriesProtocol Proto, std::meta::info SelfBody, std::meta::info PeerBody>
+template <typename Side>
+class[[= ::foundation::transfer::thread_bound{}]]
+     [[= ::foundation::transfer::not_shareable{}]] ProtocolChannel<Proto, SelfBody, PeerBody>::Home final
+    : public ::foundation::Pinned<Home<Side>> {
+    using Sends = sent_message_t<protocol_of<Side>>;
+    using Hears = received_message_t<protocol_of<Side>>;
+    using OtherBody = other_body<Side>;
 
-    ::foundation::core::Ref<Channel, ProtocolChannelBrand> channel_;
+    ::foundation::core::Ref<ProtocolChannel, ProtocolChannelBrand> channel_;
     typename Lines::template Position<Side> own_;
     // A word that waits for the value of the next step.
     ::foundation::core::Option<LabelWord> word_ = ::foundation::core::none;
@@ -384,9 +406,9 @@ class ChannelHome final : public ::foundation::Pinned<ChannelHome<Channel, Side>
 
 public:
     using brand_type = ChannelHomeBrand;
-    using pole_type = ProtocolPole<Channel, Side>;
+    using pole_type = ProtocolPole<ProtocolChannel, Side>;
 
-    explicit ChannelHome(Channel& channel) noexcept
+    Home(SessionOpenKey const& /*key*/, ProtocolChannel& channel) noexcept
         : channel_{::foundation::core::to(channel)}, own_{channel.lines_.template open<Side>()} {}
 
     [[nodiscard]] pole_type pole() noexcept { return pole_type{*this}; }
@@ -454,14 +476,6 @@ public:
     }
 };
 
-namespace detail {
-
-[[nodiscard]] consteval bool is_protocol_pole(std::meta::info type) {
-    return std::meta::has_template_arguments(type) && std::meta::template_of(type) == ^^ProtocolPole;
-}
-
-}  // namespace detail
-
 // The pole table of the channel (fixy/session/Admission.h).
 template <typename Pole>
     requires(detail::is_protocol_pole(^^Pole))
@@ -473,21 +487,21 @@ struct protocol_pole_protocols {
 
     template <typename T, ::foundation::effects::IsCtx Ctx>
     [[nodiscard, gnu::always_inline]] static bool write(Ctx const& /*ctx*/, Pole& pole, T& value) noexcept {
-        return pole.home().try_send_value(value);
+        return pole.home_->try_send_value(value);
     }
     template <typename Next, ::foundation::effects::IsCtx Ctx>
     [[nodiscard, gnu::always_inline]] static bool write_word(Ctx const& /*ctx*/, Pole& pole, LabelWord word) noexcept {
-        return pole.home().template try_send_word<Next>(word);
+        return pole.home_->template try_send_word<Next>(word);
     }
     template <typename T, ::foundation::effects::IsCtx Ctx>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<T> read(Ctx const& /*ctx*/,
                                                                                 Pole& pole) noexcept {
-        return pole.home().template try_hear_value<T>();
+        return pole.home_->template try_hear_value<T>();
     }
     template <::foundation::effects::IsCtx Ctx>
     [[nodiscard, gnu::always_inline]] static ::foundation::core::Option<LabelWord> read_word(Ctx const& /*ctx*/,
                                                                                              Pole& pole) noexcept {
-        return pole.home().try_hear_word();
+        return pole.home_->try_hear_word();
     }
 };
 
@@ -520,9 +534,8 @@ mint_forked_channel(Ctx const& ctx, ::foundation::permissions::Permission<Parent
                     PeerBody peer_body, MintSite site = {}) noexcept {
     ::foundation::linear::lend_kept(self_body);
     ::foundation::linear::lend_kept(peer_body);
-    ProtocolChannel<Proto, ^^SelfBody, ^^PeerBody> channel{};
-    return SessionMintDoor::fork_poles<SelfTag, PeerTag, Policy>(ctx, std::move(parent), channel, std::move(self_body),
-                                                                 std::move(peer_body), site);
+    return SessionMintDoor::fork_poles<ProtocolChannel<Proto, ^^SelfBody, ^^PeerBody>, SelfTag, PeerTag, Policy>(
+        ctx, std::move(parent), std::move(self_body), std::move(peer_body), site);
 }
 
 }  // namespace fixy::session

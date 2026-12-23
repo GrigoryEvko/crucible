@@ -2182,11 +2182,10 @@ inline constexpr StatedZero kZeros[] = {
      "the passkey of the builders that open a session: only the door of the mints makes one, for one call, and it "
      "is never stored or a template argument of a kernel signature"},
     {^^::fixy::session::ProtocolChannel,
-     "the lines of a channel in the frame of its mint: an owner that two threads reach through their homes, never a "
+     "the lines of a channel in a frame of its mint: an owner that two threads reach through their homes, never a "
      "value in a kernel signature"},
-    {^^::fixy::session::ChannelHome,
-     "the state of one side of a channel in the frame of its thread: an owner in place, never a value in a kernel "
-     "signature"},
+    {^^::fixy::session::ChannelSelf, "the tag of the side of a channel that runs the protocol: it holds no value"},
+    {^^::fixy::session::ChannelPeer, "the tag of the side of a channel that runs the dual: it holds no value"},
     {^^::fixy::session::ProtocolPole,
      "the end of a channel that a session owns: a borrow of the home of its side, never a value in a kernel "
      "signature"},

@@ -6,6 +6,8 @@
 #include <fixy/session/Delegate.h>
 #include <fixy/session/Projection.h>
 
+#include <foundation/Transfer.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <meta>
@@ -48,7 +50,14 @@ static_assert(ChannelPole<SelfPole> && HasPoleTable<SelfPole>);
 static_assert(std::is_same_v<pole_protocol_t<SelfPole>, Dialog>
               && std::is_same_v<pole_peer_protocol_t<SelfPole>, dual_of_t<Dialog>>);
 
-// Two threads hold borrows of the channel and one holds its home, so neither moves.
-static_assert(!std::is_move_constructible_v<Channel> && !std::is_move_constructible_v<typename Channel::self_home>);
+// Two threads hold borrows of the channel and one holds its home, so neither moves.  The home
+// and its pole stay on the thread of the side.  Only a holder of the key of the session mints
+// builds a home, so the check of the synchronized channel reads the home as a proof.
+using SelfHome = typename Channel::self_home;
+static_assert(!std::is_move_constructible_v<Channel> && !std::is_move_constructible_v<SelfHome>);
+static_assert(::foundation::transfer::Synchronized<Channel>);
+static_assert(!::foundation::transfer::Shareable<SelfHome> && !::foundation::transfer::Sendable<SelfPole>);
+static_assert(std::is_constructible_v<SelfHome, SessionOpenKey const&, Channel&>
+              && !std::is_constructible_v<SelfHome, Channel&> && !std::is_default_constructible_v<SessionOpenKey>);
 
 }  // namespace fixy::session::protocol_channel_checks
