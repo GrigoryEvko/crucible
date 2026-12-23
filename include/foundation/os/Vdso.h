@@ -29,10 +29,12 @@
 //
 // The parse
 //   read_vdso_extent and find_vdso_function read an ELF64 shared object of the
-//   byte order and the machine of the host from a View of its bytes.  Each
-//   read of a record checks its bounds against the View, so an image that
-//   breaks a rule gives no value and reads no byte outside the View.  A
-//   function matches when its dynamic symbol has the name, is a global or a
+//   byte order of the host and of a stated machine from a View of its bytes.
+//   The hook states the machine of the host.  Each read of a record checks its
+//   bounds against the View, so an image that breaks a rule gives no value and
+//   reads no byte outside the View.  The count of the symbols comes from the
+//   table of DT_HASH, or from the table of DT_GNU_HASH when the image names only
+//   that one, as the vDSO of an aarch64 kernel does.  A function matches when its dynamic symbol has the name, is a global or a
 //   weak function with a section, and its version definition has the
 //   version name.  The kernel gives the symbols of the vDSO such versions,
 //   and the check keeps the door from a function of another ABI.
@@ -53,6 +55,7 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Text.h>
+#include <foundation/os/Elf.h>
 #include <foundation/os/Errno.h>
 #include <foundation/os/FutexWords.h>
 
@@ -92,16 +95,17 @@ struct CpuPlace {
 // The bytes of an ELF64 image from its first byte to the end of the bytes of
 // its last loaded segment, read from the ELF header and the program headers
 // in HEAD.  No value when HEAD holds no ELF64 header of a shared object of
-// the byte order and the machine of the host, or no program header of a
-// loaded segment.  Complexity: linear in the program headers.
-[[nodiscard]] core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) noexcept;
+// the byte order of the host and of MACHINE, or no program header of a loaded
+// segment.  Complexity: linear in the program headers.
+[[nodiscard]] core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head,
+                                                         elf::Machine machine) noexcept;
 
-// The offset in IMAGE of the global or weak function NAME of the version
-// VERSION, as a loaded segment maps it, or no value when the image gives no
-// such function.  Complexity: linear in the dynamic symbols and in the
-// version definitions.
-[[nodiscard]] core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, core::TextView name,
-                                                           core::TextView version) noexcept;
+// The offset in IMAGE, a shared object of MACHINE, of the global or weak
+// function NAME of the version VERSION, as a loaded segment maps it, or no value
+// when the image gives no such function.  Complexity: linear in the hash table,
+// in the dynamic symbols and in the version definitions.
+[[nodiscard]] core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, elf::Machine machine,
+                                                           core::TextView name, core::TextView version) noexcept;
 
 // The door of a test to a planted clock.  Its one definition is in
 // fixy/os/ClockPlant.h, which the home row of utils/rule-table.txt names.  It

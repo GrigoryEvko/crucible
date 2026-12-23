@@ -1,12 +1,16 @@
 // Tests of the vDSO door of foundation/os/Vdso.h: the parse of ELF images that
-// the test builds with the records of <elf.h>, the parse of the vDSO of the
-// process, the clock read and the CPU read.
+// the test builds with the records of <elf.h>, the parse of the tables of an
+// aarch64 kernel, the parse of the vDSO of the process, the clock read and the
+// CPU read.
 //
 // The built images are the oracle of the layout of the door: the door reads
 // its own ELF64 records, and the test writes each field through the records
 // of the C library.  The loaded segment of a built image has an address that
 // is not zero, so each lookup also proves the translation from an address to
-// an offset.  The clock read of the vDSO lies between two reads through the
+// an offset.  An image names its symbols in a table of DT_HASH or in one of
+// DT_GNU_HASH.  The linker of a kernel wrote the tables of the aarch64 image, and
+// its clock is the last symbol, so a count that is too small does not find it.
+// The clock read of the vDSO lies between two reads through the
 // system call.  So does the read of the kernel clock and of the page source,
 // through the vDSO and with no vDSO clock.  Four threads read the door beside
 // a fifth thread that plants the clock, and the tsan preset finds no race.
@@ -38,6 +42,7 @@
 
 #include "../damaged_bytes.h"
 #include "../door_keys.h"
+#include "vdso_aarch64_tables.h"
 
 namespace {
 
@@ -60,16 +65,29 @@ constexpr std::size_t kSymbolCount = 6;
 constexpr std::size_t kVersionOffset = 504;
 constexpr std::size_t kDefinitionOffset = 520;
 constexpr std::size_t kStringOffset = 608;
+constexpr std::size_t kGnuHashOffset = 800;
 constexpr std::size_t kFirstFunctionOffset = 960;
 constexpr std::size_t kSecondFunctionOffset = 976;
 
-// The change that a test makes to a built image.
+// The change that a test makes to a built image.  The last four change the table
+// of DT_GNU_HASH.
 enum class Defect : std::uint8_t {
     none,
     bad_magic,
     thirty_two_bits,
     other_machine,
     version_past_the_definitions,
+    bucket_past_the_chains,
+    bucket_before_the_chains,
+    buckets_past_the_image,
+    chain_with_no_end,
+};
+
+// The hash table that the dynamic section of a built image names.
+enum class HashTable : std::uint8_t {
+    system_v,
+    gnu,
+    absent,
 };
 
 #if defined(__x86_64__)
@@ -206,8 +224,8 @@ constexpr std::uint64_t address_of(std::size_t offset) noexcept { return kLoadAd
 // A shared object of the host with one loaded segment, a dynamic section,
 // six dynamic symbols and three version definitions: the functions first of
 // V_ONE and second of V_TWO, an object, an undefined function and a local
-// function.
-[[nodiscard]] BuiltImage build_image(Defect defect) noexcept {
+// function.  The dynamic section names the hash table TABLE and no other one.
+[[nodiscard]] BuiltImage build_image(Defect defect, HashTable table) noexcept {
     BuiltImage image{};
     Elf64_Ehdr header{};
     header.e_ident[EI_MAG0] = ELFMAG0;
@@ -260,8 +278,12 @@ constexpr std::uint64_t address_of(std::size_t offset) noexcept { return kLoadAd
     std::uint32_t const two_name = put_text(image, cursor, "V_TWO");
     std::size_t const string_bytes = cursor - kStringOffset;
 
+    Elf64_Dyn const hash_entry =
+        table == HashTable::system_v ? Elf64_Dyn{.d_tag = DT_HASH, .d_un = {.d_ptr = address_of(kHashOffset)}}
+        : table == HashTable::gnu    ? Elf64_Dyn{.d_tag = DT_GNU_HASH, .d_un = {.d_ptr = address_of(kGnuHashOffset)}}
+                                     : Elf64_Dyn{.d_tag = DT_DEBUG, .d_un = {.d_val = 0}};
     Elf64_Dyn const entries[kDynamicCount] = {
-        {.d_tag = DT_HASH, .d_un = {.d_ptr = address_of(kHashOffset)}},
+        hash_entry,
         {.d_tag = DT_STRTAB, .d_un = {.d_ptr = address_of(kStringOffset)}},
         {.d_tag = DT_STRSZ, .d_un = {.d_val = string_bytes}},
         {.d_tag = DT_SYMTAB, .d_un = {.d_ptr = address_of(kSymbolOffset)}},
@@ -275,8 +297,23 @@ constexpr std::uint64_t address_of(std::size_t offset) noexcept { return kLoadAd
         put(image, kDynamicOffset + index * sizeof(Elf64_Dyn), entries[index]);
     }
 
-    std::uint32_t const hash[2 + 1 + kSymbolCount] = {1, kSymbolCount, 0, 0, 0, 0, 0, 0, 0};
-    put(image, kHashOffset, hash);
+    // Only the table that the dynamic section names stands in the image.  The GNU
+    // table has two buckets: the first holds the symbols 1 and 2, and the second
+    // holds the symbols 3 to 5.  Its words are the counts, one filter word of 64
+    // bits, the buckets and one chain word for each symbol from the symbol 1 on.
+    if (table == HashTable::system_v) {
+        std::uint32_t const hash[2 + 1 + kSymbolCount] = {1, kSymbolCount, 0, 0, 0, 0, 0, 0, 0};
+        put(image, kHashOffset, hash);
+    }
+    if (table == HashTable::gnu) {
+        std::uint32_t const bucket_count = defect == Defect::buckets_past_the_image ? 0x10000000 : 2;
+        std::uint32_t const first_symbol = defect == Defect::bucket_before_the_chains ? 2 : 1;
+        std::uint32_t const second_bucket = defect == Defect::bucket_past_the_chains ? 0xfffffff0 : 3;
+        std::uint32_t const last_chain = defect == Defect::chain_with_no_end ? 0x20 : 0x21;
+        std::uint32_t const words[4 + 2 + 2 + 5] = {bucket_count,  first_symbol, 1,    5,    0xffffffff, 0xffffffff, 1,
+                                                    second_bucket, 0x10,         0x11, 0x12, 0x14,       last_chain};
+        put(image, kGnuHashOffset, words);
+    }
 
     auto const symbol_of = [](std::uint32_t name, unsigned char binding, unsigned char kind, Elf64_Section section,
                               std::uint64_t value) noexcept {
@@ -345,15 +382,15 @@ namespace {
 // The offset of NAME of VERSION in IMAGE, or kImageBytes for no value.
 [[nodiscard]] std::size_t offset_or_none(core::View<std::uint8_t const> image, core::TextView name,
                                          core::TextView version) noexcept {
-    return os::find_vdso_function(image, name, version).value_or(kImageBytes);
+    return os::find_vdso_function(image, elf::kHostMachine, name, version).value_or(kImageBytes);
 }
 
 // The parse finds each global or weak function of its version, and no other
-// symbol.
-void test_reads_a_built_image() {
-    BuiltImage const image = build_image(Defect::none);
+// symbol, from the hash table TABLE.
+void expect_each_function(HashTable table) {
+    BuiltImage const image = build_image(Defect::none, table);
     core::View<std::uint8_t const> const bytes = view_of(image, kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes).value_or(0) == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::kHostMachine).value_or(0) == kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kFirstFunctionOffset);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kSecondFunctionOffset);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_TWO") == kImageBytes);
@@ -364,40 +401,61 @@ void test_reads_a_built_image() {
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "absent", "V_ONE") == kImageBytes);
 }
 
+// Each of the two hash tables gives the same functions, and an image that names
+// neither gives none.
+void test_reads_a_built_image() {
+    expect_each_function(HashTable::system_v);
+    expect_each_function(HashTable::gnu);
+    BuiltImage const image = build_image(Defect::none, HashTable::absent);
+    CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(image, kImageBytes), "first", "V_ONE") == kImageBytes);
+}
+
 // An image with the defect DEFECT in its ELF header gives no extent and no
 // function.
 void expect_refused_header(Defect defect) {
-    BuiltImage const image = build_image(defect);
+    BuiltImage const image = build_image(defect, HashTable::system_v);
     core::View<std::uint8_t const> const bytes = view_of(image, kImageBytes);
-    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes).is_none());
+    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::kHostMachine).is_none());
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
 }
 
-// An image of another class, byte order or machine, a cut image and a version
-// index past the definitions give no function.
+// An image with the defect DEFECT in its GNU hash table gives no function.
+void expect_refused_gnu_table(Defect defect) {
+    BuiltImage const image = build_image(defect, HashTable::gnu);
+    core::View<std::uint8_t const> const bytes = view_of(image, kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kImageBytes);
+}
+
+// An image of another class, byte order or machine, a damaged GNU hash table, a cut
+// image and a version index past the definitions give no function.
 void test_refuses_a_broken_image() {
     expect_refused_header(Defect::bad_magic);
     expect_refused_header(Defect::thirty_two_bits);
     expect_refused_header(Defect::other_machine);
-    BuiltImage const whole = build_image(Defect::none);
+    expect_refused_gnu_table(Defect::bucket_past_the_chains);
+    expect_refused_gnu_table(Defect::bucket_before_the_chains);
+    expect_refused_gnu_table(Defect::buckets_past_the_image);
+    expect_refused_gnu_table(Defect::chain_with_no_end);
+    BuiltImage const whole = build_image(Defect::none, HashTable::system_v);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(whole, kDynamicOffset + 40), "first", "V_ONE") == kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(view_of(whole, kStringOffset), "first", "V_ONE") == kImageBytes);
-    BuiltImage const unversioned = build_image(Defect::version_past_the_definitions);
+    BuiltImage const unversioned = build_image(Defect::version_past_the_definitions, HashTable::system_v);
     core::View<std::uint8_t const> const bytes = view_of(unversioned, kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "first", "V_ONE") == kImageBytes);
     CRUCIBLE_FATAL_INVARIANT(offset_or_none(bytes, "second", "V_TWO") == kSecondFunctionOffset);
 }
 
-// Each cut and each damaged word of an image gives no function, or an offset
-// of the parse, and each read ends inside the bytes.
-void test_reads_damaged_images() {
-    BuiltImage const image = build_image(Defect::none);
-    core::View<std::uint8_t const> const whole = view_of(image, kImageBytes);
+// Reads the function NAME of VERSION from each cut and from each damaged word of
+// WHOLE, an image of MACHINE.  Each read gives no function or an offset of the
+// parse, and it ends inside the bytes.
+void read_each_damage(core::View<std::uint8_t const> whole, elf::Machine machine, core::TextView name,
+                      core::TextView version) {
     std::size_t found = 0;
     std::size_t absent = 0;
-    auto const read = [&found, &absent](core::View<std::uint8_t const> bytes) noexcept {
-        static_cast<void>(os::read_vdso_extent(bytes));
-        bool const has_function = os::find_vdso_function(bytes, "second", "V_TWO").is_some();
+    auto const read = [&found, &absent, machine, name, version](core::View<std::uint8_t const> bytes) noexcept {
+        static_cast<void>(os::read_vdso_extent(bytes, machine));
+        bool const has_function = os::find_vdso_function(bytes, machine, name, version).is_some();
         ++(has_function ? found : absent);
     };
     auto const alloc = ::foundation::effects::testing::test().alloc;
@@ -406,8 +464,64 @@ void test_reads_damaged_images() {
     CRUCIBLE_FATAL_INVARIANT(found != 0 && absent != 0);
 }
 
+// The damage of an image with each of the two hash tables.
+void test_reads_damaged_images() {
+    BuiltImage const system_v = build_image(Defect::none, HashTable::system_v);
+    read_each_damage(view_of(system_v, kImageBytes), elf::kHostMachine, "second", "V_TWO");
+    BuiltImage const gnu = build_image(Defect::none, HashTable::gnu);
+    read_each_damage(view_of(gnu, kImageBytes), elf::kHostMachine, "second", "V_TWO");
+}
+
+// The tables of the vDSO of an aarch64 kernel give each function that readelf
+// lists, on a host of each machine.  The clock is the last symbol of the image.
+void test_reads_the_tables_of_an_aarch64_kernel() {
+    namespace image = ::crucible::test::vdso_aarch64;
+    auto const built = image::build_image();
+    core::View<std::uint8_t const> const bytes = built.view();
+    auto const offset_of = [bytes](core::TextView name, core::TextView version) noexcept {
+        return os::find_vdso_function(bytes, elf::Machine::aarch64, name, version).value_or(image::kImageBytes);
+    };
+    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::Machine::aarch64).value_or(0) == image::kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_clock_gettime", "LINUX_2.6.39") == 0x860);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_gettimeofday", "LINUX_2.6.39") == 0x880);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_clock_getres", "LINUX_2.6.39") == 0x8a0);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_getrandom", "LINUX_2.6.39") == 0x960);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_rt_sigreturn", "LINUX_2.6.39") == image::kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(offset_of("__kernel_clock_gettime", "LINUX_2.6") == image::kImageBytes);
+    CRUCIBLE_FATAL_INVARIANT(os::read_vdso_extent(bytes, elf::Machine::x86_64).is_none());
+    read_each_damage(bytes, elf::Machine::aarch64, "__kernel_clock_gettime", "LINUX_2.6.39");
+}
+
+// A copy of IMAGE, a shared object of the host, whose dynamic section names no
+// table of DT_HASH.  The tag of that entry becomes the tag of DT_DEBUG, which the
+// reader does not read.  Complexity: linear in the image.
+[[nodiscard]] core::HeapArray<std::uint8_t> copy_with_no_system_v_table(core::View<std::uint8_t const> image) noexcept {
+    static constexpr std::int64_t kTagHash = 4;
+    static constexpr std::uint8_t kTagDebug = 21;
+    core::HeapArray<std::uint8_t> copy =
+        core::mint_heap_array_copy<std::uint8_t>(::foundation::effects::testing::test().alloc, image);
+    auto const checked = elf::ElfImage::read(image, elf::FileType::shared_object, elf::kHostMachine);
+    checked.match(
+        [&copy](elf::ElfImage const& read) noexcept {
+            for (std::uint32_t position = 0; position < read.program_count(); ++position) {
+                elf::ProgramHeader const program =
+                    read.program(elf::ProgramIndex{position}).value_or(elf::ProgramHeader{});
+                if (program.type != elf::SegmentType::dynamic) continue;
+                for (std::uint64_t at = 0; at < program.file_size; at += sizeof(elf::DynamicEntry)) {
+                    elf::DynamicEntry const entry =
+                        read.record_at<elf::DynamicEntry>(program.offset + at).value_or(elf::DynamicEntry{});
+                    if (entry.tag == kTagHash) copy.set(program.offset + at, kTagDebug);
+                }
+            }
+        },
+        [] noexcept {});
+    return copy;
+}
+
 // The vDSO of the process gives its clock function of its version, and no
-// function of another version.
+// function of another version.  A copy with no table of DT_HASH gives the clock at
+// the same offset from its GNU hash table.  A vDSO with no GNU hash table, such as
+// the one of qemu, then gives no clock, and the test prints one skip line.
 void test_parses_the_vdso_of_the_process() {
     core::Option<std::uint64_t> address = os::read_auxiliary(os::AuxiliaryEntry::vdso_image);
     if (address.is_none()) {
@@ -415,14 +529,24 @@ void test_parses_the_vdso_of_the_process() {
         return;
     }
     std::uint64_t const first = std::move(address).value_or(0);
-    core::Option<std::size_t> extent = os::read_vdso_extent(view_of_vdso(first, 4096));
+    core::Option<std::size_t> extent = os::read_vdso_extent(view_of_vdso(first, 4096), elf::kHostMachine);
     CRUCIBLE_FATAL_INVARIANT(extent.is_some());
     core::View<std::uint8_t const> const image = view_of_vdso(first, std::move(extent).value_or(0));
-    CRUCIBLE_FATAL_INVARIANT(os::find_vdso_function(image, kClockName, kClockVersion).is_some());
-    CRUCIBLE_FATAL_INVARIANT(os::find_vdso_function(image, kClockName, "LINUX_9.9").is_none());
+    auto const find = [](core::View<std::uint8_t const> bytes, core::TextView name, core::TextView version) noexcept {
+        return os::find_vdso_function(bytes, elf::kHostMachine, name, version);
+    };
+    CRUCIBLE_FATAL_INVARIANT(find(image, kClockName, kClockVersion).is_some());
+    CRUCIBLE_FATAL_INVARIANT(find(image, kClockName, "LINUX_9.9").is_none());
 #if defined(__x86_64__)
-    CRUCIBLE_FATAL_INVARIANT(os::find_vdso_function(image, "__vdso_getcpu", "LINUX_2.6").is_some());
+    CRUCIBLE_FATAL_INVARIANT(find(image, "__vdso_getcpu", "LINUX_2.6").is_some());
 #endif
+    core::HeapArray<std::uint8_t> const gnu_only = copy_with_no_system_v_table(image);
+    core::Option<std::size_t> const from_gnu = find(gnu_only.view(), kClockName, kClockVersion);
+    if (from_gnu.is_none()) {
+        core::report(core::Sink::Out, "[skipped] the vDSO of the process has no GNU hash table\n");
+        return;
+    }
+    CRUCIBLE_FATAL_INVARIANT(from_gnu == find(image, kClockName, kClockVersion));
 }
 
 // The clock id of CLOCK_MONOTONIC, and a clock id that the kernel does not
@@ -593,6 +717,7 @@ int main() {
     test_reads_a_built_image();
     test_refuses_a_broken_image();
     test_reads_damaged_images();
+    test_reads_the_tables_of_an_aarch64_kernel();
     test_parses_the_vdso_of_the_process();
     test_reads_the_clock_of_the_vdso();
     test_reads_the_kernel_clock();

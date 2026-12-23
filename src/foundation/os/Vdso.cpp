@@ -68,6 +68,7 @@ constexpr std::int64_t kTagStrings = 5;
 constexpr std::int64_t kTagSymbols = 6;
 constexpr std::int64_t kTagStringBytes = 10;
 constexpr std::int64_t kTagSymbolBytes = 11;
+constexpr std::int64_t kTagGnuHash = 0x6ffffef5;
 constexpr std::int64_t kTagVersions = 0x6ffffff0;
 constexpr std::int64_t kTagVersionDefinitions = 0x6ffffffc;
 constexpr std::int64_t kTagVersionDefinitionCount = 0x6ffffffd;
@@ -82,12 +83,6 @@ constexpr std::size_t kMaxVersionDefinitions = 64;
 // smallest page of each target.  The ELF header and the program headers of
 // the vDSO lie in its first page.
 constexpr std::size_t kHeadBytes = 4096;
-
-// The image of bytes, when it is an ELF64 shared object of the byte order
-// and the machine of the host.
-[[nodiscard]] core::Option<ElfImage> read_host_image(core::View<std::uint8_t const> bytes) noexcept {
-    return ElfImage::read(bytes, elf::FileType::shared_object, elf::kHostMachine);
-}
 
 // The offset in the image of ADDRESS, through the loaded segment whose bytes
 // hold it, or no value when no loaded segment holds it.  Complexity: linear in
@@ -106,6 +101,7 @@ constexpr std::size_t kHeadBytes = 4096;
 // image.  Zero is a table that the section does not name.
 struct DynamicTables {
     std::uint64_t hash = 0;
+    std::uint64_t gnu_hash = 0;
     std::uint64_t strings = 0;
     std::uint64_t string_bytes = 0;
     std::uint64_t symbols = 0;
@@ -135,6 +131,7 @@ struct DynamicTables {
                               core::none);
             if (entry.tag == kTagEnd) return core::Option<DynamicTables>::some(tables);
             if (entry.tag == kTagHash) tables.hash = table_offset(image, entry.value);
+            if (entry.tag == kTagGnuHash) tables.gnu_hash = table_offset(image, entry.value);
             if (entry.tag == kTagStrings) tables.strings = table_offset(image, entry.value);
             if (entry.tag == kTagStringBytes) tables.string_bytes = entry.value;
             if (entry.tag == kTagSymbols) tables.symbols = table_offset(image, entry.value);
@@ -145,6 +142,60 @@ struct DynamicTables {
         }
         return core::none;
     }
+    return core::none;
+}
+
+// The first words of a GNU hash table.  Then come filter_words words of 64 bits,
+// which a lookup by name reads first, one word of 32 bits for each bucket, and
+// one word of 32 bits for each symbol from first_symbol on, the chains.
+struct GnuHashHeader {
+    std::uint32_t bucket_count = 0;
+    std::uint32_t first_symbol = 0;
+    std::uint32_t filter_words = 0;
+    std::uint32_t filter_shift = 0;
+};
+
+// The count of the dynamic symbols from the GNU hash table at TABLE, or no value
+// for a damaged table.  The table does not hold the count.  A bucket holds the
+// index of the first symbol of its chain, or zero for no symbol.  The symbols of
+// one bucket stand beside each other, and the lowest bit of a word of the chains
+// marks the last symbol of a bucket.  So the chain of the largest bucket ends at
+// the last symbol.  The symbols before first_symbol are not in the table: they
+// are local or not defined.  Each word is read inside the image, so a table with
+// too many buckets and a chain with no end give no value at the end of the
+// image.  The sums cannot wrap: TABLE lies in the image, and each count has 32
+// bits.  Complexity: linear in the buckets and in the last chain.
+[[nodiscard]] core::Option<std::uint64_t> count_gnu_hash_symbols(ElfImage const& image, std::uint64_t table) noexcept {
+    CRUCIBLE_LET_ELSE(header, image.record_at<GnuHashHeader>(table), core::none);
+    std::uint64_t const buckets =
+        table + sizeof(GnuHashHeader) + std::uint64_t{header.filter_words} * sizeof(std::uint64_t);
+    std::uint64_t const chains = buckets + std::uint64_t{header.bucket_count} * sizeof(std::uint32_t);
+    std::uint32_t last = 0;
+    for (std::uint64_t bucket = 0; bucket < header.bucket_count; ++bucket) {
+        CRUCIBLE_LET_ELSE(start, image.record_at<std::uint32_t>(buckets + bucket * sizeof(std::uint32_t)), core::none);
+        if (start != 0 && start < header.first_symbol) return core::none;
+        if (start > last) last = start;
+    }
+    if (last == 0) return core::Option<std::uint64_t>::some(header.first_symbol);
+    for (std::uint64_t index = last;; ++index) {
+        std::uint64_t const word = chains + (index - header.first_symbol) * sizeof(std::uint32_t);
+        CRUCIBLE_LET_ELSE(chain, image.record_at<std::uint32_t>(word), core::none);
+        if ((chain & 1U) != 0) return core::Option<std::uint64_t>::some(index + 1);
+    }
+}
+
+// The count of the dynamic symbols of IMAGE, or no value when the image names no
+// hash table that the reader can read.  The dynamic section holds no count of its
+// own, and the section headers do not lie in the bytes that the kernel maps.  So
+// the count comes from a hash table: from the second word of the table of
+// DT_HASH, or from the table of DT_GNU_HASH when the image has only that one, as
+// the vDSO of aarch64 has.  Complexity: as count_gnu_hash_symbols.
+[[nodiscard]] core::Option<std::uint64_t> count_symbols(ElfImage const& image, DynamicTables const& tables) noexcept {
+    if (tables.hash != 0) {
+        CRUCIBLE_LET_ELSE(count, image.record_at<std::uint32_t>(tables.hash + sizeof(std::uint32_t)), core::none);
+        return core::Option<std::uint64_t>::some(count);
+    }
+    if (tables.gnu_hash != 0) return count_gnu_hash_symbols(image, tables.gnu_hash);
     return core::none;
 }
 
@@ -190,7 +241,7 @@ constexpr bool kHasCpuFunction = false;
 // BASE, or zero.
 [[nodiscard]] std::uintptr_t address_of_function(std::uintptr_t base, core::View<std::uint8_t const> image,
                                                  core::TextView name, core::TextView version) noexcept {
-    return find_vdso_function(image, name, version)
+    return find_vdso_function(image, elf::kHostMachine, name, version)
         .match([base](std::size_t offset) noexcept { return base + offset; },
                [] noexcept { return std::uintptr_t{0}; });
 }
@@ -206,7 +257,8 @@ using CpuFunction = long (*)(unsigned* cpu, unsigned* node, void* unused) noexce
     VdsoAddresses found{};
     CRUCIBLE_LET_ELSE(base, read_auxiliary(AuxiliaryEntry::vdso_image), found);
     auto const* const first = __builtin_bit_cast(std::uint8_t const*, base);
-    CRUCIBLE_LET_ELSE(extent, read_vdso_extent(core::mint_foreign_view(first, core::ElementCount{kHeadBytes})), found);
+    core::View<std::uint8_t const> const head = core::mint_foreign_view(first, core::ElementCount{kHeadBytes});
+    CRUCIBLE_LET_ELSE(extent, read_vdso_extent(head, elf::kHostMachine), found);
     core::View<std::uint8_t const> const image = core::mint_foreign_view(first, core::ElementCount{extent});
     found.clock_gettime = address_of_function(base, image, kClockFunction, kClockVersion);
     if (kHasCpuFunction) found.getcpu = address_of_function(base, image, kCpuFunction, kCpuVersion);
@@ -266,8 +318,8 @@ core::Result<CpuPlace, Errno> read_current_cpu_place() noexcept {
     return result_of(word).map([&cpu, &node](std::uint64_t) noexcept { return CpuPlace{.cpu = cpu, .node = node}; });
 }
 
-core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) noexcept {
-    CRUCIBLE_LET_ELSE(image, read_host_image(head), core::none);
+core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head, elf::Machine machine) noexcept {
+    CRUCIBLE_LET_ELSE(image, ElfImage::read(head, elf::FileType::shared_object, machine), core::none);
     std::uint64_t extent = 0;
     for (std::uint32_t position = 0; position < image.program_count(); ++position) {
         CRUCIBLE_LET_ELSE(program, image.program(elf::ProgramIndex{position}), core::none);
@@ -280,16 +332,15 @@ core::Option<std::size_t> read_vdso_extent(core::View<std::uint8_t const> head) 
     return core::Option<std::size_t>::some(extent);
 }
 
-core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, core::TextView name,
-                                             core::TextView version) noexcept {
-    CRUCIBLE_LET_ELSE(checked, read_host_image(image), core::none);
+core::Option<std::size_t> find_vdso_function(core::View<std::uint8_t const> image, elf::Machine machine,
+                                             core::TextView name, core::TextView version) noexcept {
+    CRUCIBLE_LET_ELSE(checked, ElfImage::read(image, elf::FileType::shared_object, machine), core::none);
     CRUCIBLE_LET_ELSE(tables, read_tables(checked), core::none);
-    bool const has_tables = tables.hash != 0 && tables.strings != 0 && tables.symbols != 0 && tables.versions != 0
-                         && tables.version_definitions != 0;
+    bool const has_tables =
+        tables.strings != 0 && tables.symbols != 0 && tables.versions != 0 && tables.version_definitions != 0;
     if (!has_tables || (tables.symbol_bytes != 0 && tables.symbol_bytes != sizeof(elf::Symbol))) return core::none;
     CRUCIBLE_LET_ELSE(strings, image.window(tables.strings, tables.string_bytes), core::none);
-    // The second word of the hash table is the count of the symbols.
-    CRUCIBLE_LET_ELSE(symbol_count, checked.record_at<std::uint32_t>(tables.hash + sizeof(std::uint32_t)), core::none);
+    CRUCIBLE_LET_ELSE(symbol_count, count_symbols(checked, tables), core::none);
     for (std::size_t index = 0; index < symbol_count; ++index) {
         CRUCIBLE_LET_ELSE(symbol, checked.record_at<elf::Symbol>(tables.symbols + index * sizeof(elf::Symbol)),
                           core::none);
