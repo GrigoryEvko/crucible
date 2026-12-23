@@ -44,6 +44,22 @@ static_assert(ramp_after_copy<RunRelation::may_overlap>(0, 0, 8) == Ramp{1, 2, 3
 static_assert(ramp_after_copy<RunRelation::apart, StoreClass::past_caches>(4, 0, 4) == Ramp{1, 2, 3, 4, 1, 2, 3, 4});
 static_assert(ramp_after_copy<RunRelation::apart>(0, 0, 0) == Ramp{1, 2, 3, 4, 5, 6, 7, 8});
 
+// A copy from one inline variable into the object of another one, whose addresses GCC
+// does not compare.
+template <RunRelation Relation>
+class RampHolder final {
+public:
+    explicit constexpr RampHolder(Ramp const& source) noexcept { copy_run<Relation>(&held_, &source, 1); }
+    [[nodiscard]] constexpr bool holds(Ramp const& wanted) const noexcept { return held_ == wanted; }
+
+private:
+    Ramp held_{};
+};
+inline constexpr Ramp kHeldSource{8, 7, 6, 5, 4, 3, 2, 1};
+inline constexpr RampHolder<RunRelation::may_overlap> kOverlapHolder{kHeldSource};
+inline constexpr RampHolder<RunRelation::apart> kApartHolder{kHeldSource};
+static_assert(kOverlapHolder.holds(kHeldSource) && kApartHolder.holds(kHeldSource));
+
 // A copy of a constant count, and one of no element.
 [[nodiscard]] consteval Ramp copy_of(Ramp const& source) noexcept {
     return build_fixed_array<int, 8>([source](auto run) noexcept {

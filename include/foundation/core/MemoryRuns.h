@@ -189,6 +189,15 @@ template <std::size_t Most>
 // overlap although its door gives them as apart.
 void two_runs_apart_overlap_() noexcept;
 
+// True when two pointers name one place, in a constant evaluation.  GCC always knows
+// the answer for two places of one object.  For two objects it does not always know
+// it: with -fno-delete-null-pointer-checks, which each build of the tree has, the
+// address of an inline variable is no known value.  Two such objects share no place, so
+// an answer that GCC does not know is false.
+[[nodiscard]] consteval bool is_same_place_(void const* left, void const* right) noexcept {
+    return __builtin_constant_p(left == right) && left == right;
+}
+
 // The copy of a constant evaluation.  It finds the direction with equality
 // compares, because a relational compare of the pointers of two objects is no
 // constant.  Complexity: O(count).
@@ -197,8 +206,8 @@ consteval void copy_elements_(T* to, T const* from, std::size_t count) noexcept 
     bool is_target_in_source = false;
     bool is_source_in_target = false;
     for (std::size_t index = 1; index < count; ++index) {
-        is_target_in_source = is_target_in_source || to == from + index;
-        is_source_in_target = is_source_in_target || from == to + index;
+        is_target_in_source = is_target_in_source || is_same_place_(to, from + index);
+        is_source_in_target = is_source_in_target || is_same_place_(from, to + index);
     }
     if constexpr (Relation == RunRelation::apart) {
         if (is_target_in_source || is_source_in_target) two_runs_apart_overlap_();
@@ -206,7 +215,7 @@ consteval void copy_elements_(T* to, T const* from, std::size_t count) noexcept 
     if (is_target_in_source) {
         for (std::size_t left = count; left > 0; --left)
             to[left - 1] = from[left - 1];
-    } else if (to != from) {
+    } else if (!is_same_place_(to, from)) {
         for (std::size_t index = 0; index < count; ++index)
             to[index] = from[index];
     }
