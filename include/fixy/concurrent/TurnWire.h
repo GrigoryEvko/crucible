@@ -76,13 +76,12 @@
 //   all sets of that cache.  A send makes nine stores of the item and nine of its turn.
 //
 // Place of the code
-//   A send stands in its caller, with 57 instructions for an item of 8 bytes, 142 for 56
-//   bytes and 271 for 120 bytes.  A receive is a test of the turn and a call.  In place, its
-//   looks take 399 instructions at each site, and 16 sites would fill most of the first
-//   instruction cache.  A side that hears nearly always waits for a line, so the call hides
-//   in that wait.  The call costs about 1 ns for
-//   each receive when no side works at all.  With 0 to 39 multiplies of work on each side, a
-//   trip with the call takes 2 to 4 % less time.
+//   A send of an item of at most 56 bytes stands in its caller, with 57 instructions for 8
+//   bytes and 142 for 56 bytes.  A larger item needs more stores, 271 instructions for 120
+//   bytes, so its send is a check of the turn and a call.  A receive is a check of the turn
+//   and a call too.  In place, its looks take 399 instructions at each site, and 16 sites
+//   would fill most of the first instruction cache.  A side that hears nearly always waits
+//   for a line, so the call hides in that wait.
 //
 // Many wires
 //   A thread that goes through many wires in a loop takes them from a WireRow
@@ -277,6 +276,8 @@ private:
     // nearly met.  A later message comes from a side that lost its core, or after a long work,
     // and it teaches nothing.
     static constexpr std::uint32_t kNearTries = 100;
+    // The largest item that stands in one line with its turn.
+    static constexpr std::size_t kMostBytesInPlace = 56;
 
     // The two directions take different halves of their places, so one dialog spreads over all
     // sets of the first cache.
@@ -370,9 +371,26 @@ public:
     }
 
 private:
-    // Writes the next message of a side, and asks for the lines of the message after it.
+    // The send of a side: in place for an item of one line, and one function for each larger
+    // item (the place of the code).
     template <class Lines, class Side>
     [[gnu::always_inline]] static void send_(Lines& lines, Side& own, typename Lines::value_type const& item) noexcept {
+        if constexpr (sizeof(item) <= kMostBytesInPlace) {
+            write_(lines, own, item);
+        } else {
+            write_by_call_(lines, own, item);
+        }
+    }
+    template <class Lines, class Side>
+    [[gnu::hot, gnu::noinline]] static void write_by_call_(Lines& lines, Side& own,
+                                                           typename Lines::value_type const& item) noexcept {
+        write_(lines, own, item);
+    }
+
+    // Writes the next message of a side, and asks for the lines of the message after it.
+    template <class Lines, class Side>
+    [[gnu::always_inline]] static void write_(Lines& lines, Side& own,
+                                              typename Lines::value_type const& item) noexcept {
         TurnCount const turn = own.sent_.next();
         own.sent_ = turn;
         own.last_words_ = detail::fold_words_(item);
