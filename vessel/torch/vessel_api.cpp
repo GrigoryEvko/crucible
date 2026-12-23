@@ -715,6 +715,7 @@ struct ActiveRegionFigures {
 [[nodiscard]] CrucibleStatus status_of(crucible::Vigil& vigil) noexcept {
     CrucibleStatus status{};
     status.is_compiled = vigil.is_compiled() ? uint8_t{1} : uint8_t{0};
+    status.has_too_long_forward = vigil.has_too_long_forward() ? uint8_t{1} : uint8_t{0};
     status.compiled_iterations = vigil.compiled_iterations();
     status.diverged_count = vigil.diverged_count();
     status.bg_iterations = vigil.bg_iterations_completed();

@@ -408,6 +408,7 @@ crucible_test(test_vigil_detector_snapshot)
 crucible_test(test_background_thread_refused_ops)
 crucible_test(test_background_thread_refused_works)
 crucible_test(test_background_thread_start_stop)
+crucible_test(test_background_thread_long_forward)
 # A steady loop of records wakes no drain, and a record after a park of the
 # drain pays one wake, which the drain counts.
 crucible_test(test_background_thread_record_wakes)

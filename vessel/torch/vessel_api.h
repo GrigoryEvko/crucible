@@ -599,6 +599,10 @@ CRUCIBLE_VESSEL_API uint32_t crucible_flush(CrucibleHandle h, uint32_t* out) CRU
 //     The foreground publishes the mode with a release store, and the read is
 //     an acquire load (ModeCell).  A region that the background published and
 //     the foreground has not aligned to yet reads 0
+//   - has_too_long_forward: 1 when the last forward with an exit recorded more
+//     ops than a region holds, so it gets no region, and 0 else.  The
+//     foreground owns it, and the read runs under the claim of the calling
+//     thread (Vigil::has_too_long_forward)
 //   - compiled_iterations and diverged_count: the foreground counts the
 //     complete iterations in COMPILED mode and the divergences.  Each read is
 //     an acquire load of its monotonic counter
@@ -653,7 +657,7 @@ typedef struct {
     uint32_t metalog_size;
     uint32_t active_num_ops;
     uint8_t is_compiled;
-    uint8_t pad0;
+    uint8_t has_too_long_forward;
     uint16_t pad1;
     uint32_t periodicity_boundaries;
     uint32_t forward_mark_boundaries;

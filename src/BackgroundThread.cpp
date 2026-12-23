@@ -602,10 +602,12 @@ MetaIndex BackgroundThread::DetectState::take_record_start(DetectStage const& /*
 }
 
 // The ring grows to the next power of two, and the oldest held op moves to
-// slot zero.  The detect stage drops each op that no future work can hold,
-// so the count stays at most half of the history of the detector, K ops more
-// and the op that the detect stage adds before it drops.
+// slot zero.  After each op the detect stage drops the ops that no future
+// iteration can hold, so the ring holds at most MAX_HELD_OPS ops and the op
+// that the stage adds before it drops.
 void PendingOps::grow_(::foundation::effects::Alloc alloc) {
+    static_assert(IterationDetector::MAX_HELD_OPS + 1 <= IterationDetector::HISTORY_MAX_CAPACITY,
+                  "the largest ring holds the ops of the longest iteration, the window after it and the newest op");
     const uint64_t old_capacity = capacity();
     const uint64_t new_capacity = old_capacity == 0 ? MIN_CAPACITY : ::fixy::strict_mul(old_capacity, uint64_t{2});
     CRUCIBLE_FATAL_INVARIANT(new_capacity <= IterationDetector::HISTORY_MAX_CAPACITY);

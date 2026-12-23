@@ -560,6 +560,13 @@ public:
     // each op can be a part of one.
     [[nodiscard]] bool can_hold_ops() const noexcept { return !is_between_forwards_ || has_iteration_marks_; }
 
+    // True when the last forward with an exit recorded more ops than a region
+    // holds (IterationDetector::MAX_PERIOD).  Such a forward gets no region
+    // (IterationDetector::end_forward), so a front end can tell the user why it
+    // runs eagerly.  A forward that left a replay in the middle recorded only the
+    // ops after that place.
+    [[nodiscard]] bool has_too_long_forward() const noexcept { return is_forward_too_long_; }
+
     // The marks of the op that the front end gives next, which the front end
     // folds into its guard word, or EntryMarks::none for each op after the
     // first one.  The front end takes them one time for each op, before it
@@ -2209,6 +2216,8 @@ private:
     bool is_region_waiting_ = false;
     // A step of an optimizer marked an iteration.
     bool has_iteration_marks_ = false;
+    // The last forward recorded more ops than a region holds.
+    bool is_forward_too_long_ = false;
     // The exits of forwards since the last step mark, and between the two step
     // marks before it (mark_forward_exit).
     uint32_t exits_since_step_ = 0;

@@ -261,7 +261,7 @@ class CrucibleStatus(ctypes.Structure):
         ("metalog_size", ctypes.c_uint32),
         ("active_num_ops", ctypes.c_uint32),
         ("is_compiled", ctypes.c_uint8),
-        ("pad0", ctypes.c_uint8),
+        ("has_too_long_forward", ctypes.c_uint8),
         ("pad1", ctypes.c_uint16),
         ("periodicity_boundaries", ctypes.c_uint32),
         ("forward_mark_boundaries", ctypes.c_uint32),
@@ -777,6 +777,9 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "getattr": EagerReason("the forward computes another name for getattr in each call", CALLS_TO_REASON),
     "no region": EagerReason("the session still has no compiled region. A region needs calls that run the same ops",
                              CALLS_TO_NO_REGION),
+    "too long": EagerReason("the forward runs more ops than a region holds, which is about 262,000. A part of the "
+                            "forward, such as the module of one step of a loop, can replay when enable_region_replay "
+                            "gets that module", CALLS_TO_REASON),
     "other ops": EagerReason("one call is not one iteration of the recorded region. The calls have different sizes or "
                              "run different ops, and a session replays calls of one size and one sequence of ops. So "
                              "calls whose sizes take turns get no replay", CALLS_TO_REASON),
@@ -3575,11 +3578,12 @@ class CrucibleNative:
                     refuse(Refusal(f"the forward wrote {pins.owner_name(owner)}[{key!r}], which a replay does not run",
                                    place_of_name(trace.program_codes(), str(key), is_write=True)))
                     return result
+            after = vessel.status(self._handle)
             if pins is None:
-                reasons.note("no region", is_verify=False)
+                reasons.note("too long" if after.has_too_long_forward else "no region", is_verify=False)
                 return result
-            if not is_one_iteration(before, vessel.status(self._handle)):
-                reasons.note("other ops")
+            if not is_one_iteration(before, after):
+                reasons.note("too long" if after.has_too_long_forward else "other ops")
                 return result
             if ReplayPins.has_foreign_hooks(model, session_hooks):
                 reasons.note("hooks")

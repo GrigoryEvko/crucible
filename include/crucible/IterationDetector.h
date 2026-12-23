@@ -157,6 +157,10 @@ struct IterationDetector {
     // [s - 2P, s + K) and the prefix before s - 2P.
     static constexpr uint32_t MAX_PERIOD = (HISTORY_MAX_CAPACITY - K - 1) / 2;
 
+    // The most ops that a caller holds for the next report of an iteration
+    // (oldest_claimable): the longest iteration and the window after it.
+    static constexpr uint32_t MAX_HELD_OPS = MAX_PERIOD + K;
+
     static constexpr uint32_t MAX_CANDIDATES = 256;
 
     // The one door into Period is ::fixy::mint_refined<kPeriodBound>(length).
@@ -507,9 +511,12 @@ struct IterationDetector {
     // and no op after it belongs to it.
     //
     // The front end marks the entry of the forward first.  The forward is an
-    // iteration when it is whole, when the history holds each of its ops, and
-    // when it equals one of the held forwards of its model.  After the exit the
-    // program is between two forwards until the next entry.
+    // iteration when it is whole, when the history holds each of its ops, when
+    // it has at most MAX_PERIOD ops, and when it equals one of the held forwards
+    // of its model.  The stages after the detector size their scratch for an
+    // iteration of at most MAX_PERIOD ops.  A longer forward gives no iteration,
+    // and no later forward compares with it.  After the exit the program is
+    // between two forwards until the next entry.
     //
     // Complexity: O(FORWARDS_HELD) fingerprint compares, and a compare of the
     // keys only for a forward whose fingerprint is equal, which is almost
@@ -526,7 +533,9 @@ struct IterationDetector {
             drop_period_();
         }
         is_between_forwards_ = true;
-        if (!has_entry || !end.is_whole || end.length == 0 || begin + end.length != pos_) return false;
+        if (!has_entry || !end.is_whole || end.length == 0 || begin + end.length != pos_ || begin < base_
+            || end.length > MAX_PERIOD)
+            return false;
         const ForwardTrack::Forward ended{.begin = begin, .length = end.length, .model = end.model, .pad = {}};
         const bool is_repeated = has_real_op_since_(begin) && equals_held_forward_(ended);
         forwards_.add(ended);
@@ -574,9 +583,18 @@ struct IterationDetector {
     //
     // While the exits cut the iterations, only the forward that runs now can
     // become an iteration, so its entry is the oldest op.
+    //
+    // An iteration has at most MAX_PERIOD ops, and its report comes at most K
+    // ops after it.  So in each mode the result is at most MAX_HELD_OPS behind
+    // the next op, also for a mark that the history still holds.  The history
+    // gives no such bound: it holds HISTORY_MAX_CAPACITY ops before it forgets
+    // the first one.
     [[nodiscard]] uint64_t oldest_claimable() const noexcept {
-        if (cuts_forwards_)
-            return is_between_forwards_ || forward_marks_.count() == 0 ? pos_ : forward_marks_.at_age(0);
+        const uint64_t oldest_in_reach = pos_ > MAX_HELD_OPS ? pos_ - MAX_HELD_OPS : 0;
+        if (cuts_forwards_) {
+            if (is_between_forwards_ || forward_marks_.count() == 0) return pos_;
+            return ::fixy::max(forward_marks_.at_age(0), oldest_in_reach);
+        }
         const uint64_t newest_start = pos_ > K ? pos_ - K : 0;
         uint64_t oldest = newest_start > base_ ? base_ + (newest_start - base_) / 2 : base_;
         if (period_ != 0 && next_boundary_ != kNoBoundary) oldest = ::fixy::min(oldest, next_boundary_ - period_);
@@ -588,7 +606,7 @@ struct IterationDetector {
         };
         bound_by(forward_marks_);
         bound_by(iteration_marks_);
-        return oldest;
+        return ::fixy::max(oldest, oldest_in_reach);
     }
 
     // Clears everything, the refuted periods and the facts of the marks

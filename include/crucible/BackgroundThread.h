@@ -235,18 +235,18 @@ private:
 // The ops that the detect stage holds, from the oldest op that a future
 // iteration can hold to the newest op.  It is a ring of seven parallel arrays
 // that grows by doubling.  The detect stage drops each op that
-// IterationDetector::oldest_claimable() passes, so the ring holds at most half
-// of the history of the detector and K ops more, and it never grows past
-// IterationDetector::HISTORY_MAX_CAPACITY ops.  At that capacity it takes
-// 57 MiB.  Each array is a holder Keyed of foundation/core/Keyed.h, which is
-// empty until its first replace.  The seven arrays share one state through
-// grow_, the one door that gives them storage: it mints the seven at one
-// capacity, moves the held ops, and sets the capacity last.  No other door
-// replaces an array.  Before the first push a read of a column reads the null
-// page and faults.  The value doors of a holder are at_masked and set_masked
-// of the array, so a read tests nothing.  Only the detect stage of the
-// background thread reaches the ops: no door runs on the record path or on
-// the replay path.
+// IterationDetector::oldest_claimable() passes, so after each op the ring holds
+// at most IterationDetector::MAX_HELD_OPS ops, and it never grows past
+// IterationDetector::HISTORY_MAX_CAPACITY ops (grow_).  At that capacity it
+// takes 57 MiB.  Each array is a holder Keyed of
+// foundation/core/Keyed.h, which is empty until its first replace.  The seven
+// arrays share one state through grow_, the one door that gives them storage:
+// it mints the seven at one capacity, moves the held ops, and sets the capacity
+// last.  No other door replaces an array.  Before the first push a read of a
+// column reads the null page and faults.  The value doors of a holder are
+// at_masked and set_masked of the array, so a read tests nothing.  Only the
+// detect stage of the background thread reaches the ops: no door runs on the
+// record path or on the replay path.
 class PendingOps {
 public:
     // Adds the newest op with the positions of its records and its tail.  The ring

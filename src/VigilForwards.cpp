@@ -26,6 +26,7 @@ void Vigil::mark_forward_entry(VigilFgCtx const& /*fg*/) noexcept {
     }
     forward_start_ = ring_total_produced();
     is_forward_recorded_ = !replay_.context().is_compiled();
+    is_forward_too_long_ = false;
 }
 
 void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumber model, ForwardExit exit) noexcept {
@@ -48,6 +49,7 @@ void Vigil::mark_forward_exit(VigilFgCtx const& fg, IterationDetector::ModelNumb
     park_alignment_();
     const uint64_t end = ring_total_produced();
     const uint64_t length = end - forward_start_;
+    is_forward_too_long_ = length > IterationDetector::MAX_PERIOD;
     bg_.shared().note_exit({.length = ::fixy::saturating_narrow<uint32_t>(length),
                             .model = model,
                             .is_whole = is_forward_recorded_ && exit == ForwardExit::returned,

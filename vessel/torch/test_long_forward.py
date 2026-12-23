@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""A wrapped forward of many ops leaves the program alive, and its results are right.
+
+A region holds at most about 262,000 ops, and the detector keeps the newest
+524,288 ops of the stream.  Each case compares each result with the eager one.
+
+    past the history   a forward with more ops than the detector keeps, after
+                       short forwards that replay.  The short forwards replay
+                       again after it
+    past a region      forwards with more ops than a region holds.  Each one
+                       runs eagerly, and replay_refusals counts the reason
+    the reason         a model whose calls are all too long says so in the log,
+                       one time
+    two branches       a forward with two branches after one prefix, whose
+                       regions have more than 1,024 slots each.  A call of one
+                       branch leaves the replay of the other one in the middle
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import torch
+from torch import nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from crucible_native import CALLS_TO_REASON, EAGER_REASONS, CrucibleNative, EagerReasons, ReplayOutcome
+
+# The ops of a short forward, more ops than a region holds, and more ops than the history of the detector keeps
+# (MAX_PERIOD and HISTORY_MAX_CAPACITY of crucible/IterationDetector.h).  The record refuses an op while the trace ring
+# is full, so each count stays past its bound also when a busy host delays the pipeline.
+SHORT_TURNS = 4
+PAST_A_REGION = 400_000
+PAST_THE_HISTORY = 700_000
+# The calls that give a short forward its replay.
+WARM_CALLS = 12
+# The ops of the common prefix and of the tail of a forward with two branches.  Each op gives one slot.
+BRANCH_OPS = 700
+
+
+class Loop(nn.Module):
+    """Some turns of one addition."""
+
+    def __init__(self) -> None:
+        """Start with a short loop."""
+        super().__init__()
+        self.turns = SHORT_TURNS
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Add one to the source in each turn."""
+        for _ in range(self.turns):
+            source = source + 1.0
+        return source
+
+
+class Branch(nn.Module):
+    """A run of additions, and then one of two tails."""
+
+    def __init__(self) -> None:
+        """Start with the first tail."""
+        super().__init__()
+        self.is_other = False
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the prefix and the tail of the call, with each result alive, so each op has a slot of its own."""
+        kept = [source]
+        for _ in range(BRANCH_OPS):
+            kept.append(kept[-1] + 1.0)
+        for _ in range(BRANCH_OPS):
+            kept.append(torch.tanh(kept[-1]) if self.is_other else torch.sigmoid(kept[-1]))
+        return kept[-1]
+
+
+def replays_of(ctx: CrucibleNative) -> int:
+    """Return the count of the calls that a replay answered."""
+    return ctx.replay_outcomes[ReplayOutcome.DONE]
+
+
+def run_loops(ctx: CrucibleNative, model: Loop, turns: int, calls: int) -> list[str]:
+    """Call the loop with the number of turns, and return one line for each wrong result."""
+    model.turns = turns
+    problems = []
+    for call in range(calls):
+        result = model(torch.full((4,), float(call)))
+        ctx.flush()
+        if not torch.equal(result, torch.full((4,), float(call + turns))):
+            problems.append(f"call {call} of {turns} turns gives {result.tolist()}")
+    return problems
+
+
+def judge_past_the_history() -> list[str]:
+    """Run a forward with more ops than the history of the detector between two loops of short forwards."""
+    model = Loop().eval()
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        problems = run_loops(ctx, model, SHORT_TURNS, WARM_CALLS)
+        before = replays_of(ctx)
+        problems += run_loops(ctx, model, PAST_THE_HISTORY, 1)
+        problems += run_loops(ctx, model, SHORT_TURNS, WARM_CALLS)
+        after = replays_of(ctx)
+    if before == 0 or after == before:
+        problems.append(f"the short forwards got {before} replays before the long one, and {after - before} after it")
+    return problems
+
+
+def judge_past_a_region() -> list[str]:
+    """Run some forwards with more ops than a region holds, each two times or more in a row."""
+    calls = 3
+    model = Loop().eval()
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        problems = run_loops(ctx, model, PAST_A_REGION, calls)
+        counts = dict(ctx.replay_refusals)
+        if ctx.is_compiled():
+            problems.append("a forward that is too long got a region")
+    if counts != {"too long": calls}:
+        problems.append(f"replay_refusals counts {counts}")
+    return problems
+
+
+def judge_the_reason() -> list[str]:
+    """Note the reason for as many calls as the log waits for, and read the log."""
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        """Keep the text of each record."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            """Add the text to the lines."""
+            lines.append(record.getMessage())
+
+    handler = Keep()
+    logger = logging.getLogger("crucible_native")
+    logger.addHandler(handler)
+    try:
+        reasons = EagerReasons("Loop", {})
+        for _ in range(2 * CALLS_TO_REASON):
+            reasons.note("too long", is_verify=False)
+    finally:
+        logger.removeHandler(handler)
+    said = sum(EAGER_REASONS["too long"].text in line for line in lines)
+    return [] if said == 1 else [f"the log names the reason {said} times"]
+
+
+def judge_two_branches() -> list[str]:
+    """Give each branch a region, and then let the branches take turns."""
+    model, twin = Branch().eval(), Branch().eval()
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(model)
+        turns = [False] * WARM_CALLS + [True] * WARM_CALLS + [call % 2 == 0 for call in range(WARM_CALLS)]
+        for call, is_other in enumerate(turns):
+            source = torch.full((4,), call / len(turns))
+            model.is_other = twin.is_other = is_other
+            result = model(source)
+            ctx.flush()
+            with ctx.unrecorded():
+                if not torch.equal(result, twin(source)):
+                    problems.append(f"call {call} of the branch {is_other} gives another result than the eager one")
+        if ctx.diverged_count() == 0:
+            problems.append("no call left the region of the other branch")
+    return problems
+
+
+def main() -> int:
+    """Run each case, and return 0 when no case has a problem."""
+    torch.set_num_threads(1)
+    judges: dict[str, Callable[[], list[str]]] = {
+        "past the history": judge_past_the_history,
+        "past a region": judge_past_a_region,
+        "the reason": judge_the_reason,
+        "two branches": judge_two_branches,
+    }
+    has_problem = False
+    for name, judge in judges.items():
+        for problem in judge():
+            has_problem = True
+            print(f"  FAIL: {name}: {problem}", flush=True)
+    if not has_problem:
+        print(f"test_long_forward: each of the {len(judges)} cases passed", flush=True)
+    return int(has_problem)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
