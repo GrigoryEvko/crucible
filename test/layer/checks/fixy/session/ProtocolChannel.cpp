@@ -1,9 +1,10 @@
 // The compile-time checks of fixy/session/ProtocolChannel.h: the lines that a protocol gets,
 // and the shape of the pole of a side.
 
+#include <fixy/session/ProtocolChannel.h>
+
 #include <fixy/session/Delegate.h>
 #include <fixy/session/Projection.h>
-#include <fixy/session/ProtocolChannel.h>
 
 #include <cstddef>
 #include <cstdint>

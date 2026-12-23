@@ -1,9 +1,10 @@
 // The compile-time checks of fixy/session/Turns.h: the bound of the messages under way in
 // each direction, and the protocols that are dialogs.
 
+#include <fixy/session/Turns.h>
+
 #include <fixy/session/Delegate.h>
 #include <fixy/session/Projection.h>
-#include <fixy/session/Turns.h>
 
 #include <cstddef>
 #include <vector>

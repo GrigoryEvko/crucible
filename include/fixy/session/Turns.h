@@ -72,10 +72,12 @@ public:
     // True when at most `most` messages are under way.
     [[nodiscard]] constexpr bool is_at_most(std::size_t most) const noexcept { return has_bound_ && count_ <= most; }
 
-    // The bound of a row with some messages more, and the larger of two bounds.
+    // The bound of a row with some messages more, the bound of a row that has no end, and the
+    // larger of two bounds.
     [[nodiscard]] constexpr MessageBound with_more(std::size_t more) const noexcept {
         return has_bound_ ? MessageBound{count_ + more} : *this;
     }
+    [[nodiscard]] constexpr MessageBound without_end() const noexcept { return none(); }
     [[nodiscard]] constexpr MessageBound larger_of(MessageBound other) const noexcept {
         if (!has_bound_ || !other.has_bound_) return none();
         return MessageBound{std::max(count_, other.count_)};
@@ -171,7 +173,7 @@ class BoundWalk final {
             case Kind::back: {
                 std::size_t const place = place_of_binder_(binders, view.binder_name);
                 // The row came around the loop with no message of the other direction.
-                if (binders[place].is_in_row) return MessageBound::none();
+                if (binders[place].is_in_row) return MessageBound{alone}.without_end();
                 binders[place].is_in_row = true;
                 std::meta::info const body = binders[place].body;
                 binders.resize(place + 1);
