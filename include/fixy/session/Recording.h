@@ -808,8 +808,10 @@ public:
     using row_discipline = ::fixy::row_discipline::recorded;
     using row_payload = Inner;
 
-    constexpr Recorded(Recorded&&) noexcept = default;
-    constexpr Recorded& operator=(Recorded&&) noexcept = default;
+    // A move stands in place, as the move of the handle inside does ("Place of
+    // the code" of fixy/session/Handle.h).
+    [[gnu::always_inline]] constexpr Recorded(Recorded&&) noexcept = default;
+    [[gnu::always_inline]] constexpr Recorded& operator=(Recorded&&) noexcept = default;
     Recorded(const Recorded&) = delete("a recorded handle is linear, like the handle it wraps");
     Recorded& operator=(const Recorded&) = delete("a recorded handle is linear, like the handle it wraps");
     ~Recorded() = default;

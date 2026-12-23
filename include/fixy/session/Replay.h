@@ -629,8 +629,10 @@ public:
     using row_discipline = ::fixy::row_discipline::replayed;
     using row_payload = H;
 
-    constexpr Replayed(Replayed&&) noexcept = default;
-    constexpr Replayed& operator=(Replayed&&) noexcept = default;
+    // A move stands in place, as the move of the handle inside does ("Place of
+    // the code" of fixy/session/Handle.h).
+    [[gnu::always_inline]] constexpr Replayed(Replayed&&) noexcept = default;
+    [[gnu::always_inline]] constexpr Replayed& operator=(Replayed&&) noexcept = default;
     Replayed(const Replayed&) = delete("a replayed handle is linear, like the handle it wraps");
     Replayed& operator=(const Replayed&) = delete("a replayed handle is linear, like the handle it wraps");
     ~Replayed() = default;

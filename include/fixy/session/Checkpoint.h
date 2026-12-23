@@ -1104,8 +1104,10 @@ public:
     using row_discipline = ::fixy::row_discipline::checkpoint_handle<Head, HeadLoop, Frame>;
     using row_payload = Inner;
 
-    constexpr CheckpointHandle(CheckpointHandle&&) noexcept = default;
-    constexpr CheckpointHandle& operator=(CheckpointHandle&&) noexcept = default;
+    // A move stands in place, as the move of the handle inside does ("Place of
+    // the code" of fixy/session/Handle.h).
+    [[gnu::always_inline]] constexpr CheckpointHandle(CheckpointHandle&&) noexcept = default;
+    [[gnu::always_inline]] constexpr CheckpointHandle& operator=(CheckpointHandle&&) noexcept = default;
     CheckpointHandle(const CheckpointHandle&) = delete("a checkpoint handle is linear, like the handle it wraps");
     CheckpointHandle&
     operator=(const CheckpointHandle&) = delete("a checkpoint handle is linear, like the handle it wraps");

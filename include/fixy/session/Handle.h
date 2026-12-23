@@ -70,6 +70,12 @@
 // the handle, and 103 of them are the dialog wire
 // (fixy/concurrent/TurnWire.h).
 //
+// Each class that holds a handle and moves with it has the mark on its moves
+// too.  With no mark there, GCC can keep the fields of one handle in registers
+// and call the move of the class around it.  It then writes fields with no
+// value back to memory before the call, and it warns about them
+// (-Wmaybe-uninitialized), although the move gives each field a value.
+//
 // ── The word of a choice ────────────────────────────────────────────
 //
 // select<I>() gives the Transport the wire word of branch I, and branch()

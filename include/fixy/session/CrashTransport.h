@@ -1353,8 +1353,10 @@ public:
     using row_discipline = ::fixy::row_discipline::crash_watched<Self, Peer, Reliable, Position>;
     using row_payload = Handle;
 
-    constexpr CrashWatched(CrashWatched&&) noexcept = default;
-    constexpr CrashWatched& operator=(CrashWatched&&) noexcept = default;
+    // A move stands in place, as the move of the handle inside does ("Place of
+    // the code" of fixy/session/Handle.h).
+    [[gnu::always_inline]] constexpr CrashWatched(CrashWatched&&) noexcept = default;
+    [[gnu::always_inline]] constexpr CrashWatched& operator=(CrashWatched&&) noexcept = default;
     CrashWatched(const CrashWatched&) = delete("a crash-watched handle is linear, like the handle it wraps");
     CrashWatched& operator=(const CrashWatched&) = delete("a crash-watched handle is linear, like the handle it wraps");
     ~CrashWatched() = default;
