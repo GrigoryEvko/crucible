@@ -77,6 +77,7 @@
 #include <foundation/core/Region.h>
 #include <foundation/core/TurnLines.h>
 #include <foundation/core/WorkChain.h>
+#include <foundation/diag/RowHash.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -211,6 +212,7 @@ public:
     using answer_type = Answer;
     using owner_type = Owner;
     using row_discipline = ::fixy::row_discipline::turn_wire;
+    using row_payload = ::foundation::diag::row_payloads<Question, Answer>;
     using asker_proof = ::foundation::SoleWriterProof<Owner, TurnAskerRole>;
     using answerer_proof = ::foundation::SoleWriterProof<Owner, TurnAnswererRole>;
     // The most messages under way in each direction.
