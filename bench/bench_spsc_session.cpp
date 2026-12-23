@@ -17,9 +17,12 @@
 //   bare push + typed recv    (the consumer runs a session)
 //   typed send + typed recv   (both run a session)
 //
-// The deltas against the baseline give the cost of each side.  A session
-// owns its handle, so each arm has a channel of its own, with a tag of its
-// own.  A channel handle cannot be reassigned, so a typed arm keeps its
+// The deltas against the baseline give the cost of each side.  Each timed body
+// always inlines into its loop.  Without that, the inliner gives some arms a call
+// for each round trip and others none, and the call hides the cost of a step.
+//
+// A session owns its handle, so each arm has a channel of its own, with a tag of
+// its own.  A channel handle cannot be reassigned, so a typed arm keeps its
 // session in a Seat of foundation/core/Seat.h.  Each step runs on the
 // session in the storage of the Seat and puts the next session there.
 //
@@ -113,11 +116,12 @@ void with_boxed_ends(::fixy::Box<Channel<Arm>>& channel, Body&& body) noexcept {
     // The row reaches the two linear handles through a Ref of each.
     with_boxed_ends<0>(channel, [&report](auto producer, auto consumer) noexcept {
         Item item = 0;
-        report = bench::run(name, [&item, pusher = ::fixy::to(producer), popper = ::fixy::to(consumer)] {
-            if (!pusher->try_push(++item)) [[unlikely]]
-                stop_on_rejected_push(name);
-            bench::do_not_optimize(pop_value(*popper));
-        });
+        report = bench::run(
+            name, [&item, pusher = ::fixy::to(producer), popper = ::fixy::to(consumer)] [[gnu::always_inline]] () {
+                if (!pusher->try_push(++item)) [[unlikely]]
+                    stop_on_rejected_push(name);
+                bench::do_not_optimize(pop_value(*popper));
+            });
         ::foundation::linear::drop(std::move(producer));
         ::foundation::linear::drop(std::move(consumer));
     });
@@ -156,7 +160,7 @@ template <typename Session>
             name,
             ::foundation::core::mint_seat(channels::mint_substrate_session<Channel<1>, channels::Direction::Producer>(
                 kForeground, std::move(producer))),
-            [&item, popper = ::fixy::to(consumer)](auto& seat) noexcept {
+            [&item, popper = ::fixy::to(consumer)] [[gnu::always_inline]] (auto& seat) noexcept {
                 send_in_seat(seat, ++item);
                 bench::do_not_optimize(pop_value(*popper));
             });
@@ -177,7 +181,7 @@ template <typename Session>
             name,
             ::foundation::core::mint_seat(channels::mint_substrate_session<Channel<2>, channels::Direction::Consumer>(
                 kForeground, std::move(consumer))),
-            [&item, pusher = ::fixy::to(producer)](auto& seat) noexcept {
+            [&item, pusher = ::fixy::to(producer)] [[gnu::always_inline]] (auto& seat) noexcept {
                 if (!pusher->try_push(++item)) [[unlikely]]
                     stop_on_rejected_push(name);
                 bench::do_not_optimize(recv_in_seat(seat));
@@ -203,7 +207,7 @@ template <typename Session>
                            ::foundation::core::mint_seat(
                                channels::mint_substrate_session<Channel<3>, channels::Direction::Consumer>(
                                    kForeground, std::move(consumer)))},
-            [&item](auto& held) noexcept {
+            [&item] [[gnu::always_inline]] (auto& held) noexcept {
                 auto& [sender, receiver] = held;
                 send_in_seat(sender, ++item);
                 bench::do_not_optimize(recv_in_seat(receiver));
