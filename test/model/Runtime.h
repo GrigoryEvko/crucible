@@ -32,8 +32,26 @@
 //   }
 //   The line model_test(test_model_box) in test/model/CMakeLists.txt builds it.  Build
 //   the preset tsan, and run ctest --test-dir build-tsan -L model.
-//   Make the object in the body, take two or three threads with few operations each,
-//   and also write a wrong form of the program that the search must refuse.
+//
+// A program for a protocol
+//   Make the object in the body, and begin with two threads of few operations and no
+//   bound.  Call the code of the product, so the answer holds for it and not for a copy.
+//   When it starts threads or maps memory, copy its steps and name its functions.
+//   expect_success, expect_failure and expect_orders of test/model/Litmus.h do the rest:
+//   - Write a wrong form for each rule of the protocol, with a template parameter that
+//     leaves the rule out (Missing of test_model_pool_tickets.cpp).  Each one must fail,
+//     and for its own reason.
+//   - Write no wrong form for a weaker order.  expect_orders gives each operation and each
+//     fence that one source file writes every weaker order, one at a time.
+//   - Let the reader read plain data that the writer published.  A store with no release
+//     order is then a data race, also when each value is right.
+//   - Give each thread an end that a correct program reaches.  A lost wake is then a
+//     thread that can take no step.
+//   - Three threads most often need a bound of one preemption, because a test has ten
+//     seconds.  Put a larger bound behind is_large_run, with its result and the date.
+//   - A wait with a time is a futex wait with a deadline, and no read of a clock.  For a
+//     loop that counts its turns, idle_pauses of the limits is necessary (a spin with a
+//     count).
 //
 // The program
 //   A test and the libraries of the base compile with -fsanitize=thread, and the

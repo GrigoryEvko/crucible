@@ -5,7 +5,7 @@
 //   Cell             a word whose operations name their order
 //   is_large_run     the choice between the sizes of the gate and the large ones
 //   pick_spin_budget no spin before a sleep, or one that ends only for its cause
-//   expect_success  a search with no failure, and its size
+//   expect_success   a search with no failure, and its size
 //   expect_failure   a search that must fail for one reason, and the replay of it
 //   expect_orders    the orders of a source file that some programs do not need
 
