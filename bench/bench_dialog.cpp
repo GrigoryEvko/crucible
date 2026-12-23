@@ -1,0 +1,406 @@
+// The dialog of two threads: a question, some work, its answer, some work, and so on.
+//
+// Rows
+//   limit     two trips of a line and the work of both sides: the time that no form of a
+//             dialog between two caches can beat by much.  A trip is the mean of one load of
+//             a line that the other core wrote, where each load waits for the one before it
+//   poll      one line for each direction.  The sender stores the message, and the reader
+//             reads the line and pauses until the message is there
+//   looks     fixy/concurrent/TurnWire.h with no word about the work of the other side
+//   knows     the same wire, and each side states the work of its own message, as a cost
+//             function of a handler can do
+//
+// Work
+//   A side works for 0 to N - 1 chained multiplies.  The count and the result come from the
+//   message that it heard, so no core can work ahead.  Each row starts from a value of its
+//   own, so the branch predictor cannot learn the counts of an earlier row.  N is 1, 40,
+//   100, 300 and 1000.
+//
+// Places
+//   Each row runs two times: with the partner in the L3 group of the measuring thread, and
+//   with the partner in a different one.  A spread with no CPU outside the group gives no
+//   row of the second place.
+//
+// Times
+//   One sample is one trip: the send of the question, the wait, the answer and the work of
+//   the measuring side.  The report gives p50, p99 and the maximum.  A side can find a
+//   speed and keep it for its life, so the row of each form runs kRounds times, in turns
+//   with the other forms.  The table gives the median of the rounds and their spread.
+//
+// Command
+//   python3 utils/bin/loop bench --cores 9 bench_dialog
+
+#include <fixy/Core.h>
+#include <fixy/Ctx.h>
+#include <fixy/check/Check.h>
+#include <fixy/concurrent/TurnWire.h>
+#include <fixy/os/ThreadTasks.h>
+#include <foundation/Platform.h>
+#include <foundation/core/WorkChain.h>
+#include <foundation/effects/Ctx.h>
+
+#include "bench_harness.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace {
+
+namespace cc = ::fixy::concurrent;
+namespace eff = ::foundation::effects;
+using ::foundation::core::WorkChain;
+using ::foundation::core::WorkSteps;
+
+// The context of the raw probe door.
+constexpr ::fixy::TestRunnerCtx kTest{eff::testing::test()};
+constexpr eff::Alloc kAlloc = eff::testing::test().alloc;
+constexpr std::size_t kRounds = 5;
+constexpr std::size_t kSamples = 40000;
+constexpr std::size_t kWarmup = 4000;
+constexpr std::size_t kMostMs = 400;
+
+struct WorkRangeTag final {};
+// The work of a side is 0 to this many multiplies less one.
+using WorkRange = ::fixy::Id<WorkRangeTag, std::uint32_t>;
+constexpr ::fixy::FixedArray<WorkRange, 5> kRanges{WorkRange{1}, WorkRange{40}, WorkRange{100}, WorkRange{300},
+                                                   WorkRange{1000}};
+
+enum class Form : std::uint8_t {
+    Poll,
+    Looks,
+    Knows,
+};
+constexpr std::size_t kForms = 3;
+
+[[nodiscard]] ::fixy::TextView name_of(Form form) noexcept {
+    if (form == Form::Poll) return ::fixy::TextView{"poll"};
+    if (form == Form::Looks) return ::fixy::TextView{"looks"};
+    return ::fixy::TextView{"knows"};
+}
+
+// The message that ends the dialog of a row.
+constexpr std::uint64_t kLastMessage = 0;
+
+// ── The work of a side ───────────────────────────────────────────────
+
+[[nodiscard]] constexpr std::uint64_t mix(std::uint64_t value) noexcept { return value * 0x9E3779B97F4A7C15ULL; }
+
+// The multiplies of the work for a message, from 0 to range - 1.
+[[nodiscard]] constexpr WorkSteps count_work(std::uint64_t message, WorkRange range) noexcept {
+    return WorkSteps{((mix(message) >> 32) * range.raw()) >> 32};
+}
+
+// The next message of a side, after the work for the message that it heard.  The chain waits
+// for the message, and the result waits for the chain.  The message is odd, so it is never
+// kLastMessage.
+[[nodiscard, gnu::always_inline]] inline std::uint64_t work_for(std::uint64_t message, WorkRange range) noexcept {
+    WorkChain chain = WorkChain::after(message);
+    chain.wait(count_work(message, range));
+    std::uint64_t const next = mix(message) ^ (message >> 29);
+    return chain.hold(next) | 1;
+}
+
+// ── The forms of a dialog ────────────────────────────────────────────
+
+// The maker of the proofs of the two sides.  Each side runs on one thread of a row.
+struct DialogOwner final {
+    template <class Wire>
+    [[nodiscard]] static typename Wire::asker_proof asker() noexcept {
+        return typename Wire::asker_proof{};
+    }
+    template <class Wire>
+    [[nodiscard]] static typename Wire::answerer_proof answerer() noexcept {
+        return typename Wire::answerer_proof{};
+    }
+};
+using Wire = cc::TurnWire<std::uint64_t, std::uint64_t, DialogOwner>;
+
+// One line for each direction.  A message is the item, and its number stands beside it.
+struct alignas(128) PollLine {
+    ::fixy::Atomic<std::uint64_t> number{0};
+    ::fixy::Atomic<std::uint64_t> item{0};
+};
+struct PollWire {
+    PollLine questions{};
+    PollLine answers{};
+};
+
+[[gnu::always_inline]] inline void send_by_line(PollLine& line, std::uint64_t number, std::uint64_t item) noexcept {
+    line.item.store_release(item);
+    line.number.store_release(number);
+}
+[[nodiscard, gnu::always_inline]] inline std::uint64_t hear_by_line(PollLine const& line,
+                                                                    std::uint64_t number) noexcept {
+    while (line.number.load_acquire() != number)
+        CRUCIBLE_SPIN_PAUSE;
+    return line.item.load_acquire();
+}
+
+// The two sides of a dialog of one form.  Each side lives in the frame of its thread.
+template <Form Kind>
+struct Home final {
+    Wire wire{};
+};
+template <>
+struct Home<Form::Poll> final {
+    PollWire wire{};
+};
+
+template <Form Kind>
+class Asker final {
+    Home<Kind>& home_;
+    typename Wire::AskerPosition own_;
+    WorkRange range_;
+
+public:
+    Asker(Home<Kind>& home, WorkRange range) noexcept
+        : home_{home}, own_{home.wire.open_asker(DialogOwner::asker<Wire>())}, range_{range} {}
+
+    void ask(std::uint64_t message) noexcept { home_.wire.ask_proven(DialogOwner::asker<Wire>(), own_, message); }
+    [[nodiscard, gnu::always_inline]] std::uint64_t hear(std::uint64_t asked) noexcept {
+        WorkSteps const known = Kind == Form::Knows ? count_work(asked, range_) : ::foundation::core::kNoWork;
+        while (true) {
+            for (std::uint64_t const answer :
+                 home_.wire.try_hear_answer_proven(DialogOwner::asker<Wire>(), own_, known))
+                return answer;
+            CRUCIBLE_SPIN_PAUSE;
+        }
+    }
+};
+template <>
+class Asker<Form::Poll> final {
+    Home<Form::Poll>& home_;
+    std::uint64_t number_ = 0;
+
+public:
+    Asker(Home<Form::Poll>& home, WorkRange /*range*/) noexcept : home_{home} {}
+
+    void ask(std::uint64_t message) noexcept { send_by_line(home_.wire.questions, ++number_, message); }
+    [[nodiscard]] std::uint64_t hear(std::uint64_t /*asked*/) noexcept {
+        return hear_by_line(home_.wire.answers, number_);
+    }
+};
+
+// The whole dialog of the partner: it answers each question until the last message.
+template <Form Kind>
+void answer_all(Home<Kind>& home, WorkRange range) noexcept {
+    if constexpr (Kind == Form::Poll) {
+        for (std::uint64_t number = 1;; ++number) {
+            std::uint64_t const question = hear_by_line(home.wire.questions, number);
+            if (question == kLastMessage) return;
+            send_by_line(home.wire.answers, number, work_for(question, range));
+        }
+    } else {
+        typename Wire::AnswererPosition own = home.wire.open_answerer(DialogOwner::answerer<Wire>());
+        std::uint64_t said = kLastMessage;
+        while (true) {
+            // The first question comes after no answer, so its sender did no known work.
+            WorkSteps const known =
+                Kind == Form::Knows && said != kLastMessage ? count_work(said, range) : ::foundation::core::kNoWork;
+            ::fixy::Option<std::uint64_t> question = ::fixy::none;
+            while ((question = home.wire.try_hear_question_proven(DialogOwner::answerer<Wire>(), own, known)).is_none())
+                CRUCIBLE_SPIN_PAUSE;
+            std::uint64_t const heard = std::move(question).value_or(kLastMessage);
+            if (heard == kLastMessage) return;
+            said = work_for(heard, range);
+            home.wire.answer_proven(DialogOwner::answerer<Wire>(), own, said);
+        }
+    }
+}
+
+// ── The rows ─────────────────────────────────────────────────────────
+
+enum class Place : std::uint8_t {
+    OneGroup,
+    TwoGroups,
+};
+[[nodiscard]] ::fixy::TextView words_of(Place place) noexcept {
+    return place == Place::OneGroup ? ::fixy::TextView{"one L3 group"} : ::fixy::TextView{"two L3 groups"};
+}
+
+// The first CPU of the spread inside or outside the L3 group of the measuring CPU, or none.
+// Complexity: linear in the slots of the spread.
+[[nodiscard]] ::fixy::Option<::fixy::CpuIndex> partner_cpu_of(bench::Spread const& spread, Place place) noexcept {
+    CRUCIBLE_LET_ELSE(main_cpu, spread.of_slot(bench::kMeasuringSlot), ::fixy::none);
+    ::fixy::AffinityMask const group = bench::read_l3_group(main_cpu);
+    if (group.is_empty()) return ::fixy::none;
+    for (std::uint32_t slot = 1; slot < spread.count(); ++slot) {
+        for (::fixy::CpuIndex const cpu : spread.of_slot(bench::ThreadSlot{slot})) {
+            if (group.holds(cpu) == (place == Place::OneGroup)) return ::fixy::some(cpu);
+        }
+    }
+    return ::fixy::none;
+}
+
+[[nodiscard]] ::fixy::CpuIndex main_cpu_of(bench::Spread const& spread) noexcept {
+    return spread.of_slot(bench::kMeasuringSlot).expect("a spread has the CPU of the measuring thread");
+}
+
+// One round of one form: the report of its trips.  The bare wire has no owner that makes it
+// safe for two threads, so the row runs through the door for a bare state.
+template <Form Kind>
+[[nodiscard]] bench::Report run_form(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place,
+                                     WorkRange range, std::uint64_t first) {
+    ::fixy::CpuIndex const main_cpu = main_cpu_of(spread);
+    ::fixy::Box<Home<Kind>> box = ::fixy::mint_box<Home<Kind>>(kAlloc);
+    bench::Report report{};
+    box =
+        ::fixy::with_mut(std::move(box), [main_cpu, partner, place, range, first, &report](Home<Kind>& home) noexcept {
+            auto measure = [&home, main_cpu, place, range, first, &report]() noexcept {
+                bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
+                Asker<Kind> asker{home, range};
+                std::uint64_t message = first;
+                report = bench::Run{bench::format_name("dialog {}, work 0 to {}, {}", name_of(Kind), range.raw() - 1,
+                                                       words_of(place))}
+                             .core(main_cpu)
+                             .batch(1)
+                             .samples(kSamples)
+                             .warmup(kWarmup)
+                             .max_wall_ms(kMostMs)
+                             .measure([&asker, &message, range] {
+                                 asker.ask(message);
+                                 message = work_for(asker.hear(message), range);
+                             });
+                asker.ask(kLastMessage);
+            };
+            auto answer = [&home, partner, range]() noexcept {
+                bench::pin_calling_thread_to(partner).expect("the pin of the partner");
+                answer_all<Kind>(home, range);
+            };
+            ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
+                                                 "the bare wire is the state under test",
+                                                 ::fixy::thread::ThreadOptions{}, std::move(measure), std::move(answer))
+                .expect("the thread door starts the two sides of a row");
+        });
+    return report;
+}
+
+// The mean time of one load of a line that the other core wrote, in nanoseconds.  Each load
+// waits for the one before it, and the lines come in an order that no prefetcher follows.
+// Complexity: linear in the rounds and in the lines.
+[[nodiscard]] double measure_line_trip(::fixy::CpuIndex main_cpu, ::fixy::CpuIndex partner) {
+    constexpr std::size_t kLines = 32;
+    constexpr std::uint64_t kTurns = 2000;
+    struct Lines final {
+        ::fixy::FixedArray<PollLine, kLines> lines{};
+        PollLine turn{};
+    };
+    ::fixy::Box<Lines> box = ::fixy::mint_box<Lines>(kAlloc);
+    double trip_ns = 0;
+    box = ::fixy::with_mut(std::move(box), [main_cpu, partner, &trip_ns](Lines& shared) noexcept {
+        auto write = [&shared, partner]() noexcept {
+            bench::pin_calling_thread_to(partner).expect("the pin of the partner");
+            for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
+                while (shared.turn.number.load_acquire() != 2 * turn)
+                    CRUCIBLE_SPIN_PAUSE;
+                for (::fixy::Index<kLines> const at : shared.lines.indices())
+                    shared.lines.with_element(at, [turn](PollLine& line) noexcept { line.item.store_release(turn); });
+                shared.turn.number.store_release(2 * turn + 1);
+            }
+        };
+        auto read = [&shared, main_cpu, &trip_ns]() noexcept {
+            bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
+            std::uint64_t spent_ns = 0;
+            for (std::uint64_t turn = 0; turn < kTurns; ++turn) {
+                while (shared.turn.number.load_acquire() != 2 * turn + 1)
+                    CRUCIBLE_SPIN_PAUSE;
+                std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+                WorkChain chain = WorkChain::after(started_ns);
+                std::size_t at = turn;
+                for (std::size_t step = 0; step < kLines; ++step) {
+                    at = at * 5 + 1;
+                    PollLine const& line = shared.lines.at(::fixy::Index<kLines>::mask(at));
+                    chain = WorkChain::after(chain.hold(line).item.load_acquire());
+                }
+                bench::do_not_optimize(chain);
+                spent_ns += bench::detail::read_monotonic_ns() - started_ns;
+                shared.turn.number.store_release(2 * turn + 2);
+            }
+            trip_ns = static_cast<double>(spent_ns) / static_cast<double>(kTurns * kLines);
+        };
+        ::fixy::thread::run_joined_raw_probe(::fixy::BgLoadCtx{eff::testing::bg()}, kTest,
+                                             "the two threads move bare lines", ::fixy::thread::ThreadOptions{},
+                                             std::move(read), std::move(write))
+            .expect("the thread door starts the two sides of the trips");
+    });
+    return trip_ns;
+}
+
+// The mean time of the work of one side, in nanoseconds.
+[[nodiscard]] double measure_work(WorkRange range, std::uint64_t first) {
+    constexpr std::uint64_t kMessages = 200000;
+    std::uint64_t message = first;
+    std::uint64_t const started_ns = bench::detail::read_monotonic_ns();
+    for (std::uint64_t each = 0; each < kMessages; ++each)
+        message = work_for(message, range);
+    bench::do_not_optimize(message);
+    return static_cast<double>(bench::detail::read_monotonic_ns() - started_ns) / static_cast<double>(kMessages);
+}
+
+// The rounds of one form: its p50, its p99 and its maximum.
+struct FormTimes final {
+    ::fixy::FixedArray<double, kRounds> p50{};
+    ::fixy::FixedArray<double, kRounds> p99{};
+    ::fixy::FixedArray<double, kRounds> most{};
+};
+
+void print_form(::fixy::TextView name, FormTimes const& times) noexcept {
+    bench::WindowSpread const middle = bench::spread_of_windows(times.p50.view());
+    bench::WindowSpread const tail = bench::spread_of_windows(times.p99.view());
+    bench::WindowSpread const most = bench::spread_of_windows(times.most.view());
+    bench::print("    {}  p50 {} ns  spread {} %  p99 {}  max {}\n", ::fixy::Padded<6>{name},
+                 ::fixy::Fixed<1, 7>{middle.median}, ::fixy::Fixed<1, 5>{middle.spread * 100},
+                 ::fixy::Fixed<0, 6>{tail.median}, ::fixy::Fixed<0, 8>{most.median});
+}
+
+using Reports = ::fixy::FixedList<bench::Report, 2 * 5 * kForms * kRounds>;
+
+template <Form Kind>
+void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place, WorkRange range,
+               ::fixy::Index<kRounds> round, FormTimes& times, Reports& reports) {
+    std::uint64_t const first = mix((std::uint64_t{range.raw()} << 32) + round.raw() * kForms
+                                    + static_cast<std::uint64_t>(Kind) + (place == Place::OneGroup ? 1 : 1000));
+    bench::Report report = run_form<Kind>(spread, partner, place, range, first);
+    times.p50.set(round, report.pct.p50);
+    times.p99.set(round, report.pct.p99);
+    times.most.set(round, report.pct.max);
+    bench::add_report(reports, std::move(report));
+}
+
+void run_place(bench::Spread const& spread, Place place, Reports& reports) {
+    CRUCIBLE_LET_ELSE(partner, partner_cpu_of(spread, place));
+    double const trip_ns = measure_line_trip(main_cpu_of(spread), partner);
+    bench::print("\n=== dialog, {}: cpu{} and cpu{}, one trip of a line {} ns ===\n", words_of(place),
+                 bench::printed_cpu(::fixy::some(main_cpu_of(spread))), bench::printed_cpu(::fixy::some(partner)),
+                 ::fixy::Fixed<1>{trip_ns});
+    for (WorkRange const range : kRanges) {
+        FormTimes poll{};
+        FormTimes looks{};
+        FormTimes knows{};
+        for (::fixy::Index<kRounds> const round : ::fixy::IndexRange<kRounds>{}) {
+            run_round<Form::Poll>(spread, partner, place, range, round, poll, reports);
+            run_round<Form::Looks>(spread, partner, place, range, round, looks, reports);
+            run_round<Form::Knows>(spread, partner, place, range, round, knows, reports);
+        }
+        double const limit_ns = 2 * (trip_ns + measure_work(range, mix(range.raw())));
+        bench::print("  work 0 to {}: limit {} ns\n", range.raw() - 1, ::fixy::Fixed<1>{limit_ns});
+        print_form(name_of(Form::Poll), poll);
+        print_form(name_of(Form::Looks), looks);
+        print_form(name_of(Form::Knows), knows);
+    }
+}
+
+}  // namespace
+
+int main() {
+    bench::print_system_info();
+    bench::elevate_priority();
+    bench::JsonTail const json = bench::env_json();
+    bench::Spread const spread = bench::Spread::of_calling_thread();
+    Reports reports{};
+    run_place(spread, Place::OneGroup, reports);
+    run_place(spread, Place::TwoGroups, reports);
+    bench::emit_reports_json(reports.view(), json);
+    return 0;
+}
