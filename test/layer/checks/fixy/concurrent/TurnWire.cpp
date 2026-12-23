@@ -44,4 +44,42 @@ static_assert(!std::is_copy_constructible_v<Wire> && !std::is_move_constructible
 static_assert(!std::is_default_constructible_v<Wire> && !std::is_default_constructible_v<Wire[4]>
               && std::is_nothrow_constructible_v<Wire, SingleWire> && !std::is_convertible_v<SingleWire, Wire>);
 
+// The misses that a side admits before it polls again, after a first poll phase whose first
+// message came at the step first_step and each other one at the step 50.
+[[nodiscard]] consteval int misses_before_a_poll(std::uint64_t first_step) {
+    detail::ArrivalGuess<8> guess{};
+    guess.note_poll(first_step, ::foundation::core::kNoWork);
+    while (guess.is_polling())
+        guess.note_poll(50, ::foundation::core::kNoWork);
+    int misses = 0;
+    for (; !guess.is_polling(); ++misses)
+        guess.note_miss();
+    return misses;
+}
+
+// The first question can wait at the first poll of its side.  It tells no arrival, so the
+// side keeps its looks as long as a side whose first message came as the others did.  A side
+// that measured no far arrival polls again after few misses.
+static_assert(misses_before_a_poll(0) == misses_before_a_poll(50));
+static_assert(misses_before_a_poll(1) < misses_before_a_poll(50));
+
+// Each poll phase measures again, so one early message of the first phase does not hold the
+// limit down for the life of the side.
+[[nodiscard]] consteval int misses_after_a_second_phase() {
+    detail::ArrivalGuess<8> guess{};
+    guess.note_poll(1, ::foundation::core::kNoWork);
+    for (int phase = 0; phase < 2; ++phase) {
+        while (guess.is_polling())
+            guess.note_poll(50, ::foundation::core::kNoWork);
+        if (phase == 1) break;
+        while (!guess.is_polling())
+            guess.note_miss();
+    }
+    int misses = 0;
+    for (; !guess.is_polling(); ++misses)
+        guess.note_miss();
+    return misses;
+}
+static_assert(misses_after_a_second_phase() == misses_before_a_poll(50));
+
 }  // namespace fixy::concurrent::turn_wire_checks

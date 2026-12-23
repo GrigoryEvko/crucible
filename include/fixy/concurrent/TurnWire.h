@@ -29,10 +29,12 @@
 //   When the distance passes its limit, the answers come at times that differ too much for
 //   the looks.  The side then polls the poll place for some messages.  Each step of that
 //   poll waits for a chain of kPollDistance multiplies, so the count of the steps gives the
-//   arrival.  The limit is a part of the least arrival of all poll phases.  So a side needs
-//   no fact of the host: no length of a pause and no length of a trip.  Each failed try of
-//   the looks makes the next poll phase twice as long, up to kLongestPhase messages.  So a
-//   wire whose answers never come at a steady time costs what a poll costs.
+//   arrival.  The limit is a part of the least arrival of the last poll phase.  A message
+//   that already waits at the first poll, as the first question often does, came at an
+//   unknown time, so it does not count for the least arrival.  A side needs no fact of the
+//   host: no length of a pause and no length of a trip.  Each failed try of the looks makes
+//   the next poll phase twice as long, up to kLongestPhase messages.  So a wire whose answers
+//   never come at a steady time costs what a poll costs.
 //
 // Known work
 //   A side can know how much work its question costs the other side, such as from a cost
@@ -134,7 +136,7 @@ class[[= ::foundation::transfer::not_shareable{}]] ArrivalGuess final {
 
     std::int64_t start_ = 0;
     std::int64_t distance_ = 0;
-    // The mean arrival of the poll phase, and the least arrival of all of them.
+    // The mean arrival of the poll phase, and the least arrival that it measured.
     std::int64_t mean_ = 0;
     std::int64_t least_ = kFarthestArrival;
     std::int32_t polls_left_ = kFirstPhase;
@@ -169,9 +171,11 @@ public:
     constexpr void note_poll(std::uint64_t step, WorkSteps known) noexcept {
         std::int64_t const seen = smaller_(scaled_(WorkSteps{step * kPollDistance.raw()}), kFarthestArrival);
         std::int64_t const arrival = seen - scaled_(known);
-        least_ = smaller_(least_, arrival);
+        if (step != 0) least_ = smaller_(least_, arrival);
         mean_ += (arrival - mean_) / (polls_left_ > kFirstPhase - 4 ? 2 : 8);
         if (--polls_left_ == 0) {
+            // A phase that measured no arrival gives the least limit.
+            if (least_ == kFarthestArrival) least_ = 0;
             distance_ = kLeastDistance * 3 / 2;
             start_ = mean_ - distance_ * kLooks / 2;
         }
@@ -191,6 +195,7 @@ public:
         if (distance_ <= larger_(2 * kLeastDistance, least_ / 4)) return;
         phase_ = phase_ < kLongestPhase ? phase_ * 2 : kLongestPhase;
         polls_left_ = phase_;
+        least_ = kFarthestArrival;
         mean_ = start_ + distance_ * kLooks / 2;
     }
 };
