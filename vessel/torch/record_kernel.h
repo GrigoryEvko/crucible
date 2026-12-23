@@ -150,8 +150,11 @@ enum class TensorDescription : unsigned char {
 // the fields of a tensor of a supported kind, and gives false for a tensor
 // that a meta cannot describe.  It reads the tensor through the functions of
 // the region below, so it names no type of PyTorch, and its body follows the
-// region.  Linear in the rank.
-[[nodiscard]] inline bool fill_zeroed_meta(crucible::TensorMeta& meta, SupportedTensor const& tensor) noexcept;
+// region.  It runs one time for each tensor of a recorded op, so it is
+// flat: each unit puts the same calls inline, and the copy that the link keeps
+// does not depend on the other code of its unit.  Linear in the rank.
+[[nodiscard]] CRUCIBLE_FLATTEN inline bool fill_zeroed_meta(crucible::TensorMeta& meta,
+                                                            SupportedTensor const& tensor) noexcept;
 
 CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[fill-meta-reads]: fill_meta reads a tensor through the API of PyTorch")
 // The reads of fill_zeroed_meta that name a type of PyTorch, each into an
