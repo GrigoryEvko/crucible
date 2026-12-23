@@ -10,7 +10,10 @@
 //                       a HeapArray.  So a large run, such as a ring of a
 //                       million records, has a View of a fixed extent, and
 //                       the object that holds the array holds only a pointer
-//                       and a count
+//   FixedHeapArray<T, N, Align, Place>
+//                       the same in storage of a place other than the heap of
+//                       the calling thread (the place of
+//                       foundation/core/Storage.h)
 //
 // Mint
 //   mint_fixed_heap_array<T, N, Align>(alloc, fill)
@@ -57,8 +60,10 @@
 //   The array does not copy and does not move.  The mint gives a prvalue, so
 //   the initializer of a member or of a local takes the array with no move.
 //   Thus an array holds its storage from its mint to its end, and no door
-//   tests a null pointer.  The storage is a HeapArray of N elements that the
-//   array holds alone, and its end ends each element and gives the storage
+//   tests a null pointer.  The array is an owner on the core of
+//   foundation/core/Owner.h, and its state is the pointer alone, because the
+//   facts of its storage hold the count (ConstantCount of
+//   foundation/core/Storage.h).  Its end ends each element and gives the storage
 //   back.  An element of a linear type is refused, because an array that does
 //   not move cannot give such an element back.
 //
@@ -79,7 +84,9 @@
 #include <foundation/core/Choice.h>
 #include <foundation/core/Frame.h>
 #include <foundation/core/Index.h>
+#include <foundation/core/Owner.h>
 #include <foundation/core/Region.h>
+#include <foundation/core/Storage.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -89,27 +96,58 @@ namespace foundation::core {
 // The arguments of mint_fixed_heap_array: the arguments of mint_heap_array,
 // a count that an Index, a View of a fixed extent and a layout of the element
 // at the alignment can hold, and an element that a holder can drop.  So a
-// count past the layout fails at compile time, and the mint takes its count
-// with HeapCount::constant.  The storage is on the heap of the calling thread.
+// count past the layout fails at compile time.
 template <class T, std::size_t N, std::size_t Align, class Marker>
-concept CanMintFixedHeapArray =
-    CanMintHeapArray<T, Align, Marker> && AllocationCapability<Marker> && IndexCount<N> && ViewExtent<T, N>
-    && (N <= ::foundation::alloc::kMostLayoutObjects<T, Align>) && DroppablePayload<T>;
+concept CanMintFixedHeapArray = CanMintHeapArray<T, Align, Marker> && IndexCount<N> && ViewExtent<T, N>
+                             && (N <= ::foundation::alloc::kMostLayoutObjects<T, Align>) && DroppablePayload<T>;
 
-template <class T, std::size_t N, std::size_t Align>
+template <class T, std::size_t N, std::size_t Align, StoragePlace Place = Alloc>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
           && DroppablePayload<T>
 class FixedHeapArray;
 
+namespace detail::still_owner {
+
+// The field of a FixedHeapArray: the first of its N elements, or null when it
+// holds none.  The count is in the facts, so the state keeps none.
+template <class T, std::size_t N, std::size_t Align, StoragePlace Place>
+struct FixedHeapArrayState {
+    using owner_state_mark = OwnerStateMark;
+    // The storage of a FixedHeapArray: the take of its mint and the give of its end
+    // read these facts (the facts of foundation/core/Storage.h).
+    using facts = ConstantCount<T, N, Align, Place>;
+
+    T* first = nullptr;
+
+    [[nodiscard]] static constexpr FixedHeapArrayState emptied(FixedHeapArrayState const& /*state*/) noexcept {
+        return FixedHeapArrayState{};
+    }
+
+    // The block of a FixedHeapArray (the blocks of an owner of
+    // foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(FixedHeapArrayState const& state) noexcept {
+        return HeldBlock<facts>{state.first};
+    }
+    [[nodiscard]] static constexpr FixedHeapArrayState with_block(FixedHeapArrayState const& /*state*/,
+                                                                  HeldBlock<facts> block) noexcept {
+        return FixedHeapArrayState{block.first};
+    }
+    static constexpr void end_elements(FixedHeapArrayState const& state) noexcept {
+        end_array_elements_(state.first, N);
+    }
+};
+
+}  // namespace detail::still_owner
+
 // The door of a FixedHeapArray to the raw constructors of a View (the doors of
 // the owners above this header in foundation/core/Region.h).  The invariant:
-// the array builds its HeapArray with N elements at its mint, it neither moves
-// nor resizes it, and it holds it to its end.  So the first element starts a
-// run of N live elements, and the View of a fixed extent N holds live
-// elements only.  FixedHeapArray is the one friend, and a home owner row of
+// the array builds its N elements at its mint, it does not move, and it holds
+// its storage to its end.  So the first element starts a run of N live
+// elements, and the View of a fixed extent N holds live elements only.
+// FixedHeapArray is the one friend, and a home owner row of
 // utils/rule-table.txt keeps this definition in this header.
 class FixedHeapArrayCountDoor final : ::foundation::NoObject<FixedHeapArrayCountDoor> {
-    template <class T, std::size_t N, std::size_t Align>
+    template <class T, std::size_t N, std::size_t Align, StoragePlace Place>
         requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
               && DroppablePayload<T>
     friend class FixedHeapArray;
@@ -121,41 +159,27 @@ class FixedHeapArrayCountDoor final : ::foundation::NoObject<FixedHeapArrayCount
     }
 };
 
-// The door of a FixedHeapArray to the key of the frame doors (the doors of
-// the owners above foundation/core/Frame.h).  Its one member is private, and
-// FixedHeapArray is its one friend.  The invariant: the array reads the run
-// of the HeapArray that it holds, for its own storage.  A home owner row of
-// utils/rule-table.txt keeps this definition in this header.
-class FixedHeapArrayFrameKeyDoor final : ::foundation::NoObject<FixedHeapArrayFrameKeyDoor> {
-    template <class T, std::size_t N, std::size_t Align>
-        requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
-              && DroppablePayload<T>
-    friend class FixedHeapArray;
-
-    // The key of the frame doors, for the run of the array.
-    [[nodiscard]] CRUCIBLE_INLINE static constexpr detail::FrameKey key_() noexcept { return detail::FrameDoor::key(); }
-};
-
-template <class T, std::size_t N, std::size_t Align = alignof(T)>
+template <class T, std::size_t N, std::size_t Align = alignof(T), StoragePlace Place>
     requires OwnedElement<T> && IndexCount<N> && ViewExtent<T, N> && detail::HeapArrayAlignment<T, Align>
               && DroppablePayload<T>
 class [[nodiscard]][[= ::foundation::transfer::by_arguments<0>{}]] FixedHeapArray final
-    : public RunReadVerbs<FixedHeapArray<T, N, Align>, T, N, N, ReadVerbSet::view_and_loop>,
-      public FixedRunDoors<FixedHeapArray<T, N, Align>, T, N> {
-    HeapArray<T, Align> storage_;
+    : public RunReadVerbs<FixedHeapArray<T, N, Align, Place>, T, N, N, ReadVerbSet::view_and_loop>,
+      public FixedRunDoors<FixedHeapArray<T, N, Align, Place>, T, N>,
+      public OwnerCore<detail::still_owner::FixedHeapArrayState<T, N, Align, Place>,
+                       FixedHeapArray<T, N, Align, Place>> {
+    using State = detail::still_owner::FixedHeapArrayState<T, N, Align, Place>;
+    using Core = OwnerCore<State, FixedHeapArray>;
+    // The proof of a take that the mint holds the token of the place.
+    using Right = detail::PlaceRight<typename State::facts::place>;
 
     // The first element.  The mint gives storage of N elements, and the array
     // does not move, so the storage lives until the end of the array.
-    [[nodiscard]] constexpr T* first_() noexcept {
-        return first_of_(detail::BaseLayerRead{}, frame_run_(FixedHeapArrayFrameKeyDoor::key_(), storage_));
-    }
-    [[nodiscard]] constexpr T const* first_() const noexcept {
-        return first_of_(detail::BaseLayerRead{}, storage_.view());
-    }
+    [[nodiscard]] constexpr T* first_() noexcept { return this->state_.first; }
+    [[nodiscard]] constexpr T const* first_() const noexcept { return this->state_.first; }
 
     // The read verbs view and the loop come from the base RunReadVerbs, as the
     // row of the lend table names them, and at from the base FixedRunDoors.
-    // The two empty bases stand first.
+    // The two empty bases stand before the core.
     using Reads = RunReadVerbs<FixedHeapArray, T, N, N, ReadVerbSet::view_and_loop>;
 
     // The View of the const elements, which view() of the base gives with the
@@ -173,17 +197,25 @@ public:
     using element_type = T;
 
     // N copies of fill in new storage at the alignment Align, with the key
-    // that only HeapArrayDoor builds.  Only the mint holds the key.
+    // that only HeapArrayDoor builds.  Only the mint holds the key.  The loop
+    // runs a cursor to the end of the storage, as the loops of a HeapArray do.
     // Complexity: one allocation and N copies.
-    FixedHeapArray(detail::HeapArrayKey const& key, detail::PlaceRight<Alloc> const& right, T const& fill) noexcept
-        : storage_{key, detail::fresh_heap_elements_<T, Align>(right, HeapCount<T, Align>::template constant<N>()),
-                   fill} {}
+    FixedHeapArray(detail::HeapArrayKey const& /*key*/, Right const& right, T const& fill) noexcept {
+        T* const first = static_cast<T*>(detail::take_storage_<typename State::facts>(right));
+        T* const end = first + N;
+        for (T* slot = first; slot != end; ++slot) {
+            ::new(static_cast<void*>(slot)) T(fill);
+        }
+        this->state_ = State{first};
+    }
 
-    // The array promises its N elements to its end, so the storage keeps its
-    // address until each element ended (the end of the array).
+    // The array promises its N elements to its end, so the state names the
+    // storage until each element ended (the end of the array).  The core then
+    // finds an empty state, and it gives nothing back a second time.
     constexpr ~FixedHeapArray() {
         if constexpr (!std::is_trivially_destructible_v<T>) {
-            end_in_place_(FixedHeapArrayFrameKeyDoor::key_(), storage_);
+            Core::release_held_(this->state_);
+            this->state_ = State{};
         }
     }
 
@@ -222,13 +254,14 @@ public:
 };
 
 // The one door of a FixedHeapArray: N copies of fill at the alignment Align,
-// in new storage of the allocation door.  The allocation capability comes
-// first, so the allocation shows at its call.  The result is a prvalue, so
-// its holder takes it with no move.  Complexity: one allocation and N copies.
+// in new storage of a place.  The token of the place comes first, so the
+// allocation shows at its call, and its type is the place of the array.  The
+// result is a prvalue, so its holder takes it with no move.  Complexity: one
+// allocation and N copies.
 template <class T, std::size_t N, std::size_t Align = alignof(T), class Marker>
     requires CanMintFixedHeapArray<T, N, Align, Marker>
-[[nodiscard]] FixedHeapArray<T, N, Align> mint_fixed_heap_array(Marker allocation, T const& fill) noexcept {
-    return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), allocation, fill};
+[[nodiscard]] FixedHeapArray<T, N, Align, Marker> mint_fixed_heap_array(Marker allocation, T const& fill) noexcept {
+    return FixedHeapArray<T, N, Align, Marker>{detail::HeapArrayDoor::key(), allocation, fill};
 }
 
 // The maker of the FixedHeapArray of a holder Keyed (foundation/core/Keyed.h),
@@ -247,9 +280,9 @@ template <class T, std::size_t N, std::size_t Align = alignof(T)>
 struct FixedHeapArrayOwner final {
     template <class Marker>
         requires CanMintFixedHeapArray<T, N, Align, Marker>
-    [[nodiscard]] FixedHeapArray<T, N, Align> operator()(MintedBrand<Unkeyed> /*proof*/, Marker allocation,
-                                                         T const& fill) const noexcept {
-        return FixedHeapArray<T, N, Align>{detail::HeapArrayDoor::key(), allocation, fill};
+    [[nodiscard]] FixedHeapArray<T, N, Align, Marker> operator()(MintedBrand<Unkeyed> /*proof*/, Marker allocation,
+                                                                 T const& fill) const noexcept {
+        return FixedHeapArray<T, N, Align, Marker>{detail::HeapArrayDoor::key(), allocation, fill};
     }
 };
 

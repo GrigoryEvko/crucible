@@ -1,7 +1,7 @@
 // Each owner state of the base takes a block, shows it, and gives it back through the
 // core of the owners.
 //
-// The test names no owner.  It walks the home of the owner states of foundation
+// The test names no owner.  It walks the two homes of the owner states of foundation
 // (test/foundation/owner_states.h), takes a block of the facts of each state from the
 // storage door, and puts it into the state.  Then the state shows the block that it
 // took, and OwnerBlocks gives it back as at the end of an owner.  A build with
@@ -21,6 +21,7 @@
 #include <foundation/alloc/Layout.h>
 #include <foundation/core/Array.h>
 #include <foundation/core/BitSet.h>
+#include <foundation/core/FixedHeapArray.h>
 #include <foundation/core/Grow.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
@@ -44,10 +45,11 @@ constexpr std::meta::access_context kHere = std::meta::access_context::current()
 static_assert(test::count_silent_states(std::meta::members_of(core::owner_state_home, kHere)) == test::kSilentStates,
               "kSilentStates of owner_states.h is the count of the states that name no facts");
 
-// The states that the test runs.
-constexpr auto kStates =
-    std::define_static_array(test::storage_states_of(std::meta::members_of(core::owner_state_home, kHere)));
-static_assert(!kStates.empty());
+// The states that the test runs, in the home of the owners that move and in the home of
+// those that do not.
+template <std::meta::info Home>
+constexpr auto kStates = std::define_static_array(test::storage_states_of(std::meta::members_of(Home, kHere)));
+static_assert(!kStates<core::owner_state_home>.empty() && !kStates<core::still_owner_state_home>.empty());
 
 // Takes the storage of the facts for a count, which a constant layout ignores.
 template <class Facts>
@@ -111,15 +113,20 @@ void pass_each_count(core::Alloc const& alloc) noexcept {
     }
 }
 
-template <std::size_t... Positions>
+template <std::meta::info Home, std::size_t... Positions>
 void pass_each_state(core::Alloc const& alloc, std::index_sequence<Positions...> /*positions*/) noexcept {
-    (pass_each_count<typename[:kStates[Positions]:]>(alloc), ...);
+    (pass_each_count<typename[:kStates<Home>[Positions]:]>(alloc), ...);
+}
+template <std::meta::info Home>
+void pass_home(core::Alloc const& alloc) noexcept {
+    pass_each_state<Home>(alloc, std::make_index_sequence<kStates<Home>.size()>{});
 }
 
 }  // namespace
 
 int main() {
     core::Alloc const alloc = ::foundation::effects::testing::test().alloc;
-    pass_each_state(alloc, std::make_index_sequence<kStates.size()>{});
+    pass_home<core::owner_state_home>(alloc);
+    pass_home<core::still_owner_state_home>(alloc);
     return 0;
 }

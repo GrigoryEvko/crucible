@@ -3577,8 +3577,7 @@ foundation_neg_compile_test(neg_core_frame_door_private
 foundation_neg_compile_test(neg_core_frame_door_lookalike
   "static constexpr foundation::core::detail::FrameKey foundation::core::detail::FrameDoor::key\\(\\). is private within this context"
   "Frame\\.h:[0-9]+:[0-9]+: note: declared private here")
-foreach(_frame_key_door region:Region array:Array
-        fixed_heap_array:FixedHeapArray box:Box choice:Choice one_of:OneOf
+foreach(_frame_key_door region:Region array:Array box:Box choice:Choice one_of:OneOf
         window_loan:WindowLoan sort:Sort reduce:Reduce protocol:Protocol aligned_bytes:AlignedBytes
         keyed_mint:KeyedMint)
   string(REPLACE ":" ";" _frame_key_parts "${_frame_key_door}")
@@ -9052,7 +9051,7 @@ foundation_neg_compile_test(neg_core_fixed_heap_array_past_layout
   "no matching function for call to .mint_fixed_heap_array<uint64_t, \\(1 << 37\\)>\\(foundation::core::Alloc, uint64_t\\)."
   "the expression .N <= \\(kMostLayoutObjects<T, Align>\\) \\[with N = 137438953472; T = long unsigned int; Align = 8\\]. evaluated to .false.")
 foundation_neg_compile_test(neg_core_fixed_heap_array_moved
-  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
+  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align, Place>::FixedHeapArray\\(foundation::core::FixedHeapArray<T, N, Align, Place>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")
 foundation_neg_compile_test(neg_core_heap_pick_read_outside_its_file
   "attempt to use poisoned .CRUCIBLE_HEAP_ON_HEARTH."
@@ -9086,7 +9085,7 @@ foundation_neg_compile_test(neg_core_owner_blocks_give_named
   "static void foundation::core::detail::OwnerBlocks::give_\\(foundation::core::detail::HeldBlock<Facts>\\) \\[with Facts = foundation::core::detail::BoundedCount<long unsigned int>\\]. is private within this context"
   "neg_core_owner_blocks_give_named\\.cpp:[0-9]+:[0-9]+: error:")
 foundation_neg_compile_test(neg_core_fixed_heap_array_assigned
-  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align>& foundation::core::FixedHeapArray<T, N, Align>::operator=\\(foundation::core::FixedHeapArray<T, N, Align>&&\\)"
+  "use of deleted function .foundation::core::FixedHeapArray<T, N, Align, Place>& foundation::core::FixedHeapArray<T, N, Align, Place>::operator=\\(foundation::core::FixedHeapArray<T, N, Align, Place>&&\\)"
   "a FixedHeapArray holds its storage from its mint to its end, so no door tests a null pointer")
 foundation_neg_compile_test(neg_core_fixed_heap_array_two_mutable_views
   "conversion from .View<const int,\\[\\.\\.\\.\\]>. to non-scalar type .View<int,\\[\\.\\.\\.\\]>. requested"

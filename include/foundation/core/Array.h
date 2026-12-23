@@ -2871,15 +2871,6 @@ public:
         return ::foundation::linear::call_lent(static_cast<Lend&&>(lend), frame_run_(key, array));
     }
 
-    // Ends the elements while the array still names its storage, for an owner that
-    // promises N elements to its end and tests no pointer (FixedHeapArray).  The
-    // array is then empty.  The key of a frame keeps each caller outside the base
-    // out.  Complexity: O(size()).
-    friend constexpr void end_in_place_(detail::FrameKey const& /*key*/, HeapArray& array) noexcept {
-        detail::OwnerBlocks::release(array.state_);
-        array.state_ = State{};
-    }
-
     // The frame door of one element (the element door): on_some gets the
     // element at position in place, for the time of the call, and at or past
     // size() on_none runs.  The two arms give the same type, which holds no

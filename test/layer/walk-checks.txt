@@ -174,7 +174,7 @@ foundation/core/RingCells.cpp | unmeasured | ::foundation::transfer::door_probe_
 foundation/core/Sealed.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SegmentList.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/SharedRow.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
-foundation/core/Storage.cpp | unmeasured | ::foundation::core::detail::owner
+foundation/core/Storage.cpp | unmeasured | ::foundation::core::detail::owner, ::foundation::core::detail::still_owner
 foundation/core/Strided.cpp | 0.2 | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeParts.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown
 foundation/core/TypeWalk.cpp | unmeasured | ::foundation::transfer::door_probe_contexts, unknown

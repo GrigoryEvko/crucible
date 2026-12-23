@@ -251,13 +251,17 @@ static_assert(states::count_storage_states(std::meta::members_of(^^stand_in_home
 static_assert(states::count_silent_states(std::meta::members_of(^^stand_in_home, kHere)) == 1);
 static_assert(states::count_unsampled_states(std::meta::members_of(^^stand_in_home, kHere)) == 1);
 
-// The facts of each owner state of foundation that this unit declares.  The unit itself
-// includes no owner, so it proves nothing alone.  The walk units of test/layer compile
-// this file after each header of the tree, and they then read each state.
+// The facts of each owner state of foundation that this unit declares, in the home of
+// the owners that move and in the home of those that do not.  The unit itself includes
+// no owner, so it proves nothing alone.  The walk units of test/layer compile this file
+// after each header of the tree, and they then read each state.
 static_assert(states::proves_each_state(std::meta::members_of(owner_state_home, kHere)));
-static_assert(states::count_unsampled_states(std::meta::members_of(owner_state_home, kHere)) == 0,
+static_assert(states::proves_each_state(std::meta::members_of(still_owner_state_home, kHere)));
+static_assert(states::count_unsampled_states(std::meta::members_of(owner_state_home, kHere)) == 0
+                  && states::count_unsampled_states(std::meta::members_of(still_owner_state_home, kHere)) == 0,
               "an owner state takes template arguments of a shape that no sample of owner_states.h has");
-static_assert(states::count_silent_states(std::meta::members_of(owner_state_home, kHere)) <= states::kSilentStates,
+static_assert(states::count_silent_states(std::meta::members_of(owner_state_home, kHere)) <= states::kSilentStates
+                  && states::count_silent_states(std::meta::members_of(still_owner_state_home, kHere)) == 0,
               "an owner state names the facts of its storage, or it says NoHeapStorage");
 
 // The core takes a state in one form of its end.  A state that names facts and

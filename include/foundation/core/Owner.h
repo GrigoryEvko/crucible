@@ -128,6 +128,11 @@
 // OwnerHomes list and reads the homes through count_owner_roster_gaps, so a
 // new owner on the core is in its roster at once.
 //
+// An owner that does not move, such as a FixedHeapArray, has no move for that
+// probe.  Its state is in the second home of foundation::core,
+// detail::still_owner.  The proof of the storage facts reads the two homes
+// (test/foundation/owner_states.h).
+//
 // Emptied niche
 // An Option of an owner can hold the owner alone, with no tag and no lend
 // count, when the emptied state of the owner is the empty value of the
@@ -798,8 +803,10 @@ concept AssignRunsCode = !detail::runs_no_code_(^^T, detail::CodeEvent::assign, 
 
 namespace foundation::core::detail {
 
-// The home of each state type of an owner of foundation.
+// The home of each state type of an owner of foundation that moves, and the home of
+// those that do not.
 namespace owner {}
+namespace still_owner {}
 
 // The class or the class template that a type names: a specialization gives
 // its template.
@@ -931,6 +938,10 @@ namespace foundation::core {
 // Complexity: O((members + owners) * owners).
 // The home of the owner states of foundation, for an OwnerHomes list.
 inline constexpr std::meta::info owner_state_home = ^^detail::owner;
+
+// The home of the states of the owners of foundation that do not move.  No OwnerHomes
+// list of a probe of moves names it.
+inline constexpr std::meta::info still_owner_state_home = ^^detail::still_owner;
 
 template <detail::OwnerHomeList HomeList, class... Owners>
 [[nodiscard]] consteval std::size_t count_owner_roster_gaps() {

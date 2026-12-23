@@ -15,9 +15,9 @@ namespace foundation::core {
 
 namespace detail::fixed_heap_array_checks {
 
-// The array holds the pointer and the count of its storage, and the count of
-// its elements is in its type.
-static_assert(sizeof(FixedHeapArray<std::uint64_t, 1024>) == 2 * sizeof(std::size_t));
+// The array holds the pointer to its storage alone, because its type holds the
+// count of its elements.
+static_assert(sizeof(FixedHeapArray<std::uint64_t, 1024>) == sizeof(std::size_t));
 static_assert(FixedHeapArray<int, 7>::size() == 7);
 
 // The array does not copy and does not move, so it holds its storage from
