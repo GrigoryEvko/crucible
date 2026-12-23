@@ -57,7 +57,7 @@ if(CMAKE_BUILD_TYPE MATCHES "Release")
   # The check compiles Refill.cpp and Flush.cpp with their own commands, and it
   # refuses a setcc or more than ten instructions in the loop of one block of
   # take_slots_, and a call or a read of memory other than the block of the run
-  # in the loop of one block of give_back_run_
+  # in the loop of one block of give_back_stretches_
   # (test/shape/check_alloc_loops.py).
   crucible_script_test(NAME alloc_block_loops
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/check_alloc_loops.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})

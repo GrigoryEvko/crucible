@@ -29,7 +29,10 @@
 //     release of one block dies, also with a block of a second slab between
 //     the two releases, a release of an address inside a block dies, a
 //     release with the wrong class dies, a release of a block of another heap
-//     dies, and a release of an address outside the window dies.
+//     dies, a release of an address outside the window dies, and a release of
+//     an address past the last slot of a slab dies.
+//   - The same releases, apart from the last one, die in a flush whose blocks
+//     of two slabs alternate, so the flush takes each block in a step.
 
 #include <foundation/alloc/ChunkMap.h>
 #include <foundation/alloc/HeapState.h>
@@ -382,6 +385,12 @@ void take_blocks(alloc::HeapState& heap, alloc::SizeClass size_class, Held& held
     heap.flush_bins();
 }
 
+// The first address past the last slot of the slab of a block of a small class.
+[[nodiscard]] alloc::AddressWord past_the_last_slot(alloc::AddressWord block, alloc::SizeClass size_class) noexcept {
+    std::uint64_t const slab_start = static_cast<std::uint64_t>(block) & ~std::uint64_t{alloc::kSlabUnitBytes - 1};
+    return alloc::AddressWord{slab_start + alloc::slab_slots(size_class) * alloc::slot_bytes(size_class).raw()};
+}
+
 // The blocks of the largest class that the claiming thread takes: each one is
 // a run of a chunk that the heap of the thread claims in the window.
 constexpr std::size_t kClaimBlocks = 24;
@@ -504,9 +513,9 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
         },
         "and its slab holds the class 1");
     // A second release of one block, with a block of a second slab between
-    // the two releases.  The lead block of the run lies in the second slab, so
-    // its pass keeps the two copies for the pass of their own slab, and that
-    // pass finds the second one.
+    // the two releases.  The other blocks of the run lie in the second slab, so
+    // the flush takes them as one stretch, and then each copy as a stretch of
+    // its own.  The second copy finds the bit of the first one in the bitmap.
     expect_dies(
         test,
         [] noexcept {
@@ -555,7 +564,80 @@ void bad_releases_die_at_the_flush(TestRunnerCtx const& test) {
             });
         },
         "and the address is outside the window");
+    // A release of an address past the last slot of a slab.  The class 9 has 409
+    // slots of 160 bytes in 64 KiB, so 96 bytes of the slab lie in no slot.
+    expect_dies(
+        test,
+        [] noexcept {
+            core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+            held = core::with_mut(std::move(held), [](Held& blocks) noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+                alloc::SizeClass const size_class = class_of(9);
+                take_blocks(heap, size_class, blocks);
+                release_raw(heap, size_class, past_the_last_slot(blocks.blocks.at(held_at(0)), size_class));
+                fill_and_flush(heap, size_class, blocks, held_at(1));
+            });
+        },
+        "which is not the first byte of a slot");
     pass(test, "  bad_releases_die_at_the_flush: PASSED\n");
+}
+
+// Runs body in a child process on a heap with the blocks of two slabs of the
+// class 8.  Then it releases the address of body, and blocks of the two slabs in
+// turn, until the bin is full and one release flushes it.  The slabs of the run
+// alternate, so the flush takes each block in a step of its own.
+template <class BadAddress>
+void expect_dies_in_the_steps(TestRunnerCtx const& test, BadAddress const& body, core::TextView text) {
+    expect_dies(
+        test,
+        [&body] noexcept {
+            core::Box<Held> held = core::mint_box<Held>(::foundation::effects::testing::test().alloc);
+            held = core::with_mut(std::move(held), [&body](Held& blocks) noexcept {
+                alloc::HeapState& heap = alloc::claim_thread_heap(grant_alloc());
+                take_two_slabs(heap, blocks);
+                release_raw(heap, class_of(8), body(heap, blocks));
+                for (std::size_t position = 1; position <= alloc::bin_capacity(class_of(8)); ++position) {
+                    std::size_t const slab_start = position % 2 * kSlotsOfClassEight;
+                    release_raw(heap, class_of(8), blocks.blocks.at(held_at(slab_start + position)));
+                }
+            });
+        },
+        text);
+}
+
+// The bad releases of the test above, in a run whose slabs alternate.
+void bad_releases_die_in_the_steps(TestRunnerCtx const& test) {
+    expect_dies_in_the_steps(
+        test,
+        [](alloc::HeapState& heap, Held const& blocks) noexcept {
+            alloc::AddressWord const block = blocks.blocks.at(held_at(0));
+            release_raw(heap, class_of(8), block);
+            return block;
+        },
+        "a double free");
+    expect_dies_in_the_steps(
+        test,
+        [](alloc::HeapState& /*heap*/, Held const& blocks) noexcept {
+            return alloc::AddressWord{static_cast<std::uint64_t>(blocks.blocks.at(held_at(0))) + 16};
+        },
+        "which is not the first byte of a slot");
+    expect_dies_in_the_steps(
+        test, [](alloc::HeapState& heap, Held const& /*blocks*/) noexcept { return allocate_raw(heap, class_of(1)); },
+        "and its slab holds the class 1");
+    expect_dies_in_the_steps(
+        test,
+        [](alloc::HeapState& /*heap*/, Held const& /*blocks*/) noexcept {
+            return on_other_thread(
+                [] noexcept { return allocate_raw(alloc::claim_thread_heap(grant_alloc()), class_of(8)); });
+        },
+        "and its chunk has the owner");
+    expect_dies_in_the_steps(
+        test,
+        [](alloc::HeapState& /*heap*/, Held const& /*blocks*/) noexcept {
+            return alloc::AddressWord{std::uint64_t{4096}};
+        },
+        "and the address is outside the window");
+    pass(test, "  bad_releases_die_in_the_steps: PASSED\n");
 }
 
 }  // namespace
@@ -569,6 +651,7 @@ int main() {
     census_beside_a_claim_of_chunks(test);
     tagged_block_goes_back_to_its_heap(test);
     bad_releases_die_at_the_flush(test);
+    bad_releases_die_in_the_steps(test);
     pass(test, "test_alloc_heap_state: PASSED\n");
     return 0;
 }

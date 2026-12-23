@@ -107,9 +107,10 @@
 //   the refill early, and the bin holds the blocks that it got.  A refusal
 //   before the first block is the refusal of the allocation
 //   (foundation/alloc/TakeRefusal.h).  The flush of a full bin gives back its older
-//   half, so the hot top of the stack stays.  It takes the blocks one slab
-//   at a time and writes each word of a bitmap, the summary and the free
-//   count of a slab one time (the give-back of a run of Flush.cpp).  It ends
+//   half, so the hot top of the stack stays.  It takes the blocks in one walk.
+//   While the blocks stay in one slab, it writes each word of a bitmap, the
+//   summary and the free count of the slab one time (the give-back of a run of
+//   Flush.cpp).  It ends
 //   the process when an address is outside the window of the heap, when its
 //   chunk has another owner, when its slab holds another class, when it is
 //   not the first byte of a slot, and when its slot is free already (a
@@ -1033,10 +1034,10 @@ private:
 
     // Gives the count blocks of the class from first back to their slabs or
     // to their chunks of large runs, with the checks that the erased mark of
-    // the bin names, and uses the words of the run as scratch (the give-back
-    // of a run of Flush.cpp, and the erased mark).  The slabs take the blocks
-    // through GiveBackDoor, one slab at a time.
-    void give_back_marked_(detail::BlockChecks checks, SizeClass size_class, AddressWord* first,
+    // the bin names (the give-back of a run of Flush.cpp, and the erased mark).
+    // The slabs take the blocks through GiveBackDoor, in one walk.  Complexity:
+    // O(n) for n blocks.
+    void give_back_marked_(detail::BlockChecks checks, SizeClass size_class, AddressWord const* first,
                            ::foundation::core::ElementCount count) noexcept;
 
     // The checks of a give-back of the bin: each_block while it has the
@@ -1069,7 +1070,8 @@ private:
 
     // Gives the count blocks of a class of the large runs from first back to
     // their chunks, with the checks of a give-back (Flush.cpp).
-    void give_back_large_(SizeClass size_class, AddressWord* first, ::foundation::core::ElementCount count) noexcept;
+    void give_back_large_(SizeClass size_class, AddressWord const* first,
+                          ::foundation::core::ElementCount count) noexcept;
 
     BiasedChunkMap chunk_map_{};
     ChunkOwner self_{ChunkOwner::none};

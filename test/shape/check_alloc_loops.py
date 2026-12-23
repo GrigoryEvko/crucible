@@ -12,18 +12,20 @@ Claims
             instructions and four setcc for each block at x86-64-v3.  So the
             loop of one block holds no setcc and at most REFILL_BLOCK_LIMIT
             instructions.
-    flush   give_back_run_ of src/foundation/alloc/Flush.cpp checks the owner
-            entry of the chunk and the class of the slab one time for each
-            slab, before the loop of the blocks of the slab (the give-back of
-            a run there).  So the loop of one block reads one word of memory,
-            the block of the run, and calls nothing.  A read of the owner
-            entry, of the class or of a record of the slab in that loop is a
-            refusal.  One product gives the slot of a block and the check of
-            its first byte (the slot of an offset of
+    flush   give_back_stretches_ of src/foundation/alloc/Flush.cpp checks the
+            owner entry of the chunk and the class of the slab one time for
+            each stretch, before the loop of the blocks of the stretch (the
+            give-back of a run there).  So the loop of one block reads one word
+            of memory, the block of the run, and calls nothing.  A read of the
+            owner entry, of the class or of a record of the slab in that loop
+            is a refusal.  One product gives the slot of a block and the check
+            of its first byte (the slot of an offset of
             foundation/alloc/Metadata.h), so the loop holds at most
-            FLUSH_BLOCK_MULTIPLIES multiplies.  give_back_run_ has two
+            FLUSH_BLOCK_MULTIPLIES multiplies.  give_back_stretches_ has two
             instances, one for each set of checks of a block (the erased mark
-            of foundation/alloc/HeapState.h), and each holds these claims.
+            of foundation/alloc/HeapState.h), and each holds these claims.  The
+            other walk, give_back_steps_, reads the records of the slab for
+            each block, so it has no such claim.
 
 Compile
     Each source compiles with its own command of the compile database of the
@@ -60,7 +62,7 @@ from pathlib import Path
 REFILL_SOURCE = "src/foundation/alloc/Refill.cpp"
 FLUSH_SOURCE = "src/foundation/alloc/Flush.cpp"
 REFILL_PART = "take_slots_"
-FLUSH_PART = "give_back_run_"
+FLUSH_PART = "give_back_stretches_"
 # The loop of one block of the refill: tzcnt, imul, add, the store, inc,
 # blsr with its branch, and the compare of the count with its branch, 9
 # instructions, and one more for a change of the register allocation.
@@ -166,7 +168,7 @@ def check_refill(flow) -> list[str]:
 
 
 def check_flush(flow) -> list[str]:
-    """Return the problems of the loop of one block of give_back_run_ (the claims, flush)."""
+    """Return the problems of the loop of one block of give_back_stretches_ (the claims, flush)."""
     from check_session_send import reads_memory
 
     block_runs = loop_runs(flow, include_jmp=False)
