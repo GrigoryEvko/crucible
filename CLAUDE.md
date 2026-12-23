@@ -110,7 +110,7 @@ The gate of `loop land` is the check that counts. It builds the configurations t
 
 | Preset | Build directory | Purpose |
 |---|---|---|
-| `default` | `build` | Debug, ASan, and UBSan on the tests |
+| `default` | `build` | Debug, ASan, and UBSan on the tests and the static libraries |
 | `release` | `build-release` | Release, `-O3 -march=native`. Only with `--v4`, a lower, or a change of the plugin or the rule table |
 | `release-v3` | `build-release-v3` | Release, `-O3 -march=x86-64-v3`: the AVX2 arms at the width of 256 bits |
 | `tsan` | `build-tsan` | ThreadSanitizer |
