@@ -2,7 +2,7 @@
 //
 // The enumerator-name half of the reflection helpers, split out so that
 // it names nothing outside <meta>, the standard library and
-// foundation/reflect/Anchor.h.
+// foundation/Linear.h.
 //
 // Enumerate.h, which holds bits_to_string, states one precondition
 // through foundation::decide, and that pulls contracts/Decide.h, which
@@ -24,14 +24,12 @@
 #pragma once
 
 #include <foundation/Linear.h>
-#include <foundation/reflect/Anchor.h>
 
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <meta>
-#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -333,27 +331,48 @@ template <ScopedEnum E>
     return found.is_found && same_chars_(read_identifier_chars(entity), found.name);
 }
 
-// The characters of the identifier in lower case, with Separator between
-// words.  An upper-case letter that follows a lower-case letter or a digit
-// starts a new word.  So CopyHostToDevice reads copy_host_to_device with '_',
-// and SocketOracle reads socket-oracle with '-'.  The text lives in static
-// storage, with a zero after its last character.  Complexity: linear in the
-// length of the identifier.  The function is a template only so that its
-// text can depend on Anchor (foundation/reflect/Anchor.h).
-template <char Separator, class Anchor = void>
-[[nodiscard]] consteval NameChars lower_words_of(NameChars identifier) {
-    anchored_t<^^Anchor, std::string> words;
+// Puts the characters of the identifier in lower case at target, with
+// Separator between words, and gives their count.  An upper-case letter that
+// follows a lower-case letter or a digit starts a new word.  A null target
+// takes no character, so the same walk gives the count for the size of the
+// target.  Complexity: linear in the length of the identifier.
+template <char Separator>
+consteval std::size_t put_lower_words_(NameChars identifier, char* target) {
+    std::size_t count = 0;
     for (std::size_t index = 0; index < identifier.size; ++index) {
         const char letter = identifier.first[index];
         const bool is_upper = letter >= 'A' && letter <= 'Z';
         if (is_upper && index > 0) {
             const char previous = identifier.first[index - 1];
             const bool ends_word = (previous >= 'a' && previous <= 'z') || (previous >= '0' && previous <= '9');
-            if (ends_word) words += Separator;
+            if (ends_word) {
+                if (target != nullptr) target[count] = Separator;
+                ++count;
+            }
         }
-        words += is_upper ? static_cast<char>(letter - 'A' + 'a') : letter;
+        if (target != nullptr) target[count] = is_upper ? static_cast<char>(letter - 'A' + 'a') : letter;
+        ++count;
     }
-    return NameChars{std::define_static_string(words), words.size()};
+    return count;
+}
+
+// The characters of the identifier of Entity in lower case, with Separator
+// between words.  So CopyHostToDevice reads copy_host_to_device with '_', and
+// SocketOracle reads socket-oracle with '-'.  The text lives in a static array
+// of its own length and one zero, as the sentinel above does.
+template <char Separator, std::meta::info Entity>
+[[nodiscard]] consteval NameChars lower_words_of() {
+    static constexpr NameChars identifier = read_identifier_chars(Entity);
+    static constexpr std::size_t size = put_lower_words_<Separator>(identifier, nullptr);
+    struct WordChars {
+        char bytes[size + 1]{};
+    };
+    static constexpr WordChars words = [] consteval {
+        WordChars chars{};
+        put_lower_words_<Separator>(identifier, chars.bytes);
+        return chars;
+    }();
+    return NameChars{words.bytes, size};
 }
 
 // The identifier of the enumerator that holds `value`, in lower-case words
@@ -372,7 +391,7 @@ template <ScopedEnum E, char Separator>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
     template for (constexpr auto e : enumerators) {
-        constexpr NameChars spelled = lower_words_of<Separator>(read_identifier_chars(e));
+        constexpr NameChars spelled = lower_words_of<Separator, e>();
         if (!is_found && value == [:e:]) {
             words = spelled;
             is_found = true;
