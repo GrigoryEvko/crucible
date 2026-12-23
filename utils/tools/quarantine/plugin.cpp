@@ -183,12 +183,11 @@
 //     report.  But in a file of the enforce mode error, a counted line whose
 //     directory and kind have no count row in the ledger utils/ledgers/RULE.txt
 //     under the root is an error at the compile (mode_of of stamps.cpp).  So a
-//     new kind of line in such a directory, such as a
-//     new drop in src/ where the ledger counts none, stops the compile of the
-//     developer, and a count row comes only from a deliberate write of the
-//     ledger.  A kind that the ledger keys on its file, such as ungated-body,
-//     reads the row of its file in place of its directory
-//     (is_file_keyed_kind of plugin.h).
+//     new kind of line in such a directory, such as a new drop in src/ where
+//     the ledger counts none, stops the compile of the developer, and a count
+//     row comes only from a deliberate write of the ledger.  A kind that the
+//     ledger keys on its file, such as ungated-body, reads the row of its file
+//     in place of its directory (is_file_keyed_kind of plugin.h).
 //     A count row above zero keeps each line of its directory and kind
 //     a line of the report, and the module of the rule judges its count.  No
 //     region covers a counted line.  The mode stamp of a file of the enforce

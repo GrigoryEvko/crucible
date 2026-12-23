@@ -349,7 +349,12 @@ void load_local_rows_of(tree decl) {
     if (!judged.insert(place).second || !is_in_local_namespace(decl)) {
         return;
     }
+    // No row can name a closure, an unnamed class or an operator, so no row of
+    // such a declaration can be missing.
     std::string name = simple_name(decl);
+    if (!std::all_of(name.begin(), name.end(), is_name_byte)) {
+        return;
+    }
     for (enum location_resolution_kind kind : {LRK_SPELLING_LOCATION, LRK_MACRO_EXPANSION_POINT}) {
         const line_map_ordinary* map = nullptr;
         linemap_resolve_location(line_table, place, kind, &map);

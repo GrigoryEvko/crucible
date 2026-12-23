@@ -78,10 +78,11 @@ Files of the fixtures
     in the build directory, a fixture compile reads it, and no object of all
     reads it.  The source of a fixture is no such file.  A file in the
     directory of the argument stamps= of the plugin, such as a fact file or a
-    mode stamp of assay.loop.stamps, is no such file too.  Each such file gives an error
-    with no kind.  Give the file a compile in all, as test/layer gives each
-    header of include/, or include it from a unit of all.  A census with a
-    problem gets no such check, because the problem fails the rule first.
+    mode stamp of assay.loop.stamps, is no such file too.  Each such file
+    gives an error with no kind.  Give the file a compile in all, as
+    test/layer gives each header of include/, or include it from a unit of
+    all.  A census with a problem gets no such check, because the problem
+    fails the rule first.
     The census cannot read the files of the objects of a build that made
     only some targets.  The function then prints the reason and gives no
     error.

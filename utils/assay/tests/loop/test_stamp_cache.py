@@ -14,6 +14,8 @@ The project
         key     reads the class fixy::Key of a witness row
         door    reads a header with a path of its own in a layer row
         lang    reads a header with a path of its own in a language row
+        closure reads a closure of the base that a macro makes.  The closure has
+                no name, so no local row can name it
         plain   reads no such file, and it has a finding
 
 The cases
@@ -46,7 +48,7 @@ from assay.loop import stamps
 from assay.readers import compdb, sections
 
 TOOLS = ("ASSAY_TEST_CXX", "ASSAY_TEST_BUILD_DIR", "ASSAY_TEST_CMAKE", "ASSAY_TEST_NINJA")
-UNITS = ("trait", "paste", "key", "door", "lang", "plain")
+UNITS = ("trait", "paste", "key", "door", "lang", "closure", "plain")
 PROJECT = """cmake_minimum_required(VERSION 3.27)
 include("@TREE@/cmake/Ccache.cmake")
 crucible_ccache_before_project()
@@ -79,6 +81,9 @@ FILES = {
     "include/low/Key.h": "#pragma once\nnamespace fixy { class Key { }; }\n",
     "include/low/Door.h": "#pragma once\nnamespace fixy { inline int read_door() { return 1; } }\n",
     "include/low/Lang.h": "#pragma once\nnamespace fixy { inline int read_language() { return 1; } }\n",
+    "include/low/Closure.h": "#pragma once\n#define LOW_CLOSURE [] { return 1; }\n"
+    "namespace fixy { template <class T = decltype(LOW_CLOSURE)> struct Branded { }; }\n",
+    "app/closure.cpp": "#include <low/Closure.h>\nfixy::Branded<> branded_value;\n",
     "app/trait.cpp": "#include <low/Trait.h>\ntemplate <> struct fixy::Trait<int> { };\n",
     "app/paste.cpp": "#include <low/Pasted.h>\ntemplate <> struct fixy::LOW_JOIN(Pas, ted)<int> { };\n",
     "app/key.cpp": "#include <low/Key.h>\nint read_key(const fixy::Key&) { return 1; }\n",
