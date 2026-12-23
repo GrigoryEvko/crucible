@@ -1401,6 +1401,15 @@ namespace {
 // rank of a meta, so the trust ladder refuses the record.
 constexpr uint8_t kRefusedRecordRank = 255;
 
+// The record of a filled meta (encode_ffi_meta).  The record of a tensor that
+// the meta does not describe has the refused rank.
+[[nodiscard]] CrucibleMeta encode_filled_meta(crucible::TensorMeta const& meta, bool is_described) noexcept {
+    CrucibleMeta record{};
+    crucible::vessel::encode_ffi_meta(meta, record);
+    if (!is_described) record.ndim = kRefusedRecordRank;
+    return record;
+}
+
 }  // namespace
 
 // The record of the tensor at the address tensor (gil_held.h).  The handle of
@@ -1414,18 +1423,10 @@ CrucibleMeta crucible::vessel::fill_ffi_meta_at(const GilHeld& /*gil*/, void* te
     const at::Tensor held{c10::intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>::unsafe_reclaim_from_nonowning(
         static_cast<c10::TensorImpl*>(tensor))};
     crucible::TensorMeta meta{};
+    // The fill reads the address through the proof of the tensor, which never
+    // materializes the storage.  A tensor of a refused kind has no address.
     const bool is_described = fill_meta(meta, held);
-    // The meta holds a data address only for a tensor of a supported kind, so
-    // the address comes from its proof, which never materializes the storage.
-    void* const data = meta.data_ptr.is_none()
-                         ? nullptr
-                         : crucible::vessel::mint_supported_tensor(held)
-                               .expect("fill_meta gives a data address only for a tensor of a supported kind")
-                               .data_address();
-    CrucibleMeta record{};
-    encode_ffi_meta(meta, data, record);
-    if (!is_described) record.ndim = kRefusedRecordRank;
-    return record;
+    return encode_filled_meta(meta, is_described);
 }
 CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
 

@@ -189,9 +189,8 @@ template <class Element>
 // authority on the array length, which travels via `n_metas` through
 // the C ABI).  The precondition refuses a null array in each build.
 [[nodiscard]] CRUCIBLE_HOT ::fixy::Option<TensorDataKey> data_ptr_typed(TypedMeta typed, std::size_t i) noexcept {
-    const CrucibleMeta* metas = typed.value();
-    CRUCIBLE_PRE(metas != nullptr);
-    return external_data_ptr(metas[i].data_ptr);
+    CRUCIBLE_PRE(typed.value() != nullptr);
+    return external_data_ptr(typed.value()[i].data_ptr);
 }
 
 // ── The records of one op of a C caller ────────────────────────────
@@ -233,23 +232,24 @@ inline void read_record_lanes(const CrucibleMeta& record, UncheckedTensorMeta& f
     return external_data_ptr(record.data_ptr);
 }
 
-// The record of a meta in the layout of CrucibleMeta, with data_ptr as its
-// data pointer: the inverse of decode_ffi_meta, field by field.  The fill of
-// the dispatch library writes the record of a tensor with it
-// (crucible_dispatch_mode_op), so a record of the mode holds the meta that
-// the native paths record.  The caller gives the data pointer, because the
-// meta keeps only a key of it.  The record holds no storage generation, and
+// The record of a meta in the layout of CrucibleMeta: the inverse of
+// decode_ffi_meta, field by field.  The fill of the dispatch library writes
+// the record of a tensor with it (crucible_dispatch_mode_op), so a record of
+// the mode holds the meta that the native paths record.  The data pointer is
+// the address that the front end gave to the meta, or the null pointer for a
+// meta with no address.  The record holds no storage generation, and
 // decode_ffi_meta reads none.  This function writes the C arrays of the
 // lanes and the pointer, and encode_ffi_fields, after the region, writes
 // each other field.  Linear in kMaxTensorNDim.
-inline void encode_ffi_meta(const TensorMeta& meta, void* data_ptr, CrucibleMeta& record) noexcept {
-    const ::fixy::View<int64_t const, kMaxTensorNDim> sizes = meta.sizes.lanes();
-    const ::fixy::View<int64_t const, kMaxTensorNDim> strides = meta.strides.lanes();
+inline void encode_ffi_meta(const TensorMeta& meta, CrucibleMeta& record) noexcept {
     for (const TensorDimArray::LaneIndex lane : ::fixy::IndexRange<kMaxTensorNDim>{}) {
-        record.sizes[lane.raw()] = sizes.at(lane);
-        record.strides[lane.raw()] = strides.at(lane);
+        record.sizes[lane.raw()] = meta.sizes[lane.raw()].value();
+        record.strides[lane.raw()] = meta.strides[lane.raw()].value();
     }
-    record.data_ptr = data_ptr;
+    const ::fixy::Option<TensorData> address = data_address(meta);
+    record.data_ptr = address.match(
+        [](TensorData const& data) noexcept { return ::foundation::core::foreign_pointer(data.address()); },
+        [] noexcept -> void* { return nullptr; });
     encode_ffi_fields(meta, record);
 }
 

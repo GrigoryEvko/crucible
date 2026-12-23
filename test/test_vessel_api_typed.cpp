@@ -205,9 +205,8 @@ void test_meta_encode_inverts_the_decode() {
     record.strides[0] = 10;
     record.strides[1] = 2;
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("ABI[meta-encode-inverts-decode]: the case writes the data pointer of a CrucibleMeta of vessel_api.h")
-    void* const data = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xBEEF00));
+    record.data_ptr = std::bit_cast<void*>(static_cast<std::uintptr_t>(0xBEEF00));
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
-    record.data_ptr = data;
     record.ndim = 2;
     record.dtype = static_cast<int8_t>(crucible::ScalarType::BFloat16);
     record.device_type = static_cast<int8_t>(crucible::DeviceType::CUDA);
@@ -225,7 +224,7 @@ void test_meta_encode_inverts_the_decode() {
         crucible::vessel::decode_ffi_meta(record).expect("the record states each claim of a meta");
     CrucibleMeta encoded{};
     encoded.pad0 = 0xFFFFFFFFU;
-    crucible::vessel::encode_ffi_meta(meta, data, encoded);
+    crucible::vessel::encode_ffi_meta(meta, encoded);
     CRUCIBLE_I_KNOW_WHAT_IM_DOING("PROBE[meta-encode-inverts-decode-case]: the case compares the bytes of two records of the C ABI")
     EXPECT(std::memcmp(&encoded, &record, sizeof(record)) == 0, "the encode of a decoded meta gives its record");
     CRUCIBLE_END_I_KNOW_WHAT_IM_DOING
