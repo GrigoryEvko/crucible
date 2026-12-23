@@ -26,6 +26,7 @@ rule artifacts
 @build/benches | needed | 1 | libgcc_s.so.1 | a new build kind or target
 @build/benches | needed | 1 | libm.so.6 | a new build kind or target
 @build/benches | needed | 1 | libstdc++.so.6 | a new build kind or target
+@build/benches | needed | 1 | libubsan.so.1 | the static libraries take UBSan in the preset default, whose flags the preset bench-fuzz shares, so each bench of that build links its runtime
 @build/benches | runpath | 1 | {build}/bench | bench_memory calls memcpy, memmove, memset and memcmp of glibc and of the base through two shared libraries of one call shape, and finds them through the run path of the build
 @build/benches | runpath | 1 | {build}/lib | bench_dispatch links libcrucible_vessel.so for its row of crucible_dispatch_op_ex, the C entry of crucible_mode.py, and finds it through the run path of the build
 @build/benches | runpath | 1 | {toolchain}/usr/lib64 | a new build kind or target
