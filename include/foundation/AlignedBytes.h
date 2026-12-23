@@ -4,7 +4,7 @@
 // foundation/core/Array.h fixes its alignment in its type too, and holds
 // typed elements.  A caller that picks the alignment at run time, such as a
 // pool that takes the alignment of a huge page only when it holds at least
-// one huge page, holds a OneOf of the blocks of the two alignments.
+// one huge page, holds an AnyAlignedBytes of its least alignment.
 //
 // Two states
 //   UnwrittenBytes<Align, Place>
@@ -287,7 +287,43 @@ try_allocate_block_state_(PlaceRight<Place> const& right, ::foundation::alloc::B
     return Taken{State{storage, bytes.raw()}};
 }
 
+// The fields of a block whose mint picked its alignment at run time: the storage,
+// the count of bytes, and that count rounded up to the alignment of the mint.  The
+// release door of foundation/core/Heap.h names the size class of the storage by the
+// rounded count alone, so the fields hold that count and no alignment.  Align is the
+// least alignment of the block.  The rounded count is a whole count of Align, so the
+// round-up of the give to Align changes nothing.
+template <std::size_t Align>
+    requires ::foundation::detail::BlockAlignment<Align>
+struct RoundedBytesState {
+    using owner_state_mark = OwnerStateMark;
+    using facts = BoundedCount<std::uint8_t, Align, Alloc>;
+
+    std::uint8_t* storage = nullptr;
+    std::size_t bytes = 0;
+    std::size_t rounded_bytes = 0;
+
+    [[nodiscard]] static constexpr RoundedBytesState emptied(RoundedBytesState const& /*state*/) noexcept {
+        return RoundedBytesState{};
+    }
+
+    // The block of the owner (the blocks of an owner of foundation/core/Storage.h).
+    [[nodiscard]] static constexpr HeldBlock<facts> block_of(RoundedBytesState const& state) noexcept {
+        return HeldBlock<facts>{state.storage, ElementCount{state.rounded_bytes}};
+    }
+    [[nodiscard]] static constexpr RoundedBytesState with_block(RoundedBytesState const& state,
+                                                                HeldBlock<facts> block) noexcept {
+        return RoundedBytesState{block.first, state.bytes, block.count.raw()};
+    }
+};
+
 }  // namespace core::detail::owner
+
+// The owner of a block of a run-time alignment (the definition below).
+// AlignedBytes names it as a friend, so this declaration stands before the block.
+template <std::size_t Align>
+    requires detail::BlockAlignment<Align>
+class AnyAlignedBytes;
 
 // A block at the alignment Align whose bytes each hold a value.  The core of
 // foundation/core/Owner.h gives the moves and the end of a block.
@@ -300,6 +336,11 @@ class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_stora
     using Core = core::OwnerCore<State, AlignedBytes<Align, Place>>;
     using Core::run_key_;
     using Core::state_;
+
+    // The owner of a run-time alignment takes the fields out of a block.
+    template <std::size_t Least>
+        requires detail::BlockAlignment<Least>
+    friend class AnyAlignedBytes;
 
     // The first byte of the block, which is the first byte of its storage, or
     // null for the empty block (the storage).  Complexity: O(1).
@@ -373,6 +414,67 @@ public:
     [[nodiscard]] friend core::View<std::uint8_t> frame_run_(core::detail::FrameKey const& /*key*/,
                                                              AlignedBytes& block) noexcept {
         return block.view();
+    }
+};
+
+// A block at the alignment Align or at a larger one, which its mint picked at run
+// time, or no block.
+//
+// A block at 2 MiB also has the alignment 256, but it cannot become an
+// AlignedBytes<256>.  The bytes of a block round up to the alignment of its mint, and
+// the rounded count names the size class at the free.  So this owner keeps the
+// rounded count beside the block, and its type states the least alignment.
+//
+// The bytes stand in the allocation of the block, so a move leaves each of them at
+// its address.  A moved owner holds no byte.
+//
+// The owner holds the words of the block and no AlignedBytes.  The quarantine plugin
+// follows a borrow of a block only into an owner that holds the block, so it takes a
+// borrow of the AlignedBytes as ended when this owner takes the block.  A caller thus
+// makes this owner first and then takes the borrow, as the pool does for its pair.
+// sendable{}: a move-only owner of bytes that the free of the process takes from each thread (its check file).
+template <std::size_t Align>
+    requires detail::BlockAlignment<Align>
+class [[nodiscard]][[= ::foundation::transfer::sendable{}]][[= core::keeps_storage_in_move{}]] AnyAlignedBytes final
+    : public core::OwnerCore<core::detail::owner::RoundedBytesState<Align>, AnyAlignedBytes<Align>> {
+    using State = core::detail::owner::RoundedBytesState<Align>;
+    using Core = core::OwnerCore<State, AnyAlignedBytes<Align>>;
+    using Core::run_key_;
+    using Core::state_;
+
+    // The fields of a block at the alignment of its type.
+    template <std::size_t BlockAlign>
+    [[nodiscard]] CRUCIBLE_INLINE static State
+    fields_of_(core::detail::owner::AlignedBytesState<BlockAlign, core::Alloc> const& given) noexcept {
+        using Facts = typename core::detail::owner::AlignedBytesState<BlockAlign, core::Alloc>::facts;
+        return State{given.storage, given.bytes, Facts::bytes_of(core::ElementCount{given.bytes}).raw()};
+    }
+
+public:
+    // No block.
+    AnyAlignedBytes() noexcept = default;
+
+    // The block at an alignment that is at least Align.
+    template <std::size_t BlockAlign>
+        requires(BlockAlign >= Align)
+    CRUCIBLE_INLINE explicit AnyAlignedBytes(AlignedBytes<BlockAlign> block) noexcept
+        : Core{fields_of_<BlockAlign>(block.take_state_())} {}
+
+    // The least alignment of the first byte of each block of the type.
+    [[nodiscard]] static constexpr std::size_t alignment() noexcept { return Align; }
+
+    // The bytes of the block for a read, or no byte for no block.  A door writes
+    // them through frame_run_ alone.  Complexity: O(1).
+    [[nodiscard]] core::View<std::uint8_t const> view() const& noexcept {
+        return core::View<std::uint8_t const>{run_key_(), state_.storage, state_.bytes};
+    }
+    void view() const&& =
+        delete("a view of a temporary AnyAlignedBytes points into a block that the full expression gives back");
+
+    // The run of the bytes for a frame door of the base, as for an AlignedBytes.
+    [[nodiscard]] friend core::View<std::uint8_t> frame_run_(core::detail::FrameKey const& /*key*/,
+                                                             AnyAlignedBytes& block) noexcept {
+        return core::View<std::uint8_t>{run_key_(), block.state_.storage, block.state_.bytes};
     }
 };
 

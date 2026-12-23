@@ -28,6 +28,7 @@
 //                                              remove, take_last, clear, drain
 //   SlotMap           get(key)                 insert, remove                  none         flow_kind       open
 //   AlignedBytes      view                     reset                           none         flow_kind       open
+//   AnyAlignedBytes   view                     none                            none         flow_kind       agrees
 //   SmallList         nothing: with_view       append, take_last, clear        none         run_time_guard  agrees
 //   GrowText          nothing: with_view       append, clear, freeze           none         run_time_guard  agrees
 //   Seat              nothing: step, take      step                            none         run_time_guard  agrees
@@ -207,6 +208,7 @@ using KeyedHeapLine = Keyed<FixedHeapArray<int, 4>, RowBrand>;
 using List = FixedList<int, 4>;
 using Map = SlotMap<int, MapTag, MapBrand, std::uint32_t>;
 using Bytes = ::foundation::AlignedBytes<64>;
+using AnyBytes = ::foundation::AnyAlignedBytes<64>;
 using Small = SmallList<int, 4>;
 using Grown = GrowText;
 using Seated = Seat<int>;
@@ -337,8 +339,17 @@ static_assert(holds_row<Map>(LendClass::gives_out, StorageMark::bare, LendStep::
 // An AlignedBytes gives a View of its block beside reset(), which gives the
 // block back.
 static_assert(GivesView<Bytes> && !GivesCursor<Bytes> && !GivesElement<Bytes> && !GivesMaskedElement<Bytes>);
-static_assert(requires(Bytes& bytes) { bytes.reset(); });
+template <class Owner>
+concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
+static_assert(GivesBlockBack<Bytes>);
 static_assert(holds_row<Bytes>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::open));
+
+// An AnyAlignedBytes gives a View of its block too, and no named door of it gives
+// the block back: its end and its moves do.
+static_assert(GivesView<AnyBytes> && !GivesCursor<AnyBytes> && !GivesElement<AnyBytes>
+              && !GivesMaskedElement<AnyBytes>);
+static_assert(!GivesBlockBack<AnyBytes>);
+static_assert(holds_row<AnyBytes>(LendClass::gives_out, StorageMark::bare, LendStep::flow_kind, LendRule::agrees));
 
 // The owners that lend only in a body, with a count or a flag at run time.
 template <class Owner>
@@ -536,9 +547,7 @@ static_assert(holds_row<Unwritten>(LendClass::lends_in_body, StorageMark::bare, 
 static_assert(!GivesBorrowOut<KeyedBlock>);
 static_assert(is_keyed_owner<KeyedBlock> && !std::is_move_constructible_v<KeyedBlock>
               && !std::is_move_assignable_v<KeyedBlock>);
-template <class Owner>
-concept GivesBlockBack = requires(Owner& owner) { owner.reset(); };
-static_assert(GivesBlockBack<Bytes> && !GivesBlockBack<KeyedBlock>);
+static_assert(!GivesBlockBack<KeyedBlock>);
 static_assert(holds_row<KeyedBlock>(LendClass::lends_in_body, StorageMark::bare, LendStep::capture_gate,
                                     LendRule::agrees));
 
@@ -590,9 +599,9 @@ template <class... Owners>
 struct LendRoster final {};
 using Roster =
     LendRoster<Words, Heap, Masked, FixedHeap, Frozen, Characters, KeyedWords, KeyedTable, KeyedLine, KeyedHeapLine,
-               List, Map, Bytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed, Holed, Line,
-               Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult, OwningResult, Sum, Frame,
-               Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
+               List, Map, Bytes, AnyBytes, Small, Grown, Seated, Segments, Live, Arena, Epochs, Unique, Bits, Boxed,
+               Holed, Line, Table, PlainOption, NicheOption, OwningOption, EmptiedOption, PlainResult, OwningResult,
+               Sum, Frame, Windows, Parcel, Unwritten, KeyedBlock, Chunks, Span, NodeSpanOwner>;
 
 // The count of the owner states of the home namespace that no owner of the
 // roster covers.  An owner of the roster with no state on OwnerCore counts as

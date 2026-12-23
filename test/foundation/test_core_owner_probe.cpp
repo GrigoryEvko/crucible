@@ -845,6 +845,56 @@ struct AlignedBytesProbe {
     }
 };
 
+// The owner of a block of a run-time alignment.  Each block of the probe has the
+// alignment 4096, so the rounded count of the owner is not the count of the block.  A
+// build with a sanitizer compares the count of the free with the one of the mint.
+struct AnyAlignedBytesProbe {
+    using Owner = ::foundation::AnyAlignedBytes<64>;
+
+    [[nodiscard]] static Owner zeroed(std::size_t bytes) noexcept {
+        return Owner{::foundation::mint_aligned_bytes_zeroed(
+            kAlloc, ::foundation::alloc::BlockBytes<4096>::check(bytes).expect("the probe gives a count"))};
+    }
+
+    // Moves the source into the target, and gives the count of bytes of the target.
+    [[nodiscard, gnu::noinline]] static std::size_t bytes_after_move(Owner& target, Owner& source) noexcept {
+        target = static_cast<Owner&&>(source);
+        return target.view().size();
+    }
+
+    static void self_move() {
+        Owner held = zeroed(64);
+        CRUCIBLE_FATAL_INVARIANT(bytes_after_move(held, held) == 64);
+    }
+
+    static void child_move() {}
+
+    // Moved-from: a new block in the source is a second allocation, and the
+    // ASan run finds a second release if the source kept the first one.
+    static void moved_from() {
+        Owner target = zeroed(32);
+        Owner source = zeroed(64);
+        target = static_cast<Owner&&>(source);
+        source = zeroed(16);
+        CRUCIBLE_FATAL_INVARIANT(target.view().size() == 64);
+        Owner taken{static_cast<Owner&&>(target)};
+        target = zeroed(16);
+        CRUCIBLE_FATAL_INVARIANT(taken.view().size() == 64);
+    }
+
+    static void linear() {}
+
+    // Empty: a moved-from owner and a new one give an empty View.
+    static void empty() {
+        Owner source = zeroed(64);
+        Owner const target{static_cast<Owner&&>(through(source))};
+        CRUCIBLE_FATAL_INVARIANT(target.view().size() == 64);
+        CRUCIBLE_FATAL_INVARIANT(through(source).view().size() == 0);
+        Owner const fresh{};
+        CRUCIBLE_FATAL_INVARIANT(fresh.view().size() == 0);
+    }
+};
+
 // A SmallList holds bytewise elements only, so no element owns a child list
 // and no element is linear.  The probe runs the self-move, the moved-from
 // source and the empty list, inline and on the heap.
@@ -1215,8 +1265,8 @@ struct ProbeList {
 };
 
 using AllProbes = ProbeList<BoxProbe, HoleProbe, HeapArrayProbe, MaskedArrayProbe, GrowTextProbe, HeapTextProbe,
-                            SegmentListProbe, SmallListProbe, AlignedBytesProbe, HeapBitSetProbe, SlotMapProbe,
-                            SwissTableBufferProbe, OwnedMmapProbe, OwnedThreadProbe, OwnedRegionProbe>;
+                            SegmentListProbe, SmallListProbe, AlignedBytesProbe, AnyAlignedBytesProbe, HeapBitSetProbe,
+                            SlotMapProbe, SwissTableBufferProbe, OwnedMmapProbe, OwnedThreadProbe, OwnedRegionProbe>;
 
 static_assert(AllProbes::gaps == 0,
               "an owner state of the core has no probe in this file, or a probe names an owner off the core, an owner "

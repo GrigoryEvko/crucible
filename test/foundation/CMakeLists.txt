@@ -2839,6 +2839,11 @@ foundation_neg_compile_test(neg_layout_alignment_past_a_huge_page
 foundation_neg_compile_test(neg_aligned_bytes_alignment_past_a_huge_page
   "a block has an alignment of at most 2 MiB, the start of each block of more than 2 MiB"
   "neg_aligned_bytes_alignment_past_a_huge_page\\.cpp:")
+# An owner of a block of a run-time alignment states the least alignment of its
+# block, so it takes no block at a smaller one.
+foundation_neg_compile_test(neg_any_aligned_bytes_other_alignment
+  "no matching function for call to .foundation::AnyAlignedBytes<256>::AnyAlignedBytes\\("
+  "neg_any_aligned_bytes_other_alignment\\.cpp:")
 # A SlotCount holds 1 to the most slots of a layout: its constant door
 # refuses zero and one slot more, and an alignment below the alignment of its
 # type names no count.

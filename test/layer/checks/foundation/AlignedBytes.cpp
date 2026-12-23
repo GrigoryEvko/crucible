@@ -232,6 +232,34 @@ consteval bool empty_option_lives_in_a_constant_evaluation() {
 }
 static_assert(empty_option_lives_in_a_constant_evaluation());
 
+// An owner of a block of a run-time alignment has the words of the block and one
+// more.  It moves and does not copy.  It takes a block at its least alignment or at
+// a larger one, and no block at a smaller one.
+using AnyBlock = AnyAlignedBytes<256>;
+static_assert(sizeof(AnyBlock) == sizeof(Block) + sizeof(std::size_t) && AnyBlock::alignment() == 256);
+static_assert(std::is_nothrow_default_constructible_v<AnyBlock> && std::is_nothrow_move_constructible_v<AnyBlock>
+              && std::is_nothrow_move_assignable_v<AnyBlock> && !std::is_copy_constructible_v<AnyBlock>);
+static_assert(std::is_nothrow_constructible_v<AnyBlock, AlignedBytes<256>>
+              && std::is_nothrow_constructible_v<AnyBlock, AlignedBytes<core::kHugePageBytes.raw()>>
+              && !std::is_constructible_v<AnyBlock, AlignedBytes<64>>);
+static_assert(::foundation::transfer::Sendable<AnyBlock>);
+
+// The give of the owner names the bytes that the give of the taken block names, also
+// for a count that rounds up at the large alignment alone.  A give with the least
+// alignment and the count of the mint would name 3 MiB for a block of 4 MiB.
+using AnyBlockState = ::foundation::core::detail::owner::RoundedBytesState<256>;
+template <std::size_t Align, std::size_t Bytes>
+inline constexpr ::foundation::core::ByteCount given_bytes_of_any =
+    AnyBlockState::facts::bytes_of(::foundation::core::ElementCount{given_bytes<Align, Bytes>.raw()});
+static_assert(given_bytes_of_any<256, 1000> == given_bytes<256, 1000>);
+static_assert(given_bytes_of_any<2097152, 3145728> == given_bytes<2097152, 3145728>
+              && given_bytes<256, 3145728> != given_bytes<2097152, 3145728>);
+static_assert(::foundation::core::NamesItsFacts<AnyBlockState> && !::foundation::core::ReleasesItself<AnyBlockState>);
+
+// It gives its run to a frame door of the base, with the key of a frame, and it is no
+// owner of the free frame door.
+static_assert(gives_frame_run<FrameKey, AnyBlock&> && !::foundation::core::LendsFrameRun<AnyBlock>);
+
 }  // namespace detail::aligned_bytes_self_test
 
 }  // namespace foundation

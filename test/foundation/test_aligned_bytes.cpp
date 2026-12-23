@@ -290,6 +290,34 @@ void test_move() {
     CRUCIBLE_FATAL_INVARIANT(taken.size() == 32);
 }
 
+// An owner of a block of a run-time alignment holds no byte before it takes a
+// block.  A move leaves each byte at its address.  The end gives the block back
+// with the bytes of the alignment of its mint: the count of 3 MiB rounds up to 4 MiB
+// at 2 MiB only, and a build with a sanitizer compares the bytes with those of the
+// mint.
+void test_block_of_a_run_time_alignment() {
+    using Block = ::foundation::AnyAlignedBytes<256>;
+    constexpr std::size_t kLargeCount = std::size_t{3} << 20;
+    auto const address_of_first = [](Block const& block) noexcept {
+        return ::foundation::core::address_of(block.view().get(0).expect("the block holds a byte"));
+    };
+    ::foundation::effects::Alloc const alloc = ::foundation::effects::testing::test().alloc;
+    Block held{};
+    CRUCIBLE_FATAL_INVARIANT(held.view().size() == 0);
+
+    AlignedBytes small = mint_aligned_bytes_zeroed(alloc, bytes_of<1000, 256>());
+    *small.view().get(999).expect("the last byte") = 7;
+    held = Block{std::move(small)};
+    CRUCIBLE_FATAL_INVARIANT(held.view().size() == 1000 && *held.view().get(999).expect("the last byte") == 7);
+
+    held = Block{mint_aligned_bytes_zeroed(alloc, bytes_of<kLargeCount, kHugePageBytes.raw()>())};
+    auto const first = address_of_first(held);
+    CRUCIBLE_FATAL_INVARIANT(held.view().size() == kLargeCount && first.is_aligned<kHugePageBytes.raw()>());
+    Block taken{std::move(held)};
+    CRUCIBLE_FATAL_INVARIANT(held.view().size() == 0);
+    CRUCIBLE_FATAL_INVARIANT(taken.view().size() == kLargeCount && address_of_first(taken) == first);
+}
+
 // The doors of a Layout refuse an alignment that is not a power of two, and
 // a size whose round up to the alignment passes the largest object, with an
 // error.  So no such request reaches a mint, and the process goes on.
@@ -605,6 +633,7 @@ int main() {
     test_fill_reaches_each_byte();
     test_write_in_order();
     test_move();
+    test_block_of_a_run_time_alignment();
     test_layouts_refuse_bad_requests();
     test_windows_lend_disjoint_views();
     test_windows_of_an_option();

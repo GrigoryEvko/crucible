@@ -313,32 +313,34 @@ void test_source_bounds_its_position(::fixy::TestRunnerCtx const& test) {
         ::fixy::TextView{"the position is below the count of the source of a build"});
 }
 
-// An owner of one of two blocks takes each block as its part, and the build gets
-// the writable bytes of the block.
-class[[= keeps_storage_in_move{}]] EitherBlock final {
-    using Bytes = ::fixy::OneOf<::foundation::AlignedBytes<64>, ::foundation::AlignedBytes<256>>;
-    Option<Bytes> bytes_{};
+// An owner that holds rows, which are its part.
+class[[= keeps_storage_in_move{}]] HeldRows final {
+    HeapArray<int> rows_{};
 
 public:
-    EitherBlock() noexcept = default;
-    template <std::size_t Align>
-    explicit EitherBlock(::foundation::AlignedBytes<Align> bytes) noexcept : bytes_{some(Bytes{std::move(bytes)})} {}
-
-    [[nodiscard]] View<std::uint8_t const> view() const& noexcept {
-        return bytes_.match(
-            [](Bytes const& held) noexcept {
-                auto const bytes_of = [](auto const& block) noexcept { return block.view(); };
-                return held.match(bytes_of, bytes_of);
-            },
-            [] noexcept { return View<std::uint8_t const>{}; });
-    }
-    void view() const&& = delete("the bytes end with their block");
+    HeldRows() noexcept = default;
+    explicit HeldRows(HeapArray<int>&& rows) noexcept : rows_{std::move(rows)} {}
+    [[nodiscard]] View<int const> view() const& noexcept { return rows_.view(); }
+    void view() const&& = delete("the rows end with their owner");
 };
 
+// A pair makes its owner from a part.  The build reads the storage of the part, and
+// the dependent then reads the same storage in the owner.
+void test_part_of_an_owner() {
+    Paired<HeldRows, View<int const>> pair{};
+    pair.replace(mint_heap_array(allocation(), HeapCount<int>::constant<3>(), 4), kNoNumbers, kSameNumber,
+                 [](View<int const> rows, auto) noexcept -> View<int const> { return rows; });
+    CRUCIBLE_TEST_ASSERT(kTest, sum(pair.peek()) == 12 && sum(pair.storage()) == 12);
+}
+
+// The owner of a block of a run-time alignment takes a block at each of two alignments,
+// and the build gets the writable bytes of the block.
+using EitherBlock = ::foundation::AnyAlignedBytes<64>;
+
 template <std::size_t Align>
-void check_part_of(Paired<EitherBlock, View<std::uint8_t>>& pair) noexcept {
-    pair.replace(::foundation::mint_aligned_bytes_zeroed(
-                     allocation(), ::foundation::alloc::BlockBytes<Align>::template constant<128>()),
+void check_block_at(Paired<EitherBlock, View<std::uint8_t>>& pair) noexcept {
+    pair.replace(EitherBlock{::foundation::mint_aligned_bytes_zeroed(
+                     allocation(), ::foundation::alloc::BlockBytes<Align>::template constant<128>())},
                  kNoNumbers, kSameNumber,
                  [](View<std::uint8_t> bytes, auto) noexcept -> View<std::uint8_t> { return bytes; });
     *pair.peek().get(5).expect("the block holds 128 bytes") = 7;
@@ -346,10 +348,10 @@ void check_part_of(Paired<EitherBlock, View<std::uint8_t>>& pair) noexcept {
     CRUCIBLE_TEST_ASSERT(kTest, *pair.storage().get(5).expect("the block holds 128 bytes") == 7);
 }
 
-void test_parts_of_an_owner() {
+void test_blocks_of_two_alignments() {
     Paired<EitherBlock, View<std::uint8_t>> pair{};
-    check_part_of<64>(pair);
-    check_part_of<256>(pair);
+    check_block_at<64>(pair);
+    check_block_at<256>(pair);
 }
 
 }  // namespace
@@ -364,6 +366,7 @@ int main() {
     test_other_owner_back_ends_the_process(kTest);
     test_false_statement_ends_the_process(kTest);
     test_source_bounds_its_position(kTest);
-    test_parts_of_an_owner();
+    test_part_of_an_owner();
+    test_blocks_of_two_alignments();
     return 0;
 }
