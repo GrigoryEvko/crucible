@@ -218,7 +218,7 @@ int main() {
             });
         }(),
 
-        // MaxObserved — alias of AtomicMonotonic<T, std::less<T>>.  Same
+        // MaxObserved is AtomicMonotonic in the ascending order.  Same
         // implementation, but bench separately to confirm the alias does
         // not regress and to make any future divergence visible.
         [&] {

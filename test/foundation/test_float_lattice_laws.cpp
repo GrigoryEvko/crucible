@@ -8,7 +8,7 @@
 // dual of each.  The base names the special values of these two types.
 // Each law runs at each pair or each triple of the witnesses, and each
 // witness must be inside the order, from bottom up to top.  The check file
-// of the header holds the same laws for the order std::greater at compile
+// of the header holds the same laws for the order Descending at compile
 // time.  A Graded value whose grade is an infinity must also build.
 
 #include <foundation/Platform.h>

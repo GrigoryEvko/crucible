@@ -89,6 +89,7 @@
 #include <foundation/core/CaptureStore.h>
 #include <foundation/core/Choice.h>
 #include <foundation/core/DoorGates.h>
+#include <foundation/core/Order.h>
 #include <foundation/core/Quantity.h>
 #include <foundation/core/Region.h>
 #include <foundation/core/Side.h>
@@ -100,48 +101,11 @@
 
 namespace foundation::core {
 
-// The key of the total order of IEEE 754: a signed integer whose order is
-// the total order of the float.  A negative float has each bit below its
-// sign bit inverted, so a larger magnitude gives a smaller key.
-[[nodiscard]] constexpr std::int32_t encode_total_order_key(float value) noexcept {
-    auto const bits = __builtin_bit_cast(std::int32_t, value);
-    return bits ^ static_cast<std::int32_t>(static_cast<std::uint32_t>(bits >> 31) >> 1);
-}
-
-[[nodiscard]] constexpr std::int64_t encode_total_order_key(double value) noexcept {
-    auto const bits = __builtin_bit_cast(std::int64_t, value);
-    return bits ^ static_cast<std::int64_t>(static_cast<std::uint64_t>(bits >> 63) >> 1);
-}
-
-// An element that Ascending orders: an integer other than bool, an
-// enumeration, a float or a double.
-template <class T>
-concept AscendingElement = (std::is_integral_v<T> && !std::same_as<T, bool>) || std::is_enum_v<T>
-                        || std::same_as<T, float> || std::same_as<T, double>;
-
-// The order of a sort when the caller gives none.
-struct Ascending {
-    template <AscendingElement T>
-    [[nodiscard]] constexpr bool operator()(T const& left, T const& right) const noexcept {
-        if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
-            return encode_total_order_key(left) < encode_total_order_key(right);
-        } else {
-            return left < right;
-        }
-    }
-};
-
-// The statement of a class of a less function that it orders each float or
-// double by a total order, such as the total order of IEEE 754, so a NaN has
-// one place:
-//
-//   static constexpr total_order_statement states_total_order{};
-//
 // A less function of floats with < puts a NaN in no order, and data of
 // outside can hold a NaN.  So a sort or a search of float or double elements
-// takes only Ascending, an order by a key (KeyOrder, whose keys Ascending
-// orders), or a class that makes this statement.
-struct total_order_statement final {};
+// takes only an order by a key (KeyOrder, whose keys Ascending orders), or a
+// class that states a total order (total_order_statement of
+// foundation/core/Order.h), such as Ascending.
 
 // The order by a key (the definitions below), which TotalOrderOf names.
 enum class KeyDirection : std::uint8_t;
@@ -155,20 +119,14 @@ template <class Less>
 concept IsKeyOrder =
     requires { requires std::same_as<Less, KeyOrder<typename Less::projection_type, Less::direction>>; };
 
-// True for a class that states the total order of its less function.
-template <class Less>
-concept StatesTotalOrder = requires {
-    { Less::states_total_order } -> std::same_as<total_order_statement const&>;
-};
-
 }  // namespace detail
 
-// True when a less function of elements of T orders them totally by its type
-// (the statement above): T is no float and no double, or the order is
-// Ascending, a KeyOrder, or a class that states a total order.
+// True when a less function of elements of T orders them totally by its type:
+// T is no float and no double, or the order is a KeyOrder or a class that
+// states a total order.
 template <class Less, class T>
-concept TotalOrderOf = (!std::same_as<T, float> && !std::same_as<T, double>) || std::same_as<Less, Ascending>
-                    || detail::IsKeyOrder<Less> || detail::StatesTotalOrder<Less>;
+concept TotalOrderOf =
+    (!std::same_as<T, float> && !std::same_as<T, double>) || detail::IsKeyOrder<Less> || detail::StatesTotalOrder<Less>;
 
 // A less function of the elements: it takes two elements and gives a bool,
 // with no throw.  It passes the gates of a body (FrameGates of
@@ -1482,8 +1440,9 @@ template <class T, class Brand, std::size_t Extent, class ScratchBrand, std::siz
     View<T> const run{detail::run_of_(elements)};
     auto const room = side_as<side::SortScratch>(View<T>{detail::run_of_(scratch)});
     // The key of the radix sort has at most eight bytes.  A wider integer of a
-    // GNU dialect, such as __int128, takes the comparator form.
-    if constexpr (std::same_as<Less, Ascending> && sizeof(T) <= 8) {
+    // GNU dialect, such as __int128, takes the comparator form.  A class that
+    // Ascending orders by its <=> takes it too, because its bits are no key.
+    if constexpr (std::same_as<Less, Ascending> && AscendingElement<T> && sizeof(T) <= 8) {
         if (count >= stable_sort_radix_count) {
             if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
                 if !consteval {

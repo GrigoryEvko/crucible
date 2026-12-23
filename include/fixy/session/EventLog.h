@@ -862,15 +862,11 @@ decode_session_log(::foundation::core::Alloc allocation, ::foundation::core::Vie
 
 // ── The log ─────────────────────────────────────────────────────────
 
-// The key that orders a log of events: the step of each event, and the
-// order of the steps.  A store that keeps its own log of events orders
-// it with the same key, so both logs agree on what a step order is.
+// The key that orders a log of events: the step of each event, in the
+// ascending order of the steps.  A store that keeps its own log of events
+// orders it with the same key, so both logs agree on what a step order is.
 struct StepIdKeyFn {
     constexpr StepId operator()(const SessionEvent& event) const noexcept { return event.step_id(); }
-};
-
-struct StepIdLess {
-    constexpr bool operator()(StepId lhs, StepId rhs) const noexcept { return lhs < rhs; }
 };
 
 namespace detail::event_log {
@@ -940,7 +936,7 @@ class [[nodiscard]][[= ::foundation::core::owns_its_storage{}]] SessionEventLog
     // step of the last event.
     [[nodiscard]] bool keeps_order_(SessionEvent const& event) const noexcept {
         return events_.prefix().last().match(
-            [&event](auto last) noexcept { return !StepIdLess{}(StepIdKeyFn{}(event), StepIdKeyFn{}(*last)); },
+            [&event](auto last) noexcept { return StepIdKeyFn{}(event) >= StepIdKeyFn{}(*last); },
             [] noexcept { return true; });
     }
 
@@ -1208,8 +1204,8 @@ struct MergeHead {
                                         std::size_t right) noexcept {
     if (!left_head.has_event()) return false;
     if (!right_head.has_event()) return true;
-    if (StepIdLess{}(left_head.step, right_head.step)) return true;
-    if (StepIdLess{}(right_head.step, left_head.step)) return false;
+    if (left_head.step < right_head.step) return true;
+    if (right_head.step < left_head.step) return false;
     return left < right;
 }
 

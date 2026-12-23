@@ -31,7 +31,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -79,8 +78,7 @@ static_assert(sizeof(LinearInt) == sizeof(int));
 static_assert(sizeof(fa::Graded<fa::ModalityKind::Absolute, fl::qtt::LinearGrade, Payload>) == sizeof(Payload));
 
 // Regime 2: the grade is the value.
-using MonotonicU64 =
-    fa::Graded<fa::ModalityKind::Absolute, fl::MonotoneLattice<std::uint64_t, std::less<std::uint64_t>>, std::uint64_t>;
+using MonotonicU64 = fa::Graded<fa::ModalityKind::Absolute, fl::MonotoneLattice<std::uint64_t>, std::uint64_t>;
 static_assert(sizeof(MonotonicU64) == sizeof(std::uint64_t));
 
 // Regime 3: the grade is derived from the value through grade_of.

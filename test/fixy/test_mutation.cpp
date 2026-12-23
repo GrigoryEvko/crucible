@@ -15,7 +15,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <inplace_vector>
 #include <latch>
 #include <limits>
@@ -42,7 +41,7 @@ using ::foundation::core::SegmentList;
 
 // The reports of the refusals of the counters that two or more cases share.
 constexpr ::fixy::TextView kBumpAtTheEnd{
-    "foundation: contract violation: prior != ((AscendingOrder<T, Cmp>) ? ::foundation::core::max_of<T> : "
+    "foundation: contract violation: prior != (AscendingOrder<Cmp> ? ::foundation::core::max_of<T> : "
     "::foundation::core::min_of<T>)"};
 constexpr ::fixy::TextView kAdvanceBack{"foundation: contract violation: lattice_type::leq(impl_.peek(), new_value)"};
 constexpr ::fixy::TextView kAtomicAdvanceBack{"foundation: contract violation: replaced < new_value"};
@@ -106,8 +105,7 @@ static_assert(sizeof(WriteOnceNonNull<double*>) == sizeof(double*));
 // AtomicMonotonic owns a cache line.
 static_assert(alignof(AtomicMonotonic<std::uint64_t>) >= 64);
 static_assert(sizeof(AtomicMonotonic<std::uint64_t>) >= 64);
-static_assert(
-    std::is_same_v<MaxObserved<std::uint32_t>, AtomicMonotonic<std::uint32_t, void, std::less<std::uint32_t>>>);
+static_assert(std::is_same_v<MaxObserved<std::uint32_t>, AtomicMonotonic<std::uint32_t, void, ::fixy::Ascending>>);
 
 // Only the cell of one writer reads its own value with relaxed order, and the
 // read takes the proof of the writer.  A cell of many writers has no relaxed
@@ -154,7 +152,7 @@ static_assert(std::is_same_v<AppendOnly<int>::graded_type::value_type, SegmentLi
 // The substrate's bottom stays reachable through graded_type.  The bottom of a
 // log is the empty list.
 static_assert(Monotonic<std::uint64_t>::graded_type::at_bottom().grade() == 0u);
-static_assert(Monotonic<std::uint64_t, std::greater<std::uint64_t>>::graded_type::at_bottom().grade()
+static_assert(Monotonic<std::uint64_t, ::fixy::Descending>::graded_type::at_bottom().grade()
               == std::numeric_limits<std::uint64_t>::max());
 template <typename G>
 concept CanAtBottomNoArg = requires { G::at_bottom(); };
@@ -173,19 +171,29 @@ static_assert(!std::is_constructible_v<AtomicMonotonic<std::uint64_t>, std::uint
 
 // The gates on the doors.
 static_assert(::fixy::AppendOnlyElement<int>);
-static_assert(::fixy::MonotoneCarrier<std::uint32_t, std::less<std::uint32_t>>);
-static_assert(::fixy::MonotoneCarrier<double, std::greater<double>>);
+static_assert(::fixy::MonotoneCarrier<std::uint32_t, ::fixy::Ascending>);
+static_assert(::fixy::MonotoneCarrier<double, ::fixy::Descending>);
 static_assert(!::fixy::MonotoneCarrier<std::uint32_t, int>);
-static_assert(::fixy::BoundedMonotoneCarrier<std::uint32_t, 8U, std::less<std::uint32_t>>);
-static_assert(::fixy::BoundedMonotoneCarrier<std::uint8_t, 255, std::less<std::uint8_t>>);
-static_assert(::fixy::BoundedMonotoneCarrier<std::int32_t, 10U, std::less<std::int32_t>>,
+static_assert(::fixy::BoundedMonotoneCarrier<std::uint32_t, 8U, ::fixy::Ascending>);
+static_assert(::fixy::BoundedMonotoneCarrier<std::uint8_t, 255, ::fixy::Ascending>);
+static_assert(::fixy::BoundedMonotoneCarrier<std::int32_t, 10U, ::fixy::Ascending>,
               "an unsigned bound that a signed carrier holds is admitted");
-static_assert(!::fixy::BoundedMonotoneCarrier<std::uint8_t, 256, std::less<std::uint8_t>>,
+static_assert(!::fixy::BoundedMonotoneCarrier<std::uint8_t, 256, ::fixy::Ascending>,
               "a bound the carrier cannot hold would be truncated");
-static_assert(!::fixy::BoundedMonotoneCarrier<std::uint32_t, -1, std::less<std::uint32_t>>,
+static_assert(!::fixy::BoundedMonotoneCarrier<std::uint32_t, -1, ::fixy::Ascending>,
               "a negative bound would become the maximum of an unsigned carrier");
-static_assert(!::fixy::BoundedMonotoneCarrier<double, 5, std::less<double>>, "the bound is compared as an integer");
-static_assert(!::fixy::BoundedMonotoneCarrier<bool, true, std::less<bool>>);
+static_assert(!::fixy::BoundedMonotoneCarrier<double, 5, ::fixy::Ascending>, "the bound is compared as an integer");
+static_assert(!::fixy::BoundedMonotoneCarrier<bool, true, ::fixy::Ascending>);
+
+// A comparator that states no laws orders no counter.  NoStrictOrder has <=, so
+// each of two equal values would stand before the other, and its signature is
+// that of an order.
+struct NoStrictOrder {
+    [[nodiscard]] constexpr bool operator()(std::uint32_t left, std::uint32_t right) const noexcept {
+        return left <= right;
+    }
+};
+static_assert(!::fixy::MonotoneCarrier<std::uint32_t, NoStrictOrder>);
 static_assert(::fixy::SlotPointer<int*>);
 static_assert(!::fixy::SlotPointer<void*>, "a slot gives a Ref of its pointee, and no Ref of void exists");
 static_assert(!::fixy::SlotPointer<int>);
@@ -349,13 +357,13 @@ int check_monotonic() {
     epoch.reset_under_quiescence(3);
     if (epoch.get() != 3) return 27;
 
-    // Under std::greater the direction inverts.
-    auto floor = ::fixy::mint_monotonic<std::uint64_t, std::greater<std::uint64_t>>(100);
+    // Under Descending the direction inverts.
+    auto floor = ::fixy::mint_monotonic<std::uint64_t, ::fixy::Descending>(100);
     if (!floor.try_advance(50)) return 28;
     if (floor.try_advance(60)) return 29;
     if (floor.get() != 50) return 30;
 
-    // bump steps in the direction of the comparator, so under std::greater
+    // bump steps in the direction of the comparator, so under Descending
     // it takes one away.  check_bounded_monotonic bumps a cell at the floor
     // of its carrier, which aborts in the bump of this cell.
     floor.bump();
@@ -372,7 +380,7 @@ template <class Cell>
 
 // A bounded counter of at most 10 that moves down.
 [[nodiscard]] auto falling_counter_at(std::uint32_t start) noexcept {
-    return ::fixy::mint_bounded_monotonic<std::uint32_t, 10U, std::greater<std::uint32_t>>(start);
+    return ::fixy::mint_bounded_monotonic<std::uint32_t, 10U, ::fixy::Descending>(start);
 }
 
 int check_ordered_append_only() {
@@ -455,7 +463,7 @@ int check_bounded_monotonic() {
     // A fourth bump would fire the bound precondition.
     if (bumper.get() != 3U) return 53;
 
-    // Under std::greater, bump steps down, and the bound holds for each step.
+    // Under Descending, bump steps down, and the bound holds for each step.
     // A step past the floor of the carrier aborts.
     if (value_after_bump(falling_counter_at(10U)) != 9U) return 210;
     expect_dies(
@@ -607,11 +615,11 @@ int check_atomic_monotonic() {
         if (step.get() != 8ULL) return 99;
     }
 
-    // Under std::greater the whole direction inverts: advancing walks the
+    // Under Descending the whole direction inverts: advancing walks the
     // value down, and a larger value counts as backwards.
     {
-        AtomicMonotonic<std::uint64_t, void, std::greater<std::uint64_t>> floor =
-            ::fixy::mint_atomic_monotonic<std::uint64_t, void, std::greater<std::uint64_t>>(100ULL);
+        AtomicMonotonic<std::uint64_t, void, ::fixy::Descending> floor =
+            ::fixy::mint_atomic_monotonic<std::uint64_t, void, ::fixy::Descending>(100ULL);
         if (floor.get() != 100ULL) return 100;
         if (!floor.try_advance(50ULL)) return 101;
         if (floor.get() != 50ULL) return 102;
@@ -620,7 +628,7 @@ int check_atomic_monotonic() {
         if (!floor.try_advance(0ULL)) return 105;
         if (floor.get() != 0ULL) return 106;
 
-        // Under std::greater, bump walks the counter down instead.
+        // Under Descending, bump walks the counter down instead.
         floor.reset_under_quiescence(1000ULL);
         if (floor.bump() != 1000ULL) return 118;
         if (floor.get() != 999ULL) return 119;
@@ -810,8 +818,8 @@ int check_atomic_monotonic() {
 
     // Compare-exchange follows the same inverted direction under greater.
     {
-        AtomicMonotonic<std::uint64_t, void, std::greater<std::uint64_t>> ttl =
-            ::fixy::mint_atomic_monotonic<std::uint64_t, void, std::greater<std::uint64_t>>(1000ULL);
+        AtomicMonotonic<std::uint64_t, void, ::fixy::Descending> ttl =
+            ::fixy::mint_atomic_monotonic<std::uint64_t, void, ::fixy::Descending>(1000ULL);
 
         std::uint64_t observed = 1000ULL;
         bool ok = ttl.compare_exchange_advance_acq_rel(observed, 999ULL);
@@ -918,8 +926,7 @@ int check_contracts_abort() {
         ::fixy::TextView{"foundation: contract violation: std::cmp_less_equal(new_value, Max)"});
     expect_dies(
         test, [&bounded] noexcept { bounded.bump(); },
-        ::fixy::TextView{
-            "foundation: contract violation: (DescendingOrder<T, Cmp>) || std::cmp_less(inner_.get(), Max)"});
+        ::fixy::TextView{"foundation: contract violation: DescendingOrder<Cmp> || std::cmp_less(inner_.get(), Max)"});
     expect_dies(test, [&bounded] noexcept { bounded.advance(7U); }, kAdvanceBack);
     if (bounded.get() != 8U) return 166;
 
@@ -1051,8 +1058,8 @@ int check_contracts_abort() {
     if (near_top.get() != 250) return 187;
     if (near_top.bump_by(std::uint8_t{5}) != 250 || near_top.get() != 255) return 188;
     expect_dies(test, [&near_top] noexcept { (void)near_top.bump(); }, kBumpOverflow);
-    AtomicMonotonic<std::uint8_t, void, std::greater<std::uint8_t>> near_floor =
-        ::fixy::mint_atomic_monotonic<std::uint8_t, void, std::greater<std::uint8_t>>(std::uint8_t{3});
+    AtomicMonotonic<std::uint8_t, void, ::fixy::Descending> near_floor =
+        ::fixy::mint_atomic_monotonic<std::uint8_t, void, ::fixy::Descending>(std::uint8_t{3});
     expect_dies(
         test, [&near_floor] noexcept { (void)near_floor.bump_by(std::uint8_t{4}); },
         ::fixy::TextView{

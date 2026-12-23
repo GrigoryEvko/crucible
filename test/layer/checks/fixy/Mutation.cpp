@@ -130,10 +130,10 @@ static_assert(!::foundation::core::StoresNoBorrowOutside<AppendsAView>);
 
 }  // namespace detail::log_checks
 
-static_assert(sizeof(Monotonic<uint32_t, std::less<uint32_t>>) == sizeof(uint32_t),
+static_assert(sizeof(Monotonic<uint32_t>) == sizeof(uint32_t),
               "Monotonic<T, EmptyCmp> must be zero-cost: value and grade have the "
               "same type and collapse to one storage cell.");
-static_assert(sizeof(Monotonic<uint64_t, std::less<uint64_t>>) == sizeof(uint64_t),
+static_assert(sizeof(Monotonic<uint64_t>) == sizeof(uint64_t),
               "Monotonic<T, EmptyCmp> must be zero-cost: value and grade have the "
               "same type and collapse to one storage cell.");
 
@@ -156,18 +156,21 @@ static_assert(bounded_counter_after_reset() == 4U);
 // An order with no known direction gives a cell no bump.  test_mutation
 // bumps each cell under each of the two orders that have a direction.
 namespace detail::mutation_checks {
-struct ByLowBit {
+// Each even number stands before each odd one, and each half ascends.
+struct EvenFirst {
+    static constexpr ::foundation::core::total_order_statement states_total_order{};
     [[nodiscard]] constexpr bool operator()(uint32_t left, uint32_t right) const noexcept {
-        return (left & 1U) < (right & 1U);
+        bool const is_one_half = (left & 1U) == (right & 1U);
+        return is_one_half ? left < right : (left & 1U) < (right & 1U);
     }
 };
 template <typename Cell>
 concept Bumps = requires(Cell& cell) { cell.bump(); };
 static_assert(Bumps<Monotonic<uint32_t>>);
-static_assert(!Bumps<Monotonic<uint32_t, ByLowBit>>);
+static_assert(!Bumps<Monotonic<uint32_t, EvenFirst>>);
 static_assert(Bumps<BoundedMonotonic<uint32_t, 8U>>);
-static_assert(!Bumps<BoundedMonotonic<uint32_t, 8U, ByLowBit>>);
-static_assert(!Bumps<AtomicMonotonic<uint32_t, void, ByLowBit>>);
+static_assert(!Bumps<BoundedMonotonic<uint32_t, 8U, EvenFirst>>);
+static_assert(!Bumps<AtomicMonotonic<uint32_t, void, EvenFirst>>);
 }  // namespace detail::mutation_checks
 
 static_assert(sizeof(WriteOnceNonNull<int*>) == sizeof(int*));

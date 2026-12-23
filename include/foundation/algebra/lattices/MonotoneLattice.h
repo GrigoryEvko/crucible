@@ -1,27 +1,25 @@
 #pragma once
 
-// Chain lattice over an arbitrary comparison functor.  Cmp{}(a, b) must
-// mean "a is strictly less than b".  leq negates the strict inverse,
-// join takes the max under Cmp and meet takes the min.  A non-strict
-// comparison breaks antisymmetry and leaves leq true everywhere.
+// Chain lattice over an order of the base (foundation/core/Order.h).
+// Cmp{}(a, b) means "a stands strictly before b".  leq negates the strict
+// inverse, join takes the later value under Cmp and meet takes the earlier.
+// A comparison that is not strict breaks antisymmetry and leaves leq true
+// everywhere, so Cmp states that it is a strict total order (OrderOf).
 //
 // bottom and top exist only where monotone_bounds is specialized.  For
 // an arbitrary carrier and comparison there may be no smallest or
 // largest element, so an unconditional bound would force every
 // instantiation to invent one.  Unspecialized pairs stay Lattice-only.
 //
-// NaN breaks the laws for a floating-point carrier.  Every comparison
-// involving NaN is false, so join stops being commutative: join(NaN,
-// 1.0) is NaN while join(1.0, NaN) is 1.0.  Callers must keep NaN out.
-// Nothing here enforces that at compile time.
+// A NaN is no value of a floating-point carrier.  The bounds of a
+// floating-point type with infinities are the two infinities, and the total
+// order of IEEE 754 puts each NaN outside them, so a NaN would stand past top
+// or before bottom.  Callers must keep NaN out.  Nothing here enforces that at
+// compile time.
 //
-// The other special values are in the carrier.  The bounds of a
-// floating-point type with infinities are the two infinities, so each
-// value other than NaN is inside the order.  The two zeros are equal under
-// Cmp, but their bits differ, so the order puts -0 below +0 under
-// std::less, and the dual order puts +0 below -0 under std::greater.  Then
-// leq is antisymmetric bit for bit, and join and meet are commutative bit
-// for bit.
+// The other special values are in the carrier.  Ascending puts -0 before +0,
+// and Descending puts +0 before -0.  So leq is antisymmetric bit for bit, and
+// join and meet are commutative bit for bit.
 //
 // The lattice states no claim orientation.  A monotone count can be a
 // lower bound or an upper bound, and the two bounds run in opposite
@@ -32,11 +30,11 @@
 #include <foundation/Platform.h>
 #include <foundation/algebra/Graded.h>
 #include <foundation/algebra/Lattice.h>
+#include <foundation/core/Order.h>
 #include <foundation/core/Text.h>
 
 #include <concepts>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <type_traits>
 
@@ -84,14 +82,14 @@ template <typename T>
 
 template <typename T>
     requires std::is_arithmetic_v<T>
-struct monotone_bounds<T, std::less<T>> {
+struct monotone_bounds<T, ::foundation::core::Ascending> {
     [[nodiscard]] static constexpr T lattice_bottom() noexcept { return detail::least_value_of<T>(); }
     [[nodiscard]] static constexpr T lattice_top() noexcept { return detail::greatest_value_of<T>(); }
 };
 
 template <typename T>
     requires std::is_arithmetic_v<T>
-struct monotone_bounds<T, std::greater<T>> {
+struct monotone_bounds<T, ::foundation::core::Descending> {
     [[nodiscard]] static constexpr T lattice_bottom() noexcept { return detail::greatest_value_of<T>(); }
     [[nodiscard]] static constexpr T lattice_top() noexcept { return detail::least_value_of<T>(); }
 };
@@ -102,7 +100,8 @@ concept HasMonotoneBounds = requires {
     { monotone_bounds<T, Cmp>::lattice_top() } -> std::same_as<T>;
 };
 
-template <typename T, typename Cmp = std::less<T>>
+template <typename T, typename Cmp = ::foundation::core::Ascending>
+    requires ::foundation::core::OrderOf<Cmp, T>
 struct MonotoneLattice {
     using element_type = T;
     using compare_type = Cmp;
@@ -127,23 +126,8 @@ struct MonotoneLattice {
         }
     }
 
-    // True when a is strictly before b: Cmp, with the two zeros of a
-    // floating-point type in an order.  Two values other than NaN that Cmp
-    // ties are equal, and only the two zeros are equal with different bits.
-    // Cmp orders them as it orders -1 and +1, so the dual order reverses the
-    // zeros too.  For a carrier that is not floating point, the tie arm is
-    // gone and this is Cmp.
-    [[nodiscard]] static constexpr bool is_before(T const& a, T const& b) noexcept {
-        if (Cmp{}(a, b)) return true;
-        if constexpr (std::is_floating_point_v<T>) {
-            const bool is_a_negative = __builtin_signbit(a) != 0;
-            const bool is_b_negative = __builtin_signbit(b) != 0;
-            if (is_a_negative != is_b_negative && !Cmp{}(b, a)) {
-                return Cmp{}(is_a_negative ? T{-1} : T{1}, is_b_negative ? T{-1} : T{1});
-            }
-        }
-        return false;
-    }
+    // True when a stands strictly before b.
+    [[nodiscard]] static constexpr bool is_before(T const& a, T const& b) noexcept { return Cmp{}(a, b); }
 
     [[nodiscard]] static constexpr bool leq(T const& a, T const& b) noexcept {
         CRUCIBLE_FATAL_INVARIANT(is_nan_safe(a) && is_nan_safe(b));
@@ -177,13 +161,13 @@ namespace detail {
 // The orders and the carrier of the MonotoneLattice checks.  The check
 // file of this header and test/foundation/test_lattices_core.cpp name
 // them, so they live here and not in the check file.
-using MonU64Less = MonotoneLattice<std::uint64_t, std::less<std::uint64_t>>;
-using MonF64Less = MonotoneLattice<double, std::less<double>>;
-using MonU64Greater = MonotoneLattice<std::uint64_t, std::greater<std::uint64_t>>;
-using MonF64Greater = MonotoneLattice<double, std::greater<double>>;
+using MonU64Less = MonotoneLattice<std::uint64_t, ::foundation::core::Ascending>;
+using MonF64Less = MonotoneLattice<double, ::foundation::core::Ascending>;
+using MonU64Greater = MonotoneLattice<std::uint64_t, ::foundation::core::Descending>;
+using MonF64Greater = MonotoneLattice<double, ::foundation::core::Descending>;
 
 template <typename T>
-using MonotonicGraded = Graded<ModalityKind::Absolute, MonotoneLattice<T, std::less<T>>, T>;
+using MonotonicGraded = Graded<ModalityKind::Absolute, MonotoneLattice<T, ::foundation::core::Ascending>, T>;
 
 }  // namespace detail
 

@@ -308,7 +308,6 @@ allow F0_primitives <cstdlib> until Report | std::abort in most uses.  The Ref f
 allow F0_primitives <cstring> until Region | std::memcpy and the other copies of bytes
 allow F0_primitives <numeric> until Scalar | the saturating operations and std::gcd
 allow F1_lattices <expected> until Choice | std::expected, a value or an error
-allow F1_lattices <functional> until Ref | std::invoke and the function types in most uses, and the comparators std::less, std::greater and std::identity
 allow F1_lattices <limits> until Scalar | std::numeric_limits
 allow F1_diag <source_location> until Report | std::source_location, the place of a call
 allow F1_permissions <optional> until Choice | std::optional, a value or no value

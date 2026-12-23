@@ -281,7 +281,7 @@ fixy_neg_compile_test(neg_qtt_grade_that_only_compares_equal
 # set of null compiles, and the set of a temporary WriteOnce is deleted.
 fixy_neg_compile_test(neg_mutation_monotonic_step_backward
   "non-constant condition for static assertion"
-  "in .constexpr. expansion of .counter\\.fixy::Monotonic<unsigned int(, std::less<unsigned int> )?>::advance\\(5\\)."
+  "in .constexpr. expansion of .counter\\.fixy::Monotonic<unsigned int(, foundation::core::Ascending)?>::advance\\(5\\)."
   "fixy/Mutation\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_PRE.")
 fixy_neg_compile_test(neg_mutation_write_once_twice
   "non-constant condition for static assertion"
@@ -352,7 +352,7 @@ fixy_neg_compile_test(neg_mutation_append_only_append_without_allocation
   "no matching function for call to .fixy::AppendOnly<int>::append\\(foundation::effects::cap::IO, int\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 fixy_neg_compile_test(neg_mutation_ordered_append_only_append_without_allocation
-  "no matching function for call to .fixy::OrderedAppendOnly<int, std::identity, std::less<void> >::append\\(foundation::effects::cap::IO, int\\)."
+  "no matching function for call to .fixy::OrderedAppendOnly<int(, foundation::core::ByElement, foundation::core::Ascending)?>::append\\(foundation::effects::cap::IO, int\\)."
   "required for the satisfaction of .AllocationCapability<Marker>. \\[with Marker = foundation::core::IO\\]")
 fixy_neg_compile_test(neg_mutation_append_only_write_through_subscript
   "binding reference of type .int&. to .const int. discards qualifiers"
@@ -375,17 +375,23 @@ fixy_neg_compile_test(neg_mutation_append_only_returned_element_of_local
 # arguments with a semicolon, which CMake reads as a list separator, so
 # the regexes match it with a dot.
 fixy_neg_compile_test(neg_mutation_bounded_monotonic_bound_truncates
-  "required for the satisfaction of .BoundedMonotoneCarrier<T, Max, Cmp>. \\[with T = unsigned char. Max = 256. Cmp = std::less<unsigned char>\\]"
+  "required for the satisfaction of .BoundedMonotoneCarrier<T, Max, Cmp>. \\[with T = unsigned char. Max = 256. Cmp = foundation::core::Ascending\\]"
   "the expression .\\(in_range<T>\\)\\(Max\\) \\[with T = unsigned char. Max = 256\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_mutation_bounded_monotonic_negative_bound
-  "required for the satisfaction of .BoundedMonotoneCarrier<T, Max, Cmp>. \\[with T = unsigned int. Max = -1. Cmp = std::less<unsigned int>\\]"
+  "required for the satisfaction of .BoundedMonotoneCarrier<T, Max, Cmp>. \\[with T = unsigned int. Max = -1. Cmp = foundation::core::Ascending\\]"
   "the expression .\\(in_range<T>\\)\\(Max\\) \\[with T = unsigned int. Max = -1\\]. evaluated to .false.")
+
+# A counter takes an order that states its laws, and an order of the standard
+# library states none.
+fixy_neg_compile_test(neg_mutation_monotonic_of_a_std_order
+  "no matching function for call to .mint_monotonic<double, std::less<double> >\\(double\\)."
+  "required for the satisfaction of .StatesTotalOrder<Order>. \\[with Order = std::less<double>\\]")
 
 # At max(), the precondition of bump() refuses the step.  Under constant
 # evaluation, the refusal stops the evaluation.
 fixy_neg_compile_test(neg_mutation_bounded_monotonic_bump_past_max
   "non-constant condition for static assertion"
-  "in .constexpr. expansion of .counter\\.fixy::BoundedMonotonic<unsigned int, 2, std::less<unsigned int> >::bump\\(\\)."
+  "in .constexpr. expansion of .counter\\.fixy::BoundedMonotonic<unsigned int, 2(, foundation::core::Ascending)?>::bump\\(\\)."
   ".__builtin_trap\\(\\). is not a constant expression")
 
 # A WideMonotonic starts only from a WideStart, steps only by a step that its
@@ -511,7 +517,7 @@ fixy_neg_compile_test(neg_mutation_write_once_non_null_void_pointee
   "the expression .is_object_v<typename std::remove_pointer<_Tp>::type> \\[with Ptr = void\\*\\]. evaluated to .false.")
 fixy_neg_compile_test(neg_mutation_monotonic_comparator_not_ordering
   "required for the satisfaction of .MonotoneCarrier<T, Cmp>. \\[with T = unsigned int. Cmp = int\\]"
-  ".int. is not invocable by .const unsigned int&, const unsigned int&.")
+  "required for the satisfaction of .OrderOf<Cmp, T>. \\[with Cmp = int. T = unsigned int\\]")
 fixy_neg_compile_test(neg_mutation_write_once_not_movable
   "fixy::mint_write_once\\(\\) \\[with T = .[a-z]+.::Pinned\\]"
   "required for the satisfaction of .move_constructible<T>. \\[with T = .[a-z]+.::Pinned\\]")

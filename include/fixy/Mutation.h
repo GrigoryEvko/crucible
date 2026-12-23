@@ -23,6 +23,7 @@
 #include <foundation/core/DoorGates.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/Oracle.h>
+#include <foundation/core/Order.h>
 #include <foundation/core/Ref.h>
 #include <foundation/core/SegmentList.h>
 #include <foundation/reflect/Instance.h>
@@ -30,7 +31,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -77,7 +77,7 @@ namespace fixy {
 //
 // Monotonic names AtomicMonotonic as a friend, for the checked publish that
 // steps the copy of the counter (advance_sole_writer_from with a copy).
-template <typename T, typename Writer = void, typename Cmp = std::less<T>>
+template <typename T, typename Writer = void, typename Cmp = ::foundation::core::Ascending>
     requires std::is_trivially_copyable_v<T>
 class AtomicMonotonic;
 
@@ -162,20 +162,19 @@ concept OrderedLogElement = AppendOnlyElement<T> && ::foundation::core::MovedSeg
 #define CRUCIBLE_LOG_TEMPORARY_REFUSAL \
     "an element of a temporary log dangles at the end of the full expression: read a log that has a name"
 
-// Cmp{}(a, b) must mean "a is strictly less than b" on the carrier, and
-// the carrier moves into and out of the lattice.
+// Cmp is an order of the carrier that states its laws (OrderOf of
+// foundation/core/Order.h), and the carrier moves into and out of the lattice.
 template <typename T, typename Cmp>
-concept MonotoneCarrier =
-    std::move_constructible<T> && std::default_initializable<Cmp> && std::strict_weak_order<Cmp, T const&, T const&>;
+concept MonotoneCarrier = std::move_constructible<T> && ::foundation::core::OrderOf<Cmp, T>;
 
-// The two orders whose direction a step of one can read.  std::less moves
-// a cell up, and std::greater moves it down.  The bump of each monotone
-// cell steps in that direction, and a cell over another order has no bump.
-template <typename T, typename Cmp>
-concept AscendingOrder = std::same_as<Cmp, std::less<T>> || std::same_as<Cmp, std::less<>>;
+// The two orders whose direction a step of one can read.  Ascending moves a
+// cell up, and Descending moves it down.  The bump of each monotone cell steps
+// in that direction, and a cell over another order has no bump.
+template <typename Cmp>
+concept AscendingOrder = std::same_as<Cmp, ::foundation::core::Ascending>;
 
-template <typename T, typename Cmp>
-concept DescendingOrder = std::same_as<Cmp, std::greater<T>> || std::same_as<Cmp, std::greater<>>;
+template <typename Cmp>
+concept DescendingOrder = std::same_as<Cmp, ::foundation::core::Descending>;
 
 // The integer types that std::cmp_less and std::in_range accept: every
 // integral type except bool and the character types.
@@ -362,11 +361,11 @@ template <typename T>
 // Reading the members keeps the code honest if the constraint is ever
 // relaxed, because a stateful functor is then read and not ignored.
 
-template <typename T, typename KeyFn = std::identity, typename Cmp = std::less<>>
+template <typename T, typename KeyFn = ::foundation::core::ByElement, typename Cmp = ::foundation::core::Ascending>
 class OrderedAppendOnly;
 
 // The one door of an OrderedAppendOnly: an empty log.  It allocates nothing.
-template <typename T, typename KeyFn = std::identity, typename Cmp = std::less<>>
+template <typename T, typename KeyFn = ::foundation::core::ByElement, typename Cmp = ::foundation::core::Ascending>
     requires OrderedLogElement<T>
 [[nodiscard]] constexpr OrderedAppendOnly<T, KeyFn, Cmp> mint_ordered_append_only() noexcept;
 
@@ -376,10 +375,11 @@ class [[nodiscard]] OrderedAppendOnly {
                   "OrderedAppendOnly: KeyFn must be empty and default-constructible. A projection that reads state "
                   "makes an element's key depend on when it was appended, so the stored order stops being a property "
                   "of the contents.");
-    static_assert(std::is_empty_v<Cmp> && std::is_default_constructible_v<Cmp>,
-                  "OrderedAppendOnly: Cmp must be empty and default-constructible. append compares only against the "
-                  "back element, so a comparator that changes its answer between calls admits a sequence that is "
-                  "ordered under no single comparator.");
+    static_assert(
+        ::foundation::core::OrderOf<Cmp, std::remove_cvref_t<::foundation::linear::lent_result_t<KeyFn, const T&>>>,
+        "OrderedAppendOnly: Cmp is no order of the keys that states its laws (OrderOf of "
+        "foundation/core/Order.h). append compares only against the back element, so a comparator that "
+        "holds state or is no strict total order admits a sequence that is ordered under no comparator.");
 
     AppendOnly<T> inner_ = mint_append_only<T>();
     [[no_unique_address]] KeyFn key_{};
@@ -475,14 +475,14 @@ template <std::uint64_t MaxStep>
     requires WideStepBound<MaxStep>
 class WideMonotonic;
 
-// Cmp fixes the direction of travel. With the default std::less,
+// Cmp fixes the direction of travel. With the default Ascending,
 // advance accepts a value that is not less than the current one.
-// std::greater gives decreasing-only semantics.
+// Descending gives decreasing-only semantics.
 
-template <typename T, typename Cmp = std::less<T>>
+template <typename T, typename Cmp = ::foundation::core::Ascending>
 class Monotonic;
 
-template <typename T, typename Cmp = std::less<T>>
+template <typename T, typename Cmp = ::foundation::core::Ascending>
     requires MonotoneCarrier<T, Cmp>
 [[nodiscard]] constexpr Monotonic<T, Cmp> mint_monotonic(T initial) noexcept(std::is_nothrow_move_constructible_v<T>);
 
@@ -561,19 +561,18 @@ public:
         return true;
     }
 
-    // A step of one in the direction of Cmp: std::less adds one, and
-    // std::greater takes one away.  A step past the end of T would wrap the
+    // A step of one in the direction of Cmp: Ascending adds one, and
+    // Descending takes one away.  A step past the end of T would wrap the
     // value to the other end, so the precondition refuses a value at the end
     // of T.  The step goes from the value that the precondition read, so the
     // order check of the step compares two registers, and the optimizer
     // folds it into the precondition.
     CRUCIBLE_INLINE constexpr void bump() noexcept
-        requires ::foundation::core::Integer<T> && (AscendingOrder<T, Cmp> || DescendingOrder<T, Cmp>)
+        requires ::foundation::core::Integer<T> && (AscendingOrder<Cmp> || DescendingOrder<Cmp>)
     {
         T const prior = impl_.peek();
-        CRUCIBLE_PRE(prior
-                     != ((AscendingOrder<T, Cmp>) ? ::foundation::core::max_of<T> : ::foundation::core::min_of<T>));
-        T const stepped = AscendingOrder<T, Cmp> ? static_cast<T>(prior + T{1}) : static_cast<T>(prior - T{1});
+        CRUCIBLE_PRE(prior != (AscendingOrder<Cmp> ? ::foundation::core::max_of<T> : ::foundation::core::min_of<T>));
+        T const stepped = AscendingOrder<Cmp> ? static_cast<T>(prior + T{1}) : static_cast<T>(prior - T{1});
         advance_from_checked_(prior, stepped);
     }
 
@@ -597,10 +596,10 @@ template <typename T, typename Cmp>
 // Nesting a Monotonic and re-applying the bound at each mutation site
 // is the form that holds.
 
-template <typename T, auto Max, typename Cmp = std::less<T>>
+template <typename T, auto Max, typename Cmp = ::foundation::core::Ascending>
 class BoundedMonotonic;
 
-template <typename T, auto Max, typename Cmp = std::less<T>>
+template <typename T, auto Max, typename Cmp = ::foundation::core::Ascending>
     requires BoundedMonotoneCarrier<T, Max, Cmp>
 [[nodiscard]] constexpr BoundedMonotonic<T, Max, Cmp>
 mint_bounded_monotonic(T initial) noexcept(std::is_nothrow_move_constructible_v<T>);
@@ -663,9 +662,9 @@ public:
     // always inlines, so a caller that tests the bound first folds the check
     // of the precondition.
     CRUCIBLE_INLINE constexpr void bump() noexcept
-        requires(AscendingOrder<T, Cmp> || DescendingOrder<T, Cmp>)
+        requires(AscendingOrder<Cmp> || DescendingOrder<Cmp>)
     {
-        CRUCIBLE_PRE((DescendingOrder<T, Cmp>) || std::cmp_less(inner_.get(), Max));
+        CRUCIBLE_PRE(DescendingOrder<Cmp> || std::cmp_less(inner_.get(), Max));
         inner_.bump();
     }
 
@@ -1065,7 +1064,7 @@ concept SharedCounter = std::is_void_v<Writer>;
 template <typename Writer>
 concept TicketCounter = std::same_as<Writer, ::foundation::core::Counter>;
 
-template <typename T, typename Writer = void, typename Cmp = std::less<T>>
+template <typename T, typename Writer = void, typename Cmp = ::foundation::core::Ascending>
     requires std::is_trivially_copyable_v<T>
 [[nodiscard]] constexpr AtomicMonotonic<T, Writer, Cmp> mint_atomic_monotonic(T initial) noexcept;
 
@@ -1081,6 +1080,9 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
                   "AtomicMonotonic<T, Writer, Cmp>: the counter holds T in a cell of the Atomic family "
                   "(foundation/core/Atomic.h), so T has one bit pattern for each value, and its atomic steps take "
                   "no lock");
+    static_assert(::foundation::core::OrderOf<Cmp, T>,
+                  "AtomicMonotonic<T, Writer, Cmp>: Cmp is no order of T that states its laws (OrderOf of "
+                  "foundation/core/Order.h), so a step of the counter has no direction");
 
     // The proof type of the publishes of the one writer: the writer itself.  A
     // counter of many writers names a class that no code can make, so its
@@ -1101,8 +1103,8 @@ class [[nodiscard]][[= ::foundation::transfer::payload_cell{}]] alignas(64) Atom
     // so it is at most 16 bytes, and the pad is never empty.
     ::foundation::core::FixedArray<std::uint8_t, 64 - sizeof(cell_type)> const pad_{};
 
-    static constexpr bool kIsLess = AscendingOrder<T, Cmp>;
-    static constexpr bool kIsGreater = DescendingOrder<T, Cmp>;
+    static constexpr bool kIsLess = AscendingOrder<Cmp>;
+    static constexpr bool kIsGreater = DescendingOrder<Cmp>;
     static constexpr bool kFastPathEligible = std::integral<T> && (kIsLess || kIsGreater);
 
     constexpr explicit AtomicMonotonic(T initial) noexcept : value_{initial} {}
@@ -1381,7 +1383,7 @@ public:
              "writer");
 
     // delta is a magnitude, not a signed step. Cmp fixes the direction:
-    // std::less adds and std::greater subtracts. A negative delta would
+    // Ascending adds and Descending subtracts. A negative delta would
     // step the counter against Cmp and break monotonicity, which is
     // what the first precondition rules out. The check is vacuous for
     // unsigned T.  A step past the end of T would wrap the counter to
@@ -1494,6 +1496,6 @@ template <typename T, typename Writer, typename Cmp>
 }
 
 template <typename T>
-using MaxObserved = AtomicMonotonic<T, void, std::less<T>>;
+using MaxObserved = AtomicMonotonic<T, void, ::foundation::core::Ascending>;
 
 }  // namespace fixy

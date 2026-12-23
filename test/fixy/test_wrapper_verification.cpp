@@ -141,7 +141,7 @@ static_assert(keeps_the_layout_and_zeroizes_at_the_end<Secret, int>
 // instead of a value and a grade.
 CRUCIBLE_GRADED_LAYOUT_INVARIANT(Monotonic, int);
 CRUCIBLE_GRADED_LAYOUT_INVARIANT(Monotonic, double);
-CRUCIBLE_GRADED_LAYOUT_INVARIANT(Monotonic, int*);
+CRUCIBLE_GRADED_LAYOUT_INVARIANT(Monotonic, std::uint64_t);
 CRUCIBLE_GRADED_LAYOUT_INVARIANT(Monotonic, TwoWords);
 
 CRUCIBLE_GRADED_LAYOUT_INVARIANT(det_safe::Pure, int);

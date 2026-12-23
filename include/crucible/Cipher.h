@@ -709,8 +709,8 @@ private:
     ::fixy::fs::ProcRoot proc_root_;
     ContentHash head_{};
 
-    ::fixy::OrderedAppendOnly<LogEntry, ::fixy::session::StepIdKeyFn, ::fixy::session::StepIdLess> log_ =
-        ::fixy::mint_ordered_append_only<LogEntry, ::fixy::session::StepIdKeyFn, ::fixy::session::StepIdLess>();
+    ::fixy::OrderedAppendOnly<LogEntry, ::fixy::session::StepIdKeyFn> log_ =
+        ::fixy::mint_ordered_append_only<LogEntry, ::fixy::session::StepIdKeyFn>();
     // The place of the last commit that the store wrote or read: zero
     // before the first commit, and at most MAX_COMMIT_ORDER.  Each commit
     // takes the next place, and the open continues from the place of the

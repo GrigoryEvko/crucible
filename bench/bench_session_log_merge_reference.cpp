@@ -38,7 +38,7 @@ bench::Report std_merge_of_two_logs(::fixy::View<s::SessionEvent const> left,
         merged.push_back(event);
     return bench::run(::fixy::TextView{"merge 2 logs of 10^4 events: std::ranges::merge"},
                       [&left_events, &right_events, &merged] {
-                          std::ranges::merge(left_events, right_events, merged.begin(), s::StepIdLess{},
+                          std::ranges::merge(left_events, right_events, merged.begin(), ::fixy::Ascending{},
                                              s::StepIdKeyFn{}, s::StepIdKeyFn{});
                           bench::do_not_optimize(merged.front().step_id());
                       });

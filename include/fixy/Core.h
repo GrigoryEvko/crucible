@@ -56,6 +56,7 @@
 #include <foundation/core/MarkedLink.h>
 #include <foundation/core/Number.h>
 #include <foundation/core/OneOf.h>
+#include <foundation/core/Order.h>
 #include <foundation/core/Owner.h>
 #include <foundation/core/PackedWord.h>
 #include <foundation/core/PowerOfTwo.h>
@@ -170,6 +171,16 @@ using ::foundation::core::order;
 using ::foundation::core::Orderable;
 using ::foundation::core::pad_part;
 using ::foundation::core::PartialEquatable;
+
+// The orders as types, for a counter, a lattice, an ordered log and a sort
+// (foundation/core/Order.h).
+using ::foundation::core::Ascending;
+using ::foundation::core::AscendingElement;
+using ::foundation::core::ByElement;
+using ::foundation::core::Descending;
+using ::foundation::core::OrderOf;
+using ::foundation::core::StronglyOrderedClass;
+using ::foundation::core::total_order_statement;
 
 // The core of an owner of storage, and the marker that its state carries.
 // An owner of each layer derives from the core (foundation/core/Owner.h).

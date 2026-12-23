@@ -99,7 +99,7 @@ void prefixes_of(::fixy::HeapArray<s::SessionEventLog> const&&) =
             std::size_t const at = *next.get(index).expect("a head of the scan");
             if (at == log.size()) continue;
             s::StepId const step = log.get(at).expect("a head with an event")->step_id();
-            if (chosen == logs.size() || s::StepIdLess{}(step, least)) {
+            if (chosen == logs.size() || ::fixy::Ascending{}(step, least)) {
                 chosen = index;
                 least = step;
             }

@@ -10,7 +10,10 @@ namespace foundation::algebra::lattices {
 
 namespace detail::monotone_lattice_self_test {
 
-using MonI32Less = MonotoneLattice<std::int32_t, std::less<std::int32_t>>;
+using ::foundation::core::Ascending;
+using ::foundation::core::Descending;
+
+using MonI32Less = MonotoneLattice<std::int32_t, Ascending>;
 
 static_assert(Lattice<MonU64Less>);
 static_assert(BoundedBelowLattice<MonU64Less>);
@@ -26,10 +29,20 @@ static_assert(BoundedLattice<MonF64Less>);
 static_assert(Lattice<MonU64Greater>);
 static_assert(BoundedLattice<MonU64Greater>);
 
+// An order of a caller, which has no bounds.
 struct CustomLess {
+    static constexpr ::foundation::core::total_order_statement states_total_order{};
     [[nodiscard]] constexpr bool operator()(int a, int b) const noexcept { return a < b; }
 };
 using MonI32Custom = MonotoneLattice<int, CustomLess>;
+
+// A comparison with no statement of its laws makes no lattice.
+struct NoStatement {
+    [[nodiscard]] constexpr bool operator()(int a, int b) const noexcept { return a <= b; }
+};
+template <typename Cmp>
+concept MakesLattice = requires { typename MonotoneLattice<int, Cmp>; };
+static_assert(MakesLattice<CustomLess> && !MakesLattice<NoStatement>);
 
 static_assert(Lattice<MonI32Custom>);
 static_assert(!BoundedBelowLattice<MonI32Custom>);
@@ -107,8 +120,8 @@ static_assert(!MonF64Less::is_nan_safe(::foundation::core::signaling_nan_of<doub
 
 // The bounds of a floating-point order are the two infinities, so each
 // value other than NaN is inside the order.  -0 is below +0 under
-// std::less, and above it under std::greater, so join and meet give the
-// same bits for the two orders of their operands.
+// Ascending, and above it under Descending, so join and meet give the same
+// bits for the two orders of their operands.
 [[nodiscard]] consteval std::uint64_t bits_of(double value) noexcept {
     return ::foundation::core::bit_cast<std::uint64_t>(value);
 }
@@ -179,8 +192,8 @@ static_assert(MonU64Less::name() == "MonotoneLattice");
 static_assert(MonI32Custom::name() == "MonotoneLattice");
 
 static_assert(std::is_same_v<MonU64Less::element_type, std::uint64_t>);
-static_assert(std::is_same_v<MonU64Less::compare_type, std::less<std::uint64_t>>);
-static_assert(std::is_same_v<MonU64Greater::compare_type, std::greater<std::uint64_t>>);
+static_assert(std::is_same_v<MonU64Less::compare_type, Ascending>);
+static_assert(std::is_same_v<MonU64Greater::compare_type, Descending>);
 
 // The element type is the carrier itself, so the grade is not empty and
 // cannot collapse by empty-base optimization.  Where the value type is

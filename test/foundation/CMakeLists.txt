@@ -328,7 +328,13 @@ foundation_neg_compile_test(neg_graded_element_grade_outside_the_order
 # that names another grade.
 foundation_neg_compile_test(neg_graded_witness_names_another_grade
   "foundation/algebra/Graded\\.h:[0-9]+:[0-9]+: note: in expansion of macro .CRUCIBLE_PRE."
-  "MonotoneLattice<int(, std::less<int> )?>, int>::Graded<\\{anonymous\\}::fixture_authority>\\(\\{anonymous\\}::fixture_authority::key\\(\\), 5, 10\\)")
+  "MonotoneLattice<int(, foundation::core::Ascending)?>, int>::Graded<\\{anonymous\\}::fixture_authority>\\(\\{anonymous\\}::fixture_authority::key\\(\\), 5, 10\\)")
+
+# An order states that it is strict and total.  A comparison with <= has the
+# signature of an order and no statement, so it makes no lattice.
+foundation_neg_compile_test(neg_core_order_lattice_of_an_order_with_no_statement
+  "error: template constraint failure for .template<class T, class Cmp>  requires  OrderOf<Cmp, T> struct foundation::algebra::lattices::MonotoneLattice."
+  "required for the satisfaction of .StatesTotalOrder<Order>. \\[with Order = .*NotStrict\\]")
 
 # A stored grade is a claim about the value, and each door that makes one
 # asks for a grade_key<Authority>.  Braces with no key meet no

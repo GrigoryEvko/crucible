@@ -1201,7 +1201,7 @@ inline constexpr StatedZero kZeros[] = {
     {^^::foundation::core::niche_builders,
      "the list of the builders of a niche: a static member of a payload, empty, and never a value in a signature"},
     {^^::foundation::core::total_order_statement,
-     "the mark of a less function that orders floats totally: a static member of its class, and it holds nothing"},
+     "the mark of an order that is strict and total: a static member of its class, and it holds nothing"},
     {^^::foundation::core::NicheStatementPlace,
      "the place of a niche statement: it lives for one construction of the mark, and holds one bool"},
     {^^::foundation::core::OptionCursor,
@@ -1454,7 +1454,12 @@ inline constexpr StatedZero kZeros[] = {
      "the cut of a loop gives, and never a value in a kernel signature"},
     {^^::foundation::core::Comparator, "one compare-exchange of a sorting network: two positions, and it makes no "
                                        "claim about the elements"},
-    {^^::foundation::core::Ascending, "the order of a sort when the caller gives none: it holds nothing"},
+    {^^::foundation::core::Ascending,
+     "the order in which a smaller value stands first: a template argument of a counter, and it holds nothing"},
+    {^^::foundation::core::Descending,
+     "the order in which a larger value stands first: a template argument of a counter, and it holds nothing"},
+    {^^::foundation::core::ByElement,
+     "the key of an element that is the element: a template argument of an ordered log, and it holds nothing"},
     {^^::foundation::core::KeyOrder,
      "the order of a sort by the key of each element: it holds the projection to the key, the argument of a sort, "
      "and it is never a value in a kernel signature"},
@@ -2322,8 +2327,6 @@ inline constexpr StatedZero kZeros[] = {
     {^^::fixy::session::ImageRef, kPayload},
     {^^::fixy::session::StepIdKeyFn,
      "the stateless key that orders an event log: it reads the step of an event and holds nothing"},
-    {^^::fixy::session::StepIdLess,
-     "the stateless order of two steps of an event log: it compares two steps and holds nothing"},
 
     {^^::fixy::session::RecordingDoor, kDoor},
     {^^::fixy::session::ReplayDoor, kDoor},

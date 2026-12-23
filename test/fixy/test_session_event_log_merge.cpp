@@ -60,7 +60,7 @@ constexpr std::uint64_t kSeed = 0x5EED108700000001ULL;
             std::size_t const at = *next.get(index).expect("a head of the scan");
             if (at == log.size()) continue;
             s::StepId const step = log.get(at).expect("a head with an event")->step_id();
-            if (chosen == logs.size() || s::StepIdLess{}(step, least)) {
+            if (chosen == logs.size() || step < least) {
                 chosen = index;
                 least = step;
             }
@@ -134,7 +134,7 @@ void check_variadic_form() {
         if (place > 0) {
             s::SessionEvent const& before = *merged.get(place - 1).expect("the event before");
             bool const is_tie = event.step_id() == before.step_id();
-            CRUCIBLE_TEST_ASSERT(kTest, !s::StepIdLess{}(event.step_id(), before.step_id()));
+            CRUCIBLE_TEST_ASSERT(kTest, event.step_id() >= before.step_id());
             CRUCIBLE_TEST_ASSERT(kTest, !is_tie || before.session().raw() <= event.session().raw());
         }
     }

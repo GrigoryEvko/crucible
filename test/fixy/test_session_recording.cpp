@@ -124,14 +124,15 @@ static_assert(s::SessionEvent::send(kSelf, kPeer, s::default_schema_hash<int>, s
 static_assert(s::SessionEvent::recv(kSelf, kPeer, s::default_schema_hash<int>, s::PayloadHash{8}).payload_hash()
               == s::PayloadHash{8});
 
-// The public step key reads the step of an event and orders two steps.
+// The public step key reads the step of an event, and Ascending orders two
+// steps.
 static_assert(s::StepIdKeyFn{}(s::SessionEvent::cipher_event(s::SessionOp::StoreCommitted, s::StepId{9},
                                                              s::StateHash{1}, s::CipherEventOrder{1}))
                   .raw()
               == 9);
-static_assert(s::StepIdLess{}(s::StepId{1}, s::StepId{2}));
-static_assert(!s::StepIdLess{}(s::StepId{2}, s::StepId{2}));
-static_assert(!s::StepIdLess{}(s::StepId{3}, s::StepId{2}));
+static_assert(::foundation::core::Ascending{}(s::StepId{1}, s::StepId{2}));
+static_assert(!::foundation::core::Ascending{}(s::StepId{2}, s::StepId{2}));
+static_assert(!::foundation::core::Ascending{}(s::StepId{3}, s::StepId{2}));
 
 // ── Corrupt bytes are refused, each for its own reason ──────────────
 
