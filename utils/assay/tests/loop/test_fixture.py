@@ -48,6 +48,7 @@ from assay.core import record as cost_record
 from assay.core import registry as rule_registry
 from assay.core import scratch as tool_scratch
 from assay.core.paths import LOOP
+from assay.loop import stamps as plugin_stamps
 from assay.loop import teststep as test_launcher
 from assay.loop.fixture import store
 from assay.readers import cmake, compdb, elf, sarif
@@ -159,10 +160,11 @@ PLANTED_RULES = ("# The rule table of a planted tree of the fixture driver test.
 # foundation/Quarantine.h give the pragmas of the plugin.
 PLUGIN_ARGUMENT = "-fplugin-arg-crucible_quarantine-"
 QUARANTINE_MACRO = "CRUCIBLE_QUARANTINE_ACTIVE"
-# The planted text of each file that a plugin argument names in the source root, by the key of the argument.  The
+# The key of the plugin argument of the global rows of the rule table, which `loop stamps` writes from PLANTED_RULES.
+RULES_KEY = "rules"
+# The planted text of each other file that a plugin argument names in the source root, by the key of the argument.  The
 # planted list of the headers that cannot compile alone has no row.
 PLANTED_ARGUMENT_FILES = {
-    "rules": PLANTED_RULES,
     "not-standalone": "# The headers of a planted tree that cannot compile alone.\n",
 }
 
@@ -1465,7 +1467,8 @@ class StoreTest:
         plugin argument that names a path under it.  So the plugin takes this
         tree as its source root.  A directory that such an argument names is
         made in this tree.  Each file that such an argument names gets its text
-        of PLANTED_ARGUMENT_FILES.  Each row compiles with -Wall -Werror, as
+        of PLANTED_ARGUMENT_FILES.  `loop stamps` writes the rule table and the
+        other stamps of the plugin from PLANTED_RULES.  Each row compiles with -Wall -Werror, as
         each compile of the source tree does, and it finds
         foundation/Quarantine.h in the include directory of the source tree,
         outside the root of the plugin.  Returns False, after a recorded
@@ -1491,7 +1494,8 @@ class StoreTest:
                     named_files[head.removeprefix(PLUGIN_ARGUMENT)] = local
                 flag = f"{head}={local}"
             local_flags.append(flag)
-        if "rules" not in named_files or not set(named_files) <= set(PLANTED_ARGUMENT_FILES):
+        table_file = named_files.pop(RULES_KEY, None)
+        if table_file is None or not set(named_files) <= set(PLANTED_ARGUMENT_FILES):
             self.expect(False, f"the plugin arguments of the build name the rule table under its source root, and "
                                f"no file other than those of {sorted(PLANTED_ARGUMENT_FILES)}: {named_files}")
             return False
@@ -1501,6 +1505,9 @@ class StoreTest:
         for name, text in {**PLUGIN_FIXTURES, **PLANTED_HEADERS}.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
+        planted_rules = self.root / "planted-rules.txt"
+        planted_rules.write_text(PLANTED_RULES)
+        plugin_stamps.write_stamps(self.root, planted_rules, table_file.parent, None)
         rows = self.database_rows()
         include = str(store._REPO_ROOT / "include")
         for name in PLUGIN_FIXTURES:
