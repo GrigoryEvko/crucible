@@ -56,4 +56,32 @@ template <RefusalText Text>
     __builtin_unreachable();
 }
 
+namespace detail {
+
+// The characters of a text that the constant evaluation built, for the builtin,
+// which reads data() and size() of its message.
+class RefusalChars final {
+    char const* first_ = "";
+    decltype(sizeof(0)) size_ = 0;
+
+public:
+    consteval RefusalChars(char const* first, decltype(sizeof(0)) size) noexcept : first_{first}, size_{size} {}
+
+    [[nodiscard]] consteval char const* data() const noexcept { return first_; }
+    [[nodiscard]] consteval decltype(sizeof(0)) size() const noexcept { return size_; }
+};
+
+}  // namespace detail
+
+// The same refusal for a text that the constant evaluation built.  The builtin
+// reads the characters inside the evaluation, so the text needs no static
+// storage.
+template <class Text>
+    requires(__is_same(Text, detail::RefusalChars))
+[[noreturn]] consteval void refuse_at_compile_time(Text const& text, std::meta::info culprit) {
+    __builtin_constexpr_diag(2, "", text);
+    if (culprit != std::meta::info{}) __builtin_constexpr_diag(0, "", std::meta::display_string_of(culprit));
+    __builtin_unreachable();
+}
+
 }  // namespace foundation::reflect

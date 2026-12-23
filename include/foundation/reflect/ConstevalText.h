@@ -17,6 +17,9 @@
 //   text.size(), text.is_empty(), a loop over the characters
 //   freeze_text(text)               the characters in static storage, with a
 //                                   zero after the last one, as a NameChars
+//   refuse_at_compile_time(text, culprit)
+//                                   ends the evaluation, and the compiler
+//                                   prints the text
 //
 // The text of a refusal, of a diagnostic and of a name comes from the names of
 // the program, so no literal can hold it.  The text lives in the evaluation
@@ -40,6 +43,7 @@
 
 #include <foundation/reflect/ConstevalList.h>
 #include <foundation/reflect/EnumName.h>
+#include <foundation/reflect/Refusal.h>
 
 #include <concepts>
 #include <cstddef>
@@ -116,6 +120,13 @@ private:
 template <std::same_as<ConstevalText> Text>
 [[nodiscard]] consteval detail::NameChars freeze_text(Text const& text) {
     return detail::NameChars{std::define_static_string(text), text.size()};
+}
+
+// Ends the constant evaluation, and the compiler prints the text and the name
+// of the culprit (foundation/reflect/Refusal.h).
+template <std::same_as<ConstevalText> Text>
+[[noreturn]] consteval void refuse_at_compile_time(Text const& text, std::meta::info culprit) {
+    refuse_at_compile_time(detail::RefusalChars{text.begin(), text.size()}, culprit);
 }
 
 }  // namespace foundation::reflect
