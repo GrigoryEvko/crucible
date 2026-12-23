@@ -16,6 +16,10 @@ case compares each result with a twin that no session knows.
                and a shallow copy with another number
     saved      pickle and torch.save write a wrapped model, and the loaded
                model runs its own forward
+    threads    a call on another thread than the one of the session runs
+               eagerly, raises no error, and stops no replay of the session.
+               The library refuses a session on a second thread, and the model
+               of that thread stays as it was
     nested     a forward that calls its own model, and a wrapped model inside
                another wrapped model, raise no error
     restored   the end of the session gives each model the forward that it had
@@ -29,6 +33,7 @@ import functools
 import io
 import pickle
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,7 +44,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, ReplayOutcome, attach
+from crucible_native import CrucibleNative, CrucibleWrongThreadError, ReplayOutcome, attach
 
 WIDTH = 8
 CALLS = 120
@@ -272,6 +277,80 @@ def judge_saved(write: Callable[[nn.Module, io.BytesIO], None], read: Callable[[
         return [] if is_right(ctx, loaded(INPUTS[0]), twin, INPUTS[0]) else ["the loaded model gives a wrong result"]
 
 
+def judge_threads(seeds: tuple[int, int], is_grad: bool = False) -> list[str]:
+    """Call the models of the seeds in one session, the first one on its thread and the second one on another."""
+    models = {seed: Net(seed) for seed in seeds}
+    expected = {seed: [Net(seed)(source).detach() for source in INPUTS] for seed in models}
+    results: tuple[list[Any], list[Any]] = ([], [])
+    start = threading.Barrier(len(seeds))
+
+    def call_model(place: int) -> None:
+        """Call the model of a place on each input, and keep each result or error."""
+        start.wait()
+        with torch.set_grad_enabled(is_grad):
+            for source in INPUTS:
+                try:
+                    results[place].append(models[seeds[place]](source).detach())
+                except RuntimeError as error:
+                    results[place].append(error)
+
+    with CrucibleNative() as ctx, torch.no_grad():
+        for model in models.values():
+            ctx.enable_region_replay(model)
+        for call in range(WARM_CALLS):
+            models[seeds[0]](INPUTS[call])
+            ctx.flush()
+        other = threading.Thread(target=call_model, args=(1,))
+        other.start()
+        call_model(0)
+        other.join()
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+    problems = []
+    for place, seed in enumerate(seeds):
+        for result, right in zip(results[place], expected[seed], strict=True):
+            if isinstance(result, RuntimeError):
+                problems.append(f"thread {place} raises {type(result).__name__}: {result}")
+            elif not torch.equal(result, right):
+                problems.append(f"thread {place} gets a wrong result")
+    if not is_grad and replays < CALLS // 2:
+        problems.append(f"the thread of the session replays {replays} calls")
+    return problems
+
+
+def judge_second_session() -> list[str]:
+    """Attach a model on a second thread while a session lives, which the library refuses, and compare both models."""
+    models, twins = (Net(1), Net(2)), (Net(1), Net(2))
+    names = set(vars(twins[1]))
+    refusals = []
+
+    def attach_second() -> None:
+        """Attach the second model, and keep the refusal."""
+        try:
+            with attach(models[1]):
+                pass
+        except CrucibleWrongThreadError as error:
+            refusals.append(error)
+
+    problems = []
+    with CrucibleNative() as ctx, torch.no_grad():
+        ctx.enable_region_replay(models[0])
+        for source in INPUTS[:WARM_CALLS]:
+            other = threading.Thread(target=attach_second)
+            other.start()
+            result = models[0](source)
+            other.join()
+            ctx.flush()
+            if not is_right(ctx, result, twins[0], source):
+                problems.append("the model of the session gives a wrong result")
+            if not is_right(ctx, models[1](source), twins[1], source):
+                problems.append("the refused model gives a wrong result")
+    if len(refusals) != WARM_CALLS:
+        problems.append(f"the library refuses {len(refusals)} of {WARM_CALLS} sessions on the second thread")
+    if set(vars(models[1])) != names or Net in copyreg.dispatch_table:
+        problems.append("a refused session left an entry on the model or in copyreg")
+    return problems
+
+
 def judge_nested(make: Callable[[], nn.Module], parts: Callable[[nn.Module], tuple[nn.Module, ...]]) -> list[str]:
     """Wrap the parts of a model, call the model, and compare each result."""
     model, twin = make(), make()
@@ -330,6 +409,10 @@ CASES: dict[str, Callable[[], list[str]]] = {
     "pickle": lambda: judge_saved(write_pickle, pickle.load),
     "pickle of a patched model": lambda: judge_saved(write_pickle, pickle.load, is_patched=True),
     "torch.save": lambda: judge_saved(torch.save, functools.partial(torch.load, weights_only=False)),
+    "one model on two threads": lambda: judge_threads((1, 1)),
+    "two models on two threads": lambda: judge_threads((1, 2)),
+    "two threads with grad mode": lambda: judge_threads((1, 1), is_grad=True),
+    "session on a second thread": judge_second_session,
     "recursion": lambda: judge_nested(lambda: RecursiveNet(1), lambda model: (model,)),
     "model in a model": lambda: judge_nested(lambda: OuterNet(Net(1)), lambda model: (model.inner, model)),
     "restored forwards": judge_restored,

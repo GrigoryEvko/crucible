@@ -744,6 +744,8 @@ EAGER_REASONS: dict[str, EagerReason] = {
     "keyword argument": EagerReason("a call passes a keyword argument, and a replay takes only tensors by position"),
     "grad mode": EagerReason("grad mode is on, and a replay keeps no autograd graph. A call under torch.no_grad() can "
                              "replay"),
+    "other thread": EagerReason("a call runs on another thread than the one that opened the session, and only that "
+                                "thread replays"),
     "autocast": EagerReason("autocast is on"),
     "function mode": EagerReason("a mode of the functions of torch is on, such as a default device"),
     "dispatch state": EagerReason("a mode of the dispatcher, a transform such as vmap, a tracer or another default "
@@ -2729,17 +2731,25 @@ class _DispatchLib:
             return {"watched_writes": 0, "stale_calls": 0}
         return self._replay_module.counts()
 
-    def mark_forward_entry(self, handle: int) -> None:
+    def mark_forward_entry(self, handle: int) -> bool:
         """Mark the entry of a forward on the Vigil of handle (crucible_dispatch_mark_forward_entry).
 
         The next op that reaches the Vigil takes the mark into its guard
-        word, and the detector of iterations starts the period at it.
+        word, and the detector of iterations starts the period at it.  A
+        forward on another thread than the one of the Vigil marks nothing,
+        because the Vigil records no op of it.
+
+        Returns:
+            True when the Vigil took the mark, and False for WRONG_THREAD
 
         Raises:
-            CrucibleHandleError: If the library refuses the handle
+            CrucibleHandleError: If the library refuses the handle for another reason
         """
-        self._check(self._lib.crucible_dispatch_mark_forward_entry(ctypes.c_uint64(handle)),
-                    "crucible_dispatch_mark_forward_entry")
+        status = self._lib.crucible_dispatch_mark_forward_entry(ctypes.c_uint64(handle))
+        if status == HandleStatus.WRONG_THREAD:
+            return False
+        self._check(status, "crucible_dispatch_mark_forward_entry")
+        return True
 
     def mark_iteration_entry(self, handle: int) -> bool:
         """Mark the end of the step of an optimizer on the Vigil of handle (crucible_dispatch_mark_iteration_entry).
@@ -2917,6 +2927,9 @@ class CrucibleNative:
         self._handle: int = 0
         self._dispatch_key: Any = None
         self._active: bool = False
+        # The thread that opened the session.  Each other thread records
+        # nothing, and the Vigil refuses it.
+        self._thread: int = 0
 
         # Scope tracking state
         self._hook_handles: list[Any] = []
@@ -3016,6 +3029,7 @@ class CrucibleNative:
             self._teardown()
             raise
 
+        self._thread = threading.get_ident()
         self._active = True
 
         if self._verbose:
@@ -3340,6 +3354,15 @@ class CrucibleNative:
                 dispatch.mark_forward_entry(self._handle)
             return original(*args, **kwargs)
 
+        def run_elsewhere(*args: Any) -> Any:
+            """Run a call of another thread than the one of the session: the forward alone, and note the reason.
+
+            Such a call reads and writes no state of the replay, because the
+            thread of the session can run at the same time.
+            """
+            reasons.note("other thread", is_verify=False)
+            return original(*args)
+
         def run_unplain(*args: Any) -> Any:
             """Run a call eagerly whose thread or whose arguments are not plain (is_plain_call), and note the reason."""
             if not is_refused[0]:
@@ -3400,6 +3423,8 @@ class CrucibleNative:
             After some verifies in a row that gave no gain, a call can run
             with no verify (VerifyPace).
             """
+            if threading.get_ident() != self._thread:
+                return run_elsewhere(*args)
             planned[0] = None
             if self._is_verifying:
                 return original(*args)
@@ -3634,16 +3659,20 @@ class CrucibleNative:
             if follow.is_follow(calls):
                 # An eager call is no follow, so the next call is the follow
                 # of this place in the schedule.
+                if threading.get_ident() != self._thread:
+                    return run_elsewhere(*args)
                 if not is_plain_call(*args):
                     return run_unplain(*args)
                 since_prepare[0] = calls + 1
                 return follow_call(False, *args)
-            since_prepare[0] = calls + 1
             try:
                 result = replay(self._handle, *args)
             except handle_status_error as error:
+                if error.args[0] == HandleStatus.WRONG_THREAD:
+                    return run_elsewhere(*args)
                 check_handle_status(error.args[0], "_crucible_replay.replay")
                 raise
+            since_prepare[0] = calls + 1
             if type(result) is not int:
                 outcomes[done] += 1
                 return result
