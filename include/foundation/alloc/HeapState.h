@@ -692,8 +692,8 @@ private:
                                                                AddressWord block) noexcept;
 
 public:
-    // True when the front starts the state, and the partial slab heaps after it
-    // fill the bytes to a cache line, where the outbox starts.  The check file of
+    // True when the front starts the state, and the outbox starts at a cache line
+    // after the partial slab heaps.  The check file of
     // foundation/alloc/HeapFront.h holds the shape of the front.  NamedBytes of
     // foundation/reflect/NamedBytes.h in the check file of this header names each
     // byte of the state.
@@ -899,10 +899,12 @@ private:
     // have one address (behind).
     HeapFront front_{};
     // The partial slabs of each class with a slab, at the index of the class
-    // (the slab heap of foundation/alloc/SlabHeap.h).  The row fills the
-    // bytes from the end of the front to the outbox, so the outbox starts at
-    // offset 2048.  The other slab heaps lie after the hot fields.
+    // (the slab heap of foundation/alloc/SlabHeap.h).  The other slab heaps lie
+    // after the hot fields.
     SlabHeapRow<kLastMediumClass + 1> partial_ = slab_heap_row<kFirstPartialHeap, kLastMediumClass + 1>();
+    // The bytes to the next cache line, where the outbox starts, so two slots of
+    // the outbox fill one line.
+    std::uint8_t partial_padding_[56]{};
     // The open envelopes of the remote frees of this heap, at the slot of
     // (owner, class) (foundation/alloc/Envelope.h).
     OutboxSlot outbox_[kOutboxSlots.value()]{};

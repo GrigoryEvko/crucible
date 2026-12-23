@@ -52,9 +52,10 @@
 //   scope, at the first byte of its slot, released one time.  So each bin
 //   holds a mark, true while the bin can hold a word of the erased release:
 //   bit 0 of head, which no address of a word has.  The erased release sets
-//   it with an or in the store of head that each release makes, so the mark
-//   costs no store.  The price is one and on each path that reads or writes
-//   a word through head.  A full bin of the erased release sets the mark in
+//   it with an or before it steps head, so the mark costs no store, and the
+//   address of the word lies one below the head.  The price is one and on each
+//   path that reads a word through head, and on a local release, which does not
+//   know the mark.  A full bin of the erased release sets the mark in
 //   the flush, after its test of the sentinel, so no thread writes a byte of
 //   the sentinel.  A store of a mark byte on each erased release costs more:
 //   the warm release went from 1.75 to 2.45 cycles.  The flush of a bin
@@ -89,8 +90,9 @@
 //               refill, add 8, store head, clear the mark of head, load the
 //               block
 //     release   load head, compare it with full_limit, branch to the cold
-//               flush, subtract 8, clear the mark, store the block there,
-//               store head.  The erased release sets the mark in that head
+//               flush, subtract 8, store the block there, store head.  The
+//               erased release sets the mark before it steps head, and the
+//               local release clears it for the address of the block
 //   No fast path takes an atomic, a lock or a system call.  The class of a
 //   typed door is a constant, so the offset of its bin folds into each load.
 //   foundation/alloc/HeapState.h holds the refill and the flush.
@@ -107,8 +109,8 @@
 //
 // Sentinel
 //   The sentinel front has the owner entry none, which no chunk holds, a window
-//   of zero bytes, and three zero words in each bin, so each bin is empty and
-//   full at once.  The first allocation and the first release of a thread thus
+//   of zero bytes, and zero words in each bin, so each bin is empty and full at
+//   once.  The first allocation and the first release of a thread thus
 //   take a cold path, with no test of null on a fast path, and the cold path
 //   claims a heap and runs the call again on it.  A release tests the window
 //   before it reads the map, so the sentinel needs no map.
@@ -244,10 +246,10 @@ public:
     }
 
     // True when the own entry is at offset 8, after the map word, the bins start
-    // at the second cache line, and they end the front: the places of the design
-    // probe.
+    // at the second cache line, two in each line, and they end the front: the
+    // places of the design probe.
     [[nodiscard]] static consteval bool has_probe_shape() noexcept {
-        return offsetof(HeapFront, self_) == 8 && offsetof(HeapFront, bins_) == 64 && sizeof(Bin) == 24
+        return offsetof(HeapFront, self_) == 8 && offsetof(HeapFront, bins_) == 64 && sizeof(Bin) == 32
             && sizeof(HeapFront) == 64 + sizeof(bins_);
     }
 
@@ -266,12 +268,14 @@ private:
     // BinHead: the address of the next word, with the erased mark in its bit
     // 0, which no address of a word holds.  full_limit is full_begin plus the
     // mark mask of a BinHead, so the test of a full bin holds with and
-    // without the mark.  The three words of a new bin are zero, so it is
-    // empty and full at once, and it has no mark.
+    // without the mark.  The words of a new bin are zero, so it is empty and
+    // full at once, and it has no mark.  The spare word makes a bin 32 bytes, so
+    // each bin lies in one cache line, and the index of a class is one shift.
     struct Bin final {
         detail::BinHead head{};
         std::uint64_t empty_end = 0;
         std::uint64_t full_limit = 0;
+        std::uint64_t spare = 0;
     };
 
     // One block of a class with a slab, from the bin of the class (the fast
@@ -297,7 +301,7 @@ private:
     // same class, and only a flush checks that.  The release drops the tag byte
     // of the word first (the tag byte of foundation/alloc/OwnerMap.h), so each
     // bin holds words with no tag, and the window test of a flush reads the
-    // address alone.  Complexity: O(1), eight instructions with a constant class,
+    // address alone.  Complexity: O(1), seven instructions with a constant class,
     // and one more on aarch64 for the tag.  A full bin takes the flush, which sets
     // the mark after its sentinel test.
     [[gnu::always_inline]] void release(SizeClass size_class, AddressWord block) noexcept {

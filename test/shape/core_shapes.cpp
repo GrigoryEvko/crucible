@@ -3056,6 +3056,7 @@ struct RawBinStack final {
     std::uint64_t head = 0;
     std::uint64_t empty_end = 0;
     std::uint64_t full_limit = 0;
+    std::uint64_t spare = 0;
 };
 
 struct RawHeapState final {

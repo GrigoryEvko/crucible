@@ -11,11 +11,12 @@
 
 namespace foundation::alloc {
 
-// A front is 1,624 bytes: the map word at offset 0 and the own entry at offset
+// A front is 2,144 bytes: the map word at offset 0 and the own entry at offset
 // 8, the shape of the free test of the design probe, then the window and the
 // fields of the slow paths to the end of the first cache line, and then the 65
-// bins with their erased marks in bit 0 of head.  NamedBytes names each byte.
-static_assert(sizeof(HeapFront) == 64 + 65 * 24 && alignof(HeapFront) == 8);
+// bins of 32 bytes with their erased marks in bit 0 of head.  NamedBytes names
+// each byte.
+static_assert(sizeof(HeapFront) == 64 + 65 * 32 && alignof(HeapFront) == 8);
 static_assert(::foundation::reflect::NamedBytes<HeapFront> && HeapFront::has_probe_shape());
 
 // A new front names no window and owns no chunk, so the sentinel front starts
