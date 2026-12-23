@@ -231,6 +231,11 @@
 //     clear() keeps its loans, and so does a local whose part the call takes
 //     (fail closed).  The units empties of the plant plant-stale-borrows and of
 //     the control control-live-borrows pin these forms.
+//     A copy or a move of its class gives a whole local a new value, so the local
+//     drops its old loans.  An assignment operator of a different class, and a
+//     compound operator such as +=, can write one member and leave a View in a
+//     second one, so the local keeps its loans at such a call (fail closed).  The
+//     units part_assigns of the plant and of the control pin these forms.
 //     The borrow checker of Rust draws the same line.  It accepts a new value of the
 //     whole holder before the next store, and a new value of a local slice.  It refuses a
 //     second keep(block) and a second assignment of one member after block changed.
@@ -5639,7 +5644,7 @@ private:
             }
         }
         if (is_assignment) {
-            store_assigned_object(arguments);
+            store_assigned_object(callee, arguments);
         } else {
             store_built_object(call, slot, is_constructor);
         }
@@ -6834,9 +6839,12 @@ private:
         }
     }
 
-    // The object that an assignment operator writes holds the loans of the assigned
-    // value.  A member keeps the loans of the other members.
-    void store_assigned_object(const std::vector<Argument>& arguments) {
+    // The object that the assignment operator CALLEE writes holds the loans of the
+    // assigned value.  A copy or a move of its class gives a whole local a new value,
+    // so the local keeps no old loan.  Each other operator can write one member, as
+    // kept = 1 writes a number beside a View, so the local keeps its loans too.  A
+    // member keeps the loans of the other members.
+    void store_assigned_object(tree callee, const std::vector<Argument>& arguments) {
         if (arguments.size() != 2 || arguments[0].places.empty()) {
             return;
         }
@@ -6846,7 +6854,7 @@ private:
         }
         note_parameter_copies(place, arguments[1].node);
         int const id = root_id(place);
-        if (places_.depth(place) == 0) {
+        if (places_.depth(place) == 0 && is_copy_of_class(callee)) {
             state_.loans.erase(id);
         }
         if (!arguments[1].loans.empty()) {

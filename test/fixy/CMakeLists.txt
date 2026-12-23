@@ -11595,6 +11595,12 @@ fixy_neg_compile_test(neg_sibling_view_bound_by_a_member_function
   "neg_sibling_view_bound_by_a_member_function\\.cpp:20:[0-9]+: error: this store keeps a borrow of this->rows_ in this->first_: an assignment of this->rows_ ends the borrow"
   "hold the two in a Paired of foundation/core/Paired.h")
 
+# An assignment operator that writes a number leaves the View of its object in
+# place, so the object still borrows the array.
+fixy_neg_compile_test(neg_holder_keeps_its_view_when_a_number_is_assigned
+  "neg_holder_keeps_its_view_when_a_number_is_assigned\\.cpp:40:[0-9]+: error: this use reads a borrow of rows in window after the end of the scope of rows"
+  "the borrowed object can end here, so the use reads dead storage")
+
 # A body takes a borrow of the object of one parameter, ends an owner in the object
 # of a second parameter, and then reads the borrow.  The call that gives one object to
 # the two parameters is the finding: the object of a member function as its own

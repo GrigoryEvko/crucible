@@ -1119,14 +1119,15 @@ bool is_own_object(tree object, tree self) {
     return object != NULL_TREE && (is_whole || is_own_member(object, self));
 }
 
-// True when CALLEE copies or moves a value of its class: a copy or move
-// constructor, or a copy or move assignment operator.  Such a call copies the
-// borrows of its source, and it borrows no storage of the source.
+}  // namespace
+
 bool is_copy_of_class(tree callee) {
-    return callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL
+    return callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_FUNCTION_MEMBER_P(callee)
         && (DECL_COPY_CONSTRUCTOR_P(callee) || DECL_MOVE_CONSTRUCTOR_P(callee)
             || (DECL_ASSIGNMENT_OPERATOR_P(callee) && (copy_fn_p(callee) != 0 || move_fn_p(callee))));
 }
+
+namespace {
 
 // The value that the argument ARGUMENT of a call of CALLEE gives: the source
 // object for a copy of a class, which the call reads by a reference, and the

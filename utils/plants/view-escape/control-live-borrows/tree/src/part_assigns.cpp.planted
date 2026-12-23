@@ -1,0 +1,73 @@
+// A copy or a move of its class gives a whole local a new value, so the local
+// drops its old borrows.  The array of the old View can then end.  An operator that
+// writes one member keeps the borrow of the other member, and the array lives on.
+#include <foundation/core/Array.h>
+#include <foundation/core/Choice.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Window {
+    View view{};
+    int number = 0;
+    Window& operator=(int given) noexcept {
+        number = given;
+        return *this;
+    }
+};
+
+// A class that writes its own copy.
+class Copied {
+public:
+    explicit Copied(View view) noexcept : view_{view} {}
+    Copied(Copied const& other) noexcept : view_{other.view_} {}
+    Copied& operator=(Copied const& other) noexcept {
+        view_ = other.view_;
+        return *this;
+    }
+    unsigned long count() const noexcept { return view_.size(); }
+
+private:
+    View view_;
+};
+
+unsigned long assign_a_number_beside_a_live_view() noexcept {
+    Items const items{};
+    Window kept{};
+    kept.view = items.view();
+    kept = 1;
+    return kept.view.size();
+}
+
+unsigned long assign_a_whole_aggregate() noexcept {
+    Items const other{};
+    Items items{};
+    Window kept{items.view(), 0};
+    kept = Window{other.view(), 1};
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long assign_a_whole_copy() noexcept {
+    Items const other{};
+    Items items{};
+    Copied kept{items.view()};
+    kept = Copied{other.view()};
+    items = Items{};
+    return kept.count();
+}
+
+unsigned long assign_a_whole_option() noexcept {
+    Items const other{};
+    Items items{};
+    fc::Option<View> kept = fc::Option<View>::some(items.view());
+    kept = fc::Option<View>::some(other.view());
+    items = Items{};
+    return kept.match([](View view) noexcept { return view.size(); }, []() noexcept { return 0UL; });
+}
+
+}  // namespace planted

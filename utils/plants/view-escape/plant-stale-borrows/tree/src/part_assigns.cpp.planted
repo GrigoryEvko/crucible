@@ -1,0 +1,64 @@
+// An assignment operator that is no copy of its class can write one member of its
+// object and leave a View in a second one.  So a local keeps its borrows at such a
+// call, and a read of the View after the end of its array is stale.  The operators
+// take a number and a View, and += appends to a list of Views.
+#include <foundation/core/Array.h>
+#include <foundation/core/List.h>
+
+namespace planted {
+
+namespace fc = ::foundation::core;
+
+using Items = fc::HeapArray<int>;
+using View = fc::View<int const>;
+
+struct Window {
+    View view{};
+    int number = 0;
+    Window& operator=(View given) noexcept {
+        view = given;
+        return *this;
+    }
+    Window& operator=(int given) noexcept {
+        number = given;
+        return *this;
+    }
+};
+
+struct Windows {
+    fc::FixedList<View, 4> views{};
+    Windows& operator+=(View given) noexcept {
+        static_cast<void>(views.append(given));
+        return *this;
+    }
+};
+
+unsigned long assign_a_number_after_a_view() noexcept {
+    Window kept{};
+    Items items{};
+    kept = items.view();
+    kept = 1;
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long assign_a_number_after_a_stored_member() noexcept {
+    Window kept{};
+    Items items{};
+    kept.view = items.view();
+    kept = 1;
+    items = Items{};
+    return kept.view.size();
+}
+
+unsigned long append_a_second_view() noexcept {
+    Items const other{};
+    Windows kept{};
+    Items items{};
+    kept += items.view();
+    kept += other.view();
+    items = Items{};
+    return kept.views.size();
+}
+
+}  // namespace planted

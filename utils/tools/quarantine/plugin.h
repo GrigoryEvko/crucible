@@ -2665,6 +2665,13 @@ inline bool is_built_object_argument(tree callee, int index) {
     return index == 0 && callee != NULL_TREE && TREE_CODE(callee) == FUNCTION_DECL && DECL_CONSTRUCTOR_P(callee);
 }
 
+// True when CALLEE copies or moves a value of its class: a copy or move
+// constructor, or a copy or move assignment operator.  Such a call copies the
+// borrows of its source, and it borrows no storage of the source.  It gives the
+// whole object a new value.  A compound operator, and an operator of a different
+// class, are no copy.
+bool is_copy_of_class(tree callee);
+
 // True when the member function FUNCTION, a constructor or another member of an
 // object, stores an address of its own object, or of a member of it, in a member
 // of that object whose type holds a borrow (the parts of this).  The object then

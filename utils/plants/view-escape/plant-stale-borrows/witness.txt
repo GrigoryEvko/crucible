@@ -1198,6 +1198,21 @@ error stored_results src/stored_results.cpp:234 | this use reads a borrow of blo
 text stored_results | this call keeps the borrow in the object that the use reads later
 text stored_results | an object that keeps a borrow in a member counts as a holder of each borrow that it got
 
+# In the unit part_assigns an assignment operator writes one member of a local that
+# holds a View in a second member, so the local keeps the borrow, and a read of the
+# View after an assignment of its array is stale: a number after a View that an
+# operator stored (42), a number after a View that a store of the member gave (51),
+# and a second += of a list of Views (61).
+compile part_assigns src/part_assigns.cpp
+flag part_assigns -freflection
+exit part_assigns fail
+finding part_assigns view-escape stale-borrow src/part_assigns.cpp:42:12 | borrow of items in kept after an assignment of items
+finding part_assigns view-escape stale-borrow src/part_assigns.cpp:51:12 | borrow of items in kept after an assignment of items
+finding part_assigns view-escape stale-borrow src/part_assigns.cpp:61:12 | borrow of items in kept after an assignment of items
+error part_assigns src/part_assigns.cpp:42 | this use reads a borrow of items in kept after an assignment of items
+error part_assigns src/part_assigns.cpp:51 | this use reads a borrow of items in kept after an assignment of items
+error part_assigns src/part_assigns.cpp:61 | this use reads a borrow of items in kept after an assignment of items
+
 # In the unit siblings a store keeps a borrow of one member of an object in a
 # different member of it, and the first one can end or stay behind, so the store is
 # the kind sibling-borrow.  An assignment can replace the array: an assignment of a

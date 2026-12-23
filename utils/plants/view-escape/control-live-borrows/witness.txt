@@ -380,6 +380,14 @@ compile stored_results src/stored_results.cpp
 flag stored_results -freflection
 exit stored_results pass
 
+# In the unit part_assigns no read is stale.  A whole new value drops the old borrow
+# of a local, so the old array can end: a whole aggregate, a class that writes its
+# own copy, and an Option of a View.  An operator that writes a number keeps the
+# borrow of the member beside it, and that array lives on.
+compile part_assigns src/part_assigns.cpp
+flag part_assigns -freflection
+exit part_assigns pass
+
 # In the unit siblings no store is the kind sibling-borrow: a borrow of a const
 # member, a Ref of a member whose class has no assignment, a View of a member whose
 # class has no move and so no assignment, a View of an inline array of numbers or of
