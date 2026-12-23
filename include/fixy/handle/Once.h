@@ -27,7 +27,6 @@
 #include <foundation/effects/Effect.h>
 #include <foundation/os/WaitEngine.h>
 
-#include <array>
 #include <cstdint>
 #include <new>
 #include <type_traits>
@@ -188,16 +187,14 @@ public:
 // read, and no unit registers an end with the C library.
 template <typename T, detail::LazyEnd End = detail::LazyEnd::with_the_lazy>
 class[[= ::foundation::transfer::by_arguments{}]] Lazy : ::foundation::Pinned<Lazy<T, End>> {
-    alignas(T) std::array<unsigned char, sizeof(T)> storage_{};
+    alignas(T) unsigned char storage_[sizeof(T)]{};
     Once once_{};
 
     // These bytes hold a T whose lifetime begins at the placement new
-    // inside get_or_init.  The character array inside storage_ provides
-    // the storage, so every access goes through storage_.data(), never
-    // through the address of storage_ itself.  launder re-establishes
-    // the new object, which the optimizer cannot see: under strict
-    // aliasing it is otherwise free to assume the character array is
-    // still the live object.
+    // inside get_or_init.  The character array storage_ provides the
+    // storage.  __builtin_launder re-establishes the new object, which the
+    // optimizer cannot see: under strict aliasing it is otherwise free to
+    // assume the character array is still the live object.
     //
     // start_lifetime_as is the wrong tool here.  It would create a
     // fresh T at the address, ending the placement-new object's
@@ -205,10 +202,10 @@ class[[= ::foundation::transfer::by_arguments{}]] Lazy : ::foundation::Pinned<La
     // different object.  It suits an implicit-lifetime T that is never
     // placement-new'd, and T here is arbitrary.
     [[nodiscard]] T* storage_ptr_() noexcept {
-        return std::launder(static_cast<T*>(static_cast<void*>(storage_.data())));
+        return __builtin_launder(static_cast<T*>(static_cast<void*>(storage_)));
     }
     [[nodiscard]] const T* storage_ptr_() const noexcept {
-        return std::launder(static_cast<const T*>(static_cast<const void*>(storage_.data())));
+        return __builtin_launder(static_cast<const T*>(static_cast<const void*>(storage_)));
     }
 
 public:
@@ -256,7 +253,7 @@ public:
         // not itself declared noexcept, and the warning that infers
         // from the body then flags the mismatch.
         once_.template run_once_<true>([&]() noexcept {
-            ::new(static_cast<void*>(storage_.data())) T(::foundation::linear::call_lent(std::forward<F>(f)));
+            ::new(static_cast<void*>(storage_)) T(::foundation::linear::call_lent(std::forward<F>(f)));
         });
         return ::foundation::core::LazyRefDoor::lend_<::foundation::core::carrier_brand_t<T, Fresh>>(*storage_ptr_());
     }
