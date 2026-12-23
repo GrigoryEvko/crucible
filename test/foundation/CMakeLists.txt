@@ -4990,6 +4990,14 @@ foundation_neg_compile_test(neg_core_bump_arena_make_on_temporary
 foundation_neg_compile_test(neg_core_bump_arena_make_with_destructor
   "no matching function for call to .foundation::core::BumpArena<Family>::make<Ended>\\(foundation::core::Alloc\\)."
   "the expression .is_trivially_destructible_v<T> \\[with T = Ended\\]. evaluated to .false.")
+# The arena and the epoch clear no byte, so each one refuses a type that holds a
+# secret, also when the end of the type runs no code.
+foundation_neg_compile_test(neg_core_bump_arena_make_of_a_secret
+  "no matching function for call to .foundation::core::BumpArena<Family>::make<KeyWord>\\(foundation::core::Alloc\\)."
+  "the expression .!\\(HoldsSecret<T>\\) \\[with T = KeyWord\\]. evaluated to .false.")
+foundation_neg_compile_test(neg_alloc_epoch_plan_of_a_secret
+  "template constraint failure for .template<class ... Planned>  requires \\(... && EpochPlanned<Planned>\\) class foundation::alloc::EpochPlan."
+  "the expression .\\(... && EpochPlanned<Planned>\\) \\[with Planned = \\{KeyWord\\}\\]. evaluated to .false.")
 # The arena ends no object, so make of an arena and of an epoch refuses a type
 # that holds a linear value: a linear class, and a class linear by its member.
 foundation_neg_compile_test(neg_core_bump_arena_make_linear_token
@@ -5018,12 +5026,12 @@ foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_an_epoch
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")
 # The walk of the objects of an arena cannot read a class that is not empty and
 # that shows no base and no member.  It gives no answer for such a class: the
-# walk engine stops the build and names the class.  The refused twin of make
-# binds after the stop.
+# walk engine stops the build and names the class.  The walk for a secret is the
+# first one that meets the class, so no door of the arena binds after the stop.
 foundation_neg_compile_test(neg_core_bump_arena_make_unread_class
   "static assertion failed: the walk of a gate reaches a class that it cannot read"
   "static assertion failed: unshown_object::Unshown"
-  "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = unshown_object::Unshown. .*Arena = foundation::core::BumpArena<Family>; Brand = Family\\].")
+  "no matching function for call to .foundation::core::BumpArena<Family>::make<unshown_object::Unshown>\\(foundation::core::Alloc, unshown_object::Unshown\\).")
 foundation_neg_compile_test(neg_core_bump_arena_make_ref_of_another_family
   "use of deleted function .void foundation::core::ArenaBuilds<Arena, Brand>::make\\(this Arena&, Marker, Args&& ...\\) \\[with T = \\{anonymous\\}::Holder. .*Arena = foundation::core::BumpArena<First>; Brand = First\\]."
   "an object of an arena lives until the arena ends, so it holds no borrow of a different owner")

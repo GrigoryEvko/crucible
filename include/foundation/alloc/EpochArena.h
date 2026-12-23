@@ -193,11 +193,11 @@ template <class T>
         .expect("the bytes of a run of a budget fit 64 bits");
 }
 
-// A type that a plan of an epoch can hold: an object of an arena (RefTarget)
-// that is not const and whose end runs no code, because the end of an epoch
-// ends no object.
+// A type that a plan of an epoch can hold: an object of an arena (RefTarget and
+// ArenaHolds of foundation/core/BumpArena.h).  The end of an epoch ends no object
+// and clears no byte.
 template <class T>
-concept EpochPlanned = core::RefTarget<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>;
+concept EpochPlanned = core::RefTarget<T> && core::ArenaHolds<T>;
 
 // The constant spends of an epoch: one slot of each listed type, in the order
 // of the list (Plans above).  A type can stand in the list more than one time,

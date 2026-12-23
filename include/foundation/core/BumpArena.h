@@ -160,6 +160,7 @@
 #include <foundation/core/ScopeMint.h>
 #include <foundation/core/Side.h>
 #include <foundation/core/TypeParts.h>
+#include <foundation/core/Zeroize.h>
 #include <foundation/reflect/Annotation.h>
 #include <foundation/reflect/Members.h>
 #include <foundation/reflect/TypeComponents.h>
@@ -183,15 +184,22 @@ class EpochCoreDoor;
 
 namespace foundation::core {
 
+// A type whose objects can live in an arena.  An arena ends no object and clears no
+// byte of one, so the end of T runs no code, and T holds no secret (HoldsSecret of
+// foundation/core/Zeroize.h): the bytes of a secret would go back to the heap in a
+// free block.  T is not const, because the arena writes it.  Each gate of a
+// BumpArena and of an EpochArena names this concept.
+template <class T>
+concept ArenaHolds = !std::is_const_v<T> && std::is_trivially_destructible_v<T> && !HoldsSecret<T>;
+
 // The arguments of make<T>: a type that the arena can hold and that the
 // arguments build with no throw, and the allocation capability.  The arena
 // ends no object, so T holds no linear value (HoldsNoLinearValue of
 // foundation/Linear.h): a linear value in the arena would end with no
 // consume.
 template <class T, class Marker, class... Args>
-concept CanMakeInArena = RefTarget<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
-                      && ::foundation::linear::HoldsNoLinearValue<T> && std::is_nothrow_constructible_v<T, Args&&...>
-                      && AllocationCapability<Marker>;
+concept CanMakeInArena = RefTarget<T> && ArenaHolds<T> && ::foundation::linear::HoldsNoLinearValue<T>
+                      && std::is_nothrow_constructible_v<T, Args&&...> && AllocationCapability<Marker>;
 
 namespace detail {
 
@@ -225,24 +233,21 @@ concept TakesArenaKey = std::is_nothrow_constructible_v<T, detail::BuildKeySourc
 // the arguments.
 template <class T, class Tag, class Marker, class... Args>
 concept ArenaMakes = CanMakeInArena<T, Marker, Args...>
-                  || (RefTarget<T> && (!std::is_const_v<T>)
-                      && std::is_trivially_destructible_v<T> && ::foundation::linear::HoldsNoLinearValue<T>
+                  || (RefTarget<T> && ArenaHolds<T> && ::foundation::linear::HoldsNoLinearValue<T>
                       && TakesArenaKey<T, Tag, Args...> && AllocationCapability<Marker>);
 
 // The arguments of make<T> of a T that holds a linear value: the deleted twin
 // of make binds to them.
 template <class T, class Marker, class... Args>
-concept MakesLinearInArena = RefTarget<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
-                          && (!::foundation::linear::HoldsNoLinearValue<T>)
+concept MakesLinearInArena = RefTarget<T> && ArenaHolds<T> && (!::foundation::linear::HoldsNoLinearValue<T>)
                           && std::is_nothrow_constructible_v<T, Args&&...> && AllocationCapability<Marker>;
 
 // The arguments of array: an element that the arena can hold, that copies
 // with no throw and that holds no linear value, for the reason of
 // CanMakeInArena, and the allocation capability.
 template <class T, class Marker>
-concept CanFillArenaArray = ViewElement<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
-                         && ::foundation::linear::HoldsNoLinearValue<T> && std::is_nothrow_copy_constructible_v<T>
-                         && AllocationCapability<Marker>;
+concept CanFillArenaArray = ViewElement<T> && ArenaHolds<T> && ::foundation::linear::HoldsNoLinearValue<T>
+                         && std::is_nothrow_copy_constructible_v<T> && AllocationCapability<Marker>;
 
 // The brand of a BumpArena: a named arena tag, or the scope brand of
 // with_bump_arena.
@@ -286,8 +291,8 @@ using RunStart = Side<side::RunStart, ElementCount>;
 // value (the deleted twin of build_array).
 template <class T, class Marker, class Make>
 concept CanBuildArenaArray =
-    ViewElement<T> && !std::is_const_v<T> && std::is_trivially_destructible_v<T>
-    && ::foundation::linear::HoldsNoLinearValue<T> && ::foundation::linear::LentNothrowCall<Make&, RunStart>
+    ViewElement<T> && ArenaHolds<T> && ::foundation::linear::HoldsNoLinearValue<T>
+    && ::foundation::linear::LentNothrowCall<Make&, RunStart>
     && std::same_as<::foundation::linear::lent_result_t<Make&, RunStart>, T> && AllocationCapability<Marker>;
 
 // The door of a BumpArena and an Epoch to the door of a Ref (the doors of the
@@ -551,8 +556,7 @@ class ArenaArrayDoor final : ::foundation::NoObject<ArenaArrayDoor> {
 // two counts at the end of the lease, and no mark for each element.  The
 // lease does not copy and does not move, so it stays in the frame of the door.
 template <class T>
-    requires ViewElement<T> && (!std::is_const_v<T>)
-          && std::is_trivially_destructible_v<T> && std::is_nothrow_copy_constructible_v<T>
+    requires ViewElement<T> && ArenaHolds<T> && std::is_nothrow_copy_constructible_v<T>
 class [[nodiscard]] ArenaWriteLease final {
     T* next_ = nullptr;
     std::size_t remaining_ = 0;

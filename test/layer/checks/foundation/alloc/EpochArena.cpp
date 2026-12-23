@@ -320,12 +320,20 @@ struct[[= ::foundation::brand::arena_member_brand{}]] LateBudget final {
 static_assert(detail::planned_bytes_of_<LateBudget, EpochPlan<>>() == 0);
 static_assert(!EpochPlanList<EpochOf<Member>> && !std::is_default_constructible_v<ThreePlan>);
 
-// A plan holds an object of an arena that is not const and whose end runs no
-// code.
+// A plan holds an object of an arena that is not const, whose end runs no code and
+// that holds no secret.
 struct EndsWithCode {
     int value = 0;
     ~EndsWithCode() noexcept { value = 0; }
 };
+struct[[= core::secret_payload{}]] KeyWord final {
+    std::uint64_t word = 0;
+    constexpr KeyWord() noexcept {}
+    KeyWord(KeyWord const&) = delete("a secret has one holder");
+    KeyWord& operator=(KeyWord const&) = delete("a secret has one holder");
+    constexpr KeyWord(KeyWord&& other) noexcept : word{other.word} { other.word = 0; }
+};
+static_assert(std::is_trivially_destructible_v<KeyWord> && !EpochPlanned<KeyWord>);
 static_assert(EpochPlanned<Plain> && EpochPlanned<EpochRef>);
 static_assert(!EpochPlanned<Plain const> && !EpochPlanned<int&> && !EpochPlanned<EndsWithCode>);
 

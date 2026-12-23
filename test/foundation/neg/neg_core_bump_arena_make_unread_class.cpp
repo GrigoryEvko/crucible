@@ -1,8 +1,8 @@
 // make of an arena takes a class that holds only an unnamed bit-field.  The
-// class is not empty, and reflection shows no base and no member of it, so the
-// walk of the objects of an arena cannot tell what it holds (ArenaKeeps of
-// foundation/core/BumpArena.h).  The walk gives no answer for such a class: it
-// stops the build and names the class.
+// class is not empty, and reflection shows no base and no member of it, so no
+// walk of the objects of an arena can tell what it holds: a secret (ArenaHolds
+// of foundation/core/BumpArena.h) or a borrow (ArenaKeeps of that header).  The
+// walk gives no answer for such a class: it stops the build and names the class.
 
 #include <foundation/core/BumpArena.h>
 #include <foundation/effects/Effect.h>

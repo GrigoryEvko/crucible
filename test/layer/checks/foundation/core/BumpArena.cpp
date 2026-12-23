@@ -160,6 +160,36 @@ static_assert(!CanMakeInArena<Throws, Alloc, int>);
 static_assert(!CanMakeInArena<int const, Alloc, int>);
 static_assert(!CanMakeInArena<int[2], Alloc>);
 
+// An arena clears no byte, so no gate of it takes a type that holds a secret, also
+// when the end of the type runs no code.  A twin of the type with no mark of a secret
+// passes, so the secret alone decides.
+struct[[= secret_payload{}]] KeyWord final {
+    std::uint64_t word = 0;
+    constexpr KeyWord() noexcept {}
+    KeyWord(KeyWord const&) = delete("a secret has one holder");
+    KeyWord& operator=(KeyWord const&) = delete("a secret has one holder");
+    constexpr KeyWord(KeyWord&& other) noexcept : word{other.word} { other.word = 0; }
+};
+struct PlainWord final {
+    std::uint64_t word = 0;
+    constexpr PlainWord() noexcept {}
+    PlainWord(PlainWord const&) = delete("the twin of KeyWord with no secret");
+    PlainWord& operator=(PlainWord const&) = delete("the twin of KeyWord with no secret");
+    constexpr PlainWord(PlainWord&& other) noexcept : word{other.word} { other.word = 0; }
+};
+struct HoldsKeyWord final {
+    std::uint32_t tag = 0;
+    KeyWord key{};
+};
+inline constexpr auto kMakesKeyWord = [](RunStart) noexcept { return KeyWord{}; };
+inline constexpr auto kMakesPlainWord = [](RunStart) noexcept { return PlainWord{}; };
+static_assert(std::is_trivially_destructible_v<KeyWord> && std::is_trivially_destructible_v<HoldsKeyWord>);
+static_assert(ArenaHolds<PlainWord> && !ArenaHolds<KeyWord> && !ArenaHolds<HoldsKeyWord>);
+static_assert(CanMakeInArena<PlainWord, Alloc> && !CanMakeInArena<KeyWord, Alloc>
+              && !CanMakeInArena<HoldsKeyWord, Alloc>);
+static_assert(CanBuildArenaArray<PlainWord, Alloc, decltype(kMakesPlainWord)>
+              && !CanBuildArenaArray<KeyWord, Alloc, decltype(kMakesKeyWord)>);
+
 // array takes an element with a trivial destructor that copies with no
 // throw, and the allocation tag only.
 static_assert(CanFillArenaArray<Plain, Alloc>);
