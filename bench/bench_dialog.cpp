@@ -20,7 +20,7 @@
 //   A side works for 0 to N - 1 chained multiplies.  The count and the result come from the
 //   message that it heard, so no core can work ahead.  Each row starts from a value of its
 //   own, so the branch predictor cannot learn the counts of an earlier row.  N is 1, 40,
-//   100, 300 and 1000.
+//   100, 200, 300, 600 and 1000.
 //   Two more rows have a work that changes at once: each side works for 2000 multiplies in
 //   each message and then for none, and the other way.  They show how fast a side forgets and
 //   learns the time of its answers.  They give the mean trip before the change and in five
@@ -37,6 +37,8 @@
 //   to 20 ns, and the estimate is a mean, so the table also gives the mean.  A side can find a
 //   speed and keep it for its life, so the row of each form runs kRounds times, in turns
 //   with the other forms.  The table gives the median of the rounds and their spread.
+//   A side finds each message by looks or by polls (fixy/concurrent/ArrivalGuess.h).  The rows
+//   of the bare wire give the part of the messages of both sides that came by polls.
 //
 // Command
 //   python3 utils/bin/loop bench --cores 9 bench_dialog
@@ -79,8 +81,8 @@ constexpr std::size_t kMostMs = 400;
 struct WorkRangeTag final {};
 // The work of a side is 0 to this many multiplies less one.
 using WorkRange = ::fixy::Id<WorkRangeTag, std::uint32_t>;
-constexpr ::fixy::FixedArray<WorkRange, 5> kRanges{WorkRange{1}, WorkRange{40}, WorkRange{100}, WorkRange{300},
-                                                   WorkRange{1000}};
+constexpr ::fixy::FixedArray<WorkRange, 7> kRanges{WorkRange{1},   WorkRange{40},  WorkRange{100}, WorkRange{200},
+                                                   WorkRange{300}, WorkRange{600}, WorkRange{1000}};
 
 enum class Form : std::uint8_t {
     Poll,
@@ -162,6 +164,11 @@ struct PollWire {
 template <Form Kind>
 struct Home final {
     Wire wire{cc::single_wire};
+    // The messages of each side that came by polls, and the questions.  Each side writes its
+    // own counts after its last message.
+    alignas(128) std::uint64_t polled_answers = 0;
+    alignas(128) std::uint64_t polled_questions = 0;
+    std::uint64_t questions = 0;
 };
 template <>
 struct Home<Form::Poll> final {
@@ -188,6 +195,11 @@ public:
             CRUCIBLE_SPIN_PAUSE;
         }
     }
+    // Sends the last message, and tells how the answers came.
+    void end() noexcept {
+        ask(kLastMessage);
+        home_.polled_answers = own_.count_polled(kTest);
+    }
 };
 template <>
 class Asker<Form::Poll> final {
@@ -201,6 +213,7 @@ public:
     [[nodiscard]] std::uint64_t hear(std::uint64_t /*asked*/) noexcept {
         return hear_by_line(home_.wire.answers, number_);
     }
+    void end() noexcept { ask(kLastMessage); }
 };
 
 // The whole dialog of the partner: it answers each question until the last message.
@@ -224,7 +237,11 @@ void answer_all(Home<Kind>& home, WorkRange range, Work const& work) noexcept {
             while ((question = home.wire.try_hear_question_proven(DialogOwner::answerer<Wire>(), own, known)).is_none())
                 CRUCIBLE_SPIN_PAUSE;
             std::uint64_t const heard = std::move(question).value_or(kLastMessage);
-            if (heard == kLastMessage) return;
+            if (heard == kLastMessage) {
+                home.polled_questions = own.count_polled(kTest);
+                home.questions = number;
+                return;
+            }
             said = work(heard, number);
             home.wire.answer_proven(DialogOwner::answerer<Wire>(), own, said);
         }
@@ -259,17 +276,24 @@ enum class Place : std::uint8_t {
     return spread.of_slot(bench::kMeasuringSlot).expect("a spread has the CPU of the measuring thread");
 }
 
-// One round of one form: the report of its trips.  The bare wire has no owner that makes it
-// safe for two threads, so the row runs through the door for a bare state.
+// One round of one form: the report of its trips, and the part of the messages of both sides
+// that came by polls, for a form that can tell it.
+struct FormRound final {
+    bench::Report report{};
+    ::fixy::Option<double> polled = ::fixy::none;
+};
+
+// The bare wire has no owner that makes it safe for two threads, so the row runs through the
+// door for a bare state.
 template <Form Kind>
-[[nodiscard]] bench::Report run_form(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place,
-                                     WorkRange range, std::uint64_t first) {
+[[nodiscard]] FormRound run_form(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place, WorkRange range,
+                                 std::uint64_t first) {
     ::fixy::CpuIndex const main_cpu = main_cpu_of(spread);
     ::fixy::Box<Home<Kind>> box = ::fixy::mint_box<Home<Kind>>(kAlloc);
-    bench::Report report{};
-    box =
-        ::fixy::with_mut(std::move(box), [main_cpu, partner, place, range, first, &report](Home<Kind>& home) noexcept {
-            auto measure = [&home, main_cpu, place, range, first, &report]() noexcept {
+    FormRound measured{};
+    box = ::fixy::with_mut(
+        std::move(box), [main_cpu, partner, place, range, first, &measured](Home<Kind>& home) noexcept {
+            auto measure = [&home, &report = measured.report, main_cpu, place, range, first]() noexcept {
                 bench::pin_calling_thread_to(main_cpu).expect("the pin of the measuring side");
                 Asker<Kind> asker{home, range};
                 std::uint64_t message = first;
@@ -284,7 +308,7 @@ template <Form Kind>
                                  asker.ask(message);
                                  message = work_for(asker.hear(message), range);
                              });
-                asker.ask(kLastMessage);
+                asker.end();
             };
             auto answer = [&home, partner, range]() noexcept {
                 bench::pin_calling_thread_to(partner).expect("the pin of the partner");
@@ -296,8 +320,12 @@ template <Form Kind>
                                                  "the bare wire is the state under test",
                                                  ::fixy::thread::ThreadOptions{}, std::move(measure), std::move(answer))
                 .expect("the thread door starts the two sides of a row");
+            if constexpr (Kind != Form::Poll) {
+                measured.polled = ::fixy::some(static_cast<double>(home.polled_answers + home.polled_questions)
+                                               / static_cast<double>(2 * home.questions));
+            }
         });
-    return report;
+    return measured;
 }
 
 // ── The dialog as a session ──────────────────────────────────────────
@@ -461,12 +489,14 @@ struct AnsweringBody final {
     return static_cast<double>(bench::detail::read_monotonic_ns() - started_ns) / static_cast<double>(kMessages);
 }
 
-// The rounds of one form: its mean, its p50, its p99 and its maximum.
+// The rounds of one form: its mean, its p50, its p99, its maximum, and the sum of the parts
+// of the messages that came by polls.
 struct FormTimes final {
     ::fixy::FixedArray<double, kRounds> mean{};
     ::fixy::FixedArray<double, kRounds> p50{};
     ::fixy::FixedArray<double, kRounds> p99{};
     ::fixy::FixedArray<double, kRounds> most{};
+    ::fixy::Option<double> polled = ::fixy::none;
 };
 
 void print_form(::fixy::TextView name, FormTimes const& times) noexcept {
@@ -474,13 +504,16 @@ void print_form(::fixy::TextView name, FormTimes const& times) noexcept {
     bench::WindowSpread const middle = bench::spread_of_windows(times.p50.view());
     bench::WindowSpread const tail = bench::spread_of_windows(times.p99.view());
     bench::WindowSpread const most = bench::spread_of_windows(times.most.view());
-    bench::print("    {}  mean {} ns  spread {} %  p50 {}  p99 {}  max {}\n", ::fixy::Padded<7>{name},
+    bench::print("    {}  mean {} ns  spread {} %  p50 {}  p99 {}  max {}", ::fixy::Padded<7>{name},
                  ::fixy::Fixed<1, 7>{mean.median}, ::fixy::Fixed<1, 5>{mean.spread * 100},
                  ::fixy::Fixed<0, 6>{middle.median}, ::fixy::Fixed<0, 6>{tail.median},
                  ::fixy::Fixed<0, 8>{most.median});
+    for (double const polled : times.polled)
+        bench::print("  by polls {} %", ::fixy::Fixed<1, 5>{polled * 100 / static_cast<double>(kRounds)});
+    bench::print("\n");
 }
 
-using Reports = ::fixy::FixedList<bench::Report, 2 * 5 * kForms * kRounds>;
+using Reports = ::fixy::FixedList<bench::Report, 2 * kRanges.size() * kForms * kRounds>;
 
 template <Form Kind>
 void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place place, WorkRange range,
@@ -491,7 +524,10 @@ void run_round(bench::Spread const& spread, ::fixy::CpuIndex partner, Place plac
     if constexpr (Kind == Form::Session) {
         report = run_session(spread, partner, place, range, first);
     } else {
-        report = run_form<Kind>(spread, partner, place, range, first);
+        FormRound measured = run_form<Kind>(spread, partner, place, range, first);
+        report = std::move(measured.report);
+        for (double const polled : measured.polled)
+            times.polled = ::fixy::some(polled + std::move(times.polled).value_or(0.0));
     }
     times.mean.set(round, report.pct.mean);
     times.p50.set(round, report.pct.p50);
