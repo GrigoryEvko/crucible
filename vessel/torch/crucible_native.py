@@ -3111,7 +3111,10 @@ class CrucibleNative:
         The end of the session gives model its forward back and drops the
         plan.
 
-        A copy of model runs its own forward eagerly (SessionForward).
+        A session can wrap more than one model, with one call for each.  It
+        holds one plan, so the plan of one model ends the plan of each other
+        one, and models that take turns replay little.  A copy of model runs
+        its own forward eagerly (SessionForward).
 
         A few facts have no check, such as the gradient of a parameter that
         the forward reads, or a call of print.  The head of
@@ -3144,6 +3147,9 @@ class CrucibleNative:
         refusals = self.replay_refusals
         done = ReplayOutcome.DONE
         self.replay_refusal = None
+        # True once a refusal makes this model run eagerly for the rest of the
+        # session.  replay_refusal can hold the reason of another model.
+        is_refused: list[bool] = [False]
         # The calls since the build of the plan, which the schedule of the
         # follow reads, and the divergent follows in a row.
         since_prepare: list[int] = [0]
@@ -3181,6 +3187,7 @@ class CrucibleNative:
             code = getattr(getattr(original, "__func__", original), "__code__", None)
             if place is None and code is not None:
                 place = place_of(code, code.co_firstlineno)
+            is_refused[0] = True
             self.replay_refusal = refusal.reason if place is None else f"{refusal.reason}, at {place}"
             log.warning(
                 "the calls of %s run eagerly for the rest of the session: %s. A replay needs a forward that is a pure "
@@ -3206,7 +3213,7 @@ class CrucibleNative:
             no trace, and replay_refusals counts it too.
             """
             planned[0] = None
-            if self.replay_refusal is not None:
+            if is_refused[0]:
                 return run_eagerly(*args)
             before = vessel.status(self._handle)
             session_hooks = frozenset(handle.id for handle in self._hook_handles)
@@ -3281,6 +3288,12 @@ class CrucibleNative:
                         "The pins watch each Python value that the forward read. A change that they miss gives a wrong "
                         "tensor with no error for at most %d calls, until a sampled follow finds it "
                         "(enable_region_replay)", type(model).__name__, follow.every - 1)
+                # The session has one plan, and its key is the content hash of
+                # the region, which two models of one architecture share.  So
+                # this plan ends the plan of each other model.
+                for other in self._session_forwards:
+                    if other.planned is not None:
+                        other.planned[0] = None
                 planned[0] = pins
                 can_draw[0] = prepared.can_draw
                 since_prepare[0] = 0

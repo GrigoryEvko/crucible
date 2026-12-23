@@ -2,10 +2,14 @@
 """The forward that a session puts on a model belongs to that model alone.
 
 A session puts a forward of its own on the attached model and on each model of
-enable_region_replay (SessionForward of crucible_native.py).  A copy of a model
-takes over the __dict__ of the original, so the copy must not run that forward.
-Each case compares each result with a twin that no session knows.
+enable_region_replay (SessionForward of crucible_native.py).  Two models of one
+architecture give regions of one content hash, and a copy of a model takes over
+the __dict__ of the original.  Neither one tells which model a call runs.  Each
+case compares each result with a twin that no session knows.
 
+    models     two wrapped models of one architecture, called in blocks, in
+               turns, and one of them one time between the calls of the other
+    refused    a refusal of one model leaves the replay of the other one
     copies     a deepcopy with other weights, before a plan and with one, the
                copy of a copy, a copy of an attached model, a copy of a model
                whose forward the program replaced or whose class copies itself,
@@ -33,7 +37,7 @@ from torch.nn import functional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from crucible_native import CrucibleNative, attach
+from crucible_native import CrucibleNative, ReplayOutcome, attach
 
 WIDTH = 8
 CALLS = 120
@@ -54,6 +58,14 @@ class Net(nn.Module):
     def forward(self, source: torch.Tensor) -> torch.Tensor:
         """Run the layers."""
         return self.last(functional.relu(self.first(source)))
+
+
+class DrawingNet(Net):
+    """A net whose forward draws random numbers, which a replay refuses."""
+
+    def forward(self, source: torch.Tensor) -> torch.Tensor:
+        """Run the layers on a source with noise of the size zero."""
+        return super().forward(source + 0.0 * torch.rand_like(source))
 
 
 class ScaledNet(Net):
@@ -106,6 +118,35 @@ def halve(model: nn.Module) -> None:
     with torch.no_grad():
         for weight in model.parameters():
             weight.mul_(0.5)
+
+
+def judge_order(order: Callable[[int], bool], first_model: Callable[[int], nn.Module] = Net,
+                *, must_replay: bool = True) -> list[str]:
+    """Call two wrapped models in an order, and return one line for each problem.
+
+    order is True for a call of the second model.  Each input goes to two
+    calls in a row, because a plan answers a call with the bytes of its prepare
+    with no follow before it.
+    """
+    models, twins = (first_model(1), Net(2)), (first_model(1), Net(2))
+    wrong = [0, 0]
+    with CrucibleNative() as ctx, torch.no_grad():
+        for model in models:
+            ctx.enable_region_replay(model)
+        for call in range(CALLS):
+            which = int(order(call))
+            source = INPUTS[call // 2]
+            result = models[which](source)
+            ctx.flush()
+            wrong[which] += not is_right(ctx, result, twins[which], source)
+        replays = ctx.replay_outcomes[ReplayOutcome.DONE]
+        divergences = ctx.follow_counts["follow_divergences"]
+    problems = [f"{count} calls of the model {which} give a wrong result" for which, count in enumerate(wrong) if count]
+    if divergences:
+        problems.append(f"{divergences} follows diverged")
+    if must_replay and not replays:
+        problems.append("no call replays")
+    return problems
 
 
 def judge_copy(calls: int, copies: int = 1, is_attached: bool = False, is_patched: bool = False,
@@ -245,6 +286,10 @@ def write_pickle(model: nn.Module, data: io.BytesIO) -> None:
 
 
 CASES: dict[str, Callable[[], list[str]]] = {
+    "blocks of 20 calls": lambda: judge_order(lambda call: call // 20 % 2 == 1),
+    "turns": lambda: judge_order(lambda call: call % 2 == 1, must_replay=False),
+    "second model one time": lambda: judge_order(lambda call: call == 61),
+    "refused beside a replay": lambda: judge_order(lambda call: call // 20 % 2 == 1, DrawingNet),
     "copy before a plan": lambda: judge_copy(0),
     "copy with a plan": lambda: judge_copy(WARM_CALLS),
     "copy of a copy": lambda: judge_copy(WARM_CALLS, copies=2),
